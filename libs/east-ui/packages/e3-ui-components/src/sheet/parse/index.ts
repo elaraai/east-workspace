@@ -138,6 +138,8 @@ export function parseCell(meta: SheetColumnMeta, text: string, ctx: ParseContext
         }
         case "variant":
             return parseVariantText(meta, text, ctx.currentCell, ctx);
+        case "calculated":
+            return trimmed === "" ? { kind: "blank" } : { kind: "unrecognised" };
     }
     return { kind: "unrecognised" };
 }

@@ -154,7 +154,7 @@ import { TOOLBAR_ACTION, TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-ro
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_SECTION } from "./inspector.js";
-import { VARIANT_CELL_SLOTS } from "./sheet.js";
+import { CALCULATED_CELL_SLOTS, VARIANT_CELL_SLOTS } from "./sheet.js";
 
 /** A chip's or a legend chip's look: the first member, a scale step, a toggle's on, or a valence's wash, edge and text step. */
 const LOOKS = {
@@ -349,6 +349,7 @@ export const recordSlotRecipe = defineSlotRecipe({
         "titleCell", "avatar", "nobody", "personLabel", "text",
         "chip", "pips", "pip", "mark", "markDot", "markWord", "box",
         "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon",
+        "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
         "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "display", "press",
         "empty", "emptyMark", "emptyTitle", "emptyClear", "emptyBox", "emptyLink",
         "strip", "stripLabel", "stripText", "stripKeys",
@@ -554,6 +555,9 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-slot=cell][data-kind=variant] > [data-slot=editor]": {
                 paddingInline: "{spacing.3}",
                 "&[data-sub-kind=date], &[data-sub-kind=quantity], &[data-sub-kind=integer]": { paddingInlineEnd: "{spacing.1}" },
+            },
+            "&[data-slot=cell][data-kind=calculated] > [data-slot=editor]": {
+                paddingInline: "{spacing.3}",
             },
         },
         /* A range's cells but its anchor (east-workspace#1915): the Sheet's range wash, value for value (`sheet.ts`' `rangeWash`)
@@ -771,6 +775,8 @@ export const recordSlotRecipe = defineSlotRecipe({
 
         /* Variant split cell (east-workspace#1955): [● Tag ▾] | Value (shared with sheet.ts). */
         ...VARIANT_CELL_SLOTS,
+        /* Calculated cell: formatted value + calculator edit cue (shared with sheet.ts). */
+        ...CALCULATED_CELL_SLOTS,
     },
     variants: {
         /* Rows 36 · 32 · 28: at compact and condensed the chips stand 15 tall and the initials 20, each one's line the room inside its edge still. */

@@ -125,6 +125,8 @@ export type SliceEditPopoverProps = SliceEditPopoverAnchor & {
      * under what it hangs from opens over it, where it fits. One that shows one thing gives none.
      */
     view?: string | undefined;
+    /** Keep open on outside pointer interaction when the host manages its own outside-click dismissal (e.g., `VariantEditor`). Defaults to `true`. */
+    closeOnInteractOutside?: boolean | undefined;
     /** The editor body. */
     children: ReactNode;
 };
@@ -238,7 +240,7 @@ function HoldSide({ choose, weigh, release, view }: { choose: () => boolean; wei
  * giving way to it ({@link FramePanelView}).
  */
 export function SliceEditPopover({
-    open, onOpenChange, trigger, anchor, label, size = "sm", flush, footLeft, footActions, headClose = true, initialFocusEl, keepOnFocusOut = false, hangFrom, placement, offset, contentRef: hostContent, still = false, view, children,
+    open, onOpenChange, trigger, anchor, label, size = "sm", flush, footLeft, footActions, headClose = true, initialFocusEl, keepOnFocusOut = false, closeOnInteractOutside = true, hangFrom, placement, offset, contentRef: hostContent, still = false, view, children,
 }: SliceEditPopoverProps) {
     // Its styles made once for the theme and its variants (#1398, CL9): its trigger draws again with what it shows — a
     // timeline's date navigator's with each day its view crosses — and its recipe would work every slot out again.
@@ -291,14 +293,16 @@ export function SliceEditPopover({
     // there yet.
     const offsetMain = offset?.mainAxis;
     const offsetCross = offset?.crossAxis;
+    const hasHang = hangFrom !== undefined;
     const positioning = useMemo(() => ({
         placement: placement ?? ("bottom" as const),
         ...(offsetMain !== undefined || offsetCross !== undefined
             ? { offset: { mainAxis: offsetMain ?? POPOVER_GUTTER, ...(offsetCross !== undefined && { crossAxis: offsetCross }) } }
             : { gutter: POPOVER_GUTTER }),
+        ...(hasHang ? { fitViewport: true, flip: true, slide: true, overflowPadding: 8 } : {}),
         boundary: () => frameBounds(() => (anchored ? anchorRef.current : triggerRef.current), () => contentRef.current, () => sideRef.current),
         getAnchorRect: () => hangRef.current?.() ?? null,
-    }), [anchored, placement, offsetMain, offsetCross]);
+    }), [anchored, placement, offsetMain, offsetCross, hasHang]);
     const regionId = useId();
     // As a popover closes, return focus to its trigger (or its anchor's first control)
     // when focus stayed inside the popover or dropped to the document body — never
@@ -392,13 +396,14 @@ export function SliceEditPopover({
             open={open}
             onOpenChange={(d) => onOpenChange(d.open)}
             positioning={positioning}
+            closeOnInteractOutside={closeOnInteractOutside}
             lazyMount
             {...(firstFocus !== undefined && { initialFocusEl: firstFocus })}
             onInteractOutside={(e) => {
-                // Portalled select / combobox listboxes render at body level;
+                // Portalled select / combobox / date-picker listboxes render at body level;
                 // interacting with them must not dismiss the editor.
                 const target = e.detail.originalEvent?.target as Element | null | undefined;
-                if (target?.closest?.('[data-scope="select"], [data-scope="combobox"]')) e.preventDefault();
+                if (target?.closest?.('[data-scope="select"], [data-scope="combobox"], [data-scope="date-picker"]')) e.preventDefault();
             }}
             {...(keepOnFocusOut && { onFocusOutside: (e: { preventDefault: () => void }) => { e.preventDefault(); } })}
             // Its own dismissal leaves an Esc a control in its body takes itself to that control.

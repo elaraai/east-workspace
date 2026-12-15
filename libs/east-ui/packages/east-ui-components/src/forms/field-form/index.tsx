@@ -197,6 +197,11 @@ export interface FieldFormProps {
      */
     takesUnset?: boolean | undefined;
     /**
+     * Render unset numeric fields directly as empty `NumberInput` boxes (instead of disabled "Not set" + Set button)
+     * so calculator/parameter forms are immediately typeable and clear back to `undefined` live.
+     */
+    blankNumbers?: boolean | undefined;
+    /**
      * Whether what the form edits can't stand outside its fields' bounds — an Allocation's parts, an action's values: a
      * number typed past them is refused, the field showing what it holds and saying the bound, as an edit the host
      * refuses is. Absent, it is told the host as typed, for the host to flag and to hold its Save on (`fieldBreaches`).
@@ -285,6 +290,8 @@ const pathEqual = equalFor(ArrayType(StringType));
 const compareStrings = compareFor(StringType);
 const compareIntegers = compareFor(IntegerType);
 const compareFloats = compareFor(FloatType);
+const parseInteger = parseFor(IntegerType);
+const parseFloatValue = parseFor(FloatType);
 
 /** A select's choice for none — no case or key can be it. */
 const NONE_CHOICE = "\u0000none";
@@ -678,7 +685,7 @@ function printOf(
  * ```
  */
 export const FieldForm = memo(function FieldForm({
-    specs, value, baseline, options = NO_OPTIONS, onChange, takesUnset = false, refusesBreaches = false, readOnly = false, words, renderControl, live = false,
+    specs, value, baseline, options = NO_OPTIONS, onChange, takesUnset = false, blankNumbers = false, refusesBreaches = false, readOnly = false, words, renderControl, live = false,
     lines, issues, focus, breaches = "error",
 }: FieldFormProps) {
     const styles = useSlotRecipe({ key: "fieldForm" })() as Styles;
@@ -705,7 +712,7 @@ export const FieldForm = memo(function FieldForm({
         return (
             <FieldRow key={spec.path.join("\u001f")} spec={spec} under={under} current={valueAt(value, spec.path, optionalVariants)}
                 base={baseline === undefined ? undefined : valueAt(baseline, spec.path, optionalVariants)} hasBaseline={baseline !== undefined}
-                options={options} onChange={onChange} takesUnset={takesUnset} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
+                options={options} onChange={onChange} takesUnset={takesUnset} blankNumbers={blankNumbers} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
                 renderControl={renderControl} live={live} refusals={refusals}
                 choices={under === undefined ? lines?.get(key) : undefined} issue={issues?.has(key) === true} reason={reasonOf(issues, key)} breaches={breaches} />
         );
@@ -780,6 +787,7 @@ interface FieldRowProps {
     options: Readonly<Record<string, readonly FieldOption[]>>;
     onChange: FieldFormProps["onChange"];
     takesUnset: boolean;
+    blankNumbers: boolean;
     /** A number typed past its bounds is refused, in their words. */
     refusesBreaches: boolean;
     readOnly: boolean;
@@ -804,7 +812,7 @@ interface FieldRowProps {
  * checklist's items; or, drawn on one line, its label and its choices.
  */
 const FieldRow = memo(function FieldRow({
-    spec, under, current, base, hasBaseline, options, onChange, takesUnset, refusesBreaches, readOnly, words, styles, renderControl, live, refusals,
+    spec, under, current, base, hasBaseline, options, onChange, takesUnset, blankNumbers, refusesBreaches, readOnly, words, styles, renderControl, live, refusals,
     choices, issue, reason, breaches,
 }: FieldRowProps) {
     const { m } = words;
@@ -918,6 +926,10 @@ const FieldRow = memo(function FieldRow({
     }, [spec.optional, spec.path, same, current, onChange, refuse, refusesBreaches, editor, inner, words, refusals]);
     // Live, each typed edit is told at once (`FieldFormProps.live`).
     const hold = useCallback((next: unknown) => { if (live) emit(next, "typing"); else pending.current = { value: next }; }, [live, emit]);
+    const blankNumberText = useCallback((raw: string) => {
+        const parsed = isTypeEqual(inner, IntegerType) ? parseInteger(raw) : parseFloatValue(raw);
+        if (!parsed.success) emit(undefined, "typing");
+    }, [inner, emit]);
     const commit = useCallback(() => {
         // Emptied, the number typed before it is no edit: an Option's box is none, any other field's no value — the
         // host's, where it takes a field unset; else refused, the keyboard kept where the edit left it in the field.
@@ -1076,8 +1088,9 @@ const FieldRow = memo(function FieldRow({
     const control = ((): Control => {
         const printedValue = (text: string): Control => variant("StringInput", { ...STRING_INPUT, value: text, style: INPUT_STYLE });
         if (printed || own !== undefined || plainText !== undefined) return printedValue(plainText ?? (printedText as string));
-        // No value — an empty Option, or a draft's field not given — in an input that cannot show none: Set gives it one.
-        if (held === undefined && editor.type !== "text" && editor.type !== "select" && editor.type !== "reference") {
+        // No value — an empty Option, or a draft's field not given — in an input that cannot show none: Set gives it one
+        // (except when `blankNumbers` lets numeric boxes open directly blank and typeable).
+        if (held === undefined && editor.type !== "text" && editor.type !== "select" && editor.type !== "reference" && !(blankNumbers && editor.type === "number")) {
             return variant("StringInput", { ...STRING_INPUT, placeholder: some(m.notSet()), disabled: some(true), style: INPUT_STYLE });
         }
         switch (editor.type) {
@@ -1102,7 +1115,7 @@ const FieldRow = memo(function FieldRow({
                 if (isTypeEqual(inner, IntegerType)) {
                     return variant("IntegerInput", {
                         ...INTEGER_INPUT,
-                        value: held as bigint,
+                        value: (held ?? 0n) as bigint,
                         min: min === undefined ? none : some(BigInt(Math.ceil(min))),
                         max: max === undefined ? none : some(BigInt(Math.floor(max))),
                         step: step === undefined ? none : some(BigInt(Math.max(1, Math.round(step)))),
@@ -1112,7 +1125,7 @@ const FieldRow = memo(function FieldRow({
                 }
                 return variant("FloatInput", {
                     ...FLOAT_INPUT,
-                    value: held as number,
+                    value: (held ?? 0) as number,
                     min: min === undefined ? none : some(min),
                     max: max === undefined ? none : some(max),
                     step: step === undefined ? none : some(step),
@@ -1203,9 +1216,10 @@ const FieldRow = memo(function FieldRow({
     // each change lands — but in a live form, whose host reads the box itself — and keeping a number its bounds don't
     // hold as the keyboard leaves it, for the field to say: a stored one the keyboard only passes through is no edit.
     // Any other through the dispatcher.
+    const numberOnText = live ? (blankNumbers ? blankNumberText : undefined) : typedText;
     const input = plainText !== undefined ? <Box as="span" css={styles.value} data-field-value="" aria-invalid={tone === "error" ? true : undefined}>{plainText}</Box>
-        : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
-            : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
+        : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={numberOnText} clampOnBlur={false} empty={blankNumbers && held === undefined} />
+            : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={numberOnText} clampOnBlur={false} empty={blankNumbers && held === undefined} />
                 : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
 
     // A choice of up to four empty cases is a radio group, each in view, chosen at once;
@@ -1264,7 +1278,7 @@ const FieldRow = memo(function FieldRow({
         ? printOf(inner, held, editor, options, words) : undefined;
     const whole = own !== undefined ? undefined : plainText ?? chosen ?? (editor.type === "text" ? (held ?? "") as string : undefined);
     // Beside an input that cannot show none: Set while it holds no value, and an Option's Clear while it does.
-    const side = own !== undefined || printed || readOnly || editor.type === "text" || editor.type === "select" || editor.type === "reference" ? undefined
+    const side = own !== undefined || printed || readOnly || editor.type === "text" || editor.type === "select" || editor.type === "reference" || (blankNumbers && editor.type === "number") ? undefined
         : held === undefined ? "set" : spec.optional ? "clear" : undefined;
     // The control's line: the control filling it — the host's own, or the input — and the Set or Clear at its end.
     const line = (

@@ -20,6 +20,15 @@
  * @packageDocumentation
  */
 import { defineSlotRecipe } from "@chakra-ui/react";
+import { centredCapitals } from "../face-capitals.js";
+
+/**
+ * The room a one-line banner's content stands in (east-workspace#1748): its 20px
+ * title line plus 1px under it to centre 9px Inter Tight capitals (6px above, 6px
+ * below), matching the mono eyebrow word's 7px capitals (7px above, 7px below)
+ * and the mark dot on the exact same horizontal centreline.
+ */
+export const BANNER_ROOM = 21;
 
 /** A solid edge in the valence base over its wash, the mark in the base and the word in the text step. */
 const valence = (wash: string, base: string, text: string) => ({
@@ -59,9 +68,24 @@ export const bannerSlotRecipe = defineSlotRecipe({
         },
         mark: { flex: "none", width: "14px", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: "14px" },
         dot: { width: "8px", height: "8px", borderRadius: "full", background: "currentColor" },
-        word: { flex: "none", textStyle: "eyebrow", whiteSpace: "nowrap" },
+        word: {
+            flex: "none",
+            ...centredCapitals("mono", "label.sm", BANNER_ROOM),
+            fontWeight: "{fontWeights.semibold}",
+            letterSpacing: "{letterSpacings.widest}",
+            textTransform: "uppercase",
+            whiteSpace: "nowrap",
+        },
         body: { flex: "1", minWidth: "0" },
-        title: { fontSize: "{fontSizes.body}", lineHeight: "20px", color: "fg", overflowWrap: "anywhere" },
+        title: {
+            fontFamily: "body",
+            fontSize: "body",
+            lineHeight: "20px",
+            paddingTop: "0px",
+            paddingBottom: "1px",
+            color: "fg",
+            overflowWrap: "anywhere",
+        },
         description: { textStyle: "body.sm", color: "fg.muted", overflowWrap: "anywhere" },
         // Its actions in the brand's palette.
         actions: { flex: "none", display: "flex", alignItems: "center", gap: "{spacing.2}", marginInlineStart: "auto", colorPalette: "brand" },

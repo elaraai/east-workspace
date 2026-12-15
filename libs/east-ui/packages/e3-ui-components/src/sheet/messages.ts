@@ -462,6 +462,24 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     variantTypeLabel: (p: { header: string }) => string;
     /** Accessible label on a variant column's tag listbox. */
     variantOptionsLabel: (p: { header: string }) => string;
+    /** Placeholder shown in an empty editable calculated cell. */
+    calculatedEmpty: () => string;
+    /** Default heading above the read-only calculated output preview well. */
+    calculatedOutputLabel: () => string;
+    /** Default primary commit button label in a calculated cell editor. */
+    calculatedApply: () => string;
+    /** Current stored cell value badge inside the calculator popover header. */
+    calculatedCurrent: (p: { value: string }) => string;
+    /** Prompt shown in the output well while named required inputs are still empty. */
+    calculatedNeeds: (p: { fields: readonly string[] }) => string;
+    /** Fallback prompt shown in the output well when inputs are incomplete. */
+    calculatedMissingInputs: () => string;
+    /** Fallback message shown when a calculated formula returns an empty invalid reason. */
+    calculatedInvalidDefault: () => string;
+    /** Details inspector button label for an empty calculated cell. */
+    calculatedCalculate: () => string;
+    /** Details inspector button label for a calculated cell with an existing value. */
+    calculatedRecalculate: () => string;
 
     // ── Links (B§4) ────────────────────────────────────────────────────────
     /** An empty live half's label. */
@@ -1223,6 +1241,15 @@ export const sheetMessages: SheetMessages = {
     variantApply: () => "Apply",
     variantTypeLabel: ({ header }) => `${header} type`,
     variantOptionsLabel: ({ header }) => `${header} options`,
+    calculatedEmpty: () => "Calculate…",
+    calculatedOutputLabel: () => "Calculated value",
+    calculatedApply: () => "Apply",
+    calculatedCurrent: ({ value }) => `Current: ${value}`,
+    calculatedNeeds: ({ fields }) => `Enter ${fields.join(", ")}`,
+    calculatedMissingInputs: () => "Enter inputs to calculate",
+    calculatedInvalidDefault: () => "Invalid inputs",
+    calculatedCalculate: () => "Calculate",
+    calculatedRecalculate: () => "Recalculate",
     actionBarBack: () => "Back to the actions",
     actionBarMore: () => "More…",
     actionBarClose: () => "Close action bar",

@@ -117,6 +117,11 @@ import {
     SheetVariantSubcellType,
     SheetVariantCaseType,
     SheetVariantKindType,
+    SheetCalculatedNoteToneType,
+    SheetCalculatedResultType,
+    SheetCalculatedItemType,
+    SheetCalculatedKindType,
+    SheetCalculatedOutcomeTypeFor,
     sheetContextType,
     sheetCheckContextType,
     type SheetPatchInput,
@@ -133,6 +138,7 @@ import { SheetField } from "./fields.js";
 import { SheetOptimiseRequestTypeFor, SheetOptimiseResultTypeFor } from "./optimise.js";
 import { createSubRows, createSubRow } from "./sub-rows.js";
 import { action, actionForm, actionMenu, sheetActionContextType } from "./actions.js";
+import { calculatedColumn, SheetCalculated } from "./calculated.js";
 import { variantColumn } from "./variant.js";
 import {
     createGroup,
@@ -177,6 +183,13 @@ export {
     SheetVariantSubcellType,
     SheetVariantCaseType,
     SheetVariantKindType,
+    SheetCalculatedNoteToneType,
+    type SheetCalculatedNoteToneLiteral,
+    SheetCalculatedResultType,
+    SheetCalculatedItemType,
+    SheetCalculatedKindType,
+    SheetCalculatedOutcomeTypeFor,
+    type SheetCalculatedOutcomeOf,
     RecordChangeType,
     SheetLookType,
     type SheetLookLiteral,
@@ -396,6 +409,21 @@ export {
     type SheetVariantCase,
     type SheetVariantConfig,
 } from "./variant.js";
+export {
+    type SheetCalculatedValueType,
+    type SheetCalculatedFieldItem,
+    type SheetCalculatedNoteItem,
+    type SheetCalculatedReadonlyItem,
+    type SheetCalculatedItem,
+    type SheetCalculatedFieldsOf,
+    type SheetCalculatedInputStructOf,
+    type SheetCalculatedReturn,
+    type SheetCalculatedFormula,
+    type SheetCalculatedInitial,
+    type SheetCalculatedPrint,
+    type SheetCalculatedConfig,
+    type SheetCalculatedNamespace,
+} from "./calculated.js";
 export { type SheetColumnMeta, type SheetRuleCellMeta, optionPayload, cellTagOf } from "./column-meta.js";
 export { describeColumn, describeGroupCell } from "./describe.js";
 
@@ -599,11 +627,15 @@ export interface SheetNamespace extends SheetTagType {
         stamped: typeof stamped;
         /** An author parse / print pair over the field's payload (§3.9). */
         custom: typeof custom;
+        /** A calculated input cell: opens a typed form, runs a synchronous East formula on input changes, previews the result, and writes `V` on Apply. */
+        calculated: typeof calculatedColumn;
         /** A variant's state machine — each case a state and the action into it (#1474). */
         action: typeof action;
         /** A typed variant column — inline select tag picker plus conditional typed value subcell (east-workspace#1955). */
         variant: typeof variantColumn;
     };
+    /** Builders for a calculated column's ordered `inputs` and explicit `ok` / `invalid` outcomes. */
+    calculated: typeof SheetCalculated;
     /** How an action column's case is asked for, where its type alone does not say (#1474). */
     action: {
         /** A menu of a variant's `NullType` cases (`{ labels }`), or of a register's members (`{ of }`). */
@@ -859,6 +891,16 @@ export interface SheetNamespace extends SheetTagType {
         VariantCase: typeof SheetVariantCaseType;
         /** A variant column's kind on the wire ({@link SheetVariantKindType}). */
         VariantKind: typeof SheetVariantKindType;
+        /** `CalculatedResult(V)` — `{ ok: V, invalid: String }` outcome for `Sheet.column.calculated` ({@link SheetCalculatedOutcomeTypeFor}). */
+        CalculatedResult: typeof SheetCalculatedOutcomeTypeFor;
+        /** A calculated column's note tone on the wire ({@link SheetCalculatedNoteToneType}). */
+        CalculatedNoteTone: typeof SheetCalculatedNoteToneType;
+        /** A calculated column's wire formula outcome ({@link SheetCalculatedResultType}). */
+        CalculatedWireResult: typeof SheetCalculatedResultType;
+        /** One ordered form item of a calculated column on the wire ({@link SheetCalculatedItemType}). */
+        CalculatedItem: typeof SheetCalculatedItemType;
+        /** A calculated column's kind on the wire ({@link SheetCalculatedKindType}). */
+        CalculatedKind: typeof SheetCalculatedKindType;
         /**
          * `OptimiseRequest()` — what the app's optimiser is asked (#1409, #1622): the run and the rail's narrowing, no row; over one
          * entry's rows `OptimiseRequest({ entry: K })`, the entry's key too ({@link SheetOptimiseRequestTypeFor}).
@@ -871,7 +913,8 @@ export interface SheetNamespace extends SheetTagType {
 
 /** The namespace's members — everything `Sheet` carries beside the tag itself. */
 const SHEET_MEMBERS = {
-    column: { text, date, quantity, integer, lookup, reference, enum: enumColumn, set, link, stamped, custom, action, variant: variantColumn },
+    column: { text, date, quantity, integer, lookup, reference, enum: enumColumn, set, link, stamped, custom, calculated: calculatedColumn, action, variant: variantColumn },
+    calculated: SheetCalculated,
     action: { menu: actionMenu, form: actionForm },
     register: { members: createMembers, concat: concatMembers },
     driver: createDriver,
@@ -973,6 +1016,11 @@ const SHEET_MEMBERS = {
         VariantSubcell: SheetVariantSubcellType,
         VariantCase: SheetVariantCaseType,
         VariantKind: SheetVariantKindType,
+        CalculatedResult: SheetCalculatedOutcomeTypeFor,
+        CalculatedNoteTone: SheetCalculatedNoteToneType,
+        CalculatedWireResult: SheetCalculatedResultType,
+        CalculatedItem: SheetCalculatedItemType,
+        CalculatedKind: SheetCalculatedKindType,
         OptimiseRequest: SheetOptimiseRequestTypeFor,
         OptimiseResult: SheetOptimiseResultTypeFor,
     },

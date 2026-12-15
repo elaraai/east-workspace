@@ -1041,6 +1041,96 @@ export const SheetButtonKindType = StructType({
 export type SheetButtonKindType = typeof SheetButtonKindType;
 
 /**
+ * The tone of an explanatory note inside a calculated column's editor.
+ *
+ * @property neutral - Calm instruction / context note
+ * @property info - Highlighted guidance note
+ * @property warning - Caution note (e.g. unit conversion or operational constraint)
+ */
+export const SheetCalculatedNoteToneType = VariantType({
+    neutral: NullType,
+    info:    NullType,
+    warning: NullType,
+});
+/** Type alias for {@link SheetCalculatedNoteToneType}. */
+export type SheetCalculatedNoteToneType = typeof SheetCalculatedNoteToneType;
+/** String-literal shorthand for {@link SheetCalculatedNoteToneType}. */
+export type SheetCalculatedNoteToneLiteral = "neutral" | "info" | "warning";
+
+/**
+ * The wire outcome of evaluating a calculated column's formula over filled inputs
+ * and the active row's draft context.
+ *
+ * @property ok - Valid calculated cell value (stored on Apply)
+ * @property invalid - Validation message explaining why the inputs cannot be applied (`""` for a generic message)
+ */
+export const SheetCalculatedResultType = VariantType({
+    ok:      SheetCellType,
+    invalid: StringType,
+});
+/** Type alias for {@link SheetCalculatedResultType}. */
+export type SheetCalculatedResultType = typeof SheetCalculatedResultType;
+
+/**
+ * One ordered item inside a calculated column's editor form.
+ *
+ * @property field - Input field name into `SheetCalculatedKindType.specs` (`spec.path[0]`)
+ * @property note - Explanatory text block (static text or indexed into `evaluateContext`)
+ * @property readonly - Read-only row/context value readout (indexed into `evaluateContext`)
+ */
+export const SheetCalculatedItemType = VariantType({
+    field: StringType,
+    note: StructType({
+        tone:         SheetCalculatedNoteToneType,
+        staticText:   OptionType(StringType),
+        dynamicIndex: OptionType(IntegerType),
+    }),
+    readonly: StructType({
+        label:        StringType,
+        help:         OptionType(StringType),
+        dynamicIndex: IntegerType,
+    }),
+});
+/** Type alias for {@link SheetCalculatedItemType}. */
+export type SheetCalculatedItemType = typeof SheetCalculatedItemType;
+
+/**
+ * A calculated column's kind on the wire — both standalone (`Sheet.column.calculated` /
+ * `Record.column.calculated`) and as a `column.variant` case value subcell.
+ *
+ * @property inputType - Synthesized `StructType` of all declared `calculated.field` items (for beast2 encode/decode)
+ * @property outputType - Target cell value East type `V`
+ * @property specs - Resolved `FieldForm` specs for the input struct
+ * @property items - Ordered form items (fields, notes, and read-only context readouts)
+ * @property outputLabel - Heading above the read-only calculated preview well (`none` ⇒ localized default)
+ * @property actionLabel - Primary commit button label (`none` ⇒ localized default "Apply")
+ * @property unit - Static unit suffix printed after Float/Integer outputs
+ * @property uom - Driver-dependent unit dictionary keyed by driver member key
+ * @property format - Optional numeric display format (for Float/Integer outputs)
+ * @property print - Optional custom display formatter (`SheetCellType → String`)
+ * @property calculate - Synchronous formula (`(inputsBlob, ctx) → SheetCalculatedResultType`)
+ * @property initial - Optional initial-input seed (`(currentCell, ctx) → Option<inputsBlob>`)
+ * @property evaluateContext - Optional batched evaluator for dynamic notes and read-only items (`ctx → Array<Option<String>>`)
+ */
+export const SheetCalculatedKindType = StructType({
+    inputType:       EastTypeType,
+    outputType:      EastTypeType,
+    specs:           ArrayType(FieldSpecType),
+    items:           ArrayType(SheetCalculatedItemType),
+    outputLabel:     OptionType(StringType),
+    actionLabel:     OptionType(StringType),
+    unit:            OptionType(StringType),
+    uom:             OptionType(DictType(StringType, StringType)),
+    format:          OptionType(TickFormatType),
+    print:           OptionType(FunctionType([SheetCellType], StringType)),
+    calculate:       FunctionType([BlobType, SheetContextType], SheetCalculatedResultType),
+    initial:         OptionType(FunctionType([SheetCellType, SheetContextType], OptionType(BlobType))),
+    evaluateContext: OptionType(FunctionType([SheetContextType], ArrayType(OptionType(StringType)))),
+});
+/** Type alias for {@link SheetCalculatedKindType}. */
+export type SheetCalculatedKindType = typeof SheetCalculatedKindType;
+
+/**
  * How a variant column case's conditional value subcell is rendered and edited
  * (east-workspace#1955) — closed and non-recursive.
  *
@@ -1059,6 +1149,7 @@ export type SheetButtonKindType = typeof SheetButtonKindType;
  * @property cycle - Inline stepped register/variant cycle (`<Record>` only)
  * @property person - Inline person picker (`<Record>` only)
  * @property form - Anchored `FieldForm` popover over `FieldSpecType`s (`StructType` or nested `VariantType` payload in `Blob`)
+ * @property calculated - Calculated input subcell (`SheetCalculatedKindType`): opens an input form, evaluates a synchronous formula live, and commits `V` on Apply
  */
 export const SheetVariantSubcellType = VariantType({
     empty:     NullType,
@@ -1089,6 +1180,7 @@ export const SheetVariantSubcellType = VariantType({
         parse:   FunctionType([StringType, SheetContextType], OptionType(SheetCellType)),
         print:   FunctionType([SheetCellType], StringType),
     }),
+    calculated: SheetCalculatedKindType,
     boolean:   NullType,
     toggle:    StructType({ on: StringType, off: StringType, look: SheetLookType }),
     cycle:     StructType({ register: StringType, scale: BooleanType, look: SheetLookType }),
@@ -1174,6 +1266,7 @@ export type SheetVariantKindType = typeof SheetVariantKindType;
  * @property custom - An author parse / print pair over the field's own payload
  * @property action - A variant's state machine: each case a state and the action into it (#1474)
  * @property variant - A typed variant column: inline select tag picker plus conditional typed value subcell (east-workspace#1955)
+ * @property calculated - A calculated input column (`SheetCalculatedKindType`): opens an input form, evaluates a synchronous East formula live, and commits `V` on Apply
  * @property title - A record's title, its initials before it when `avatar`; a Record's
  * @property person - A person, by a register's key: neutral initials, or no one; a Record's
  * @property boolean - A checkbox; a Record's
@@ -1221,6 +1314,7 @@ export const SheetColumnKindType = VariantType({
         parse:   FunctionType([StringType, SheetContextType], OptionType(SheetCellType)),
         print:   FunctionType([SheetCellType], StringType),
     }),
+    calculated: SheetCalculatedKindType,
     action:    SheetActionKindType,
     variant:   SheetVariantKindType,
     title:     StructType({ avatar: BooleanType }),
@@ -1256,7 +1350,7 @@ export type SheetColumnKindType = typeof SheetColumnKindType;
 /** String-literal shorthand for the arms of {@link SheetColumnKindType}. */
 export type SheetColumnKindLiteral =
     | "text" | "date" | "quantity" | "integer" | "lookup" | "reference" | "enum"
-    | "set" | "link" | "stamped" | "custom" | "action" | "variant"
+    | "set" | "link" | "stamped" | "custom" | "calculated" | "action" | "variant"
     | "title" | "person" | "boolean" | "toggle" | "cycle" | "age" | "audit"
     | "trace" | "sparkline" | "meter" | "button";
 
@@ -1670,6 +1764,21 @@ export function SheetContextTypeFor<R extends StructType, D extends EastType = N
         today:    DateTimeType,
     });
 }
+
+/**
+ * `Sheet.Types.CalculatedResult(V)` — the author-facing outcome of a calculated
+ * column's `calculate` function when returning an explicit validation reason.
+ *
+ * @typeParam V - The target cell's East value type
+ * @param valueType - The target value East type
+ * @returns `VariantType({ ok: V, invalid: StringType })`
+ */
+export function SheetCalculatedOutcomeTypeFor<V extends EastType>(valueType: V) {
+    return VariantType({ ok: valueType, invalid: StringType });
+}
+
+/** The TS type of `Sheet.Types.CalculatedResult(V)`. */
+export type SheetCalculatedOutcomeOf<V extends EastType> = ReturnType<typeof SheetCalculatedOutcomeTypeFor<V>>;
 
 /**
  * `Sheet.Types.Fill(T)` — one proposed value of a column's payload with its

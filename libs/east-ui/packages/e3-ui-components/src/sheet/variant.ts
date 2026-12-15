@@ -211,6 +211,7 @@ function subcellToColumnKind(sub: SheetVariantSubcellValue): SheetColumnKindValu
         case "set":       return variant("set", sub.value);
         case "link":      return variant("link", sub.value);
         case "custom":    return variant("custom", sub.value);
+        case "calculated": return variant("calculated", sub.value);
         case "boolean":   return variant("boolean", null);
         case "toggle":    return variant("toggle", sub.value);
         case "cycle":     return variant("cycle", sub.value);
@@ -249,9 +250,9 @@ export function subcellMetaOf(parent: SheetColumnMeta, c: SheetVariantCaseValue)
         detailCell: undefined,
         base: sub.type === "date" ? getSomeorUndefined(sub.value.base) : undefined,
         dateFormat: sub.type === "date" ? getSomeorUndefined(sub.value.format) : undefined,
-        uom: sub.type === "quantity" ? getSomeorUndefined(sub.value.uom) : undefined,
-        unit: sub.type === "quantity" ? getSomeorUndefined(sub.value.unit) : undefined,
-        format: sub.type === "quantity" ? getSomeorUndefined(sub.value.format) : undefined,
+        uom: sub.type === "quantity" || sub.type === "calculated" ? getSomeorUndefined(sub.value.uom) : undefined,
+        unit: sub.type === "quantity" || sub.type === "calculated" ? getSomeorUndefined(sub.value.unit) : undefined,
+        format: sub.type === "quantity" || sub.type === "calculated" ? getSomeorUndefined(sub.value.format) : undefined,
         states: sub.type === "toggle" ? { on: sub.value.on, off: sub.value.off } : undefined,
         owner: undefined,
         accepts: sub.type === "custom" ? sub.value.accepts : undefined,
@@ -500,7 +501,7 @@ export function parseVariantText(
             if (valPart === "") {
                 return { kind: "cell", cell: variant("Variant", { tag: matched.case, value: seedCaseValue(matched, ctx.wireContext) }) };
             }
-            if (matched.subcell.type === "form") {
+            if (matched.subcell.type === "form" || matched.subcell.type === "calculated") {
                 return { kind: "cell", cell: variant("Variant", { tag: matched.case, value: variant("Invalid", valPart) }) };
             }
             const subMeta = subcellMetaOf(meta, matched);
@@ -527,7 +528,7 @@ export function parseVariantText(
     // 3. Plain value parsed against the cell's active non-empty subcell tag.
     if (currentCell?.type === "Variant") {
         const active = variantCaseOf(kind, currentCell.value.tag);
-        if (active !== undefined && active.subcell.type !== "empty" && active.subcell.type !== "form") {
+        if (active !== undefined && active.subcell.type !== "empty" && active.subcell.type !== "form" && active.subcell.type !== "calculated") {
             const subMeta = subcellMetaOf(meta, active);
             const outcome = parseCell(subMeta, trimmed, ctx);
             if (outcome.kind === "cell") {
@@ -686,7 +687,8 @@ export function eastValueToVariantCell(
             }
             return variant("Variant", { tag: c.case, value: variant("Link", inner as SheetLinkValue) });
         }
-        case "custom": {
+        case "custom":
+        case "calculated": {
             const tag = isTypeEqual(payloadType, Sheet.Types.Link) ? "Link" : payloadType.type;
             return variant("Variant", { tag: c.case, value: variant(tag, inner) as SheetVariantValueValue });
         }

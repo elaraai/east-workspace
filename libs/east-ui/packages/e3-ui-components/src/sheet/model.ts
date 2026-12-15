@@ -40,6 +40,7 @@ import { blankRowId } from "./sheet-types.js";
 import { DATE_DISPLAY_PATTERN, isWhenLevel, type WhenLevel } from "./parse/date.js";
 import { formatNumberBare } from "./parse/quantity.js";
 import { actionColumnOf } from "./actions/model.js";
+import { calculatedKindOf, formatCalculatedCell } from "./calculated.js";
 import { variantCellText } from "./variant.js";
 import { optionPayload } from "../query/steps/shape.js";
 
@@ -57,7 +58,7 @@ const DEFAULT_WIDTH: Record<SheetKind, number> = {
     text: 200, date: 96, quantity: 112, integer: 72, lookup: 200, reference: 120, enum: 124,
     set: 240, link: 352, stamped: 104, custom: 140, action: 304,
     title: 184, person: 160, boolean: 72, toggle: 80, cycle: 72, age: 92, audit: 232,
-    trace: 240, sparkline: 120, meter: 160, button: 112, variant: 220,
+    trace: 240, sparkline: 120, meter: 160, button: 112, variant: 220, calculated: 148,
 };
 
 /** The noun a count of cells holding a control is said in (east-workspace#1915): `1 action cell`, `2 button cells`. */
@@ -244,6 +245,11 @@ export function indexColumns(columns: readonly SheetColumnValue[], stands?: Read
                 meta.accepts = kind.value.accepts;
                 meta.customParse = kind.value.parse;
                 meta.customPrint = kind.value.print;
+                break;
+            case "calculated":
+                meta.uom = getSomeorUndefined(kind.value.uom);
+                meta.unit = getSomeorUndefined(kind.value.unit);
+                meta.format = getSomeorUndefined(kind.value.format);
                 break;
             default:
                 break;
@@ -717,6 +723,10 @@ export function cellText(cell: SheetCellValue | undefined, meta: SheetColumnMeta
             return cell.type === "Series" ? seriesText(cell.value, words) : rawCellText(cell);
         case "variant":
             return variantCellText(cell, meta, words);
+        case "calculated": {
+            const calcKind = calculatedKindOf(meta);
+            return calcKind !== undefined ? formatCalculatedCell(cell, calcKind, words, meta.unit, false) : rawCellText(cell);
+        }
         default:
             return rawCellText(cell);
     }

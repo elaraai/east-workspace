@@ -46,7 +46,7 @@ import {
 } from "react";
 import { Box, Popover as ChakraPopover, Portal, chakra, useRecipe, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
+import { faCalculator, faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
 import {
     StringType,
     decodeBeast2For,
@@ -80,6 +80,9 @@ import {
     type SheetVariantCaseValue,
     type SheetVariantValueValue,
 } from "../variant.js";
+import { formatCalculatedCell } from "../calculated.js";
+import { CalculatedPopover } from "./CalculatedForm.js";
+import { isInsideNestedFieldPopup } from "./CalculatedEditor.js";
 import { SheetEditor, isComboboxKind, type EditorFocusRequest, type EditorKey, type EditorOption } from "../Editor.js";
 import { comboboxOptionsFor } from "../use-open-editor.js";
 import type { SheetCellValue, SheetContextValue } from "../values.js";
@@ -226,7 +229,7 @@ export const VariantEditor = memo(function VariantEditor({
     const [tag, setTag] = useState<string | undefined>(initTag);
     const [val, setVal] = useState<SheetVariantValueValue>(initVal);
     const activeCase = useMemo(() => (tag === undefined ? undefined : variantCaseOf(kind, tag)), [kind, tag]);
-    const subMeta = useMemo(() => (activeCase !== undefined && activeCase.subcell.type !== "empty" && activeCase.subcell.type !== "form"
+    const subMeta = useMemo(() => (activeCase !== undefined && activeCase.subcell.type !== "empty" && activeCase.subcell.type !== "form" && activeCase.subcell.type !== "calculated"
         ? subcellMetaOf(meta, activeCase)
         : undefined), [meta, activeCase]);
 
@@ -234,7 +237,7 @@ export const VariantEditor = memo(function VariantEditor({
     const startInTag = initialZone === "tag" || activeCase === undefined || activeCase.subcell.type === "empty";
     const [zone, setZone] = useState<"tag" | "value">(startInTag ? "tag" : "value");
     const [menuOpen, setMenuOpen] = useState<boolean>(initialZone === "tag" || (initialZone === "auto" && (activeCase === undefined || activeCase.subcell.type === "empty")));
-    const [formOpen, setFormOpen] = useState<boolean>(!startInTag && activeCase?.subcell.type === "form");
+    const [formOpen, setFormOpen] = useState<boolean>(!startInTag && (activeCase?.subcell.type === "form" || activeCase?.subcell.type === "calculated"));
     const [subFocus, setSubFocus] = useState<EditorFocusRequest>({ seq: 1, selectAll: seed === undefined });
     const [subErr, setSubErr] = useState(false);
 
@@ -284,9 +287,17 @@ export const VariantEditor = memo(function VariantEditor({
     const popoverPositioning = useMemo(() => ({
         placement: "bottom-start" as const,
         offset: { mainAxis: 4, crossAxis: 0 },
+        flip: true,
+        slide: true,
+        overflowPadding: 8,
         getAnchorRect: () => rootRef.current?.getBoundingClientRect() ?? null,
         boundary: () => frameBounds(() => rootRef.current, () => popoverRef.current),
     }), []);
+
+    const calculatedHangFrom = useCallback(() => {
+        const box = rootRef.current?.getBoundingClientRect();
+        return box === undefined ? null : { x: box.x, y: box.y, width: box.width, height: box.height };
+    }, []);
 
     // Focus the trigger button when zone moves to `"tag"`, or the step button for inline boolean/toggle/cycle subcells.
     useEffect(() => {
@@ -311,6 +322,9 @@ export const VariantEditor = memo(function VariantEditor({
         if (c === undefined || c.subcell.type === "empty") return { next: variant("Null", null), invalid: false };
         if (c.subcell.type === "form") {
             return { next: encodeFormRoot(c, curFormRoot), invalid: false };
+        }
+        if (c.subcell.type === "calculated") {
+            return { next: curVal, invalid: false };
         }
         if (c.subcell.type === "boolean" || c.subcell.type === "toggle" || c.subcell.type === "cycle") {
             return { next: curVal, invalid: false };
@@ -393,6 +407,13 @@ export const VariantEditor = memo(function VariantEditor({
         }
         if (nextCase.subcell.type === "form") {
             setFormRoot(decodeFormRoot(nextCase, seeded));
+            setBuffer("");
+            setMenuOpen(false);
+            setFormOpen(openValueZone);
+            setZone(openValueZone ? "value" : "tag");
+            return;
+        }
+        if (nextCase.subcell.type === "calculated") {
             setBuffer("");
             setMenuOpen(false);
             setFormOpen(openValueZone);
@@ -493,7 +514,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (!e.shiftKey && activeCase !== undefined && activeCase.subcell.type !== "empty") {
                 hopAt.current = Date.now();
                 setZone("value");
-                if (activeCase.subcell.type === "form") {
+                if (activeCase.subcell.type === "form" || activeCase.subcell.type === "calculated") {
                     setFormOpen(true);
                 } else {
                     setSubFocus((f) => ({ seq: f.seq + 1, selectAll: true }));
@@ -513,6 +534,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (popoverRef.current?.contains(to)) return;
             if (to.closest('[data-scope="combobox"][data-part="content"]') !== null) return;
             if (to.closest('[data-scope="select"][data-part="content"]') !== null) return;
+            if (isInsideNestedFieldPopup(to)) return;
         }
         if (Date.now() - hopAt.current < HOP_GRACE_MS) return;
         if (dirtyRef.current) commitNow("blur");
@@ -530,6 +552,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (popoverRef.current?.contains(target)) return;
             if (target instanceof Element) {
                 if (target.closest('[data-scope="select"][data-part="content"], [data-scope="combobox"][data-part="content"]') !== null) return;
+                if (isInsideNestedFieldPopup(target)) return;
                 if (target.closest('[role="gridcell"], [data-row-number]') !== null) return;
             }
             if (dirtyRef.current) commitNow("blur");
@@ -743,6 +766,52 @@ export const VariantEditor = memo(function VariantEditor({
                                     </Box>
                                 </chakra.button>
                             </Box>
+                        ) : activeCase.subcell.type === "calculated" ? (
+                            <Box css={styles.variantEditorSub} data-slot="variantEditorSub">
+                                <chakra.button
+                                    type="button"
+                                    css={styles.variantValue}
+                                    data-slot="variantValue"
+                                    data-form=""
+                                    onClick={() => {
+                                        hopAt.current = Date.now();
+                                        setMenuOpen(false);
+                                        setFormOpen((o) => !o);
+                                    }}
+                                    onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+                                        e.stopPropagation();
+                                        if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                                            e.preventDefault();
+                                            stepCase(e.key === "ArrowDown" ? 1 : -1);
+                                        } else if (e.key === "Escape") {
+                                            e.preventDefault();
+                                            onCancel();
+                                        } else if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            setFormOpen(true);
+                                        } else if (e.key === "Tab") {
+                                            e.preventDefault();
+                                            if (e.shiftKey) { setFormOpen(false); setZone("tag"); }
+                                            else commitNow("right");
+                                        }
+                                    }}
+                                >
+                                    <span>
+                                        {(() => {
+                                            const driverKey = getSomeorUndefined(wireCtx?.driver);
+                                            const uom = getSomeorUndefined(activeCase.subcell.value.uom);
+                                            const calcUnit = (driverKey !== undefined ? uom?.get(driverKey) : undefined) ?? getSomeorUndefined(activeCase.subcell.value.unit);
+                                            const formatted = val.type === "Null"
+                                                ? ""
+                                                : formatCalculatedCell(variantValueToCell(val), activeCase.subcell.value, words, calcUnit, true);
+                                            return formatted !== "" ? formatted : m.calculatedEmpty();
+                                        })()}
+                                    </span>
+                                    <Box as="span" css={styles.variantEditIcon} aria-hidden="true">
+                                        <FontAwesomeIcon icon={faCalculator} />
+                                    </Box>
+                                </chakra.button>
+                            </Box>
                         ) : activeCase.subcell.type === "boolean" || activeCase.subcell.type === "toggle" || activeCase.subcell.type === "cycle" ? (
                             <Box css={styles.variantEditorSub} data-slot="variantEditorSub">
                                 <chakra.button
@@ -942,6 +1011,35 @@ export const VariantEditor = memo(function VariantEditor({
                         </ChakraPopover.Positioner>
                     </Portal>
                 </ChakraPopover.Root>
+            )}
+
+            {activeCase !== undefined && activeCase.subcell.type === "calculated" && formOpen && (
+                <CalculatedPopover
+                    key={activeCase.case}
+                    open
+                    closeOnInteractOutside={false}
+                    hangFrom={calculatedHangFrom}
+                    contentRef={popoverRef}
+                    styles={styles}
+                    kind={activeCase.subcell.value}
+                    title={`${meta.header}: ${activeCase.label}`}
+                    currentCell={variantValueToCell(val)}
+                    unit={(() => {
+                        const driverKey = getSomeorUndefined(wireCtx?.driver);
+                        const uom = getSomeorUndefined(activeCase.subcell.value.uom);
+                        return (driverKey !== undefined ? uom?.get(driverKey) : undefined) ?? getSomeorUndefined(activeCase.subcell.value.unit);
+                    })()}
+                    registers={registers}
+                    wireCtx={wireCtx}
+                    writable
+                    onApply={(nextCell) => {
+                        const nextVal = cellToVariantValue(nextCell);
+                        dirtyRef.current = true;
+                        setVal(nextVal);
+                        commitNow("stay", { val: nextVal });
+                    }}
+                    onCancel={onCancel}
+                />
             )}
         </Box>
         {subErr && <Box css={styles.editorError} data-slot="editorError" />}

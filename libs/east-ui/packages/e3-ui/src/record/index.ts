@@ -18,13 +18,14 @@ import { Record as RecordBinding } from "../bind/record.js";
 import { text, stamped, integer, quantity, date, enumColumn, reference, set } from "../sheet/columns.js";
 import { title, person, booleanColumn, toggle, cycle, age, audit, button } from "../sheet/record-columns.js";
 import { action } from "../sheet/actions.js";
+import { calculatedColumn, SheetCalculated } from "../sheet/calculated.js";
 import { variantColumn } from "../sheet/variant.js";
 import { meter, sparkline, trace } from "../sheet/display-columns.js";
 import { createMembers, concatMembers } from "../sheet/registers.js";
 import { SheetField } from "../sheet/fields.js";
 import { createPatch } from "../sheet/index.js";
 import {
-    RecordChangeType, RecordMarkType, SheetLinkType, SheetMemberType, SheetPatchTypeFor, SheetRowClickTypeFor, sheetContextType,
+    RecordChangeType, RecordMarkType, SheetCalculatedOutcomeTypeFor, SheetLinkType, SheetMemberType, SheetPatchTypeFor, SheetRowClickTypeFor, sheetContextType,
 } from "../sheet/types.js";
 import { SheetNewRowType, SheetReadinessType, SheetFieldIssueType, SheetDraftTypeFor } from "../sheet/transactions.js";
 import { RecordTag, RecordComponent, createRecordPayload, type RecordTagType } from "./record.js";
@@ -78,6 +79,8 @@ export interface RecordNamespace extends RecordTagType {
         action: typeof action;
         /** A typed variant column — inline select tag picker plus conditional typed value subcell, including `Dict` (`each`) support (east-workspace#1955). */
         variant: typeof variantColumn;
+        /** A calculated input cell: opens a typed form, runs a synchronous East formula on input changes, previews the result, and writes `V` on Apply. */
+        calculated: typeof calculatedColumn;
         /** A checkbox. */
         boolean: typeof booleanColumn;
         /** A record's title, its initials before it with `avatar`. */
@@ -110,6 +113,8 @@ export interface RecordNamespace extends RecordTagType {
     };
     /** The inspector's hints — `Fields`' own. */
     field: typeof SheetField;
+    /** Builders for a calculated column's ordered `inputs` and explicit `ok` / `invalid` outcomes. */
+    calculated: typeof SheetCalculated;
     /** A row patch — `newRow`'s values: the fields it sets, every other `none`. */
     patch: typeof createPatch;
     /** The Record's East types. */
@@ -139,6 +144,8 @@ export interface RecordNamespace extends RecordTagType {
         Member: typeof SheetMemberType;
         /** `RowClick(K)` — a click on a row as `onRowClick` hears it: its key at the record's key type `K`, and the column clicked ({@link SheetRowClickTypeFor}). */
         RowClick: typeof SheetRowClickTypeFor;
+        /** `CalculatedResult(V)` — `{ ok: V, invalid: String }` outcome for `Record.column.calculated` ({@link SheetCalculatedOutcomeTypeFor}). */
+        CalculatedResult: typeof SheetCalculatedOutcomeTypeFor;
     };
 }
 
@@ -148,11 +155,12 @@ const RECORD_MEMBERS = {
     onApply: RecordBinding.onApply,
     toDraft: RecordBinding.toDraft,
     column: {
-        text, stamped, integer, quantity, date, enum: enumColumn, reference, set, action, variant: variantColumn,
+        text, stamped, integer, quantity, date, enum: enumColumn, reference, set, action, variant: variantColumn, calculated: calculatedColumn,
         boolean: booleanColumn, title, person, toggle, cycle, age, audit, trace, sparkline, meter, button,
     },
     register: { members: createMembers, concat: concatMembers },
     field: SheetField,
+    calculated: SheetCalculated,
     patch: createPatch,
     Types: {
         Change: RecordChangeType,
@@ -166,6 +174,7 @@ const RECORD_MEMBERS = {
         Link: SheetLinkType,
         Member: SheetMemberType,
         RowClick: SheetRowClickTypeFor,
+        CalculatedResult: SheetCalculatedOutcomeTypeFor,
     },
 };
 
