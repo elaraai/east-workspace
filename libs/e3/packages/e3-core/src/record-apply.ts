@@ -87,11 +87,21 @@ const OPS_AHEAD = 4096;
  * The apply before the patch is kept while the two are held to each other
  * (#1990), and goes with this setting once they have agreed over the volume
  * that issue states.
+ *
+ * Under `both` a write reads and stores for each apply, so a test that counts
+ * one write's storage work skips itself there (`countsBothApplies`, in
+ * e3-core's test helpers).
  */
-type ApplyMode = 'patch' | 'segments' | 'both';
+export type RecordApplyMode = 'patch' | 'segments' | 'both';
 
-/** The {@link ApplyMode} set, read where there is an environment to read. */
-function applyMode(): ApplyMode {
+/**
+ * The {@link RecordApplyMode} set, read where there is an environment to read.
+ *
+ * @returns The mode: `patch` where nothing is set, or there is no environment
+ * @throws {Error} When `E3_TEST_RECORD_APPLY` is set to anything else, naming
+ *   what it is set to
+ */
+export function recordApplyMode(): RecordApplyMode {
   const set = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.E3_TEST_RECORD_APPLY;
   if (set === undefined || set === '' || set === 'patch') return 'patch';
   if (set === 'segments' || set === 'both') return set;
@@ -873,7 +883,7 @@ function applyTarget(
 ): { taken: Promise<void>; written: Promise<string> } {
   let release!: () => void;
   const taken = new Promise<void>((resolve) => { release = resolve; });
-  const mode = applyMode();
+  const mode = recordApplyMode();
   const write = mode === 'patch' ? writeTarget : mode === 'segments' ? writeTargetBySegments : writeTargetBothWays;
   const written = write(storage, repo, target, segments, cursor, release);
   // A write that fails before its last op is taken releases the cursor too
@@ -980,7 +990,7 @@ async function writeTargetBothWays(
 /**
  * The write of {@link applyTarget} as it was before the patch: each touched
  * segment decoded whole, changed in memory and encoded again. Kept as the
- * second oracle the patch is held to ({@link ApplyMode}).
+ * second oracle the patch is held to ({@link RecordApplyMode}).
  */
 async function writeTargetBySegments(
   storage: StorageBackend,

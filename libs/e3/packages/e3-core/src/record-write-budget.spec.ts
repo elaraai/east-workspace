@@ -16,6 +16,10 @@
  *
  * `E3_MEASURE=1` prints the calls the write made, by store and method, and by
  * round.
+ *
+ * The budget is one apply's. With both applies run side by side
+ * (`E3_TEST_RECORD_APPLY=both`) the write makes each one's calls, so the suite
+ * skips itself there, its deploy with it.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -30,7 +34,7 @@ import { recordMutate } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { createTestRepo, removeTestRepo, createTempDir, removeTempDir } from './test-helpers.js';
+import { countsBothApplies, createTestRepo, removeTestRepo, createTempDir, removeTempDir } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import type { StorageBackend } from './index.js';
@@ -135,7 +139,7 @@ function rounds(calls: readonly Call[]): number {
   return byRound(calls).length;
 }
 
-describe('the storage calls a record write makes', () => {
+describe('the storage calls a record write makes', { skip: countsBothApplies() }, () => {
   let repo: string;
   let tempDir: string;
   let storage: StorageBackend;
