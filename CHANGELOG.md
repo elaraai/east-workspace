@@ -355,10 +355,18 @@ requests; this file is the record of behaviour. Changes land under
   plugins to zod 4 with `@modelcontextprotocol/sdk` 1.32**, releases that fix
   what a dependency audit flags in the ones before. What a program sees is
   unchanged but for:
-  - `xlsx` is installed from SheetJS's CDN
+  - `xlsx` is fetched from SheetJS's CDN
     (`https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`), where SheetJS
     publishes its fixed releases (npm has none after 0.18.5), so an install
-    needs that host. `Format.XLSX` reads and writes dates as it did.
+    needs that host. This repository's lockfile holds the tarball to a
+    pinned SHA-512, which pnpm checks on every install here, and
+    `make check-version` (`scripts/check-pinned-tarballs.mjs`) fails when the
+    lockfile's hash is missing or not the one pinned. A project installing
+    east-node-io fetches the same URL: npm writes the tarball's SHA-512 into
+    its own `package-lock.json` at the first install and checks it after;
+    pnpm 10 writes none for a tarball, so a pnpm project holds it to a hash
+    only by adding the `integrity` to its own lockfile. `Format.XLSX` reads
+    and writes dates as it did.
   - `Compression.Zip` writes and reads archives as it did, and still refuses
     an encrypted entry and one whose bytes do not match their CRC-32.
   - FTP: a PASV answer naming another host than the one connected to is
