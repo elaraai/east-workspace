@@ -234,7 +234,10 @@ This project is licensed under the GNU Affero General Public License v3.0 - see 
 - **Storage**: `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`
 - **Transfer**: `basic-ftp`, `ssh2-sftp-client`
 - **NoSQL**: `ioredis`, `mongodb`
-- **Format**: `xlsx` for Excel file processing
+- **Format**: `xlsx` (SheetJS) for Excel file processing, installed from
+  SheetJS's own CDN (`cdn.sheetjs.com`), where SheetJS publishes the releases
+  npm does not have
+- **Compression**: `fflate` (ZIP), `tar-stream` (TAR)
 
 
 ### Ecosystem

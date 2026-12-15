@@ -347,3 +347,22 @@ requests; this file is the record of behaviour. Changes land under
   rack's features (`rackGivesGpu`, `RACK_GPU_FEATURES`), and the routes'
   `canEverHold` is given the lease. *Wire:* none; the lease carries no new
   field, and the word is one more in a report's JSON list.
+
+### east-node-io and the agent plugins (libraries off vulnerable releases)
+
+- **east-node-io moves to `mongodb` 7, `basic-ftp` 6 and SheetJS `xlsx`
+  0.20.3, and to `fflate` in place of `adm-zip`; east-plugin and the two
+  plugins to zod 4 with `@modelcontextprotocol/sdk` 1.32**, releases that fix
+  what a dependency audit flags in the ones before. What a program sees is
+  unchanged but for:
+  - `xlsx` is installed from SheetJS's CDN
+    (`https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`), where SheetJS
+    publishes its fixed releases (npm has none after 0.18.5), so an install
+    needs that host. `Format.XLSX` reads and writes dates as it did.
+  - `Compression.Zip` writes and reads archives as it did, and still refuses
+    an encrypted entry and one whose bytes do not match their CRC-32.
+  - FTP: a PASV answer naming another host than the one connected to is
+    refused, as an FTP bounce would be; EPSV, which is tried first, names
+    none.
+  - MongoDB: `authMechanism=MONGODB-AWS` takes no credentials in the URI and
+    needs `@aws-sdk/credential-providers` installed beside the driver.

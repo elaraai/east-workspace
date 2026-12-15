@@ -6,7 +6,26 @@
 import { East, variant } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { Compression } from "@elaraai/east-node-io";
+import { strToU8, zipSync } from "fflate";
 import * as ex from "./zip.examples.js";
+
+// A stored entry whose bytes are changed after its CRC-32 was taken.
+const corrupted = (): Uint8Array => {
+    const zip = zipSync({ "data.txt": [strToU8("hello world"), { level: 0 }] });
+    const at = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength).indexOf("hello world");
+    zip[at] = zip[at]! ^ 1;
+    return zip;
+};
+
+// An entry the central directory marks as encrypted.
+const encrypted = (): Uint8Array => {
+    const zip = zipSync({ "secret.txt": strToU8("hello") });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    for (let at = 0; at + 4 <= zip.length; at++) {
+        if (view.getUint32(at, true) === 0x02014b50) view.setUint16(at + 8, view.getUint16(at + 8, true) | 1, true);
+    }
+    return zip;
+};
 
 await describeEast("ZIP Platform Functions", (test) => {
     Assert.examples(test, { zipCompress: ex.zipCompress, zipDecompress: ex.zipDecompress });
@@ -119,5 +138,15 @@ await describeEast("ZIP Platform Functions", (test) => {
 
         const extractedText = $.let(files.get("empty.txt").decodeUtf8());
         $(Assert.equal(extractedText, ""));
+    });
+
+    // Every runtime refuses these archives in its own words: each pattern is
+    // what the messages share.
+    test("refuses an archive whose entry does not match its CRC-32", $ => {
+        $(Assert.throws(Compression.Zip.decompress(corrupted()), /CRC-32/));
+    });
+
+    test("refuses an archive with an encrypted entry", $ => {
+        $(Assert.throws(Compression.Zip.decompress(encrypted()), /secret\.txt. is encrypted/));
     });
 }, { platformFns: [...Compression.Zip.Implementation, ...NodePlatform] });
