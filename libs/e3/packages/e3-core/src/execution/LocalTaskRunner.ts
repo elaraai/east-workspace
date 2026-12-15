@@ -313,6 +313,7 @@ export class LocalTaskRunner implements TaskRunner {
       budget: this.budget,
       expectedPeakBytes: options?.expectedPeakBytes,
       expectedPeakGuessed: options?.expectedPeakGuessed,
+      expectedPeakWatch: options?.expectedPeakWatch,
       onPartitionProgress: options?.onPartitionProgress,
       onWaiting: options?.onWaiting,
       onRequeued: options?.onRequeued,
@@ -340,6 +341,7 @@ export class LocalTaskRunner implements TaskRunner {
       budget: this.budget,
       expectedPeakBytes: options?.expectedPeakBytes,
       expectedPeakGuessed: options?.expectedPeakGuessed,
+      expectedPeakWatch: options?.expectedPeakWatch,
       onWaiting: options?.onWaiting,
       onRequeued: options?.onRequeued,
       extraEnv: options?.extraEnv,
@@ -476,9 +478,15 @@ export async function taskExecute(
   // owner, and each unit is probed with the caller's judgement of what still
   // runs. Its stages start every unit at once, each reserving an estimate,
   // where the budget's guard stops a unit that outgrows its share.
-  const unitBody: UnitExecutor = (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope) =>
+  const unitBody: UnitExecutor = (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope, expectedPeakWatch) =>
     runBody({ storage, repo, taskHash, task, inputHashes: unitInputs, ids: unitIds,
-      options: { ...options, expectedPeakBytes, expectedPeakGuessed: guessed === true, ...(scope !== undefined && { splitScope: scope }) },
+      options: {
+        ...options,
+        expectedPeakBytes,
+        expectedPeakGuessed: guessed === true,
+        ...(scope !== undefined && { splitScope: scope }),
+        ...(expectedPeakWatch !== undefined && { expectedPeakWatch }),
+      },
       role: 'unit', logicalTaskHash: taskHash, unit: { inputs: unitInputs, merge, own } });
   const staged: ExecuteOptions = { ...options, firstWave: options.firstWave ?? localFirstWave(options) };
   // A task of a loop's step, and the task that collects a loop's steps, keep
@@ -497,7 +505,7 @@ export async function taskExecute(
     // body and, when its work is split, the engine — under the loop's options
     // but those that are the loop's own execution's alone
     const shared: ExecuteOptions = {
-      ...options, whole: undefined, expectedPeakBytes: undefined, expectedPeakGuessed: undefined, onPartitionProgress: undefined, splitScope: undefined,
+      ...options, whole: undefined, expectedPeakBytes: undefined, expectedPeakGuessed: undefined, expectedPeakWatch: undefined, onPartitionProgress: undefined, splitScope: undefined,
     };
     const run: StepTaskExecutor = (stepTask, stepInputs, step) => taskExecute(storage, repo, stepTask, stepInputs, { ...shared, ...step });
     const { width, owner, executionAlive = localLiveness(repo) } = await driver();
@@ -1009,14 +1017,16 @@ export async function taskExecuteBody(
     // Step 8: Execute the command: the unit, then the merge its output needs.
     // An attempt the guard or its cap stopped is run again from a clean
     // directory, under the same execution, holding what it reached.
-    let reservation = options.expectedPeakBytes ?? 0;
+    const watch = options.expectedPeakWatch;
+    let reservation = (watch !== undefined ? watch.current() : options.expectedPeakBytes) ?? 0;
     // A guess from what the unit holds of its rows until an attempt is
-    // requeued reserving what it reached.
-    let guessed = options.expectedPeakGuessed === true;
+    // requeued reserving what it reached, or another unit of the stage settles.
+    let guessed = watch !== undefined ? watch.guessed() : options.expectedPeakGuessed === true;
     for (let attempts = 1; ; attempts++) {
       let grant: Grant | null = null;
       if (options.budget !== undefined) {
         let waited = false;
+        let unwatchPeak: (() => void) | undefined;
         try {
           grant = await options.budget.acquire({
             memory: reservation,
@@ -1026,6 +1036,21 @@ export async function taskExecuteBody(
               waited = true;
               options.onWaiting?.(reservation);
             },
+            ...(attempts === 1 && watch !== undefined && {
+              onQueued: (waiter) => {
+                const sync = (): void => {
+                  const next = watch.current() ?? 0;
+                  const nextGuessed = watch.guessed();
+                  if (next === reservation && nextGuessed === guessed) return;
+                  if (!waiter.updateMemory(next)) return;
+                  reservation = next;
+                  guessed = nextGuessed;
+                  if (waited) options.onWaiting?.(reservation);
+                };
+                unwatchPeak = watch.subscribe(sync);
+                sync();
+              },
+            }),
           });
         } catch (err) {
           if (options.signal?.aborted) {
@@ -1033,6 +1058,7 @@ export async function taskExecuteBody(
           }
           throw err;
         } finally {
+          unwatchPeak?.();
           if (waited) options.onWaiting?.(null);
         }
       }

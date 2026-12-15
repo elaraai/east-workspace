@@ -26,6 +26,7 @@ import { pinnedFetch } from '../tls/tls.js';
 import { DEFAULT_RACK_POLICY, setMode, setRule } from '../routing/policy.js';
 import { openRackRunner, type OpenRackRunnerOptions } from './rack-runner.js';
 import type { RackPlacementEvent } from '../protocol/placement.js';
+import { leaseReserve } from '../protocol/task-envelope.js';
 import { describeRackSummary } from './summary.js';
 
 const MiB = 1024 ** 2;
@@ -48,7 +49,7 @@ const together = process.platform !== 'win32';
  * @param count - The rows
  * @returns The hub's home and client, and the repository, the task and its inputs
  */
-async function splitFixture(count: number) {
+async function splitFixture(count: number, outputKind: 'array' | 'dict' = 'array') {
   const original = process.env.E3_TEST_PIECE_BYTES;
   process.env.E3_TEST_PIECE_BYTES = '64';
   cleanup.push(() => { if (original === undefined) delete process.env.E3_TEST_PIECE_BYTES; else process.env.E3_TEST_PIECE_BYTES = original; return Promise.resolve(); });
@@ -64,8 +65,11 @@ async function splitFixture(count: number) {
   const type = ArrayType(IntegerType);
   const rows = Array.from({ length: count }, (_, i) => BigInt(i));
   const input = e3.input('rows', type, variant('value', rows));
-  const task = e3.streamTask('score', { inputs: [e3.partition(input)], output: e3.output.array(IntegerType) },
-    ($, rows, emit) => { $.for(rows, ($, row) => { $(emit(row.add(1n))); }); });
+  const task = outputKind === 'dict'
+    ? e3.streamTask('score', { inputs: [e3.partition(input)], output: e3.output.dict(IntegerType, IntegerType) },
+      ($, rows, emit) => { $.for(rows, ($, row) => { $(emit(row, row.add(1n))); }); })
+    : e3.streamTask('score', { inputs: [e3.partition(input)], output: e3.output.array(IntegerType) },
+      ($, rows, emit) => { $.for(rows, ($, row) => { $(emit(row.add(1n))); }); });
   const zip = join(home, 'scale.zip');
   await e3.export(e3.package('scale', '1.0.0', task), zip);
   await packageImport(storage, repo, zip);
@@ -126,17 +130,30 @@ it('runs a split of more than a hundred pieces wholly on a rack: its units queue
     return record.value.outputHash;
   };
 
-  // A first run: nothing has measured the task, so each unit books the cap of e3's estimate, until one has measured;
-  // its pieces are queued together, as wide as a later run's, and none runs first to measure the rest.
+  // A first run: nothing has measured the task, so each guessed unit reserves
+  // e3's estimate (keeping full width) while opening its cap to the rule's ceiling
+  // until one has measured; once measured, both reserve and cap tighten to the peak.
   const first = await run(false);
-  const firstCaps = claimed().map((event) => event.needs!.memoryBytes);
+  const firstClaimed = claimed();
+  const firstCaps = firstClaimed.map((event) => event.needs!.memoryBytes);
+  const firstReserves = firstClaimed.map((event) => leaseReserve(event.needs!));
   assert(firstCaps.length > 100, `the split has more than a hundred units to place: ${firstCaps.length}`);
-  assert(claimed().every((event) => event.role === 'unit' && event.rackLabel === 'test rack'));
-  const estimated = firstCaps[0]!;
+  assert(firstClaimed.every((event) => event.role === 'unit' && event.rackLabel === 'test rack'));
+  const estimatedReserve = firstReserves[0]!;
   // Where the run's budget has no guard, e3-core runs one unit first to measure, and it, expecting nothing, books its size's memory.
-  if (together) assert(estimated >= unitCap(64 * MiB) && estimated < GiB, `the first unit books the cap of the estimate, the runner's own memory and what it holds: ${estimated}`);
-  else assert.equal(estimated, 16 * GiB, 'a unit run first to measure, expecting nothing, books its size\'s memory');
-  assert(firstCaps.every((cap) => cap === estimated || cap === unitCap(100 * MiB)), 'a unit books the estimate\'s cap, or once measured the cap of its peak');
+  if (together) {
+    assert(estimatedReserve >= 64 * MiB && estimatedReserve < GiB,
+      `the first unit reserves the estimate, the runner's own memory and what it holds: ${estimatedReserve}`);
+    assert.equal(firstCaps[0], 16 * GiB, 'a guessed unit opens its cap to the rule ceiling until measured');
+    assert(firstReserves.every((reserve) => reserve === estimatedReserve || reserve === 100 * MiB),
+      'a unit reserves the estimate, or once measured the stage peak');
+    assert(firstCaps.every((cap) => cap === 16 * GiB || cap === unitCap(100 * MiB)),
+      'a unit caps at the rule ceiling while guessed, or unitCap(peak) once measured');
+  } else {
+    assert.equal(firstCaps[0], 16 * GiB, 'a unit run first to measure, expecting nothing, books its size\'s memory');
+    assert(firstCaps.every((cap) => cap === 16 * GiB || cap === unitCap(100 * MiB)),
+      'a unit books the estimate\'s cap, or once measured the cap of its peak');
+  }
   if (together) assert(claimedAtFirstEnd >= 8, `the first run held ${claimedAtFirstEnd} units before its first had ended: it measured none first`);
 
   // A second run, the task's peak known: every unit of a stage asks the cap of that peak, and a stage's units are queued together.
@@ -299,5 +316,125 @@ it('waits, under rack-only, for a rack its hub has not yet heard say what it has
   assert.equal(leased.state, 'success', leased.error);
   const units = unitsOf(placements);
   assert(units.length > 1 && units.every((event) => event.where === 'rack'), `every unit ran on the rack: ${JSON.stringify(units.slice(0, 3))}`);
+  await agent.stop();
+});
+
+it('tightens remaining units mid-wave on a rack once piece #1 settles below an inflated estimate', async () => {
+  if (!together) return;
+  // Dict output starts from ~128+ MiB (runner + sorter), whose unitCap is ~192 MiB.
+  // On a 4-core, 220 MiB rack, only ONE unit fits at the initial estimate (2 * 128 MiB > 220 MiB),
+  // whereas the measured peak (20 MiB) fits all 4 concurrently.
+  const f = await splitFixture(16_000, 'dict');
+  const placements: RackPlacementEvent[] = [];
+  let completed = 0;
+  let concurrent = 0;
+  let releaseWave: (() => void) | undefined;
+  const waveReady = new Promise<void>((resolve) => { releaseWave = resolve; });
+
+  const mint = await f.client.enroll();
+  const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, {
+    certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined,
+    resources: { cores: 4, memoryBytes: 220 * MiB, gpus: 0 },
+    peak: async () => {
+      const idx = completed++;
+      if (idx === 0) return 20 * MiB;
+      concurrent++;
+      if (concurrent >= 3) releaseWave?.();
+      else await Promise.race([waveReady, delay(5_000)]);
+      concurrent--;
+      return 20 * MiB;
+    },
+  });
+  cleanup.push(() => agent.close());
+  agent.start();
+
+  const rack = await rackRun(f, placements, { budget: new Budget({ cores: 4, memory: GiB }) });
+  assert.equal(await rack.refreshSlots(), 4);
+  const result = await rack.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'score' });
+  assert.equal(result.state, 'success', result.error);
+
+  const rackPlaced = placements.flatMap((event) => event.kind === 'placed' && event.where === 'rack' ? [event] : []);
+  assert(rackPlaced.length >= 6, `expected >= 6 rack units, got ${rackPlaced.length}: ${JSON.stringify(placements.slice(0, 5))}`);
+  assert(placements.every((event) => event.where === 'rack'), 'no unit fell back locally');
+  const reserves = rackPlaced.map((event) => leaseReserve(event.needs!));
+  const caps = rackPlaced.map((event) => event.needs!.memoryBytes);
+  assert(reserves[0]! >= 128 * MiB && reserves[0]! < 220 * MiB, `piece #1 reserved initial estimate: ${reserves[0]}`);
+  assert.equal(caps[0], 220 * MiB, 'piece #1 clamped its guessed cap to the rack memory');
+  assert(reserves.slice(1).every((r) => r === 20 * MiB), `remaining units tightened reservation to 20 MiB: ${reserves.join(', ')}`);
+  assert(caps.slice(1).every((c) => c === unitCap(20 * MiB)), `remaining units tightened cap to unitCap(20 MiB): ${caps.join(', ')}`);
+  assert(agent.bookedMost.leases >= 3, `expected >= 3 concurrent units after piece #1 settled, got ${agent.bookedMost.leases}`);
+  await agent.stop();
+});
+
+it('runs an underestimated first-run unit to completion without outgrew-cap retries', async () => {
+  if (!together) return;
+  const f = await splitFixture(8_000);
+  const placements: RackPlacementEvent[] = [];
+
+  // A 4-core, 4 GiB rack where actual peak (500 MiB) is far above 1.5x the initial
+  // from=rows estimate (~98 MiB). Guessed units open their cap to the rack/rule
+  // ceiling so piece #1 completes on the first try with zero outgrew-cap retries.
+  const mint = await f.client.enroll();
+  const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, {
+    certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined,
+    resources: { cores: 4, memoryBytes: 4 * GiB, gpus: 0 },
+    peak: async () => 500 * MiB,
+  });
+  cleanup.push(() => agent.close());
+  agent.start();
+
+  const rack = await rackRun(f, placements, { budget: new Budget({ cores: 4, memory: GiB }) });
+  assert.equal(await rack.refreshSlots(), 4);
+  const result = await rack.runner.execute(f.storage, f.hash, f.inputs, { taskName: 'score' });
+  assert.equal(result.state, 'success', result.error);
+
+  const outgrew = placements.filter((event) => event.kind === 'outgrew');
+  assert.equal(outgrew.length, 0, `expected zero outgrew-cap retries on guessed first run, got ${JSON.stringify(outgrew)}`);
+  const rackPlaced = placements.flatMap((event) => event.kind === 'placed' && event.where === 'rack' ? [event] : []);
+  assert(rackPlaced.length > 4);
+  assert.equal(rackPlaced[0]!.needs!.memoryBytes, 4 * GiB, 'first guessed unit ran with cap opened to rack ceiling');
+  assert(rackPlaced.some((event) => leaseReserve(event.needs!) === 500 * MiB && event.needs!.memoryBytes === unitCap(500 * MiB)),
+    'subsequent units tightened to the measured 500 MiB peak');
+  assert.equal(rack.takeSummary().ranAgain, 0);
+  await agent.stop();
+});
+
+it('paces guessed leases under spill: true without flooding the hub queue on a drain tick', async () => {
+  if (!together) return;
+  const f = await splitFixture(16_000, 'dict');
+  const placements: RackPlacementEvent[] = [];
+  let completed = 0;
+
+  // Rack fits 1 guessed unit (~128+ MiB on 250 MiB: 2 * 128 > 250) and 2+ measured units.
+  // Piece #1 is held past one 500 ms GuessedStageGate drain tick while spill is enabled
+  // on a 1-core local budget: waiting units must not stampede into un-gated guessed leases.
+  const mint = await f.client.enroll();
+  const agent = await TestRackAgent.enroll(mint.apiUrl, mint.enrollmentToken, {
+    certificateSha256: mint.certificateSha256.type === 'some' ? mint.certificateSha256.value : undefined,
+    resources: { cores: 4, memoryBytes: 250 * MiB, gpus: 0 },
+    peak: async () => {
+      if (completed++ === 0) await delay(650);
+      return 20 * MiB;
+    },
+  });
+  cleanup.push(() => agent.close());
+  agent.start();
+
+  const budget = new Budget({ cores: 1, memory: GiB });
+  const rack = await rackRun(f, placements, {
+    budget,
+    policy: { ...setRule(setMode({ ...DEFAULT_RACK_POLICY, enabled: true }, 'auto'), 'score', 'rack'), spill: true },
+  });
+  assert.equal(await rack.refreshSlots(), 4);
+  const orchestrator = new LocalOrchestrator(new InMemoryStateStore());
+  const runResult = await orchestrator.wait(await orchestrator.start(f.storage, f.repo, 'dev', { runner: rack.runner, width: budget.cores + rack.rackSlots }));
+  assert.equal(runResult.success, true);
+
+  const staleWaits = placements.filter((e) => e.kind === 'waiting' && leaseReserve(e.needs) >= 128 * MiB);
+  assert.equal(staleWaits.length, 0, `expected zero un-gated stale guessed waits under spill: true, got ${staleWaits.length}`);
+  const rackPlaced = placements.flatMap((e) => e.kind === 'placed' && e.where === 'rack' ? [e] : []);
+  assert(rackPlaced.length >= 4, `expected rack units to run, got ${rackPlaced.length}`);
+  assert(rackPlaced.slice(1).every((e) => leaseReserve(e.needs!) === 20 * MiB || leaseReserve(e.needs!) < 128 * MiB),
+    `expected remaining rack units to run tightened, got ${rackPlaced.map((e) => leaseReserve(e.needs!)).join(', ')}`);
   await agent.stop();
 });

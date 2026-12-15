@@ -29,7 +29,7 @@ import type {
 import { WorkspaceRecordType, decodePackageObject, decodeTaskObject } from '@elaraai/e3-types';
 import type { StorageBackend, LockHandle } from '../../storage/interfaces.js';
 import { acquireRunningWork } from '../../running-work.js';
-import type { SplitScope, SplitUnit, TaskExecuteOptions, TaskResult, TaskRunner } from '../../execution/interfaces.js';
+import type { ExpectedPeakWatch, SplitScope, SplitUnit, TaskExecuteOptions, TaskResult, TaskRunner } from '../../execution/interfaces.js';
 import type { ExecutionResult } from '../../execution/cache.js';
 import { SplitTask, isSplitTask, type ThrownUnit } from '../../execution/engine.js';
 import { WorkspaceLockError, DataflowAbortedError, DataflowError, DataflowSupersededError, checkName } from '../../errors.js';
@@ -2762,11 +2762,12 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     const expectedPeakBytes = run.split.stagePeak;
     const guessed = run.split.stagePeakGuessed;
     const scope = run.split.scope;
+    const expectedPeakWatch = run.split.stageEstimate;
     const key = `${taskName}\u0000${execution.unitSeq++}`;
     const unitHash = inputsHash(unit.inputs);
     const existing = run.unitRuns.get(unitHash);
     const runPromise = existing ?? (() => {
-      const started = this.executeUnit(storage, repo, execution, taskName, run.prepared.taskHash, unit, expectedPeakBytes, guessed, key, place, scope);
+      const started = this.executeUnit(storage, repo, execution, taskName, run.prepared.taskHash, unit, expectedPeakBytes, guessed, key, place, scope, expectedPeakWatch);
       started.catch(() => {});
       run.unitRuns.set(unitHash, started);
       return started;
@@ -2914,7 +2915,8 @@ export class LocalOrchestrator implements DataflowOrchestrator {
     guessed: boolean,
     key: string,
     place: StageUnit,
-    scope: SplitScope | undefined
+    scope: SplitScope | undefined,
+    expectedPeakWatch?: ExpectedPeakWatch,
   ): Promise<ExecutionResult> {
     const { options } = execution;
     const execOptions: TaskExecuteOptions = {
@@ -2929,6 +2931,7 @@ export class LocalOrchestrator implements DataflowOrchestrator {
       onStderr: options.onStderr ? (data) => options.onStderr!(taskName, data) : undefined,
       expectedPeakBytes,
       expectedPeakGuessed: guessed,
+      ...(expectedPeakWatch !== undefined && { expectedPeakWatch }),
       onWaiting: (needs) => {
         if (needs === null) execution.waiting.delete(key);
         else execution.waiting.set(key, { task: taskName, unit: some(place), needs: BigInt(needs), since: new Date() });

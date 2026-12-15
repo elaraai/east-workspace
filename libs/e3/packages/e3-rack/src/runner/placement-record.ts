@@ -102,6 +102,9 @@ export class RackPlacementBoard {
       const rack: Where = variant('rack', { rack: event.rackLabel, since: at });
       if (event.role === 'unit') {
         this.waits.delete(event.leaseId);
+        if (event.replacedLeaseIds !== undefined) {
+          for (const id of event.replacedLeaseIds) this.waits.delete(id);
+        }
         const units = this.units(name);
         units.rack = rack;
         if (event.again !== true) units.onRack++;
@@ -111,6 +114,9 @@ export class RackPlacementBoard {
     const fellBack: Where = variant('fell_back', { reason: event.reason.replace(/^fallback:/, '') });
     if (event.role === 'unit') {
       if (event.leaseId !== undefined) this.waits.delete(event.leaseId);
+      if (event.replacedLeaseIds !== undefined) {
+        for (const id of event.replacedLeaseIds) this.waits.delete(id);
+      }
       if (!ranLocally(event)) return;
       const units = this.units(name);
       units.fellBack = fellBack;

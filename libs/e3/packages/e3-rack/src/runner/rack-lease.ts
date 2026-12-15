@@ -17,7 +17,7 @@ import { EnvironmentTargetRefused, LONGEST_TIMER_MS, type Budget, type StorageBa
 import type { CreateLease } from '../protocol/control.js';
 import type { LeaseAttempt, LeaseHandle, LeaseUpdate, RackSession } from '../client/session.js';
 import type { RackFetchCost, RackPlacementEvent } from '../protocol/placement.js';
-import { describeRackReason, readRackReason, readRackRetries, type RackLeaseResources, type RackLeaseResult, type RackReason, type RackTransferRetry } from '../protocol/task-envelope.js';
+import { describeRackReason, rackGivesGpu, readRackReason, readRackRetries, type RackLeaseResources, type RackLeaseResult, type RackReason, type RackTransferRetry } from '../protocol/task-envelope.js';
 import type { RackResources } from '../protocol/rack-json.js';
 import { EligibilityEvaluator, type Eligibility } from '../routing/eligibility.js';
 import { RACK_SIZES, type RackPolicy } from '../routing/policy.js';
@@ -385,6 +385,7 @@ export class RackPlacementReport {
   rackLabel = 'rack';
   private waitingSince: number | undefined;
   private claimedBefore = false;
+  private readonly replacedIds: string[] = [];
 
   /**
    * @param sink - Told each event, when the run listens
@@ -392,6 +393,20 @@ export class RackPlacementReport {
    */
   constructor(private readonly sink: ((event: RackPlacementEvent) => void) | undefined,
     private readonly work: { readonly taskName: string; readonly role: 'task' | 'unit' | 'call' }) {}
+
+  /**
+   * Records an unclaimed lease that was cancelled to resubmit under tighter
+   * resources, so its wait is closed once the replacement is claimed or falls
+   * back locally.
+   * @param leaseId - The cancelled lease
+   */
+  replaced(leaseId: string): void {
+    this.replacedIds.push(leaseId);
+  }
+
+  private takeReplaced(): readonly string[] | undefined {
+    return this.replacedIds.length === 0 ? undefined : this.replacedIds.splice(0);
+  }
 
   /**
    * The work runs here.
@@ -402,8 +417,10 @@ export class RackPlacementReport {
    *   placement record closes that lease's wait by it
    */
   local(reason: string, detail?: RackReason, fetch?: RackFetchCost, leaseId?: string): void {
+    const replacedLeaseIds = this.takeReplaced();
+    this.waitingSince = undefined;
     this.sink?.({ kind: 'placed', ...this.work, where: 'local', reason, ...(detail !== undefined && { detail }), ...(fetch !== undefined && { fetch }),
-      ...(leaseId !== undefined && { leaseId }) });
+      ...(leaseId !== undefined && { leaseId }), ...(replacedLeaseIds !== undefined && { replacedLeaseIds }) });
   }
 
   /**
@@ -412,7 +429,11 @@ export class RackPlacementReport {
    * @returns What {@link RackFleet.submit} tells of the wait
    */
   waiting(needs: RackLeaseResources): RackSubmitOptions['onWaiting'] {
-    return (rack, free, leaseId) => this.sink?.({ kind: 'waiting', ...this.work, where: 'rack', rackLabel: rack.label, leaseId, needs, ...(free !== undefined && { free }) });
+    return (rack, free, leaseId) => {
+      // A replacement lease for work already waiting keeps the original wait open.
+      if (this.waitingSince !== undefined) return;
+      this.sink?.({ kind: 'waiting', ...this.work, where: 'rack', rackLabel: rack.label, leaseId, needs, ...(free !== undefined && { free }) });
+    };
   }
 
   /**
@@ -420,7 +441,7 @@ export class RackPlacementReport {
    * @param submitted - The queued lease
    */
   queued(submitted: Pick<RackSubmitted, 'waitingSince'>): void {
-    this.waitingSince = submitted.waitingSince ?? this.waitingSince;
+    this.waitingSince ??= submitted.waitingSince;
   }
 
   /**
@@ -431,9 +452,11 @@ export class RackPlacementReport {
    * @param needs - What the lease asked of it
    */
   claimed(rackLabel: string, leaseId: string, needs: RackLeaseResources): void {
+    const replacedLeaseIds = this.takeReplaced();
     this.rackLabel = rackLabel;
     this.sink?.({ kind: 'placed', ...this.work, where: 'rack', rackLabel, leaseId, needs,
-      ...(this.waitingSince !== undefined && { waitedMs: Date.now() - this.waitingSince }), ...(this.claimedBefore && { again: true as const }) });
+      ...(this.waitingSince !== undefined && { waitedMs: Date.now() - this.waitingSince }), ...(this.claimedBefore && { again: true as const }),
+      ...(replacedLeaseIds !== undefined && { replacedLeaseIds }) });
     this.waitingSince = undefined;
     this.claimedBefore = true;
   }
@@ -605,9 +628,9 @@ export interface RackPlaceOptions {
   readonly unreachableWaitMs: number;
   /** Ends a wait, when its run is aborted */
   readonly signal?: AbortSignal;
-  /** What the work asks of a rack, given the most cores a rack that takes it
-   *  has; or why it cannot be a rack's */
-  readonly asks: (mostCores: number) => RackLeaseResources | RackReason;
+  /** What the work asks of a rack, given the most cores and the most memory a
+   *  rack that takes it has; or why it cannot be a rack's */
+  readonly asks: (mostCores: number, mostMemoryBytes: number) => RackLeaseResources | RackReason;
   /** Builds the environment's layers for a platform, once for each, and for
    *  each image of the work's tier a rack of the platform boots environments
    *  over */
@@ -748,6 +771,22 @@ export class RackFleet {
   }
 
   /**
+   * The most memory a rack that takes the work (and gives it a GPU, when it
+   * asks for one) has, in bytes; `Infinity` when none reports its resources
+   * or none is currently healthy.
+   * @returns The bytes
+   */
+  mostMemoryBytes(): number {
+    const racks = this.racks();
+    const candidates = this.verdict.gpu
+      ? racks.filter((rack) => rackGivesGpu(this.verdict.tier, rack.features) && (rackResources(rack)?.gpus ?? 1) >= 1)
+      : racks;
+    const pool = candidates.length > 0 ? candidates : racks;
+    if (pool.length === 0) return Infinity;
+    return Math.max(...pool.map((rack) => rackResources(rack)?.memoryBytes ?? Infinity));
+  }
+
+  /**
    * How many more leases asking this much the racks that take the work hold
    * in the latest snapshot, less the work already queued for them.
    * @param needs - What one lease asks
@@ -797,7 +836,7 @@ export class RackFleet {
       if (options.signal?.aborted) return { kind: 'aborted' };
     }
     if (absent !== null) return { kind: 'local', why: { reason: absent.reason } };
-    const asked = options.asks(Math.max(...this.racks().map((rack) => rackResources(rack)?.cores ?? Infinity)));
+    const asked = options.asks(Math.max(...this.racks().map((rack) => rackResources(rack)?.cores ?? Infinity)), this.mostMemoryBytes());
     if ('code' in asked) return { kind: 'local', why: { reason: asked.code, detail: asked } };
     const never = this.unheld(asked);
     if (never !== null) return { kind: 'local', why: never };
@@ -912,9 +951,9 @@ export interface RackAdmitOptions {
   readonly hostBound: boolean;
   /** Whether the work is a unit of a split task */
   readonly unit: boolean;
-  /** What the work asks of a rack, given its verdict and the most cores a
-   *  rack that takes it has; or why it cannot be a rack's */
-  readonly asks: (verdict: RackVerdict, mostCores: number) => RackLeaseResources | RackReason;
+  /** What the work asks of a rack, given its verdict, the most cores and the
+   *  most memory a rack that takes it has; or why it cannot be a rack's */
+  readonly asks: (verdict: RackVerdict, mostCores: number, mostMemoryBytes: number) => RackLeaseResources | RackReason;
   /** Told an environment's layers are being built for a rack's platform, and
    *  what the build came to */
   readonly onEnvironment?: (event: RackEnvironmentEvent) => void;
@@ -955,7 +994,7 @@ export async function admitWork(options: RackAdmitOptions): Promise<RackAdmissio
   if (options.hostBound) return { kind: 'local', why: { reason: 'host-process-settings' } };
   const fleet = new RackFleet(session, verdict, options.unit);
   const placed = await fleet.place({ rackOnly: delegation.rackOnly, unreachableWaitMs: delegation.unreachableWaitMs, signal,
-    asks: (mostCores) => options.asks(verdict, mostCores), ...(options.weigh !== undefined && { weigh: options.weigh }),
+    asks: (mostCores, mostMemoryBytes) => options.asks(verdict, mostCores, mostMemoryBytes), ...(options.weigh !== undefined && { weigh: options.weigh }),
     layers: async (envHash, platform, image) => {
       // The image's manifest, as the rack reported it: one the hub cannot
       // give is no image to build over, and the environment is built whole
@@ -975,6 +1014,9 @@ export type RackLeaseEnd =
   | { readonly kind: 'expired' }
   /** The work runs here instead, by the reason */
   | { readonly kind: 'local'; readonly reason: string }
+  /** The lease was cancelled before claim so its caller can submit a
+   *  replacement under tighter resources */
+  | { readonly kind: 'resubmit' }
   /** A rack completed the lease */
   | { readonly kind: 'completed'; readonly result: RackLeaseResult; readonly attempt: LeaseAttempt | null };
 
@@ -992,6 +1034,9 @@ export interface RackLeaseWatch {
   readonly unreachableWaitMs: number;
   /** The run's abort */
   readonly signal?: AbortSignal;
+  /** Cancels the lease while it is still unclaimed so its caller can queue a
+   *  replacement under tighter resources. Ignored once a rack claims it. */
+  readonly resubmit?: AbortSignal;
   /** Whether the work may run here now rather than wait for a claim */
   readonly canSpill: () => boolean;
   /**
@@ -1008,21 +1053,41 @@ export interface RackLeaseWatch {
   readonly unreachable: { since?: number };
 }
 
-/** Waits without abandoning a pending next() when a timer wins the race. */
-function wait(next: Promise<LeaseUpdate>, ms: number, signal?: AbortSignal): Promise<LeaseUpdate | 'tick' | 'abort'> {
+/** Waits without abandoning a pending next() when a timer or resubmit signal wins the race. */
+function wait(next: Promise<LeaseUpdate>, ms: number, signal?: AbortSignal, resubmit?: AbortSignal): Promise<LeaseUpdate | 'tick' | 'abort' | 'resubmit'> {
   if (signal?.aborted) return Promise.resolve('abort');
+  if (resubmit?.aborted) return Promise.resolve('resubmit');
   return new Promise((resolve, reject) => {
-    const finish = (value: LeaseUpdate | 'tick' | 'abort') => { clearTimeout(timer); signal?.removeEventListener('abort', abort); resolve(value); };
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      resubmit?.removeEventListener('abort', onResubmit);
+    };
+    const finish = (value: LeaseUpdate | 'tick' | 'abort' | 'resubmit') => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
     const abort = () => finish('abort');
+    const onResubmit = () => finish('resubmit');
     const timer = setTimeout(() => finish('tick'), Math.max(1, Math.min(ms, LONGEST_TIMER_MS)));
     signal?.addEventListener('abort', abort, { once: true });
-    next.then(finish, (error: unknown) => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(error); });
+    resubmit?.addEventListener('abort', onResubmit, { once: true });
+    next.then(finish, (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
   });
 }
 
 /**
  * Waits on a lease until it ends: a rack completes it, the work's deadline
- * passes, the run is aborted, or the work is to run here.
+ * passes, the run is aborted, the work is to run here, or an unclaimed lease
+ * is cancelled for resubmission.
  *
  * @remarks
  * A lease no rack claims within the policy's claim timeout is looked at
@@ -1050,10 +1115,37 @@ export async function awaitLease(handle: LeaseHandle, watch: RackLeaseWatch): Pr
   let next = handle.next();
   for (;;) {
     const until = claimed ? executionDeadline! : Math.min(claimDeadline, executionDeadline ?? Infinity);
-    const update = await wait(next, until - Date.now(), signal);
+    const update = await wait(next, until - Date.now(), signal, claimed || handle.attempt !== null ? undefined : watch.resubmit);
     if (update === 'abort') {
       await leaveLease(handle);
       return { kind: 'aborted', how: 'waiting' };
+    }
+    if (update === 'resubmit') {
+      await handle.cancel();
+      // Drain the handle so a completion that beat cancellation on the hub is
+      // never discarded, while a raced claim followed by cancellation is ignored.
+      let racedClaim: Extract<LeaseUpdate, { kind: 'claimed' }> | undefined;
+      for (;;) {
+        const left = (executionDeadline ?? Date.now() + claimWait) - Date.now();
+        const settled = await wait(next, Math.max(1, left), signal);
+        if (settled === 'abort') return { kind: 'aborted', how: 'waiting' };
+        if (settled === 'resubmit') return { kind: 'resubmit' };
+        if (settled === 'tick') {
+          if (executionDeadline !== undefined && Date.now() >= executionDeadline) return { kind: 'expired' };
+          return { kind: 'resubmit' };
+        }
+        if (settled.kind === 'completed') {
+          if (racedClaim !== undefined) watch.onClaimed(racedClaim);
+          return { kind: 'completed', result: settled.result, attempt: settled.attempt };
+        }
+        if (settled.kind === 'claimed') {
+          racedClaim = settled;
+          next = handle.next();
+          continue;
+        }
+        if (settled.kind === 'lost') return { kind: 'local', reason: `fallback:${settled.reason}` };
+        return { kind: 'resubmit' };
+      }
     }
     if (update === 'tick') {
       if (executionDeadline !== undefined && Date.now() >= executionDeadline) {

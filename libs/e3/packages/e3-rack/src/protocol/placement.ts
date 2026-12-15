@@ -32,7 +32,9 @@ export interface RackFetchCost {
 /**
  * Reports where one task body, split unit or function call runs, and what
  * happens to it on a rack:
- * - `placed` on a rack, when one claims its lease;
+ * - `placed` on a rack, when one claims its lease (with `replacedLeaseIds`
+ *   listing any unclaimed leases of the same work cancelled to resubmit under
+ *   tighter resources, so a placement board closes their waits too);
  * - `placed` locally, with why: never a rack's work (`reason` is why it is not
  *   eligible: `merges-local` for a split task's merge unit its policy keeps
  *   here, its pieces on a rack), or a rack's work that this machine runs after all (`spill`,
@@ -44,7 +46,8 @@ export interface RackFetchCost {
  *   environment it declares cannot go to a rack, `fetch-bound` when fetching
  *   its inputs would take longer than it last ran, with the `fetch` cost, or a
  *   `fallback:` with what went wrong, and the rack's `detail` when its result
- *   gave a reason); with the lease it leaves (`leaseId`) when it had one;
+ *   gave a reason); with the lease it leaves (`leaseId`) when it had one and
+ *   any unclaimed leases it replaced earlier (`replacedLeaseIds`);
  * - `retried`: a transfer of its lease failed a try and was given another;
  * - `waiting`: its lease is queued, and no rack has room for what it asks
  *   now. `rackLabel` is the rack with the most memory free, and `free` what
@@ -62,11 +65,11 @@ export interface RackFetchCost {
  * `taskName` is `fn:<name>`, as its rule and its lease name it.
  */
 export type RackPlacementEvent =
-  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; needs?: RackLeaseResources; waitedMs?: number; again?: true }
+  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; needs?: RackLeaseResources; waitedMs?: number; again?: true; replacedLeaseIds?: readonly string[] }
   | { kind: 'outgrew'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; capBytes: number; againBytes?: number }
   | { kind: 'stopped'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; peakBytes: number; againBytes: number }
   | { kind: 'waiting'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; needs: RackLeaseResources; free?: RackResources }
-  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'local'; reason: string; detail?: RackReason; fetch?: RackFetchCost; leaseId?: string }
+  | { kind: 'placed'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'local'; reason: string; detail?: RackReason; fetch?: RackFetchCost; leaseId?: string; replacedLeaseIds?: readonly string[] }
   | { kind: 'retried'; taskName: string; role: 'task' | 'unit' | 'call'; where: 'rack'; rackLabel: string; leaseId: string; retry: RackTransferRetry };
 
 /**

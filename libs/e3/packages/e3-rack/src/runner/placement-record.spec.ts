@@ -116,6 +116,13 @@ describe('the placement board', () => {
     const back = new RackPlacementBoard();
     back.add({ kind: 'placed', ...unit('scan'), where: 'local', reason: 'fetch-bound', fetch: { bytes: 1, fetchMs: 2, ranMs: 1, measured: true } }, AT);
     assert.deepEqual(tasksOf(back), [{ task: 'scan', where: variant('fell_back', { reason: 'fetch-bound' }), units: some({ rack: 0n, queued: 0n, fellBack: 1n }) }]);
+    // Replaced leases close their original waits when the replacement is claimed or falls back locally
+    const replaced = new RackPlacementBoard();
+    replaced.add(wait('r1'), AT);
+    replaced.add({ kind: 'placed', ...unit('forecast'), where: 'rack', rackLabel: 'rack-a', leaseId: 'r2', replacedLeaseIds: ['r1'] }, LATER);
+    replaced.add(wait('r3'), AT);
+    replaced.add({ kind: 'placed', ...unit('forecast'), where: 'local', reason: 'spill', replacedLeaseIds: ['r3'] }, LATER);
+    assert.deepEqual(tasksOf(replaced)[0]?.units, some({ rack: 1n, queued: 0n, fellBack: 1n }));
   });
 
   it('changes no entry for a cap\'s stop, a host\'s stop or a transfer\'s retry, and none for a call', () => {
