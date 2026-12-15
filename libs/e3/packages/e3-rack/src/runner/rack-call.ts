@@ -207,6 +207,7 @@ export function createRackCall(options: RackDelegationOptions): DetachedCallExec
         if (end.kind === 'aborted') { leavingRack = true; return aborted(); }
         if (end.kind === 'expired') { leavingRack = true; return timedOut(); }
         if (end.kind === 'local') return await runLocal(end.reason);
+        if (end.kind === 'resubmit') continue leases;
         const result = end.result;
         // What the rack said of the lease beyond its outcome, and how the call
         // runs here by it

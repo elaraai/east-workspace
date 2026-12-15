@@ -23,7 +23,7 @@
 import { variant } from '@elaraai/east';
 import type { ExecutionOwner, ExecutionStatus, PartitionProgress, StopReason } from '@elaraai/e3-types';
 import type { StorageBackend } from '../storage/interfaces.js';
-import type { ExecutionLiveness, RunningExecution, SplitScope, UnitRequeue } from './interfaces.js';
+import type { ExecutionLiveness, ExpectedPeakWatch, RunningExecution, SplitScope, UnitRequeue } from './interfaces.js';
 
 /**
  * Options for task execution.
@@ -65,6 +65,10 @@ export interface ExecuteOptions {
    *  reserves it, and is not capped by it, as a unit with nothing measured is
    *  not. Runtime-only. */
   expectedPeakGuessed?: boolean;
+  /** Live view of the split stage's expected peak memory for units already
+   *  queued ({@link ExpectedPeakWatch}): lets the runner update a waiting
+   *  unit's reservation when an earlier unit of the stage settles. Runtime-only. */
+  expectedPeakWatch?: ExpectedPeakWatch;
   /**
    * How each stage of a split task starts (default `measure`):
    * - `measure`: one unit alone, and the rest once it has settled, each

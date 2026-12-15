@@ -22,6 +22,7 @@ import {
   parseMemory,
   resolveBudget,
   unitThreads,
+  type BudgetWaiter,
   type Grant,
   type WatchedRunner,
 } from './budget.js';
@@ -241,6 +242,58 @@ describe('Budget', () => {
       assert.throws(() => new Budget({ cores: 1, memory }), RangeError);
     }
     await assert.rejects(new Budget({ cores: 1, memory: GiB }).acquire({ memory: -1 }), RangeError);
+  });
+
+  it('re-admits queued waiters immediately when updateMemory lowers their reservation', async () => {
+    const budget = new Budget({ cores: 4, memory: 100 });
+    const held = await budget.acquire({ memory: 60 });
+    const order: string[] = [];
+    let w1: BudgetWaiter | undefined;
+    let w2: BudgetWaiter | undefined;
+    // b asks 60 (does not fit beside 60); c asks 150 (larger than the whole budget, needs alone).
+    const b = budget.acquire({ memory: 60, onQueued: (w) => { w1 = w; } }).then((grant) => { order.push('b'); return grant; });
+    const c = budget.acquire({ memory: 150, onQueued: (w) => { w2 = w; } }).then((grant) => { order.push('c'); return grant; });
+    await settle();
+    assert.ok(w1 !== undefined && w2 !== undefined, 'both queued waiters received handles');
+    assert.deepEqual(order, []);
+    assert.equal(budget.queued, 2);
+
+    // Invalid updates are rejected while still queued.
+    assert.throws(() => w1!.updateMemory(-1), RangeError);
+    assert.throws(() => w1!.updateMemory(NaN), RangeError);
+    assert.throws(() => w1!.updateMemory(Infinity), RangeError);
+
+    // Lowering b from 60 -> 20 and c from 150 -> 15 lets both fit alongside held (60 + 20 + 15 = 95 <= 100).
+    assert.equal(w1!.updateMemory(20), true);
+    assert.equal(w2!.updateMemory(15), true);
+    const [bGrant, cGrant] = await Promise.all([b, c]);
+    assert.deepEqual(order, ['b', 'c']);
+    assert.equal(bGrant.memory, 20);
+    assert.equal(cGrant.memory, 15);
+    assert.equal(cGrant.alone, false);
+    assert.equal(budget.reserved, 95);
+    assert.equal(budget.inFlight, 3);
+    assert.equal(budget.queued, 0);
+
+    // Once granted, further updates return false and leave the grant untouched.
+    assert.equal(w1!.updateMemory(5), false);
+    assert.equal(bGrant.memory, 20);
+
+    // Once aborted, updateMemory also returns false.
+    const abort = new AbortController();
+    let w3: BudgetWaiter | undefined;
+    const d = budget.acquire({ memory: 50, signal: abort.signal, onQueued: (w) => { w3 = w; } });
+    await settle();
+    assert.ok(w3 !== undefined);
+    abort.abort();
+    await assert.rejects(d, { name: 'AbortError' });
+    assert.equal(w3!.updateMemory(1), false);
+
+    held.release();
+    bGrant.release();
+    cGrant.release();
+    assert.equal(budget.inFlight, 0);
+    assert.equal(budget.reserved, 0);
   });
 });
 

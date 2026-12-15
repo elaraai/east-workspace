@@ -120,6 +120,7 @@ export type {
   TaskRunner,
   RunningExecution,
   ExecutionLiveness,
+  ExpectedPeakWatch,
   MergeParts,
   SplitUnit,
   SplitScope,

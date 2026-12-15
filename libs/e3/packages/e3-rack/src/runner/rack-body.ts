@@ -4,53 +4,172 @@
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
-import { ExecutionAttempt, touchReachable, unitCap, uuidv7, type ExecutionResult, type TaskBodyExecutor, type TaskBodyRequest } from '@elaraai/e3-core';
+import { ExecutionAttempt, touchReachable, unitCap, uuidv7, type ExecutionResult, type ExpectedPeakWatch, type TaskBodyExecutor, type TaskBodyRequest } from '@elaraai/e3-core';
 import type { LeaseHandle } from '../client/session.js';
 import { recordClosure, stagedObjects, taskClosure } from '../lease/closure.js';
 import { RACK_LEASE_VERSION, describeRackPhases, leaseReserve, readRackPhases, type RackLeaseEvent, type RackLeaseResources, type RackLeaseScope,
   type RackReason } from '../protocol/task-envelope.js';
 import { splitUnitToWire } from '../runner-event.js';
 import type { RackFetchCost } from '../protocol/placement.js';
+import { RACK_SIZES } from '../routing/policy.js';
 import { rackRanMs, weighFetch, type RackRunKind } from './fetch-cost.js';
 import type { SnapshotRack } from './capacity.js';
 import { ADMISSION_RETRY_MS, MAX_ADMISSION_RETRIES, RackPlacementReport, admissionRetryPauseMs, admitWork, awaitLease, fallbackReason, fitsHere, hereMs, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback, transferFailed, transientNoRoom,
-  wholeResources, type LocalReason, type RackDelegationOptions, type RackVerdict } from './rack-lease.js';
+  wholeResources, type LocalReason, type RackDelegationOptions, type RackLeaseEnd, type RackVerdict } from './rack-lease.js';
+
+/**
+ * Bounds how many leases of a split stage are submitted at its initial guessed
+ * estimate before the first unit measures the stage's real peak.
+ *
+ * Units within the current rack room (at least one) submit immediately; excess
+ * units wait here instead of flooding the hub queue with stale oversized leases,
+ * waking at once when the stage's estimate settles (`!watch.guessed()`), when a
+ * guessed unit completes or leaves, when local spill becomes possible, or when
+ * rack room grows.
+ */
+class GuessedStageGate {
+  private submitted = 0;
+  private peakLimit = 1;
+  private readonly waiters: Array<{
+    readonly tryEnter: (allowSpill: boolean) => 'guessed' | 'measured' | 'spill' | null;
+    readonly resolve: (outcome: 'guessed' | 'measured' | 'spill' | 'aborted') => void;
+    readonly onAbort: () => void;
+  }> = [];
+  private unsub: (() => void) | undefined;
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(private readonly watch: ExpectedPeakWatch) {}
+
+  private ensureActive(): void {
+    if (this.unsub === undefined) {
+      this.unsub = this.watch.subscribe(() => { this.drain(); });
+    }
+    if (this.timer === undefined && this.waiters.length > 0) {
+      this.timer = setInterval(() => { this.drain(); }, 500);
+      this.timer.unref();
+    }
+  }
+
+  private cleanup(): void {
+    if (this.waiters.length === 0) {
+      if (this.timer !== undefined) { clearInterval(this.timer); this.timer = undefined; }
+      if (this.submitted === 0 && this.unsub !== undefined) { this.unsub(); this.unsub = undefined; }
+    }
+  }
+
+  private drain(): void {
+    // Release at most one spill probe per drain tick so waiting units do not
+    // stampede past localIdle() in a single synchronous turn.
+    let spilledInTick = false;
+    for (let i = 0; i < this.waiters.length; ) {
+      const waiter = this.waiters[i]!;
+      const outcome = waiter.tryEnter(!spilledInTick);
+      if (outcome !== null) {
+        if (outcome === 'spill') spilledInTick = true;
+        this.waiters.splice(i, 1);
+        waiter.resolve(outcome);
+      } else {
+        i++;
+      }
+    }
+    this.cleanup();
+  }
+
+  enter(room: () => number, canSpill: () => boolean, signal?: AbortSignal): Promise<'guessed' | 'measured' | 'spill' | 'aborted'> {
+    if (signal?.aborted) return Promise.resolve('aborted');
+    const tryEnter = (allowSpill: boolean): 'guessed' | 'measured' | 'spill' | null => {
+      if (!this.watch.guessed()) return 'measured';
+      const available = room();
+      if (available <= 0 && allowSpill && canSpill()) return 'spill';
+      const limit = Math.max(this.peakLimit, available);
+      this.peakLimit = limit;
+      if (this.submitted < limit) {
+        this.submitted++;
+        this.ensureActive();
+        return 'guessed';
+      }
+      return null;
+    };
+    const immediate = tryEnter(true);
+    if (immediate !== null) return Promise.resolve(immediate);
+    return new Promise((resolve) => {
+      const finish = (outcome: 'guessed' | 'measured' | 'spill' | 'aborted') => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(outcome);
+      };
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(entry);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        this.cleanup();
+        finish('aborted');
+      };
+      const entry = { tryEnter, resolve: finish, onAbort };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(entry);
+      this.ensureActive();
+    });
+  }
+
+  release(): void {
+    if (this.submitted > 0) this.submitted--;
+    this.drain();
+  }
+}
+
+const guessedStageGates = new WeakMap<ExpectedPeakWatch, GuessedStageGate>();
+
+function guessedGateFor(watch: ExpectedPeakWatch): GuessedStageGate {
+  let gate = guessedStageGates.get(watch);
+  if (gate === undefined) {
+    gate = new GuessedStageGate(watch);
+    guessedStageGates.set(watch, gate);
+  }
+  return gate;
+}
 
 /**
  * What a body's lease asks of a rack, and what the rack books for it.
  *
  * @remarks
  * A unit of a split task takes one core, reserves what it expects to need,
- * and is capped where e3-core caps a local unit that expects the same peak
- * (`unitCap`): half as much again. What it expects is its stage's measured
- * peak, the task's previous peak, or, the first time the task runs, e3-core's
- * estimate of the largest piece (the runner's own memory and what the piece
- * holds of its rows), which a local unit reserves too: so a rack holds as
- * many units as a local run of its memory would, and a first run is as wide
- * as a later one. Only a unit that expects nothing at all is given its rule's
- * memory limit, else its size's memory, as its reservation and its cap. A
- * whole task asks what whole work does ({@link wholeResources}).
+ * and is capped where e3-core caps a local unit that expects the same measured
+ * peak (`unitCap`): half as much again. When what it expects is a first-run
+ * guess (`expectedPeakGuessed`), its reservation stays at the estimate so a
+ * rack admits as many units as a local run of its memory would, while its cap
+ * opens to its rule's ceiling (its memory limit, else its compute size's
+ * memory, clamped to the largest rack that can take it and never below
+ * `unitCap` of the reservation): matching a local run where guessed units run
+ * uncapped under the host guard, so underestimated first-run tasks do not hit
+ * repeated `outgrew-cap` retries before the first unit measures the real peak.
+ * Only a unit that expects nothing at all is given its rule's memory limit,
+ * else its size's memory, as its reservation and its cap. A whole task asks
+ * what whole work does ({@link wholeResources}).
  *
  * @param request - The task body or unit
  * @param verdict - Its rule's size, memory limit and GPU
  * @param mostCores - The most cores a rack that could take the work has; no
  *   bound unless given
+ * @param mostMemoryBytes - The most memory a rack that could take the work
+ *   has, in bytes; no bound unless given
  * @returns The resources, or the reason the work cannot be a rack's: the cap
  *   a unit needs is more than its rule's memory limit
  */
 export function leaseResources(request: Pick<TaskBodyRequest, 'unit' | 'options'>, verdict: RackVerdict,
-  mostCores = Infinity): RackLeaseResources | RackReason {
+  mostCores = Infinity, mostMemoryBytes = Infinity): RackLeaseResources | RackReason {
   if (request.unit === undefined) return wholeResources(verdict, mostCores);
   const expected = request.options.expectedPeakBytes;
   if (expected === undefined || expected <= 0) return { ...wholeResources(verdict), kind: 'unit', cores: 1 };
-  return unitResources(expected, verdict);
+  return unitResources(expected, verdict, request.options.expectedPeakGuessed === true, mostMemoryBytes);
 }
 
-/** A unit that reserves `reserve` bytes, capped at `unitCap` of it; or the
- *  reason it cannot be a rack's: that cap passes its rule's memory limit. */
-function unitResources(reserve: number, verdict: RackVerdict): RackLeaseResources | RackReason {
-  const cap = unitCap(reserve);
-  if (verdict.memoryLimit !== null && cap > verdict.memoryLimit) return { code: 'memory-limit-exceeded', needsBytes: cap, limitBytes: verdict.memoryLimit };
+/** A unit that reserves `reserve` bytes, capped at `unitCap` when measured or
+ *  at its rule's ceiling (clamped to `mostMemoryBytes`) when guessed; or the
+ *  reason it cannot be a rack's: `unitCap(reserve)` passes its rule's limit. */
+function unitResources(reserve: number, verdict: RackVerdict, guessed = false, mostMemoryBytes = Infinity): RackLeaseResources | RackReason {
+  const minCap = unitCap(reserve);
+  if (verdict.memoryLimit !== null && minCap > verdict.memoryLimit) return { code: 'memory-limit-exceeded', needsBytes: minCap, limitBytes: verdict.memoryLimit };
+  const ceiling = Math.min(verdict.memoryLimit ?? RACK_SIZES[verdict.size].memoryBytes, mostMemoryBytes);
+  const cap = guessed ? Math.max(minCap, ceiling) : minCap;
   return { kind: 'unit', cores: 1, memoryBytes: cap, reserveBytes: reserve, gpu: verdict.gpu };
 }
 
@@ -112,15 +231,34 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     let leasedBefore = false;
     let untee: (() => void) | undefined;
     let leavingRack = false;
+    const watch = request.unit !== undefined ? request.options.expectedPeakWatch : undefined;
+    const gate = watch !== undefined ? guessedGateFor(watch) : undefined;
+    let heldGuessedSlot = false;
+    const releaseGate = () => {
+      if (!heldGuessedSlot) return;
+      heldGuessedSlot = false;
+      gate?.release();
+    };
+    const liveExpectedBytes = (): number | undefined => watch !== undefined ? watch.current() : request.options.expectedPeakBytes;
+    const liveExpectedGuessed = (): boolean => watch !== undefined ? watch.guessed() : request.options.expectedPeakGuessed === true;
+    const computeResources = (v: RackVerdict, mostCores: number, mostMemoryBytes: number): { readonly resources: RackLeaseResources | RackReason; readonly guessed: boolean } => {
+      if (request.unit === undefined) return { resources: wholeResources(v, mostCores), guessed: false };
+      const expected = liveExpectedBytes();
+      if (expected === undefined || expected <= 0) return { resources: { ...wholeResources(v), kind: 'unit', cores: 1 }, guessed: false };
+      const guessed = liveExpectedGuessed();
+      return { resources: unitResources(expected, v, guessed, mostMemoryBytes), guessed };
+    };
     const freshIds = () => ({ inHash: request.ids.inHash, executionId: uuidv7(), startTime: Date.now() });
     const stop = (kind: 'cancelled' | 'error', cause: string) => {
       leavingRack = true;
+      releaseGate();
       return new ExecutionAttempt(request.storage, request.repo, request.taskHash, request.inputHashes, freshIds(), request.unit !== undefined && !request.unit.own).recordStopped(kind, cause);
     };
     // A rack's result that gives its reason is placed by it: the reason's
     // code, and its cause or detail, are what the run prints.
     const runLocal = async (reason: string, detail?: RackReason, said?: string, fetch?: RackFetchCost): Promise<ExecutionResult> => {
       leavingRack = true;
+      releaseGate();
       await leaveLease(handle);
       const ids = !leasedBefore && handle === undefined ? request.ids : freshIds();
       report.local(reason, detail, fetch, handle?.leaseId);
@@ -160,7 +298,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       const { budget } = request.options;
       // What it expects to need — a unit's reservation, a task's previous
       // peak — not what its size books on a rack
-      if (!fitsHere({ gpu: asked.gpu, expectedBytes: request.options.expectedPeakBytes ?? 0 }, budget)) return null;
+      if (!fitsHere({ gpu: asked.gpu, expectedBytes: liveExpectedBytes() ?? 0 }, budget)) return null;
       const ranMs = await delegation.runTimes.ranMs(request.storage, request.repo, request.taskHash, request.ids.inHash, kind);
       if (ranMs === null) return null;
       // A closure that does not read is no verdict here: its lease says so
@@ -175,9 +313,14 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     // settings its runner was configured with stay on the standard body, and
     // a unit whose cap would pass its rule's limit is not a rack's: a unit is
     // pure, and runs under the local budget instead.
+    let resourcesGuessed = false;
     const admitted = await admitWork({ session, delegation, signal, storage: request.storage, repo: request.repo, unit: request.unit !== undefined,
       judge: () => delegation.evaluator.evaluate(request), hostBound: hostBound(request.options, request.options.extraEnv),
-      asks: (verdict, mostCores) => leaseResources(request, verdict, mostCores), onEnvironment: options.onEnvironment,
+      asks: (verdict, mostCores, mostMemoryBytes) => {
+        const computed = computeResources(verdict, mostCores, mostMemoryBytes);
+        resourcesGuessed = computed.guessed;
+        return computed.resources;
+      }, onEnvironment: options.onEnvironment,
       ...(delegation.weighsFetch && { weigh }) });
     // A run aborted while its work waited for a rack, or for its
     // environment's layers, starts nothing here either
@@ -186,8 +329,9 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     const { verdict, fleet } = admitted;
     // What the lease asks: a unit its cap stopped asks more of its next lease.
     let resources: RackLeaseResources = admitted.resources;
+    let resizedByAttempt = false;
     // Work that requires a GPU stays queued on the rack rather than spilling to local CPU.
-    const canSpill = () => !resources.gpu && delegation.spills(request.options.budget, request.options.expectedPeakBytes ?? 0);
+    const canSpill = () => !resources.gpu && delegation.spills(request.options.budget, request.unit !== undefined ? leaseReserve(resources) : (liveExpectedBytes() ?? 0));
     // Under rack-only, work whose transfer failed is leased once more.
     let leasedAgain = false;
     // Bounded retries when a rack refuses pre-admission because room became occupied while a poll waited.
@@ -207,17 +351,46 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       // unit its cap stopped is leased again asking for more.
       leases: for (;;) {
       handle = undefined;
+      if (signal?.aborted) return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
+      // Re-read the stage's live estimate before gating or submitting, so a
+      // unit that settled during admitWork, closure(), gate wait, resubmit, or
+      // retry immediately tightens resources before any new lease is submitted.
+      if (watch !== undefined && !resizedByAttempt) {
+        const refreshed = computeResources(verdict, Infinity, fleet.mostMemoryBytes());
+        if (!refreshed.guessed) releaseGate();
+        if ('code' in refreshed.resources) return await runLocal(refreshed.resources.code, refreshed.resources);
+        const nowhere = fleet.unheld(refreshed.resources);
+        if (nowhere !== null) return await runLocal(nowhere.reason, nowhere.detail);
+        resources = refreshed.resources;
+        resourcesGuessed = refreshed.guessed;
+      }
+      // Pace excess units of a first-run guessed stage until the first unit
+      // settles and establishes the stage's real peak.
+      if (gate !== undefined && !resizedByAttempt && resourcesGuessed && !heldGuessedSlot) {
+        const entry = await gate.enter(() => fleet.room(resources), canSpill, signal);
+        if (entry === 'aborted') return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
+        if (entry === 'guessed') {
+          heldGuessedSlot = true;
+          continue leases;
+        }
+        if (entry === 'measured') continue leases;
+        // entry === 'spill': proceed straight into attach-or-spill; never fall
+        // through into an un-gated guessed createLease if room or spill changed.
+        if (!liveExpectedGuessed() || fleet.room(resources) > 0 || !canSpill()) continue leases;
+      }
       const scope = leaseScope();
+      const liveExpected = liveExpectedBytes();
+      const expectedForRunner = request.unit !== undefined && liveExpected !== undefined && liveExpected > 0 ? leaseReserve(resources) : liveExpected;
       const common = { launchId: uuidv7(), repo: session.repoAlias, timeoutMs,
         taskHash: request.taskHash, force: true, verbose: request.options.verbose === true,
-        ...(request.options.expectedPeakBytes !== undefined && { expectedPeakBytes: request.options.expectedPeakBytes }) };
+        ...(expectedForRunner !== undefined && { expectedPeakBytes: expectedForRunner }) };
       const event: RackLeaseEvent = { version: RACK_LEASE_VERSION,
         runnerEvent: request.unit === undefined ? { ...common, mode: 'task', inputHashes: request.inputHashes }
           : { ...common, mode: 'unit', unit: splitUnitToWire(request.unit) },
         workspace: options.workspace, taskName, e3Version: session.e3Version, closure: admits, resources,
         ...(verdict.environment !== null && { environment: verdict.environment }), ...(scope !== undefined && { scope }) };
-      if (signal?.aborted) return await stop('cancelled', 'cancelled: e3 did not start the rack execution because the run was aborted');
       const needs = resources;
+      const needsGuessed = resourcesGuessed;
       submittedAt = Date.now();
       claimedAt = undefined;
       const submitted = await fleet.submit({ eventJson: JSON.stringify(event), tier: verdict.tier, computeSize: verdict.size }, needs,
@@ -227,18 +400,41 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
       leasedBefore = true;
       report.queued(submitted);
       const leaseId = handle.leaseId;
-      const end = await awaitLease(handle, { session, fleet, policy, rackOnly, unreachableWaitMs, signal, canSpill,
-        deadline: { afterClaimMs: timeoutMs }, unreachable,
-        onClaimed: (claim) => {
-          untee?.();
-          untee = claim.attempt === null ? undefined : session.onLog(claim.attempt.executionId, (stream, text) => {
-            if (stream === 'stdout') request.options.onStdout?.(text); else request.options.onStderr?.(text);
-          });
-          // A claim after the first is the same work leased again, which a
-          // run counts once
-          report.claimed(claim.rackLabel, leaseId, needs);
-          claimedAt = Date.now();
-        } });
+      const shouldResubmit = (): boolean => {
+        const next = computeResources(verdict, Infinity, fleet.mostMemoryBytes());
+        if ('code' in next.resources) return true;
+        if (leaseReserve(next.resources) <= leaseReserve(needs) / 2) return true;
+        if (needsGuessed && !next.guessed && (next.resources.memoryBytes <= needs.memoryBytes / 2 || leaseReserve(next.resources) >= leaseReserve(needs) * 2)) return true;
+        return false;
+      };
+      const resubmit = watch !== undefined && !resizedByAttempt ? new AbortController() : undefined;
+      const unsubWatch = resubmit === undefined ? undefined : watch!.subscribe(() => {
+        if (shouldResubmit()) resubmit.abort();
+      });
+      let end: RackLeaseEnd;
+      try {
+        if (resubmit !== undefined && shouldResubmit()) resubmit.abort();
+        end = await awaitLease(handle, { session, fleet, policy, rackOnly, unreachableWaitMs, signal, canSpill,
+          deadline: { afterClaimMs: timeoutMs }, unreachable,
+          ...(resubmit !== undefined && { resubmit: resubmit.signal }),
+          onClaimed: (claim) => {
+            untee?.();
+            untee = claim.attempt === null ? undefined : session.onLog(claim.attempt.executionId, (stream, text) => {
+              if (stream === 'stdout') request.options.onStdout?.(text); else request.options.onStderr?.(text);
+            });
+            // A claim after the first is the same work leased again, which a
+            // run counts once
+            report.claimed(claim.rackLabel, leaseId, needs);
+            claimedAt = Date.now();
+          } });
+      } finally {
+        unsubWatch?.();
+      }
+      if (end.kind === 'resubmit') {
+        report.replaced(leaseId);
+        handle = undefined;
+        continue leases;
+      }
       if (end.kind === 'aborted') {
         return await stop('cancelled', end.how === 'left' ? 'cancelled: e3 left the rack execution because the run was aborted'
           : 'cancelled: e3 stopped waiting for the rack execution because the run was aborted');
@@ -270,6 +466,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
           request.options.onRequeued?.({ reason: 'cap', peak: cap, reserves: cap });
           report.outgrew(leaseId, cap, again);
           untee?.(); untee = undefined;
+          releaseGate();
           if (verdict.memoryLimit !== null && again > verdict.memoryLimit) {
             return await runLocal('memory-limit-exceeded', { code: 'memory-limit-exceeded', needsBytes: again, limitBytes: verdict.memoryLimit });
           }
@@ -278,6 +475,8 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
           const nowhere = fleet.unheld(larger);
           if (nowhere !== null) return await runLocal(nowhere.reason, nowhere.detail);
           resources = larger;
+          resourcesGuessed = false;
+          resizedByAttempt = true;
           continue leases;
         }
         // A whole task e3 does not run again: its cap stopped it, and that
@@ -298,10 +497,13 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
         request.options.onRequeued?.({ reason: 'budget', peak: reason.peakBytes ?? reached, reserves: reached });
         report.stopped(leaseId, reason.peakBytes ?? reached, reached);
         untee?.(); untee = undefined;
+        releaseGate();
         if ('code' in again) return await runLocal(again.code, again);
         const nowhere = fleet.unheld(again);
         if (nowhere !== null) return await runLocal(nowhere.reason, nowhere.detail);
         resources = again;
+        resourcesGuessed = false;
+        resizedByAttempt = true;
         continue leases;
       }
       if (result.cancelled === true) {
@@ -366,7 +568,7 @@ export function createRackBody(options: RackDelegationOptions): TaskBodyExecutor
     } catch (error) {
       if (leavingRack) throw error;
       return await runLocal(thrownFallback(error));
-    } finally { untee?.(); }
+    } finally { untee?.(); releaseGate(); }
   };
   // Every unit runs where something stops it when it outgrows its share
   return Object.assign(body, { stopsUnits: true });

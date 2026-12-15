@@ -17,8 +17,8 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
-  ArrayType, BooleanType, DictType, IntegerType, SetType, StringType, StructType,
-  East, SortedMap, SortedSet, compareFor, equalFor, parseFor, some, variant,
+  ArrayType, BooleanType, DictType, FunctionType, IntegerType, SetType, StringType, StructType,
+  East, SortedMap, SortedSet, compareFor, equalFor, linkImports, parseFor, some, variant,
   type EastType,
 } from '@elaraai/east';
 import e3, { type TaskDef } from '@elaraai/e3';
@@ -756,6 +756,59 @@ describe('a task split into pieces', () => {
       });
       assert.deepEqual(inputReads(program.toIR().ir, 5), ['keyed', 'keyed', 'keyed', 'keyed', 'whole']);
     });
+
+    it('follows East.importFunction, immutable Let-bound helpers, nested helpers, immutable aliases, inline callees, and lexical shadowing', () => {
+      // Real East.importFunction linked with linkImports: helper scans param 0 and keys into param 1.
+      const importedBody = East.function([Rows, Rows], IntegerType, ($, scanned, keyed) => {
+        const total = $.let(0n);
+        $.for(scanned, ($, value, key) => {
+          $.assign(total, total.add(value).add(keyed.get(key, ($) => 0n)));
+        });
+        return total;
+      });
+      const manifest = East.exportFunctions('helpers', '1.0.0', { importedBody });
+      const imported = East.importFunction('helpers', 'importedBody', FunctionType([Rows, Rows], IntegerType));
+      const caller = East.function([Rows, Rows], IntegerType, ($, a, b) => imported(a, b));
+      const linked = linkImports(caller.toIR(), [manifest]);
+      assert.equal(linked.ir.type, 'Function');
+      assert.deepEqual(inputReads(linked.ir, 2), ['scan', 'keyed']);
+
+      // Nested immutable Let-bound helpers, immutable alias, mutable alias, inline callee, and shadowed parameter.
+      const program = East.function([Rows, Rows, Rows, Rows, Rows], IntegerType, ($, a, b, c, d, e) => {
+        const inner = $.const(East.function([Rows, Rows], IntegerType, ($, keyed, scanned) => {
+          const sum = $.let(0n);
+          $.for(scanned, ($, value, key) => {
+            $.assign(sum, sum.add(value).add(keyed.get(key, ($) => 0n)));
+          });
+          return sum;
+        }));
+        // Outer swaps arguments into inner; also defines an inner parameter shadowing an unrelated read.
+        const outer = $.const(East.function([Rows, Rows], IntegerType, ($, x, y) => inner(y, x)));
+        const constAlias = $.const(c);
+        const mutAlias = $.let(d);
+        const total = $.let(outer(a, b));
+        $.for(constAlias, ($, value) => {
+          $.assign(total, total.add(value));
+        });
+        $.for(mutAlias, ($, value) => {
+          $.assign(total, total.add(value));
+        });
+        // Inline Function callee called directly.
+        const inlineFn = East.function([Rows], IntegerType, ($, rows) => {
+          const acc = $.let(0n);
+          $.for(rows, ($, value) => { $.assign(acc, acc.add(value)); });
+          return acc;
+        });
+        $.assign(total, total.add(inlineFn(e)));
+        // Parameter of a helper that maps a fresh non-input dict does not taint `a`.
+        const shadowHelper = $.const(East.function([Rows], IntegerType, ($, a) => a.map(($, v) => v).size()));
+        $.assign(total, total.add(shadowHelper(d)));
+        return total;
+      });
+      // a -> scan (via outer -> inner), b -> keyed (via outer -> inner), c -> scan (via immutable const alias),
+      // d -> whole (mutable alias + mapped in shadowHelper), e -> scan (inline callee).
+      assert.deepEqual(inputReads(program.toIR().ir, 5), ['scan', 'keyed', 'scan', 'whole', 'scan']);
+    });
   });
 
   describe('a stage that starts with an estimate (#1109)', () => {
@@ -902,6 +955,142 @@ describe('a task split into pieces', () => {
       assert.ok(requeues.length >= 1, 'a unit past the budget was stopped and run again');
       assert.ok(requeues.every((requeue) => requeue.reason === 'budget' && requeue.reserves >= 600 * MiB), JSON.stringify(requeues));
       assert.equal(budget.inFlight, 0);
+    });
+
+    it('scales heterogeneous-row pieces from stored bytes rather than multiplying row count by sampled row weight', async () => {
+      // Huge rows in the first, middle and last segments (~4 KiB each, few rows/segment)
+      // alongside pieces of thousands of tiny rows (~10 B each).
+      const TextRows = DictType(IntegerType, StringType);
+      const textInput = e3.input('text_rows', TextRows);
+
+      // Deterministic pseudo-random printable ASCII so compression ratios stay realistic.
+      let seed = 0x12345678;
+      const randomText = (len: number): string => {
+        let out = '';
+        for (let i = 0; i < len; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          out += String.fromCharCode(33 + (seed % 90));
+        }
+        return out;
+      };
+      const entries: [bigint, string][] = [];
+      let key = 0n;
+      // Huge rows (~4 KiB each) at the start (sampled segment 0).
+      for (let i = 0; i < 16; i++) entries.push([key++, randomText(4096)]);
+      // Thousands of tiny rows (~10 B each) spanning pure tiny-row segments.
+      for (let i = 0; i < 8000; i++) entries.push([key++, `v${i}`]);
+      // Huge rows (~4 KiB each) in the middle (sampled middle segment).
+      for (let i = 0; i < 32; i++) entries.push([key++, randomText(4096)]);
+      // Thousands more tiny rows.
+      for (let i = 0; i < 8000; i++) entries.push([key++, `w${i}`]);
+      // Huge rows (~4 KiB each) at the end (sampled last segment).
+      for (let i = 0; i < 16; i++) entries.push([key++, randomText(4096)]);
+
+      const dataset = new SortedMap(entries, compareFor(IntegerType));
+      const inputHash = await datasetWrite(storage, repo, dataset, TextRows);
+
+      // Whole-read task: under the old elementCount * meanRowWeight formula, a piece
+      // of ~1500+ tiny rows * ~4 KiB/row would exceed 6 MiB on top of the 128 MiB base.
+      const wholeTaskHash = await deploy(e3.streamTask('hetero_whole', {
+        inputs: [e3.partition(textInput)],
+        output: e3.output.dict(IntegerType, IntegerType),
+      }, ($, rows, emit) => {
+        $.for(rows.map(($, s) => s.length()), ($, len, k) => { $(emit(k, len)); });
+      }));
+      const wholeTask = decodeTaskObject(await storage.objects.read(repo, wholeTaskHash));
+      const wholeSplit = await SplitTask.open(storage, repo, wholeTaskHash, wholeTask, [inputHash],
+        { inHash: inputsHash([inputHash]), executionId: uuidv7(), startTime: Date.now() }, { firstWave: 'estimate' }, null, null);
+      assert.ok(wholeSplit instanceof SplitTask);
+      const pieces = await Promise.all(wholeSplit.stage.units.map((unit) => DatasetSegments.open(storage, repo, unit.inputs[0]!)));
+      assert.ok(pieces.length >= 4, `expected multiple heterogeneous pieces, got ${pieces.length}`);
+      const maxPieceRows = Math.max(...pieces.map((p) => p.elementCount));
+      const maxPieceBytes = Math.max(...pieces.map((p) => p.bytes));
+      const baseOverhead = 128 * 2 ** 20;
+      const wholeDataEstimate = wholeSplit.stagePeak! - baseOverhead;
+      // Old rowWeight * maxPieceRows would be > maxPieceRows * 2000 (several MiB);
+      // scaling by storedBytes keeps it proportional to maxPieceBytes (well under 10x stored).
+      assert.ok(maxPieceRows >= 500, `expected a piece with many tiny rows, got ${maxPieceRows}`);
+      assert.ok(wholeDataEstimate > 0 && wholeDataEstimate < maxPieceBytes * 10,
+        `whole data estimate ${wholeDataEstimate} should track max piece stored bytes ${maxPieceBytes} without row-weight inflation (maxPieceRows=${maxPieceRows})`);
+      assert.ok(wholeDataEstimate * 3 < maxPieceRows * 4096,
+        `whole data estimate ${wholeDataEstimate} should avoid 3x+ row-weight skew vs ${maxPieceRows * 4096}`);
+      await wholeSplit.cancel();
+
+      // Scan-read task through an immutable helper: bounded by the 2-segment scan window.
+      const scanTaskHash = await deploy(e3.streamTask('hetero_scan_helper', {
+        inputs: [e3.partition(textInput)],
+        output: e3.output.dict(IntegerType, IntegerType),
+      }, ($, rows, emit) => {
+        const helper = $.const(East.function([TextRows], IntegerType, ($, inputRows) => {
+          const total = $.let(0n);
+          $.for(inputRows, ($, text) => { $.assign(total, total.add(text.length())); });
+          return total;
+        }));
+        $(emit(0n, helper(rows)));
+      }));
+      const scanTask = decodeTaskObject(await storage.objects.read(repo, scanTaskHash));
+      const scanSplit = await SplitTask.open(storage, repo, scanTaskHash, scanTask, [inputHash],
+        { inHash: inputsHash([inputHash]), executionId: uuidv7(), startTime: Date.now() }, { firstWave: 'estimate' }, null, null);
+      assert.ok(scanSplit instanceof SplitTask);
+      const scanDataEstimate = scanSplit.stagePeak! - baseOverhead;
+      assert.ok(scanDataEstimate > 0 && scanDataEstimate <= wholeDataEstimate,
+        `scan helper data estimate ${scanDataEstimate} should not exceed whole estimate ${wholeDataEstimate}`);
+      await scanSplit.cancel();
+    });
+
+    it('immediately admits queued pieces at the measured stagePeakBytes once piece #1 settles below an inflated estimate', async () => {
+      const MiB = 1024 ** 2;
+      const taskHash = await deploy(remainders('tightened'));
+      const inputHash = await datasetWrite(storage, repo, salesOf(8000), SalesType);
+      const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
+
+      // Budget of 200 MiB with 4 cores: initial from=rows estimate is ~128+ MiB,
+      // so only ONE unit fits at the initial estimate (2 * 128 MiB > 200 MiB).
+      // Once piece #1 settles with peakBytes = 30 MiB, the remaining queued pieces
+      // must immediately tighten to 30 MiB and run concurrently (3+ in flight at once).
+      const budget = new Budget({ cores: 4, memory: 200 * MiB }, { sampler: null });
+      const grantedMemories: number[] = [];
+      let concurrentAfterFirst = 0;
+      let firstSettled = false;
+      let releaseWave: (() => void) | undefined;
+      const waveReady = new Promise<void>((resolve) => { releaseWave = resolve; });
+
+      const acquire = budget.acquire.bind(budget);
+      budget.acquire = async (request = {}) => {
+        const grant = await acquire(request);
+        grantedMemories.push(grant.memory);
+        return grant;
+      };
+
+      let inFlightAfterFirst = 0;
+      const result = await executeSplitTask(storage, repo, taskHash, task, [inputHash],
+        { inHash: inputsHash([inputHash]), executionId: uuidv7(), startTime: Date.now() },
+        { budget, firstWave: 'estimate' },
+        async (unitInputs, ids, merge, expectedPeakBytes, own, expectedPeakGuessed, _splitScope, expectedPeakWatch) => {
+          const res = await taskExecuteBody(storage, repo, taskHash, task, unitInputs, ids,
+            { budget, expectedPeakBytes, expectedPeakGuessed, expectedPeakWatch }, merge, 'unit', !own);
+          if (merge === null && !firstSettled) {
+            firstSettled = true;
+            return { ...res, peakBytes: 30 * MiB };
+          }
+          if (merge === null) {
+            inFlightAfterFirst++;
+            concurrentAfterFirst = Math.max(concurrentAfterFirst, inFlightAfterFirst);
+            if (inFlightAfterFirst >= 3) releaseWave?.();
+            else await Promise.race([waveReady, new Promise((resolve) => setTimeout(resolve, 2000))]);
+            inFlightAfterFirst--;
+          }
+          return { ...res, peakBytes: 30 * MiB };
+        },
+        { width: 4, owner: null });
+
+      assert.equal(result.state, 'success', result.error ?? '');
+      // Piece #1 ran alone at the initial ~128+ MiB estimate; queued pieces tightened to 30 MiB immediately.
+      assert.ok(grantedMemories[0]! >= 128 * MiB, `expected initial reservation >= 128 MiB, got ${grantedMemories[0]}`);
+      const tightenedGrants = grantedMemories.slice(1).filter((m) => m === 30 * MiB);
+      assert.ok(tightenedGrants.length >= 3, `expected queued pieces to tighten to 30 MiB, got ${grantedMemories.join(', ')}`);
+      assert.ok(budget.peak >= 3, `expected >= 3 concurrent units after tightening, got peak=${budget.peak}`);
+      assert.ok(concurrentAfterFirst >= 3, `expected >= 3 concurrent pieces after piece #1 settled, got ${concurrentAfterFirst}`);
     });
   });
 

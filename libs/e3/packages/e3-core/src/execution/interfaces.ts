@@ -56,6 +56,11 @@ export interface TaskExecuteOptions {
    *  of its rows decoded, which no run of its program measured: a local
    *  runner reserves it, and does not cap the unit by it. Runtime-only. */
   expectedPeakGuessed?: boolean;
+  /** Live view of the split stage's expected peak memory for units queued or
+   *  waiting to be claimed ({@link ExpectedPeakWatch}): lets a runner tighten
+   *  a waiting unit's reservation as soon as an earlier unit of the stage
+   *  settles and establishes a measured peak. Runtime-only. */
+  expectedPeakWatch?: ExpectedPeakWatch;
   /** Called as each unit of a split task (a piece, or a merge of their
    *  outputs) starts, and as it succeeds. Runtime-only progress reporting. */
   onPartitionProgress?: (progress: PartitionProgress) => void;
@@ -130,6 +135,32 @@ export interface SplitScope {
    *  left mid-stage, or dropped by its driver — after which none of its units
    *  runs. */
   readonly ended: AbortSignal;
+}
+
+/**
+ * Live view of a split stage's expected peak memory for units already queued
+ * or waiting to be claimed.
+ *
+ * @remarks
+ * A stage that starts with an estimate launches its first wave together, each
+ * unit initially expecting the stage's estimate. Once any unit settles and
+ * establishes a measured peak, the stage's expected peak updates (for example,
+ * replacing an unmeasured `from=rows` guess with the measured peak). Runners
+ * observe this watch so waiting units immediately tighten their reservation
+ * instead of blocking on the stale initial guess.
+ */
+export interface ExpectedPeakWatch {
+  /** The stage's current expected peak memory in bytes, or `undefined` while none is known. */
+  current(): number | undefined;
+  /** Whether {@link current} is still an unmeasured `from=rows` guess. */
+  guessed(): boolean;
+  /**
+   * Registers a listener called whenever {@link current} or {@link guessed} changes.
+   *
+   * @param listener - Called synchronously when the stage's expected peak updates
+   * @returns Unsubscribes the listener
+   */
+  subscribe(listener: () => void): () => void;
 }
 
 /** A unit stopped and run again (see {@link TaskExecuteOptions.onRequeued}). */
