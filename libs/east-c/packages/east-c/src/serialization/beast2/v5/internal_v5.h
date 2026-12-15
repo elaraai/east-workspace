@@ -496,6 +496,47 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
                                B2V5OrderCheck *order);
 
 /* ================================================================== */
+/*  The canonical walk (v5/canonical.c — canonical.ts)                  */
+/* ================================================================== */
+
+/* The most elements a container of zero-width elements holds, as every
+ * decoder bounds it (BEAST2_MAX_ZERO_WIDTH_ELEMS). */
+#define B2V5_WALK_ZERO_WIDTH_MAX ((uint64_t)1 << 28)
+
+/* A walk over encoded values by their type, which builds none. Strict, it
+ * takes the bytes the Writer writes for a value and no others; `lenient`, what
+ * the decoder reads too: a varint that is not minimal, the negative NaN, a
+ * container in several runs, and an alias to a container an earlier walk with
+ * the same definitions recorded. Zero-initialized, but for `lenient`; the
+ * caller frees `defs`. */
+typedef struct {
+    bool lenient;
+    /* The containers defined so far, in definition order, which an alias names
+     * one of. A caller empties it (n_defs = 0) wherever aliasing starts over:
+     * at each root element, for the Writer's bytes. */
+    EastType **defs;
+    size_t n_defs;
+    size_t cap;
+    int depth;        /* how deep the walk is in the value: 0 between walks */
+    bool oom;         /* a walk was refused for memory, not for its bytes */
+    char reason[256]; /* what is wrong, once a walk is refused: TypeScript's words */
+} B2V5Walker;
+
+/* Steps *off over one value of `type` in d[0, len). False, with w->reason
+ * saying why, when the bytes are not a value of the type as the walker takes
+ * one; *off is then anywhere. A function value is always refused: its
+ * captures' types are known only once its IR is decoded, so a caller that
+ * must read a collection whose type holds one (east_type_holds_function)
+ * decodes its elements instead. So is a value nested deeper than the decoder
+ * reads one (BEAST2_MAX_DEPTH), whatever its bytes. */
+bool b2v5_walk_value(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type);
+
+/* A Set's element or a Dict's key, decoded from its bare bytes, which it must
+ * fill: keys are of immutable types, so each decodes on its own. The caller's
+ * reference, or NULL when it does not decode. */
+EastValue *b2v5_walk_decode_key(const uint8_t *bytes, size_t len, EastType *type);
+
+/* ================================================================== */
 /*  Column projection (v5/project.c, issue #599)                        */
 /* ================================================================== */
 

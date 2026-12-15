@@ -26,11 +26,15 @@
  * raises it in; a patch on a pool whose rewritten segments lie apart, which
  * its sink must still be given in the collection's order, and which a sink
  * that refuses a segment ends in the sink's words, giving it no segment after
- * the one it refused; and a landed segment truncated at every length and with
- * every byte changed, which a patch and a re-cut either refuse with a message
- * or read as the segment its bytes then are. Run under ASan/LSan
- * (run_leak_check.sh), which is what holds the last to no read or write out of
- * bounds, and every error path here to its lifetimes.
+ * the one it refused; a segment holding an element that decodes but is not the
+ * bytes the Writer writes for it, which a patch that lands in it and a re-cut
+ * that reads it both refuse, in TypeScript's words; a collection whose values
+ * may hold a function, whose elements are decoded to be stepped over; a value
+ * nested deeper than a reader takes; and a landed segment truncated at every
+ * length and with every byte changed, which a patch and a re-cut either refuse
+ * with a message or read as the segment its bytes then are. Run under
+ * ASan/LSan (run_leak_check.sh), which is what holds the last to no read or
+ * write out of bounds, and every error path here to its lifetimes.
  *
  * A re-cut and a patch hold at most two segments read at once, whatever the
  * collection holds: every run here is held to that.
@@ -1703,7 +1707,7 @@ static void check_refusals(void)
         bool done = false;
         bool ok = w != NULL && content != NULL;
         for (size_t i = 0; ok && i < 3; i++)
-            ok = b2v5_segment_content_next(content, false, &elements[i], &done) == B2V5_RECUT_OK;
+            ok = b2v5_segment_content_next(content, &elements[i], &done) == B2V5_RECUT_OK;
         size_t order[3] = {0, 2, 1};
         for (size_t i = 0; ok && i < 3; i++)
             ok = east_beast2_element_writer_add_encoded(
@@ -1744,7 +1748,7 @@ static void check_refusals(void)
         bool done = false;
         bool ok = status == B2V5_RECUT_OK && w != NULL;
         for (size_t i = 0; ok && i < 2; i++)
-            ok = b2v5_segment_content_next(content, false, &two[i], &done) == B2V5_RECUT_OK;
+            ok = b2v5_segment_content_next(content, &two[i], &done) == B2V5_RECUT_OK;
         /* The two lie one after the other in the segment's bytes. */
         ok = ok && two[1].bytes == two[0].bytes + two[0].len &&
              east_beast2_element_writer_add_encoded(w, two[0].bytes, two[0].len + two[1].len,
@@ -2035,6 +2039,274 @@ static void check_hostile(void)
 }
 
 /* ============================================================================
+ * An element that is not the Writer's bytes
+ * ========================================================================== */
+
+/* One element as a test writes it by hand: its bytes, and its key's length. */
+typedef struct {
+    const uint8_t *bytes;
+    size_t len;
+    size_t key_len;
+} Raw;
+
+#define RAW(key_len, ...)                                                                          \
+    {(const uint8_t[]){__VA_ARGS__}, sizeof((const uint8_t[]){__VA_ARGS__}), key_len}
+
+/* A segment of elements given as their bytes, whatever the bytes are: the
+ * Writer takes encoded elements as they come, so a segment no Writer wrote can
+ * be made. */
+static bool raw_segment(EastType *type, const Raw *elements, size_t n, Segs *out)
+{
+    memset(out, 0, sizeof(*out));
+    Beast2SegmentSink keep = {out, keep_segment};
+    Beast2ElementWriter *w =
+        east_beast2_element_writer_new_segments(type, EAST_BEAST2_CODEC_DEFLATE, &keep);
+    bool ok = w != NULL;
+    for (size_t i = 0; ok && i < n; i++)
+        ok = east_beast2_element_writer_add_encoded(w, elements[i].bytes, elements[i].len,
+                                                    elements[i].key_len);
+    ok = ok && east_beast2_element_writer_finish(w);
+    if (w) east_beast2_element_writer_free(w);
+    return ok && out->n == 1;
+}
+
+/* How a run over a segment of hand-written elements ended: OK, or `want` in
+ * words that hold `needle`. */
+static void expect_end(B2V5RecutStatus status, B2V5RecutStatus want, const char *needle,
+                       const char *who, const char *what)
+{
+    char label[256];
+    snprintf(label, sizeof(label), "%s of a segment holding %s", who, what);
+    if (want == B2V5_RECUT_OK) {
+        CHECK(status == B2V5_RECUT_OK, "%s ended %d: %s", label, (int)status, posted());
+        return;
+    }
+    expect(status, want, needle, label);
+}
+
+/* A Dict<Integer, V> of three pairs in one segment, the pair between as
+ * `middle` gives it. A patch that lands in the segment at another key, and so
+ * names none of its pairs, and a re-cut that reads it, each end as `want`
+ * says: OK where the pair is the Writer's bytes, and otherwise SEGMENT in
+ * words that hold `needle`. `value` is any value of V. */
+static void check_middle(EastType *value_type, EastValue *value, const Raw *first,
+                         const Raw *middle, const Raw *last, B2V5RecutStatus want,
+                         const char *needle, const char *what)
+{
+    EastType *type = east_dict_type(&east_integer_type, value_type);
+    Raw elements[3] = {*first, *middle, *last};
+    Segs segs;
+    bool made = raw_segment(type, elements, 3, &segs);
+    CHECK(made, "a segment holding %s could not be written: %s", what, posted());
+    if (!made) {
+        segs_free(&segs);
+        return;
+    }
+    B2V5SegmentRef *ref = refs_of(type, &segs, false);
+
+    /* A key below every one the segment holds: the patch walks the segment
+     * whole, and passes every pair of it on. */
+    EastValue *ops =
+        int_ops(east_dict_patch_ops_type(value_type), (int64_t[1]){0}, 1, "insert", value);
+    Sink sink = {0};
+    B2V5RecutStatus status = patch_ints(type, ref, 1, ops, false, NULL, &sink);
+    expect_end(status, want, needle, "a patch", what);
+    east_value_release(ops);
+
+    /* After an element, a segment is read to be cut again. */
+    EastValue *below = must(east_dict_new(&east_integer_type, value_type));
+    EastValue *zero = east_integer(0);
+    east_dict_set(below, zero, value);
+    east_value_release(zero);
+    B2V5RecutPiece pieces[2] = {{NULL, 0, below}, {ref, 1, NULL}};
+    sink = (Sink){0};
+    B2V5RecutSink io = sink_of(&sink);
+    status = b2v5_recut(type, pieces, 2, &io, false, NULL);
+    expect_end(status, want, needle, "a re-cut", what);
+    CHECK(sink.held == 0, "a re-cut that ended %d left %zu segments held", (int)status, sink.held);
+    segs_free(&sink.out);
+    east_value_release(below);
+
+    free(ref);
+    segs_free(&segs);
+}
+
+/* `levels` Arrays one inside the other, the innermost empty, under the key 2:
+ * a pair of a Dict<Integer, List>, List = Recursive(self => Array<self>). The
+ * caller frees its bytes. */
+static Raw nested_pair(size_t levels)
+{
+    size_t len = 1 + 3 * levels - 1;
+    uint8_t *bytes = must(malloc(len));
+    size_t at = 0;
+    bytes[at++] = 0x04;
+    /* Each but the innermost: NEW, one element. The innermost: NEW, none. */
+    for (size_t i = 0; i + 1 < levels; i++) {
+        bytes[at++] = 0x00;
+        bytes[at++] = 0x01;
+    }
+    bytes[at++] = 0x00;
+    bytes[at++] = 0x00;
+    /* And each but the innermost ends its one run. */
+    for (size_t i = 0; i + 1 < levels; i++)
+        bytes[at++] = 0x00;
+    Raw pair = {bytes, at, 1};
+    return pair;
+}
+
+static void check_not_writers(void)
+{
+    /* Integer keys 1, 2 and 3 are the bytes 0x02, 0x04 and 0x06. */
+
+    /* Strings: a key that is not a minimal varint, a length that is not, and
+     * U+0000 as two bytes. */
+    {
+        EastValue *any = east_string("z");
+        Raw first = RAW(1, 0x02, 0x01, 0x61);
+        Raw last = RAW(1, 0x06, 0x01, 0x63);
+        Raw good = RAW(1, 0x04, 0x01, 0x62);
+        check_middle(&east_string_type, any, &first, &good, &last, B2V5_RECUT_OK, NULL,
+                     "the Writer's own pairs of an Integer and a String");
+        Raw key = RAW(2, 0x84, 0x00, 0x01, 0x62);
+        check_middle(&east_string_type, any, &first, &key, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: an Integer is not a minimal varint", "a key in two bytes for one");
+        Raw length = RAW(1, 0x04, 0x81, 0x00, 0x62);
+        check_middle(&east_string_type, any, &first, &length, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: a String's length is not a minimal varint",
+                     "a String's length in two bytes for one");
+        Raw overlong = RAW(1, 0x04, 0x02, 0xC0, 0x80);
+        check_middle(&east_string_type, any, &first, &overlong, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: a String is not well-formed UTF-8",
+                     "a String of an overlong form");
+        east_value_release(any);
+    }
+
+    /* Arrays: [1, 2] in two runs, and an alias to the Array of the pair
+     * before. */
+    {
+        EastType *list = east_array_type(&east_integer_type);
+        EastValue *any = must(east_array_new(&east_integer_type));
+        Raw first = RAW(1, 0x02, 0x00, 0x01, 0x02, 0x00);
+        Raw last = RAW(1, 0x06, 0x00, 0x00);
+        Raw good = RAW(1, 0x04, 0x00, 0x02, 0x02, 0x04, 0x00);
+        check_middle(list, any, &first, &good, &last, B2V5_RECUT_OK, NULL,
+                     "the Writer's own pairs of an Integer and an Array");
+        Raw runs = RAW(1, 0x04, 0x00, 0x01, 0x02, 0x01, 0x04, 0x00);
+        check_middle(list, any, &first, &runs, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: an Array's elements are not written in one run",
+                     "an Array in two runs");
+        Raw alias = RAW(1, 0x04, 0x01, 0x01);
+        check_middle(list, any, &first, &alias, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: a container alias reaches outside its root element",
+                     "an alias to the Array of the pair before");
+        east_value_release(any);
+    }
+
+    /* A Float: the negative NaN, which a decoder reads as NaN. */
+    {
+        EastValue *any = east_float(2.5);
+        Raw first = RAW(1, 0x02, 0, 0, 0, 0, 0, 0, 0xF8, 0x3F);
+        Raw last = RAW(1, 0x06, 0, 0, 0, 0, 0, 0, 0xF8, 0x3F);
+        Raw good = RAW(1, 0x04, 0, 0, 0, 0, 0, 0, 0xF8, 0x7F);
+        check_middle(&east_float_type, any, &first, &good, &last, B2V5_RECUT_OK, NULL,
+                     "the Writer's own NaN");
+        Raw negative = RAW(1, 0x04, 0, 0, 0, 0, 0, 0, 0xF8, 0xFF);
+        check_middle(&east_float_type, any, &first, &negative, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: a Float is a NaN other than the one the Writer writes",
+                     "the negative NaN");
+        east_value_release(any);
+    }
+
+    /* A DateTime: the least an Integer holds, far before any date. */
+    {
+        EastValue *any = east_datetime(0);
+        Raw first = RAW(1, 0x02, 0x00);
+        Raw last = RAW(1, 0x06, 0x00);
+        Raw good = RAW(1, 0x04, 0x02);
+        check_middle(&east_datetime_type, any, &first, &good, &last, B2V5_RECUT_OK, NULL,
+                     "the Writer's own pairs of an Integer and a DateTime");
+        Raw before = RAW(1, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01);
+        check_middle(&east_datetime_type, any, &first, &before, &last, B2V5_RECUT_SEGMENT,
+                     "beast2 v5: a DateTime is outside the dates a Date holds",
+                     "a DateTime no Date holds");
+        east_value_release(any);
+    }
+
+    /* A value nested as deep as its bytes are long: stepped over no deeper
+     * than a decoder reads one, and refused past that, however deep. Each
+     * level is a recursive type's step and its Array's. */
+    {
+        EastType *rec = east_recursive_type_new();
+        east_recursive_type_set(rec, east_array_type(rec));
+        EastType *list = east_recursive_type_intern(rec);
+        EastValue *any = must(east_array_new(list));
+        Raw first = RAW(1, 0x02, 0x00, 0x00);
+        Raw last = RAW(1, 0x06, 0x00, 0x00);
+        Raw taken = nested_pair(4096);
+        check_middle(list, any, &first, &taken, &last, B2V5_RECUT_OK, NULL,
+                     "Arrays nested 4,096 deep");
+        size_t depths[2] = {4097, 200000};
+        for (size_t i = 0; i < 2; i++) {
+            Raw deep = nested_pair(depths[i]);
+            char what[64];
+            snprintf(what, sizeof(what), "Arrays nested %zu deep", depths[i]);
+            check_middle(list, any, &first, &deep, &last, B2V5_RECUT_SEGMENT,
+                         "beast2 v5: a value nests deeper than a reader takes", what);
+            free((void *)deep.bytes);
+        }
+        free((void *)taken.bytes);
+        east_value_release(any);
+    }
+}
+
+/* A collection whose elements may hold a function, none of them holding one.
+ * No walk steps over a value of such a type, so a re-cut decodes each element
+ * of a segment it reads to step over it, and moves it by its bytes all the
+ * same: what comes out is the Writer's. */
+static void check_function_typed(void)
+{
+    EastType *run = east_function_type(NULL, 0, &east_integer_type);
+    const char *names[2] = {"none", "some"};
+    EastType *cases[2] = {&east_null_type, run};
+    EastType *option = east_variant_type(names, cases, 2);
+    EastValue *none = must(east_variant_new("none", east_null(), option));
+    size_t n = 3000;
+
+    EastType *types[2] = {east_array_type(option), east_dict_type(&east_integer_type, option)};
+    const char *type_names[2] = {"an Array of optional functions", "a Dict of optional functions"};
+    for (size_t t = 0; t < 2; t++) {
+        EastType *type = types[t];
+        EastValue *all = coll_new(type);
+        for (size_t i = 0; i < n; i++) {
+            EastValue *key = east_integer((int64_t)i);
+            coll_add(all, type->kind == EAST_TYPE_ARRAY ? none : key, none);
+            east_value_release(key);
+        }
+        Segs whole;
+        writer_segments(type, all, 0, n, &whole);
+        /* Cut inside a segment: the second piece's first segment is no segment
+         * of the whole, and is read. */
+        size_t cut = whole.items[0].count / 2 + 1;
+        Part parts[2];
+        part_make(type, all, 0, cut, false, true, true, &parts[0]);
+        part_make(type, all, cut, n, false, true, true, &parts[1]);
+        for (unsigned mask = 0; mask < 4u; mask++) {
+            Sink seen;
+            bool ok = recut_is_whole(type, parts, 2, mask, false, &whole, &seen);
+            CHECK(ok, "%s: cut at %zu, pieces as %s then %s", type_names[t], cut,
+                  (mask & 1u) ? "segments" : "elements", (mask & 2u) ? "segments" : "elements");
+            CHECK(!ok || !(mask & 2u) || seen.reads >= 1,
+                  "%s: a piece cut inside a segment was read %zu times", type_names[t], seen.reads);
+        }
+        part_free(&parts[0]);
+        part_free(&parts[1]);
+        segs_free(&whole);
+        east_value_release(all);
+    }
+    east_value_release(none);
+}
+
+/* ============================================================================
  * The corpus
  * ========================================================================== */
 
@@ -2130,6 +2402,13 @@ int main(int argc, char **argv)
     before = failures;
     check_hostile();
     printf("[%c] a segment that is not the Writer's\n", failures == before ? '+' : 'x');
+    before = failures;
+    check_not_writers();
+    printf("[%c] an element that is not the Writer's bytes\n", failures == before ? '+' : 'x');
+    before = failures;
+    check_function_typed();
+    printf("[%c] a collection whose elements may hold a function\n",
+           failures == before ? '+' : 'x');
     fflush(stdout);
 
     bool ran = corpus && run_corpus(corpus);

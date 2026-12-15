@@ -15,6 +15,10 @@
  * What comes out is what the Writer writes for the whole value, segment for
  * segment, in every runtime: the shared corpus holds east-c, east-node and
  * east-py to the same bytes, and each refusal here is TypeScript's.
+ *
+ * A segment that is read is held to the Writer's bytes element by element, by
+ * the walk that takes no others (canonical.c): each element is stepped over,
+ * never decoded, and moved as the bytes it is stored in.
  */
 
 #include "recut.h"
@@ -102,6 +106,10 @@ struct B2V5SegmentContent {
     size_t start;      /* where the first element starts in them */
     size_t count;
     bool frozen;
+    /* How an element is stepped over: by the strict walk, or, for a type that
+     * holds a function, which no walk steps over, by decoding it. */
+    bool decodes;
+    B2V5Walker walker;
     size_t next;   /* the element next() gives */
     size_t offset; /* where it starts */
 };
@@ -182,6 +190,7 @@ B2V5RecutStatus b2v5_segment_content_read(const B2V5RecutSink *io, const B2V5Seg
     c->ref = *ref;
     c->type = type;
     c->frozen = frozen;
+    c->decodes = east_type_holds_function(type);
     /* What the reader refuses is the caller's own, and passes on as it is. */
     if (!io->read(io->ctx, ref, &c->blob, &c->blob_len)) {
         free(c);
@@ -208,8 +217,52 @@ void b2v5_segment_content_rewind(B2V5SegmentContent *content)
     content->offset = content->start;
 }
 
-B2V5RecutStatus b2v5_segment_content_next(B2V5SegmentContent *content, bool keep,
-                                          B2V5SegmentElement *out, bool *done)
+/* The type of what an element starts with — an Array's or a Set's element, a
+ * Dict pair's key — and of what follows it: a Dict's value, or NULL. */
+static EastType *content_head_type(const B2V5SegmentContent *content, EastType **rest)
+{
+    EastType *type = content->type;
+    if (type->kind == EAST_TYPE_DICT) {
+        *rest = type->data.dict.value;
+        return type->data.dict.key;
+    }
+    *rest = NULL;
+    return type->data.element;
+}
+
+/* Decodes one element at d[0, len) against one definition table, as it was
+ * written: what it starts with into *head and, where `rest` is a type, what
+ * follows into *value, each the caller's reference. *key_len is where the
+ * first ends, and *end where the element does. False, with nothing held, when
+ * it does not decode. */
+static bool content_decode(const B2V5SegmentContent *content, const uint8_t *d, size_t len,
+                           EastValue **head, EastValue **value, size_t *key_len, size_t *end)
+{
+    EastType *rest = NULL;
+    EastType *head_type = content_head_type(content, &rest);
+    B2V5DecodeCtx ctx;
+    b2v5_dec_ctx_init(&ctx, content->sm);
+    ctx.frozen = content->frozen;
+    size_t at = 0;
+    *value = NULL;
+    *head = b2v5_decode_value(d, len, &at, head_type, &ctx);
+    *key_len = at;
+    bool ok = *head != NULL;
+    if (ok && rest) {
+        *value = b2v5_decode_value(d, len, &at, rest, &ctx);
+        ok = *value != NULL;
+    }
+    b2v5_dec_ctx_free(&ctx);
+    if (!ok && *head) {
+        east_value_release(*head);
+        *head = NULL;
+    }
+    *end = at;
+    return ok;
+}
+
+B2V5RecutStatus b2v5_segment_content_next(B2V5SegmentContent *content, B2V5SegmentElement *out,
+                                          bool *done)
 {
     memset(out, 0, sizeof(*out));
     const uint8_t *logical = content->frames.chunk;
@@ -225,60 +278,110 @@ B2V5RecutStatus b2v5_segment_content_next(B2V5SegmentContent *content, bool keep
     }
     *done = false;
 
-    /* An empty definition table for every element: one that refers to a
-     * container outside itself — a segment written before aliasing was scoped
-     * per element — fails here, rather than being moved by byte copy away
-     * from what it refers to. */
-    B2V5DecodeCtx ctx;
-    b2v5_dec_ctx_init(&ctx, content->sm);
-    ctx.frozen = content->frozen;
     EastType *type = content->type;
     size_t start = content->offset;
-    size_t at = start;
+    size_t length = 0;
     size_t key_len = 0;
-    EastValue *key = NULL;
-    EastValue *value = NULL;
-    bool ok;
-    if (type->kind == EAST_TYPE_DICT) {
-        key = b2v5_decode_value(logical, len, &at, type->data.dict.key, &ctx);
-        key_len = at - start;
-        ok = key != NULL;
-        if (ok) {
-            value = b2v5_decode_value(logical, len, &at, type->data.dict.value, &ctx);
-            ok = value != NULL;
-        }
-    } else if (type->kind == EAST_TYPE_SET) {
-        key = b2v5_decode_value(logical, len, &at, type->data.element, &ctx);
-        key_len = at - start;
-        ok = key != NULL;
+    if (content->decodes) {
+        EastValue *head = NULL;
+        EastValue *value = NULL;
+        if (!content_decode(content, logical + start, len - start, &head, &value, &key_len,
+                            &length))
+            return segment_refused();
+        east_value_release(head);
+        if (value) east_value_release(value);
     } else {
-        value = b2v5_decode_value(logical, len, &at, type->data.element, &ctx);
-        ok = value != NULL;
-    }
-    b2v5_dec_ctx_free(&ctx);
-    if (!ok) {
-        if (key) east_value_release(key);
-        return segment_refused();
+        /* An empty definition table for every element: an element's aliasing
+         * is its own, so one that refers to a container outside itself is
+         * refused here, rather than moved by byte copy away from what it
+         * refers to. */
+        B2V5Walker *walker = &content->walker;
+        walker->n_defs = 0;
+        EastType *rest = NULL;
+        EastType *head_type = content_head_type(content, &rest);
+        size_t at = start;
+        bool ok = b2v5_walk_value(walker, logical, len, &at, head_type);
+        key_len = at - start;
+        if (ok && rest) ok = b2v5_walk_value(walker, logical, len, &at, rest);
+        if (!ok) {
+            if (walker->oom) {
+                walker->oom = false;
+                east_builtin_error("beast2 v5: out of memory reading a segment");
+                return B2V5_RECUT_FAILED;
+            }
+            b2v5_recut_post("beast2 v5: %s", walker->reason);
+            return B2V5_RECUT_SEGMENT;
+        }
+        length = at - start;
     }
 
     out->bytes = logical + start;
-    out->len = at - start;
-    out->key_len = key_len;
-    if (keep) {
-        out->key = key;
-        out->value = value;
-    } else {
-        if (key) east_value_release(key);
-        if (value) east_value_release(value);
-    }
-    content->offset = at;
+    out->len = length;
+    out->key_len = type->kind == EAST_TYPE_ARRAY ? 0 : key_len;
+    content->offset = start + length;
     content->next++;
+    return B2V5_RECUT_OK;
+}
+
+B2V5RecutStatus b2v5_segment_content_key(const B2V5SegmentContent *content,
+                                         const B2V5SegmentElement *element, EastValue **out)
+{
+    *out = NULL;
+    EastType *type = content->type;
+    if (type->kind == EAST_TYPE_ARRAY) {
+        east_builtin_error("beast2 v5: an Array's elements have no keys");
+        return B2V5_RECUT_FAILED;
+    }
+    EastType *rest = NULL;
+    EastType *key_type = content_head_type(content, &rest);
+    B2V5DecodeCtx ctx;
+    b2v5_dec_ctx_init(&ctx, content->sm);
+    ctx.frozen = content->frozen;
+    size_t at = 0;
+    EastValue *key = b2v5_decode_value(element->bytes, element->len, &at, key_type, &ctx);
+    b2v5_dec_ctx_free(&ctx);
+    if (!key) return segment_refused();
+    *out = key;
+    return B2V5_RECUT_OK;
+}
+
+B2V5RecutStatus b2v5_segment_content_value(const B2V5SegmentContent *content,
+                                           const B2V5SegmentElement *element, EastValue **out)
+{
+    *out = NULL;
+    EastType *type = content->type;
+    if (type->kind == EAST_TYPE_SET) {
+        east_builtin_error("beast2 v5: a Set's elements hold no value");
+        return B2V5_RECUT_FAILED;
+    }
+    /* A Dict's key first, against the same definition table: the pair was
+     * written as one element. */
+    EastValue *head = NULL;
+    EastValue *value = NULL;
+    size_t key_len = 0;
+    size_t end = 0;
+    if (!content_decode(content, element->bytes, element->len, &head, &value, &key_len, &end))
+        return segment_refused();
+    if (type->kind == EAST_TYPE_DICT) {
+        east_value_release(head);
+    } else {
+        value = head;
+    }
+    if (end != element->len) {
+        east_value_release(value);
+        b2v5_recut_post("beast2 v5: an element decodes to %zu bytes where its segment holds %zu "
+                        "for it",
+                        end, element->len);
+        return B2V5_RECUT_SEGMENT;
+    }
+    *out = value;
     return B2V5_RECUT_OK;
 }
 
 void b2v5_segment_content_free(B2V5SegmentContent *content)
 {
     if (!content) return;
+    free(content->walker.defs);
     b2v5_frames_dispose(&content->frames);
     east_source_map_release(content->sm);
     if (content->held && content->io.release)
@@ -386,7 +489,7 @@ static B2V5RecutStatus recutter_hash_input(B2V5Recutter *r, const B2V5SegmentRef
     b2v5_segment_content_rewind(*content);
     B2V5SegmentElement first;
     bool done = false;
-    status = b2v5_segment_content_next(*content, false, &first, &done);
+    status = b2v5_segment_content_next(*content, &first, &done);
     b2v5_segment_content_rewind(*content);
     if (status != B2V5_RECUT_OK) return status;
     *bytes = first.bytes;
@@ -469,7 +572,7 @@ static B2V5RecutStatus recutter_dissolve(B2V5Recutter *r, const B2V5SegmentRef *
     for (;;) {
         B2V5SegmentElement element;
         bool done = false;
-        status = b2v5_segment_content_next(*content, false, &element, &done);
+        status = b2v5_segment_content_next(*content, &element, &done);
         if (status != B2V5_RECUT_OK || done) break;
         if (!east_beast2_element_writer_add_encoded(r->writer, element.bytes, element.len,
                                                     element.key_len)) {

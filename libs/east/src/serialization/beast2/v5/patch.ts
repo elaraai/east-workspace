@@ -14,8 +14,9 @@
  * segment no operation lands in is carried over by reference and never read;
  * a segment one lands in is read once and walked with its operations in key
  * order, an element no operation names passing on as the bytes it is stored
- * in; and what comes out of the walk is re-cut between the segments around it
- * (`recut.ts`), which is what makes the segments the Writer's own.
+ * in, with only its key decoded; and what comes out of the walk is re-cut
+ * between the segments around it (`recut.ts`), which is what makes the
+ * segments the Writer's own.
  *
  * Memory is one segment of the collection, the open segment of the result and
  * what a re-cut holds at a seam, whatever the collection holds and however
@@ -36,7 +37,7 @@ import { decodeBeast2FenceFor } from "./boundary.js";
 import {
   Beast2SegmentError,
   Recutter,
-  elementParserFor,
+  elementReaderFor,
   readSegmentContent,
   type Beast2RecutOptions,
   type Beast2RecutSink,
@@ -333,16 +334,19 @@ export function patchBeast2LandingFor<T extends EastType>(
  * not ascend strictly in East order, or an operation is none of the
  * collection's; when the collection's fences do not ascend; and, with a
  * `Beast2SegmentError`, when a segment it reads is not the one its reference
- * describes: another type, another count, elements that do not decode, a
- * first key that is not its fence, keys that do not ascend, or a key at or
- * past the next segment's fence. What a reference's `read` raises passes
- * through as it is. It holds no segment to a hash: bytes that still read as
- * the segment a reference describes are taken as that segment, and holding
- * them to the hash they are stored under is the caller's, which knows it. A
- * segment an operation lands in is checked whole as it is read, before any
- * operation is applied to it, so what an operation is answered — a conflict
- * among them — is never read off a segment that is not the one its reference
- * describes. The operations are applied in key order and a segment is read as
+ * describes: another type, another count, an element that is not the bytes
+ * the Writer writes for it, a first key that is not its fence, keys that do
+ * not ascend, or a key at or past the next segment's fence. What a
+ * reference's `read` raises passes through as it is. It holds no segment to a
+ * hash: bytes that still read as the segment a reference describes are taken
+ * as that segment, and holding them to the hash they are stored under is the
+ * caller's, which knows it. A segment an operation lands in is checked whole
+ * as it is read, before any operation is applied to it — every element
+ * stepped over as the Writer's bytes, and every key decoded and held to its
+ * place — so what an operation is answered, a conflict among them, is never
+ * read off a segment that is not the one its reference describes. A value is
+ * decoded only for the element an operation names, when the operation is
+ * applied. The operations are applied in key order and a segment is read as
  * the first that lands in it is reached, so the patch rejects with whichever
  * comes first in that order: an operation refused, or a segment. A patch that
  * rejects has given its sink part of a whole, which is no collection: the
@@ -384,7 +388,7 @@ export function patchBeast2For<T extends EastType, R extends Beast2SegmentRef = 
   const compare = compareFor(keyType) as (a: unknown, b: unknown) => number;
   const print = printFor(keyType);
   const decodeFence = decodeBeast2FenceFor(keyType);
-  const parse = elementParserFor(typeValue);
+  const read = elementReaderFor(typeValue);
   const platform = buildPlatformContext();
   const applyKey = fold === undefined ? keyApplierFor(typeValue, keyType, dict) : null;
 
@@ -404,7 +408,7 @@ export function patchBeast2For<T extends EastType, R extends Beast2SegmentRef = 
   type BaseRef = Beast2SegmentRef & { readonly base: R };
 
   return async (base, ops, sink) => {
-    const recut = new Recutter<BaseRef>(typeValue, parse, {
+    const recut = new Recutter<BaseRef>(typeValue, read, {
       written: (segment) => sink.written(segment),
       carried: (segment) => sink.carried(segment.base),
     }, recutOptions);
@@ -477,30 +481,35 @@ export function patchBeast2For<T extends EastType, R extends Beast2SegmentRef = 
         if (!Number.isInteger(ref.count) || ref.count < 1) {
           throw new Beast2SegmentError(`beast2 v5: patch: a segment holds at least one element, and a reference says ${ref.count}`);
         }
-        const content = await readSegmentContent(ref, typeValue, parse, platform, true, "patch");
+        const content = await readSegmentContent(ref, typeValue, read, platform, true, "patch");
         // The segment whole, checked before any operation is applied to it: an
         // operation's answer is never read off a segment that is not the one
-        // its reference describes.
+        // its reference describes. Every element is stepped over as the
+        // Writer's bytes, and every key decoded; no value is.
         const elements = [...content.elements()];
+        const keys = elements.map((element) => content.key(element));
         const head = elements[0];
         if (head !== undefined && !sameBytes(head[0].subarray(0, head[1]), ref.fence)) {
-          throw new Beast2SegmentError(`beast2 v5: patch: a segment's first key is ${print(head[2])}, and its reference's fence is ${print(fence)}`);
+          throw new Beast2SegmentError(`beast2 v5: patch: a segment's first key is ${print(keys[0])}, and its reference's fence is ${print(fence)}`);
         }
         const nextElementKey = ascendingKeys(keyType, dict ? "a segment's keys" : "a segment's elements", true);
         let last: unknown = fence;
-        for (const element of elements) {
-          nextElementKey(element[2]);
-          last = element[2];
+        for (const key of keys) {
+          nextElementKey(key);
+          last = key;
         }
         if (hasUpper && compare(last, upper) >= 0) {
           throw new Beast2SegmentError(`beast2 v5: patch: a segment holds ${print(last)}, at or past the next segment's fence ${print(upper)}`);
         }
-        for (const [bytes, keyLength, key, value] of elements) {
+        for (let e = 0; e < elements.length; e++) {
+          const element = elements[e]!;
+          const key = keys[e];
           // Operations at keys the collection does not hold, before this one.
           let order = 1;
           while (next.op !== null && (order = compare(next.op[0], key)) < 0) await applyOp(none);
-          if (next.op !== null && order === 0) await applyOp(some(dict ? value : null));
-          else await recut.encoded(bytes, keyLength);
+          // The value an operation names is decoded here, and no other.
+          if (next.op !== null && order === 0) await applyOp(some(dict ? content.value(element) : null));
+          else await recut.encoded(element[0], element[1]);
         }
         // Operations at keys past the segment's last, below the next fence.
         while (lands()) await applyOp(none);

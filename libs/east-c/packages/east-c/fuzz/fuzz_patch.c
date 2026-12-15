@@ -9,8 +9,9 @@
  * One input drives one of three targets over one of a few collection types:
  *
  *   the segment reader   a blob read as one segment of the collection, under a
- *                        reference whose count and fence the input gives, and
- *                        walked element by element (v5/recut.c);
+ *                        reference whose count and fence the input gives,
+ *                        walked element by element, and each element's key
+ *                        and value decoded (v5/recut.c, v5/canonical.c);
  *   the patcher          that segment standing in a collection among the
  *                        Writer's own, patched with the input's operations,
  *                        with and without a fold, and re-cut piece by piece
@@ -570,16 +571,23 @@ static void run_reader(const Kind *k, const Case *c)
         B2V5SegmentContent *content = NULL;
         B2V5RecutStatus status =
             b2v5_segment_content_read(&io, &ref, k->type, frozen != 0, "patch", &content);
-        for (int keep = 1; status == B2V5_RECUT_OK && keep >= 0; keep--) {
+        /* Stepped over, as a re-cut reads it; and with what a patch decodes
+         * of an element, its key and its value. */
+        for (int decode = 1; status == B2V5_RECUT_OK && decode >= 0; decode--) {
             b2v5_segment_content_rewind(content);
             (void)b2v5_segment_content_logical_bytes(content);
             bool done = false;
             while (status == B2V5_RECUT_OK && !done) {
                 B2V5SegmentElement element;
-                status = b2v5_segment_content_next(content, keep != 0, &element, &done);
-                if (status != B2V5_RECUT_OK || done) break;
-                if (element.key) east_value_release(element.key);
-                if (element.value) east_value_release(element.value);
+                status = b2v5_segment_content_next(content, &element, &done);
+                if (status != B2V5_RECUT_OK || done || !decode) continue;
+                EastValue *key = NULL;
+                EastValue *value = NULL;
+                if (k->key_type) status = b2v5_segment_content_key(content, &element, &key);
+                if (status == B2V5_RECUT_OK && (k->value_type || !k->key_type))
+                    status = b2v5_segment_content_value(content, &element, &value);
+                if (key) east_value_release(key);
+                if (value) east_value_release(value);
             }
         }
         b2v5_segment_content_free(content);

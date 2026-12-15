@@ -2225,12 +2225,79 @@ describe("runner protocol corpus", () => {
             });
             assert.ok(aliasing[1]![0].length < aliasing[0]![0].length, "the second pair refers to the first's array");
             const aliased = crafted(ListsType, aliasing);
-            const lists = whole(ListsType, new SortedMap([[key(1), shared], [key(2), shared]] as [string, bigint[]][], stringOrder), new SortedMap([[key(9), variant("insert", [9n])]], stringOrder));
-            const listsBase = decodeCollectionManifest(lists.get(ONE.base)!);
-            assert.equal(listsBase.entries.length, 1);
-            lists.set(ONE.base, encodeCollectionManifest({ ...listsBase, entries: [{ ...listsBase.entries[0]!, ...named(aliased) }] }));
-            lists.set(segmentFile({ hash: sha256Hex(aliased) }), aliased);
-            refusedPatch("patch-segment-aliased", "a segment whose elements alias one another", lists, misdescribed);
+            /** A Dict of the keys 1 and 2, its one segment the one given in
+             *  place of the Writer's, and an insert at a key past both: a job
+             *  that reads the segment and names neither of its pairs. */
+            const standIn = (type: EastType, values: readonly [unknown, unknown], inserted: unknown, bytes: Uint8Array): Map<string, Uint8Array> => {
+                const staged = whole(type, new SortedMap([[key(1), values[0]], [key(2), values[1]]] as [string, unknown][], stringOrder), new SortedMap([[key(9), variant("insert", inserted)]], stringOrder));
+                const manifest = decodeCollectionManifest(staged.get(ONE.base)!);
+                assert.equal(manifest.entries.length, 1);
+                staged.set(ONE.base, encodeCollectionManifest({ ...manifest, entries: [{ ...manifest.entries[0]!, ...named(bytes) }] }));
+                staged.set(segmentFile({ hash: sha256Hex(bytes) }), bytes);
+                return staged;
+            };
+            refusedPatch("patch-segment-aliased", "a segment whose elements alias one another", standIn(ListsType, [shared, shared], [9n], aliased), misdescribed);
+
+            // An element that decodes, and is not the bytes the Writer writes
+            // for it. A patch passes an element no op names on as the bytes it
+            // is stored in, so it holds each to the Writer's bytes: a segment
+            // with one that is not is no segment of the collection, whichever
+            // of its elements the ops name.
+            const joined = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
+            /** A varint in a byte more than it needs: its value, read by a
+             *  decoder, and never written so. */
+            const padded = (bytes: Uint8Array): Uint8Array => {
+                const out = new Uint8Array(bytes.length + 1);
+                out.set(bytes);
+                out[bytes.length - 1]! |= 0x80;
+                return out;
+            };
+            // A row of the table's segment, far from the op that lands in it.
+            const [oddKey, oddRow] = held[swap]!;
+            const oddKeyBytes = encodeKey(oddKey);
+            const idBytes = encodeBeast2FenceFor(IntegerType)(oddRow.id);
+            const nameBytes = encodeKey(oddRow.name);
+            assert.ok(oddKeyBytes[0]! < 0x80 && nameBytes[0]! < 0x80, "each String's length is one byte");
+            assert.deepEqual(joined(oddKeyBytes, idBytes, nameBytes), pair(oddKey, oddRow)[0], "the row, written by hand, is the Writer's");
+            /** The table's segment with that row as the bytes given. */
+            const withRow = (bytes: Uint8Array, keyLength: number): Uint8Array =>
+                crafted(TableType, held.map(([k, v], i) => i === swap ? [bytes, keyLength] as const : pair(k, v)));
+            const paddedKey = joined(padded(oddKeyBytes.subarray(0, 1)), oddKeyBytes.subarray(1));
+            const rowsNotWriters: [tag: string, holding: string, segment: Uint8Array][] = [
+                ["integer", "an Integer in a byte more than it needs", withRow(joined(oddKeyBytes, padded(idBytes), nameBytes), oddKeyBytes.length)],
+                ["string-length", "a String's length in a byte more than it needs", withRow(joined(oddKeyBytes, idBytes, padded(nameBytes.subarray(0, 1)), nameBytes.subarray(1)), oddKeyBytes.length)],
+                ["utf8", "a String that is not well-formed UTF-8", withRow(joined(oddKeyBytes, idBytes, new Uint8Array([0x02, 0xc0, 0x80])), oddKeyBytes.length)],
+                ["key", "a key's length in a byte more than it needs", withRow(joined(paddedKey, idBytes, nameBytes), paddedKey.length)],
+            ];
+            for (const [tag, holding, bytes] of rowsNotWriters) {
+                refusedPatch(`patch-segment-not-writers-${tag}`, `a segment holding ${holding}, which decodes and is not the Writer's bytes`, described(named(bytes), [bytes]), misdescribed);
+            }
+            // The same of values of other types: each a Dict of two pairs, the
+            // second's value as a decoder reads it and the Writer never writes it.
+            const zigzag = (n: bigint): Uint8Array => {
+                const out = new BufferWriter();
+                out.writeZigzag(n);
+                return out.toUint8Array().slice();
+            };
+            const valuesNotWriters: [tag: string, holding: string, valueType: EastType, values: readonly [unknown, unknown], inserted: unknown, second: Uint8Array][] = [
+                // [1, 2, 3] as a run of one and a run of two.
+                ["runs", "an Array in two runs", ArrayType(IntegerType), [shared, shared], [9n], new Uint8Array([0x00, 0x01, 0x02, 0x02, 0x04, 0x06, 0x00])],
+                ["nan", "the negative NaN", FloatType, [1.5, NaN], 2.5, new Uint8Array([0, 0, 0, 0, 0, 0, 0xf8, 0xff])],
+                // A millisecond past the last date a Date holds.
+                ["datetime", "a DateTime no Date holds", DateTimeType, [new Date(0), new Date(1)], new Date(5), zigzag(8_640_000_000_000_001n)],
+            ];
+            for (const [tag, holding, valueType, values, inserted, second] of valuesNotWriters) {
+                const type = DictType(StringType, valueType);
+                const encodeValue = encodeBeast2FenceFor(valueType);
+                const [k1, k2] = [encodeKey(key(1)), encodeKey(key(2))];
+                const first = [joined(k1, encodeValue(values[0])), k1.length] as const;
+                // The pairs written by hand are the Writer's, but for the one.
+                const own = whole(type, new SortedMap([[key(1), values[0]], [key(2), values[1]]] as [string, unknown][], stringOrder), new SortedMap(undefined, stringOrder));
+                assert.deepEqual(crafted(type, [first, [joined(k2, encodeValue(values[1])), k2.length]]),
+                    own.get(segmentFile(decodeCollectionManifest(own.get(ONE.base)!).entries[0]!)), `${tag}: the segment, crafted from its pairs, is the Writer's`);
+                const bytes = crafted(type, [first, [joined(k2, second), k2.length]]);
+                refusedPatch(`patch-segment-not-writers-${tag}`, `a segment holding ${holding}, which decodes and is not the Writer's bytes`, standIn(type, values, inserted, bytes), misdescribed);
+            }
 
             // A job holds both a refused op and a bad segment: whichever comes
             // first in key order.

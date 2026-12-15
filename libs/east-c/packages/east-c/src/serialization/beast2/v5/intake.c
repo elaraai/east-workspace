@@ -1,15 +1,15 @@
 /*
  * Taking a delivered collection in — the C mirror of TypeScript's
- * intakeBeast2For (libs/east/src/serialization/beast2/v5/intake.ts) and of the
- * skipper it walks rows with (canonical.ts). The east-c CLI and east-py take
- * a delivery in through this, and the conformance corpus holds them and
- * east-node to the same output bytes and the same refusals, which is why
- * every message here is TypeScript's, word for word.
+ * intakeBeast2For (libs/east/src/serialization/beast2/v5/intake.ts). The
+ * east-c CLI and east-py take a delivery in through this, and the conformance
+ * corpus holds them and east-node to the same output bytes and the same
+ * refusals, which is why every message here is TypeScript's, word for word.
  *
  * Each segment of the delivery is walked by its type without building a
- * value, holding every row to the bytes the Writer writes. When every row of
- * a segment passes, its rows go to the Writer as they stand; that walk and the
- * Writer's framing are the whole cost for a delivery a Writer wrote. A
+ * value (canonical.c, TypeScript's canonical.ts), holding every row to the
+ * bytes the Writer writes. When every row of a segment passes, its rows go to
+ * the Writer as they stand; that walk and the Writer's framing are the whole
+ * cost for a delivery a Writer wrote. A
  * segment with a row the Writer would write otherwise is walked again under
  * the looser rules the decoder reads by — a varint need not be minimal, a NaN
  * may be the negative one, a container may come in several runs, and a row
@@ -32,390 +32,6 @@
 #include <sys/stat.h>
 
 /* ================================================================== */
-/*  The walker (canonical.ts)                                          */
-/* ================================================================== */
-
-/* The largest zigzag form of a date a JavaScript Date holds: 8.64e15 ms
- * either side of the epoch. */
-#define WALK_DATE_ZIGZAG_MAX 17280000000000000ULL
-/* The most elements a container of zero-width elements holds, as every
- * decoder bounds it (BEAST2_MAX_ZERO_WIDTH_ELEMS). */
-#define WALK_ZERO_WIDTH_MAX ((uint64_t)1 << 28)
-/* JavaScript's Number.MAX_SAFE_INTEGER: the largest length a varint says. */
-#define WALK_SAFE_INTEGER_MAX 9007199254740991ULL
-
-typedef struct {
-    bool lenient;
-    EastType **defs; /* the containers defined so far, in definition order */
-    size_t n_defs;
-    size_t cap;
-    char reason[256]; /* what is wrong, once a walk is refused */
-} Walker;
-
-static bool walk_refuse(Walker *w, const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(w->reason, sizeof(w->reason), fmt, ap);
-    va_end(ap);
-    return false;
-}
-
-/* A varint the Writer writes: minimal — or, lenient, not — and no larger
- * than a safe integer, in eight bytes at most. */
-static bool walk_varint(Walker *w, const uint8_t *d, size_t len, size_t *off, const char *what,
-                        uint64_t *out)
-{
-    size_t p = *off;
-    uint64_t value = 0;
-    for (int i = 0;; i++) {
-        if (p >= len) return walk_refuse(w, "%s runs past the end of its bytes", what);
-        uint8_t byte = d[p++];
-        value |= (uint64_t)(byte & 0x7f) << (7 * i);
-        if ((byte & 0x80) == 0) {
-            if (byte == 0 && i > 0 && !w->lenient)
-                return walk_refuse(w, "%s is not a minimal varint", what);
-            break;
-        }
-        if (i == 7) return walk_refuse(w, "%s is larger than a safe integer", what);
-    }
-    if (value > WALK_SAFE_INTEGER_MAX)
-        return walk_refuse(w, "%s is larger than a safe integer", what);
-    *off = p;
-    *out = value;
-    return true;
-}
-
-/* An Integer: a zigzag varint of 64 bits at most. Ten bytes carry bits 63 and
- * up in the last, which 64 bits leave 1 — or, lenient, 0 too, when the varint
- * is padded. */
-static bool walk_integer(Walker *w, const uint8_t *d, size_t len, size_t *off)
-{
-    size_t p = *off;
-    for (int i = 0;; i++) {
-        if (p >= len) return walk_refuse(w, "an Integer runs past the end of its bytes");
-        uint8_t byte = d[p++];
-        if ((byte & 0x80) == 0) {
-            if (byte == 0 && i > 0 && !w->lenient)
-                return walk_refuse(w, "an Integer is not a minimal varint");
-            if (i == 9 && byte > 1) return walk_refuse(w, "an Integer is larger than 64 bits");
-            break;
-        }
-        if (i == 9) return walk_refuse(w, "an Integer is larger than 64 bits");
-    }
-    *off = p;
-    return true;
-}
-
-/* A DateTime: an Integer of the milliseconds of a date a Date holds. Seven
- * bytes or fewer always are one; more are measured. */
-static bool walk_datetime(Walker *w, const uint8_t *d, size_t len, size_t *off)
-{
-    size_t start = *off;
-    if (!walk_integer(w, d, len, off)) return false;
-    size_t length = *off - start;
-    if (length < 8) return true;
-    uint64_t zigzag = 0;
-    for (size_t i = length; i-- > 0;)
-        zigzag = (zigzag << 7) | (uint64_t)(d[start + i] & 0x7f);
-    if (zigzag > WALK_DATE_ZIGZAG_MAX)
-        return walk_refuse(w, "a DateTime is outside the dates a Date holds");
-    return true;
-}
-
-/* A Float: any 64 bits but a NaN other than the encoder's,
- * 0x7FF8000000000000 — or, lenient, the negative one the decoder also reads,
- * 0xFFF8000000000000. */
-static bool walk_float(Walker *w, const uint8_t *d, size_t len, size_t *off)
-{
-    size_t p = *off;
-    if (p + 8 > len) return walk_refuse(w, "a Float runs past the end of its bytes");
-    uint8_t top = d[p + 7], next = d[p + 6];
-    if ((top & 0x7f) == 0x7f && (next & 0xf0) == 0xf0) {
-        bool low = (d[p] | d[p + 1] | d[p + 2] | d[p + 3] | d[p + 4] | d[p + 5]) == 0;
-        bool infinite = low && (next & 0x0f) == 0;
-        bool writers = low && next == 0xf8 && (top == 0x7f || (w->lenient && top == 0xff));
-        if (!infinite && !writers)
-            return walk_refuse(w, "a Float is a NaN other than the one the Writer writes");
-    }
-    *off = p + 8;
-    return true;
-}
-
-/* A String: a length, then that many bytes of well-formed UTF-8 — no overlong
- * form, surrogate or code point past U+10FFFF. */
-static bool walk_string(Walker *w, const uint8_t *d, size_t len, size_t *off)
-{
-    uint64_t length;
-    if (!walk_varint(w, d, len, off, "a String's length", &length)) return false;
-    size_t p = *off;
-    if (length > len - p) return walk_refuse(w, "a String runs past the end of its bytes");
-    size_t end = p + (size_t)length;
-    while (p < end) {
-        uint8_t lead = d[p];
-        if (lead < 0x80) {
-            p++;
-            continue;
-        }
-        /* The well-formed sequences: the second byte's range turns on the lead. */
-        int follow;
-        uint8_t low = 0x80, high = 0xbf;
-        if (lead >= 0xc2 && lead <= 0xdf) {
-            follow = 1;
-        } else if (lead == 0xe0) {
-            follow = 2;
-            low = 0xa0;
-        } else if ((lead >= 0xe1 && lead <= 0xec) || lead == 0xee || lead == 0xef) {
-            follow = 2;
-        } else if (lead == 0xed) {
-            follow = 2;
-            high = 0x9f;
-        } else if (lead == 0xf0) {
-            follow = 3;
-            low = 0x90;
-        } else if (lead >= 0xf1 && lead <= 0xf3) {
-            follow = 3;
-        } else if (lead == 0xf4) {
-            follow = 3;
-            high = 0x8f;
-        } else {
-            return walk_refuse(w, "a String is not well-formed UTF-8");
-        }
-        if (p + (size_t)follow >= end) return walk_refuse(w, "a String is not well-formed UTF-8");
-        uint8_t second = d[p + 1];
-        if (second < low || second > high)
-            return walk_refuse(w, "a String is not well-formed UTF-8");
-        for (int k = 2; k <= follow; k++) {
-            uint8_t byte = d[p + (size_t)k];
-            if (byte < 0x80 || byte > 0xbf)
-                return walk_refuse(w, "a String is not well-formed UTF-8");
-        }
-        p += (size_t)follow + 1;
-    }
-    *off = end;
-    return true;
-}
-
-/* A mutable container's tag: 1 when NEW, whose content follows, recorded as a
- * definition of `type`; 0 for a REF to an earlier definition of the same
- * type; -1 when refused. */
-static int walk_container(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
-{
-    if (*off >= len) {
-        walk_refuse(w, "a container runs past the end of its bytes");
-        return -1;
-    }
-    uint8_t tag = d[(*off)++];
-    if (tag == B2V5_TAG_NEW) {
-        if (w->n_defs == w->cap) {
-            size_t cap = w->cap ? w->cap * 2 : 64;
-            EastType **grown = realloc(w->defs, cap * sizeof(EastType *));
-            if (!grown) {
-                walk_refuse(w, "a container cannot be recorded: out of memory");
-                return -1;
-            }
-            w->defs = grown;
-            w->cap = cap;
-        }
-        w->defs[w->n_defs++] = type;
-        return 1;
-    }
-    if (tag != B2V5_TAG_REF) {
-        walk_refuse(w, "a container's tag is 0x%x, neither NEW nor REF", tag);
-        return -1;
-    }
-    uint64_t delta;
-    if (!walk_varint(w, d, len, off, "a container alias", &delta)) return -1;
-    if (delta < 1 || delta > w->n_defs) {
-        walk_refuse(w, w->lenient ? "a container alias reaches outside its segment"
-                                  : "a container alias reaches outside its root element");
-        return -1;
-    }
-    EastType *target = w->defs[w->n_defs - (size_t)delta];
-    if (target != type && !east_type_equal(target, type)) {
-        walk_refuse(w, "a container alias names a container of another type");
-        return -1;
-    }
-    return 0;
-}
-
-/* The count of a container's next run — `noun`'s length for the first, its
- * end after — held to one run unless lenient, and bounded for elements that
- * encode to no bytes. */
-static bool walk_run(Walker *w, const uint8_t *d, size_t len, size_t *off, const char *noun,
-                     uint64_t index, bool zero, uint64_t *n)
-{
-    char what[64];
-    snprintf(what, sizeof(what), index == 0 ? "%s's length" : "%s's end", noun);
-    if (!walk_varint(w, d, len, off, what, n)) return false;
-    if (*n == 0) return true;
-    if (index > 0 && !w->lenient)
-        return walk_refuse(w, "%s's elements are not written in one run", noun);
-    if (zero && index + *n > WALK_ZERO_WIDTH_MAX)
-        return walk_refuse(w, "%s holds more elements than a reader takes", noun);
-    return true;
-}
-
-/* A Set's element or a Dict's key, decoded from its bare bytes to be ordered:
- * keys are of immutable types, so each decodes on its own. NULL when it does
- * not decode. */
-static EastValue *walk_key(const uint8_t *bytes, size_t len, EastType *type)
-{
-    B2V5DecodeCtx ctx;
-    b2v5_dec_ctx_init(&ctx, NULL);
-    size_t off = 0;
-    EastValue *key = b2v5_decode_value(bytes, len, &off, type, &ctx);
-    b2v5_dec_ctx_free(&ctx);
-    if (key && off != len) {
-        east_value_release(key);
-        key = NULL;
-    }
-    return key;
-}
-
-static bool walk_value(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type);
-
-/* A Set's or Dict's content: each element (or key) walked and decoded, and
- * held to strict ascent from the one before; a Dict's value after its key. */
-static bool walk_keyed(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *key_type,
-                       EastType *value_type, const char *noun, const char *ascent,
-                       const char *undecodable)
-{
-    bool zero =
-        b2_type_is_zero_width(key_type) && (!value_type || b2_type_is_zero_width(value_type));
-    EastValue *previous = NULL;
-    bool ok = true;
-    for (uint64_t index = 0; ok;) {
-        uint64_t n;
-        if (!walk_run(w, d, len, off, noun, index, zero, &n)) {
-            ok = false;
-            break;
-        }
-        if (n == 0) break;
-        for (uint64_t i = 0; ok && i < n; i++, index++) {
-            size_t start = *off;
-            if (!walk_value(w, d, len, off, key_type)) {
-                ok = false;
-                break;
-            }
-            EastValue *key = walk_key(d + start, *off - start, key_type);
-            if (!key) {
-                ok = walk_refuse(w, "%s", undecodable);
-                break;
-            }
-            if (index > 0 && east_value_compare(previous, key) >= 0) {
-                east_value_release(key);
-                ok = walk_refuse(w, "%s", ascent);
-                break;
-            }
-            if (previous) east_value_release(previous);
-            previous = key;
-            if (value_type && !walk_value(w, d, len, off, value_type)) ok = false;
-        }
-    }
-    if (previous) east_value_release(previous);
-    return ok;
-}
-
-static bool walk_value(Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
-{
-    switch (type->kind) {
-    case EAST_TYPE_NEVER:
-        return walk_refuse(w, "a value of type Never");
-    case EAST_TYPE_NULL:
-        return true;
-    case EAST_TYPE_BOOLEAN:
-        if (*off >= len) return walk_refuse(w, "a Boolean runs past the end of its bytes");
-        if (d[(*off)++] > 1) return walk_refuse(w, "a Boolean is neither 0 nor 1");
-        return true;
-    case EAST_TYPE_INTEGER:
-        return walk_integer(w, d, len, off);
-    case EAST_TYPE_FLOAT:
-        return walk_float(w, d, len, off);
-    case EAST_TYPE_STRING:
-        return walk_string(w, d, len, off);
-    case EAST_TYPE_DATETIME:
-        return walk_datetime(w, d, len, off);
-    case EAST_TYPE_BLOB: {
-        uint64_t length;
-        if (!walk_varint(w, d, len, off, "a Blob's length", &length)) return false;
-        if (length > len - *off) return walk_refuse(w, "a Blob runs past the end of its bytes");
-        *off += (size_t)length;
-        return true;
-    }
-    case EAST_TYPE_VECTOR: {
-        uint64_t width = type->data.element->kind == EAST_TYPE_BOOLEAN ? 1 : 8;
-        uint64_t length;
-        if (!walk_varint(w, d, len, off, "a Vector's length", &length)) return false;
-        if (length > (len - *off) / width)
-            return walk_refuse(w, "a Vector runs past the end of its bytes");
-        *off += (size_t)(length * width);
-        return true;
-    }
-    case EAST_TYPE_MATRIX: {
-        uint64_t width = type->data.element->kind == EAST_TYPE_BOOLEAN ? 1 : 8;
-        uint64_t rows, cols;
-        if (!walk_varint(w, d, len, off, "a Matrix's rows", &rows)) return false;
-        if (!walk_varint(w, d, len, off, "a Matrix's columns", &cols)) return false;
-        if (rows > 0 && cols > ((len - *off) / width) / rows)
-            return walk_refuse(w, "a Matrix runs past the end of its bytes");
-        *off += (size_t)(rows * cols * width);
-        return true;
-    }
-    case EAST_TYPE_ARRAY: {
-        int tag = walk_container(w, d, len, off, type);
-        if (tag <= 0) return tag == 0;
-        EastType *element = type->data.element;
-        bool zero = b2_type_is_zero_width(element);
-        for (uint64_t index = 0;;) {
-            uint64_t n;
-            if (!walk_run(w, d, len, off, "an Array", index, zero, &n)) return false;
-            if (n == 0) return true;
-            for (uint64_t i = 0; i < n; i++, index++)
-                if (!walk_value(w, d, len, off, element)) return false;
-        }
-    }
-    case EAST_TYPE_SET: {
-        int tag = walk_container(w, d, len, off, type);
-        if (tag <= 0) return tag == 0;
-        return walk_keyed(w, d, len, off, type->data.element, NULL, "a Set",
-                          "a Set's elements do not strictly ascend",
-                          "a Set's element does not decode");
-    }
-    case EAST_TYPE_DICT: {
-        int tag = walk_container(w, d, len, off, type);
-        if (tag <= 0) return tag == 0;
-        return walk_keyed(w, d, len, off, type->data.dict.key, type->data.dict.value, "a Dict",
-                          "a Dict's keys do not strictly ascend", "a Dict's key does not decode");
-    }
-    case EAST_TYPE_REF: {
-        int tag = walk_container(w, d, len, off, type);
-        if (tag <= 0) return tag == 0;
-        return walk_value(w, d, len, off, type->data.element);
-    }
-    case EAST_TYPE_STRUCT:
-        for (size_t i = 0; i < type->data.struct_.num_fields; i++)
-            if (!walk_value(w, d, len, off, type->data.struct_.fields[i].type)) return false;
-        return true;
-    case EAST_TYPE_VARIANT: {
-        uint64_t tag;
-        if (!walk_varint(w, d, len, off, "a Variant's case", &tag)) return false;
-        if (tag >= type->data.variant.num_cases)
-            return walk_refuse(w, "a Variant's case %llu is not one of its %zu",
-                               (unsigned long long)tag, type->data.variant.num_cases);
-        return walk_value(w, d, len, off, type->data.variant.cases[tag].type);
-    }
-    case EAST_TYPE_RECURSIVE:
-        if (!type->data.recursive.node) return walk_refuse(w, "a recursive type holds no type");
-        return walk_value(w, d, len, off, type->data.recursive.node);
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        return walk_refuse(w, "a function value, whose captures' types only its decoded IR says");
-    }
-    return walk_refuse(w, "a value of an unknown type");
-}
-
-/* ================================================================== */
 /*  The intake (intake.ts)                                             */
 /* ================================================================== */
 
@@ -432,8 +48,8 @@ typedef struct {
     EastValue *previous;          /* retained: the last row's key */
     B2V5EncodeCtx enc;            /* rows read and written again */
     ByteBuffer *scratch;
-    Walker strict;
-    Walker loose;
+    B2V5Walker strict;
+    B2V5Walker loose;
     size_t *spans; /* a segment's rows as it walks: start, end, key length */
     size_t n_spans;
     size_t spans_cap;
@@ -478,44 +94,6 @@ static bool intake_refuse_type(EastType *wire, EastType *declared)
     free(w);
     free(d);
     return r;
-}
-
-/* Whether a type holds a function anywhere. `seen` holds the recursive types
- * already entered, which a self-reference must not enter again. */
-static bool intake_holds_function(EastType *type, EastType **seen, size_t *n_seen, size_t cap)
-{
-    switch (type->kind) {
-    case EAST_TYPE_FUNCTION:
-    case EAST_TYPE_ASYNC_FUNCTION:
-        return true;
-    case EAST_TYPE_ARRAY:
-    case EAST_TYPE_SET:
-    case EAST_TYPE_REF:
-    case EAST_TYPE_VECTOR:
-    case EAST_TYPE_MATRIX:
-        return intake_holds_function(type->data.element, seen, n_seen, cap);
-    case EAST_TYPE_DICT:
-        return intake_holds_function(type->data.dict.key, seen, n_seen, cap) ||
-               intake_holds_function(type->data.dict.value, seen, n_seen, cap);
-    case EAST_TYPE_STRUCT:
-        for (size_t i = 0; i < type->data.struct_.num_fields; i++)
-            if (intake_holds_function(type->data.struct_.fields[i].type, seen, n_seen, cap))
-                return true;
-        return false;
-    case EAST_TYPE_VARIANT:
-        for (size_t i = 0; i < type->data.variant.num_cases; i++)
-            if (intake_holds_function(type->data.variant.cases[i].type, seen, n_seen, cap))
-                return true;
-        return false;
-    case EAST_TYPE_RECURSIVE:
-        for (size_t i = 0; i < *n_seen; i++)
-            if (seen[i] == type) return false;
-        if (*n_seen == cap || !type->data.recursive.node) return false;
-        seen[(*n_seen)++] = type;
-        return intake_holds_function(type->data.recursive.node, seen, n_seen, cap);
-    default:
-        return false;
-    }
 }
 
 /* A varint as TypeScript's BufferReader reads it: ten bytes at most, minimal
@@ -568,7 +146,7 @@ static bool intake_ascend(Intake *in, EastValue *key)
 static bool intake_add_bytes(Intake *in, const uint8_t *row, size_t len, size_t key_len)
 {
     if (in->key) {
-        EastValue *key = walk_key(row, key_len, in->key);
+        EastValue *key = b2v5_walk_decode_key(row, key_len, in->key);
         if (!key) return intake_refuse("a row's key does not decode");
         if (!intake_ascend(in, key)) return false;
     }
@@ -604,13 +182,13 @@ static bool intake_add_value(Intake *in, EastValue *head, EastValue *value)
 }
 
 /* Walks a row with a walker: a Dict's key and then its value. */
-static bool intake_walk_row(Intake *in, Walker *w, const uint8_t *d, size_t len, size_t *off,
+static bool intake_walk_row(Intake *in, B2V5Walker *w, const uint8_t *d, size_t len, size_t *off,
                             size_t *key_len)
 {
     size_t start = *off;
-    if (!walk_value(w, d, len, off, in->head)) return false;
+    if (!b2v5_walk_value(w, d, len, off, in->head)) return false;
     *key_len = in->key ? *off - start : 0;
-    return !in->value || walk_value(w, d, len, off, in->value);
+    return !in->value || b2v5_walk_value(w, d, len, off, in->value);
 }
 
 /* Takes segment `n` in: `count` rows from `start` in a frame's logical bytes.
@@ -619,7 +197,7 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
                            uint64_t count, size_t *end_out)
 {
     in->stats.segments++;
-    if (in->zero_rows && count > WALK_ZERO_WIDTH_MAX)
+    if (in->zero_rows && count > B2V5_WALK_ZERO_WIDTH_MAX)
         return intake_malformed(n, "its element count is more than a reader takes");
 
     size_t off = start;
@@ -903,9 +481,7 @@ static bool intake_check_type(EastType *type)
     if (!type || !b2v5_is_segmented_root(type))
         return intake_refuse("a delivery is an Array, Set or Dict, not %s",
                              type ? east_type_kind_name(type->kind) : "nothing");
-    EastType *seen[64];
-    size_t n_seen = 0;
-    if (intake_holds_function(type, seen, &n_seen, 64))
+    if (east_type_holds_function(type))
         return intake_refuse("the declared type holds a function, which a delivery does not carry");
     return true;
 }

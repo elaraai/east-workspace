@@ -25,7 +25,8 @@ typedef enum {
     /* An operation the collection refuses, in ApplyPatch's words, or what a
      * fold raised (TypeScript's ConflictError). */
     B2V5_RECUT_CONFLICT,
-    /* A segment that was read is not the one its reference describes
+    /* A segment that was read is not the one its reference describes, or
+     * holds an element that is not the bytes the Writer writes for it
      * (TypeScript's Beast2SegmentError). */
     B2V5_RECUT_SEGMENT,
     /* Anything else: an argument that cannot be patched or re-cut, operations
@@ -98,15 +99,14 @@ typedef struct B2V5SegmentContent B2V5SegmentContent;
 typedef struct {
     const uint8_t *bytes; /* its canonical bytes: a Dict pair's key, then its value */
     size_t len;
-    size_t key_len;   /* a Set element's whole length, a Dict pair's key, 0 for an Array's */
-    EastValue *key;   /* a Set element or a Dict key; NULL for an Array's, or when not kept */
-    EastValue *value; /* a Dict's value or an Array's element; NULL when not kept */
+    size_t key_len; /* a Set element's whole length, a Dict pair's key, 0 for an Array's */
 } B2V5SegmentElement;
 
 /* Reads the segment `ref` names through `io`. `reader` is who reads it, as
- * its refusals name it: "recut" or "patch". `frozen` decodes its elements
- * frozen. SEGMENT when the blob does not read as a v5 blob holding exactly
- * that segment; FAILED, with the reader's own message, when io->read refuses. */
+ * its refusals name it: "recut" or "patch". `frozen` decodes frozen what is
+ * decoded of it (b2v5_segment_content_key, b2v5_segment_content_value).
+ * SEGMENT when the blob does not read as a v5 blob holding exactly that
+ * segment; FAILED, with the reader's own message, when io->read refuses. */
 B2V5RecutStatus b2v5_segment_content_read(const B2V5RecutSink *io, const B2V5SegmentRef *ref,
                                           EastType *type, bool frozen, const char *reader,
                                           B2V5SegmentContent **out);
@@ -115,13 +115,35 @@ B2V5RecutStatus b2v5_segment_content_read(const B2V5RecutSink *io, const B2V5Seg
 size_t b2v5_segment_content_logical_bytes(const B2V5SegmentContent *content);
 /* Starts over at the first element. */
 void b2v5_segment_content_rewind(B2V5SegmentContent *content);
-/* The next element, or *done once the last has been given. Each decodes
- * against an empty definition table, so one that refers to a container outside
- * itself is refused. With `keep`, out->key and out->value are the caller's
- * references. SEGMENT when an element does not decode, or bytes are left after
+/* The next element, or *done once the last has been given.
+ *
+ * Each is stepped over against an empty definition table and held to the bytes
+ * the Writer writes for it (canonical.c), and none is decoded. So an element
+ * that refers to a container outside itself — a segment written before
+ * aliasing was scoped per element — is refused, and so is one that decodes but
+ * that the Writer would write otherwise: a varint that is not minimal, a
+ * nested container in more than one run, a String that is not well-formed
+ * UTF-8. Neither is moved by byte copy into a segment that would then not be
+ * the Writer's. An element of a type that holds a function is decoded to be
+ * stepped over, there being no other way past one, and is held to what the
+ * decoder reads.
+ *
+ * SEGMENT when an element is not the Writer's bytes, or bytes are left after
  * the last. */
-B2V5RecutStatus b2v5_segment_content_next(B2V5SegmentContent *content, bool keep,
-                                          B2V5SegmentElement *out, bool *done);
+B2V5RecutStatus b2v5_segment_content_next(B2V5SegmentContent *content, B2V5SegmentElement *out,
+                                          bool *done);
+/* The key of an element next() gave, decoded: a Set's element, or a Dict
+ * pair's key. The caller's reference in *out. FAILED for an Array's, which
+ * has none; SEGMENT when it does not decode. */
+B2V5RecutStatus b2v5_segment_content_key(const B2V5SegmentContent *content,
+                                         const B2V5SegmentElement *element, EastValue **out);
+/* The value of an element next() gave, decoded: a Dict pair's value, or an
+ * Array's element. A walk of a segment builds no value; this is how a reader
+ * gets the one it needs, when it needs it. The caller's reference in *out.
+ * FAILED for a Set's, which holds none; SEGMENT when the element does not
+ * decode, or decodes to another length than its bytes. */
+B2V5RecutStatus b2v5_segment_content_value(const B2V5SegmentContent *content,
+                                           const B2V5SegmentElement *element, EastValue **out);
 void b2v5_segment_content_free(B2V5SegmentContent *content);
 
 /* ------------------------------------------------------------------ */
@@ -239,12 +261,14 @@ B2V5RecutStatus b2v5_patch_landing(EastType *type, const B2V5SegmentRef *base, s
  * to it: what the Writer writes for the value ApplyPatch gives. The collection
  * is its segments, in order; `fold`, when given (a Dict's only), takes every
  * operation in place of ApplyPatch. A segment an operation lands in is read
- * and checked whole before any operation is applied to it; a segment beside
- * one is read only where the cut rule must look inside it; every other goes to
- * the sink's carried() unread. The operations are applied in key order, so the
- * patch ends with whichever comes first in that order: an operation refused
- * (CONFLICT) or a segment that is not the one its reference describes
- * (SEGMENT). */
+ * and checked whole before any operation is applied to it — every element
+ * stepped over as the Writer's bytes, and every key decoded and held to its
+ * place — and a value is decoded only for the element an operation names; a
+ * segment beside one is read only where the cut rule must look inside it;
+ * every other goes to the sink's carried() unread. The operations are applied
+ * in key order, so the patch ends with whichever comes first in that order: an
+ * operation refused (CONFLICT) or a segment that is not the one its reference
+ * describes (SEGMENT). */
 B2V5RecutStatus b2v5_patch(EastType *type, const B2V5SegmentRef *base, size_t num_base,
                            const B2V5PatchOps *ops, const B2V5PatchFold *fold,
                            const B2V5RecutSink *sink, bool parallel, B2V5PatchStats *stats);

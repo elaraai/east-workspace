@@ -11,8 +11,9 @@
  * segment no operation lands in is carried over by its reference and never
  * read; a segment one lands in is read once and walked with its operations in
  * key order, an element no operation names passing on as the bytes it is
- * stored in; and what comes out of the walk is re-cut between the segments
- * around it (recut.c), which is what makes the segments the Writer's own.
+ * stored in, with only its key decoded; and what comes out of the walk is
+ * re-cut between the segments around it (recut.c), which is what makes the
+ * segments the Writer's own.
  *
  * Memory is one segment of the collection, the open segment of the result and
  * what a re-cut holds at a seam, whatever the collection holds and however
@@ -389,29 +390,35 @@ static bool patch_lands(const Patch *p, EastValue *upper)
     return p->has_op && (!upper || east_value_compare(p->op_keys.last, upper) < 0);
 }
 
-static void elements_release(B2V5SegmentElement *elements, size_t n)
+/* An element of a segment an operation lands in: its bytes, as the segment
+ * holds them, and its key, decoded (a reference held). No value is: one is
+ * decoded for the element an operation names, as the operation is applied. */
+typedef struct {
+    B2V5SegmentElement element;
+    EastValue *key;
+} Landed;
+
+static void elements_release(Landed *elements, size_t n)
 {
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n; i++)
         if (elements[i].key) east_value_release(elements[i].key);
-        if (elements[i].value) east_value_release(elements[i].value);
-    }
     free(elements);
 }
 
 /* Holds a segment that was read to its reference: its first key is its
  * fence, its keys ascend strictly, and none is at or past the next fence. */
 static B2V5RecutStatus patch_check_segment(const Patch *p, const B2V5SegmentRef *ref,
-                                           const B2V5SegmentElement *elements, size_t n,
-                                           EastValue *fence, EastValue *upper)
+                                           const Landed *elements, size_t n, EastValue *fence,
+                                           EastValue *upper)
 {
     if (n == 0) {
         east_builtin_error("beast2 v5: patch: a segment holds at least one element, and one read "
                            "holds none");
         return B2V5_RECUT_SEGMENT;
     }
-    const B2V5SegmentElement *head = &elements[0];
-    if (head->key_len != ref->fence_len ||
-        (ref->fence_len > 0 && memcmp(head->bytes, ref->fence, ref->fence_len) != 0)) {
+    const Landed *head = &elements[0];
+    if (head->element.key_len != ref->fence_len ||
+        (ref->fence_len > 0 && memcmp(head->element.bytes, ref->fence, ref->fence_len) != 0)) {
         char *first = print_key(head->key, p->key_type);
         char *named = print_key(fence, p->key_type);
         b2v5_recut_post("beast2 v5: patch: a segment's first key is %s, and its reference's fence "
@@ -461,22 +468,21 @@ static B2V5RecutStatus patch_landed(Patch *p, const B2V5RecutSink *sink, const B
 
     /* The segment whole, checked before any operation is applied to it: an
      * operation's answer is never read off a segment that is not the one its
-     * reference describes. The elements are gathered as they decode, never by
-     * the count a blob declares. */
-    B2V5SegmentElement *elements = NULL;
+     * reference describes. Every element is stepped over as the Writer's
+     * bytes, and gathered as it is, never by the count a blob declares; then
+     * every key is decoded, and no value. */
+    Landed *elements = NULL;
     size_t n = 0;
     size_t cap = 0;
     for (;;) {
         B2V5SegmentElement element;
         bool done = false;
-        status = b2v5_segment_content_next(content, true, &element, &done);
+        status = b2v5_segment_content_next(content, &element, &done);
         if (status != B2V5_RECUT_OK || done) break;
         if (n == cap) {
             size_t grown = cap ? cap * 2 : 256;
-            B2V5SegmentElement *more = realloc(elements, grown * sizeof(*more));
+            Landed *more = realloc(elements, grown * sizeof(*more));
             if (!more) {
-                if (element.key) east_value_release(element.key);
-                if (element.value) east_value_release(element.value);
                 east_builtin_error("beast2 v5: out of memory reading a segment");
                 status = B2V5_RECUT_FAILED;
                 break;
@@ -484,23 +490,32 @@ static B2V5RecutStatus patch_landed(Patch *p, const B2V5RecutSink *sink, const B
             elements = more;
             cap = grown;
         }
-        elements[n++] = element;
+        elements[n].element = element;
+        elements[n].key = NULL;
+        n++;
     }
+    for (size_t i = 0; status == B2V5_RECUT_OK && i < n; i++)
+        status = b2v5_segment_content_key(content, &elements[i].element, &elements[i].key);
     if (status == B2V5_RECUT_OK) status = patch_check_segment(p, ref, elements, n, fence, upper);
 
     for (size_t i = 0; status == B2V5_RECUT_OK && i < n; i++) {
-        const B2V5SegmentElement *element = &elements[i];
+        const Landed *held = &elements[i];
         /* Operations at keys the collection does not hold, before this one. */
         int order = 1;
         while (status == B2V5_RECUT_OK && p->has_op &&
-               (order = east_value_compare(p->op_keys.last, element->key)) < 0)
+               (order = east_value_compare(p->op_keys.last, held->key)) < 0)
             status = patch_apply_op(p, false, NULL);
         if (status != B2V5_RECUT_OK) break;
-        if (p->has_op && order == 0)
-            status = patch_apply_op(p, true, p->dict ? element->value : NULL);
-        else
-            status =
-                b2v5_recutter_encoded(p->recut, element->bytes, element->len, element->key_len);
+        if (p->has_op && order == 0) {
+            /* The value an operation names is decoded here, and no other. */
+            EastValue *value = NULL;
+            if (p->dict) status = b2v5_segment_content_value(content, &held->element, &value);
+            if (status == B2V5_RECUT_OK) status = patch_apply_op(p, true, value);
+            if (value) east_value_release(value);
+        } else {
+            status = b2v5_recutter_encoded(p->recut, held->element.bytes, held->element.len,
+                                           held->element.key_len);
+        }
     }
     /* Operations at keys past the segment's last, below the next fence. */
     while (status == B2V5_RECUT_OK && patch_lands(p, upper))

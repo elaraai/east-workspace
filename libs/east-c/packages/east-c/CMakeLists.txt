@@ -60,6 +60,7 @@ set(EAST_C_SOURCES
     src/serialization/beast2/v5/stream.c
     src/serialization/beast2/v5/runs.c
     src/serialization/beast2/v5/manifest.c
+    src/serialization/beast2/v5/canonical.c
     src/serialization/beast2/v5/intake.c
     src/serialization/beast2/v5/recut.c
     src/serialization/beast2/v5/segment_patch.c

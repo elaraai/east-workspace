@@ -708,9 +708,22 @@ re-cut's segments are exactly the canonical writer's for the whole value.
   segment's first element, which is read.
 - **Elements** are encoded with aliasing scoped to each, and cut by the rule.
 - **Moving an element by byte copy.** A segment the re-cut looks inside is
-  walked element by element, each decoded against an empty definition table,
-  so an element that refers outside itself is refused rather than copied (see
-  *Aliasing scope in a self-contained collection*).
+  walked element by element, and none is decoded: each is stepped over by its
+  type, against an empty definition table, and held to the one encoding a
+  canonical writer writes for it (TypeScript `v5/canonical.ts`; east-c
+  `v5/canonical.c`). So an element that refers outside itself is refused
+  rather than copied (see *Aliasing scope in a self-contained collection*),
+  and so is one that a decoder reads and a writer would write otherwise — a
+  varint that is not minimal, a NaN other than `0x7FF8000000000000`, a nested
+  container's elements in more than one run, a String that is not well-formed
+  UTF-8, a DateTime no `Date` holds. Copied, either would make a segment that
+  is no canonical writer's. Only a nested Set's elements and a nested Dict's
+  keys are decoded, to be held to their order. An element of a type that holds
+  a function is decoded to be stepped over — a function's captures are typed
+  only by its decoded IR — and is held to what the decoder reads. east-c's
+  walk goes as deep into a value as its decoder does, 8192 values one inside
+  another, and refuses a value nested deeper; TypeScript's goes as deep as its
+  engine's stack.
 - A piece's segments must be a current writer's: cut by the current rules,
   with aliasing scoped per element, and framed with the codec the re-cut
   writes. A collection stored any other way — cut by an earlier rule, or not
@@ -748,12 +761,16 @@ operations, and a patch reaches them without holding the value.
   must look inside it (*Re-cutting*, a seam).
 - **A segment an operation lands in** is read once, and checked whole before
   any operation is applied to it: it is of the collection's type and holds the
-  count its reference says, its first key's bytes are its fence, its keys
-  ascend strictly, and its last key is below the next segment's fence. One that
-  fails is not the segment its reference describes, and the patch is refused:
-  an operation's answer is never read off such a segment. It is then walked
-  with its operations in key order. An element no operation names passes on as
-  the bytes it is stored in. An operation is applied by `ApplyPatch` to the
+  count its reference says, each of its elements is the bytes a canonical
+  writer writes for it (*Re-cutting*, moving an element by byte copy), its
+  first key's bytes are its fence, its keys ascend strictly, and its last key
+  is below the next segment's fence. One that fails is not the segment its
+  reference describes, and the patch is refused: an operation's answer is never
+  read off such a segment. The check decodes the segment's keys and none of
+  its values. It is then walked with its operations in key order. An element
+  no operation names passes on as the bytes it is stored in; the value of one
+  an operation names is decoded then, for the operation, and no other value
+  is. An operation is applied by `ApplyPatch` to the
   collection of its key alone — an operation at a key reads and writes nothing
   of any other — so a conflict it raises is the one, in the same words, that
   `ApplyPatch` raises for the whole collection.
@@ -795,9 +812,11 @@ the same bytes, outcomes and words.
   element that reaches the cap — and each of its elements' decoded keys. A
   merge holds one decoded segment per input and one open output segment. A
   re-cut holds one open output segment and the segments it has read: at most
-  the one it holds at a seam and the one arriving. A patch holds the segment
-  its operations are landing in, decoded, beside what its re-cut holds,
-  whatever the collection holds and however many operations there are.
+  the one it holds at a seam and the one arriving, each as its bytes. A patch
+  holds the segment its operations are landing in — its bytes, and its keys
+  decoded — and the value an operation is being applied to, beside what its
+  re-cut holds, whatever the collection holds and however many operations
+  there are.
 - A sequential whole-value reader is O(value). The segment iterator is
   O(segment) decoded state (plus one pointer per container definition in
   non-self-contained streams). A paging reader is O(segment) per access,
