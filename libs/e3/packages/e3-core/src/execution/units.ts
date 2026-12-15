@@ -346,23 +346,27 @@ export async function stageOutputMerge(unit: TaskUnit): Promise<StagedUnit | nul
  * Removes what a unit's runners wrote — its output, its result, and the merge
  * its output needed with what that wrote — so the unit runs again from a clean
  * directory, as it does once the guard, or its cgroup's cap, has stopped it: a
- * runner writes its output directories only when they are empty.
+ * runner writes its output directories only when they are empty. A `patch`
+ * unit's output is each of its jobs'.
  *
  * @param unit - The unit, staged
  */
 export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
   const work = unit.unit.work;
-  let written: string;
+  let written: string[];
   if (work.type === 'intake') {
-    written = work.value.output;
+    written = [work.value.output];
+  } else if (work.type === 'patch') {
+    written = work.value.jobs.map((job) => job.output);
   } else {
     const output = work.value.output;
-    written = output.type === 'value' ? output.value
+    written = [output.type === 'value' ? output.value
       : output.type === 'fold' ? output.value.path
         : output.type === 'dict' ? output.value.dir
-          : output.value;
+          : output.value];
   }
-  for (const name of [written, `${written}.segments`, UNIT_RESULT_FILE, OUTPUT_MERGE_FILE, OUTPUT_MERGE_RESULT, OUTPUT_MERGE_DIR]) {
+  const names = [...written.flatMap((file) => [file, `${file}.segments`]), UNIT_RESULT_FILE, OUTPUT_MERGE_FILE, OUTPUT_MERGE_RESULT, OUTPUT_MERGE_DIR];
+  for (const name of names) {
     await fs.rm(path.join(unit.dir, name), { recursive: true, force: true });
   }
 }

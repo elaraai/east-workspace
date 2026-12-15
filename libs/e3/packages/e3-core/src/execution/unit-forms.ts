@@ -345,12 +345,16 @@ export type UnitOutputPlace =
  * `merge` unit of a split task wrote one run, or the value its partials folded
  * to; an `intake` unit wrote the delivery it took in as a manifest directory.
  *
+ * @remarks
+ * A `patch` unit has no one output: each of its jobs wrote its own, at the path
+ * the job names, a manifest directory holding only the segments the job made.
+ *
  * @param unit - The unit, which has run
  * @param runs - The runs a set or dict output closed ({@link outputRunsOf});
  *   none for any other unit
  * @returns Where its output is
  * @throws {Error} When a merge unit's output is neither a set, a dict nor a
- *   fold.
+ *   fold, or the unit is a `patch` unit.
  */
 export function unitOutputOf(unit: Unit, runs: readonly string[]): UnitOutputPlace {
   const work = unit.work;
@@ -365,6 +369,7 @@ export function unitOutputOf(unit: Unit, runs: readonly string[]): UnitOutputPla
   }
   // An intake unit writes the delivery as the manifest directory it names.
   if (work.type === 'intake') return { file: work.value.output };
+  if (work.type === 'patch') throw new Error('a patch unit writes an output for each of its jobs, not one');
   const output = work.value.output;
   switch (output.type) {
     case 'value': return { file: output.value };

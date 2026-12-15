@@ -14,6 +14,13 @@
  * alone, which is then re-cut and let go. The rest of the manifest names the
  * objects it already named, which a content-addressed store stores once.
  *
+ * A target's changes are applied by East's streaming patch, through the
+ * store's door (`storePatchedCollection`): a segment's elements are walked
+ * with the changes that land in it, in key order, and one no change names
+ * passes on as the bytes it is stored in. What is the record's stays here:
+ * the leading refusals, which target a change goes to, a composite record's
+ * sources, a summary's totals, and the classes of error.
+ *
  * The segments that come out are the segments a rebuild would write, byte for
  * byte. That is a property of the boundary rule rather than of this code:
  * segmentation is a pure function of the value, so the re-cut carries every
@@ -39,9 +46,12 @@ import {
   decodeBeast2For,
   fromEastTypeValue,
   isVariant,
+  none,
   printFor,
   segmentKeyTypeOf,
+  some,
   variant,
+  type Beast2PatchFold,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
@@ -53,17 +63,40 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, readInOrder } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import { storeCollection, type CollectionSource } from './store-collection.js';
+import { storeCollection, storePatchedCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
 /**
- * How many of a target's ops the apply takes ahead of the segment it applies:
- * the segments they fall in are read while it does, {@link OBJECT_CONCURRENCY}
- * at a time, rather than each when the apply reaches it — a remote store's
- * round trip each (#1573). What it holds is bounded by this, and by the
- * segments in flight.
+ * How many of a target's ops are taken ahead of the ones being applied: a
+ * composite record's ops wait this many deep for the source they go to, and
+ * the apply before the patch ({@link writeTargetBySegments}) read the segments
+ * this many fall in while it applied the ones before (#1573).
  */
 const OPS_AHEAD = 4096;
+
+/**
+ * How a target's ops are applied, which a test sets in the environment of the
+ * process e3 runs in (`E3_TEST_RECORD_APPLY`), read at each target:
+ *
+ * - `patch`, or nothing set: by the streaming patch ({@link writeTarget}),
+ *   which is how e3 applies them.
+ * - `segments`: by the apply before it ({@link writeTargetBySegments}).
+ * - `both`: each way, the two held to one answer
+ *   ({@link writeTargetBothWays}).
+ *
+ * The apply before the patch is kept while the two are held to each other
+ * (#1990), and goes with this setting once they have agreed over the volume
+ * that issue states.
+ */
+type ApplyMode = 'patch' | 'segments' | 'both';
+
+/** The {@link ApplyMode} set, read where there is an environment to read. */
+function applyMode(): ApplyMode {
+  const set = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.E3_TEST_RECORD_APPLY;
+  if (set === undefined || set === '' || set === 'patch') return 'patch';
+  if (set === 'segments' || set === 'both') return set;
+  throw new Error(`E3_TEST_RECORD_APPLY is 'patch', 'segments' or 'both', not '${set}'`);
+}
 
 /** How many of a delta's own segments are read ahead of the one its entries
  *  are taken from. */
@@ -840,7 +873,9 @@ function applyTarget(
 ): { taken: Promise<void>; written: Promise<string> } {
   let release!: () => void;
   const taken = new Promise<void>((resolve) => { release = resolve; });
-  const written = writeTarget(storage, repo, target, segments, cursor, release);
+  const mode = applyMode();
+  const write = mode === 'patch' ? writeTarget : mode === 'segments' ? writeTargetBySegments : writeTargetBothWays;
+  const written = write(storage, repo, target, segments, cursor, release);
   // A write that fails before its last op is taken releases the cursor too
   written.then(release, release);
   return { taken, written };
@@ -849,8 +884,105 @@ function applyTarget(
 /**
  * The write of {@link applyTarget}: `release` is called once the target's
  * last op is taken, and the cursor is not touched again.
+ *
+ * @remarks
+ * The target's ops are East's patch operations for its collection, in key
+ * order, and the store's door applies them (`storePatchedCollection`): each
+ * segment they land in is read once and walked with them, and every other
+ * segment is named again unread. A summary's arm is a fold's changes
+ * ({@link totalsFold}).
+ *
+ * @throws {DeltaConflictError} When the target refuses an op, in `applyFor`'s
+ *   words, the target's name before them.
+ * @throws {SummaryIntegrityError} When a change leaves a total the summary
+ *   cannot hold.
  */
 async function writeTarget(
+  storage: StorageBackend,
+  repo: string,
+  target: string,
+  segments: DatasetSegments,
+  cursor: DeltaCursor,
+  release: () => void,
+): Promise<string> {
+  const keyType = segmentKeyTypeOf(segments.typeValue);
+  if (keyType === null) {
+    throw new Error(`a mutation delta addresses Set and Dict targets by key; '${target}' holds Array`);
+  }
+  // A summary's arm adds to its totals (#1039): told by its first op, as every
+  // op of one target is the same kind.
+  const first = await cursor.peek();
+  const summary = first !== undefined && first.target === target && (first.op as { type: string }).type === 'add';
+
+  /** The target's ops as far as they run. Once the run ends the cursor is
+   *  released, and not touched again. */
+  async function* ops(): AsyncGenerator<readonly [unknown, unknown]> {
+    for (let entry = await cursor.peek(); entry !== undefined && entry.target === target; entry = await cursor.peek()) {
+      cursor.take();
+      yield [entry.key, entry.op];
+    }
+    release();
+  }
+
+  try {
+    return await storePatchedCollection(storage, repo, { stored: segments.hash, manifest: segments.manifest }, ops(),
+      summary ? { fold: totalsFold(target, printFor(fromEastTypeValue(keyType))) } : {});
+  } catch (err) {
+    // An op that disagrees with the target is the stale-write conflict,
+    // reported against the target
+    if (err instanceof ConflictError) throw new DeltaConflictError(`${target}: ${err.message}`);
+    throw err;
+  }
+}
+
+/**
+ * The write of {@link applyTarget} each way, held to one answer: what a test
+ * of the patch against the apply before it runs (`E3_TEST_RECORD_APPLY=both`).
+ *
+ * @remarks
+ * Takes the target's ops whole, which neither way does, and applies them by
+ * the patch and by the apply before it. Both must give one manifest, or
+ * refuse with one class of error and one message.
+ *
+ * @throws {Error} When the two differ, naming the target and both answers.
+ */
+async function writeTargetBothWays(
+  storage: StorageBackend,
+  repo: string,
+  target: string,
+  segments: DatasetSegments,
+  cursor: DeltaCursor,
+  release: () => void,
+): Promise<string> {
+  const held: DeltaEntry[] = [];
+  for (let entry = await cursor.peek(); entry !== undefined && entry.target === target; entry = await cursor.peek()) {
+    held.push(entry);
+    cursor.take();
+  }
+  release();
+  const each = [writeTarget, writeTargetBySegments].map((write) =>
+    write(storage, repo, target, segments, new DeltaCursor(inOrder(held)), () => { /* released above */ }));
+  const [patched, bySegments] = await Promise.allSettled(each) as [PromiseSettledResult<string>, PromiseSettledResult<string>];
+  /** An answer in words: the manifest, or the refusal. */
+  const said = (answer: PromiseSettledResult<string>): string => {
+    if (answer.status === 'fulfilled') return `manifest ${answer.value}`;
+    const reason: unknown = answer.reason;
+    return reason instanceof Error ? `${reason.name}: ${reason.message}` : 'a refusal that is no Error';
+  };
+  if (said(patched) !== said(bySegments)) {
+    throw new Error(`record apply: the patch and the apply before it differ on '${target}': ` +
+      `the patch answers ${said(patched)}, and the apply before it ${said(bySegments)}`);
+  }
+  if (patched.status === 'rejected') throw patched.reason;
+  return patched.value;
+}
+
+/**
+ * The write of {@link applyTarget} as it was before the patch: each touched
+ * segment decoded whole, changed in memory and encoded again. Kept as the
+ * second oracle the patch is held to ({@link ApplyMode}).
+ */
+async function writeTargetBySegments(
   storage: StorageBackend,
   repo: string,
   target: string,
@@ -1048,31 +1180,70 @@ function addToTotals(
 ): SortedMap<unknown, Totals> {
   const after = new SortedMap<unknown, Totals>([...before], keyCompare);
   for (const [key, op] of ops) {
-    // Every op of a summary's arm is an `add`, as its first op said; one of
-    // another kind is a delta no program writes.
-    const change = op as RecordSummaryOp;
-    if (change.type !== 'add') {
-      throw new SummaryIntegrityError(`${target}: a summary's arm carries '${String((op as { type: unknown }).type)}' under ${printKey(key)}, where every op adds to a total`);
-    }
-    const held = after.get(key);
-    const count = (held?.count ?? 0n) + change.value.count;
-    const ms = (held?.ms ?? 0n) + change.value.ms;
-    const refuse = (why: string, remedy = 'the summary disagrees with its record; rebuild it (e3 reindex)') => new SummaryIntegrityError(
-      `${target}: the total under ${printKey(key)} would be ${count} rows covering ${ms} ms — ${why}: ${remedy}`);
-    if (count < 0n) throw refuse('fewer than no rows');
-    if (ms < 0n) throw refuse('less than no time');
-    // Agreeing with its record: a rebuild sums the same total, and refuses it too.
-    if (count > INTEGER_MAX || ms > INTEGER_MAX) {
-      throw refuse('past the largest Integer, which no total holds and a rebuild sums too', 'declare a finer tile, whose totals are smaller');
-    }
-    if (count === 0n) {
-      if (ms !== 0n) throw refuse('time with no row');
-      after.delete(key);
-    } else {
-      after.set(key, { count, ms });
-    }
+    const total = totalAfter(target, key, after.get(key), op, printKey);
+    if (total === undefined) after.delete(key);
+    else after.set(key, total);
   }
   return after;
+}
+
+/**
+ * The total a summary holds under a key once a change is added to it (#1039).
+ *
+ * @param target - The summary's name, for the refusal
+ * @param key - The key
+ * @param held - The total the summary holds under the key, if it holds one
+ * @param op - The change: an `add` and what it adds
+ * @param printKey - Prints a key, for the refusal
+ * @returns The total after the change; `undefined` when its count comes to
+ *   zero, and the key is held no longer
+ * @throws {SummaryIntegrityError} When the op is not an `add`, or the change
+ *   leaves a total the summary cannot hold
+ */
+function totalAfter(
+  target: string,
+  key: unknown,
+  held: Totals | undefined,
+  op: unknown,
+  printKey: (key: unknown) => string,
+): Totals | undefined {
+  // Every op of a summary's arm is an `add`, as its first op said; one of
+  // another kind is a delta no program writes.
+  const change = op as RecordSummaryOp;
+  if (change.type !== 'add') {
+    throw new SummaryIntegrityError(`${target}: a summary's arm carries '${String((op as { type: unknown }).type)}' under ${printKey(key)}, where every op adds to a total`);
+  }
+  const count = (held?.count ?? 0n) + change.value.count;
+  const ms = (held?.ms ?? 0n) + change.value.ms;
+  const refuse = (why: string, remedy = 'the summary disagrees with its record; rebuild it (e3 reindex)') => new SummaryIntegrityError(
+    `${target}: the total under ${printKey(key)} would be ${count} rows covering ${ms} ms — ${why}: ${remedy}`);
+  if (count < 0n) throw refuse('fewer than no rows');
+  if (ms < 0n) throw refuse('less than no time');
+  // Agreeing with its record: a rebuild sums the same total, and refuses it too.
+  if (count > INTEGER_MAX || ms > INTEGER_MAX) {
+    throw refuse('past the largest Integer, which no total holds and a rebuild sums too', 'declare a finer tile, whose totals are smaller');
+  }
+  if (count === 0n) {
+    if (ms !== 0n) throw refuse('time with no row');
+    return undefined;
+  }
+  return { count, ms };
+}
+
+/**
+ * A summary's arm as a fold of the patch: each change added to the total its
+ * key holds ({@link totalAfter}), a key the summary does not hold inserted,
+ * and a total whose count comes to zero deleted.
+ *
+ * @param target - The summary's name, for the refusal
+ * @param printKey - Prints a key, for the refusal
+ * @returns The fold
+ */
+function totalsFold(target: string, printKey: (key: unknown) => string): Beast2PatchFold {
+  return (key, held, op) => {
+    const total = totalAfter(target, key, held.type === 'some' ? held.value as Totals : undefined, op, printKey);
+    return total === undefined ? none : some(total);
+  };
 }
 
 /** A value with the target's ops applied; an op that disagrees with it is the

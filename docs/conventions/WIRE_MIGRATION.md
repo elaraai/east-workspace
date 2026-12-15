@@ -2676,3 +2676,22 @@ Each wire changed under this rule, with the kind it is.
   re-exported, and the dataflow computes each UI task's output again under the
   new type. A UI task's output is not stored state, so no repository upgrade
   step ships with it.
+- **The runner protocol's unit gains a `patch` work, and its result a
+  `conflict` outcome (#1990)** — neither package-borne nor stored. A unit
+  file and its result (`UnitType`, `UnitResultType`, east's
+  `runner_protocol.ts`) are written and read within one launch, by an e3-core
+  and the runner it started, and nothing keeps either. A reader takes a blob
+  whose variant holds the first cases of the type it asks for, and refuses any
+  other; `patch` sorts between `merge` and `run`, and `conflict` before
+  `failed`. So a runner of an earlier release refuses every unit file this
+  release writes, whatever its work, exiting 2 with no result, and an e3-core
+  of an earlier release refuses this release's result. Any case added to the
+  work or to the outcome does the same, as does any field added to the unit:
+  the protocol is tied to one release, and e3 starts the runners its own
+  release installs. east-node, east-c and east-py take the cases in one
+  change, held to one corpus (`libs/east/test/runner_corpus.spec.ts`), and
+  the checked-in unit fixtures of east-c's and east-py's CLI tests are
+  generated again, a case's place having moved. A patch reads stored
+  collections and writes them as the Writer does, under the manifests and
+  segments already stored: no stored form changes, so no repository upgrade
+  step ships.
