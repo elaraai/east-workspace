@@ -8,8 +8,8 @@
  */
 
 import { expect, test } from "vitest";
-import { fixed, share, type LayoutNode } from "./layout.js";
-import { roomSettled, roomWidth, type RoomWidth } from "./page-layout.js";
+import { content, fill, fixed, share, type LayoutNode } from "./layout.js";
+import { contentMeasured, roomSettled, roomWidth, type RoomWidth } from "./page-layout.js";
 
 const PAGE: LayoutNode = { key: "a", w: share(), h: fixed(240), least: { w: 200, h: 140 } };
 /** A scrollbar's width, in px. */
@@ -82,4 +82,44 @@ test("room 7. a scrollbar that comes again after the page held still in its whol
 test("room 6. a room that is wider with its page drawn than without — a box sized by what it holds — is read as it is without", () => {
     expect(roomWidth(undefined, 0, 480, 0, PAGE).w).toBe(0);
     expect(roomWidth(undefined, 600, 640, 0, PAGE).w).toBe(600);
+});
+
+test("contentMeasured (#1986): skips fixed-height tiles and share children of fixed-height groups, while including content-sized tiles and flex children across content groups", () => {
+    const tree: LayoutNode = {
+        key: "",
+        dir: "down",
+        w: share(100),
+        h: content(),
+        least: { w: 200, h: 40 },
+        children: [
+            {
+                key: "fixed-row",
+                dir: "across",
+                w: share(100),
+                h: fixed(240),
+                least: { w: 200, h: 40 },
+                children: [
+                    { key: "rev", w: share(50), h: share(100), least: { w: 100, h: 40 } },
+                    { key: "orders", w: share(50), h: fill(), least: { w: 100, h: 40 } },
+                ],
+            },
+            { key: "records", w: share(100), h: fixed(320), least: { w: 200, h: 40 } },
+            {
+                key: "auto-row",
+                dir: "across",
+                w: share(100),
+                h: content(),
+                least: { w: 200, h: 40 },
+                children: [
+                    { key: "summary", w: share(60), h: share(100), least: { w: 100, h: 40 } },
+                    { key: "fixed-beside", w: share(40), h: fixed(180), least: { w: 100, h: 40 } },
+                ],
+            },
+            { key: "notes", w: content(), h: content(), least: { w: 100, h: 40 } },
+        ],
+    };
+    const need = contentMeasured(tree);
+    expect([...need.h].sort()).toEqual(["notes", "summary"]);
+    expect([...need.w].sort()).toEqual(["notes"]);
+    expect(contentMeasured(null)).toEqual({ h: new Set(), w: new Set() });
 });

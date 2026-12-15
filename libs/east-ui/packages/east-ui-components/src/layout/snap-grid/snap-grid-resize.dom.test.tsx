@@ -21,7 +21,8 @@
 
 import { expect, test } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
-import { boxOf, canvasTestSetup, clickTile, key, mountSnapGrid, selectedTile, settle, tileEl, type EditingSnapGrid } from "./snap-grid-editing.test-utils.js";
+import { variant } from "@elaraai/east";
+import { boxOf, canvasTestSetup, clickTile, fixedOf, key, mountSnapGrid, pageEl, selectedTile, settle, shareOf, tileEl, tileOf, type EditingSnapGrid } from "./snap-grid-editing.test-utils.js";
 
 canvasTestSetup();
 
@@ -109,3 +110,55 @@ test("a resize whose handle goes under it — the host lets go of the selection 
     await key(c, { key: "z", ctrlKey: true }, "trend");
     expect(widthOf(c, "trend")).toBe(600);
 });
+
+test("SnapGridEditor preserves scrollTop and avoids pageLetGo during virtual-scroll mutations inside [data-table-scroll] (#1986)", async () => {
+    const canvas = await mountSnapGrid({
+        seed: [
+            tileOf("records", "Records", shareOf(100), fixedOf(320)),
+            tileOf("autoTable", "Auto table", shareOf(100), variant("content", null)),
+        ],
+        renderContent: (cell) => (
+            <div>
+                <div data-table-scroll="" data-testid={`ed-scroll-${cell.key}`}>
+                    <div data-testid={`ed-rows-${cell.key}`} />
+                </div>
+            </div>
+        ),
+    });
+    const c = canvas.container;
+    const rows = pageEl(c);
+    const fixedScroller = c.querySelector<HTMLElement>('[data-testid="ed-scroll-records"]')!;
+    const autoScroller = c.querySelector<HTMLElement>('[data-testid="ed-scroll-autoTable"]')!;
+    const fixedRows = c.querySelector<HTMLElement>('[data-testid="ed-rows-records"]')!;
+    const autoRows = c.querySelector<HTMLElement>('[data-testid="ed-rows-autoTable"]')!;
+
+    let hiddenCount = 0;
+    const styleProto = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "display");
+    let curDisplay = rows.style.display;
+    Object.defineProperty(rows.style, "display", {
+        configurable: true,
+        get: () => curDisplay,
+        set: (val: string) => {
+            if (val === "none") hiddenCount += 1;
+            curDisplay = val;
+            styleProto?.set?.call(rows.style, val);
+        },
+    });
+
+    fixedScroller.scrollTop = 240;
+    autoScroller.scrollTop = 180;
+
+    await act(async () => {
+        const r1 = document.createElement("div");
+        r1.textContent = "row-20";
+        fixedRows.append(r1);
+        const r2 = document.createElement("div");
+        r2.textContent = "row-40";
+        autoRows.append(r2);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+
+    expect(hiddenCount).toBe(0);
+    expect(fixedScroller.scrollTop).toBe(240);
+    expect(autoScroller.scrollTop).toBe(180);
+}, 30_000);
