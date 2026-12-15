@@ -234,7 +234,15 @@ This project is licensed under the GNU Affero General Public License v3.0 - see 
 - **Storage**: `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`
 - **Transfer**: `basic-ftp`, `ssh2-sftp-client`
 - **NoSQL**: `ioredis`, `mongodb`
-- **Format**: `xlsx` for Excel file processing
+- **Format**: `xlsx` (SheetJS) for Excel file processing, fetched from
+  SheetJS's own CDN (`cdn.sheetjs.com`), where SheetJS publishes the releases
+  npm does not have. This repository's lockfile holds the tarball to a pinned
+  SHA-512, which every install here checks. A project installing this package
+  fetches the same URL: npm writes the tarball's SHA-512 into its
+  `package-lock.json` at the first install and checks it after; pnpm writes
+  none for a tarball, so a pnpm project holds it to a hash only by adding the
+  `integrity` to its own lockfile.
+- **Compression**: `fflate` (ZIP), `tar-stream` (TAR)
 
 
 ### Ecosystem
