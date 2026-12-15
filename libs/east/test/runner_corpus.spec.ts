@@ -7,13 +7,18 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-    ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType,
-    East, EastError, EastTypeValueType, SortedMap, SortedSet, compareFor, equalFor, none, printFor, some, toEastTypeValue, variant,
+    ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, NullType, OptionType, SetType, StringType, StructType, VariantType,
+    ConflictError, East, EastError, EastTypeValueType, SortedMap, SortedSet, applyFor, compareFor, dictPatchOpsType, diffFor, equalFor, none, printFor, setPatchOpsType, some, toEastTypeValue, variant,
     Beast2ElementWriter, Beast2ManifestWriter, Beast2RunSorter, RUN_MAX_BYTES, UnitOutcomeType, UnitType, InMemoryUnitIO, executeUnit,
-    decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeEastIR,
+    SEGMENT_MAX_BYTES, SEGMENT_MAX_COUNT, SEGMENT_MIN_BYTES, SEGMENT_MIN_COUNT, SEGMENT_TARGET_BYTES, SEGMENT_TARGET_COUNT, segmentBoundaryHash, sha256Hex,
+    decodeBeast2FenceFor, decodeBeast2For, decodeCollectionManifest, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR,
     intakeBeast2For, mergeBeast2For, openBeast2LazyFor, readBeast2Extents, spliceBeast2, spliceBeast2Tail,
-    type Beast2ManifestSource, type Beast2RunSorterOptions, type EastIR, type EastType, type UnitDecode, type UnitOutput, type ValueTypeOf,
+    type AsyncEastIR, type Beast2ManifestSource, type Beast2RunSorterOptions, type CollectionManifest, type EastIR, type EastType, type EastTypeValue, type UnitDecode, type UnitOutput, type ValueTypeOf,
 } from "../src/index.js";
+import { generateFuzzValues, randomType, randomValueFor, seedFuzz } from "../src/fuzz.js";
+import { canonicalTypeValue } from "../src/type_of_type.js";
+import { BufferWriter } from "../src/serialization/binary-utils.js";
+import { buildV5Encoder, createV5EncodeContext } from "../src/serialization/beast2/v5/codec.js";
 
 /* The runner protocol's conformance corpus: units, each with the outputs and
  * the outcome every runner must come to for it.
@@ -52,6 +57,10 @@ interface RunnerCase {
     dir: string;
     files: Map<string, Uint8Array>;
     expected: ValueTypeOf<typeof RunnerCaseType>;
+    /** For a patch: the segments of its bases the unit must read, which are
+     *  the ones the case stages. A runner that reads another fails for want of
+     *  its file; the TypeScript runner is held here to reading every one. */
+    reads?: string[];
 }
 
 const cases: RunnerCase[] = [];
@@ -139,13 +148,20 @@ function corruptInput(): Uint8Array {
         new SortedMap(Array.from({ length: 6 }, (_, i) => [BigInt(from + i), `row-${from + i}`] as [bigint, string]), compareFor(IntegerType)))));
 }
 
-/** An in-memory IO that records every segment a unit asks it to make there. */
+/** An in-memory IO that records every segment a unit asks it to make there,
+ *  and every one it asks its host for ahead of reading it. */
 class AskedIO extends InMemoryUnitIO {
     readonly asked: [path: string, fetch: boolean][] = [];
+    readonly wanted: string[] = [];
 
     override segment(path: string, fetch: boolean): void {
         this.asked.push([path, fetch]);
         super.segment(path, fetch);
+    }
+
+    override wantSegment(path: string): void {
+        this.wanted.push(path);
+        super.wantSegment(path);
     }
 }
 
@@ -1215,6 +1231,1636 @@ describe("runner protocol corpus", () => {
         });
     });
 
+    describe("patch", () => {
+        // A patch unit's cases. One that ends `ok` stages its base as e3 stages
+        // one: the manifest, and of the segments only those the job must read
+        // — worked out here apart from any patch, from the fences, the ops'
+        // keys and the result's manifest — with `fetch` off, so a runner that
+        // reads another fails for want of the file. Its outputs are the
+        // Writer's manifest of the value `applyFor` gives and the segments of
+        // it the base does not hold; every segment it carries is `absent`, and
+        // so is each `.want` of a unit whose host places segments.
+
+        const keyOf = (type: EastType): EastType => (type as { key: EastType }).key;
+        const elementsOf = (type: EastType, value: unknown): Iterable<unknown> =>
+            type.type === "Dict" ? (value as SortedMap<unknown, unknown>).entries() : value as Iterable<unknown>;
+        /** The type a patch's ops of a Set or a Dict are staged as. */
+        const opsTypeOf = (type: EastType): EastType => type.type === "Dict"
+            ? DictType(type.key as EastType, dictPatchOpsType(type.value as EastType))
+            : DictType(keyOf(type), setPatchOpsType(keyOf(type)));
+        const apply = (type: EastType, before: unknown, ops: unknown): unknown =>
+            (applyFor(type) as (base: unknown, patch: unknown) => unknown)(before, variant("patch", ops));
+
+        type UnitJob = { base: string; ops: string; fold: string | null; output: string };
+        const patchUnit = (jobs: UnitJob[], options: { threads?: bigint; fetch?: boolean; platforms?: string[] } = {}): Uint8Array =>
+            encodeBeast2For(UnitType)({
+                work: variant("patch", { jobs: jobs.map((job) => ({ base: job.base, ops: job.ops, fold: job.fold === null ? none : some(job.fold), output: job.output })) }),
+                platforms: options.platforms ?? [],
+                threads: options.threads ?? 1n,
+                fetch: options.fetch ?? false,
+                result: "result.beast2",
+            });
+        /** The one job most cases run. */
+        const ONE: UnitJob = { base: "base.beast2", ops: "ops.beast2", fold: null, output: "out.beast2" };
+
+        /** Adds a patch's base to `files` as e3 stages one: its manifest at
+         *  `path` and, of its segments, those at the positions given — all of
+         *  them, given none — with no header object, which a patch reads
+         *  nothing of. */
+        const addBase = (files: Map<string, Uint8Array>, path: string, type: EastType, value: unknown, only?: readonly number[]): CollectionManifest => {
+            const all = new Map<string, Uint8Array>();
+            addManifest(all, path, type, elementsOf(type, value));
+            const manifest = decodeCollectionManifest(all.get(path)!);
+            files.set(path, all.get(path)!);
+            manifest.entries.forEach((entry, at) => {
+                if (only !== undefined && !only.includes(at)) return;
+                const file = `${path}.segments/${entry.hash}.beast2`;
+                files.set(file, all.get(file)!);
+            });
+            return manifest;
+        };
+
+        /**
+         * The positions of the segments of `base` a patch must read to come to
+         * `result`, worked out apart from any patch.
+         *
+         * An op lands in the segment whose fence is the greatest at or below
+         * its key. Of the others: a segment that is not a segment of the result
+         * is read, since its elements are cut again; and one that is, is read
+         * for its logical size — which no manifest entry gives — when the key
+         * after it in the result is not the one that followed it in the base.
+         */
+        const patchReads = (type: EastType, base: CollectionManifest, result: CollectionManifest, keys: Iterable<unknown>): number[] => {
+            const compare = compareFor(keyOf(type)) as (a: unknown, b: unknown) => number;
+            const decodeFence = decodeBeast2FenceFor(keyOf(type));
+            const fences = base.entries.map((entry) => decodeFence(entry.fence) as unknown);
+            const reads = new Set<number>();
+            for (const key of keys) {
+                if (fences.length === 0) break;
+                let lo = 0;
+                let hi = fences.length - 1;
+                while (lo < hi) {
+                    const mid = (lo + hi + 1) >> 1;
+                    if (compare(fences[mid], key) <= 0) lo = mid;
+                    else hi = mid - 1;
+                }
+                reads.add(lo);
+            }
+            const landed = new Set(reads);
+            const resultAt = new Map(result.entries.map((entry, at) => [entry.hash, at]));
+            base.entries.forEach((entry, i) => {
+                if (landed.has(i)) return;
+                const at = resultAt.get(entry.hash);
+                if (at === undefined) {
+                    reads.add(i);
+                    return;
+                }
+                const after = result.entries[at + 1];
+                const followed = base.entries[i + 1];
+                if (after !== undefined && (followed === undefined || Buffer.compare(after.fence, followed.fence) !== 0)) reads.add(i);
+            });
+            return [...reads].sort((a, b) => a - b);
+        };
+
+        /** A job of a case: a collection, and what is applied to it — East's
+         *  own patch operations, or the changes a fold takes. */
+        type Job = {
+            type: EastType;
+            before: unknown;
+            ops: SortedMap<any, any>;
+            /** The fold, and the type its changes are staged as. */
+            fold?: { program: Program; changes: EastType };
+            /** How the ops are staged: one blob (the default), a blob of
+             *  several segments, or a manifest directory. */
+            staged?: "paged" | "manifest";
+        };
+
+        /** A job's ops as a unit reads them: decoded from bytes of their own, so no
+         *  object in them is one the base holds. Ops built in memory beside a base —
+         *  a diff of a value and a copy of it — can hold the base's own arrays, and
+         *  applying those aliases what a stored collection and stored ops never can. */
+        const opsAsRead = (job: Job): SortedMap<any, any> => {
+            const type = job.fold?.changes ?? opsTypeOf(job.type);
+            return decodeBeast2For(type)(encodeBeast2For(type)(job.ops as never)) as SortedMap<any, any>;
+        };
+
+        /** The value a job comes to: `applyFor`'s, or its fold's over each
+         *  change in key order, as TypeScript runs it — over the ops as a unit
+         *  reads them, decoded from their own bytes. */
+        const resultOf = (job: Job): unknown => {
+            const ops = opsAsRead(job);
+            if (job.fold === undefined) return apply(job.type, job.before, ops);
+            const fold = job.fold.program.compile([]) as (key: unknown, held: unknown, change: unknown) => { type: string; value: unknown };
+            const after = new SortedMap<unknown, unknown>((job.before as SortedMap<unknown, unknown>).entries(), compareFor(keyOf(job.type)));
+            for (const [key, change] of ops) {
+                const result = fold(key, after.has(key) ? some(after.get(key)) : none, change);
+                if (result.type === "some") after.set(key, result.value);
+                else after.delete(key);
+            }
+            return after;
+        };
+
+        /** Stages a job's ops, and its fold if it has one. */
+        const addOps = (files: Map<string, Uint8Array>, job: Job, ops: string, fold: string): void => {
+            const type = job.fold?.changes ?? opsTypeOf(job.type);
+            if (job.staged === "manifest") addManifest(files, ops, type, job.ops.entries());
+            else files.set(ops, (job.staged === "paged" ? encodeBeast2PagedFor(type) : encodeBeast2For(type))(job.ops as never));
+            if (job.fold !== undefined) files.set(fold, encodeEastIR(job.fold.program));
+        };
+
+        /** A case whose every job writes its output. */
+        const patched = (dir: string, name: string, jobs: Job[], options: { threads?: bigint; fetch?: boolean } = {}): void => {
+            const files = new Map<string, Uint8Array>();
+            const outputs: { path: string; bytes: Uint8Array }[] = [];
+            const absent: string[] = [];
+            const reads: string[] = [];
+            const unitJobs = jobs.map((job, j): UnitJob => {
+                const tag = jobs.length === 1 ? "" : `-${j}`;
+                const [base, ops, fold, out] = [`base${tag}.beast2`, `ops${tag}.beast2`, `fold${tag}.beast2`, `out${tag}.beast2`];
+                const stored = new Map<string, Uint8Array>();
+                const baseManifest = addBase(stored, base, job.type, job.before);
+                const expected = new Map<string, Uint8Array>();
+                addManifest(expected, out, job.type, elementsOf(job.type, resultOf(job)));
+                const outManifest = decodeCollectionManifest(expected.get(out)!);
+
+                files.set(base, stored.get(base)!);
+                for (const at of patchReads(job.type, baseManifest, outManifest, job.ops.keys())) {
+                    const file = `${base}.segments/${baseManifest.entries[at]!.hash}.beast2`;
+                    files.set(file, stored.get(file)!);
+                    reads.push(file);
+                }
+                addOps(files, job, ops, fold);
+
+                const held = new Set(baseManifest.entries.map((entry) => entry.hash));
+                outputs.push({ path: out, bytes: expected.get(out)! });
+                for (const entry of outManifest.entries) {
+                    const file = `${out}.segments/${entry.hash}.beast2`;
+                    if (held.has(entry.hash)) absent.push(file);
+                    else outputs.push({ path: file, bytes: expected.get(file)! });
+                }
+                // No header object: the result's is the base's.
+                absent.push(`${out}.segments/${outManifest.header}.beast2`);
+                if (options.fetch === true) {
+                    for (const entry of baseManifest.entries) absent.push(`${base}.segments/${entry.hash}.beast2.want`);
+                }
+                return { base, ops, fold: job.fold === undefined ? null : fold, output: out };
+            });
+            files.set("unit.beast2", patchUnit(unitJobs, options));
+            cases.push({ dir, files, expected: { name, outcome: variant("ok", null), outputs, absent }, reads });
+        };
+
+        /** A case that leaves no manifest: its files as given, a unit of the
+         *  one job unless they hold one, and the outcome. */
+        const unwritten = (dir: string, name: string, files: Map<string, Uint8Array>, outcome: ValueTypeOf<typeof UnitOutcomeType>, outputs: string[] = [ONE.output]): void => {
+            if (!files.has("unit.beast2")) files.set("unit.beast2", patchUnit([ONE]));
+            cases.push({ dir, files, expected: { name, outcome, outputs: [], absent: outputs } });
+        };
+        /** A case whose job 0 cannot do its work, in exactly these words. */
+        const refusedPatch = (dir: string, name: string, files: Map<string, Uint8Array>, message: string, outputs?: string[]): void =>
+            unwritten(dir, name, files, variant("failed", { message: `patch: job 0: ${message}`, locations: [] }), outputs);
+
+        /** What a job says of ops it cannot read. */
+        const unreadable = "the ops cannot be read as a Dict in key order";
+        /** A type as a job's refusal prints it. */
+        const printType = (type: EastType): string => printFor(EastTypeValueType)(canonicalTypeValue(toEastTypeValue(type)));
+        /** What a job says of ops of type `held` for a base of `type`, a patch
+         *  of which holds ops of another. */
+        const opsOfAnother = (held: EastType, type: EastType): string =>
+            `the ops hold ${printType(held)}, and a patch of the base holds ${printType(opsTypeOf(type))}`;
+        /** What a job says of ops of type `held` where its fold takes `takes`. */
+        const changesOfAnother = (held: EastType, takes: EastType): string =>
+            `the ops hold ${printType(held)}, and its fold takes ${printType(takes)}`;
+        /** What a job says of a fold named for a Set. */
+        const foldOnSet = "a fold gives the value a Dict holds under a key, and the base is a Set";
+        /** Ops for a base of `type` in one blob of a segment for each list of
+         *  pairs, in the order given: the Writer's blobs of each spliced,
+         *  wherever their keys fall. */
+        const splicedOps = (type: EastType, ...segments: [unknown, unknown][][]): Uint8Array =>
+            spliceBeast2(segments.map((pairs) => encodeBeast2PagedFor(opsTypeOf(type))(new SortedMap(pairs, compareFor(keyOf(type))) as never)));
+
+        /** The conflict `applyFor` raises for a value and ops, or null where
+         *  they apply. */
+        const conflictIn = (type: EastType, before: unknown, ops: unknown): string | null => {
+            try {
+                apply(type, before, ops);
+            } catch (err) {
+                if (err instanceof ConflictError) return err.message;
+                throw err;
+            }
+            return null;
+        };
+        /** The conflict `applyFor` raises for a value and ops. */
+        const conflictOf = (type: EastType, before: unknown, ops: unknown): string => {
+            const message = conflictIn(type, before, ops);
+            if (message === null) throw new Error("the ops apply");
+            return message;
+        };
+        /** A base whole, and ops for it: every segment is staged, since what a
+         *  job reads before it is refused is not held to a number. */
+        const whole = (type: EastType, before: unknown, ops: SortedMap<any, any>): Map<string, Uint8Array> => {
+            const files = new Map<string, Uint8Array>();
+            addBase(files, ONE.base, type, before);
+            files.set(ONE.ops, encodeBeast2For(opsTypeOf(type))(ops as never));
+            return files;
+        };
+        /** A case whose ops the collection refuses: the conflict `applyFor`
+         *  raises for the whole value, in its words. */
+        const conflicting = (dir: string, name: string, type: EastType, before: unknown, ops: SortedMap<any, any>): void =>
+            unwritten(dir, name, whole(type, before, ops), variant("conflict", { job: 0n, message: conflictOf(type, before, ops), locations: [] }));
+
+        /** The ops that take one Set or Dict to another: a `delete` of what
+         *  only the first holds, an `insert` of what only the second does, an
+         *  `update` by the value's own patch where they differ. */
+        const opsBetween = (type: EastType, before: unknown, after: unknown): SortedMap<any, any> => {
+            const ops = new SortedMap<any, any>(undefined, compareFor(keyOf(type)));
+            if (type.type === "Dict") {
+                const [a, b] = [before, after] as [SortedMap<unknown, unknown>, SortedMap<unknown, unknown>];
+                const equal = equalFor(type.value as EastType) as (x: unknown, y: unknown) => boolean;
+                const diff = diffFor(type.value as EastType) as (x: unknown, y: unknown) => unknown;
+                for (const [k, held] of a) {
+                    if (!b.has(k)) ops.set(k, variant("delete", held));
+                    else if (!equal(held, b.get(k))) ops.set(k, variant("update", diff(held, b.get(k))));
+                }
+                for (const [k, value] of b) if (!a.has(k)) ops.set(k, variant("insert", value));
+            } else {
+                const [a, b] = [before, after] as [SortedSet<unknown>, SortedSet<unknown>];
+                for (const k of a) if (!b.has(k)) ops.set(k, variant("delete", null));
+                for (const k of b) if (!a.has(k)) ops.set(k, variant("insert", null));
+            }
+            return ops;
+        };
+
+        // A table of narrow rows at every second key, so a key between two is
+        // one it does not hold.
+        const RowType = StructType({ id: IntegerType, name: StringType });
+        type Row = ValueTypeOf<typeof RowType>;
+        const TableType = DictType(StringType, RowType);
+        const NamesType = SetType(StringType);
+        const TotalsType = DictType(StringType, IntegerType);
+        const stringOrder = compareFor(StringType) as (a: string, b: string) => number;
+        const key = (i: number): string => `k${String(i).padStart(7, "0")}`;
+        const row = (i: number): Row => ({ id: BigInt(i), name: `row-${i}` });
+        const tableOf = (n: number): SortedMap<string, Row> => new SortedMap(Array.from({ length: n }, (_, i) => [key(2 * i), row(i)] as [string, Row]), stringOrder);
+        /** A table and how the Writer cut it: the row each segment starts at,
+         *  then its row count. */
+        const layoutOf = (n: number): { n: number; before: SortedMap<string, Row>; starts: number[]; segments: number } => {
+            const before = tableOf(n);
+            const starts = [0];
+            for (const entry of addBase(new Map(), ONE.base, TableType, before).entries) starts.push(starts[starts.length - 1]! + Number(entry.count));
+            return { n, before, starts, segments: starts.length - 1 };
+        };
+        type Layout = ReturnType<typeof layoutOf>;
+        const table = layoutOf(20_000);
+        const middle = table.segments >> 1;
+        const firstOf = (l: Layout, s: number): number => l.starts[s]!;
+        const lastOf = (l: Layout, s: number): number => l.starts[s + 1]! - 1;
+        const insideOf = (l: Layout, s: number): number => (l.starts[s]! + l.starts[s + 1]!) >> 1;
+
+        const KINDS = ["insert", "delete", "update"] as const;
+        type Kind = typeof KINDS[number];
+        /** An edit of a table: an `insert` just after row `i` (at the odd key
+         *  that follows it), or a `delete` or an `update` of row `i`. */
+        type Edit = readonly [row: number, kind: Kind];
+        const rowDiff = diffFor(RowType) as (a: Row, b: Row) => unknown;
+        const tableOps = (l: Layout, edits: Iterable<Edit>, extra: Iterable<readonly [string, unknown]> = []): SortedMap<string, unknown> => {
+            const ops = new SortedMap<string, unknown>(undefined, stringOrder);
+            for (const [i, kind] of edits) {
+                if (kind === "insert") {
+                    ops.set(key(2 * i + 1), variant("insert", { id: BigInt(-i - 1), name: `new-${i}` }));
+                    continue;
+                }
+                const held = l.before.get(key(2 * i))!;
+                ops.set(key(2 * i), kind === "delete" ? variant("delete", held) : variant("update", rowDiff(held, { id: held.id, name: `${held.name}!` })));
+            }
+            for (const [k, op] of extra) ops.set(k, op);
+            return ops;
+        };
+        const newRow = (name: string): unknown => variant("insert", { id: -1n, name });
+        const onTable = (ops: SortedMap<string, unknown>, l: Layout = table): Job => ({ type: TableType, before: l.before, ops });
+
+        test("the table is cut into enough segments to tell them apart", () => {
+            assert.ok(table.segments >= 10, `${table.segments} segments`);
+        });
+
+        test("every operation, wherever it falls", () => {
+            patched("patch-ends", "inserts before the first key, after the last, and both", [
+                onTable(tableOps(table, [], [["a", newRow("first")]])),
+                onTable(tableOps(table, [], [["z", newRow("last")]])),
+                onTable(tableOps(table, [], [["a", newRow("first")], ["z", newRow("last")]])),
+            ]);
+            for (const [tag, where, s] of [["first", "the first segment", 0], ["middle", "a middle segment", middle], ["last", "the last segment", table.segments - 1]] as const) {
+                const jobs: Job[] = [];
+                for (const kind of KINDS) {
+                    for (const at of [firstOf(table, s), insideOf(table, s), lastOf(table, s)]) jobs.push(onTable(tableOps(table, [[at, kind]])));
+                }
+                jobs.push(onTable(tableOps(table, [
+                    [firstOf(table, s), "update"], [firstOf(table, s), "insert"],
+                    [insideOf(table, s) - 1, "delete"], [insideOf(table, s), "update"], [insideOf(table, s), "insert"],
+                    [lastOf(table, s), "delete"], [lastOf(table, s) - 1, "insert"],
+                ])));
+                patched(`patch-${tag}-segment`, `an insert, a delete and an update at the first key of ${where}, inside it and at its last key, each alone and then together`, jobs);
+            }
+            const every = Array.from({ length: table.segments }, (_, s) => s);
+            patched("patch-every-segment", "an insert, a delete and an update in every segment",
+                KINDS.map((kind) => onTable(tableOps(table, every.map((s) => [insideOf(table, s), kind] as const)))));
+            patched("patch-every-other-segment", "an insert, a delete and an update in every other segment, the segments between carried",
+                KINDS.map((kind) => onTable(tableOps(table, every.filter((s) => s % 2 === 0).map((s) => [insideOf(table, s), kind] as const)))));
+            patched("patch-no-ops", "no operation: every segment carried and none read", [onTable(tableOps(table, []))]);
+            for (const kind of KINDS) {
+                patched(`patch-one-${kind}`, `one ${kind}: one segment read`, [onTable(tableOps(table, [[insideOf(table, middle), kind]]))]);
+            }
+
+            // More operations in one segment than it holds: 5,000 keys between
+            // two neighbouring rows, and a delete or an update of most rows.
+            const extra: [string, unknown][] = [];
+            for (let j = 0; j < 5_000; j++) extra.push([`${key(2 * insideOf(table, middle) + 1)}-${String(j).padStart(5, "0")}`, newRow(`many-${j}`)]);
+            const edits: Edit[] = [];
+            for (let i = firstOf(table, middle); i <= lastOf(table, middle); i++) {
+                if (i % 3 === 0) edits.push([i, "delete"]);
+                else if (i % 3 === 1) edits.push([i, "update"]);
+            }
+            patched("patch-many-in-one-segment", "more operations in one segment than it holds elements", [onTable(tableOps(table, edits, extra))]);
+
+            // From a handful of operations to one row in three.
+            const next = rng(0x9a7c41);
+            patched("patch-spread", "operations spread over the whole collection, from a handful to one row in three", [5_000, 700, 60, 9, 3].map((one) => {
+                const spread: Edit[] = [];
+                for (let i = 0; i < table.n; i++) {
+                    if (next() % one !== 0) continue;
+                    spread.push([i, KINDS[next() % 3]!]);
+                    if (next() % 4 === 0) spread.push([i, "insert"]);
+                }
+                return onTable(tableOps(table, spread));
+            }));
+        });
+
+        test("ops in each form, a host that places segments, and jobs on threads", () => {
+            const inserts = tableOps(table, Array.from({ length: 6_000 }, (_, i) => [3 * i, "insert"] as const));
+            patched("patch-ops-paged", "ops in a blob of several segments", [{ ...onTable(inserts), staged: "paged" }]);
+            patched("patch-ops-manifest", "ops in a manifest directory", [{ ...onTable(inserts), staged: "manifest" }]);
+            const few = tableOps(table, [[insideOf(table, 1), "update"], [firstOf(table, middle), "delete"], [lastOf(table, table.segments - 2), "insert"]]);
+            patched("patch-fetch", "a host that places segments as they are read: none the job does not read is asked for", [onTable(few)], { fetch: true });
+            patched("patch-fetch-jobs", "three jobs of a host that places segments", [onTable(few), { ...onTable(inserts), staged: "manifest" }, onTable(tableOps(table, []))], { fetch: true, threads: 2n });
+            patched("patch-threads-4", "eight jobs on four threads, each as it is alone",
+                Array.from({ length: 8 }, (_, j) => onTable(tableOps(table, [[insideOf(table, j), KINDS[j % 3]!], [lastOf(table, j + 2), KINDS[(j + 1) % 3]!]]))), { threads: 4n });
+        });
+
+        test("a collection that changes shape", () => {
+            const [from, to] = [firstOf(table, middle), lastOf(table, middle) + 1];
+            const deletes = (rows: number[]): Job => onTable(tableOps(table, rows.map((i) => [i, "delete"] as const)));
+            const range = (lo: number, hi: number): number[] => Array.from({ length: hi - lo }, (_, j) => lo + j);
+            const kept = range(from, to).filter((i) => i !== from + 5 && i !== from + 6 && i !== to - 2);
+            assert.ok(to - from - kept.length < SEGMENT_MIN_COUNT);
+            patched("patch-deletes", "a segment shrunk below the rule's minimum, a segment deleted whole, a run of segments, every element, every one but the first, every one but the last", [
+                deletes(kept),
+                deletes(range(from, to)),
+                deletes(range(firstOf(table, middle - 2), lastOf(table, middle + 1) + 1)),
+                deletes(range(0, table.n)),
+                deletes(range(1, table.n)),
+                deletes(range(0, table.n - 1)),
+            ]);
+
+            const empty = new SortedMap<string, Row>(undefined, stringOrder);
+            patched("patch-into-empty", "inserts into an empty collection: none, one, two, the rule's minimum, and thousands",
+                [0, 1, 2, SEGMENT_MIN_COUNT, 6_000].map((n) => ({
+                    type: TableType,
+                    before: empty,
+                    ops: new SortedMap<string, unknown>(Array.from({ length: n }, (_, i) => [key(i), newRow(`into-empty-${i}`)] as [string, unknown]), stringOrder),
+                })));
+
+            const one = layoutOf(1);
+            patched("patch-one-element", "every operation on a collection of one element", [
+                onTable(tableOps(one, [[0, "update"]]), one),
+                onTable(tableOps(one, [[0, "insert"]]), one),
+                onTable(tableOps(one, [], [["a", newRow("before")]]), one),
+                onTable(tableOps(one, [[0, "update"], [0, "insert"]], [["a", newRow("before")]]), one),
+                onTable(tableOps(one, [[0, "delete"]]), one),
+            ]);
+
+            const small = layoutOf(200);
+            assert.equal(small.segments, 1);
+            const next = rng(0x51e6);
+            patched("patch-one-segment", "operations on a collection of one segment", Array.from({ length: 4 }, () => {
+                const edits: Edit[] = [];
+                for (let i = 0; i < small.n; i++) {
+                    if (next() % 4 === 0) edits.push([i, KINDS[next() % 3]!]);
+                }
+                return onTable(tableOps(small, edits), small);
+            }));
+
+            // Wide rows: a segment that inserts grow past the rule's most
+            // bytes, and an element larger than a segment's most.
+            const WideType = DictType(StringType, BlobType);
+            const wide = (i: number): Uint8Array => new Uint8Array(256 * 1024).fill(i);
+            const wideBefore = new SortedMap(Array.from({ length: 48 }, (_, i) => [key(2 * i), wide(i)] as [string, Uint8Array]), stringOrder);
+            const grown = new SortedMap<string, unknown>(undefined, stringOrder);
+            for (let j = 0; j < 40; j++) grown.set(`${key(41)}-${String(j).padStart(2, "0")}`, variant("insert", wide(100 + j)));
+            const huge = new Uint8Array(SEGMENT_MAX_BYTES + 1024 * 1024).fill(7);
+            const blobDiff = diffFor(BlobType) as (x: Uint8Array, y: Uint8Array) => unknown;
+            patched("patch-wide", "wide rows: a segment grown past the rule's most bytes, and an element larger than a segment's most", [
+                { type: WideType, before: wideBefore, ops: grown, staged: "paged" },
+                { type: WideType, before: wideBefore, ops: new SortedMap<string, unknown>([
+                    [key(21), variant("insert", huge)],
+                    [key(60), variant("update", blobDiff(wideBefore.get(key(60))!, huge))],
+                ], stringOrder), staged: "paged" },
+            ]);
+        });
+
+        test("the cut rule's bounds", () => {
+            const integerOrder = compareFor(IntegerType) as (x: bigint, y: bigint) => number;
+            const IntegersType = SetType(IntegerType);
+            for (const [tag, bound] of [["min", SEGMENT_MIN_COUNT], ["target", SEGMENT_TARGET_COUNT], ["max", SEGMENT_MAX_COUNT]] as const) {
+                const jobs: Job[] = [];
+                for (const n of [bound - 1, bound, bound + 1]) {
+                    // Every third integer, so one may be put between any two.
+                    const before = new SortedSet(Array.from({ length: n }, (_, i) => BigInt(3 * i)), integerOrder);
+                    const at = BigInt(3 * (n >> 1));
+                    const ops = (entries: [bigint, unknown][]): Job => ({ type: IntegersType, before, ops: new SortedMap(entries, integerOrder) });
+                    jobs.push(
+                        ops([[at + 1n, variant("insert", null)]]),
+                        ops([[at, variant("delete", null)]]),
+                        ops([[at, variant("delete", null)], [at + 1n, variant("insert", null)], [at + 2n, variant("insert", null)]]),
+                        ops([[-1n, variant("insert", null)], [BigInt(3 * n), variant("insert", null)]]),
+                    );
+                }
+                patched(`patch-count-${tag}`, `narrow elements either side of ${bound}, the rule's ${tag} count`, jobs);
+            }
+
+            const WideType = DictType(StringType, BlobType);
+            const sizeOfKey = encodeBeast2FenceFor(StringType);
+            const sizeOfBlob = encodeBeast2FenceFor(BlobType);
+            /** A blob that makes its pair's canonical bytes exactly `elementBytes`. */
+            const blobFor = (k: string, elementBytes: number, fill: number): Uint8Array => {
+                const keyBytes = sizeOfKey(k).length;
+                let n = elementBytes - keyBytes - 1;
+                while (keyBytes + sizeOfBlob(new Uint8Array(n)).length > elementBytes) n--;
+                assert.equal(keyBytes + sizeOfBlob(new Uint8Array(n)).length, elementBytes);
+                return new Uint8Array(n).fill(fill);
+            };
+            const blobDiff = diffFor(BlobType) as (x: Uint8Array, y: Uint8Array) => unknown;
+            for (const [tag, bound, rows] of [["least", SEGMENT_MIN_BYTES, 9], ["target", SEGMENT_TARGET_BYTES, 6], ["most", SEGMENT_MAX_BYTES, 3]] as const) {
+                patched(`patch-bytes-${tag}`, `wide elements either side of the rule's ${tag} bytes`, [-1, 0, 1].map((d) => {
+                    const before = new SortedMap(Array.from({ length: rows }, (_, i) => [key(2 * i), blobFor(key(2 * i), bound + d, i)] as [string, Uint8Array]), stringOrder);
+                    const at = rows >> 1;
+                    return {
+                        type: WideType,
+                        before,
+                        ops: new SortedMap<string, unknown>([
+                            [key(2 * at - 1), variant("insert", blobFor(key(2 * at - 1), bound + d, 200))],
+                            [key(2 * at), variant("update", blobDiff(before.get(key(2 * at))!, blobFor(key(2 * at), bound - d, 201)))],
+                            [key(2 * at + 2), variant("delete", before.get(key(2 * at + 2))!)],
+                        ], stringOrder),
+                        staged: "paged" as const,
+                    };
+                }));
+            }
+
+            // Keys the rule's hash does and does not start a segment at: below
+            // its lowest threshold a key starts one wherever the minimum is
+            // met; above its highest, only where a maximum forces one.
+            const hashOf = (k: string): number => segmentBoundaryHash(sizeOfKey(k));
+            const lowest = 2 ** 32 / SEGMENT_TARGET_COUNT / 4;
+            const highest = (2 ** 32 / SEGMENT_TARGET_COUNT) * 4;
+            const rows = Array.from({ length: table.n }, (_, i) => i);
+            const starting = rows.filter((i) => hashOf(key(2 * i + 1)) < lowest);
+            const never = rows.filter((i) => hashOf(key(2 * i + 1)) >= highest).slice(0, 64);
+            assert.ok(starting.length >= 2 && never.length === 64, `${starting.length} keys start a segment`);
+            const fences = Array.from({ length: table.segments }, (_, s) => [firstOf(table, s), "delete"] as const);
+            patched("patch-boundary-hash", "inserted keys the rule's hash starts a segment at, ones it never does, and every key a segment starts at deleted", [
+                onTable(tableOps(table, starting.map((i) => [i, "insert"] as const))),
+                onTable(tableOps(table, never.map((i) => [i, "insert"] as const))),
+                onTable(tableOps(table, fences)),
+                onTable(tableOps(table, [...fences, ...starting.map((i) => [i, "insert"] as const)])),
+            ]);
+        });
+
+        test("keys of every type", () => {
+            const drawString = (next: () => number): string => {
+                let s = "";
+                for (let k = next() % 10; k >= 0; k--) {
+                    const r = next() % 8;
+                    if (r < 5) s += String.fromCodePoint(0x20 + (next() % 0x5f));
+                    else if (r < 7) {
+                        // The basic plane, less its surrogates.
+                        const c = next() % (0x10000 - 0x800);
+                        s += String.fromCodePoint(c < 0xd800 ? c : c + 0x800);
+                    } else s += String.fromCodePoint(0x10000 + (next() % 0x100000));
+                }
+                return s;
+            };
+            const drawInteger = (next: () => number): bigint => BigInt.asIntN(64, (BigInt(next()) << 32n) | BigInt(next()));
+            const drawDate = (next: () => number): Date => new Date(Math.floor((next() / 2 ** 32 - 0.5) * 2 * 8.64e15));
+            const PairType = StructType({ a: IntegerType, b: StringType });
+            const EitherType = VariantType({ x: IntegerType, y: StringType });
+            /** A key type, the keys most likely to be ordered or encoded
+             *  wrongly, and a way to draw more. */
+            const keyCases: { tag: string; name: string; type: EastType; hard: unknown[]; draw: (next: () => number) => unknown }[] = [
+                { tag: "integer", name: "Integer", type: IntegerType, hard: [-(2n ** 63n), 2n ** 63n - 1n, -1n, 0n, 1n, -(2n ** 63n) + 1n, 2n ** 63n - 2n], draw: drawInteger },
+                {
+                    tag: "float", name: "Float", type: FloatType,
+                    hard: [NaN, Infinity, -Infinity, 0, -0, Number.MIN_VALUE, -Number.MIN_VALUE, Number.MAX_VALUE, -Number.MAX_VALUE, Number.EPSILON, 1, -1],
+                    draw: (next) => (next() - 2 ** 31) * 2 ** ((next() % 128) - 64),
+                },
+                {
+                    tag: "string", name: "String", type: StringType,
+                    hard: ["", "\u0000", "\u0000\u0000", "\u{10FFFF}", "\u{10000}", "\u{FFFF}", "\u{E000}", "\u{D7FF}", "\u{1F600}", "a", "a\u0000", "é", "x".repeat(5_000)],
+                    draw: drawString,
+                },
+                {
+                    tag: "datetime", name: "DateTime", type: DateTimeType,
+                    hard: [new Date(-8.64e15), new Date(8.64e15), new Date(-1), new Date(0), new Date(1), new Date(-62_135_596_800_000)],
+                    draw: drawDate,
+                },
+                {
+                    tag: "blob", name: "Blob", type: BlobType,
+                    hard: [new Uint8Array(0), Uint8Array.of(0), Uint8Array.of(0, 0), Uint8Array.of(255), Uint8Array.of(255, 0), new Uint8Array(5_000).fill(9)],
+                    draw: (next) => Uint8Array.from({ length: next() % 24 }, () => next() % 256),
+                },
+                { tag: "boolean", name: "Boolean", type: BooleanType, hard: [false, true], draw: (next) => next() % 2 === 0 },
+                { tag: "null", name: "Null", type: NullType, hard: [null], draw: () => null },
+                {
+                    tag: "struct", name: "a Struct", type: PairType,
+                    hard: [{ a: -(2n ** 63n), b: "" }, { a: 2n ** 63n - 1n, b: "\u{10FFFF}" }, { a: 0n, b: "\u0000" }, { a: 0n, b: "" }],
+                    draw: (next) => ({ a: BigInt(next() % 50) - 25n, b: drawString(next) }),
+                },
+                {
+                    tag: "variant", name: "a Variant", type: EitherType,
+                    hard: [variant("x", -(2n ** 63n)), variant("x", 2n ** 63n - 1n), variant("y", ""), variant("y", "\u{10FFFF}")],
+                    draw: (next) => next() % 2 === 0 ? variant("x", drawInteger(next)) : variant("y", drawString(next)),
+                },
+                {
+                    tag: "option", name: "an Option", type: OptionType(DateTimeType),
+                    hard: [none, some(new Date(-8.64e15)), some(new Date(8.64e15)), some(new Date(0))],
+                    draw: (next) => next() % 16 === 0 ? none : some(drawDate(next)),
+                },
+            ];
+            for (const c of keyCases) {
+                // The hardest keys and thousands more, each once, in East order.
+                const next = rng(0x6b65 + c.name.length);
+                const universe = new SortedSet<unknown>(c.hard, compareFor(c.type));
+                for (let i = 0; i < 6_000; i++) universe.add(c.draw(next));
+                const keys = [...universe];
+
+                // A Set: the hardest keys are always operated on, one way or the other.
+                const setBefore = new SortedSet<unknown>(keys.filter(() => next() % 10 < 6), compareFor(c.type));
+                const setAfter = new SortedSet<unknown>(keys.filter((k) => setBefore.has(k) ? next() % 10 < 8 : next() % 10 < 5), compareFor(c.type));
+                for (const k of c.hard) {
+                    if (setBefore.has(k)) setAfter.delete(k);
+                    else setAfter.add(k);
+                }
+
+                // A Dict: deleted, updated or inserted.
+                const dictBefore = new SortedMap<unknown, bigint>(keys.filter(() => next() % 10 < 6).map((k) => [k, BigInt(next() % 1000)]), compareFor(c.type));
+                const dictAfter = new SortedMap<unknown, bigint>(undefined, compareFor(c.type));
+                for (const k of keys) {
+                    const held = dictBefore.get(k);
+                    if (held === undefined) {
+                        if (next() % 10 < 5) dictAfter.set(k, BigInt(next() % 1000));
+                    } else if (next() % 10 < 8) dictAfter.set(k, next() % 2 === 0 ? held : held + 1n);
+                }
+                c.hard.forEach((k, i) => {
+                    const held = dictBefore.get(k);
+                    if (held === undefined) dictAfter.set(k, BigInt(i));
+                    else if (i % 2 === 0) dictAfter.delete(k);
+                    else dictAfter.set(k, held + 7n);
+                });
+
+                const [setType, dictType] = [SetType(c.type), DictType(c.type, IntegerType)];
+                patched(`patch-keys-${c.tag}`, `a Set and a Dict of ${c.name} keys, the hardest among them`, [
+                    { type: setType, before: setBefore, ops: opsBetween(setType, setBefore, setAfter) },
+                    { type: dictType, before: dictBefore, ops: opsBetween(dictType, dictBefore, dictAfter) },
+                ]);
+            }
+        });
+
+        test("values of every type", () => {
+            // Generated types, each a Dict's value, updated by its own patches.
+            const rows = 1_500;
+            const generated = generateFuzzValues({ numTypes: 28, numSamples: 2 * rows, seed: 0x7a7c, valueDepth: 3, includeFunctions: false, nestedRecursive: true, includeTypeValues: true });
+            assert.ok(generated.length >= 20, `${generated.length} types`);
+            const next = rng(0x7a7c);
+            generated.forEach((c, at) => {
+                const type = DictType(StringType, c.type);
+                const before = new SortedMap<string, unknown>(undefined, stringOrder);
+                const after = new SortedMap<string, unknown>(undefined, stringOrder);
+                for (let i = 0; i < rows; i++) {
+                    const inBefore = next() % 10 < 7;
+                    if (inBefore) before.set(key(i), c.values[2 * i]);
+                    if (next() % 10 < 7) after.set(key(i), inBefore && next() % 10 < 4 ? c.values[2 * i] : c.values[2 * i + 1]);
+                }
+                patched(`patch-values-${String(at).padStart(2, "0")}`, `values of a generated type: ${c.typeName}`, [{ type, before, ops: opsBetween(type, before, after) }]);
+            });
+
+            // An update by every form of value patch.
+            const DeepType = StructType({
+                n: IntegerType,
+                tags: SetType(StringType),
+                attrs: DictType(StringType, IntegerType),
+                list: ArrayType(IntegerType),
+                opt: OptionType(StringType),
+                kind: VariantType({ a: IntegerType, b: StringType }),
+                inner: StructType({ x: FloatType, when: DateTimeType }),
+            });
+            type Deep = ValueTypeOf<typeof DeepType>;
+            const deep = (i: number): Deep => ({
+                n: BigInt(i),
+                tags: new SortedSet([`t${i % 5}`, "common"], stringOrder),
+                attrs: new SortedMap([["a", BigInt(i)], ["b", 2n]], stringOrder),
+                list: [BigInt(i), 1n, 2n, 3n],
+                opt: i % 2 === 0 ? none : some(`opt-${i}`),
+                kind: i % 3 === 0 ? variant("a", BigInt(i)) : variant("b", `kind-${i}`),
+                inner: { x: i / 7, when: new Date(1_700_000_000_000 + i) },
+            });
+            /** One form of value patch for each row, by its number. */
+            const changed = (i: number): Deep => {
+                const v = deep(i);
+                switch (i % 12) {
+                    case 0: return { ...v, n: v.n + 1n };                                                         // a field replaced
+                    case 1: return { ...v, tags: new SortedSet([...v.tags, "added"], stringOrder) };               // a Set's insert
+                    case 2: return { ...v, tags: new SortedSet([...v.tags].filter((t) => t !== "common"), stringOrder) }; // a Set's delete
+                    case 3: return { ...v, attrs: new SortedMap([...v.attrs, ["c", 3n]], stringOrder) };           // a Dict's insert
+                    case 4: return { ...v, attrs: new SortedMap([["a", v.n + 100n]], stringOrder) };               // a Dict's update and delete
+                    case 5: return { ...v, list: [v.list[0]!, 9n, ...v.list.slice(1)] };                          // an Array's insert
+                    case 6: return { ...v, list: [v.list[0]!, v.list[2]!, 30n] };                                 // an Array's delete and update
+                    case 7: return { ...v, opt: v.opt.type === "none" ? some("now") : none };                     // an Option's case replaced
+                    case 8: return { ...v, opt: some("another") };                                                // an Option's value patched or its case replaced
+                    case 9: return { ...v, kind: v.kind.type === "a" ? variant("a", v.kind.value + 1n) : variant("b", `${v.kind.value}!`) }; // a variant's case patched
+                    case 10: return { ...v, kind: v.kind.type === "a" ? variant("b", "was a") : variant("a", -1n) }; // a variant's case replaced
+                    default: return { ...v, n: v.n - 1n, inner: { x: NaN, when: v.inner.when }, list: [] };       // several fields, a nested struct's
+                }
+            };
+            const DeepTable = DictType(StringType, DeepType);
+            const deepBefore = new SortedMap(Array.from({ length: 6_000 }, (_, i) => [key(i), deep(i)] as [string, Deep]), stringOrder);
+            patched("patch-value-patches", "an update by every form of value patch: of every row, one in seven, one in five hundred", [1, 7, 500].map((every) => {
+                const after = new SortedMap(deepBefore, stringOrder);
+                for (let i = 0; i < deepBefore.size; i += every) after.set(key(i), changed(i));
+                return { type: DeepTable, before: deepBefore, ops: opsBetween(DeepTable, deepBefore, after) };
+            }));
+
+            // One array held twice by a row: written once, in an element
+            // passed on as its bytes and in one written again.
+            const AliasedType = StructType({ x: ArrayType(IntegerType), y: ArrayType(IntegerType), z: IntegerType });
+            type Aliased = ValueTypeOf<typeof AliasedType>;
+            const AliasedTable = DictType(StringType, AliasedType);
+            const aliased = (i: number): Aliased => {
+                const shared = [BigInt(i), 1n, 2n];
+                return { x: shared, y: shared, z: 0n };
+            };
+            const aliasedBefore = new SortedMap(Array.from({ length: 4_000 }, (_, i) => [key(i), aliased(i)] as [string, Aliased]), stringOrder);
+            const aliasedOps = new SortedMap<string, unknown>(undefined, stringOrder);
+            const aliasedDiff = diffFor(AliasedType) as (x: Aliased, y: Aliased) => unknown;
+            for (let i = 0; i < aliasedBefore.size; i += 9) {
+                const held = aliasedBefore.get(key(i))!;
+                aliasedOps.set(key(i), variant("update", aliasedDiff(held, { x: held.x, y: held.y, z: 1n })));
+            }
+            patched("patch-aliased", "rows that hold one array twice: the aliasing kept in an element passed on and in one written again", [{ type: AliasedTable, before: aliasedBefore, ops: aliasedOps }]);
+        });
+
+        test("conflicts", () => {
+            const present = (s: number): string => key(2 * insideOf(table, s));
+            const missing = (s: number): string => key(2 * insideOf(table, s) + 1);
+            const held = (k: string): Row => table.before.get(k)!;
+            /** Each conflict a Dict's operation raises, at a key of segment `s`. */
+            const dictConflicts: [tag: string, name: string, at: (s: number) => [string, unknown]][] = [
+                ["delete-absent", "a delete of a key it does not hold", (s) => [missing(s), variant("delete", row(0))]],
+                ["delete-other", "a delete that expects another value", (s) => [present(s), variant("delete", { ...held(present(s)), name: "another" })]],
+                ["insert-held", "an insert of a key it holds", (s) => [present(s), variant("insert", row(1))]],
+                ["update-absent", "an update of a key it does not hold", (s) => [missing(s), variant("update", rowDiff(row(0), row(1)))]],
+                ["update-other", "an update whose own patch does not apply", (s) => [present(s), variant("update", rowDiff({ id: -5n, name: "not held" }, { id: -6n, name: "not held" }))]],
+            ];
+            for (const [tag, name, at] of dictConflicts) {
+                // The first operation of all.
+                conflicting(`patch-conflict-${tag}`, `${name}, the first operation of all`, TableType, table.before, new SortedMap([at(0)], stringOrder));
+                // The last, after an operation that applies in every segment before.
+                const applying = Array.from({ length: table.segments - 1 }, (_, s) => [firstOf(table, s), "update"] as const);
+                conflicting(`patch-conflict-${tag}-last`, `${name}, after operations that apply in every segment before`, TableType, table.before, tableOps(table, applying, [at(table.segments - 1)]));
+                // One in a middle segment, with operations that apply after it too.
+                const around = Array.from({ length: table.segments }, (_, s) => [firstOf(table, s), "update"] as const);
+                conflicting(`patch-conflict-${tag}-among`, `${name}, among operations that apply before it and after`, TableType, table.before, tableOps(table, around, [at(middle)]));
+            }
+            conflicting("patch-conflict-first-of-several", "the first operation in key order of several that conflict", TableType, table.before, new SortedMap<string, unknown>([
+                [missing(middle + 1), variant("delete", row(0))],
+                [present(middle), variant("insert", row(1))],
+                [missing(1), variant("update", rowDiff(row(0), row(1)))],
+            ], stringOrder));
+
+            // A nested patch that does not apply.
+            const InnerType = StructType({ attrs: DictType(StringType, IntegerType), tags: SetType(StringType), list: ArrayType(IntegerType) });
+            type Inner = ValueTypeOf<typeof InnerType>;
+            const InnerTable = DictType(StringType, InnerType);
+            const inner = (i: number): Inner => ({ attrs: new SortedMap([["a", BigInt(i)]], stringOrder), tags: new SortedSet(["t"], stringOrder), list: [1n, 2n, 3n] });
+            const innerBefore = new SortedMap(Array.from({ length: 3_000 }, (_, i) => [key(i), inner(i)] as [string, Inner]), stringOrder);
+            const unchanged = variant("unchanged", null);
+            const nested: [string, string, unknown][] = [
+                ["dict-delete", "a nested Dict's delete of a key not there", variant("patch", { attrs: variant("patch", new SortedMap([["zz", variant("delete", 1n)]], stringOrder)), tags: unchanged, list: unchanged })],
+                ["dict-insert", "a nested Dict's insert of a key there", variant("patch", { attrs: variant("patch", new SortedMap([["a", variant("insert", 1n)]], stringOrder)), tags: unchanged, list: unchanged })],
+                ["set-insert", "a nested Set's insert of an element there", variant("patch", { attrs: unchanged, tags: variant("patch", new SortedMap([["t", variant("insert", null)]], stringOrder)), list: unchanged })],
+                ["set-delete", "a nested Set's delete of an element not there", variant("patch", { attrs: unchanged, tags: variant("patch", new SortedMap([["u", variant("delete", null)]], stringOrder)), list: unchanged })],
+            ];
+            for (const [tag, name, patch] of nested) {
+                conflicting(`patch-conflict-nested-${tag}`, name, InnerTable, innerBefore, new SortedMap([[key(2_000), variant("update", patch)]], stringOrder));
+            }
+
+            // A Set's.
+            const names = new SortedSet(Array.from({ length: 20_000 }, (_, i) => key(2 * i)), stringOrder);
+            const applying: [string, unknown][] = [[key(1), variant("insert", null)], [key(2), variant("delete", null)]];
+            conflicting("patch-conflict-set-delete", "a Set's delete of an element it does not hold", NamesType, names, new SortedMap([[key(30_001), variant("delete", null)]], stringOrder));
+            conflicting("patch-conflict-set-insert", "a Set's insert of an element it holds, after operations that apply", NamesType, names, new SortedMap([...applying, [key(30_000), variant("insert", null)]], stringOrder));
+
+            // A collection that holds nothing.
+            const empty = new SortedMap<string, Row>(undefined, stringOrder);
+            conflicting("patch-conflict-empty-delete", "a delete on a collection that holds nothing", TableType, empty, new SortedMap([[key(1), variant("delete", row(1))]], stringOrder));
+            conflicting("patch-conflict-empty-update", "an update on a collection that holds nothing, after an insert that applies", TableType, empty,
+                new SortedMap([[key(0), newRow("applies")], [key(1), variant("update", rowDiff(row(0), row(1)))]], stringOrder));
+            conflicting("patch-conflict-empty-set", "a Set's delete on a collection that holds nothing", NamesType, new SortedSet<string>(undefined, stringOrder), new SortedMap([[key(1), variant("delete", null)]], stringOrder));
+
+            // Several jobs: the unit's outcome is the first job's, in the jobs'
+            // order, that did not do its work, and no job's manifest is left.
+            const small = layoutOf(5_000);
+            const good = tableOps(small, [[5, "insert"]]);
+            const bad = tableOps(small, [[6, "insert"]], [[key(4_000), variant("insert", row(1))]]);
+            const worse = tableOps(small, [], [[key(2_001), variant("delete", row(1))]]);
+            const jobsOf = (ops: (SortedMap<string, unknown> | Uint8Array)[]): Map<string, Uint8Array> => {
+                const files = new Map<string, Uint8Array>();
+                ops.forEach((job, j) => {
+                    addBase(files, `base-${j}.beast2`, TableType, small.before);
+                    files.set(`ops-${j}.beast2`, job instanceof Uint8Array ? job : encodeBeast2For(opsTypeOf(TableType))(job as never));
+                });
+                files.set("unit.beast2", patchUnit(ops.map((_, j) => ({ base: `base-${j}.beast2`, ops: `ops-${j}.beast2`, fold: null, output: `out-${j}.beast2` })), { threads: 4n }));
+                return files;
+            };
+            const outputs = ["out-0.beast2", "out-1.beast2", "out-2.beast2"];
+            unwritten("patch-conflict-second-job", "a conflict in the second of three jobs, the third conflicting too: the second's, and no job's manifest", jobsOf([good, bad, worse]),
+                variant("conflict", { job: 1n, message: conflictOf(TableType, small.before, bad), locations: [] }), outputs);
+            unwritten("patch-conflict-last-job", "a conflict in the last of three jobs: no manifest for the two that did their work", jobsOf([good, good, worse]),
+                variant("conflict", { job: 2n, message: conflictOf(TableType, small.before, worse), locations: [] }), outputs);
+            refusedPatch("patch-failed-before-conflict", "a job that cannot do its work, ahead of one that conflicts: the first in the jobs' order",
+                jobsOf([new TextEncoder().encode("not ops"), bad, good]), unreadable, outputs);
+        });
+
+        test("a fold", () => {
+            /** Adds a change to the total a key holds: a total of zero leaves
+             *  the key absent, and one below zero is refused. */
+            const addToTotal = East.function([StringType, OptionType(IntegerType), IntegerType], OptionType(IntegerType), ($, _key, held, change) => {
+                const total = $.let(held.match({ none: ($, _none) => change, some: ($, value) => value.add(change) }));
+                $.if(East.less(total, 0n), ($) => {
+                    $.error(East.str`a total below zero: ${total}`);
+                });
+                return East.equal(total, 0n).ifElse(
+                    ($) => East.value(none, OptionType(IntegerType)),
+                    ($) => East.value(some(total), OptionType(IntegerType)),
+                );
+            }).toIR();
+            const ChangesType = DictType(StringType, IntegerType);
+            const n = 20_000;
+            const largest = 2n ** 63n - 1n;
+            const totals = new SortedMap(Array.from({ length: n }, (_, i) => [key(2 * i), BigInt(i + 1)] as [string, bigint]), stringOrder);
+            const folding = (changes: Iterable<[string, bigint]>, program: Program = addToTotal): Job =>
+                ({ type: TotalsType, before: totals, ops: new SortedMap(changes, stringOrder), fold: { program, changes: ChangesType } });
+
+            const next = rng(0xf01d);
+            const mixed: [string, bigint][] = [];
+            for (let i = 0; i < n; i++) {
+                const r = next() % 40;
+                if (r === 0) mixed.push([key(2 * i + 1), 5n]);                 // a key it does not hold: set
+                else if (r === 1) mixed.push([key(2 * i), 3n]);                // changed
+                else if (r === 2) mixed.push([key(2 * i), -BigInt(i + 1)]);    // to zero: taken away
+                else if (r === 3) mixed.push([key(2 * i), 0n]);                // nothing: as it was
+                else if (r === 4) mixed.push([key(2 * i + 1), 0n]);            // nothing, of a key it does not hold
+            }
+            patched("patch-fold", "a fold that sets, changes and takes away; one whose every change comes to nothing; and totals at the largest Integer", [
+                folding(mixed),
+                folding(Array.from({ length: 12 }, (_, s) => [key(2 * s * 1_500 + (s % 2)), 0n] as [string, bigint])),
+                folding([[key(2), largest - 2n], [key(7), largest]]),
+            ]);
+
+            /** A case whose fold raises an error at `at`, which holds `held`:
+             *  the job's conflict, with the fold's message and where it was
+             *  written. */
+            const raising = (dir: string, name: string, changes: [string, bigint][], at: string, held: bigint | null): void => {
+                const change = changes.find(([k]) => k === at)![1];
+                const err = errorOf(addToTotal, [at, held === null ? none : some(held), change]);
+                assert.ok(err.location.length > 0, "the fold's error names where it was written");
+                const files = new Map<string, Uint8Array>([["fold.beast2", encodeEastIR(addToTotal)]]);
+                addBase(files, ONE.base, TotalsType, totals);
+                files.set(ONE.ops, encodeBeast2For(ChangesType)(new SortedMap(changes, stringOrder)));
+                files.set("unit.beast2", patchUnit([{ ...ONE, fold: "fold.beast2" }]));
+                unwritten(dir, name, files, variant("conflict", { job: 0n, message: err.eastMessage, locations: err.location }));
+            };
+            raising("patch-fold-error", "a fold that raises an error at the first change: the job's conflict, at the fold's lines", [[key(0), -2n]], key(0), 1n);
+            raising("patch-fold-error-absent", "a fold that raises an error for a key the collection does not hold", [[key(1), -1n]], key(1), null);
+            raising("patch-fold-error-later", "a fold that raises an error after changes that apply, with one that would raise after it",
+                [[key(3), 4n], [key(20_000), -1_000_000n], [key(39_998), -1_000_000n]], key(20_000), 10_001n);
+
+            // Folds a job refuses, before its ops are read.
+            const printType = (type: EastTypeValue): string => printFor(EastTypeValueType)(canonicalTypeValue(type));
+            const withFold = (fold: Uint8Array, changes: Uint8Array = encodeBeast2For(ChangesType)(new SortedMap([[key(1), 1n]], stringOrder)), base: [EastType, unknown] = [TotalsType, totals]): Map<string, Uint8Array> => {
+                const files = new Map<string, Uint8Array>([["fold.beast2", fold], [ONE.ops, changes]]);
+                addBase(files, ONE.base, base[0], base[1]);
+                files.set("unit.beast2", patchUnit([{ ...ONE, fold: "fold.beast2" }]));
+                return files;
+            };
+            const notOps = new TextEncoder().encode("not ops");
+            const shapes: [string, string, EastIR<any[], any> | AsyncEastIR<any[], any>][] = [
+                ["arity", "a fold of two arguments", East.function([StringType, OptionType(IntegerType)], OptionType(IntegerType), (_$, _key, held) => held).toIR()],
+                ["key", "a fold over another key type", East.function([IntegerType, OptionType(IntegerType), IntegerType], OptionType(IntegerType), (_$, _key, held, _change) => held).toIR()],
+                ["value", "a fold over another value type", East.function([StringType, OptionType(StringType), IntegerType], OptionType(StringType), (_$, _key, held, _change) => held).toIR()],
+                ["bare", "a fold that returns the value bare", East.function([StringType, OptionType(IntegerType), IntegerType], IntegerType, (_$, _key, _held, change) => change).toIR()],
+                ["async", "a fold that is an async function", East.asyncFunction([StringType, OptionType(IntegerType), IntegerType], OptionType(IntegerType), (_$, _key, held, _change) => held).toIR()],
+            ];
+            for (const [tag, name, fold] of shapes) {
+                const got = printType((fold.ir as { value: { type: EastTypeValue } }).value.type);
+                refusedPatch(`patch-fold-shape-${tag}`, `${name}, refused before its ops are read`, withFold(encodeEastIR(fold as Program), notOps),
+                    `fold: expected a function (K, Option<V>, A) -> Option<V> over the base (K = .String, V = .Integer), got ${got}`);
+            }
+            refusedPatch("patch-fold-not-ir", "a fold file that holds no function", withFold(encodeBeast2For(StringType)("not a function")), "its fold file does not hold a function");
+            refusedPatch("patch-fold-on-set", "a fold for a Set, which holds no value",
+                withFold(encodeEastIR(addToTotal), undefined, [NamesType, new SortedSet([key(1), key(2)], stringOrder)]), foldOnSet);
+            const bonus = East.platform("patch_corpus_bonus", [], IntegerType);
+            const calling = East.function([StringType, OptionType(IntegerType), IntegerType], OptionType(IntegerType), (_$, _key, _held, change) =>
+                East.value(some(change.add(bonus())), OptionType(IntegerType))).toIR();
+            refusedPatch("patch-fold-platform", "a fold that calls a platform function", withFold(encodeEastIR(calling)), "its fold calls a platform function, and a patch calls none");
+            refusedPatch("patch-fold-changes-type", "changes of another type than the fold takes",
+                withFold(encodeEastIR(addToTotal), encodeBeast2For(DictType(StringType, StringType))(new SortedMap([[key(1), "one"]], stringOrder))),
+                changesOfAnother(DictType(StringType, StringType), ChangesType));
+        });
+
+        test("bad input", () => {
+            // A table, and ops that land in three segments far apart.
+            const [early, at, late] = [1, middle, table.segments - 2];
+            const good = tableOps(table, [[insideOf(table, early), "insert"], [insideOf(table, at), "update"], [insideOf(table, late), "delete"]]);
+            const files = (ops: SortedMap<string, unknown> = good): Map<string, Uint8Array> => whole(TableType, table.before, ops);
+            const base = decodeCollectionManifest(files().get(ONE.base)!);
+            const segmentFile = (entry: { hash: string }): string => `${ONE.base}.segments/${entry.hash}.beast2`;
+            const opsType = opsTypeOf(TableType);
+
+            // Ops.
+            const entries = [...good.entries()] as [string, unknown][];
+            const opsOf = (...segments: [string, unknown][][]): Uint8Array => splicedOps(TableType, ...segments);
+            const withOps = (ops: Uint8Array, at: string = ONE.ops): Map<string, Uint8Array> => {
+                const staged = files();
+                staged.delete(ONE.ops);
+                staged.set(at, ops);
+                if (at !== ONE.ops) staged.set("unit.beast2", patchUnit([{ ...ONE, ops: at }]));
+                return staged;
+            };
+            const blob = encodeBeast2For(opsType)(good as never);
+            refusedPatch("patch-ops-unordered", "ops whose keys do not ascend from one segment to the next", withOps(opsOf([entries[2]!], [entries[0]!, entries[1]!])), unreadable);
+            refusedPatch("patch-ops-key-twice", "ops that name a key twice", withOps(opsOf([entries[0]!], [entries[0]!, entries[1]!])), unreadable);
+            refusedPatch("patch-ops-not-beast2", "ops that are no beast2", withOps(new TextEncoder().encode("id,name\n1,a\n")), unreadable);
+            refusedPatch("patch-ops-empty", "ops in an empty file", withOps(new Uint8Array(0)), unreadable);
+            refusedPatch("patch-ops-truncated", "ops cut short", withOps(blob.subarray(0, blob.length - 9)), unreadable);
+            refusedPatch("patch-ops-json", "ops in a file that is not beast2 by its name", withOps(new TextEncoder().encode("{}"), "ops.json"), unreadable);
+            refusedPatch("patch-ops-value", "the value itself where its ops belong", withOps(encodeBeast2For(TableType)(tableOf(3))), opsOfAnother(TableType, TableType));
+            // A Set<String> and a Dict<String, Null> hold the same keys, and
+            // their patches' ops are of different types: each takes only its own.
+            const FlagsType = DictType(StringType, NullType);
+            const flags = whole(FlagsType, new SortedMap([[key(1), null], [key(2), null]] as [string, null][], stringOrder), new SortedMap(undefined, stringOrder));
+            flags.set(ONE.ops, encodeBeast2For(opsTypeOf(NamesType))(new SortedMap([[key(3), variant("insert", null)]], stringOrder) as never));
+            refusedPatch("patch-ops-of-a-set", "a Set's ops for a Dict of Null values", flags, opsOfAnother(opsTypeOf(NamesType), FlagsType));
+
+            // The base's manifest.
+            const withBase = (bytes: Uint8Array): Map<string, Uint8Array> => files().set(ONE.base, bytes);
+            const withEntries = (change: (entries: CollectionManifest["entries"]) => CollectionManifest["entries"]): Map<string, Uint8Array> =>
+                withBase(encodeCollectionManifest({ ...base, entries: change([...base.entries]) }));
+            const array = new Map<string, Uint8Array>();
+            addManifest(array, "rows.beast2", ArrayType(StringType), Array.from({ length: 3_000 }, (_, i) => key(i)));
+            const notAManifest = "the base is not a Set's or a Dict's manifest";
+            const malformed = "the base's manifest is not one the Writer writes";
+            refusedPatch("patch-base-blob", "a base that is a blob, not a manifest", withBase(encodeBeast2PagedFor(TableType)(table.before)), notAManifest);
+            refusedPatch("patch-base-not-beast2", "a base that is no beast2", withBase(new TextEncoder().encode("id,name\n1,a\n")), notAManifest);
+            refusedPatch("patch-base-array", "a base that is an Array's manifest", withBase(array.get("rows.beast2")!), notAManifest);
+            refusedPatch("patch-base-level", "a base that is a manifest of manifests", withBase(encodeCollectionManifest({ ...base, level: 1n })), notAManifest);
+            refusedPatch("patch-base-rule", "a base cut under another rule", withBase(encodeCollectionManifest({ ...base, rule: "cdc/keyed/other" })), "the base is cut under another rule than the Writer's");
+            refusedPatch("patch-base-header", "a base under another header", withBase(encodeCollectionManifest({ ...base, header: sha256Hex(new Uint8Array([1, 2, 3])) })), "the base is under another header than the Writer's");
+            refusedPatch("patch-base-count-zero", "a manifest entry of no elements", withEntries((all) => all.map((entry, i) => i === 2 ? { ...entry, count: 0n } : entry)), malformed);
+            refusedPatch("patch-base-hash-name", "a manifest entry named by no hash", withEntries((all) => all.map((entry, i) => i === 2 ? { ...entry, hash: "../../ops" } : entry)), malformed);
+            refusedPatch("patch-base-hash-upper", "a manifest entry named in upper case", withEntries((all) => all.map((entry, i) => i === 2 ? { ...entry, hash: entry.hash.toUpperCase() } : entry)), malformed);
+            refusedPatch("patch-base-fences-unordered", "fences out of key order", withEntries((all) => [all[1]!, all[0]!, ...all.slice(2)]), malformed);
+            refusedPatch("patch-base-fence-twice", "a fence twice", withEntries((all) => [all[0]!, ...all]), malformed);
+            refusedPatch("patch-base-fence-no-key", "a fence that is no key", withEntries((all) => all.map((entry, i) => i === 2 ? { ...entry, fence: new Uint8Array([0xff, 0xff, 0xff]) } : entry)), malformed);
+
+            // A segment that does not hold the bytes it is named for.
+            const entry = base.entries[at]!;
+            const segment = files().get(segmentFile(entry))!;
+            const other = files().get(segmentFile(base.entries[at + 3]!))!;
+            const flipped = segment.slice();
+            flipped[flipped.length - 40]! ^= 0x01;
+            const misnamed = `segment ${entry.hash} of the base does not hold the bytes it is named for`;
+            refusedPatch("patch-segment-flipped", "a segment with one bit changed", files().set(segmentFile(entry), flipped), misnamed);
+            refusedPatch("patch-segment-truncated", "a segment cut short", files().set(segmentFile(entry), segment.subarray(0, segment.length - 7)), misnamed);
+            refusedPatch("patch-segment-swapped", "another segment's bytes under a segment's name", files().set(segmentFile(entry), other), misnamed);
+            refusedPatch("patch-segment-empty", "an empty file under a segment's name", files().set(segmentFile(entry), new Uint8Array(0)), misnamed);
+
+            // The bytes it is named for, which are not the segment its entry
+            // describes.
+            const misdescribed = "a segment of the base is not the segment its manifest entry describes";
+            const named = (bytes: Uint8Array): { hash: string; bytes: bigint } => ({ hash: sha256Hex(bytes), bytes: BigInt(bytes.length) });
+            /** The table, with the entry at `at` changed and the files given
+             *  beside its segments. */
+            const described = (change: Partial<CollectionManifest["entries"][number]>, extra: Uint8Array[] = [], ops: SortedMap<string, unknown> = good): Map<string, Uint8Array> => {
+                const staged = files(ops).set(ONE.base, encodeCollectionManifest({ ...base, entries: base.entries.map((held, i) => i === at ? { ...held, ...change } : held) }));
+                for (const bytes of extra) staged.set(segmentFile({ hash: sha256Hex(bytes) }), bytes);
+                return staged;
+            };
+            /** Segments written as given: the element writer takes encoded
+             *  elements in whatever order they come. */
+            const crafted = (type: EastType, elements: (readonly [Uint8Array, number])[]): Uint8Array => {
+                const out: Uint8Array[] = [];
+                const writer = new Beast2ElementWriter(type, { segment: (made) => { out.push(made.blob); } });
+                for (const [bytes, keyLength] of elements) writer.addEncoded(bytes, keyLength);
+                writer.finish();
+                assert.equal(out.length, 1, "one segment");
+                return out[0]!;
+            };
+            const encodeKey = encodeBeast2FenceFor(StringType);
+            const encodeRow = encodeBeast2FenceFor(RowType);
+            const pair = (k: string, v: Row): readonly [Uint8Array, number] => {
+                const keyBytes = encodeKey(k);
+                return [new Uint8Array(Buffer.concat([keyBytes, encodeRow(v)])), keyBytes.length];
+            };
+            const held = [...decodeBeast2For(TableType)(segment).entries()];
+            assert.equal(BigInt(held.length), entry.count);
+            assert.deepEqual(crafted(TableType, held.map(([k, v]) => pair(k, v))), segment, "the segment, crafted from its rows, is the Writer's");
+
+            refusedPatch("patch-segment-count", "an entry that says one element more than its segment holds", described({ count: entry.count + 1n }), misdescribed);
+            refusedPatch("patch-segment-bytes", "an entry that says one byte more than its segment holds", described({ bytes: entry.bytes + 1n }), misdescribed);
+            refusedPatch("patch-segment-fence", "an entry whose fence is not its segment's first key",
+                described({ fence: encodeKey(key(2 * firstOf(table, at) - 1)) }), misdescribed);
+            const notASegment = encodeBeast2For(TableType)(tableOf(2));
+            refusedPatch("patch-segment-not-one", "a blob that is no segment", described({ ...named(notASegment), count: 2n }, [notASegment]), misdescribed);
+            const strings = crafted(DictType(StringType, StringType), [[new Uint8Array(Buffer.concat([entry.fence, encodeKey("x")])), entry.fence.length]]);
+            refusedPatch("patch-segment-type", "a segment of another type", described({ ...named(strings), count: 1n }, [strings]), misdescribed);
+            // Its rows but the last, and then a key past the next segment's fence.
+            const past = key(2 * firstOf(table, at + 1) + 1);
+            const overrun = crafted(TableType, [...held.slice(0, -1).map(([k, v]) => pair(k, v)), pair(past, row(0))]);
+            refusedPatch("patch-segment-overrun", "a segment that holds a key past the next segment's fence", described(named(overrun), [overrun]), misdescribed);
+            // Two neighbouring rows the other way round, far from an op.
+            const swap = held.length - 8;
+            const unordered = crafted(TableType, [...held.slice(0, swap), held[swap + 1]!, held[swap]!, ...held.slice(swap + 2)].map(([k, v]) => pair(k, v)));
+            refusedPatch("patch-segment-unordered", "a segment whose keys do not ascend", described(named(unordered), [unordered]), misdescribed);
+            // And a delete of the row out of its place: refused as the
+            // segment's, never answered as a key that is not there.
+            const [lostKey, lostRow] = held[swap]!;
+            refusedPatch("patch-segment-unordered-conflict", "a delete of a key its segment holds out of place: the segment's, not a conflict",
+                described(named(unordered), [unordered], new SortedMap([[lostKey, variant("delete", lostRow)]], stringOrder)), misdescribed);
+            const twice = crafted(TableType, [...held.slice(0, swap), held[swap]!, ...held.slice(swap)].map(([k, v]) => pair(k, v)));
+            refusedPatch("patch-segment-key-twice", "a segment that holds a key twice", described({ ...named(twice), count: entry.count + 1n }, [twice]), misdescribed);
+
+            // Elements that alias one another: two pairs encoded under one
+            // table of definitions, the second naming the array the first
+            // defined, where each must be whole on its own.
+            const ListsType = DictType(StringType, ArrayType(IntegerType));
+            const encodeList = buildV5Encoder(toEastTypeValue(ArrayType(IntegerType)));
+            const context = createV5EncodeContext(null, true);
+            context.containerCount = 1;
+            const shared = [1n, 2n, 3n];
+            const writer = new BufferWriter();
+            const aliasing = [key(1), key(2)].map((k) => {
+                const start = writer.size;
+                const keyBytes = encodeKey(k);
+                writer.writeBytes(keyBytes);
+                encodeList(shared, writer, context);
+                return [writer.toUint8Array().slice(start), keyBytes.length] as const;
+            });
+            assert.ok(aliasing[1]![0].length < aliasing[0]![0].length, "the second pair refers to the first's array");
+            const aliased = crafted(ListsType, aliasing);
+            const lists = whole(ListsType, new SortedMap([[key(1), shared], [key(2), shared]] as [string, bigint[]][], stringOrder), new SortedMap([[key(9), variant("insert", [9n])]], stringOrder));
+            const listsBase = decodeCollectionManifest(lists.get(ONE.base)!);
+            assert.equal(listsBase.entries.length, 1);
+            lists.set(ONE.base, encodeCollectionManifest({ ...listsBase, entries: [{ ...listsBase.entries[0]!, ...named(aliased) }] }));
+            lists.set(segmentFile({ hash: sha256Hex(aliased) }), aliased);
+            refusedPatch("patch-segment-aliased", "a segment whose elements alias one another", lists, misdescribed);
+
+            // A job holds both a refused op and a bad segment: whichever comes
+            // first in key order.
+            const corrupt = (staged: Map<string, Uint8Array>, s: number): Map<string, Uint8Array> => {
+                const bytes = staged.get(segmentFile(base.entries[s]!))!.slice();
+                bytes[bytes.length - 40]! ^= 0x01;
+                return staged.set(segmentFile(base.entries[s]!), bytes);
+            };
+            const conflictFirst = tableOps(table, [[insideOf(table, late), "delete"]], [[key(2 * insideOf(table, early)), newRow("held")]]);
+            unwritten("patch-conflict-before-segment", "a conflict at a key before a bad segment: the conflict", corrupt(files(conflictFirst), late),
+                variant("conflict", { job: 0n, message: conflictOf(TableType, table.before, conflictFirst), locations: [] }));
+            const conflictLast = tableOps(table, [[insideOf(table, early), "delete"]], [[key(2 * insideOf(table, late)), newRow("held")]]);
+            refusedPatch("patch-segment-before-conflict", "a bad segment at a key before a conflict: the segment", corrupt(files(conflictLast), early),
+                `segment ${base.entries[early]!.hash} of the base does not hold the bytes it is named for`);
+
+            // A unit that names platforms.
+            const platforms = files();
+            platforms.set("unit.beast2", patchUnit([ONE], { platforms: ["pkg"] }));
+            unwritten("patch-platforms", "a patch unit that names platforms", platforms,
+                variant("failed", { message: "exec: patch: a patch calls no platform function, and its unit names platforms", locations: [] }));
+        });
+
+        describe("patch: a differential fuzzer", () => {
+            // Patch units drawn at random, each from a seed: a Set or a Dict of
+            // random types, a base of none to thousands of keys, and an edit of
+            // it, as East's patch operations, as the changes a fold takes, with
+            // one op made stale, or as a refusal a case above pins. Each comes
+            // to what `applyFor` and the Writer say, as every case above does,
+            // never to what the patch under test writes, and joins the corpus
+            // as `patch-fuzz-<seed>`, named for its seed and what the seed
+            // chose, so every runner replays it and a failure names the seed.
+            // The oracle applies each case's ops as decoded from their own
+            // bytes, as a unit reads them: a base and ops built together in
+            // memory can share an object, and a stored base and stored ops
+            // never can.
+
+            /** How many seeds a run takes, from 1, unless `EAST_RUNNER_FUZZ`
+             *  gives another number: a nightly job gives one far larger. */
+            const FUZZ_SEEDS_DEFAULT = 64;
+            /** Seeds that once failed. Each runs at every tier, so what it
+             *  found stays found. */
+            const PINNED_FUZZ_SEEDS: readonly number[] = [
+                // An Array patch inserting an empty array equal to one the
+                // value already holds: the oracle, applying in-memory ops that
+                // held the base's own array, wrote the two as one aliased
+                // array, where every runner writes two.
+                1261,
+            ];
+            /** The most bytes of elements a base holds, and an edit inserts,
+             *  so a case's files stay a few megabytes at most. */
+            const FUZZ_BUDGET_BYTES = 1024 * 1024;
+
+            /** A non-negative integer as an environment variable gives it,
+             *  refused, naming the variable, otherwise. */
+            const wholeNumberOf = (variable: string, text: string): number => {
+                const n = Number(text);
+                if (text.trim() === "" || !Number.isSafeInteger(n) || n < 0) throw new Error(`${variable} must be a non-negative integer, not "${text}"`);
+                return n;
+            };
+            /** The seeds a run takes: 1 to `EAST_RUNNER_FUZZ`, the pinned ones,
+             *  and those `EAST_RUNNER_FUZZ_SEEDS` lists, commas between, to
+             *  replay — those alone with `EAST_RUNNER_FUZZ=0`. */
+            const fuzzSeeds = (): number[] => {
+                const n = wholeNumberOf("EAST_RUNNER_FUZZ", process.env.EAST_RUNNER_FUZZ ?? String(FUZZ_SEEDS_DEFAULT));
+                const replay = process.env.EAST_RUNNER_FUZZ_SEEDS ?? "";
+                const listed = replay.trim() === "" ? [] : replay.split(",").map((seed) => wholeNumberOf("EAST_RUNNER_FUZZ_SEEDS", seed.trim()));
+                return [...new Set([...Array.from({ length: n }, (_, i) => i + 1), ...PINNED_FUZZ_SEEDS, ...listed])].sort((a, b) => a - b);
+            };
+
+            /** One of `choices`, drawn from `next` by their weights. */
+            const weighted = <T>(next: () => number, choices: readonly (readonly [weight: number, choice: T])[]): T => {
+                let r = next() % choices.reduce((sum, [weight]) => sum + weight, 0);
+                for (const [weight, choice] of choices) {
+                    if (r < weight) return choice;
+                    r -= weight;
+                }
+                throw new Error("no choice to draw");
+            };
+            /** A whole number in [lo, hi], drawn from `next`. */
+            const between = (next: () => number, lo: number, hi: number): number => lo + (next() % (hi - lo + 1));
+
+            /** What a seed draws from: its choices from the file's stream, and
+             *  values of any type from the fuzz stream. */
+            type Fuzz = { next: () => number; draw: (type: EastType) => unknown };
+            /** The draws of `seed`: the fuzz stream reseeded for it, and one
+             *  value generator a type object. */
+            const fuzzOf = (seed: number): Fuzz => {
+                seedFuzz(seed);
+                // Mixed first: xorshift's first draws from a small seed are small.
+                const next = rng(Math.imul(seed + 1, 0x9e3779b1));
+                const drawers = new Map<EastType, () => unknown>();
+                return {
+                    next,
+                    draw: (type) => {
+                        let drawer = drawers.get(type);
+                        if (drawer === undefined) {
+                            drawer = randomValueFor(type);
+                            drawers.set(type, drawer);
+                        }
+                        return drawer();
+                    },
+                };
+            };
+
+            /** The scalars a key is, by weight: those of wide domains more
+             *  often, as a Boolean's keys make a collection of two at most. */
+            const KEY_SCALARS: readonly (readonly [number, EastType])[] = [
+                [3, StringType], [2, IntegerType], [2, FloatType], [2, DateTimeType], [2, BlobType], [1, BooleanType], [1, NullType],
+            ];
+            /** A random immutable type, as a Set's elements and a Dict's keys
+             *  are: a scalar, or a Struct, a Variant or an Option of such
+             *  types, nested two deep at most. */
+            const keyTypeOf = (next: () => number, depth = 0): EastType => {
+                const shape = depth >= 2 ? "scalar" : weighted(next, [[13, "scalar"], [4, "struct"], [2, "variant"], [2, "option"]] as const);
+                if (shape === "scalar") return weighted(next, KEY_SCALARS);
+                if (shape === "option") return OptionType(keyTypeOf(next, depth + 1));
+                const parts = Array.from({ length: between(next, 1, 3) }, () => keyTypeOf(next, depth + 1));
+                return shape === "struct"
+                    ? StructType(parts.map((part, i) => [`f${i}`, part] as const))
+                    : VariantType(Object.fromEntries(parts.map((part, i) => [`c${i}`, part])));
+            };
+            /** A random data type a Dict's values are, from the fuzz stream: a
+             *  scalar, a Struct, a Variant, an Option, an Array, a Set, a Dict,
+             *  a Vector or a Matrix, nested a little, and never a function, a
+             *  Ref or a recursive type. */
+            const valueTypeOf = (): EastType => randomType(0, { includeRecursive: false, includeFunctions: false, nestedRecursive: false, includeTypeValues: false });
+            /** The type of a Dict's values, or null for a Set. */
+            const valueOf = (type: EastType): EastType | null => type.type === "Dict" ? type.value as EastType : null;
+
+            /** A value of `type` a step from `value`: one place inside it drawn
+             *  afresh — a field, a case's value or the case, an element or an
+             *  entry put in, taken out or changed — so a diff of the two is a
+             *  patch inside it, not the whole replaced. A scalar, a Vector and
+             *  a Matrix have no inside, and are drawn afresh. */
+            const nearValue = (f: Fuzz, type: EastType, value: unknown): unknown => {
+                switch (type.type) {
+                    case "Struct": {
+                        const names = Object.keys(type.fields);
+                        if (names.length === 0) return value;
+                        const name = names[f.next() % names.length]!;
+                        const fields = value as Record<string, unknown>;
+                        return { ...fields, [name]: nearValue(f, type.fields[name] as EastType, fields[name]) };
+                    }
+                    case "Variant": {
+                        const held = value as variant;
+                        const others = Object.keys(type.cases).filter((name) => name !== held.type);
+                        if (others.length > 0 && f.next() % 4 === 0) {
+                            const other = others[f.next() % others.length]!;
+                            return variant(other, f.draw(type.cases[other] as EastType));
+                        }
+                        return variant(held.type, nearValue(f, type.cases[held.type] as EastType, held.value));
+                    }
+                    case "Array": {
+                        const elements = [...(value as unknown[])];
+                        const r = f.next() % 3;
+                        if (elements.length === 0 || r === 0) elements.splice(f.next() % (elements.length + 1), 0, f.draw(type.value as EastType));
+                        else if (r === 1) elements.splice(f.next() % elements.length, 1);
+                        else {
+                            const at = f.next() % elements.length;
+                            elements[at] = nearValue(f, type.value as EastType, elements[at]);
+                        }
+                        return elements;
+                    }
+                    case "Set": {
+                        const elements = new SortedSet<unknown>(value as SortedSet<unknown>, compareFor(type.key as EastType));
+                        if (elements.size === 0 || f.next() % 2 === 0) elements.add(f.draw(type.key as EastType));
+                        else elements.delete([...elements][f.next() % elements.size]);
+                        return elements;
+                    }
+                    case "Dict": {
+                        const entries = new SortedMap<unknown, unknown>(value as SortedMap<unknown, unknown>, compareFor(type.key as EastType));
+                        const r = f.next() % 3;
+                        if (entries.size === 0 || r === 0) entries.set(f.draw(type.key as EastType), f.draw(type.value as EastType));
+                        else {
+                            const at = [...entries.keys()][f.next() % entries.size];
+                            if (r === 1) entries.delete(at);
+                            else entries.set(at, nearValue(f, type.value as EastType, entries.get(at)));
+                        }
+                        return entries;
+                    }
+                    default:
+                        return f.draw(type);
+                }
+            };
+
+            /** A job's collection: its type, a base drawn for it, and how many
+             *  keys were drawn for — more than it holds where its key type has
+             *  fewer values, or its elements outgrow the budget. */
+            type FuzzBase = { type: EastType; before: SortedMap<unknown, unknown> | SortedSet<unknown>; drawn: number };
+            /** How many keys a base is drawn with, by weight: none, one, a few,
+             *  a segment's worth, and several segments' worth. */
+            const BASE_SIZES: readonly (readonly [number, readonly [number, number]])[] = [
+                [8, [0, 0]], [8, [1, 1]], [12, [2, 5]], [22, [50, 300]], [25, [1_000, 3_000]], [25, [5_000, 9_000]],
+            ];
+            /** A spender of the budget for elements of `type`: given an
+             *  element's key and value, it counts them as the Writer writes
+             *  them, and says whether the budget still holds them. */
+            const budgetOf = (type: EastType): ((key: unknown, value: unknown) => boolean) => {
+                const keyBytes = encodeBeast2FenceFor(keyOf(type));
+                const valueType = valueOf(type);
+                const valueBytes = valueType === null ? null : encodeBeast2FenceFor(valueType);
+                let left = FUZZ_BUDGET_BYTES;
+                return (key, value) => {
+                    left -= keyBytes(key).length + (valueBytes === null ? 0 : valueBytes(value).length);
+                    return left >= 0;
+                };
+            };
+            /** A base of `kind`, of random types, holding as many distinct keys
+             *  as it is drawn with, while its key type has them and the budget
+             *  lasts. */
+            const baseOf = (f: Fuzz, kind: "Dict" | "Set"): FuzzBase => {
+                const keyType = keyTypeOf(f.next);
+                const valueType = kind === "Dict" ? valueTypeOf() : null;
+                const type = valueType === null ? SetType(keyType) : DictType(keyType, valueType);
+                const [lo, hi] = weighted(f.next, BASE_SIZES);
+                const drawn = between(f.next, lo, hi);
+                const order = compareFor(keyType) as (a: unknown, b: unknown) => number;
+                const before = valueType === null ? new SortedSet<unknown>(undefined, order) : new SortedMap<unknown, unknown>(undefined, order);
+                const spend = budgetOf(type);
+                for (let tries = 0; before.size < drawn && tries < 4 * drawn; tries++) {
+                    const k = f.draw(keyType);
+                    if (before.has(k)) continue;
+                    const v = valueType === null ? null : f.draw(valueType);
+                    if (!spend(k, v)) break;
+                    if (before instanceof SortedMap) before.set(k, v);
+                    else before.add(k);
+                }
+                return { type, before, drawn };
+            };
+
+            /** The shapes an edit takes, by weight. */
+            const EDITS = [[6, "nothing"], [12, "one"], [14, "few"], [16, "many"], [12, "run"], [6, "every"], [12, "inserts"], [10, "first"], [10, "last"]] as const;
+            /** An edit of a base, drawn: the value after it, and in words what
+             *  it was. A key a Dict keeps is given a value near the one it
+             *  holds, or one drawn afresh; one given an equal value is not
+             *  edited, as `opsBetween` makes no op of it. */
+            const editOf = (f: Fuzz, base: FuzzBase): { after: SortedMap<unknown, unknown> | SortedSet<unknown>; words: string } => {
+                const { type, before } = base;
+                const keyType = keyOf(type);
+                const valueType = valueOf(type);
+                const order = compareFor(keyType) as (a: unknown, b: unknown) => number;
+                const keys = before instanceof SortedMap ? [...before.keys()] : [...before];
+                const after = before instanceof SortedMap ? new SortedMap<unknown, unknown>(before, order) : new SortedSet<unknown>(before, order);
+                const spend = budgetOf(type);
+                const n = keys.length;
+                /** Deletes the key at `i`, or, of a Dict, may give it another
+                 *  value instead. */
+                const change = (i: number): void => {
+                    const k = keys[i];
+                    if (!(after instanceof SortedMap) || valueType === null || f.next() % 3 === 0) {
+                        after.delete(k);
+                        return;
+                    }
+                    const held = (before as SortedMap<unknown, unknown>).get(k);
+                    after.set(k, f.next() % 2 === 0 ? nearValue(f, valueType, held) : f.draw(valueType));
+                };
+                /** Inserts up to `count` keys the base does not hold, of those
+                 *  `fits` takes, while the budget lasts, and says how many. */
+                const insert = (count: number, fits: (k: unknown) => boolean = () => true): number => {
+                    let made = 0;
+                    for (let tries = 0; made < count && tries < 8 * count + 8; tries++) {
+                        const k = f.draw(keyType);
+                        if (before.has(k) || after.has(k) || !fits(k)) continue;
+                        const v = valueType === null ? null : f.draw(valueType);
+                        if (!spend(k, v)) break;
+                        if (after instanceof SortedMap) after.set(k, v);
+                        else after.add(k);
+                        made++;
+                    }
+                    return made;
+                };
+                const shape = n === 0 ? weighted(f.next, [[1, "nothing"], [4, "inserts"]] as const) : weighted(f.next, EDITS);
+                switch (shape) {
+                    case "nothing":
+                        return { after, words: "no edit" };
+                    case "one":
+                    case "few": {
+                        const count = shape === "one" ? 1 : between(f.next, 2, 8);
+                        for (let j = 0; j < count; j++) {
+                            if (f.next() % 3 === 0) insert(1);
+                            else change(f.next() % n);
+                        }
+                        return { after, words: shape === "one" ? "one edit" : `${count} edits spread out` };
+                    }
+                    case "many": {
+                        const every = weighted(f.next, [[1, 1], [1, 2], [1, 5], [1, 20]] as const);
+                        for (let i = 0; i < n; i++) if (f.next() % every === 0) change(i);
+                        const made = insert(Math.ceil(n / every / 3));
+                        return { after, words: `an edit of ${every === 1 ? "every key" : `one key in ${every}`} and ${made} inserts` };
+                    }
+                    case "run": {
+                        const length = between(f.next, 1, n);
+                        const from = f.next() % (n - length + 1);
+                        for (let i = from; i < from + length; i++) after.delete(keys[i]);
+                        return { after, words: `a run of ${length} keys deleted, from key ${from}` };
+                    }
+                    case "every":
+                        for (const k of keys) after.delete(k);
+                        return { after, words: "every key deleted" };
+                    case "inserts": {
+                        const [lo, hi] = weighted(f.next, [[3, [1, 3]], [3, [4, 50]], [2, [100, 1_000]], [1, [1_000, 3_000]]] as const);
+                        return { after, words: `${insert(between(f.next, lo, hi))} inserts alone` };
+                    }
+                    case "first":
+                    case "last": {
+                        const m = between(f.next, 1, Math.min(n, 64));
+                        const at = (j: number): number => shape === "first" ? j : n - 1 - j;
+                        for (let j = 0; j < m; j++) if (f.next() % 2 === 0) change(at(j));
+                        const edge = keys[at(m - 1)];
+                        const made = insert(between(f.next, 0, m), (k) => shape === "first" ? order(k, edge) < 0 : order(k, edge) > 0);
+                        return { after, words: `edits among the ${shape} ${m} keys, and ${made} inserts among them` };
+                    }
+                }
+            };
+
+            /** `ops` with one made stale, in place of one of them or at a key
+             *  of its own, and in words how: an insert of a key the base holds;
+             *  a delete of one it does not hold, or naming another value than
+             *  it holds; or an update of a key it does not hold, or by a patch
+             *  that does not apply to the value it holds. */
+            const staleOf = (f: Fuzz, base: FuzzBase, ops: SortedMap<any, any>): { ops: SortedMap<any, any>; words: string } => {
+                const { type, before } = base;
+                const keyType = keyOf(type);
+                const valueType = valueOf(type);
+                const stale = new SortedMap<any, any>(ops, compareFor(keyType));
+                const opKeys = [...ops.keys()];
+                const unoperated = (before instanceof SortedMap ? [...before.keys()] : [...before]).filter((k) => !ops.has(k));
+                // Where: an op's key, a key the base holds, or one it does not.
+                let at: variant = none;
+                if (opKeys.length > 0 && f.next() % 4 !== 0) at = some(opKeys[f.next() % opKeys.length]);
+                else if (unoperated.length > 0 && f.next() % 2 === 0) at = some(unoperated[f.next() % unoperated.length]);
+                else {
+                    for (let tries = 0; tries < 16 && at.type === "none"; tries++) {
+                        const k = f.draw(keyType);
+                        if (!before.has(k) && !ops.has(k)) at = some(k);
+                    }
+                    if (at.type === "none") at = some(opKeys.length > 0 ? opKeys[0] : unoperated[0]);
+                }
+                const k = at.value;
+                const held = before.has(k);
+                const heldValue = before instanceof SortedMap ? before.get(k) : null;
+                const equal = valueType === null ? null : equalFor(valueType) as (a: unknown, b: unknown) => boolean;
+                const diff = valueType === null ? null : diffFor(valueType) as (a: unknown, b: unknown) => variant;
+                /** A value, drawn afresh, the Dict's values hold. */
+                const draw = (): unknown => valueType === null ? null : f.draw(valueType);
+                /** A value other than `than`, should a few draws find one. */
+                const otherThan = (than: unknown): variant => {
+                    for (let tries = 0; tries < 8; tries++) {
+                        const value = draw();
+                        if (!equal!(value, than)) return some(value);
+                    }
+                    return none;
+                };
+                /** An update by a patch that changes a value other than the
+                 *  one held, which should not apply to the one held. */
+                const unapplying = (): variant => {
+                    const from = otherThan(heldValue);
+                    if (from.type === "none") return none;
+                    for (let tries = 0; tries < 8; tries++) {
+                        const patch = diff!(from.value, nearValue(f, valueType!, from.value));
+                        if (patch.type !== "unchanged") return some(variant("update", patch));
+                    }
+                    return none;
+                };
+                /** The ways to make the op at the key stale, in words, each
+                 *  giving the op, or none where the base allows it none. */
+                const ways: [words: string, op: () => variant][] = held
+                    ? [
+                        ["an insert of a key the base holds", () => some(variant("insert", draw()))],
+                        ...(valueType === null ? [] : [
+                            ["a delete naming another value than the base holds", () => {
+                                const other = otherThan(heldValue);
+                                return other.type === "some" ? some(variant("delete", other.value)) : none;
+                            }],
+                            ["an update by a patch that does not apply to the value the base holds", unapplying],
+                        ] as [string, () => variant][]),
+                    ]
+                    : [
+                        ["a delete of a key the base does not hold", () => some(variant("delete", draw()))],
+                        ...(valueType === null ? [] : [
+                            ["an update of a key the base does not hold", () => some(variant("update", diff!(draw(), draw())))],
+                        ] as [string, () => variant][]),
+                    ];
+                const first = f.next() % ways.length;
+                for (let j = 0; j < ways.length; j++) {
+                    const [words, way] = ways[(first + j) % ways.length]!;
+                    const op = way();
+                    if (op.type === "some") {
+                        stale.set(k, op.value);
+                        return { ops: stale, words };
+                    }
+                }
+                throw new Error("no way to make an op stale");
+            };
+
+            /** The fold a case's changes are folded with: a key comes to its
+             *  change, `none` leaving it absent. */
+            const foldFor = (keyType: EastType, valueType: EastType): Program =>
+                East.function([keyType, OptionType(valueType), OptionType(valueType)], OptionType(valueType), (_$, _key, _held, change) => change as never).toIR();
+
+            /** Stages, over `files` staged whole, a refusal a case above pins,
+             *  drawn among those the base and its ops allow: ops whose keys do
+             *  not ascend from one segment to the next, ops that name a key
+             *  twice, ops of another type than a patch of the base holds, a
+             *  fold for a Set, and patch operations where a fold's changes
+             *  belong. Gives the refusal in words, and the words a job says of
+             *  it. */
+            const refusalOf = (f: Fuzz, base: FuzzBase, ops: SortedMap<any, any>, files: Map<string, Uint8Array>, threads: bigint): { words: string; message: string } => {
+                const { type, before } = base;
+                const keyType = keyOf(type);
+                const valueType = valueOf(type);
+                const entries = [...ops.entries()] as [unknown, unknown][];
+                const inserts = new SortedMap<unknown, unknown>(entries.map(([k]) => [k, variant("insert", null)] as [unknown, unknown]), compareFor(keyType));
+                /** Stages a fold, and the changes given in place of the ops. */
+                const folding = (program: Program, changes: Uint8Array): void => {
+                    files.set("fold.beast2", encodeEastIR(program));
+                    files.set(ONE.ops, changes);
+                    files.set("unit.beast2", patchUnit([{ ...ONE, fold: "fold.beast2" }], { threads }));
+                };
+                const refusals: [words: string, stage: () => string][] = [];
+                if (entries.length >= 2) {
+                    refusals.push(["ops whose keys do not ascend from one segment to the next", () => {
+                        const m = between(f.next, 1, entries.length - 1);
+                        files.set(ONE.ops, splicedOps(type, entries.slice(m), entries.slice(0, m)));
+                        return unreadable;
+                    }]);
+                }
+                if (entries.length >= 1) {
+                    refusals.push(["ops that name a key twice", () => {
+                        const m = f.next() % entries.length;
+                        files.set(ONE.ops, splicedOps(type, entries.slice(0, m + 1), entries.slice(m)));
+                        return unreadable;
+                    }]);
+                }
+                if (valueType === null) {
+                    const other = DictType(keyType, NullType);
+                    refusals.push(["the ops of a Dict of Null values for a Set", () => {
+                        files.set(ONE.ops, encodeBeast2For(opsTypeOf(other))(inserts as never));
+                        return opsOfAnother(opsTypeOf(other), type);
+                    }]);
+                    refusals.push(["a fold for a Set", () => {
+                        const changes = new SortedMap<unknown, unknown>(entries.map(([k]) => [k, some(null)] as [unknown, unknown]), compareFor(keyType));
+                        folding(foldFor(keyType, NullType), encodeBeast2For(DictType(keyType, OptionType(NullType)))(changes as never));
+                        return foldOnSet;
+                    }]);
+                } else {
+                    const other = SetType(keyType);
+                    refusals.push(["the value itself where its ops belong", () => {
+                        files.set(ONE.ops, encodeBeast2For(type)(before as never));
+                        return opsOfAnother(type, type);
+                    }]);
+                    refusals.push(["a Set's ops for a Dict", () => {
+                        files.set(ONE.ops, encodeBeast2For(opsTypeOf(other))(inserts as never));
+                        return opsOfAnother(opsTypeOf(other), type);
+                    }]);
+                    refusals.push(["patch operations where a fold's changes belong", () => {
+                        folding(foldFor(keyType, valueType), encodeBeast2For(opsTypeOf(type))(ops as never));
+                        return changesOfAnother(opsTypeOf(type), DictType(keyType, OptionType(valueType)));
+                    }]);
+                }
+                const [words, stage] = refusals[f.next() % refusals.length]!;
+                const message = stage();
+                if (!files.has("unit.beast2")) files.set("unit.beast2", patchUnit([ONE], { threads }));
+                return { words, message };
+            };
+
+            /** The modes a case is drawn in, by weight: ops that apply, ops one
+             *  of which is stale, a fold's changes, and a refusal. */
+            const MODES = [[65, "ok"], [15, "conflict"], [10, "fold"], [10, "failed"]] as const;
+            /** How the ops of a case that writes its output are staged, by
+             *  weight. */
+            const STAGINGS = [[14, "blob"], [3, "paged"], [3, "manifest"]] as const;
+            /** Each way ops are staged, in words. */
+            const STAGED_WORDS = { blob: "in one blob", paged: "in a paged blob", manifest: "in a manifest directory" } as const;
+            /** What each fuzz case's seed chose, by the case's directory, for
+             *  the spread the last test reports. */
+            const chosen = new Map<string, { kind: string; mode: string; detail: string }>();
+
+            /** A job in words: its collection's kind and its key's and value's,
+             *  its size, its edit, and how many ops the edit makes. */
+            const jobWords = (base: FuzzBase, edit: string, ops: number): string => {
+                const valueType = valueOf(base.type);
+                const kinds = valueType === null ? `Set<${keyOf(base.type).type}>` : `Dict<${keyOf(base.type).type}, ${valueType.type}>`;
+                return `a ${kinds} of ${base.before.size} keys (${base.drawn} drawn), ${edit}, ${ops} ops`;
+            };
+
+            /** Builds the case of `seed` and pushes it onto the corpus. */
+            const fuzzCase = (seed: number): void => {
+                const f = fuzzOf(seed);
+                const dir = `patch-fuzz-${seed}`;
+                const mode = weighted(f.next, MODES);
+                const threads = f.next() % 2 === 0 ? 1n : 4n;
+                const staging = weighted(f.next, STAGINGS);
+                const stagedAs: { staged?: "paged" | "manifest" } = staging === "blob" ? {} : { staged: staging };
+                const base = baseOf(f, mode === "fold" || f.next() % 4 !== 0 ? "Dict" : "Set");
+                const { type, before } = base;
+                const edit = editOf(f, base);
+                const ops = opsBetween(type, before, edit.after);
+                const job = jobWords(base, edit.words, ops.size);
+                /** The case's name: its seed, its jobs, and what it comes to. */
+                const named = (outcome: string, jobs = job): string => `seed ${seed}: ${jobs}: ${outcome}, on ${threads} thread${threads === 1n ? "" : "s"}`;
+                /** Notes what the seed chose. */
+                const note = (outcome: string, detail: string): void => {
+                    chosen.set(dir, { kind: type.type, mode: outcome, detail });
+                };
+
+                if (mode === "ok") {
+                    const jobs: Job[] = [{ type, before, ops, ...stagedAs }];
+                    let words = job;
+                    if (f.next() % 8 === 0) {
+                        const other = baseOf(f, f.next() % 4 !== 0 ? "Dict" : "Set");
+                        const otherEdit = editOf(f, other);
+                        const otherOps = opsBetween(other.type, other.before, otherEdit.after);
+                        jobs.push({ type: other.type, before: other.before, ops: otherOps });
+                        words = `${job}; and ${jobWords(other, otherEdit.words, otherOps.size)}`;
+                    }
+                    note("ok", STAGED_WORDS[staging]);
+                    patched(dir, named(`ok, the ops ${STAGED_WORDS[staging]}`, words), jobs, { threads });
+                } else if (mode === "fold") {
+                    // The edit as a fold's changes: each key it changes to its
+                    // value after, or to none; and, now and then, a key to the
+                    // value it holds and a key it does not hold to none, which
+                    // change nothing.
+                    const keyType = keyOf(type);
+                    const valueType = valueOf(type)!;
+                    const held = before as SortedMap<unknown, unknown>;
+                    const after = edit.after as SortedMap<unknown, unknown>;
+                    const changes = new SortedMap<unknown, unknown>(undefined, compareFor(keyType));
+                    for (const k of ops.keys()) changes.set(k, after.has(k) ? some(after.get(k)) : none);
+                    const untouched = [...held.keys()].filter((k) => !changes.has(k));
+                    if (untouched.length > 0 && f.next() % 2 === 0) {
+                        const k = untouched[f.next() % untouched.length];
+                        changes.set(k, some(held.get(k)));
+                    }
+                    if (f.next() % 2 === 0) {
+                        const k = f.draw(keyType);
+                        if (!held.has(k) && !changes.has(k)) changes.set(k, none);
+                    }
+                    const fold = { program: foldFor(keyType, valueType), changes: DictType(keyType, OptionType(valueType)) };
+                    note("ok-fold", STAGED_WORDS[staging]);
+                    patched(dir, named(`ok through a fold of ${changes.size} changes ${STAGED_WORDS[staging]}`), [{ type, before, ops: changes, fold, ...stagedAs }], { threads });
+                } else if (mode === "conflict") {
+                    const stale = staleOf(f, base, ops);
+                    const message = conflictIn(type, before, stale.ops);
+                    if (message === null) {
+                        // The stale op's patch applies after all: the value it
+                        // comes to, never an expectation made up.
+                        note("ok, a stale op applying", stale.words);
+                        patched(dir, named(`ok, as ${stale.words} applies after all`), [{ type, before, ops: stale.ops }], { threads });
+                    } else {
+                        const files = whole(type, before, stale.ops);
+                        files.set("unit.beast2", patchUnit([ONE], { threads }));
+                        note("conflict", stale.words);
+                        unwritten(dir, named(`conflict: ${stale.words}`), files, variant("conflict", { job: 0n, message, locations: [] }));
+                    }
+                } else {
+                    const files = whole(type, before, ops);
+                    const refusal = refusalOf(f, base, ops, files, threads);
+                    note("failed", refusal.words);
+                    refusedPatch(dir, named(`failed: ${refusal.words}`), files, refusal.message);
+                }
+            };
+
+            test("a seed is the same files at every build", () => {
+                /** The case of seed 1, built and taken off the corpus again. */
+                const build = (): RunnerCase => {
+                    const at = cases.length;
+                    fuzzCase(1);
+                    const built = cases.splice(at);
+                    assert.equal(built.length, 1, "a seed makes one case");
+                    return built[0]!;
+                };
+                // Both from one call site: a fold's IR names the lines it was
+                // built from, its callers' among them.
+                const [first, again] = [0, 1].map(() => build()) as [RunnerCase, RunnerCase];
+                chosen.delete(first.dir);
+                const encode = encodeBeast2For(RunnerCaseType);
+                assert.equal(again.dir, first.dir);
+                assert.deepEqual([...again.files.keys()], [...first.files.keys()], "the same files, in the same order");
+                for (const [path, bytes] of first.files) assert.deepEqual(again.files.get(path), bytes, `${path} holds the same bytes`);
+                assert.deepEqual(encode(again.expected), encode(first.expected), "the same expectation");
+                assert.deepEqual(again.reads, first.reads, "the same segments read");
+            });
+
+            test("cases drawn from seeds, each come to by applyFor and the Writer", () => {
+                for (const seed of fuzzSeeds()) {
+                    try {
+                        fuzzCase(seed);
+                    } catch (err) {
+                        throw new Error(`seed ${seed}: its case could not be built`, { cause: err });
+                    }
+                }
+            });
+
+            test("the spread of what the seeds chose", (t) => {
+                const counts = new Map<string, number>();
+                /** Counts one more of `what`. */
+                const count = (what: string): void => {
+                    counts.set(what, (counts.get(what) ?? 0) + 1);
+                };
+                const encode = encodeBeast2For(RunnerCaseType);
+                const fuzzed = cases.filter((c) => chosen.has(c.dir));
+                let bytes = 0;
+                for (const c of fuzzed) {
+                    const { kind, mode, detail } = chosen.get(c.dir)!;
+                    count(`mode: ${mode}`);
+                    count(`${mode}: ${detail}`);
+                    count(`kind: ${kind}`);
+                    const unit = decodeBeast2For(UnitType)(c.files.get("unit.beast2")!);
+                    if (unit.work.type === "patch") {
+                        if (unit.work.value.jobs.length > 1) count("jobs: two");
+                        for (const job of unit.work.value.jobs) {
+                            const segments = decodeCollectionManifest(c.files.get(job.base)!).entries.length;
+                            count(`base segments: ${segments >= 2 ? "2+" : segments}`);
+                        }
+                    }
+                    if (c.expected.outcome.type === "ok") {
+                        const written = c.expected.outputs.filter((output) => output.path.includes(".segments/")).length;
+                        count(`segments a case that writes its output writes: ${written >= 2 ? "2+" : written}`);
+                    }
+                    bytes += encode(c.expected).length;
+                    for (const file of c.files.values()) bytes += file.length;
+                }
+                for (const [what, n] of [...counts].sort(([x], [y]) => x.localeCompare(y))) t.diagnostic(`${what}: ${n}`);
+                t.diagnostic(`${fuzzed.length} cases, ${bytes} bytes as exported`);
+                assert.equal(fuzzed.length, chosen.size, "each seed's case is in the corpus once");
+            });
+        });
+    });
+
     describe("over the in-memory UnitIO", () => {
         // Every case above, executed by `executeUnit` over the files it stages
         // held in memory: the outputs east-node's `exec` writes to disk, byte
@@ -1240,6 +2886,16 @@ describe("runner protocol corpus", () => {
                     assert.equal(fetch, unit.fetch, `${c.dir}: ${path} is asked for as the unit says`);
                     assert.ok(c.files.has(path), `${c.dir}: ${path} is staged, so no host is asked for it`);
                 }
+                for (const path of io.wanted) {
+                    assert.ok(unit.fetch, `${c.dir}: ${path} is asked for ahead only of a host that places segments`);
+                    assert.ok(c.files.has(path), `${c.dir}: ${path} is staged, so no host is asked for it`);
+                }
+                if (c.reads !== undefined && unit.work.type === "patch") {
+                    // Of its bases: ops staged as a manifest are read whole.
+                    const bases = unit.work.value.jobs.map((job) => `${job.base}.segments/`);
+                    const read = io.asked.map(([path]) => path).filter((path) => bases.some((base) => path.startsWith(base)));
+                    assert.deepEqual(read.sort(), [...c.reads].sort(), `${c.dir}: the segments read are the ones the unit must read`);
+                }
                 if (unit.fetch) {
                     fetching++;
                     assert.ok(io.asked.length > 0, `${c.dir}: the unit reads segments its host would place`);
@@ -1249,6 +2905,17 @@ describe("runner protocol corpus", () => {
         });
     });
 });
+
+/** xorshift32: a fixed stream, so a case is the same bytes at every export. */
+function rng(seed: number): () => number {
+    let s = seed >>> 0 || 1;
+    return () => {
+        s ^= s << 13; s >>>= 0;
+        s ^= s >>> 17;
+        s ^= s << 5; s >>>= 0;
+        return s;
+    };
+}
 
 /** `n` as the varint the Writer writes. */
 function varint(n: number): Uint8Array {

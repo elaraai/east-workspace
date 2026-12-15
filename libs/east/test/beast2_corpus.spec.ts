@@ -21,8 +21,8 @@ import {
  * merges, each with the bytes every runtime writes for it.
  *
  * TypeScript writes each case's bytes here and checks them against an oracle
- * of its own — the value decoded back, the fold done element by element — and,
- * being the one runtime with a Recut, re-cuts every value from pieces. Under
+ * of its own — the value decoded back, the fold done element by element — and
+ * re-cuts every value from pieces, as east-c's test_beast2_recut does. Under
  * EXPORT_TEST_IR (`make test-export`) the cases are written beside the
  * compliance IR, to <dir>/beast2_corpus/, where east-c's test_beast2_corpus
  * and east-py's test_beast2_corpus.py read them and must write the same bytes.

@@ -100,6 +100,19 @@ export interface UnitIO {
    */
   segment(path: string, fetch: boolean): void;
   /**
+   * Asks the unit's host for a staged manifest's segment file ahead of its
+   * read, without waiting for it: in the runner protocol, by creating
+   * `<segment file>.want` when the file is absent. Called only for a unit
+   * whose host places segments as they are read (`fetch`), by work that knows
+   * several segments it will read before it reads the first — a patch job's —
+   * so the host places them together. The read that follows still goes
+   * through {@link segment}, which waits and hears why a segment cannot be
+   * placed.
+   *
+   * @param path - the segment's file, `<manifest>.segments/<hash>.beast2`
+   */
+  wantSegment(path: string): void;
+  /**
    * Lists a directory.
    *
    * @param path - the directory
@@ -224,6 +237,9 @@ export class InMemoryUnitIO implements UnitIO {
   /** Every segment is held already, so there is none to ask for. */
   segment(_path: string, _fetch: boolean): void {}
 
+  /** Every segment is held already, so there is none to ask for ahead. */
+  wantSegment(_path: string): void {}
+
   /** @inheritDoc */
   list(path: string): string[] {
     const dir = normalizePath(path);
@@ -262,8 +278,8 @@ export class InMemoryUnitIO implements UnitIO {
 
 /**
  * Resolves every path a unit names — its program, inputs, parts, outputs,
- * functions, the files an intake reads and writes, and its result — keeping
- * the rest of the unit as it is.
+ * functions, the files an intake reads and writes, each patch job's base, ops,
+ * fold and output, and its result — keeping the rest of the unit as it is.
  *
  * @remarks
  * What east-c's `east_unit_read` does as it reads a unit: a host whose unit
@@ -317,6 +333,14 @@ export function resolveUnitPaths(unit: Unit, resolve: (path: string) => string):
         type: resolve(w.value.type),
         segments: w.value.segments,
         output: resolve(w.value.output),
+      });
+      case "patch": return variant("patch", {
+        jobs: w.value.jobs.map((job) => ({
+          base: resolve(job.base),
+          ops: resolve(job.ops),
+          fold: job.fold.type === "some" ? some(resolve(job.fold.value)) : none,
+          output: resolve(job.output),
+        })),
       });
     }
   };

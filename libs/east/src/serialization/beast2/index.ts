@@ -111,12 +111,22 @@ export {
 export { decodeBeast2ElementsFor } from "./v5/elements.js";
 export {
   recutBeast2For,
+  Beast2SegmentError,
   type Beast2SegmentRef,
   type Beast2RecutPiece,
   type Beast2RecutSink,
   type Beast2RecutOptions,
   type Beast2RecutStats,
 } from "./v5/recut.js";
+export {
+  patchBeast2For,
+  patchBeast2LanderFor,
+  patchBeast2LandingFor,
+  type Beast2PatchOps,
+  type Beast2PatchFold,
+  type Beast2PatchOptions,
+  type Beast2PatchStats,
+} from "./v5/patch.js";
 export {
   intakeBeast2For,
   Beast2IntakeError,

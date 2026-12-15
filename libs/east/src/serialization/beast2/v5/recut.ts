@@ -113,36 +113,106 @@ export type Beast2RecutStats = {
   written: number;
 };
 
-/** Steps a reader over one root element by decoding it, and returns the
- *  length of its key: a Set element's whole length, a Dict pair's key, 0 for
- *  an Array element. */
-type ElementParser = (reader: BufferReader, ctx: V5DecodeContext) => number;
+/**
+ * A segment that is not the one its reference describes: what a re-cut or a
+ * patch raises for a segment it read and cannot take as a segment of the
+ * collection — a blob of another type, of more or fewer segments than one, of
+ * another count of elements, with bytes that do not decode as its elements, or
+ * with keys that are not the ones its place in the collection says.
+ *
+ * @remarks
+ * Whatever a segment's reader raises (`read`) is the caller's own and passes
+ * through as it is. This is what is wrong with the bytes it answered, so a
+ * caller tells a collection that is not the Writer's from a store that failed.
+ */
+export class Beast2SegmentError extends Error {
+  /**
+   * @param message - what is wrong with the segment
+   */
+  constructor(message: string) {
+    super(message);
+    this.name = "Beast2SegmentError";
+  }
+}
 
-function elementParserFor(typeValue: EastTypeValue): ElementParser {
+/** Raises whatever `read` raises as a {@link Beast2SegmentError}, in its own
+ *  words: a segment's bytes that a decoder refuses are not that segment. */
+function asSegmentError<V>(read: () => V): V {
+  try {
+    return read();
+  } catch (err) {
+    if (err instanceof Beast2SegmentError) throw err;
+    throw new Beast2SegmentError(err instanceof Error ? err.message : `beast2 v5: a segment does not decode`);
+  }
+}
+
+/**
+ * One root element as a segment holds it: its canonical bytes, the length of
+ * the key at their front (a Set element's whole length, a Dict pair's key, 0
+ * for an Array element), and what they decode to — a Set element or a Dict
+ * pair's key, and a Dict pair's value or an Array element.
+ *
+ * @internal
+ */
+export type Beast2SegmentElement = readonly [bytes: Uint8Array, keyLength: number, key: unknown, value: unknown];
+
+/**
+ * What an {@link ElementParser} read of one root element.
+ *
+ * @internal
+ */
+export type ParsedElement = { keyLength: number; key: unknown; value: unknown };
+
+/**
+ * Steps a reader over one root element by decoding it, and says what it read:
+ * the length of its key, and the key and value it decoded.
+ *
+ * @internal
+ */
+export type ElementParser = (reader: BufferReader, ctx: V5DecodeContext, into: ParsedElement) => void;
+
+/**
+ * Builds the parser of a collection's root elements.
+ *
+ * @param typeValue - the collection type (Array/Set/Dict)
+ * @returns the parser
+ * @internal
+ */
+export function elementParserFor(typeValue: EastTypeValue): ElementParser {
   const typeCtx = new Map<bigint, any>();
   if (typeValue.type === "Dict") {
     const key = buildV5Decoder((typeValue as any).value.key, typeCtx);
     const value = buildV5Decoder((typeValue as any).value.value, typeCtx);
-    return (reader, ctx) => {
+    return (reader, ctx, into) => {
       const start = reader.offset;
-      key(reader, ctx);
-      const keyLength = reader.offset - start;
-      value(reader, ctx);
-      return keyLength;
+      into.key = key(reader, ctx);
+      into.keyLength = reader.offset - start;
+      into.value = value(reader, ctx);
     };
   }
   const elem = buildV5Decoder((typeValue as any).value, typeCtx);
-  const keyed = typeValue.type === "Set";
-  return (reader, ctx) => {
-    const start = reader.offset;
-    elem(reader, ctx);
-    return keyed ? reader.offset - start : 0;
+  if (typeValue.type === "Set") {
+    return (reader, ctx, into) => {
+      const start = reader.offset;
+      into.key = elem(reader, ctx);
+      into.keyLength = reader.offset - start;
+      into.value = undefined;
+    };
+  }
+  return (reader, ctx, into) => {
+    into.key = undefined;
+    into.keyLength = 0;
+    into.value = elem(reader, ctx);
   };
 }
 
-/** A segment read for a re-cut: its frame's logical bytes, and where its
- *  elements lie in them. */
-class SegmentContent {
+/**
+ * A segment read for a re-cut: its frame's logical bytes, and where its
+ * elements lie in them.
+ *
+ * @internal
+ */
+export class SegmentContent {
   constructor(
     /** The frame's logical bytes: the element count, then the elements. */
     private readonly logical: Uint8Array,
@@ -161,28 +231,91 @@ class SegmentContent {
   }
 
   /**
-   * Each element's bytes and the length of its key, in order.
+   * Each element's bytes, the length of its key, and what it decodes to, in
+   * order.
    *
    * Every element decodes against an empty definition table, so one that
    * refers to a container outside itself — a segment written before aliasing
    * was scoped per element — fails here, rather than being moved by byte copy
    * away from what it refers to.
+   *
+   * @throws {Beast2SegmentError} When an element does not decode, or bytes
+   *   are left after the last.
    */
-  *elements(): Generator<[Uint8Array, number], void> {
+  *elements(): Generator<Beast2SegmentElement, void> {
     const reader = new BufferReader(this.logical, this.start);
+    const parsed: ParsedElement = { keyLength: 0, key: undefined, value: undefined };
+    const context = this.context;
+    const parse = this.parse;
+    const next = (): void => parse(reader, context(), parsed);
     for (let i = 0; i < this.count; i++) {
       const start = reader.offset;
-      const keyLength = this.parse(reader, this.context());
-      yield [this.logical.subarray(start, reader.offset), keyLength];
+      asSegmentError(next);
+      yield [this.logical.subarray(start, reader.offset), parsed.keyLength, parsed.key, parsed.value];
     }
     if (reader.offset !== this.logical.length) {
-      throw new Error(`beast2 v5: ${this.logical.length - reader.offset} logical bytes after a segment's last element`);
+      throw new Beast2SegmentError(`beast2 v5: ${this.logical.length - reader.offset} logical bytes after a segment's last element`);
     }
   }
 }
 
-/** One re-cut in progress. */
-class Recutter<R extends Beast2SegmentRef> {
+/**
+ * Reads a segment: its standalone blob, checked to hold exactly the one
+ * segment its reference describes, of the collection's type.
+ *
+ * @param ref - the segment
+ * @param typeValue - the collection type
+ * @param parse - the collection's element parser ({@link elementParserFor})
+ * @param platform - what a decoded function value is given
+ * @param frozen - whether the elements decode frozen
+ * @param reader - who reads it, as its refusals name it: `recut` or `patch`
+ * @returns the segment's content
+ * @throws {Beast2SegmentError} When the blob does not read as a v5 blob, or
+ *   holds another type, more or fewer segments than one, or another count of
+ *   elements than the reference says. What the reference's `read` raises
+ *   passes through as it is.
+ * @internal
+ */
+export async function readSegmentContent(
+  ref: Beast2SegmentRef,
+  typeValue: EastTypeValue,
+  parse: ElementParser,
+  platform: PlatformDecodeContext,
+  frozen: boolean,
+  reader: "recut" | "patch",
+): Promise<SegmentContent> {
+  const blob = await ref.read();
+  return asSegmentError(() => {
+    const extents = readBeast2Extents(blob);
+    if (!isTypeValueEqual(extents.typeValue, typeValue)) {
+      const printType = printFor(EastTypeValueType);
+      throw new Beast2SegmentError(`beast2 v5: ${reader}: a segment holds ${printType(extents.typeValue)}, not ${printType(typeValue)}`);
+    }
+    if (extents.offsets.length !== 1 || extents.counts[0] !== ref.count) {
+      const holds = extents.offsets.length === 1 ? `${extents.counts[0]} elements` : `${extents.offsets.length} segments`;
+      throw new Beast2SegmentError(`beast2 v5: ${reader}: a segment's reference says ${ref.count} elements, and its blob holds ${holds}`);
+    }
+    const head = new BufferReader(blob, MAGIC_BYTES_V5.length);
+    readTypeSection(head);
+    const sourceMap = readSourceMapSectionV5(head);
+    const frame = new FrameReader(blob, extents.offsets[0]!).next();
+    const count = frame.readVarint();
+    if (count !== ref.count) {
+      throw new Beast2SegmentError(`beast2 v5: ${reader}: a segment's frame declares ${count} elements, its index ${ref.count}`);
+    }
+    return new SegmentContent(frame.buffer, frame.offset, count, parse,
+      () => ({ containers: [], sourceMap, frozen, ...platform }));
+  });
+}
+
+/**
+ * One re-cut in progress: the pieces of a whole go in, in order, a segment or
+ * an element at a time, and the whole's segments come out at its sink.
+ *
+ * @typeParam R - the segment references it is given, and carries over
+ * @internal
+ */
+export class Recutter<R extends Beast2SegmentRef> {
   carried = 0;
   written = 0;
   private readonly keyed: boolean;
@@ -200,6 +333,12 @@ class Recutter<R extends Beast2SegmentRef> {
   private readonly contents = new Map<R, SegmentContent>();
   private readonly scratch = new BufferWriter();
 
+  /**
+   * @param typeValue - the collection type (Array/Set/Dict)
+   * @param parse - the collection's element parser ({@link elementParserFor})
+   * @param sink - where the whole's segments go, in order
+   * @param options - the Writer's options for the written segments
+   */
   constructor(
     private readonly typeValue: EastTypeValue,
     private readonly parse: ElementParser,
@@ -220,7 +359,7 @@ class Recutter<R extends Beast2SegmentRef> {
    */
   async segment(ref: R, continues: boolean): Promise<void> {
     if (!Number.isInteger(ref.count) || ref.count < 1) {
-      throw new Error(`beast2 v5: recut: a segment holds at least one element, and a reference says ${ref.count}`);
+      throw new Beast2SegmentError(`beast2 v5: recut: a segment holds at least one element, and a reference says ${ref.count}`);
     }
     const pending = this.pending;
     if (pending !== null) {
@@ -259,7 +398,19 @@ class Recutter<R extends Beast2SegmentRef> {
     // An encode that threw left its bytes behind; this one starts clean.
     this.scratch.pop();
     const keyLength = this.encodeElement(element, this.scratch);
-    const bytes = this.scratch.toUint8Array();
+    await this.encoded(this.scratch.toUint8Array(), keyLength);
+  }
+
+  /**
+   * Takes the next element, already in its canonical bytes: encoded with
+   * aliasing scoped to itself, as {@link element} encodes one.
+   *
+   * @param bytes - the element's canonical bytes (a Dict pair's key, then its
+   *   value), which the re-cut copies
+   * @param keyLength - the length of the key at the front of `bytes`: a Set
+   *   element's whole length, a Dict pair's key; ignored for an Array
+   */
+  async encoded(bytes: Uint8Array, keyLength: number): Promise<void> {
     const pending = this.pending;
     if (pending !== null) {
       this.pending = null;
@@ -301,7 +452,7 @@ class Recutter<R extends Beast2SegmentRef> {
   private async hashInputOf(ref: R): Promise<Uint8Array> {
     if (this.keyed) return ref.fence;
     const first = (await this.content(ref)).elements().next();
-    return (first.value as [Uint8Array, number])[0];
+    return (first.value as Beast2SegmentElement)[0];
   }
 
   /** Hands a segment to the sink as it stands, after every segment written
@@ -332,32 +483,11 @@ class Recutter<R extends Beast2SegmentRef> {
     }
   }
 
-  /** Reads a segment once: its standalone blob, checked to hold exactly the
-   *  one segment its reference describes, of this collection's type. */
+  /** Reads a segment once ({@link readSegmentContent}). */
   private async content(ref: R): Promise<SegmentContent> {
     const held = this.contents.get(ref);
     if (held !== undefined) return held;
-    const blob = await ref.read();
-    const extents = readBeast2Extents(blob);
-    if (!isTypeValueEqual(extents.typeValue, this.typeValue)) {
-      const printType = printFor(EastTypeValueType);
-      throw new Error(`beast2 v5: recut: a segment holds ${printType(extents.typeValue)}, not ${printType(this.typeValue)}`);
-    }
-    if (extents.offsets.length !== 1 || extents.counts[0] !== ref.count) {
-      const holds = extents.offsets.length === 1 ? `${extents.counts[0]} elements` : `${extents.offsets.length} segments`;
-      throw new Error(`beast2 v5: recut: a segment's reference says ${ref.count} elements, and its blob holds ${holds}`);
-    }
-    const head = new BufferReader(blob, MAGIC_BYTES_V5.length);
-    readTypeSection(head);
-    const sourceMap = readSourceMapSectionV5(head);
-    const reader = new FrameReader(blob, extents.offsets[0]!).next();
-    const count = reader.readVarint();
-    if (count !== ref.count) {
-      throw new Error(`beast2 v5: recut: a segment's frame declares ${count} elements, its index ${ref.count}`);
-    }
-    const platform = this.platform;
-    const content = new SegmentContent(reader.buffer, reader.offset, count, this.parse,
-      () => ({ containers: [], sourceMap, frozen: false, ...platform }));
+    const content = await readSegmentContent(ref, this.typeValue, this.parse, this.platform, false, "recut");
     this.contents.set(ref, content);
     return content;
   }

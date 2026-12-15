@@ -4,6 +4,7 @@
  */
 import sorted_btree from "sorted-btree";
 import { defaultKeyCompare } from "../string_order.js";
+import { deleteKey } from "./delete_key.js";
 import { builtinIterator } from "./iterators.js";
 import { copyRange, type KeyTest } from "./range.js";
 
@@ -100,7 +101,7 @@ export class SortedSet<K> implements Set<K> {
         if (Object.isFrozen(this)) {
             throw new TypeError("Cannot modify frozen SortedSet");
         }
-        return this.btree.delete(value);
+        return deleteKey(this.btree, value);
     }
 
     /**
