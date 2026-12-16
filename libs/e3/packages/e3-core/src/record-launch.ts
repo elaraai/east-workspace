@@ -19,9 +19,12 @@
  * opens with a refusal is refused before any unit runs. Anything else that
  * stops the routing — a change to a source no mutation may write, a target the
  * record does not hold, a collection an older e3 cut, sources' changes whose
- * sum no Integer holds — leaves the delta to the
- * process (`left`), which applies it from the start and so refuses the same
- * thing it would have refused first.
+ * sum no Integer holds — leaves the delta to the process (`left`), which
+ * applies it from the start and so refuses the same thing it would have
+ * refused first.
+ *
+ * A write then takes what its delta left from one door whichever applied it
+ * ({@link appliedDelta}).
  *
  * Portable: where the launch keeps its files is its host's
  * ({@link MutationFiles}).
@@ -45,17 +48,21 @@ import {
   type EastType,
 } from '@elaraai/east';
 import { RecordSummaryTotalsType } from '@elaraai/e3-types';
-import type { MutationApply, MutationTargets } from './execution/interfaces.js';
+import type { MutationApply, MutationTargets, MutationWritten } from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
 import { isIntegerChange, summaryFold } from './record-fold.js';
 import {
   DeltaConflictError,
   DeltaCursor,
   ExternalSourceWriteError,
+  SummaryIntegrityError,
   addedBy,
+  applyCompositeDelta,
+  applyDelta,
   checkLeadingRefusals,
   compositeWritten,
   readDelta,
+  recordApplyMode,
   routeCompositeDelta,
   routeDelta,
   type CompositeDeltaRouted,
@@ -242,6 +249,103 @@ export async function routeMutation(
     },
     stored: answer,
   };
+}
+
+/** The manifests a delta left of the targets it was applied to. */
+export type WrittenOf<T extends MutationTargets> = Extract<MutationWritten, { kind: T['kind'] }>;
+
+/**
+ * What a mutation's delta left of its record, once its program's launch has
+ * answered: the launch's manifests where it applied the delta, and the
+ * process's where it left it.
+ *
+ * @remarks
+ * A refusal is thrown in the class and the words the process refuses the same
+ * delta in, so a caller handles one refusal whichever of them met it.
+ *
+ * Under `E3_TEST_RECORD_APPLY=both` the process applies a delta the launch
+ * answered too, and the two are held to one answer ({@link recordApplyMode}).
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param targets - What the delta is applied to
+ * @param deltaHash - The delta, stored: the program's output
+ * @param apply - What the launch answered
+ * @returns The manifests of the collections it changed
+ * @throws {ExternalSourceWriteError} When it writes a source no mutation may.
+ * @throws {DeltaConflictError} When the write is stale.
+ * @throws {SummaryIntegrityError} When a summary cannot hold a total.
+ * @throws {Error} When the delta cannot be applied at all, or the launch and
+ *   the process differ where the two are held to each other.
+ *
+ * @example
+ * ```ts
+ * const { execution, apply } = await runner.executeMutation(storage, { taskHash, inputHashes, targets });
+ * const { targets: written } = await appliedDelta(storage, repo, targets, execution.outputHash!, apply);
+ * const primary = written.get('primary') ?? state.primary;
+ * ```
+ */
+export async function appliedDelta<T extends MutationTargets>(
+  storage: StorageBackend,
+  repo: string,
+  targets: T,
+  deltaHash: string,
+  apply: MutationApply,
+): Promise<WrittenOf<T>> {
+  if (apply.kind === 'left') return inProcess(storage, repo, targets, deltaHash);
+  const launched = (): WrittenOf<T> => {
+    if (apply.kind === 'refused') throw new REFUSALS[apply.refusal](apply.message);
+    if (apply.written.kind !== targets.kind) {
+      throw new Error(`a launch answered a ${targets.kind} record's delta with a ${apply.written.kind} record's manifests`);
+    }
+    return apply.written as WrittenOf<T>;
+  };
+  if (recordApplyMode() !== 'both') return launched();
+
+  const [launch, here] = await Promise.allSettled([Promise.resolve().then(launched), inProcess(storage, repo, targets, deltaHash)]);
+  if (said(launch) !== said(here)) {
+    throw new Error(`record apply: the launch and the process differ: the launch answers ${said(launch)}, and the process ${said(here)}`);
+  }
+  if (launch.status === 'rejected') throw launch.reason;
+  return launch.value;
+}
+
+/** The class the process refuses a delta in, by what a launch calls it. */
+const REFUSALS = {
+  external: ExternalSourceWriteError,
+  conflict: DeltaConflictError,
+  integrity: SummaryIntegrityError,
+} as const;
+
+/** Applies a stored delta in this process. */
+async function inProcess<T extends MutationTargets>(storage: StorageBackend, repo: string, targets: T, deltaHash: string): Promise<WrittenOf<T>> {
+  const written: MutationWritten = targets.kind === 'plain'
+    ? { kind: 'plain', targets: await applyDelta(storage, repo, new Map(targets.targets), deltaHash) }
+    : { kind: 'composite', result: await applyCompositeDelta(storage, repo, targets.state, deltaHash, targets.allowed) };
+  return written as WrittenOf<T>;
+}
+
+/** An answer in words, the same for the same one: each collection's manifest,
+ *  by name, or the refusal. */
+function said(answer: PromiseSettledResult<MutationWritten>): string {
+  if (answer.status === 'rejected') {
+    const reason: unknown = answer.reason;
+    return reason instanceof Error ? `${reason.name}: ${reason.message}` : 'a refusal that is no Error';
+  }
+  const named: string[] = [];
+  const name = (prefix: string, manifests: ReadonlyMap<string, string>): void => {
+    for (const [of, hash] of manifests) named.push(`${prefix}${of} ${hash}`);
+  };
+  if (answer.value.kind === 'plain') {
+    name('', answer.value.targets);
+  } else {
+    name('primary:', answer.value.result.sources);
+    for (const [index, { sources, merged }] of answer.value.result.indexes) {
+      name(`${index}:`, sources);
+      named.push(`${index} merged ${merged ?? 'none'}`);
+    }
+  }
+  return `manifests ${named.length === 0 ? 'of nothing' : named.sort().join(', ')}`;
 }
 
 /**

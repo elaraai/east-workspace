@@ -59,9 +59,10 @@ import {
 } from '@elaraai/e3-types';
 import {
   DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError,
-  applyCompositeDelta, applyCompositeDeltaEntries, applyCompositeSummaryMergedDelta, applyDelta, applyDeltaEntries,
+  applyCompositeDeltaEntries, applyCompositeSummaryMergedDelta, applyDeltaEntries, recordApplyMode,
   type CompositeDeltaResult, type DeltaEntry,
 } from './record-apply.js';
+import { appliedDelta, type WrittenOf } from './record-launch.js';
 import { mergeSummaryManifests, splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
@@ -76,7 +77,7 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
-import type { TaskResult, TaskRunner } from './execution/interfaces.js';
+import type { MutationResult, MutationTargets, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
  *  caller cannot mint a {@link RecordCommit} exceeding {@link MAX_COMMIT_BYTES}. */
@@ -261,11 +262,17 @@ async function readBoundedCommit(storage: StorageBackend, repo: string, hash: st
   }
 }
 
-/** How long a mutation's program may run, and how much of its stderr a
- *  failure returns. Its output is stored as segments and never read whole, so
- *  it has no size cap. */
+/** How long a mutation's launch may take, and how much of its stderr a failure
+ *  returns. Its program's output is stored as segments and never read whole,
+ *  so it has no size cap. */
 export interface RecordMutateLimits {
+  /** The longest the launch may take, in ms: the program, and the apply of the
+   *  delta it emits to the record and its indexes, which runs beside it
+   *  (`TaskRunner.executeMutation`). An apply the launch leaves to this
+   *  process begins once the program has ended, and the limit does not stop
+   *  it. */
   timeoutMs: number;
+  /** The most of the launch's stderr, in bytes, a failure returns: its tail. */
   maxLogBytes: number;
 }
 
@@ -530,8 +537,9 @@ export type MutationOutcome =
 export interface RecordMutateOptions {
   /** Caller identity recorded on the commit (auth principal / `cli:<user>`). */
   actor: string;
-  /** How long each run of the program may take, and how much of its stderr
-   *  a failure returns; record defaults apply when omitted. */
+  /** How long each launch may take, its program and the apply beside it, and
+   *  how much of its stderr a failure returns; record defaults apply when
+   *  omitted. */
   limits?: RecordMutateLimits;
   /** Wall-clock budget for CAS retries (default 30s); on expiry returns conflict. */
   maxRetryMs?: number;
@@ -1088,11 +1096,7 @@ function storeProgram(storage: StorageBackend, repo: string, mutObj: MutationObj
  *
  * @remarks
  * The unit is an execution like a task's: recorded, logged, cancellable, and
- * served from the execution cache when it ran before over the same inputs. The
- * time limit is this call's own: the unit is aborted once it passes, which the
- * executor records `cancelled` and the mutation reports as `timed_out`. A run
- * that did not succeed returns the tail of its stderr log, so a human debugging
- * a hand-written body sees its diagnostics.
+ * served from the execution cache when it ran before over the same inputs.
  *
  * @param storage - Storage backend
  * @param runner - Task runner the unit runs on
@@ -1111,11 +1115,70 @@ async function runUnit(
   inputs: string[],
   run: RunContext,
 ): Promise<{ output: string } | UnitFailure> {
+  const result = await withinLimit(run, (options) => runner.execute(storage, taskHash, inputs, options));
+  return unitAnswer(storage, repo, taskHash, inputs, result, run);
+}
+
+/**
+ * Runs a mutation's program and applies the delta it emits to the record's
+ * collections, in one launch where the runner has one for it (#1990).
+ *
+ * @remarks
+ * The program's execution is the one {@link runUnit} makes. A runner that
+ * applies no delta, and a launch that left this one, leave it to this process,
+ * which applies it once the program has answered, to the same bytes. The time
+ * limit covers the launch, its apply with it, and not this process's apply.
+ *
+ * @param storage - Storage backend
+ * @param runner - Task runner the launch is on
+ * @param repo - Repository identifier
+ * @param taskHash - The program's task object
+ * @param inputs - The program's input hashes, in its parameter order
+ * @param targets - What the delta is applied to
+ * @param run - The time limit, cancellation and verbosity
+ * @returns The delta's hash and the manifests it left, or the mutation's
+ *   outcome when the program did not succeed
+ * @throws As {@link appliedDelta} does: a delta the record refuses.
+ */
+async function runMutation<T extends MutationTargets>(
+  storage: StorageBackend,
+  runner: TaskRunner,
+  repo: string,
+  taskHash: string,
+  inputs: string[],
+  targets: T,
+  run: RunContext,
+): Promise<{ delta: string; written: WrittenOf<T> } | UnitFailure> {
+  const { execution, apply } = await withinLimit(run, async (options): Promise<MutationResult> => {
+    // The apply before the patch is this process's alone, so where a test asks
+    // for it no launch applies
+    if (runner.executeMutation !== undefined && recordApplyMode() !== 'segments') {
+      return runner.executeMutation(storage, { taskHash, inputHashes: inputs, targets }, options);
+    }
+    return {
+      execution: await runner.execute(storage, taskHash, inputs, options),
+      apply: { kind: 'left', why: 'the program ran where no launch applies what it emits' },
+    };
+  });
+  const ran = await unitAnswer(storage, repo, taskHash, inputs, execution, run);
+  if ('failure' in ran) return ran;
+  return { delta: ran.output, written: await appliedDelta(storage, repo, targets, ran.output, apply) };
+}
+
+/**
+ * Starts a launch of a record's program, and stops it at the run's time limit:
+ * the execution is aborted once it passes, which the executor records
+ * `cancelled` and the mutation reports as `timed_out`.
+ *
+ * @param run - The time limit, cancellation and verbosity
+ * @param launch - The launch, given the options of its execution
+ * @returns What the launch answers
+ */
+async function withinLimit<T>(run: RunContext, launch: (options: TaskExecuteOptions) => Promise<T>): Promise<T> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), run.limits.timeoutMs);
-  let result: TaskResult;
   try {
-    result = await runner.execute(storage, taskHash, inputs, {
+    return await launch({
       signal: run.signal === undefined ? deadline.signal : AbortSignal.any([run.signal, deadline.signal]),
       ...(run.verbose !== undefined && { verbose: run.verbose }),
       // A record's program is pure: any runtime runs it alike (#1573)
@@ -1124,6 +1187,30 @@ async function runUnit(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * What a record's program came to, read from its execution. One that did not
+ * succeed answers the tail of its stderr log, so a human debugging a
+ * hand-written body sees its diagnostics.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param taskHash - The program's task object
+ * @param inputs - The execution's input hashes
+ * @param result - The execution
+ * @param run - The limits and the cancellation it ran under
+ * @returns The output's hash, or the mutation's outcome when it did not
+ *   succeed, with whether the stderr it returns is the tail of a longer log
+ */
+async function unitAnswer(
+  storage: StorageBackend,
+  repo: string,
+  taskHash: string,
+  inputs: string[],
+  result: TaskResult,
+  run: RunContext,
+): Promise<{ output: string } | UnitFailure> {
   if (result.state === 'success' && result.outputHash !== undefined) return { output: result.outputHash };
   if (result.cancelled && run.signal?.aborted) return { failure: { kind: 'failed', exitCode: -1, stderr: 'aborted' } };
   let stderr = '';
@@ -1155,8 +1242,10 @@ async function runUnit(
  * call runs; the new state's segments, then each target's manifest; and the
  * state object, the arguments' tuple and the commit. A wave is stored before
  * the next names it, and every one before the ref does. Nothing written is
- * read back: a patch's delta is applied from the entries in hand while it is
- * stored.
+ * read back: the launch that ran the program applies its delta from the files
+ * it left there, and a patch's delta is applied from the entries in hand while
+ * it is stored. Only a delta its launch left to this process is read from the
+ * store.
  *
  * @throws {InvalidNameError} When `ws` is no workspace's name, before a lock
  *   is taken
@@ -1681,7 +1770,10 @@ export function assertRecordIndexesMatch(
 }
 
 /**
- * The delta protocol: run the mutation's program, apply what it emits.
+ * The delta protocol: run the mutation's program and apply what it emits, in
+ * one launch where the runner has one for it ({@link runMutation}). A patch of
+ * a record with no index is its own delta: it runs no program, and is applied
+ * here.
  */
 async function writeDelta(
   storage: StorageBackend,
@@ -1714,10 +1806,10 @@ async function writeDelta(
         );
       } else {
         const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
-        const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
+        const ran = await runMutation(storage, runner, repo, taskHash!, [state.primary, ...argHashes], { kind: 'composite', state, allowed }, run);
         if ('failure' in ran) return ran;
-        deltaHash = ran.output;
-        deltaResult = await applyCompositeDelta(storage, repo, state, deltaHash, allowed);
+        deltaHash = ran.delta;
+        deltaResult = ran.written.result;
       }
     } catch (err) {
       if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };
@@ -1779,10 +1871,10 @@ async function writeDelta(
       );
     } else {
       const [taskHash, ...argHashes] = await (program ?? storeProgram(storage, repo, mutObj, args));
-      const ran = await runUnit(storage, runner, repo, taskHash!, [state.primary, ...argHashes], run);
+      const ran = await runMutation(storage, runner, repo, taskHash!, [state.primary, ...argHashes], { kind: 'plain', targets }, run);
       if ('failure' in ran) return ran;
-      deltaHash = ran.output;
-      written = await applyDelta(storage, repo, targets, deltaHash);
+      deltaHash = ran.delta;
+      written = ran.written.targets;
     }
   } catch (err) {
     if (err instanceof ExternalSourceWriteError) return { failure: { kind: 'invalid', message: err.message } };

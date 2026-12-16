@@ -27,7 +27,7 @@ import { DatasetSegments } from './dataset-open.js';
 import type { MutationApply, MutationTargets } from './execution/interfaces.js';
 import { patchUnitOf } from './execution/unit-forms.js';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, applyCompositeDelta, applyDelta } from './record-apply.js';
-import { routeMutation, type MutationJob } from './record-launch.js';
+import { appliedDelta, routeMutation, type MutationJob } from './record-launch.js';
 import { storePatchOutput } from './store-collection.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, storeSegmentsOf } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
@@ -489,6 +489,75 @@ describe("a mutation's delta in its launch", () => {
         kinds.set(apply.kind, (kinds.get(apply.kind) ?? 0) + 1);
       }
       assert.ok((kinds.get('applied') ?? 0) > 5 && (kinds.get('refused') ?? 0) > 2, `both happen: ${JSON.stringify([...kinds])}`);
+    });
+  });
+
+  describe('taken by the write that launched it', () => {
+    const JobsType = DictType(StringType, JobType);
+    const TARGETS: DeltaTarget[] = [{ name: 'primary', keyType: StringType, collectionType: JobsType }];
+    let targets: Extract<MutationTargets, { kind: 'plain' }>;
+    let delta: string;
+    let stale: string;
+    /** What the process leaves of the delta, and a manifest it does not. */
+    let after: string;
+    let other: string;
+    before(async () => {
+      const rows = Array.from({ length: 3_000 }, (_, i): [string, Job] => [idOf(i), jobOf(i)]);
+      other = await store(JobsType, sorted(StringType, rows));
+      targets = { kind: 'plain', targets: new Map([['primary', other]]) };
+      delta = await deltaOf(TARGETS, [['primary', idOf(7), variant('delete', jobOf(7))]]);
+      stale = await deltaOf(TARGETS, [['primary', idOf(7), variant('insert', jobOf(7))]]);
+      after = (await applyDelta(storage, repo, new Map(targets.targets), delta)).get('primary')!;
+      message = await applyDelta(storage, repo, new Map(targets.targets), stale).then(() => assert.fail('the delta is stale'), (err: Error) => err.message);
+      assert.match(message, /^primary: Cannot insert key "j-000007" - key already exists with value /);
+    });
+    const applied = (hash: string): MutationApply => ({ kind: 'applied', written: { kind: 'plain', targets: new Map([['primary', hash]]) } });
+    /** What the process says of the stale delta. */
+    let message: string;
+
+    /** Takes an answer with `E3_TEST_RECORD_APPLY` set to `mode`. */
+    async function taken(mode: 'patch' | 'both', deltaHash: string, apply: MutationApply): Promise<string | undefined> {
+      const was = process.env.E3_TEST_RECORD_APPLY;
+      process.env.E3_TEST_RECORD_APPLY = mode;
+      try {
+        return (await appliedDelta(storage, repo, targets, deltaHash, apply)).targets.get('primary');
+      } finally {
+        if (was === undefined) delete process.env.E3_TEST_RECORD_APPLY;
+        else process.env.E3_TEST_RECORD_APPLY = was;
+      }
+    }
+
+    it('is the launch\'s where it applied it, and the process\'s, to the same manifest, where it left it', async () => {
+      // A manifest the process would not leave says whose answer is taken
+      assert.equal(await taken('patch', delta, applied(other)), other);
+      assert.equal(await taken('patch', delta, { kind: 'left', why: 'a test' }), after);
+      assert.equal(await taken('both', delta, applied(after)), after);
+    });
+
+    it('refuses in the class the process refuses in, and the launch\'s words', async () => {
+      for (const [refusal, of] of [['external', ExternalSourceWriteError], ['conflict', DeltaConflictError], ['integrity', SummaryIntegrityError]] as const) {
+        await assert.rejects(taken('patch', delta, { kind: 'refused', refusal, message: `the ${refusal} one` }), (err) => {
+          assert.ok(err instanceof of, `${refusal} is thrown as ${of.name}`);
+          assert.equal(err.message, `the ${refusal} one`);
+          return true;
+        });
+      }
+      await assert.rejects(taken('patch', stale, { kind: 'left', why: 'a test' }), (err) => err instanceof DeltaConflictError && err.message === message);
+      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'conflict', message }), (err) => err instanceof DeltaConflictError && err.message === message);
+    });
+
+    it('is held to the process\'s where a test asks for both: another manifest, class or words is refused', async () => {
+      const differ = /^Error: record apply: the launch and the process differ: the launch answers /;
+      await assert.rejects(taken('both', delta, applied(other)), new RegExp(`${differ.source}manifests primary ${other}, and the process manifests primary ${after}$`));
+      await assert.rejects(taken('both', delta, { kind: 'refused', refusal: 'conflict', message }), differ);
+      await assert.rejects(taken('both', stale, applied(after)), differ);
+      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'integrity', message }), differ);
+      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'conflict', message: 'other words' }), differ);
+    });
+
+    it('is no answer where it holds another kind of record\'s manifests', async () => {
+      await assert.rejects(taken('patch', delta, { kind: 'applied', written: { kind: 'composite', result: { sources: new Map(), indexes: new Map() } } }),
+        /a launch answered a plain record's delta with a composite record's manifests/);
     });
   });
 
