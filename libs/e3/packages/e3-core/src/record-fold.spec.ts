@@ -106,6 +106,24 @@ describe("a summary's fold", () => {
     });
   }
 
+  it('gives a change no Integer holds its total or its refusal too, as the sum of several sources\' changes may be', () => {
+    const past = 1n << 64n;
+    const wide = [MAX + 1n, MIN - 1n, 2n * MAX, 2n * MIN, past - 1n, past, past + 5n, -past - 5n, 3n * MAX, 16n * MAX, 16n * MIN];
+    let refusals = 0;
+    for (const change of wide) {
+      for (const held of [undefined, { count: 1n, ms: 7n }, { count: MAX, ms: MAX }, { count: 4n, ms: 0n }, { count: -3n, ms: -9n }]) {
+        for (const each of [{ count: 2n, ms: change }, { count: change, ms: 2n }, { count: change, ms: change }, { count: -1n, ms: change }]) {
+          const want = expected(held, each);
+          const got = answered(fold, held, each);
+          assert.equal(got.refused, want.refused);
+          if ('total' in want && 'total' in got) assert.ok(sameTotal(got.total, want.total), `${printTotal(got.total)}, not ${printTotal(want.total)}`);
+          if (want.refused !== undefined) refusals++;
+        }
+      }
+    }
+    assert.ok(refusals > 200, `changes refused among them: ${refusals}`);
+  });
+
   it('is built once a key type, and prints the key as East prints it, whatever its type', () => {
     assert.ok(Object.is(summaryFold(toEastTypeValue(KeyType)), summaryFold(toEastTypeValue(StructType({ ik: StructType({ tile: IntegerType, key: StringType }), k: NullType })))));
     const keys: [EastType, unknown][] = [

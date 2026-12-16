@@ -450,6 +450,18 @@ describe("a mutation's delta in its launch", () => {
       await left(ghost, await composite(moved('own', 5, pressOf(9))), /names unknown source 'own'/, /names unknown source 'own'/);
     });
 
+    it('leaves to the process sources\' changes whose sum no Integer holds, which it refuses by the true sum', async () => {
+      // Each source's total is one an Integer holds, and three of them wrap to
+      // one it holds too
+      const largest = (1n << 63n) - 1n;
+      const every: MutationTargets = { ...targets, allowed: new Set(SOURCES) };
+      for (const sources of [SOURCES, SOURCES.slice(1)]) {
+        await left(every, await composite(sources.map((source): Entry => ['run_load', loadOf(source, pressOf(5)), add(1n, largest)])),
+          /^the change to 'run_load' is one no Integer holds$/,
+          new RegExp(`run_load: the total under .* would be ${6 + sources.length} rows covering ${BigInt(sources.length) * largest} ms — past the largest Integer`));
+      }
+    });
+
     it('answers what the process does, whatever mix of changes a fixed stream makes', async () => {
       // xorshift32: a fixed stream, so a failure reproduces exactly
       let state = 0x51ed27;

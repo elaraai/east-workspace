@@ -18,7 +18,8 @@
  * The launch answers only what it is sure the process would. A delta that
  * opens with a refusal is refused before any unit runs. Anything else that
  * stops the routing — a change to a source no mutation may write, a target the
- * record does not hold, a collection an older e3 cut — leaves the delta to the
+ * record does not hold, a collection an older e3 cut, sources' changes whose
+ * sum no Integer holds — leaves the delta to the
  * process (`left`), which applies it from the start and so refuses the same
  * thing it would have refused first.
  *
@@ -46,7 +47,7 @@ import {
 import { RecordSummaryTotalsType } from '@elaraai/e3-types';
 import type { MutationApply, MutationTargets } from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
-import { summaryFold } from './record-fold.js';
+import { isIntegerChange, summaryFold } from './record-fold.js';
 import {
   DeltaConflictError,
   DeltaCursor,
@@ -319,7 +320,14 @@ function writeJob(
           lands.push(segments.manifest.entries[segment]!.hash);
           landed = segment;
         }
-        writer.add([key, summary ? addedBy(target, key, op, printKey) : op] as never);
+        let change = op;
+        if (summary) {
+          const added = addedBy(target, key, op, printKey);
+          // The sum of several sources' changes, which a file would wrap
+          if (!isIntegerChange(added)) throw new Error(`the change to '${target}' is one no Integer holds`);
+          change = added;
+        }
+        writer.add([key, change] as never);
         if (writing.length >= WRITES_AHEAD) await settle();
       }
       release();
