@@ -12,9 +12,10 @@
  * says what those units are: a task object's `run` unit — its program, its
  * inputs and its output kind, with each function and value the kind folds
  * with staged beside them — the `merge` units that assemble what a split
- * task's pieces wrote, a function call's `run` unit, and an `intake` unit. It
- * says, too, which file holds what a unit wrote once it has run, and the
- * `merge` unit a set or a dict needs when it closed several runs.
+ * task's pieces wrote, a function call's `run` unit, an `intake` unit, and the
+ * `patch` unit a mutation's delta is applied by. It says, too, which file holds
+ * what a unit wrote once it has run, and the `merge` unit a set or a dict needs
+ * when it closed several runs.
  *
  * Where a unit's files are is its host's: the local runner stages them in a
  * directory on this machine and runs `exec` over it (`units.ts`), and a
@@ -55,6 +56,11 @@ export const OUTPUT_MERGE_DIR = 'merged';
  *  and the manifest directory it writes the delivery to. */
 export const INTAKE_TYPE_FILE = 'type.beast2';
 export const INTAKE_OUTPUT_FILE = 'output.beast2';
+
+/** A mutation's patch unit, beside the unit of its program: its own file, and
+ *  the file its result is recorded in. */
+export const PATCH_UNIT_FILE = 'patch-unit.beast2';
+export const PATCH_UNIT_RESULT = 'patch-result.beast2';
 
 /**
  * Places an object a unit reads in the unit's directory, under the name the
@@ -260,6 +266,34 @@ export function intakeUnitOf(input: string, segments: { readonly from: number; r
     // A delivery is one file, placed whole before the unit runs.
     fetch: false,
     result: UNIT_RESULT_FILE,
+  };
+}
+
+/** One job of a `patch` unit: a stored collection, the operations on it, the
+ *  fold they are folded with if any, and where the result goes, each relative
+ *  to the unit's directory. */
+export type PatchJob = Extract<Unit['work'], { type: 'patch' }>['value']['jobs'][number];
+
+/**
+ * A `patch` unit: each job's operations applied to its stored collection. It
+ * runs beside the unit that wrote the operations' source, so its own file and
+ * its result are named apart from that one's ({@link PATCH_UNIT_FILE},
+ * {@link PATCH_UNIT_RESULT}).
+ *
+ * @param jobs - The jobs, in the order a refusal is answered in
+ * @param threads - The threads the runner may use
+ * @param fetch - Whether the collections' segments are left to the host, which
+ *   places each as the runner asks for it
+ * @returns The unit
+ */
+export function patchUnitOf(jobs: readonly PatchJob[], threads: number, fetch: boolean): Unit {
+  return {
+    work: variant('patch', { jobs: [...jobs] }),
+    // A patch calls no platform function
+    platforms: [],
+    threads: BigInt(threads),
+    fetch,
+    result: PATCH_UNIT_RESULT,
   };
 }
 
