@@ -72,6 +72,8 @@ import {
   recordReindex,
   recordSystemCommit,
   resolveRecord,
+  type MutationOutcome,
+  type RecordMutateOptions,
 } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { manifestCutElsewhere } from '../store-collection.js';
@@ -1052,6 +1054,11 @@ export interface RecordOracleFuzzConfig<K, V> {
   readonly idempotentRetryProb?: number;
   /** Probability of injecting a stale-patch conflict and verifying zero state change (default `0.05`). */
   readonly staleConflictProb?: number;
+  /**
+   * Makes each mutation the run commits, replays or has refused, by calling `run` once (default: calls it).
+   * A run whose writes are made in different ways — by one release's apply and by another's — chooses each one's here.
+   */
+  readonly write?: <T>(run: () => Promise<T>) => Promise<T>;
 }
 
 /** Summary report produced by {@link runRecordOracleFuzz}. */
@@ -1151,6 +1158,10 @@ export async function runRecordOracleFuzz<K, V>(
   const resolved = await resolveRecord(storage, repo, workspace, recordName);
   if (resolved === null) throw new Error(`runRecordOracleFuzz: record '${recordName}' disappeared`);
 
+  const write = config.write ?? ((run) => run());
+  const mutate = (mutation: string, args: Uint8Array[], options: RecordMutateOptions): Promise<MutationOutcome> =>
+    write(() => recordMutate(storage, runner, repo, workspace, recordName, mutation, args, options));
+
   for (let op = 1; op <= config.operations; op++) {
     const roll = rand();
 
@@ -1182,12 +1193,7 @@ export async function runRecordOracleFuzz<K, V>(
       recentKeyed = recentKeyed.map((entry) => ({ ...entry, commitHash: res.commitHash }));
       if (recentKeyed.length > 0) {
         const saved = recentKeyed[recentKeyed.length - 1]!;
-        const replay = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const replay = await mutate(
           config.patchMutation,
           [saved.patchBytes],
           { actor: 'oracle:patch', idempotencyKey: saved.idempotencyKey },
@@ -1275,12 +1281,7 @@ export async function runRecordOracleFuzz<K, V>(
         const preVersioned = await storage.datasets.readVersioned(repo, workspace, resolved.refPath);
         const staleOps = new SortedMap<K, unknown>([[victimKey, variant('delete', bogusVal)]], keyCmp);
         const stalePatch = variant('patch', staleOps);
-        const res = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const res = await mutate(
           config.patchMutation,
           [encodePatch(stalePatch as never)],
           { actor: 'oracle:stale', maxAttempts: 1 },
@@ -1303,16 +1304,7 @@ export async function runRecordOracleFuzz<K, V>(
       const keys = writableKeys();
       const key = keys[Math.floor(rand() * keys.length)]!;
       const { args, applyOracle } = config.editMutation.makeArgs(key, rand, oracle);
-      const res = await recordMutate(
-        storage,
-        runner,
-        repo,
-        workspace,
-        recordName,
-        config.editMutation.name,
-        args,
-        { actor: 'oracle:edit' },
-      );
+      const res = await mutate(config.editMutation.name, args, { actor: 'oracle:edit' });
       if (res.kind !== 'committed') throw new Error(`op ${op}: edit mutation failed: ${JSON.stringify(res)}`);
       applyOracle(oracle);
       committedMutations++;
@@ -1390,12 +1382,7 @@ export async function runRecordOracleFuzz<K, V>(
       const useIdem = rand() < idemProb;
       const idempotencyKey = useIdem ? `oracle-idem-${config.seed}-${op}` : undefined;
 
-      const res = await recordMutate(
-        storage,
-        runner,
-        repo,
-        workspace,
-        recordName,
+      const res = await mutate(
         config.patchMutation,
         [patchBytes],
         {
@@ -1415,12 +1402,7 @@ export async function runRecordOracleFuzz<K, V>(
 
       if (idempotencyKey !== undefined) {
         // Immediate replay test (`$idem` slot)
-        const replay = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const replay = await mutate(
           config.patchMutation,
           [patchBytes],
           { actor: 'oracle:patch', idempotencyKey },
@@ -1434,12 +1416,7 @@ export async function runRecordOracleFuzz<K, V>(
       } else if (recentKeyed.length >= 2 && rand() < 0.06) {
         // Delayed multi-commit replay test (`$idem.log` memory across intervening commits!)
         const older = recentKeyed[0]!;
-        const delayed = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const delayed = await mutate(
           config.patchMutation,
           [older.patchBytes],
           { actor: 'oracle:patch', idempotencyKey: older.idempotencyKey },
