@@ -21,9 +21,10 @@
  * refused its changes, or that it failed, and no other runner is tried. A
  * runner that records nothing could not run the unit: an east-c of an earlier
  * release refuses the unit's file, and one that is not there starts nothing.
- * Where none runs it, or the launch cannot route or stage the delta, the delta
- * is left to the process, which applies it from the start, and the program's
- * log says why.
+ * One killed before it exits has not run it either, unless what it recorded is
+ * a refusal or a failure, and the next runs it from the start. Where none runs
+ * it, or the launch cannot route or stage the delta, the delta is left to the
+ * process, which applies it from the start, and the program's log says why.
  *
  * Spawning a runner is the caller's, with its budget, its cgroup and its
  * records ({@link PatchHost}).
@@ -47,8 +48,8 @@ import { clearUnitOutput, runnerCommand, stagePatchUnit, unitOutputFile, type St
 export type PatchRun<E> =
   /** It applied every job, or one refused its changes, and it recorded so. */
   | { readonly outcome: Extract<UnitOutcome, { type: 'ok' | 'conflict' }> }
-  /** It recorded nothing, and nothing stopped it: it could not run the unit.
-   *  `how` it ended, as a log says it. */
+  /** It did not run the unit to its end, and nothing stopped it: how it ended,
+   *  and whether it had recorded a result, as a log says it. */
   | { readonly unrun: string }
   /** The execution ended with it: it recorded a failure, or it was stopped. */
   | { readonly ended: E };
@@ -138,7 +139,7 @@ export async function applyInLaunch<E>(
         if (run.outcome.type === 'conflict') return answer(routed.refused(Number(run.outcome.value.job), run.outcome.value.message));
         return { store: async () => routed.stored(await storeJobs(storage, repo, dir, jobs)) };
       }
-      why = `${runnerCommand(runner)} ${run.unrun} without recording a result for the patch unit`;
+      why = `${runnerCommand(runner)} ${run.unrun}`;
     }
     return await left(why);
   } finally {

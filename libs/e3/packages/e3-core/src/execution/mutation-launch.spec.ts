@@ -316,6 +316,27 @@ describe('a mutation\'s program and its apply in one launch', {
     assert.deepEqual(calls(), ['east-c program', 'east-c patch']);
   });
 
+  it('patches on east-node where its east-c was killed once it had recorded that it patched', async () => {
+    runnerScript('east-c', `${eastC} "$@"; kill -9 $$`);
+    const delta = await deltaOf(edited);
+    const runner = new LocalTaskRunner(repo);
+    const killed = await launch(runner, delta);
+    await assertApplied(killed, delta);
+    assert.match(killed.log, /^e3: east-c was ended by SIGKILL after recording its result for the patch unit, so it runs on east-node$/m);
+    assert.deepEqual(calls(), ['east-c program', 'east-c patch', 'east-node patch']);
+    runnerScript('east-c');
+    await assertApplied(await launch(runner, delta), delta);
+    assert.deepEqual(calls(), ['east-c program', 'east-c patch'], 'it is tried again');
+  });
+
+  it('answers a refusal its east-c recorded before it was killed', async () => {
+    runnerScript('east-c', `${eastC} "$@"; kill -9 $$`);
+    const result = await launch(new LocalTaskRunner(repo), await deltaOf([['primary', idOf(3), variant('insert', jobOf(3))]]));
+    assert.equal(result.execution.state, 'success', result.execution.error);
+    assert.ok(result.apply.kind === 'refused' && result.apply.refusal === 'conflict', result.apply.kind);
+    assert.deepEqual(calls(), ['east-c program', 'east-c patch'], 'a refusal is the answer, however its runner ended');
+  });
+
   it('fails the execution with a patch unit that recorded its failure, and tries no other runner', async () => {
     const delta = await deltaOf(edited);
     const primary = await DatasetSegments.open(storage, repo, targets.targets.get('primary')!);

@@ -1095,20 +1095,21 @@ export async function taskExecuteBody(
     };
 
     /** Runs a mutation's patch unit on one runner, under what its program's
-     *  attempt holds. What the runner recorded is how it ended, a failure the
-     *  execution's own. One that recorded nothing, and that nothing stopped,
-     *  could not run the unit: this runner does not try it for a patch from
-     *  here again, unless a signal ended it, which says nothing of what it can
-     *  run, or the task's own environment is where it was found. */
+     *  attempt holds. A refusal or a failure the runner recorded is how it
+     *  ended, a failure the execution's own. One that recorded neither, did not
+     *  end well and was not stopped did not run the unit, be it killed between
+     *  recording that it had and exiting: this runner does not try it for a
+     *  patch from here again, unless a signal ended it, which says nothing of
+     *  what it can run, or the task's own environment is where it was found. */
     const runPatch = async (runner: StockRunner, unit: StagedUnit, held: Attempt): Promise<PatchRun<ExecutionResult | Requeue>> => {
       const { result, recorded } = await runUnder(unitArgv(runner, unit, options.verbose), unit, held);
       if (result.exitCode === 0 && recorded?.outcome.type === 'ok') return { outcome: recorded.outcome };
       const ended = await stoppedRunner(result, held);
       if (ended !== null) return { ended };
       if (recorded?.outcome.type === 'conflict') return { outcome: recorded.outcome };
-      if (recorded !== null) return { ended: await attempt.recordFailed(result.exitCode, result.error, peakBytes) };
+      if (recorded?.outcome.type === 'failed') return { ended: await attempt.recordFailed(result.exitCode, result.error, peakBytes) };
       if (result.signal === null && task.environment.type === 'none') options.patchUnusable?.add(patchRunnerKey(runner, repo, options));
-      return { unrun: unrunSaid(result) };
+      return { unrun: `${unrunSaid(result)} ${recorded === null ? 'without recording a result' : 'after recording its result'} for the patch unit` };
     };
 
     /** The delta a mutation's program emitted, once its launch has an answer
