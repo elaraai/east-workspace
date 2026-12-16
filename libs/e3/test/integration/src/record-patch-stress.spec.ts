@@ -7,12 +7,13 @@
  * A record written by many at once, each write applied in its launch by a
  * real east-c over a repository on disk (#1990, D1 to D4).
  *
- * - **Many writers** (D1): 2 to 64 at once, on keys of their own and on one
- *   key, some of them `e3 mutate` processes. Every write acknowledged is in the
- *   commit chain once, and the chain made again one write at a time, each
- *   applied by the process and not by its launch, comes to the same state at
- *   every commit.
- * - **Beside everything else** (D2): gc of either kind, reindexes, compactions,
+ * - **Many writers** (D1): 2 to 64 at once (to 32 on macOS), on keys of their
+ *   own and on one key, some of them `e3 mutate` processes. Every write
+ *   acknowledged is in the commit chain once, and the chain made again one
+ *   write at a time, each applied by the process and not by its launch, comes
+ *   to the same state at every commit.
+ * - **Beside everything else** (D2): gc of either kind, each with objects to
+ *   take, reindexes, compactions,
  *   migrating deploys, copies, backups and dataflow runs. Each writer keeps to
  *   keys of its own, so what the record must hold is known whatever ran beside
  *   it: every write acknowledged, and one Save of them all comes to the same
@@ -39,6 +40,17 @@ import { alive, createTestDir, exitsWithin, processTree, removeTestDir, runE3Com
 import { eastCIn, firstJobs, importJobs, jobId, jobOf, jobsOf, noEastC, patchOf, pidTo, stateOf, type Job, type Jobs } from './record-jobs.js';
 
 const SOAK_MINUTES = Number(process.env.E3_TEST_SOAK_MINUTES ?? 0);
+
+/** How many times as long the same writes take here as on CI's Linux machine:
+ *  about four on its macOS one. */
+const SLOWER = process.platform === 'darwin' ? 4 : 1;
+
+/** What a load has run beside its writers, each at least once. */
+const BESIDE = [
+  'gc beside', 'gc beside, objects taken', 'gc alone', 'reindex', 'compact', 'migrating deploy', 'copy', 'backup', 'dataflow', 'read',
+];
+/** The Saves a load makes at least. */
+const LEAST_SAVES = 50;
 
 const encodeId = encodeBeast2For(StringType);
 const encodeInteger = encodeBeast2For(IntegerType);
@@ -115,7 +127,10 @@ describe('a record many write at once, each write applied in its launch', { skip
     return existsSync(root) ? readdirSync(root) : [];
   };
 
-  for (const writers of [2, 8, 32, 64]) {
+  // Launches grow with the square of the writers, since each commit has every
+  // other in flight run again: 64 would take CI's macOS machine half of what
+  // a spec file is given
+  for (const writers of SLOWER === 1 ? [2, 8, 32, 64] : [2, 8, 32]) {
     it(`holds each write of ${writers} writers once, its commits made again one at a time coming to the same states`, async (t) => {
       await workspaceOf('ws', firstJobs(2_000));
       const seeded = (await recordHistory(storage, repo, 'ws', 'jobs')).length;
@@ -215,7 +230,9 @@ describe('a record many write at once, each write applied in its launch', { skip
 
   /**
    * Writes the record from six writers for `ms`, beside everything else a
-   * repository has running, and asserts what it then holds.
+   * repository has running, and asserts what it then holds. It goes on past
+   * `ms`, to three minutes at most, until it has made {@link LEAST_SAVES}
+   * Saves and run each of {@link BESIDE}.
    *
    * @param each - Called about once a second, with how long the load has run
    */
@@ -223,20 +240,26 @@ describe('a record many write at once, each write applied in its launch', { skip
     const WRITERS = 6;
     const ROWS = 3_000;
     // No object a write stores is left unnamed for as long
-    const windowMs = 15_000;
+    const windowMs = 15_000 * SLOWER;
     await workspaceOf('ws', firstJobs(ROWS));
     const started = Date.now();
-    const running = (): boolean => Date.now() - started < ms;
     const load: Load = { saves: 0, ran: new Map(), slowestMs: 0 };
     const ran = (what: string): void => { load.ran.set(what, (load.ran.get(what) ?? 0) + 1); };
+    const running = (): boolean => {
+      const elapsed = Date.now() - started;
+      return elapsed < ms || (elapsed < 180_000 && (load.saves < LEAST_SAVES || BESIDE.some((what) => !load.ran.has(what))));
+    };
     let version = 1;
+    /** What gc beside the writers took since gc last ran alone. */
+    let taken = 0;
 
-    // gc that holds the repository still runs once nothing else does: it asks
-    // for a pause, and what starts again finds it held
-    let pausing = false;
+    // What holds the repository or the workspace alone starts once what shares
+    // it has ended, and waiting for it keeps nothing new from starting: so it
+    // asks for a pause until it has begun, and what starts then finds it held
+    let pausing = 0;
     let working = 0;
     async function work<T>(fn: () => Promise<T>): Promise<T> {
-      while (pausing) await delay(5);
+      while (pausing > 0) await delay(5);
       working++;
       try {
         return await fn();
@@ -296,10 +319,10 @@ describe('a record many write at once, each write applied in its launch', { skip
         if (running()) await fn();
       }
     };
-    /** Does what holds the workspace alone, once its turn at it comes: no new
-     *  write starts meanwhile. */
+    /** Does what holds the workspace alone, once what shares it has ended. */
     const alone = (what: string, operation: LockOperation, fn: (lock: LockHandle) => Promise<unknown>): Promise<void> => unlessRefused(what, async () => {
-      const lock = await storage.locks.acquire(repo, 'ws', operation, { wait: true, timeout: 20_000 });
+      pausing++;
+      const lock = await storage.locks.acquire(repo, 'ws', operation, { wait: true, timeout: 20_000 }).finally(() => { pausing--; });
       if (lock === null) throw new WorkspaceLockError('ws');
       try {
         await fn(lock);
@@ -310,13 +333,21 @@ describe('a record many write at once, each write applied in its launch', { skip
     let copies = 0;
     await Promise.all([
       ...Array.from({ length: WRITERS }, (_, w) => writer(w)),
-      every(1_000, () => unlessRefused('gc beside', () => repoGc(storage, repo, { retention: { windowMs }, minAge: 1_000 }))),
+      every(1_000, () => unlessRefused('gc beside', async () => {
+        const { deletedObjects } = await repoGc(storage, repo, { retention: { windowMs }, minAge: 1_000 });
+        if (deletedObjects > 0) ran('gc beside, objects taken');
+        taken += deletedObjects;
+      })),
       every(5_000, async () => {
-        pausing = true;
+        // It takes every object no state names, and would leave the other
+        // none as old as its window: it waits until that has taken some
+        if (taken === 0) return;
+        taken = 0;
+        pausing++;
         while (working > 0) await delay(2);
         const sweeping = repoGc(storage, repo, { minAge: 0 });
         await delay(5);
-        pausing = false;
+        pausing--;
         await sweeping;
         ran('gc alone');
       }),
@@ -374,10 +405,8 @@ describe('a record many write at once, each write applied in its launch', { skip
 
   it('holds every write acknowledged beside gc, reindexes, compactions, deploys, copies, backups and dataflow runs', async (t) => {
     const { saves, ran } = await loadBeside(t, 25_000);
-    assert.ok(saves > 50, `${saves} Saves`);
-    for (const what of ['gc beside', 'gc alone', 'reindex', 'compact', 'migrating deploy', 'copy', 'backup', 'dataflow', 'read']) {
-      assert.ok((ran.get(what) ?? 0) > 0, `${what} ran beside the writers`);
-    }
+    assert.ok(saves >= LEAST_SAVES, `${saves} Saves`);
+    for (const what of BESIDE) assert.ok(ran.has(what), `${what}: ran beside the writers`);
   });
 
   it('stops where it is aborted, at any call it makes of the store, and commits or leaves the record as it was', async (t) => {
