@@ -28,6 +28,10 @@
  * buffers of the wide rows on its heap once it has seen one freed, and the
  * process's peak then reads about 100 MiB where the unit holds about 20 — the
  * same whatever the operations, but the allocator's doing and not the unit's.
+ * macOS's allocator keeps those buffers the same way and has no such setting:
+ * there the wide rows' peak reads about 50 and 80 MiB, so their cases run and
+ * their results are held, but their memory is not. Every other case's is, on
+ * macOS as everywhere.
  *
  * Under AddressSanitizer the cases run and their results are held, but the
  * memory is not: its shadow and its quarantine of freed memory are no measure
@@ -61,6 +65,17 @@
 #ifndef UNDER_ASAN
 #define UNDER_ASAN 0
 #endif
+
+/* Whether the allocator keeps freed blocks of the wide rows past any setting
+ * the test can make: macOS's (see the header). */
+#ifdef __APPLE__
+#define KEEPS_WIDE_BLOCKS 1
+#else
+#define KEEPS_WIDE_BLOCKS 0
+#endif
+
+/* A row this wide or wider is a wide row. */
+#define WIDE_ROW (1024 * 1024)
 
 /* What a case may add to the peak of the smallest: the manifests of the
  * largest collections, a few rows of the widest, and no more. */
@@ -284,12 +299,16 @@ static void run_case(const char *root, const char *what, size_t rows, size_t cou
     long peak = east_peak_rss_kb();
     if (g_first_peak_kb == 0) g_first_peak_kb = peak;
     long grown = peak - g_first_peak_kb;
+    /* Not under ASan, nor a wide row's where the allocator keeps its blocks. */
+    bool held = !UNDER_ASAN && !(KEEPS_WIDE_BLOCKS && width >= WIDE_ROW);
+    char mark = '-';
+    if (held) mark = grown <= ALLOWANCE_KB ? '+' : 'x';
     printf("[%c] %s: %zu segments, %zu operations, patched in %.2f s; peak %ld MiB, %ld MiB over "
-           "the first\n",
-           UNDER_ASAN || grown <= ALLOWANCE_KB ? '+' : 'x', what, base_segments, count, seconds,
-           peak / 1024, grown / 1024);
+           "the first%s\n",
+           mark, what, base_segments, count, seconds, peak / 1024, grown / 1024,
+           held ? "" : " (not held)");
     fflush(stdout);
-    if (!UNDER_ASAN)
+    if (held)
         CHECK(grown <= ALLOWANCE_KB,
               "%s: the peak grew %ld KiB over the first case's, past the %ld KiB a case may add",
               what, grown, ALLOWANCE_KB);
@@ -354,6 +373,10 @@ int main(void)
     }
     if (UNDER_ASAN)
         printf("unit patch memory: every case patched; memory is not held under ASan\n");
+    else if (KEEPS_WIDE_BLOCKS)
+        printf("unit patch memory: every case within %ld MiB of the first; the wide rows' memory "
+               "is not held here\n",
+               ALLOWANCE_KB / 1024);
     else
         printf("unit patch memory: every case within %ld MiB of the first\n", ALLOWANCE_KB / 1024);
     return 0;
