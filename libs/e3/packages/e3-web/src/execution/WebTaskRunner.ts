@@ -24,6 +24,12 @@
  * cross-origin isolated. A task over a large input splits it into pieces
  * (`e3.partition`), each piece's unit staging its piece.
  *
+ * A mutation's delta is applied in the launch that ran its program, by a second
+ * unit over what the first left in memory (`applyInMemory`), so neither holds
+ * up the e3 worker's thread. That one is staged with the segments its changes
+ * land in and those beside them, not its collections whole; one that needs
+ * another leaves the delta to the e3 worker.
+ *
  * Every execution it records is owned by the tab's session — the session of
  * the locks adapter it is given, which `WebStorage`'s lock holders name too —
  * as a process with pid 0 and the session's id as its boot. An execution
@@ -57,6 +63,7 @@ import {
   INTAKE_TYPE_FILE,
   OBJECT_CONCURRENCY,
   UNIT_OUTPUT_DIR,
+  applyInMemory,
   callUnitOf,
   deliveryPiece,
   eachAtMost,
@@ -70,6 +77,7 @@ import {
   isCollectTask,
   isLoopTask,
   isSplitTask,
+  launchMutation,
   mergeUnitOf,
   openDatasetObject,
   outputMergeUnitOf,
@@ -79,6 +87,7 @@ import {
   runUnitOf,
   storeCollection,
   storeDatasetBytes,
+  storedBeside,
   toTaskResult,
   unitOutputOf,
   uuidv7,
@@ -92,7 +101,11 @@ import {
   type IntakeOptions,
   type IntakeResult,
   type IntakeSpec,
+  type LaunchedPatch,
   type MergeParts,
+  type MutationLaunch,
+  type MutationResult,
+  type MutationSpec,
   type RunningExecution,
   type SplitUnit,
   type StepTaskExecutor,
@@ -145,6 +158,9 @@ const CALL_OUTPUT = 'output.beast2';
 
 /** The file an intake unit's delivery is staged at. */
 const DELIVERY_FILE = 'delivery.beast2';
+
+/** A unit's run an abort ended. */
+type Stopped = Extract<UnitRun, { kind: 'aborted' }>;
 
 const utf8 = new TextEncoder();
 const utf8Text = new TextDecoder();
@@ -303,7 +319,25 @@ export class WebTaskRunner implements TaskRunner {
   }
 
   async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
-    return toTaskResult(await this.run(storage, taskHash, inputHashes, options));
+    return toTaskResult(await this.run(storage, taskHash, inputHashes, options, null));
+  }
+
+  /**
+   * Runs a record's program, and applies the delta it emits with a second unit
+   * over what the first left, each on a worker of the pool.
+   *
+   * @remarks
+   * The delta is left to the caller when the execution is served from the
+   * cache, when no worker could run the second unit, and when it needs a
+   * segment it was not staged with.
+   *
+   * @param storage - Storage backend
+   * @param spec - The program, its inputs, and what its delta is applied to
+   * @param options - Execution options, as {@link execute} takes them
+   * @returns The program's execution, and how its delta was applied
+   */
+  executeMutation(storage: StorageBackend, spec: MutationSpec, options: TaskExecuteOptions = {}): Promise<MutationResult> {
+    return launchMutation(spec, async (launch) => toTaskResult(await this.run(storage, spec.taskHash, spec.inputHashes, options, launch)));
   }
 
   /**
@@ -311,8 +345,17 @@ export class WebTaskRunner implements TaskRunner {
    * forced; a split task's stages through the engine, each unit on the pool; a
    * loop's steps through the loop driver, each task of a step through this
    * very function, named `<loop>.<task>`; and any other task as one unit.
+   *
+   * @param mutation - What the delta the task emits is applied to in the same
+   *   launch, or `null` for a task that is no mutation's
    */
-  private async run(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions): Promise<ExecutionResult> {
+  private async run(
+    storage: StorageBackend,
+    taskHash: string,
+    inputHashes: string[],
+    options: TaskExecuteOptions,
+    mutation: MutationLaunch | null,
+  ): Promise<ExecutionResult> {
     const inHash = inputsHash(inputHashes);
     const startTime = Date.now();
     if (options.force !== true) {
@@ -331,7 +374,7 @@ export class WebTaskRunner implements TaskRunner {
       ...(options.taskName !== undefined && { taskName: options.taskName }),
     };
     const unit: UnitExecutor = (unitInputs, unitIds, merge, _expectedPeakBytes, own) =>
-      this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own);
+      this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own, null);
     const driver = { width: this.pool.width, owner: this.owner, executionAlive: this.liveness };
     if (isLoopTask(task) || isCollectTask(task)) {
       // A step's task runs as any task does here, under what of the loop's
@@ -343,13 +386,13 @@ export class WebTaskRunner implements TaskRunner {
         ...(options.onStderr !== undefined && { onStderr: options.onStderr }),
         ...(options.onWaiting !== undefined && { onWaiting: options.onWaiting }),
       };
-      const step: StepTaskExecutor = (stepTask, stepInputs, at) => this.run(storage, stepTask, stepInputs, { ...shared, ...at });
+      const step: StepTaskExecutor = (stepTask, stepInputs, at) => this.run(storage, stepTask, stepInputs, { ...shared, ...at }, null);
       return isLoopTask(task)
         ? executeLoopTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, step, driver)
         : executeCollectTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, step, unit, driver);
     }
     if (isSplitTask(task)) return executeSplitTask(storage, this.repo, taskHash, task, inputHashes, ids, staged, unit, driver);
-    return this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false);
+    return this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false, mutation);
   }
 
   async executeUnit(storage: StorageBackend, taskHash: string, unit: SplitUnit, options: TaskExecuteOptions = {}): Promise<TaskResult> {
@@ -361,7 +404,7 @@ export class WebTaskRunner implements TaskRunner {
     const ids: ExecutionIds = { inHash, executionId: uuidv7(), startTime: Date.now() };
     const task = await readTaskObject(storage, this.repo, taskHash, unit.inputs, ids, !unit.own);
     if (!('body' in task)) return toTaskResult(task);
-    return toTaskResult(await this.runUnit(storage, taskHash, task, unit.inputs, ids, options, unit.merge, !unit.own));
+    return toTaskResult(await this.runUnit(storage, taskHash, task, unit.inputs, ids, options, unit.merge, !unit.own, null));
   }
 
   /**
@@ -514,7 +557,9 @@ export class WebTaskRunner implements TaskRunner {
    * inputs, read from the store — and recorded `running` once a worker serves
    * it, owned by the tab's session. What its console writes goes to the
    * execution's log as it writes it. A set or a dict it left in several runs
-   * is merged into one by a second unit. Its end is recorded: `success` with
+   * is merged into one by a second unit. Given a `mutation`, the output is a
+   * delta, and one more unit applies it to the record, whose answer is told
+   * once the execution is a success. Its end is recorded: `success` with
    * its output stored through the store's door; `failed`, exit code 1, when
    * its outcome is a failure, whose message and locations end its stderr;
    * `cancelled` when the run was aborted, which terminated its worker; or
@@ -532,6 +577,7 @@ export class WebTaskRunner implements TaskRunner {
     options: TaskExecuteOptions,
     merge: MergeParts | null,
     isUnit: boolean,
+    mutation: MutationLaunch | null,
   ): Promise<ExecutionResult> {
     const attempt = new ExecutionAttempt(storage, this.repo, taskHash, inputHashes, ids, isUnit);
     if (task.body.type === 'command' || task.runner.type === 'custom') return attempt.recordError(NO_COMMANDS);
@@ -579,6 +625,8 @@ export class WebTaskRunner implements TaskRunner {
     const signal = options.signal !== undefined ? { signal: options.signal } : {};
     let run: UnitRun;
     let runs: string[] = [];
+    /** A mutation's delta, once its launch has an answer for it. */
+    let launched: Extract<LaunchedPatch<Stopped>, { store: unknown }> | null = null;
     try {
       run = await this.pool.run(form.unit, files, {
         ...signal,
@@ -601,6 +649,22 @@ export class WebTaskRunner implements TaskRunner {
           run = await this.pool.run(merging, mergeFiles, { ...signal, onLog });
         }
       }
+      if (mutation !== null && run.kind === 'done' && run.result.outcome.type === 'ok') {
+        const patched = await applyInMemory<Stopped>(storage, this.repo, { unit: form.unit, runs, files: run.files }, mutation.targets, {
+          run: async (unit, patchFiles) => {
+            const patch = await this.pool.run(unit, patchFiles, { ...signal, onLog });
+            switch (patch.kind) {
+              case 'done': return { outcome: patch.result.outcome, files: patch.files };
+              case 'aborted': return { ended: patch };
+              case 'failed': return { unrun: patch.message };
+              case 'timed_out': return { unrun: 'the patch unit ran past a timeout it was not given' };
+            }
+          },
+          note: (line) => attempt.note(line),
+        });
+        if ('ended' in patched) run = patched.ended;
+        else launched = patched;
+      }
     } finally {
       // Every line the unit wrote is in its log before its end is recorded.
       await Promise.all([stdout.idle(), stderr.idle()]);
@@ -621,13 +685,15 @@ export class WebTaskRunner implements TaskRunner {
           const said = tail.text.trim();
           return attempt.recordFailed(1, `Exit code: 1${said === '' ? '' : `\nstderr:\n${said}`}`);
         }
-        let outputHash: string;
+        let stored: Awaited<ReturnType<typeof storedBeside>>;
         try {
-          outputHash = await this.storeOutput(storage, form.unit, runs, run.files, staged);
+          stored = await storedBeside(this.storeOutput(storage, form.unit, runs, run.files, staged), launched);
         } catch (err) {
           return attempt.recordError(`Failed to read output: ${String(err)}`, 0);
         }
-        return attempt.recordSuccess(outputHash);
+        const succeeded = await attempt.recordSuccess(stored.outputHash);
+        if (stored.applied !== undefined) mutation!.answered(ids.executionId, stored.applied);
+        return succeeded;
       }
     }
   }
