@@ -25,6 +25,13 @@
  * waits on a few dozen requests rather than N. A read that lands in one
  * segment reads nothing ahead.
  *
+ * A `patch` unit asks otherwise: for every segment its operations land in at
+ * once, and for nothing it will not read. So its fetcher reads nothing ahead,
+ * or two changed segments side by side would bring the untouched ones after
+ * them; and its host, which routed the operations and knows where they land,
+ * asks for those segments itself, before the runner has started
+ * ({@link SegmentFetcher.want}).
+ *
  * @packageDocumentation
  */
 
@@ -71,10 +78,11 @@ interface ManifestSegments {
  * Staging hands it each segment it leaves unplaced ({@link add}). Once
  * started, it watches the directories they would be in, and looks through
  * them now and then for an ask a watch missed; it places each segment asked
- * for once, and refuses one it was not handed. It reads ahead of a runner
- * reading a manifest in order, at most {@link OBJECT_CONCURRENCY} segments in
- * flight ahead of it. Stopped, it waits for the placements in flight, and
- * takes no ask after.
+ * for once, in the order asked, at most {@link OBJECT_CONCURRENCY} in flight,
+ * and refuses one it was not handed. It reads ahead of a runner reading a
+ * manifest in order, unless it is told not to, at most
+ * {@link OBJECT_CONCURRENCY} segments in flight ahead of it. Stopped, it waits
+ * for the placements in flight, and takes no ask after.
  *
  * A segment the runner asked for is tried again after a failure that may pass
  * — a store's throttle — {@link FETCH_ATTEMPTS} times in all, and then the
@@ -91,6 +99,11 @@ export class SegmentFetcher {
   private readonly manifests = new Map<string, ManifestSegments>();
   /** The files asked for or placed ahead, placed or refused. */
   private readonly asked = new Set<string>();
+  /** The files asked for, in the order asked, that wait for a placement to
+   *  be free. */
+  private readonly waiting: string[] = [];
+  /** How many files asked for are in flight. */
+  private askedInFlight = 0;
   /** The segments to place ahead of the runner, once a placement is free. */
   private readonly ahead: string[] = [];
   /** How many segments placed ahead are in flight. */
@@ -107,11 +120,15 @@ export class SegmentFetcher {
    * @param repo - Repository identifier
    * @param link - Whether a segment placed may share the object's storage, as
    *   staging places it
+   * @param readsAhead - Whether it reads ahead of a runner that asks for a
+   *   manifest's segments in order: not for a `patch` unit, which asks for
+   *   exactly what it reads
    */
   constructor(
     private readonly storage: StorageBackend,
     private readonly repo: string,
     private readonly link: boolean,
+    private readonly readsAhead: boolean = true,
   ) {}
 
   /**
@@ -164,10 +181,29 @@ export class SegmentFetcher {
     }, FETCH_POLL_MS);
   }
 
+  /**
+   * Asks for segments in the runner's place: each is placed as one the runner
+   * asked for is, in the order given, whether or not it has started. One that
+   * cannot be placed is refused, and the runner that then asks for it fails
+   * with why.
+   *
+   * @param files - The segments' files, as {@link add} was given them; one
+   *   asked for already is left as it is
+   */
+  want(files: Iterable<string>): void {
+    for (const file of files) {
+      if (this.asked.has(file)) continue;
+      this.asked.add(file);
+      this.waiting.push(file);
+    }
+    this.pumpAsked();
+  }
+
   /** Stops placing, once the placements in flight have landed; a segment
-   *  still waiting to be placed ahead is not. */
+   *  still waiting to be placed is not. */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.waiting.length = 0;
     this.ahead.length = 0;
     for (const watcher of this.watchers) watcher.close();
     this.watchers.length = 0;
@@ -203,18 +239,18 @@ export class SegmentFetcher {
     if (this.stopped) return;
     const file = want.slice(0, -'.want'.length);
     if (this.asked.has(file)) {
-      // Waiting to be placed ahead, and asked for first: it goes now.
+      // Waiting to be placed ahead, and asked for first: it is among the asks.
       const queued = this.ahead.indexOf(file);
       if (queued >= 0) {
         this.ahead.splice(queued, 1);
-        this.launch(file, false);
+        this.waiting.push(file);
+        this.pumpAsked();
       }
       return;
     }
-    this.asked.add(file);
-    this.launch(file, false);
+    this.want([file]);
     const segment = this.segments.get(file);
-    if (segment === undefined) return;
+    if (segment === undefined || !this.readsAhead) return;
     const { manifest, index } = segment;
     if (manifest.end >= 0 && index === manifest.end + 1) {
       manifest.window = Math.min(Math.max(1, manifest.window * 2), MAX_READ_AHEAD);
@@ -228,6 +264,15 @@ export class SegmentFetcher {
       manifest.window = 0;
     }
     manifest.end = Math.max(manifest.end, index + manifest.window);
+  }
+
+  /** Starts placing the files asked for, while fewer than
+   *  {@link OBJECT_CONCURRENCY} of them are in flight. */
+  private pumpAsked(): void {
+    while (!this.stopped && this.askedInFlight < OBJECT_CONCURRENCY && this.waiting.length > 0) {
+      this.askedInFlight++;
+      this.launch(this.waiting.shift()!, false);
+    }
   }
 
   /** Starts placing the segments waiting to be placed ahead, while fewer than
@@ -246,6 +291,9 @@ export class SegmentFetcher {
       if (ahead) {
         this.aheadInFlight--;
         this.pump();
+      } else {
+        this.askedInFlight--;
+        this.pumpAsked();
       }
     });
     this.placing.add(placing);
@@ -276,10 +324,7 @@ export class SegmentFetcher {
           // Not asked for: the runner's own ask tries it again — now, when it
           // asked while this was in flight, as an ask the window has passed.
           this.asked.delete(file);
-          if (existsSync(`${file}.want`)) {
-            this.asked.add(file);
-            this.launch(file, false);
-          }
+          if (existsSync(`${file}.want`)) this.want([file]);
           return;
         }
         if (attempt >= FETCH_ATTEMPTS || err instanceof ObjectNotFoundError) {

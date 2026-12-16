@@ -22,6 +22,7 @@ import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, decodeBe
 import e3, { type Runner, type TaskDef } from '@elaraai/e3';
 import { LocalTaskRunner, taskExecute } from './LocalTaskRunner.js';
 import { SegmentFetcher } from './segment-fetch.js';
+import { OBJECT_CONCURRENCY } from '../concurrency.js';
 import { DatasetSegments } from '../dataset-open.js';
 import { ObjectNotFoundError } from '../errors.js';
 import { datasetWrite } from '../trees.js';
@@ -232,10 +233,10 @@ describe('the segment fetcher over a store where placing an object takes a while
 
   /** A manifest's segments, staged unplaced in one directory and left to a
    *  started fetcher, in the manifest's order. */
-  function staged(storage: StorageBackend, count: number): { fetcher: SegmentFetcher; files: string[]; hashes: string[] } {
+  function staged(storage: StorageBackend, count: number, readsAhead?: boolean): { fetcher: SegmentFetcher; files: string[]; hashes: string[] } {
     const segmentDir = join(dir, 'input-0.beast2.segments');
     mkdirSync(segmentDir);
-    const fetcher = new SegmentFetcher(storage, 'repo', true);
+    const fetcher = new SegmentFetcher(storage, 'repo', true, readsAhead);
     const hashes = Array.from({ length: count }, (_, i) => i.toString(16).padStart(64, '0'));
     const files = hashes.map((hash) => join(segmentDir, `${hash}.beast2`));
     hashes.forEach((hash, i) => fetcher.add(hash, files[i]!));
@@ -327,5 +328,59 @@ describe('the segment fetcher over a store where placing an object takes a while
     } finally {
       await fetcher.stop();
     }
+  });
+
+  it('places many segments asked for at once a few at a time, each once, whoever asks', async () => {
+    const placed: string[] = [];
+    const inFlight = { now: 0, most: 0 };
+    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, false);
+    try {
+      // The host asks for the first half before the runner does, which then
+      // asks for all of them together
+      fetcher.want(files.slice(0, 2 * OBJECT_CONCURRENCY));
+      await Promise.all(files.map(read));
+    } finally {
+      await fetcher.stop();
+    }
+    assert.equal(inFlight.most, OBJECT_CONCURRENCY, 'as many side by side as a store is asked for at once, and no more');
+    assert.deepEqual(placed.slice(0, 2 * OBJECT_CONCURRENCY), hashes.slice(0, 2 * OBJECT_CONCURRENCY), 'in the order asked');
+    assert.deepEqual([...placed].sort(), hashes, 'each placed once');
+  });
+
+  it('reads nothing ahead where it is told not to, though segments side by side are asked for in order', async () => {
+    const placed: string[] = [];
+    const { fetcher, files, hashes } = staged(slowStore(placed, { now: 0, most: 0 }), 64, false);
+    try {
+      fetcher.want([files[7]!, files[8]!]);
+      for (const at of [7, 8, 9, 10]) await read(files[at]!);
+    } finally {
+      await fetcher.stop();
+    }
+    assert.deepEqual(placed, [7, 8, 9, 10].map((at) => hashes[at]!));
+  });
+
+  it('refuses a segment its host asked for and cannot place, to the runner that then reads it', async () => {
+    const store = failing(slowStore([], { now: 0, most: 0 }), new Map([
+      [hashOf(3), { times: 2, error: throttled }],
+      [hashOf(5), { times: 1, error: () => new ObjectNotFoundError(hashOf(5)) }],
+    ]));
+    const { fetcher, files } = staged(store, 8, false);
+    try {
+      fetcher.want([files[3]!, files[5]!]);
+      await read(files[3]!);
+      await assert.rejects(read(files[5]!), /not found/);
+    } finally {
+      await fetcher.stop();
+    }
+  });
+
+  it('starts no placement still waiting once it is stopped', async () => {
+    const placed: string[] = [];
+    const inFlight = { now: 0, most: 0 };
+    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, false);
+    fetcher.want(files);
+    await fetcher.stop();
+    assert.deepEqual(placed, hashes.slice(0, OBJECT_CONCURRENCY));
+    assert.equal(inFlight.now, 0, 'and those begun have landed');
   });
 });
