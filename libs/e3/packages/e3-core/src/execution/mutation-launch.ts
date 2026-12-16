@@ -13,8 +13,9 @@
  * `patch` unit applies the jobs: on east-c, or on east-node where no east-c
  * here runs one. A collection's segments are placed by a fetcher of the unit's
  * own, whatever the store. The ones the changes land in are known from the
- * routing, so they are asked for before the runner starts, and any other, as
- * a re-cut comes to it, when the runner asks.
+ * routing, so they are asked for as the manifests are staged, before the
+ * runner starts, and any other, as a re-cut comes to it, when the runner asks,
+ * the next few with it.
  *
  * What a runner records is the answer: that it applied the jobs, that one
  * refused its changes, or that it failed, and no other runner is tried. A
@@ -128,17 +129,17 @@ export async function applyInLaunch<E>(
   };
   if (host.runners.length === 0) return left('no runner here runs a patch unit');
 
-  const fetcher = new SegmentFetcher(storage, repo, true, false);
+  const fetcher = new SegmentFetcher(storage, repo, true, 'patch');
   try {
     let routed: Awaited<ReturnType<typeof routeMutation>>;
     let unit: UnitInDir;
     try {
       routed = await routeMutation(storage, repo, targets, await emittedDelta(program), keptIn(dir));
       if ('answer' in routed) return routed.answer.kind === 'left' ? await left(routed.answer.why) : answer(routed.answer);
-      await eachAtMost(routed.jobs, OBJECT_CONCURRENCY, ({ base, job }) =>
-        stageInput(storage, repo, base.stored, path.join(dir, job.base), { manifests: true, link: true, fetcher, owner: host.owner }));
+      await eachAtMost(routed.jobs, OBJECT_CONCURRENCY, ({ base, lands, job }) =>
+        stageInput(storage, repo, { hash: base.stored, manifest: base.manifest }, path.join(dir, job.base),
+          { manifests: true, link: true, fetcher, wanted: lands, owner: host.owner }));
       fetcher.start();
-      fetcher.want(routed.jobs.flatMap(({ lands, job }) => lands.map((hash) => segmentFile(path.join(dir, job.base), hash))));
       unit = await stagePatchUnit(dir, routed.jobs.map(({ job }) => job), host.threads);
     } catch (err) {
       return await left(err instanceof Error ? err.message : String(err));

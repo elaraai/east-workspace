@@ -93,8 +93,9 @@ export const READ_CHUNK_BYTES = 1024 * 1024;
  * the cut mostly realigns at once; one that has gone on to the next goes on
  * until the cut realigns, a segment or a few later, and on a remote store each
  * would be a round trip after the last (#1573).
+ * @internal
  */
-const SEAM_READ_AHEAD = 2;
+export const SEAM_READ_AHEAD = 2;
 
 /**
  * How many of a patch's operations are taken ahead of the one it applies: the

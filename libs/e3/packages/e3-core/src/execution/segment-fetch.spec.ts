@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { ArrayType, DictType, East, IntegerType, SortedMap, compareFor, decodeBeast2For, encodeEastIR, variant, type EastType } from '@elaraai/east';
 import e3, { type Runner, type TaskDef } from '@elaraai/e3';
 import { LocalTaskRunner, taskExecute } from './LocalTaskRunner.js';
-import { SegmentFetcher } from './segment-fetch.js';
+import { SegmentFetcher, type SegmentReads } from './segment-fetch.js';
 import { OBJECT_CONCURRENCY } from '../concurrency.js';
 import { DatasetSegments } from '../dataset-open.js';
 import { ObjectNotFoundError } from '../errors.js';
@@ -233,10 +233,10 @@ describe('the segment fetcher over a store where placing an object takes a while
 
   /** A manifest's segments, staged unplaced in one directory and left to a
    *  started fetcher, in the manifest's order. */
-  function staged(storage: StorageBackend, count: number, readsAhead?: boolean): { fetcher: SegmentFetcher; files: string[]; hashes: string[] } {
+  function staged(storage: StorageBackend, count: number, reads?: SegmentReads): { fetcher: SegmentFetcher; files: string[]; hashes: string[] } {
     const segmentDir = join(dir, 'input-0.beast2.segments');
     mkdirSync(segmentDir);
-    const fetcher = new SegmentFetcher(storage, 'repo', true, readsAhead);
+    const fetcher = new SegmentFetcher(storage, 'repo', true, reads);
     const hashes = Array.from({ length: count }, (_, i) => i.toString(16).padStart(64, '0'));
     const files = hashes.map((hash) => join(segmentDir, `${hash}.beast2`));
     hashes.forEach((hash, i) => fetcher.add(hash, files[i]!));
@@ -333,30 +333,50 @@ describe('the segment fetcher over a store where placing an object takes a while
   it('places many segments asked for at once a few at a time, each once, whoever asks', async () => {
     const placed: string[] = [];
     const inFlight = { now: 0, most: 0 };
-    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, false);
+    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, 'patch');
+    const half = hashes.slice(0, 2 * OBJECT_CONCURRENCY);
     try {
       // The host asks for the first half before the runner does, which then
       // asks for all of them together
-      fetcher.want(files.slice(0, 2 * OBJECT_CONCURRENCY));
+      fetcher.want(files.slice(0, half.length));
+      assert.equal(inFlight.most, OBJECT_CONCURRENCY, 'as many side by side as a store is asked for at once');
       await Promise.all(files.map(read));
     } finally {
       await fetcher.stop();
     }
-    assert.equal(inFlight.most, OBJECT_CONCURRENCY, 'as many side by side as a store is asked for at once, and no more');
-    assert.deepEqual(placed.slice(0, 2 * OBJECT_CONCURRENCY), hashes.slice(0, 2 * OBJECT_CONCURRENCY), 'in the order asked');
+    assert.ok(inFlight.most <= 2 * OBJECT_CONCURRENCY, `no more than that asked for, and as many ahead: ${inFlight.most}`);
+    assert.deepEqual(placed.filter((hash) => half.includes(hash)), half, 'in the order asked');
     assert.deepEqual([...placed].sort(), hashes, 'each placed once');
   });
 
-  it('reads nothing ahead where it is told not to, though segments side by side are asked for in order', async () => {
+  it('reads nothing ahead of the segments a patch\'s host asks for, and a few past each its runner does', async () => {
     const placed: string[] = [];
-    const { fetcher, files, hashes } = staged(slowStore(placed, { now: 0, most: 0 }), 64, false);
+    const { fetcher, files, hashes } = staged(slowStore(placed, { now: 0, most: 0 }), 64, 'patch');
+    /** The segments placed since this was asked last, by their places. */
+    let seen = 0;
+    const since = (): number[] => {
+      const places = placed.slice(seen).map((hash) => hashes.indexOf(hash)).sort((a, b) => a - b);
+      seen = placed.length;
+      return places;
+    };
     try {
-      fetcher.want([files[7]!, files[8]!]);
-      for (const at of [7, 8, 9, 10]) await read(files[at]!);
+      // Two changed segments side by side, and one further on
+      fetcher.want([files[7]!, files[8]!, files[12]!]);
+      for (const at of [7, 8, 12]) await read(files[at]!);
+      assert.deepEqual(since(), [7, 8, 12], 'the segments the operations land in, and none beside them');
+      // The re-cut goes on past the second for five segments, waiting twice
+      await read(files[9]!);
+      assert.deepEqual(since(), [9, 10, 11], 'the one it came to, and the next few');
+      for (const at of [10, 11]) await read(files[at]!);
+      assert.deepEqual(since(), [], 'which are there when it comes to them');
+      await read(files[13]!);
+      assert.deepEqual(since(), [13, 14, 15]);
+      // And nothing past the last there is
+      await read(files[63]!);
+      assert.deepEqual(since(), [63]);
     } finally {
       await fetcher.stop();
     }
-    assert.deepEqual(placed, [7, 8, 9, 10].map((at) => hashes[at]!));
   });
 
   it('refuses a segment its host asked for and cannot place, to the runner that then reads it', async () => {
@@ -364,7 +384,7 @@ describe('the segment fetcher over a store where placing an object takes a while
       [hashOf(3), { times: 2, error: throttled }],
       [hashOf(5), { times: 1, error: () => new ObjectNotFoundError(hashOf(5)) }],
     ]));
-    const { fetcher, files } = staged(store, 8, false);
+    const { fetcher, files } = staged(store, 8, 'patch');
     try {
       fetcher.want([files[3]!, files[5]!]);
       await read(files[3]!);
@@ -377,7 +397,7 @@ describe('the segment fetcher over a store where placing an object takes a while
   it('starts no placement still waiting once it is stopped', async () => {
     const placed: string[] = [];
     const inFlight = { now: 0, most: 0 };
-    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, false);
+    const { fetcher, files, hashes } = staged(slowStore(placed, inFlight), 4 * OBJECT_CONCURRENCY, 'patch');
     fetcher.want(files);
     await fetcher.stop();
     assert.deepEqual(placed, hashes.slice(0, OBJECT_CONCURRENCY));

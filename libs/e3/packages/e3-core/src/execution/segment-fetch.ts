@@ -25,12 +25,14 @@
  * waits on a few dozen requests rather than N. A read that lands in one
  * segment reads nothing ahead.
  *
- * A `patch` unit asks otherwise: for every segment its operations land in at
- * once, and for nothing it will not read. So its fetcher reads nothing ahead,
- * or two changed segments side by side would bring the untouched ones after
- * them; and its host, which routed the operations and knows where they land,
- * asks for those segments itself, before the runner has started
- * ({@link SegmentFetcher.want}).
+ * A `patch` unit reads otherwise. The segments its operations land in are
+ * known before it runs, so its host, which routed them, asks for those itself
+ * ({@link SegmentFetcher.want}), and the fetcher reads nothing ahead of them:
+ * two changed segments side by side would bring the untouched ones after them.
+ * What is left for the runner to ask for is what a re-cut comes to past a
+ * changed segment, where the cut has not realigned; it may go on for a segment
+ * or a few, one ask after another, so each such ask places the next few with
+ * it.
  *
  * @packageDocumentation
  */
@@ -40,6 +42,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { OBJECT_CONCURRENCY } from '../concurrency.js';
 import { ObjectNotFoundError } from '../errors.js';
+import { SEAM_READ_AHEAD } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { uuidv7 } from '../uuid.js';
 
@@ -58,6 +61,14 @@ const FETCH_RETRY_MS = 100;
 
 /** The most segments the fetcher places ahead of the one a runner asked for. */
 const MAX_READ_AHEAD = 4 * OBJECT_CONCURRENCY;
+
+/**
+ * How a unit reads its manifests' segments, which says what is read ahead of
+ * it: a program or a merge reads one here and one there, or a collection in
+ * order (`scan`); a `patch` unit reads where its operations land, which its
+ * host asks for, and on from there until the cut realigns (`patch`).
+ */
+export type SegmentReads = 'scan' | 'patch';
 
 /** A manifest's segments, in its order, and how far ahead of its runner the
  *  fetcher reads them. */
@@ -79,10 +90,10 @@ interface ManifestSegments {
  * started, it watches the directories they would be in, and looks through
  * them now and then for an ask a watch missed; it places each segment asked
  * for once, in the order asked, at most {@link OBJECT_CONCURRENCY} in flight,
- * and refuses one it was not handed. It reads ahead of a runner reading a
- * manifest in order, unless it is told not to, at most
- * {@link OBJECT_CONCURRENCY} segments in flight ahead of it. Stopped, it waits
- * for the placements in flight, and takes no ask after.
+ * and refuses one it was not handed. It reads ahead of the runner as the unit
+ * reads ({@link SegmentReads}), at most {@link OBJECT_CONCURRENCY} segments in
+ * flight ahead of it. Stopped, it waits for the placements in flight, and
+ * takes no ask after.
  *
  * A segment the runner asked for is tried again after a failure that may pass
  * — a store's throttle — {@link FETCH_ATTEMPTS} times in all, and then the
@@ -120,15 +131,13 @@ export class SegmentFetcher {
    * @param repo - Repository identifier
    * @param link - Whether a segment placed may share the object's storage, as
    *   staging places it
-   * @param readsAhead - Whether it reads ahead of a runner that asks for a
-   *   manifest's segments in order: not for a `patch` unit, which asks for
-   *   exactly what it reads
+   * @param reads - How the unit reads its manifests' segments
    */
   constructor(
     private readonly storage: StorageBackend,
     private readonly repo: string,
     private readonly link: boolean,
-    private readonly readsAhead: boolean = true,
+    private readonly reads: SegmentReads = 'scan',
   ) {}
 
   /**
@@ -234,6 +243,10 @@ export class SegmentFetcher {
    * in order next asks for the segment after the window placed ahead: that
    * doubles the window. An ask anywhere else — a keyed read, or the first —
    * reads nothing ahead, and starts the window again.
+   *
+   * A `patch` unit's runner asks for a segment its host did not only where its
+   * re-cut goes on past a changed one: each such ask reads
+   * {@link SEAM_READ_AHEAD} ahead, wherever it is.
    */
   private ask(want: string): void {
     if (this.stopped) return;
@@ -250,20 +263,30 @@ export class SegmentFetcher {
     }
     this.want([file]);
     const segment = this.segments.get(file);
-    if (segment === undefined || !this.readsAhead) return;
+    if (segment === undefined) return;
     const { manifest, index } = segment;
+    if (this.reads === 'patch') {
+      this.readAhead(manifest, index, SEAM_READ_AHEAD);
+      return;
+    }
     if (manifest.end >= 0 && index === manifest.end + 1) {
       manifest.window = Math.min(Math.max(1, manifest.window * 2), MAX_READ_AHEAD);
-      for (const next of manifest.files.slice(index + 1, index + 1 + manifest.window)) {
-        if (this.asked.has(next)) continue;
-        this.asked.add(next);
-        this.ahead.push(next);
-      }
-      this.pump();
+      this.readAhead(manifest, index, manifest.window);
     } else {
       manifest.window = 0;
     }
     manifest.end = Math.max(manifest.end, index + manifest.window);
+  }
+
+  /** Places the `count` segments after one of a manifest's, but for those
+   *  asked for already. */
+  private readAhead(manifest: ManifestSegments, index: number, count: number): void {
+    for (const next of manifest.files.slice(index + 1, index + 1 + count)) {
+      if (this.asked.has(next)) continue;
+      this.asked.add(next);
+      this.ahead.push(next);
+    }
+    this.pump();
   }
 
   /** Starts placing the files asked for, while fewer than
