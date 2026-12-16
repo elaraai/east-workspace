@@ -1378,10 +1378,11 @@ export class InProcessUnitRunner implements TaskRunner {
 
     const startedAt = new Date(this.now());
     await attempt.recordOwner(this.owner, startedAt);
-    await attempt.recordRunning(this.owner, startedAt);
 
-    // Every failure after `recordRunning` MUST settle the execution record (never leaving a zombie 'running' entry!)
+    // Every failure from `recordRunning` on MUST settle the execution record (never leaving a zombie 'running' entry!):
+    // its own write may land and report that it failed
     try {
+      await attempt.recordRunning(this.owner, startedAt);
       this.executedUnits++;
       const io = new InMemoryUnitIO([...files.entries()]);
       let unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
