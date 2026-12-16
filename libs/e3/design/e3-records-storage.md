@@ -58,17 +58,22 @@ the value-add over a plain input.
     - Every form — a reducer, an `edit` body, a client's patch — runs as a
       generated program that emits the delta, in any order; the runner sorts
       it.
-    - e3-core reads the delta in order and applies it a target segment at a
-      time: the ops that fall in one segment are applied to that segment
-      alone, which is re-cut with beast2's Recut. Every segment the edit
+    - The delta is applied where the program ran, in the same launch: e3-core
+      splits it into each collection's changes, and the runner applies them
+      with a `patch` unit (#1990). The ops that fall in one segment are applied
+      to that segment alone, and the result is re-cut. Every segment the edit
       leaves standing is carried over unread, and re-cutting runs outward only
       until the new cuts agree with the old.
+    - A delta its launch cannot apply is applied in e3-core's own process, to
+      the same bytes. [`e3-data-architecture.md`](./e3-data-architecture.md)
+      §3.7 says which those are.
     - A `patch` on a record with no index applies the patch without running a
-      program at all.
+      program at all, in e3-core's process.
   - Any other record is written whole: the reducer's output becomes the new
     state.
   - A program runs as one unit through the task executor, with an execution
-    record, logs, cancellation and a timeout. It receives the record as its
+    record, logs, cancellation and a timeout, which cover the apply beside it
+    too. It receives the record as its
     manifest with the segments linked, which the runner opens lazily unless
     the mutation's runner says to decode its inputs whole, so an `edit` body
     reads the segments of the keys it touches. A reducer's result is diffed against the whole state, so a
