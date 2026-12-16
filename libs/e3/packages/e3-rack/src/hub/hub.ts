@@ -810,6 +810,7 @@ export class RackHub {
     if (run !== undefined) return this.submitRun(session, value, run, request, attachOnly);
     const runner = decodeRunnerEvent(value.runnerEvent);
     if (runner.mode === 'intake') throw new Error('Local rack delegation runs tasks, units and calls: an intake runs where its delivery is');
+    if (runner.mode === 'mutation') throw new Error('Local rack delegation runs tasks, units and calls: a mutation runs where its record is');
     // A call's program is an object of the repository, staged with its closure
     if (runner.mode === 'run-detached' && (typeof value.program !== 'string' || !isObjectHash(value.program))) throw new Error('A call\'s lease names its program');
     if (value.environment !== undefined && (typeof value.environment !== 'string' || !isObjectHash(value.environment))) throw new Error('Invalid environment');
