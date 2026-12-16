@@ -211,6 +211,9 @@ describe("a mutation's delta in its launch", () => {
       const { apply, jobs } = await agreed(targets, await deltaOf(TARGETS, []));
       assert.deepEqual(apply, { kind: 'applied', written: { kind: 'plain', targets: new Map() } });
       assert.equal(jobs.length, 0);
+      // A program that emits nothing leaves no file to read the delta from
+      const nothing = await routeMutation(storage, repo, targets, null, { write: () => assert.fail('there is nothing to keep') });
+      assert.deepEqual(nothing, { answer: apply });
     });
 
     it('changes a Set by its own operations, and a collection from empty and to it', async () => {
@@ -402,6 +405,12 @@ describe("a mutation's delta in its launch", () => {
       assert.equal(jobs.at(-1)!.base.stored, (targets.state.indexes.get('run_load')!.merged as { value: string }).value);
       const external = new Set([targets.state.sources.get('erp'), ...[...targets.state.indexes.values()].map((index) => index.sources.get('erp'))]);
       assert.ok(jobs.every(({ base }) => !external.has(base.stored)), 'no job of the source no mutation writes');
+    });
+
+    it('answers a delta that changes nothing with nothing changed, and runs no unit', async () => {
+      const { apply, jobs } = await agreed(targets, await composite([]));
+      assert.equal(jobs.length, 0);
+      assert.deepEqual(await routeMutation(storage, repo, targets, null, { write: () => assert.fail('there is nothing to keep') }), { answer: apply });
     });
 
     it('keeps the merged a summary holds where the sources\' changes come to nothing together', async () => {

@@ -37,7 +37,6 @@ import * as fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { variant } from '@elaraai/east';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { deliveryPiece } from '../delivery-intake.js';
 import { DeliveryRefusedError } from '../errors.js';
@@ -46,7 +45,7 @@ import { uuidv7 } from '../uuid.js';
 import type { IntakeOptions, IntakeResult, IntakeSpec } from './interfaces.js';
 import { giveDirectory, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { callScratchDir } from './scratch.js';
-import { readUnitResult, runnerCommand, runnerEnded, stageIntakeUnit, unitArgv, type IntakeUnit, type StockRunner } from './units.js';
+import { OWN_UNIT_RUNNERS, readUnitResult, runnerCommand, runnerEnded, stageIntakeUnit, unitArgv, type IntakeUnit, type StockRunner } from './units.js';
 import { unitThreads, type Budget, type Grant, type GuardStop } from './budget.js';
 import { unitCgroups } from './cgroups.js';
 
@@ -58,13 +57,8 @@ export interface IntakeCandidate {
   readonly command: string;
 }
 
-// An intake unit reads its delivery a segment at a time whatever a runner's
-// `decode` says: it names no program.
-const EAST_C: StockRunner = variant('east_c', { platforms: [], decode: variant('lazy', null) });
-const EAST_NODE: StockRunner = variant('east_node', { platforms: [], decode: variant('lazy', null) });
-
 /** The runners a local intake runs on, in the order it tries them. */
-export const INTAKE_CANDIDATES: readonly IntakeCandidate[] = [EAST_C, EAST_NODE].map((runner) => ({ runner, command: runnerCommand(runner) }));
+export const INTAKE_CANDIDATES: readonly IntakeCandidate[] = OWN_UNIT_RUNNERS.map((runner) => ({ runner, command: runnerCommand(runner) }));
 
 /** Options for {@link runIntake}: with how the runner runs — the environment
  *  it starts from, and the user and group it runs as, who is given the

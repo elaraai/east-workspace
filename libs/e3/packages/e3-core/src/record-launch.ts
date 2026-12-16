@@ -155,7 +155,7 @@ interface Routing extends MutationJob {
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param targets - What the delta is applied to
- * @param delta - The delta
+ * @param delta - The delta, or `null` where its program emitted nothing
  * @param files - Where the launch keeps its files
  * @returns The jobs, or the answer where there is nothing to run
  *
@@ -170,9 +170,17 @@ export async function routeMutation(
   storage: StorageBackend,
   repo: string,
   targets: MutationTargets,
-  delta: LaunchDelta,
+  delta: LaunchDelta | null,
   files: MutationFiles,
 ): Promise<RoutedMutation> {
+  if (delta === null) {
+    return {
+      answer: {
+        kind: 'applied',
+        written: targets.kind === 'plain' ? { kind: 'plain', targets: new Map() } : { kind: 'composite', result: { sources: new Map(), indexes: new Map() } },
+      },
+    };
+  }
   const left = (err: unknown): RoutedMutation => ({ answer: { kind: 'left', why: err instanceof Error ? err.message : String(err) } });
 
   let cursor: DeltaCursor;
