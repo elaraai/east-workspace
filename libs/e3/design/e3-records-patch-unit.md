@@ -4,8 +4,10 @@ Design for [#1990](https://github.com/elaraai/east-workspace/issues/1990): a
 record's mutation applied by the runners, through a streaming Patch primitive
 and a `patch` unit of the runner protocol.
 
-**Nothing here is built.** This is part 0 of the issue. It settles the issue's
-five open design points, so that parts 1 to 4 build to one design. The
+**Nothing here is on main.** This is part 0 of the issue. It settles the
+issue's five open design points, so that parts 1 to 4 build to one design.
+Parts 1 to 3 have been built on branches of their own, and
+[where part 3 departs from this](#where-the-build-departs-from-this) is listed. The
 documents that describe e3 as built are rewritten in the pull requests that
 make them true ([Documents that change with the code](#documents-that-change-with-the-code)),
 and once the last part has landed this document is cut down to the decisions
@@ -579,6 +581,33 @@ and F (compatibility). This design changes or adds the following.
 - **C12** as point 4 states it, with a stand-in for a runner of an earlier
   release: one that exits 2 and records nothing.
 - **F3** as point 2 states it.
+
+## Where the build departs from this
+
+Part 3 was built before this document was reviewed, and departs from it in
+these points, each open to the review. Parts 1 and 2 say where they do in their
+own pull request.
+
+- **A runner whose units run in memory does not stage collections whole.**
+  Point 3 has `WebTaskRunner` and the simulator's runner stage them so. A Save
+  of one row would then read every segment of every index it touches. They
+  stage only the segments the changes land in, the one before each and the two
+  after. A re-cut that needs another leaves the delta to e3-core's process.
+- **The closure of a composite record's launch is narrower.** Point 3 admits
+  every source. `mutationClosure` admits the sources the write may change, and
+  each summary's `merged`: a change to any other source is refused unread.
+- **The fetcher reads a little ahead for a patch.** Point 3 has it read nothing
+  ahead, and it reads nothing ahead of the segments the changes land in. But
+  where a re-cut asks for a segment past those, it may go on for a few, one ask
+  after another, each a round trip on a remote store. So such an ask places the
+  next two with it.
+- **One write whose program runs in a launch is applied in e3-core's process:**
+  a load of a composite record's external source. It sizes its delta before it
+  applies it. The rule of point 3 would apply it in the launch.
+- **An `ok` a runner recorded is not always the answer.** Point 4 says it is. A
+  runner killed after it recorded one, and before it exited, has not run the
+  unit, and the next runner runs it from the start. A refusal or a failure it
+  recorded stands.
 
 ## Unmeasured, and still open
 
