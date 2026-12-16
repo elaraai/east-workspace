@@ -39,6 +39,7 @@
 
 import {
   ConflictError,
+  EastError,
   SortedMap,
   SortedSet,
   applyFor,
@@ -46,13 +47,12 @@ import {
   decodeBeast2For,
   fromEastTypeValue,
   isVariant,
-  none,
   printFor,
   segmentKeyTypeOf,
-  some,
   variant,
   type Beast2PatchFold,
   type EastTypeValue,
+  type option,
 } from '@elaraai/east';
 import {
   DELTA_CONFLICT,
@@ -63,6 +63,7 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, readInOrder } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
+import { summaryFold } from './record-fold.js';
 import { storeCollection, storePatchedCollection, type CollectionSource } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -936,7 +937,7 @@ async function writeTarget(
 
   try {
     return await storePatchedCollection(storage, repo, { stored: segments.hash, manifest: segments.manifest }, ops(),
-      summary ? { fold: totalsFold(target, printFor(fromEastTypeValue(keyType))) } : {});
+      summary ? { fold: totalsFold(target, keyType) } : {});
   } catch (err) {
     // An op that disagrees with the target is the stale-write conflict,
     // reported against the target
@@ -1190,7 +1191,7 @@ function addToTotals(
 ): SortedMap<unknown, Totals> {
   const after = new SortedMap<unknown, Totals>([...before], keyCompare);
   for (const [key, op] of ops) {
-    const total = totalAfter(target, key, after.get(key), op, printKey);
+    const total = totalAfter(target, key, after.get(key), addedBy(target, key, op, printKey), printKey);
     if (total === undefined) after.delete(key);
     else after.set(key, total);
   }
@@ -1198,33 +1199,48 @@ function addToTotals(
 }
 
 /**
- * The total a summary holds under a key once a change is added to it (#1039).
+ * What an op of a summary's arm adds to the total under its key.
+ *
+ * @param target - The summary's name, for the refusal
+ * @param key - The key
+ * @param op - The op: an `add` and what it adds
+ * @param printKey - Prints a key, for the refusal
+ * @returns What it adds
+ * @throws {SummaryIntegrityError} When the op is not an `add`: every op of the
+ *   arm is one, as its first op said, so this is a delta no program writes
+ */
+function addedBy(target: string, key: unknown, op: unknown, printKey: (key: unknown) => string): Totals {
+  const change = op as RecordSummaryOp;
+  if (change.type !== 'add') {
+    throw new SummaryIntegrityError(`${target}: a summary's arm carries '${String((op as { type: unknown }).type)}' under ${printKey(key)}, where every op adds to a total`);
+  }
+  return change.value;
+}
+
+/**
+ * The total a summary holds under a key once a change is added to it (#1039),
+ * as the apply before the patch adds it. The patch's is {@link summaryFold},
+ * which is held to this one's totals and words while both exist.
  *
  * @param target - The summary's name, for the refusal
  * @param key - The key
  * @param held - The total the summary holds under the key, if it holds one
- * @param op - The change: an `add` and what it adds
+ * @param change - What is added to it
  * @param printKey - Prints a key, for the refusal
  * @returns The total after the change; `undefined` when its count comes to
  *   zero, and the key is held no longer
- * @throws {SummaryIntegrityError} When the op is not an `add`, or the change
- *   leaves a total the summary cannot hold
+ * @throws {SummaryIntegrityError} When the change leaves a total the summary
+ *   cannot hold
  */
 function totalAfter(
   target: string,
   key: unknown,
   held: Totals | undefined,
-  op: unknown,
+  change: Totals,
   printKey: (key: unknown) => string,
 ): Totals | undefined {
-  // Every op of a summary's arm is an `add`, as its first op said; one of
-  // another kind is a delta no program writes.
-  const change = op as RecordSummaryOp;
-  if (change.type !== 'add') {
-    throw new SummaryIntegrityError(`${target}: a summary's arm carries '${String((op as { type: unknown }).type)}' under ${printKey(key)}, where every op adds to a total`);
-  }
-  const count = (held?.count ?? 0n) + change.value.count;
-  const ms = (held?.ms ?? 0n) + change.value.ms;
+  const count = (held?.count ?? 0n) + change.count;
+  const ms = (held?.ms ?? 0n) + change.ms;
   const refuse = (why: string, remedy = 'the summary disagrees with its record; rebuild it (e3 reindex)') => new SummaryIntegrityError(
     `${target}: the total under ${printKey(key)} would be ${count} rows covering ${ms} ms — ${why}: ${remedy}`);
   if (count < 0n) throw refuse('fewer than no rows');
@@ -1242,17 +1258,24 @@ function totalAfter(
 
 /**
  * A summary's arm as a fold of the patch: each change added to the total its
- * key holds ({@link totalAfter}), a key the summary does not hold inserted,
- * and a total whose count comes to zero deleted.
+ * key holds by the summary's East fold ({@link summaryFold}), a refusal naming
+ * the summary before the fold's words.
  *
  * @param target - The summary's name, for the refusal
- * @param printKey - Prints a key, for the refusal
+ * @param keyType - The summary's key type
  * @returns The fold
  */
-function totalsFold(target: string, printKey: (key: unknown) => string): Beast2PatchFold {
+function totalsFold(target: string, keyType: EastTypeValue): Beast2PatchFold {
+  const { fold } = summaryFold(keyType);
+  const printKey = printFor(fromEastTypeValue(keyType));
   return (key, held, op) => {
-    const total = totalAfter(target, key, held.type === 'some' ? held.value as Totals : undefined, op, printKey);
-    return total === undefined ? none : some(total);
+    const change = addedBy(target, key, op, printKey);
+    try {
+      return fold(key, held as option<Totals>, change);
+    } catch (err) {
+      if (err instanceof EastError) throw new SummaryIntegrityError(`${target}: ${err.eastMessage}`);
+      throw err;
+    }
   };
 }
 
