@@ -17,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { open, readFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -33,6 +33,7 @@ import {
   decodeCollectionManifest,
   isCollectionManifestType,
   isCollectionRoot,
+  type CollectionManifest,
   type CollectionPiece,
   type CollectionSegmentRef,
 } from '@elaraai/e3-types';
@@ -41,6 +42,7 @@ import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import {
   READ_CHUNK_BYTES,
   storeCollectionThrough,
+  storePatchOutput,
   type CollectionDoor,
   type CollectionSource as StoredCollectionSource,
 } from './store-collection.js';
@@ -143,6 +145,34 @@ export async function storeDatasetFile(
   }
   if (!isCollectionRoot(type)) return (await storage.objects.adoptFile(repo, file)).hash;
   return storeCollection(storage, repo, type, [{ file, canonical: options.canonical === true }]);
+}
+
+/**
+ * Store what a job of a `patch` unit wrote on this machine, and return its
+ * manifest's hash ({@link storePatchOutput}): each segment the job made is
+ * adopted from its file, and every other is the base's, carried by reference.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param base - The collection the job patched: its manifest's hash, and the
+ *   manifest
+ * @param file - The manifest the job wrote, its segments in `<file>.segments/`
+ * @returns The manifest object's hash
+ * @throws {Error} When the job wrote no manifest there, or the door refuses
+ *   it: it names a segment neither the base nor the job holds, say.
+ */
+export async function storePatchOutputFile(
+  storage: StorageBackend,
+  repo: string,
+  base: { readonly stored: string; readonly manifest: CollectionManifest },
+  file: string,
+): Promise<string> {
+  return storePatchOutput(storage, repo, base, await readFile(file), async (hash) => {
+    const segment = join(`${file}.segments`, `${hash}.beast2`);
+    if (!existsSync(segment)) return false;
+    await storage.objects.adoptFile(repo, segment, hash);
+    return true;
+  });
 }
 
 /** A stock runner's output: its segments carved out of the file as they

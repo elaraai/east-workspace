@@ -18,17 +18,18 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  ArrayType, Beast2ManifestWriter, ConflictError, DictType, IntegerType, SEGMENT_RULE_KEYED, SetType, SortedMap, SortedSet, StringType, StructType,
-  applyFor, carveBeast2, compareFor, decodeBeast2For, diffFor, encodeBeast2For, encodeBeast2PagedFor, equalFor, none,
-  readBeast2Extents, some, variant, type Beast2PatchFold, type CollectionManifest, type EastTypeValue, type ValueTypeOf,
+  ArrayType, Beast2ManifestWriter, ConflictError, DictType, InMemoryUnitIO, IntegerType, SEGMENT_RULE_KEYED, SetType, SortedMap, SortedSet, StringType,
+  StructType, applyFor, carveBeast2, compareFor, decodeBeast2For, decodeCollectionManifest, dictPatchOpsType, diffFor, encodeBeast2For,
+  encodeBeast2PagedFor, encodeCollectionManifest, equalFor, executeUnit, none, readBeast2Extents, some, unitOutcomeReport, variant, type Beast2PatchFold,
+  type CollectionManifest, type EastTypeValue, type ValueTypeOf,
 } from '@elaraai/east';
 import { OBJECT_CONCURRENCY } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
-import { storeCollection, storeDatasetBytes, storePatchedCollection } from './store-collection.js';
-import { storeDatasetFile } from './store-collection-file.js';
+import { storeCollection, storeDatasetBytes, storePatchOutput, storePatchedCollection } from './store-collection.js';
+import { storeDatasetFile, storePatchOutputFile } from './store-collection-file.js';
 import { datasetWrite } from './trees.js';
 import { createTempDir, createTestRepo, encodeInSegmentsOf, removeTempDir, removeTestRepo, storeSegmentsOf } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
@@ -534,6 +535,130 @@ describe("the store's door", () => {
       } finally {
         objects.read = read;
       }
+    });
+
+    describe('what a patch unit wrote', () => {
+      /** The operations a job over a table takes: a Dict of East's patch
+       *  operations for its rows. */
+      const OpsType = DictType(StringType, dictPatchOpsType(RowType));
+
+      /**
+       * Runs a patch unit's one job over a stored table, and answers the
+       * manifest directory it wrote, on this machine. Only the segments
+       * `staged` names are beside the base's manifest: the unit fails were it
+       * to read another.
+       */
+      const runPatch = async (base: { stored: string; manifest: CollectionManifest }, ops: SortedMap<string, unknown>, staged: readonly number[]): Promise<string> => {
+        const files = new Map<string, Uint8Array>([
+          ['base.beast2', await storage.objects.read(repo, base.stored)],
+          ['ops.beast2', encodeBeast2For(OpsType)(ops as never)],
+        ]);
+        for (const i of staged) {
+          const { hash } = base.manifest.entries[i]!;
+          files.set(`base.beast2.segments/${hash}.beast2`, await storage.objects.read(repo, hash));
+        }
+        const io = new InMemoryUnitIO(files);
+        const { outcome } = await executeUnit({
+          work: variant('patch', { jobs: [{ base: 'base.beast2', ops: 'ops.beast2', fold: none, output: 'out.beast2' }] }),
+          platforms: [], threads: 1n, fetch: false, result: 'result.beast2',
+        }, io, { platforms: () => [] });
+        assert.equal(unitOutcomeReport(outcome), null);
+        const output = join(dir, 'out.beast2');
+        mkdirSync(`${output}.segments`, { recursive: true });
+        for (const [name, bytes] of io.files) {
+          if (name.startsWith('out.beast2')) writeFileSync(join(dir, name), bytes);
+        }
+        return output;
+      };
+      /** The first row of each of a manifest's segments. */
+      const startsOf = (manifest: CollectionManifest): number[] => {
+        const starts = [0];
+        for (const entry of manifest.entries) starts.push(starts[starts.length - 1]! + Number(entry.count));
+        return starts;
+      };
+
+      it('is stored as the process stores the same patch: the segments it made adopted, the rest carried unread', async () => {
+        const before = tableOf(20_000);
+        const base = await storedTable(before);
+        const starts = startsOf(base.manifest);
+        const touched = [1, 4];
+        const ops = opsOf(touched.map((s) => rename((starts[s]! + starts[s + 1]!) >> 1)));
+        const output = await runPatch(base, ops, touched);
+
+        const adopted: string[] = [];
+        const objects = storage.objects;
+        const adoptFile = objects.adoptFile.bind(objects);
+        objects.adoptFile = (r: string, file: string, hash?: string) => {
+          adopted.push(hash!);
+          return adoptFile(r, file, hash);
+        };
+        let counted: { result: string; reads: number[] };
+        try {
+          counted = await countingReads(base.manifest, () => storePatchOutputFile(storage, repo, base, output));
+        } finally {
+          objects.adoptFile = adoptFile;
+        }
+        assert.equal(counted.result, await storePatchedCollection(storage, repo, base, ops));
+        assert.deepEqual(counted.reads, base.manifest.entries.map(() => 0), 'no segment of the base is read');
+        const after = (await DatasetSegments.open(storage, repo, counted.result)).manifest.entries;
+        assert.deepEqual(adopted.sort(), touched.map((s) => after[s]!.hash).sort(), 'the segments the job made, and no other');
+        assert.deepEqual(decodeBeast2For(TableType)(await objects.read(repo, after[1]!.hash)).size, Number(after[1]!.count), 'and they are in the store');
+      });
+
+      it('is stored where the job made every segment, where it made none, and where nothing is left', async () => {
+        const before = tableOf(3_000);
+        const base = await storedTable(before);
+        const all = base.manifest.entries.map((_, i) => i);
+        const everyRow = opsOf(Array.from({ length: 3_000 }, (_, i) => rename(i)));
+        assert.equal(await storePatchOutputFile(storage, repo, base, await runPatch(base, everyRow, all)), await written(patched(before, everyRow)));
+        assert.equal(await storePatchOutputFile(storage, repo, base, await runPatch(base, opsOf(), [])), base.stored);
+        const deletes = opsOf([...before].map(([k, v]): [string, unknown] => [k, variant('delete', v)]));
+        assert.equal(await storePatchOutputFile(storage, repo, base, await runPatch(base, deletes, all)), await written(tableOf(0)));
+      });
+
+      it('is refused where it names a segment neither it nor its base holds, before any manifest is stored', async () => {
+        const base = await storedTable(tableOf(20_000));
+        const output = await runPatch(base, opsOf([rename(3)]), [0]);
+        const held = new Set(base.manifest.entries.map((entry) => entry.hash));
+        const [made] = decodeCollectionManifest(readFileSync(output)).entries.filter((entry) => !held.has(entry.hash));
+        rmSync(join(`${output}.segments`, `${made!.hash}.beast2`));
+        const refusal = {
+          message: `store: the patch of manifest ${base.stored.slice(0, 8)} names segment ${made!.hash.slice(0, 8)}, which it did not write and its base does not hold`,
+        };
+        const objects = storage.objects;
+        const write = objects.write.bind(objects);
+        let writes = 0;
+        objects.write = (r: string, bytes: Uint8Array) => {
+          writes++;
+          return write(r, bytes);
+        };
+        try {
+          await assert.rejects(storePatchOutputFile(storage, repo, base, output), refusal);
+          // Wherever the job's files are held, the refusal is the door's.
+          await assert.rejects(storePatchOutput(storage, repo, base, readFileSync(output), () => Promise.resolve(false)), refusal);
+        } finally {
+          objects.write = write;
+        }
+        assert.equal(writes, 0);
+      });
+
+      it('is refused where it describes a segment of its base otherwise, or is cut under another rule, or holds another type', async () => {
+        const base = await storedTable(tableOf(20_000));
+        const manifest = decodeCollectionManifest(readFileSync(await runPatch(base, opsOf(), [])));
+        const placed = (): Promise<boolean> => Promise.resolve(true);
+        const patch = `store: the patch of manifest ${base.stored.slice(0, 8)}`;
+        const [first, ...rest] = manifest.entries;
+        await assert.rejects(
+          storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, entries: [{ ...first!, count: first!.count + 1n }, ...rest] }), placed),
+          { message: `${patch} describes segment ${first!.hash.slice(0, 8)} otherwise than its base does` });
+        await assert.rejects(
+          storePatchOutput(storage, repo, base, encodeCollectionManifest({ ...manifest, rule: 'test/as-encoded' }), placed),
+          { message: `${patch} was cut under test/as-encoded, not the current ${SEGMENT_RULE_KEYED}` });
+        const names = await DatasetSegments.open(storage, repo, await storeCollection(storage, repo, SetType(StringType), [{ elements: ['a'] }]));
+        await assert.rejects(
+          storePatchOutput(storage, repo, base, await storage.objects.read(repo, names.hash), placed),
+          /store: manifest [0-9a-f]{8} holds \.Set .*, not \.Dict /);
+      });
     });
 
     it('refuses to patch an Array, and a manifest cut under another rule, naming the fix', async () => {
