@@ -96,6 +96,14 @@ export async function e3Requests(page: Page): Promise<readonly FaultRequest[]> {
  * spec's own request, which no hold or fault takes and the log never lists —
  * and holds that e3 committed it.
  *
+ * @remarks
+ * The page hears of it at its next poll of the workspace's status, as it hears
+ * any other session's write: while nothing changes that poll backs off to one
+ * every 5 s (e3-ui-components' `DEFAULT_POLL_BACKOFF_MS`), so the page may
+ * begin to read it 5 s after this returns. What a spec then waits for takes a
+ * timeout past Playwright's own 5 s, which is no longer than the poll: 15 s,
+ * or more where the page has much to draw.
+ *
  * @param page - The page
  * @param area - The area, by its name (`schematic`): the mutation goes to the workspace the page reads of it
  * @param record - The record's name
