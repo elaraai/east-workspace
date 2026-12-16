@@ -31,6 +31,7 @@ import { runIntake } from './intake.js';
 import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './processHelpers.js';
 import { checkProcessSettings, giveDirectory, marshalInputsToDir, pathOf, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
+import { launchMutation, storedBeside, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
@@ -41,7 +42,7 @@ import {
   OWN_UNIT_RUNNERS, clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageOutputMerge, stageRunUnit, storeUnitOutput, unitArgv,
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
-import { applyInLaunch, type MutationLaunch, type PatchRun } from './mutation-launch.js';
+import { applyInLaunch, type PatchRun } from './mutation-launch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
@@ -336,18 +337,11 @@ export class LocalTaskRunner implements TaskRunner {
    * @returns The program's execution, and how its delta was applied
    */
   async executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
-    // By its execution: a body may run the program here, and then answer
-    // with an attempt it made elsewhere
-    const applies = new Map<string, MutationApply>();
-    const execution = toTaskResult(await taskExecute(storage, this.repo, spec.taskHash, spec.inputHashes, {
+    return launchMutation(spec, async (mutation) => toTaskResult(await taskExecute(storage, this.repo, spec.taskHash, spec.inputHashes, {
       ...this.taskOptions(options),
       patchUnusable: this.patchUnusable,
-      mutation: { targets: spec.targets, answered: (executionId, apply) => { applies.set(executionId, apply); } },
-    }));
-    const why = execution.state !== 'success' ? 'its program did not succeed'
-      : execution.cached ? "its program's execution was served from the cache"
-        : 'its program ran where no launch applies what it emits';
-    return { execution, apply: applies.get(execution.executionId) ?? { kind: 'left', why } };
+      mutation,
+    })));
   }
 
   /** A whole task's execution options, with this runner's own. */
@@ -1241,18 +1235,14 @@ export async function taskExecuteBody(
     const storing = toRun !== null
       ? storeUnitOutput(storage, repo, toRun.unit)
       : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
-    const applying = (launched as { store: () => Promise<MutationApply> } | null)?.store();
-    await Promise.allSettled([storing, applying]);
-    let outputHash: string;
-    let applied: MutationApply | undefined;
+    let stored: Awaited<ReturnType<typeof storedBeside>>;
     try {
-      outputHash = await storing;
-      applied = await applying;
+      stored = await storedBeside(storing, launched);
     } catch (err) {
       return await attempt.recordError(`Failed to read output: ${err}`, 0, flushed);
     }
-    const succeeded = await attempt.recordSuccess(outputHash, peakBytes, flushed);
-    if (applied !== undefined) mutation!.answered(executionId, applied);
+    const succeeded = await attempt.recordSuccess(stored.outputHash, peakBytes, flushed);
+    if (stored.applied !== undefined) mutation!.answered(executionId, stored.applied);
     return succeeded;
   } finally {
     // Nothing more is asked for once the runners have exited.

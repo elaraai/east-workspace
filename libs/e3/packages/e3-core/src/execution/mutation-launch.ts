@@ -35,29 +35,13 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { UnitOutcome } from '@elaraai/east';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
-import { routeMutation, type LaunchDelta, type MutationJob } from '../record-launch.js';
+import { leftToProcess, routeMutation, type LaunchDelta, type LaunchedPatch, type MutationJob } from '../record-launch.js';
 import { storePatchOutputFile } from '../store-collection-file.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { MutationApply, MutationTargets } from './interfaces.js';
 import { stageInput, type ProcessSettings } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
 import { clearUnitOutput, runnerCommand, stagePatchUnit, unitOutputFile, type StockRunner, type TaskUnit, type UnitInDir } from './units.js';
-
-/**
- * What a launch applies its program's delta to, and who hears how that ended:
- * an execution's option, which a mutation's execution alone is given.
- */
-export interface MutationLaunch {
-  /** What the delta is applied to. */
-  readonly targets: MutationTargets;
-  /**
-   * Told how the delta was applied, once the execution is recorded a success.
-   *
-   * @param executionId - The execution whose delta it is
-   * @param apply - How it was applied
-   */
-  answered(executionId: string, apply: MutationApply): void;
-}
 
 /** How a runner's run of the patch unit ended. */
 export type PatchRun<E> =
@@ -94,15 +78,9 @@ export interface PatchHost<E> {
 }
 
 /**
- * What a launch came to: an execution that ended with its patch unit, or its
- * answer, given by `store` once the runner is done with its core. Where the
- * delta was applied, that stores what the unit wrote.
- */
-export type LaunchedPatch<E> = { readonly ended: E } | { readonly store: () => Promise<MutationApply> };
-
-/**
  * Applies the delta a mutation's program emitted to the record's collections,
- * in the program's launch.
+ * in the program's launch. What the unit wrote is stored once its caller asks,
+ * which is once the runner is done with its core.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -124,7 +102,7 @@ export async function applyInLaunch<E>(
   const { dir } = program;
   const answer = (apply: MutationApply): LaunchedPatch<E> => ({ store: () => Promise.resolve(apply) });
   const left = async (why: string): Promise<LaunchedPatch<E>> => {
-    await host.note(`the launch did not apply the delta, so e3 applies it in its own process: ${why}`);
+    await host.note(leftToProcess(why));
     return answer({ kind: 'left', why });
   };
   if (host.runners.length === 0) return left('no runner here runs a patch unit');

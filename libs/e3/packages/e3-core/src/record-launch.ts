@@ -26,8 +26,15 @@
  * A write then takes what its delta left from one door whichever applied it
  * ({@link appliedDelta}).
  *
+ * Every runner that applies a delta in its program's launch says so the same
+ * way too: what its launch is given and tells ({@link launchMutation}), the
+ * line its log has of a delta it left ({@link leftToProcess}), and how the
+ * delta and what the patch wrote are stored together ({@link storedBeside}).
+ *
  * Portable: where the launch keeps its files is its host's
- * ({@link MutationFiles}).
+ * ({@link MutationFiles}): a directory on this machine for a local runner
+ * (`execution/mutation-launch.ts`), and memory for one whose units run in this
+ * process or a browser's workers (`execution/mutation-memory.ts`).
  *
  * @packageDocumentation
  */
@@ -48,7 +55,7 @@ import {
   type EastType,
 } from '@elaraai/east';
 import { RecordSummaryTotalsType } from '@elaraai/e3-types';
-import type { MutationApply, MutationTargets, MutationWritten } from './execution/interfaces.js';
+import type { MutationApply, MutationResult, MutationSpec, MutationTargets, MutationWritten, TaskResult } from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
 import { isIntegerChange, summaryFold } from './record-fold.js';
 import {
@@ -249,6 +256,94 @@ export async function routeMutation(
     },
     stored: answer,
   };
+}
+
+/**
+ * What a launch applies its program's delta to, and who hears how that ended:
+ * what a runner gives a mutation's execution, and no other.
+ */
+export interface MutationLaunch {
+  /** What the delta is applied to. */
+  readonly targets: MutationTargets;
+  /**
+   * Told how the delta was applied, once the execution is recorded a success.
+   *
+   * @param executionId - The execution whose delta it is
+   * @param apply - How it was applied
+   */
+  answered(executionId: string, apply: MutationApply): void;
+}
+
+/**
+ * What a launch came to: an execution that ended with its patch unit, or its
+ * answer, given by `store` once the patch has run. Where the delta was
+ * applied, that stores what the unit wrote.
+ */
+export type LaunchedPatch<E> = { readonly ended: E } | { readonly store: () => Promise<MutationApply> };
+
+/**
+ * Runs a mutation's program through a runner that applies what it emits in the
+ * same launch, and answers as `TaskRunner.executeMutation` does.
+ *
+ * @remarks
+ * The delta is left, with why, where the launch told nothing of it: its
+ * program did not succeed, its execution was served from the cache, or it ran
+ * where no launch applies a delta. What a launch told is taken by its
+ * execution, since a runner may run the program and then answer with an
+ * attempt it made elsewhere.
+ *
+ * @param spec - The program, its inputs, and what its delta is applied to
+ * @param execute - Executes the program, its launch given what to apply to and
+ *   whom to tell
+ * @returns The program's execution, and how its delta was applied
+ *
+ * @example
+ * ```ts
+ * executeMutation(storage, spec, options) {
+ *   return launchMutation(spec, (launch) => this.run(storage, spec.taskHash, spec.inputHashes, options, launch));
+ * }
+ * ```
+ */
+export async function launchMutation(spec: MutationSpec, execute: (launch: MutationLaunch) => Promise<TaskResult>): Promise<MutationResult> {
+  const applies = new Map<string, MutationApply>();
+  const execution = await execute({ targets: spec.targets, answered: (executionId, apply) => { applies.set(executionId, apply); } });
+  const why = execution.state !== 'success' ? 'its program did not succeed'
+    : execution.cached ? "its program's execution was served from the cache"
+      : 'its program ran where no launch applies what it emits';
+  return { execution, apply: applies.get(execution.executionId) ?? { kind: 'left', why } };
+}
+
+/**
+ * What an execution's log says where its launch left the delta.
+ *
+ * @param why - Why it did
+ * @returns The line
+ */
+export function leftToProcess(why: string): string {
+  return `the launch did not apply the delta, so e3 applies it in its own process: ${why}`;
+}
+
+/**
+ * Waits for an execution's output to be stored and, where it is a delta its
+ * launch applied, for what the patch wrote to be stored beside it.
+ *
+ * @remarks
+ * A failure of either is raised once both have settled, so neither is still at
+ * work on the launch's files after.
+ *
+ * @param storing - The output, being stored
+ * @param launched - What its launch came to, or `null` for an execution that
+ *   is no mutation's
+ * @returns The output's hash, and how the delta was applied
+ * @throws Whatever storing either throws: the output's first.
+ */
+export async function storedBeside(
+  storing: Promise<string>,
+  launched: { readonly store: () => Promise<MutationApply> } | null,
+): Promise<{ outputHash: string; applied: MutationApply | undefined }> {
+  const applying = launched?.store();
+  await Promise.allSettled([storing, applying]);
+  return { outputHash: await storing, applied: await applying };
 }
 
 /** The manifests a delta left of the targets it was applied to. */
