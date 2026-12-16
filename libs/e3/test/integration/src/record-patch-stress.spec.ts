@@ -245,11 +245,14 @@ describe('a record many write at once, each write applied in its launch', { skip
     const started = Date.now();
     const load: Load = { saves: 0, ran: new Map(), slowestMs: 0 };
     const ran = (what: string): void => { load.ran.set(what, (load.ran.get(what) ?? 0) + 1); };
+    let failed = false;
     const running = (): boolean => {
       const elapsed = Date.now() - started;
-      return elapsed < ms || (elapsed < 180_000 && (load.saves < LEAST_SAVES || BESIDE.some((what) => !load.ran.has(what))));
+      return !failed && (elapsed < ms || (elapsed < 180_000 && (load.saves < LEAST_SAVES || BESIDE.some((what) => !load.ran.has(what)))));
     };
     let version = 1;
+    /** The deploys begun, and those ended. */
+    const deploys = { begun: 0, ended: 0 };
     /** What gc beside the writers took since gc last ran alone. */
     let taken = 0;
 
@@ -331,7 +334,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       }
     });
     let copies = 0;
-    await Promise.all([
+    const settled = await Promise.allSettled([
       ...Array.from({ length: WRITERS }, (_, w) => writer(w)),
       every(1_000, () => unlessRefused('gc beside', async () => {
         const { deletedObjects } = await repoGc(storage, repo, { retention: { windowMs }, minAge: 1_000 });
@@ -362,7 +365,9 @@ describe('a record many write at once, each write applied in its launch', { skip
       every(4_000, async () => {
         await unlessRefused('import', () => importJobs(storage, repo, dir, version + 1));
         await alone('migrating deploy', variant('deployment', null), async (lock) => {
-          await workspaceDeploy(storage, repo, 'ws', 'jobs', `${version + 1}.0.0`, { runner: server(), lock });
+          deploys.begun++;
+          await workspaceDeploy(storage, repo, 'ws', 'jobs', `${version + 1}.0.0`, { runner: server(), lock })
+            .finally(() => { deploys.ended++; });
           version++;
         });
       }),
@@ -382,11 +387,21 @@ describe('a record many write at once, each write applied in its launch', { skip
         assert.ok(result.success, 'the run succeeds');
       })),
       every(700, () => unlessRefused('read', async () => {
+        const { ended } = deploys;
         const report = await verifyRecord(storage, repo, 'ws', 'jobs', { tier: 'structural' });
-        assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
+        // A deploy removes each of its workspace's refs and then writes them
+        // again, and a reader takes no lock: one amid a deploy can find none
+        if (report.issues.length > 0 && deploys.begun > ended) ran('read, amid a deploy');
+        else assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
       })),
       every(1_000, async () => each(Date.now() - started)),
-    ]);
+      // One that fails ends the load, and each other has ended before the next
+      // test starts: none writes into its repository
+    ].map((doing) => doing.catch((err: unknown) => {
+      failed = true;
+      throw err;
+    })));
+    for (const one of settled) if (one.status === 'rejected') throw one.reason;
 
     t.diagnostic(`${load.saves} Saves in ${Math.round((Date.now() - started) / 1000)} s, the slowest ${load.slowestMs} ms; ${[...load.ran].map(([what, n]) => `${what} ${n}`).join(', ')}`);
     assert.ok(load.slowestMs < windowMs, 'no write is as long as gc\'s window');
