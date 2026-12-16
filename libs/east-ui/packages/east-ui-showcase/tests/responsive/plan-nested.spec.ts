@@ -472,11 +472,11 @@ function defineChecks(theme: "light" | "dark", tag: "@desktop" | "@mobile"): voi
         await expect(kind(WORKS)).toHaveAttribute(kindOf, "span");
         const before = await inView(entry, narrow);
         expect(Object.keys(before.rows).length).toBeGreaterThan(1);
-        // The works' cells read so far: once the page has heard the works move (`SHOWCASE_POLL_MS`), it reads them again.
+        // The works' cells read so far: once the page has heard the works move, up to 5 s on (`mutateE3`), it reads them again.
         const cellReads = async () => (await e3Requests(page)).filter((r) => r.dataset === WORKS_RECORD && (r.kind === "find" || r.kind === "runs")).length;
         const readBefore = await cellReads();
         await crowd(page);
-        await expect.poll(cellReads).toBeGreaterThan(readBefore);
+        await expect.poll(cellReads, { timeout: 15_000 }).toBeGreaterThan(readBefore);
         // Every row in view read again: the page at rest once none is still reading its cells.
         await settled(page, { reading: true });
         // At a week, every works row in view shades, each at its place and its height…
