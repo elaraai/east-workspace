@@ -1,0 +1,484 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Licensed under BSL 1.1. See LICENSE for details.
+ */
+
+/**
+ * A record written by many at once, each write applied in its launch by a
+ * real east-c over a repository on disk (#1990, D1 to D4).
+ *
+ * - **Many writers** (D1): 2 to 64 at once, on keys of their own and on one
+ *   key, some of them `e3 mutate` processes. Every write acknowledged is in the
+ *   commit chain once, and the chain made again one write at a time, each
+ *   applied by the process and not by its launch, comes to the same state at
+ *   every commit.
+ * - **Beside everything else** (D2): gc of either kind, reindexes, compactions,
+ *   migrating deploys, copies, backups and dataflow runs. Each writer keeps to
+ *   keys of its own, so what the record must hold is known whatever ran beside
+ *   it: every write acknowledged, and one Save of them all comes to the same
+ *   state, by its hash.
+ * - **Stopped** (D3): an abort at every call a launch makes of the store, and a
+ *   limit, a budget and an abort that end while the patch unit runs.
+ * - **A soak** (D4): D2's load for `E3_TEST_SOAK_MINUTES` minutes, the host
+ *   held to what it used once the load had settled.
+ */
+
+import { describe, it, beforeEach, afterEach, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { IntegerType, StringType, encodeBeast2For, printFor, variant } from '@elaraai/east';
+import {
+  LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, WorkspaceLockError,
+  decodeMutationArgs, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
+  verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport,
+  type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
+} from '@elaraai/e3-core';
+import { alive, createTestDir, exitsWithin, processTree, removeTestDir, runE3Command } from './helpers.js';
+import { eastCIn, firstJobs, importJobs, jobId, jobOf, jobsOf, noEastC, patchOf, pidTo, stateOf, type Job, type Jobs } from './record-jobs.js';
+
+const SOAK_MINUTES = Number(process.env.E3_TEST_SOAK_MINUTES ?? 0);
+
+const encodeId = encodeBeast2For(StringType);
+const encodeInteger = encodeBeast2For(IntegerType);
+const printId = printFor(StringType);
+
+describe('a record many write at once, each write applied in its launch', { skip: noEastC }, () => {
+  let dir: string;
+  let repo: string;
+  let storage: LocalStorage;
+
+  beforeEach(async () => {
+    dir = createTestDir();
+    repo = join(dir, 'repo');
+    mkdirSync(dir, { recursive: true });
+    assert.ok(repoInit(repo).success);
+    storage = new LocalStorage();
+    launched = { answered: 0, left: [] };
+    await importJobs(storage, repo, dir, 1);
+  });
+  afterEach(() => {
+    removeTestDir(dir);
+  });
+
+  /** A workspace whose record holds these jobs, written by one Save. */
+  async function workspaceOf(workspace: string, jobs: Jobs, version = 1): Promise<void> {
+    await workspaceCreate(storage, repo, workspace);
+    await workspaceDeploy(storage, repo, workspace, 'jobs', `${version}.0.0`, { runner: new LocalTaskRunner(repo) });
+    committed(await mutate(workspace, 'patch', [patchOf(jobsOf([]), jobs)]));
+  }
+
+  /** How many launches applied or refused their delta, and why each other left
+   *  it to the process. */
+  let launched: { answered: number; left: string[] };
+
+  /** A server's runner, which tells `launched` of each launch. */
+  function server(): TaskRunner {
+    const runner = new LocalTaskRunner(repo);
+    const executeMutation: LocalTaskRunner['executeMutation'] = async (...args) => {
+      const result = await runner.executeMutation(...args);
+      if (result.apply.kind === 'left') launched.left.push(result.apply.why);
+      else launched.answered++;
+      return result;
+    };
+    return Object.create(runner, { executeMutation: { value: executeMutation } }) as TaskRunner;
+  }
+
+  /** Asserts the writes were applied in their launches: none was left to the
+   *  process but by a program the cache answered for, which launches nothing. */
+  function assertLaunched(t: TestContext, atLeast: number): void {
+    t.diagnostic(`${launched.answered} launches answered for their delta, ${launched.left.length} were served from the cache`);
+    assert.deepEqual(launched.left.filter((why) => why !== "its program's execution was served from the cache"), []);
+    assert.ok(launched.answered >= atLeast, `${launched.answered} launches, of at least ${atLeast}`);
+  }
+
+  const mutate = (
+    workspace: string, mutation: 'patch' | 'add', args: Uint8Array[], options: Partial<RecordMutateOptions> = {},
+    on: StorageBackend = storage, runner: TaskRunner = server(),
+  ): Promise<MutationOutcome> => recordMutate(on, runner, repo, workspace, 'jobs', mutation, args, { actor: 'stress', maxRetryMs: 300_000, ...options });
+
+  function committed(outcome: MutationOutcome): Extract<MutationOutcome, { kind: 'committed' }> {
+    assert.ok(outcome.kind === 'committed', JSON.stringify(outcome));
+    return outcome;
+  }
+
+  /** Asserts each index of a workspace's record is what a rebuild holds. */
+  async function assertWhole(workspace: string): Promise<void> {
+    const report = await verifyRecord(storage, repo, workspace, 'jobs', { tier: 'equivalence' });
+    assert.deepEqual(report.issues.map((issue) => issue.message), [], `${workspace}: each index is what a rebuild holds`);
+  }
+
+  /** The directories launches run in, which a launch that ended leaves none of. */
+  const scratch = (): string[] => {
+    const root = join(repo, 'tmp', 'scratch');
+    return existsSync(root) ? readdirSync(root) : [];
+  };
+
+  for (const writers of [2, 8, 32, 64]) {
+    it(`holds each write of ${writers} writers once, its commits made again one at a time coming to the same states`, async (t) => {
+      await workspaceOf('ws', firstJobs(2_000));
+      const seeded = (await recordHistory(storage, repo, 'ws', 'jobs')).length;
+      const started = Date.now();
+
+      const acknowledged: string[] = [];
+      /** The commit each rollback went back to, by its own. */
+      const rolledBack = new Map<string, string>();
+      let added = 0;
+      const stale: MutationOutcome[] = [];
+      const contended = patchOf(jobsOf([[jobId(1), jobOf(1, 0)]]), jobsOf([[jobId(1), jobOf(1, 1)]]));
+      await Promise.all([
+        ...Array.from({ length: writers }, async (_, w) => {
+          // Two servers, each with its own hold on the repository
+          const on = w % 2 === 0 ? storage : new LocalStorage();
+          const runner = server();
+          const own = 2 + w;
+          // A row of its own changed and another made, and one more on a row
+          // every writer counts on: one of the two where many write, since
+          // each commit has every other launch in flight run again
+          if (writers <= 8 || w % 4 < 2) {
+            acknowledged.push(committed(await mutate('ws', 'patch',
+              [patchOf(jobsOf([[jobId(own), jobOf(own, 0)]]), jobsOf([[jobId(own), jobOf(own, 1 + w)], [`w-${jobId(w)}`, jobOf(w, 0)]]))], {}, on, runner)).commitHash);
+          }
+          if (writers <= 8 || w % 4 >= 2) {
+            acknowledged.push(committed(await mutate('ws', 'add', [encodeId(jobId(0)), encodeInteger(1n)], {}, on, runner)).commitHash);
+            added++;
+          }
+        }),
+        // Others change one row from what it was before any of them did
+        ...Array.from({ length: Math.min(writers, 16) }, async () => {
+          stale.push(await mutate('ws', 'patch', [contended]));
+        }),
+        // Some are processes of their own
+        ...(writers === 32 ? Array.from({ length: 4 }, async () => {
+          const ran = await runE3Command(['mutate', repo, 'jobs.add', printId(jobId(0)), '1', '-w', 'ws'], dir);
+          if (ran.exitCode === 0) added++;
+        }) : []),
+      ]);
+
+      const landed = stale.filter((outcome) => outcome.kind === 'committed');
+      assert.equal(landed.length, 1, 'of the changes made to one row as it was, one lands');
+      for (const outcome of stale) {
+        if (outcome.kind === 'committed') acknowledged.push(outcome.commitHash);
+        else assert.ok(outcome.kind === 'conflict' && outcome.detail?.includes(jobId(1)), `the others conflict, naming the row: ${JSON.stringify(outcome)}`);
+      }
+
+      // Once every write has ended: a reindex, a rollback past one write, and a write over it
+      await recordReindex(storage, new LocalTaskRunner(repo), repo, 'ws', 'jobs', { actor: 'stress' });
+      const target = (await recordHistory(storage, repo, 'ws', 'jobs', { limit: 4 }))[3]!.hash;
+      const rollback = committed(await recordSystemCommit(storage, new LocalTaskRunner(repo), repo, 'ws', 'jobs', { name: '$rollback', target: { commit: target }, actor: 'stress' }));
+      rolledBack.set(rollback.commitHash, target);
+      acknowledged.push(committed(await mutate('ws', 'add', [encodeId(jobId(2)), encodeInteger(5n)])).commitHash);
+
+      const history = (await recordHistory(storage, repo, 'ws', 'jobs')).reverse();
+      const written = history.slice(seeded).filter(({ commit }) => !commit.mutation.startsWith('$'));
+      const hashes = written.map(({ hash }) => hash);
+      assert.equal(new Set(hashes).size, hashes.length);
+      for (const hash of acknowledged) assert.equal(hashes.filter((held) => held === hash).length, 1, 'a write acknowledged is in the chain once');
+      assert.equal(written.filter(({ commit }) => commit.mutation === 'add').length, added + 1, 'and no write is that was not');
+      assertLaunched(t, acknowledged.length);
+
+      // The process applies each, not its launch
+      const inProcess = Object.create(new LocalTaskRunner(repo), { executeMutation: { value: undefined } }) as TaskRunner;
+      await workspaceCreate(storage, repo, 'control');
+      await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: inProcess });
+      const again = new Map<string, string>();
+      let state = await stateOf(storage, repo, 'control');
+      for (const { hash, commit } of history) {
+        if (commit.mutation === '$init') {
+          again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs')).at(-1)!.hash);
+        } else if (commit.mutation === '$rollback') {
+          const outcome = committed(await recordSystemCommit(storage, inProcess, repo, 'control', 'jobs',
+            { name: '$rollback', target: { commit: again.get(rolledBack.get(hash)!)! }, actor: 'stress' }));
+          again.set(hash, outcome.commitHash);
+          state = outcome.stateHash;
+        } else if (!commit.mutation.startsWith('$')) {
+          assert.ok(commit.args.type === 'some');
+          const args = decodeMutationArgs(await storage.objects.read(repo, commit.args.value));
+          const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, inProcess));
+          again.set(hash, outcome.commitHash);
+          state = outcome.stateHash;
+        }
+        // A deploy's and a reindex's commits leave the state as it was: a
+        // maintained index is a rebuild's, byte for byte
+        if (!again.has(hash)) again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs', { limit: 1 }))[0]!.hash);
+        if (!['$init', '$deploy'].includes(commit.mutation)) assert.equal(commit.state, state, `${commit.mutation} ${hash}`);
+      }
+      await assertWhole('ws');
+      assert.deepEqual(scratch(), []);
+      t.diagnostic(`${written.length} writes landed, ${stale.length - 1} conflicted, in ${((Date.now() - started) / 1000).toFixed(1)} s, their replay included`);
+    });
+  }
+
+  /** What a load beside everything else did. */
+  interface Load { saves: number; ran: Map<string, number>; slowestMs: number }
+
+  /**
+   * Writes the record from six writers for `ms`, beside everything else a
+   * repository has running, and asserts what it then holds.
+   *
+   * @param each - Called about once a second, with how long the load has run
+   */
+  async function loadBeside(t: TestContext, ms: number, each: (elapsed: number) => void = () => {}): Promise<Load> {
+    const WRITERS = 6;
+    const ROWS = 3_000;
+    // No object a write stores is left unnamed for as long
+    const windowMs = 15_000;
+    await workspaceOf('ws', firstJobs(ROWS));
+    const started = Date.now();
+    const running = (): boolean => Date.now() - started < ms;
+    const load: Load = { saves: 0, ran: new Map(), slowestMs: 0 };
+    const ran = (what: string): void => { load.ran.set(what, (load.ran.get(what) ?? 0) + 1); };
+    let version = 1;
+
+    // gc that holds the repository still runs once nothing else does: it asks
+    // for a pause, and what starts again finds it held
+    let pausing = false;
+    let working = 0;
+    async function work<T>(fn: () => Promise<T>): Promise<T> {
+      while (pausing) await delay(5);
+      working++;
+      try {
+        return await fn();
+      } finally {
+        working--;
+      }
+    }
+    /** Whether something else held the repository or the workspace: what was asked for did not run. */
+    const refused = (err: unknown): boolean => err instanceof WorkspaceLockError || err instanceof RepositoryBusyError
+      || (err instanceof Error && /holds this repository/.test(err.message));
+    async function unlessRefused(what: string, fn: () => Promise<unknown>): Promise<void> {
+      try {
+        await work(fn);
+        ran(what);
+      } catch (err) {
+        if (!refused(err)) throw err;
+        ran(`${what}, refused`);
+      }
+    }
+
+    const models = Array.from({ length: WRITERS }, (_, w) =>
+      jobsOf([...firstJobs(ROWS)].filter((_, i) => i % WRITERS === w)));
+    const writer = async (w: number): Promise<void> => {
+      const on = w % 2 === 0 ? storage : new LocalStorage();
+      const runner = server();
+      for (let save = 1; running(); save++) {
+        // Its own jobs, which lie among every other writer's: some changed, some gone, some back
+        const next = jobsOf(models[w]!);
+        const some = 1 + Math.floor(Math.random() ** 3 * 120);
+        for (let n = 0; n < some; n++) {
+          const i = w + WRITERS * Math.floor(Math.random() * (ROWS / WRITERS));
+          if (Math.random() < 0.2) next.delete(jobId(i));
+          else next.set(jobId(i), jobOf(i, save));
+        }
+        const patch = patchOf(models[w]!, next);
+        for (;;) {
+          const began = Date.now();
+          try {
+            committed(await work(() => mutate('ws', 'patch', [patch], { idempotencyKey: `${w}-${save}` }, on, runner)));
+            load.slowestMs = Math.max(load.slowestMs, Date.now() - began);
+            break;
+          } catch (err) {
+            if (!refused(err)) throw err;
+            ran('a Save, refused');
+            await delay(5 + Math.random() * 20);
+          }
+        }
+        models[w] = next;
+        load.saves++;
+        await delay(Math.random() * 30);
+      }
+    };
+
+    const every = async (pause: number, fn: () => Promise<void>): Promise<void> => {
+      while (running()) {
+        await delay(pause * (0.5 + Math.random()));
+        if (running()) await fn();
+      }
+    };
+    /** Does what holds the workspace alone, once its turn at it comes: no new
+     *  write starts meanwhile. */
+    const alone = (what: string, operation: LockOperation, fn: (lock: LockHandle) => Promise<unknown>): Promise<void> => unlessRefused(what, async () => {
+      const lock = await storage.locks.acquire(repo, 'ws', operation, { wait: true, timeout: 20_000 });
+      if (lock === null) throw new WorkspaceLockError('ws');
+      try {
+        await fn(lock);
+      } finally {
+        await lock.release();
+      }
+    });
+    let copies = 0;
+    await Promise.all([
+      ...Array.from({ length: WRITERS }, (_, w) => writer(w)),
+      every(1_000, () => unlessRefused('gc beside', () => repoGc(storage, repo, { retention: { windowMs }, minAge: 1_000 }))),
+      every(5_000, async () => {
+        pausing = true;
+        while (working > 0) await delay(2);
+        const sweeping = repoGc(storage, repo, { minAge: 0 });
+        await delay(5);
+        pausing = false;
+        await sweeping;
+        ran('gc alone');
+      }),
+      every(1_500, () => unlessRefused('reindex', async () => {
+        const outcome = await recordReindex(storage, server(), repo, 'ws', 'jobs', { actor: 'stress' });
+        assert.ok(outcome.kind === 'committed' || outcome.kind === 'conflict', JSON.stringify(outcome));
+      })),
+      every(2_500, () => unlessRefused('compact', async () => {
+        const outcome = await recordCompact(storage, repo, 'ws', 'jobs', { actor: 'stress' });
+        assert.ok(outcome.kind === 'committed' || outcome.kind === 'conflict', JSON.stringify(outcome));
+      })),
+      every(4_000, async () => {
+        await unlessRefused('import', () => importJobs(storage, repo, dir, version + 1));
+        await alone('migrating deploy', variant('deployment', null), async (lock) => {
+          await workspaceDeploy(storage, repo, 'ws', 'jobs', `${version + 1}.0.0`, { runner: server(), lock });
+          version++;
+        });
+      }),
+      every(3_000, () => unlessRefused('copy', async () => {
+        const name = `copy-${copies++ % 3}`;
+        await workspaceCopy(storage, repo, 'ws', name, { allowActiveDataflow: true });
+        await assertWhole(name);
+      })),
+      every(4_000, () => alone('backup', variant('export', null), async (lock) => {
+        const zip = join(dir, 'backup.zip');
+        await workspaceExport(storage, repo, 'ws', zip, 'backup', '1.0.0', { lock });
+        rmSync(zip);
+      })),
+      every(2_000, () => unlessRefused('dataflow', async () => {
+        const orchestrator = new LocalOrchestrator(storage.runStates(repo));
+        const result = await orchestrator.wait(await orchestrator.start(storage, repo, 'ws', { runner: server() }));
+        assert.ok(result.success, 'the run succeeds');
+      })),
+      every(700, () => unlessRefused('read', async () => {
+        const report = await verifyRecord(storage, repo, 'ws', 'jobs', { tier: 'structural' });
+        assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
+      })),
+      every(1_000, async () => each(Date.now() - started)),
+    ]);
+
+    t.diagnostic(`${load.saves} Saves in ${Math.round((Date.now() - started) / 1000)} s, the slowest ${load.slowestMs} ms; ${[...load.ran].map(([what, n]) => `${what} ${n}`).join(', ')}`);
+    assert.ok(load.slowestMs < windowMs, 'no write is as long as gc\'s window');
+    assertLaunched(t, load.saves);
+
+    const held = jobsOf(models.flatMap((model): [string, Job][] => [...model]));
+    await workspaceOf('control', held, version);
+    assert.equal(await stateOf(storage, repo, 'ws'), await stateOf(storage, repo, 'control'), 'the record holds each write acknowledged, and nothing else, to the bytes one Save of them all leaves');
+    await assertWhole('ws');
+    assert.deepEqual(scratch(), [], 'no launch leaves its directory');
+    await repoGc(storage, repo, { minAge: 0 });
+    assert.equal((await repoGc(storage, repo, { minAge: 0 })).deletedObjects, 0, 'one sweep takes every object no state names');
+    await assertWhole('ws');
+    return load;
+  }
+
+  it('holds every write acknowledged beside gc, reindexes, compactions, deploys, copies, backups and dataflow runs', async (t) => {
+    const { saves, ran } = await loadBeside(t, 25_000);
+    assert.ok(saves > 50, `${saves} Saves`);
+    for (const what of ['gc beside', 'gc alone', 'reindex', 'compact', 'migrating deploy', 'copy', 'backup', 'dataflow', 'read']) {
+      assert.ok((ran.get(what) ?? 0) > 0, `${what} ran beside the writers`);
+    }
+  });
+
+  it('stops where it is aborted, at any call it makes of the store, and commits or leaves the record as it was', async (t) => {
+    let rows = firstJobs(3_000);
+    await workspaceOf('ws', rows);
+    await workspaceOf('control', rows);
+    let aborted = 0;
+    let at = 1;
+    for (; ; at++) {
+      const next = jobsOf(rows);
+      for (let i = at % 10; i < 3_000; i += 10) next.set(jobId(i), jobOf(i, at));
+      const patch = patchOf(rows, next);
+      const was = await stateOf(storage, repo, 'ws');
+      const aborting = new AbortController();
+      const reached = { calls: 0 };
+      const outcome = await mutate('ws', 'patch', [patch], { signal: aborting.signal, idempotencyKey: `${at}` },
+        atCall(storage, reached, at, () => aborting.abort()));
+      const now = await stateOf(storage, repo, 'ws');
+      // After, since a launch made before is one the cache answers here
+      const wanted = committed(await mutate('control', 'patch', [patch])).stateHash;
+      if (outcome.kind === 'committed') {
+        assert.equal(now, wanted, `call ${at}: committed, and the record is as the write leaves it`);
+      } else {
+        assert.ok(outcome.kind === 'failed' && outcome.stderr === 'aborted', `call ${at}: ${JSON.stringify(outcome)}`);
+        assert.equal(now, was, `call ${at}: aborted, and the record is as it was`);
+        aborted++;
+      }
+      assert.deepEqual(scratch(), [], `call ${at}: the launch's directory is gone`);
+      assert.equal(committed(await mutate('ws', 'patch', [patch], { idempotencyKey: `${at}` })).stateHash, wanted, `call ${at}: made again, it lands once`);
+      rows = next;
+      if (reached.calls < at) break;
+    }
+    t.diagnostic(`${at - 1} calls, the write aborted at ${aborted} of them`);
+    assert.ok(aborted > 10, 'an abort stops most of them');
+    await repoGc(storage, repo, { minAge: 0 });
+    await assertWhole('ws');
+  });
+
+  it('commits nothing once its limit, its budget or its caller ends it in the patch unit', async () => {
+    const rows = firstJobs(3_000);
+    await workspaceOf('ws', rows);
+    const was = await stateOf(storage, repo, 'ws');
+    const patching = join(dir, 'patching');
+    const next = jobsOf(rows);
+    next.set(jobId(5), jobOf(5, 9));
+    const patch = patchOf(rows, next);
+    for (const [name, options, ends] of [
+      ['its limit', { limits: { timeoutMs: 2_000, maxLogBytes: 4_096 } }, (outcome) => outcome.kind === 'timed_out' && outcome.ms === 2_000],
+      ['its budget', { budgetMs: 2_000 }, (outcome) => outcome.kind === 'timed_out' && outcome.ms <= 2_000],
+      ['its caller', { signal: AbortSignal.timeout(6_000) }, (outcome) => outcome.kind === 'failed' && outcome.stderr === 'aborted'],
+    ] as [string, Partial<RecordMutateOptions>, (outcome: MutationOutcome) => boolean][]) {
+      eastCIn(dir, `${pidTo(patching)}; sleep 60`);
+      const outcome = await mutate('ws', 'patch', [patch], options);
+      assert.ok(ends(outcome), `${name}: ${JSON.stringify(outcome)}`);
+      assert.ok(existsSync(patching), `${name}: it ended in the patch unit`);
+      assert.ok(await exitsWithin(Number(readFileSync(patching, 'utf8')), 10_000), `${name}: the runner is gone`);
+      rmSync(patching);
+      assert.equal(await stateOf(storage, repo, 'ws'), was, `${name}: the record is as it was`);
+      assert.deepEqual(scratch(), [], `${name}: the launch's directory is gone`);
+    }
+    eastCIn(dir, ':');
+    const outcome = committed(await mutate('ws', 'patch', [patch]));
+    assert.equal(outcome.stateHash, await stateOf(storage, repo, 'ws'));
+    await assertWhole('ws');
+  });
+
+  it('uses no more of its host as it goes on', { skip: SOAK_MINUTES > 0 ? false : 'E3_TEST_SOAK_MINUTES is not set' }, async (t) => {
+    const openFiles = (): number => existsSync('/proc/self/fd') ? readdirSync('/proc/self/fd').length : 0;
+    const samples: { at: number; rss: number; files: number }[] = [];
+    await loadBeside(t, SOAK_MINUTES * 60_000, (at) => samples.push({ at, rss: process.memoryUsage().rss, files: openFiles() }));
+    const median = (of: number[]): number => of.sort((a, b) => a - b)[of.length >> 1]!;
+    const quarter = (n: number): typeof samples => samples.slice(Math.floor((samples.length * n) / 4), Math.floor((samples.length * (n + 1)) / 4));
+    const [settled, last] = [quarter(1), quarter(3)];
+    const mib = (bytes: number): number => Math.round(bytes / 1024 ** 2);
+    const [before, after] = [median(settled.map(({ rss }) => rss)), median(last.map(({ rss }) => rss))];
+    const [files, filesAfter] = [median(settled.map((sample) => sample.files)), median(last.map((sample) => sample.files))];
+    t.diagnostic(`memory ${mib(before)} then ${mib(after)} MiB, open files ${files} then ${filesAfter}, over ${samples.length} samples`);
+    assert.ok(after < before * 1.5 + 100 * 1024 ** 2, 'its memory does not grow');
+    assert.ok(filesAfter <= files + 20, 'nor its open files');
+    assert.equal(await sweepScratchDirs(repo), 0);
+    assert.deepEqual(processTree(process.pid).slice(1).filter(alive), [], 'and no process of it is left');
+  });
+});
+
+/** A store that tells of one call made of its objects, refs, logs or datasets,
+ *  by its number from 1, before it is made, and counts them. */
+function atCall(storage: StorageBackend, reached: { calls: number }, at: number, tell: () => void): StorageBackend {
+  const counting = <T extends object>(store: T): T => new Proxy(store, {
+    get(target, property) {
+      const member = Reflect.get(target, property) as unknown;
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]): unknown => {
+        if (++reached.calls === at) tell();
+        return Reflect.apply(member, target, args) as unknown;
+      };
+    },
+  });
+  return Object.create(storage, {
+    objects: { value: counting(storage.objects) },
+    refs: { value: counting(storage.refs) },
+    logs: { value: counting(storage.logs) },
+    datasets: { value: counting(storage.datasets) },
+  }) as StorageBackend;
+}

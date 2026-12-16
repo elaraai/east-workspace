@@ -19,46 +19,20 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  DateTimeType, DictType, OptionType, PatchType, SortedMap, StringType, StructType, compareFor, diffFor, encodeBeast2For, some, type ValueTypeOf,
-} from '@elaraai/east';
-import e3 from '@elaraai/e3';
-import {
-  LocalStorage, LocalTaskRunner, packageImport, recordMutate, repoGc, repoInit, sweepScratchDirs, verifyRecord, workspaceCreate, workspaceDeploy,
+  LocalStorage, LocalTaskRunner, recordMutate, repoGc, repoInit, sweepScratchDirs, verifyRecord, workspaceCreate, workspaceDeploy,
   type MutationOutcome,
 } from '@elaraai/e3-core';
 import { alive, createTestDir, exitsWithin, removeTestDir, spawnE3Command } from './helpers.js';
-
-const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
-const JobsType = DictType(StringType, JobType);
-type Jobs = ValueTypeOf<typeof JobsType>;
-const jobs = e3.record('jobs', JobsType, {
-  initial: new SortedMap([], compareFor(StringType)),
-  indexes: (index) => ({
-    by_press: index.on(['press']),
-    press_load: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'day' }),
-  }),
-  mutations: (mutation) => ({ patch: mutation.patch() }),
-});
+import { eastCIn, firstJobs, importJobs, jobId, jobOf, jobsOf, noEastC, patchOf, pidTo, stateOf, type Jobs } from './record-jobs.js';
 
 const ROWS = 20_000;
 const KILLS = 10;
 
-const jobId = (i: number): string => `j-${String(i).padStart(6, '0')}`;
-function jobOf(i: number, save: number): ValueTypeOf<typeof JobType> {
-  const start = Date.UTC(2026, 0, 1 + (i % 28), i % 24);
-  return { press: `P${(i + 7 * save) % 400}`, start: some(new Date(start)), end: some(new Date(start + (1 + (i % 40)) * 3_600_000)) };
-}
-
-const onPath = spawnSync('east-c', ['version'], { stdio: 'ignore' }).status === 0;
-
-describe('a Save whose processes are killed in its patch unit', {
-  skip: process.platform === 'win32' ? 'the runner here is started by a POSIX shell script' : onPath ? false : 'no east-c on PATH',
-}, () => {
+describe('a Save whose processes are killed in its patch unit', { skip: noEastC }, () => {
   let dir: string;
   let repo: string;
   let storage: LocalStorage;
@@ -70,29 +44,16 @@ describe('a Save whose processes are killed in its patch unit', {
     dir = createTestDir();
     repo = join(dir, 'repo');
     patching = join(dir, 'patching');
-    mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true });
+    mkdirSync(dir, { recursive: true });
     assert.ok(repoInit(repo).success);
     storage = new LocalStorage();
-    // Found ahead of any other: the real east-c, in whose process it says that
-    // a patch unit starts
-    const eastC = execFileSync('sh', ['-c', 'command -v east-c'], { encoding: 'utf8' }).trim();
-    writeFileSync(join(dir, 'node_modules', '.bin', 'east-c'), [
-      '#!/bin/sh',
-      'case "$*" in',
-      `  *patch-unit.beast2*) echo $$ > ${JSON.stringify(`${patching}.new`)} && mv ${JSON.stringify(`${patching}.new`)} ${JSON.stringify(patching)} ;;`,
-      'esac',
-      `exec ${JSON.stringify(eastC)} "$@"`,
-      '',
-    ].join('\n'), { mode: 0o755 });
-
-    const zip = join(dir, 'kill.zip');
-    await e3.export(e3.package('kill', '1.0.0', jobs), zip);
-    await packageImport(storage, repo, zip);
-    rows = new SortedMap(Array.from({ length: ROWS }, (_, i) => [jobId(i), jobOf(i, 0)] as [string, ValueTypeOf<typeof JobType>]), compareFor(StringType));
+    eastCIn(dir, pidTo(patching));
+    await importJobs(storage, repo, dir, 1);
+    rows = firstJobs(ROWS);
     for (const workspace of ['ws', 'control']) {
       await workspaceCreate(storage, repo, workspace);
-      await workspaceDeploy(storage, repo, workspace, 'kill', '1.0.0', { runner: new LocalTaskRunner(repo) });
-      assert.equal((await save(workspace, patchOf(new SortedMap([], compareFor(StringType)), rows))).kind, 'committed');
+      await workspaceDeploy(storage, repo, workspace, 'jobs', '1.0.0', { runner: new LocalTaskRunner(repo) });
+      assert.equal((await save(workspace, patchOf(jobsOf([]), rows))).kind, 'committed');
     }
     rmSync(patching, { force: true });
   });
@@ -100,20 +61,13 @@ describe('a Save whose processes are killed in its patch unit', {
     removeTestDir(dir);
   });
 
-  const patchOf = (from: Jobs, to: Jobs): Uint8Array => encodeBeast2For(PatchType(JobsType))(diffFor(JobsType)(from, to));
-  const save = (workspace: string, patch: Uint8Array, runner = new LocalTaskRunner(repo)): Promise<MutationOutcome> =>
-    recordMutate(storage, runner, repo, workspace, 'jobs', 'patch', [patch], { actor: 'kill', maxAttempts: 1 });
-
-  async function stateOf(workspace: string): Promise<string> {
-    const ref = await storage.datasets.read(repo, workspace, 'records/jobs');
-    assert.ok(ref?.type === 'value');
-    return ref.value.hash;
-  }
+  const save = (workspace: string, patch: Uint8Array): Promise<MutationOutcome> =>
+    recordMutate(storage, new LocalTaskRunner(repo), repo, workspace, 'jobs', 'patch', [patch], { actor: 'kill', maxAttempts: 1 });
 
   /** The Save numbered `n`: a row in ten moved to another press, so every
    *  segment of each collection is written again. */
   function nextSave(n: number): { patch: Uint8Array; next: Jobs } {
-    const next = new SortedMap(rows, compareFor(StringType));
+    const next = jobsOf(rows);
     for (let i = n % 10; i < ROWS; i += 10) next.set(jobId(i), jobOf(i, n));
     return { patch: patchOf(rows, next), next };
   }
@@ -194,7 +148,7 @@ describe('a Save whose processes are killed in its patch unit', {
       const { patch, next } = nextSave(k + 2);
       const file = join(dir, `save-${k}.beast2`);
       writeFileSync(file, patch);
-      const was = await stateOf('ws');
+      const was = await stateOf(storage, repo, 'ws');
       const proc = spawnE3Command(['mutate', repo, 'jobs.patch', file, '-w', 'ws'], dir);
       try {
         const runner = await patchStarts();
@@ -207,7 +161,7 @@ describe('a Save whose processes are killed in its patch unit', {
         killed(proc.pid);
       }
 
-      const now = await stateOf('ws');
+      const now = await stateOf(storage, repo, 'ws');
       const wanted = await save('control', patch);
       assert.ok(wanted.kind === 'committed');
       const again = await save('ws', patch);
@@ -218,7 +172,7 @@ describe('a Save whose processes are killed in its patch unit', {
         assert.equal(now, wanted.stateHash, 'the record is as the write leaves it, if not as it was');
         assert.equal(again.kind, 'conflict', 'a write that landed is not made twice');
       }
-      assert.equal(await stateOf('ws'), wanted.stateHash, 'the record comes to the bytes of a Save with nothing killed');
+      assert.equal(await stateOf(storage, repo, 'ws'), wanted.stateHash, 'the record comes to the bytes of a Save with nothing killed');
       rows = next;
       rmSync(patching, { force: true });
     }
