@@ -17,7 +17,9 @@
  *   migrating deploys, copies, backups and dataflow runs. Each writer keeps to
  *   keys of its own, so what the record must hold is known whatever ran beside
  *   it: every write acknowledged, and one Save of them all comes to the same
- *   state, by its hash.
+ *   state, by its hash. A rollback undoes writes of every writer, so it has a
+ *   load of its own, proved as D1's is: its chain is made again one commit at
+ *   a time.
  * - **Stopped** (D3): an abort at every call a launch makes of the store, and a
  *   limit, a budget and an abort that end while the patch unit runs.
  * - **A soak** (D4): D2's load for `E3_TEST_SOAK_MINUTES` minutes, the host
@@ -33,7 +35,7 @@ import { IntegerType, StringType, encodeBeast2For, printFor, variant } from '@el
 import {
   LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, WorkspaceLockError,
   decodeMutationArgs, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
-  verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport,
+  verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport, workspaceGetDataset,
   type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
 import { alive, createTestDir, exitsWithin, processTree, removeTestDir, runE3Command } from './helpers.js';
@@ -51,6 +53,9 @@ const BESIDE = [
 ];
 /** The Saves a load makes at least. */
 const LEAST_SAVES = 50;
+/** How long gc beside the writers leaves an object nothing names: longer than
+ *  any write leaves one it has stored. */
+const GC_WINDOW_MS = 15_000 * SLOWER;
 
 const encodeId = encodeBeast2For(StringType);
 const encodeInteger = encodeBeast2For(IntegerType);
@@ -121,6 +126,68 @@ describe('a record many write at once, each write applied in its launch', { skip
     assert.deepEqual(report.issues.map((issue) => issue.message), [], `${workspace}: each index is what a rebuild holds`);
   }
 
+  /**
+   * Makes a workspace's commits again in another, one at a time and each
+   * applied by the process, not by its launch, and asserts each comes to the
+   * state the workspace's came to.
+   *
+   * @param workspace - The workspace, which nothing writes any more, its chain
+   *   whole
+   * @param rolledBack - The commit each rollback in it went back to, by its own
+   */
+  async function assertReplays(workspace: string, rolledBack: ReadonlyMap<string, string>): Promise<void> {
+    // The process applies each, not its launch
+    const inProcess = Object.create(new LocalTaskRunner(repo), { executeMutation: { value: undefined } }) as TaskRunner;
+    await workspaceCreate(storage, repo, 'control');
+    await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: inProcess });
+    const again = new Map<string, string>();
+    let state = await stateOf(storage, repo, 'control');
+    const history = (await recordHistory(storage, repo, workspace, 'jobs')).reverse();
+    const states = new Map(history.map(({ hash, commit }) => [hash, commit.state]));
+    for (const { hash, commit } of history) {
+      if (commit.mutation === '$init') {
+        again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs')).at(-1)!.hash);
+      } else if (commit.mutation === '$rollback') {
+        const target = rolledBack.get(hash)!;
+        assert.equal(commit.state, states.get(target), `$rollback ${hash}: the record is as it was at ${target}`);
+        const outcome = committed(await recordSystemCommit(storage, inProcess, repo, 'control', 'jobs',
+          { name: '$rollback', target: { commit: again.get(target)! }, actor: 'stress' }));
+        again.set(hash, outcome.commitHash);
+        state = outcome.stateHash;
+      } else if (!commit.mutation.startsWith('$')) {
+        assert.ok(commit.args.type === 'some');
+        const args = decodeMutationArgs(await storage.objects.read(repo, commit.args.value));
+        const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, inProcess));
+        again.set(hash, outcome.commitHash);
+        state = outcome.stateHash;
+      }
+      // A deploy's and a reindex's commits leave the state as it was: a
+      // maintained index is a rebuild's, byte for byte
+      if (!again.has(hash)) again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs', { limit: 1 }))[0]!.hash);
+      if (!['$init', '$deploy'].includes(commit.mutation)) assert.equal(commit.state, state, `${commit.mutation} ${hash}`);
+    }
+  }
+
+  /** Does something again and again while `running`, about `pause` ms between
+   *  one and the next. */
+  async function repeat(running: () => boolean, pause: number, fn: () => Promise<void>): Promise<void> {
+    while (running()) {
+      await delay(pause * (0.5 + Math.random()));
+      if (running()) await fn();
+    }
+  }
+
+  /** Waits until each of these has ended, telling of the first that fails so
+   *  that the others end too: none writes into its repository once the next
+   *  test starts. */
+  async function allEnded(doing: readonly Promise<void>[], failing: () => void): Promise<void> {
+    const settled = await Promise.allSettled(doing.map((one) => one.catch((err: unknown) => {
+      failing();
+      throw err;
+    })));
+    for (const one of settled) if (one.status === 'rejected') throw one.reason;
+  }
+
   /** The directories launches run in, which a launch that ended leaves none of. */
   const scratch = (): string[] => {
     const root = join(repo, 'tmp', 'scratch');
@@ -137,8 +204,6 @@ describe('a record many write at once, each write applied in its launch', { skip
       const started = Date.now();
 
       const acknowledged: string[] = [];
-      /** The commit each rollback went back to, by its own. */
-      const rolledBack = new Map<string, string>();
       let added = 0;
       const stale: MutationOutcome[] = [];
       const contended = patchOf(jobsOf([[jobId(1), jobOf(1, 0)]]), jobsOf([[jobId(1), jobOf(1, 1)]]));
@@ -182,7 +247,6 @@ describe('a record many write at once, each write applied in its launch', { skip
       await recordReindex(storage, new LocalTaskRunner(repo), repo, 'ws', 'jobs', { actor: 'stress' });
       const target = (await recordHistory(storage, repo, 'ws', 'jobs', { limit: 4 }))[3]!.hash;
       const rollback = committed(await recordSystemCommit(storage, new LocalTaskRunner(repo), repo, 'ws', 'jobs', { name: '$rollback', target: { commit: target }, actor: 'stress' }));
-      rolledBack.set(rollback.commitHash, target);
       acknowledged.push(committed(await mutate('ws', 'add', [encodeId(jobId(2)), encodeInteger(5n)])).commitHash);
 
       const history = (await recordHistory(storage, repo, 'ws', 'jobs')).reverse();
@@ -192,38 +256,109 @@ describe('a record many write at once, each write applied in its launch', { skip
       for (const hash of acknowledged) assert.equal(hashes.filter((held) => held === hash).length, 1, 'a write acknowledged is in the chain once');
       assert.equal(written.filter(({ commit }) => commit.mutation === 'add').length, added + 1, 'and no write is that was not');
       assertLaunched(t, acknowledged.length);
-
-      // The process applies each, not its launch
-      const inProcess = Object.create(new LocalTaskRunner(repo), { executeMutation: { value: undefined } }) as TaskRunner;
-      await workspaceCreate(storage, repo, 'control');
-      await workspaceDeploy(storage, repo, 'control', 'jobs', '1.0.0', { runner: inProcess });
-      const again = new Map<string, string>();
-      let state = await stateOf(storage, repo, 'control');
-      for (const { hash, commit } of history) {
-        if (commit.mutation === '$init') {
-          again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs')).at(-1)!.hash);
-        } else if (commit.mutation === '$rollback') {
-          const outcome = committed(await recordSystemCommit(storage, inProcess, repo, 'control', 'jobs',
-            { name: '$rollback', target: { commit: again.get(rolledBack.get(hash)!)! }, actor: 'stress' }));
-          again.set(hash, outcome.commitHash);
-          state = outcome.stateHash;
-        } else if (!commit.mutation.startsWith('$')) {
-          assert.ok(commit.args.type === 'some');
-          const args = decodeMutationArgs(await storage.objects.read(repo, commit.args.value));
-          const outcome = committed(await mutate('control', commit.mutation as 'patch' | 'add', args, {}, storage, inProcess));
-          again.set(hash, outcome.commitHash);
-          state = outcome.stateHash;
-        }
-        // A deploy's and a reindex's commits leave the state as it was: a
-        // maintained index is a rebuild's, byte for byte
-        if (!again.has(hash)) again.set(hash, (await recordHistory(storage, repo, 'control', 'jobs', { limit: 1 }))[0]!.hash);
-        if (!['$init', '$deploy'].includes(commit.mutation)) assert.equal(commit.state, state, `${commit.mutation} ${hash}`);
-      }
+      await assertReplays('ws', new Map([[rollback.commitHash, target]]));
       await assertWhole('ws');
       assert.deepEqual(scratch(), []);
       t.diagnostic(`${written.length} writes landed, ${stale.length - 1} conflicted, in ${((Date.now() - started) / 1000).toFixed(1)} s, their replay included`);
     });
   }
+
+  it('rolls back while others write, and comes to the states its commits made one at a time come to', async (t) => {
+    const WRITERS = 6;
+    const SAVES = 8;
+    const ROLLBACKS = 6;
+    await workspaceOf('ws', firstJobs(2_000));
+    const seeded = (await recordHistory(storage, repo, 'ws', 'jobs')).length;
+
+    const acknowledged: string[] = [];
+    /** The commit each rollback went back to, by its own. */
+    const rolledBack = new Map<string, string>();
+    /** The rollbacks begun, and those ended. */
+    const rollbacks = { begun: 0, ended: 0 };
+    let stale = 0;
+    let writing = WRITERS;
+    let failed = false;
+    const running = (): boolean => !failed && writing > 0;
+
+    const writer = async (w: number): Promise<void> => {
+      const on = w % 2 === 0 ? storage : new LocalStorage();
+      const runner = server();
+      const own = 2 + w;
+      let held = jobOf(own, 0);
+      /** The rollbacks that had ended when the row was last seen to be `held`. */
+      let seen = 0;
+      for (let save = 1; !failed && (save <= SAVES || rolledBack.size < ROLLBACKS); save++) {
+        // One in three counts on a row every writer counts on, whatever state
+        // it lands on
+        if (save % 3 === 0) {
+          acknowledged.push(committed(await mutate('ws', 'add', [encodeId(jobId(0)), encodeInteger(1n)], {}, on, runner)).commitHash);
+          continue;
+        }
+        // The others change the writer's own row from what it last was, and
+        // make another
+        for (let landed = false; !landed && !failed;) {
+          const { ended } = rollbacks;
+          const next = jobOf(own, save);
+          const outcome = await mutate('ws', 'patch',
+            [patchOf(jobsOf([[jobId(own), held]]), jobsOf([[jobId(own), next], [`w-${w}-${save}`, jobOf(own, save)]]))], {}, on, runner);
+          if (outcome.kind === 'committed') {
+            acknowledged.push(outcome.commitHash);
+            held = next;
+            seen = ended;
+            landed = true;
+          } else {
+            assert.ok(outcome.kind === 'conflict' && outcome.detail?.includes(jobId(own)), `a write that does not land names its row: ${JSON.stringify(outcome)}`);
+            assert.ok(rollbacks.begun > seen, 'and only a rollback changes a row under its one writer');
+            stale++;
+            seen = rollbacks.ended;
+            held = (await workspaceGetDataset(storage, repo, 'ws', [variant('field', 'records'), variant('field', 'jobs')]) as Jobs).get(jobId(own))!;
+          }
+        }
+      }
+    };
+
+    await allEnded([
+      ...Array.from({ length: WRITERS }, (_, w) => writer(w).finally(() => { writing--; })),
+      repeat(running, 250, async () => {
+        // To one of the last commits before the head, and to none from before
+        // the record was filled
+        const history = await recordHistory(storage, repo, 'ws', 'jobs');
+        const target = history[Math.min(1 + Math.floor(Math.random() * 6), history.length - seeded)]!.hash;
+        rollbacks.begun++;
+        const outcome = await recordSystemCommit(storage, server(), repo, 'ws', 'jobs',
+          { name: '$rollback', target: { commit: target }, actor: 'stress', maxRetryMs: 30_000 * SLOWER });
+        rollbacks.ended++;
+        rolledBack.set(committed(outcome).commitHash, target);
+      }),
+      repeat(running, 1_000, async () => {
+        const outcome = await recordReindex(storage, server(), repo, 'ws', 'jobs', { actor: 'stress' });
+        assert.ok(outcome.kind === 'committed' || outcome.kind === 'conflict', JSON.stringify(outcome));
+      }),
+      repeat(running, 1_000, async () => {
+        await repoGc(storage, repo, { retention: { windowMs: GC_WINDOW_MS }, minAge: 1_000 });
+      }),
+      repeat(running, 300, async () => {
+        const report = await verifyRecord(storage, repo, 'ws', 'jobs', { tier: 'structural' });
+        assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
+      }),
+    ], () => { failed = true; });
+
+    const history = (await recordHistory(storage, repo, 'ws', 'jobs')).reverse();
+    const isWrite = ({ commit }: (typeof history)[number]): boolean => !commit.mutation.startsWith('$');
+    const hashesOf = (entries: typeof history): string[] => entries.map(({ hash }) => hash).sort();
+    assert.deepEqual(hashesOf(history.slice(seeded).filter(isWrite)), [...acknowledged].sort(), 'the chain holds each write acknowledged once, those undone among them, and no other');
+    assert.deepEqual(hashesOf(history.filter(({ commit }) => commit.mutation === '$rollback')), [...rolledBack.keys()].sort(), 'and each rollback');
+    const place = new Map(history.map(({ hash }, i) => [hash, i]));
+    const undone = [...rolledBack].reduce((sum, [rollback, target]) =>
+      sum + history.slice(place.get(target)! + 1, place.get(rollback)).filter(isWrite).length, 0);
+    assert.ok(undone > 0, 'the rollbacks undo writes');
+    t.diagnostic(`${acknowledged.length} writes landed, ${rolledBack.size} rollbacks went back past ${undone}, and ${stale} writes were stale after one`);
+    assertLaunched(t, acknowledged.length - launched.left.length);
+    await assertReplays('ws', rolledBack);
+    await repoGc(storage, repo, { minAge: 0 });
+    await assertWhole('ws');
+    assert.deepEqual(scratch(), []);
+  });
 
   /** What a load beside everything else did. */
   interface Load { saves: number; ran: Map<string, number>; slowestMs: number }
@@ -239,8 +374,6 @@ describe('a record many write at once, each write applied in its launch', { skip
   async function loadBeside(t: TestContext, ms: number, each: (elapsed: number) => void = () => {}): Promise<Load> {
     const WRITERS = 6;
     const ROWS = 3_000;
-    // No object a write stores is left unnamed for as long
-    const windowMs = 15_000 * SLOWER;
     await workspaceOf('ws', firstJobs(ROWS));
     const started = Date.now();
     const load: Load = { saves: 0, ran: new Map(), slowestMs: 0 };
@@ -316,12 +449,7 @@ describe('a record many write at once, each write applied in its launch', { skip
       }
     };
 
-    const every = async (pause: number, fn: () => Promise<void>): Promise<void> => {
-      while (running()) {
-        await delay(pause * (0.5 + Math.random()));
-        if (running()) await fn();
-      }
-    };
+    const every = (pause: number, fn: () => Promise<void>): Promise<void> => repeat(running, pause, fn);
     /** Does what holds the workspace alone, once what shares it has ended. */
     const alone = (what: string, operation: LockOperation, fn: (lock: LockHandle) => Promise<unknown>): Promise<void> => unlessRefused(what, async () => {
       pausing++;
@@ -334,10 +462,10 @@ describe('a record many write at once, each write applied in its launch', { skip
       }
     });
     let copies = 0;
-    const settled = await Promise.allSettled([
+    await allEnded([
       ...Array.from({ length: WRITERS }, (_, w) => writer(w)),
       every(1_000, () => unlessRefused('gc beside', async () => {
-        const { deletedObjects } = await repoGc(storage, repo, { retention: { windowMs }, minAge: 1_000 });
+        const { deletedObjects } = await repoGc(storage, repo, { retention: { windowMs: GC_WINDOW_MS }, minAge: 1_000 });
         if (deletedObjects > 0) ran('gc beside, objects taken');
         taken += deletedObjects;
       })),
@@ -395,16 +523,10 @@ describe('a record many write at once, each write applied in its launch', { skip
         else assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
       })),
       every(1_000, async () => each(Date.now() - started)),
-      // One that fails ends the load, and each other has ended before the next
-      // test starts: none writes into its repository
-    ].map((doing) => doing.catch((err: unknown) => {
-      failed = true;
-      throw err;
-    })));
-    for (const one of settled) if (one.status === 'rejected') throw one.reason;
+    ], () => { failed = true; });
 
     t.diagnostic(`${load.saves} Saves in ${Math.round((Date.now() - started) / 1000)} s, the slowest ${load.slowestMs} ms; ${[...load.ran].map(([what, n]) => `${what} ${n}`).join(', ')}`);
-    assert.ok(load.slowestMs < windowMs, 'no write is as long as gc\'s window');
+    assert.ok(load.slowestMs < GC_WINDOW_MS, 'no write is as long as gc\'s window');
     assertLaunched(t, load.saves);
 
     const held = jobsOf(models.flatMap((model): [string, Job][] => [...model]));
