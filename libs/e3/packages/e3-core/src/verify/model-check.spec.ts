@@ -15,6 +15,7 @@ import {
   formatModelViolation,
   lockHierarchyModel,
   modelCheck,
+  patchLaunchGcModel,
   reactiveDataflowModel,
   recordCommitGcModel,
   recordLoadQueueModel,
@@ -392,6 +393,51 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
         assert.equal(res.violation.property, 'summary-merged-consistency');
       }
     });
+
+    for (const composite of [false, true]) {
+      const record = composite ? 'a composite record' : 'a plain record';
+
+      it(`proves a Save of ${record} applied by its program's launch, killed at any step, beside another and two-sweep GC`, () => {
+        const res = assertModelHolds(patchLaunchGcModel({ composite }));
+        assert.ok(res.exploredStates > 50_000, `expected every interleaving of the launch's steps, got ${res.exploredStates} states`);
+      });
+
+      it(`catches GC taking a segment the launch of ${record} made again when storing one the store holds does not renew it (negative control)`, () => {
+        const res = modelCheck(patchLaunchGcModel({ composite, storeSkipsHeld: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'no-dangling-ref');
+        }
+      });
+
+      it(`catches a Save of ${record} that swaps the ref whatever it has come to name (negative control)`, () => {
+        const unchecked = patchLaunchGcModel({ composite, swapUnchecked: true });
+        const lost = modelCheck(unchecked);
+        assert.equal(lost.violation?.kind, 'invariant');
+        if (lost.violation?.kind === 'invariant') {
+          assert.equal(lost.violation.property, 'writes-kept');
+        }
+
+        // And, asked of the store alone: the right segment's Save carries the
+        // left one's (10) from a state another write has replaced, and GC
+        // takes it
+        const carried = modelCheck({ ...unchecked, invariants: unchecked.invariants.filter(({ name }) => name === 'no-dangling-ref') });
+        assert.equal(carried.violation?.kind, 'invariant');
+        if (carried.violation?.kind === 'invariant') {
+          const { trace, detail } = carried.violation;
+          assert.equal(trace.map(({ action }) => action).filter((action) => action.endsWith(':swap')).at(-1), 'right:swap');
+          assert.equal(detail, 'the live state 31 names 10, which the store does not hold');
+        }
+      });
+
+      it(`catches a Save of ${record} whose ref is swapped before its segment is stored (negative control)`, () => {
+        const res = modelCheck(patchLaunchGcModel({ composite, swapBeforeStored: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'no-dangling-ref');
+        }
+      });
+    }
 
     it('proves fed-load diamond convergence (including content-identical no-op) and forward-only alignBarrier liveness under continuous edits', () => {
       const bounded = assertModelHolds(fedLoadDataflowModel({ maxUserEdits: 2 }));

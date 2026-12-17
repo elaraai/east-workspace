@@ -7,8 +7,9 @@
  * Layer 1 formal verification: exhaustive explicit-state BFS safety and
  * Tarjan SCC weak-fairness liveness model checker, plus reusable state-machine
  * models of e3's core concurrency protocols (global 4-level lock hierarchy,
- * record CAS + `$compact` + `$restore` + two-sweep retention GC, and
- * forward-only reactive diamond dataflow with durable `wake` & `alignBarrier`).
+ * record CAS + `$compact` + `$restore` + two-sweep retention GC, a Save applied
+ * by its program's launch beside that GC, and forward-only reactive diamond
+ * dataflow with durable `wake` & `alignBarrier`).
  *
  * @remarks
  * Every verification run explores the full reachable state graph up to
@@ -883,6 +884,102 @@ export function assertModelHolds<S, A>(spec: ModelSpec<S, A>): ModelCheckResult<
 // Reusable e3 Protocol Models
 // =============================================================================
 
+type GcPhase = 'idle' | 'marked' | 'noted';
+type UnreachableNote = 'fresh' | 'expired';
+
+/**
+ * What a record model keeps of the object store, and of the two-sweep
+ * retention gc that runs beside the record's writers (`gc.ts`'s `sweepPage`).
+ */
+interface SweptStoreState {
+  /** The objects the store holds, by id. */
+  readonly objects: readonly number[];
+  /**
+   * Objects written since the gc run under way began (`lastModified >= after`).
+   * Emptied as a run begins.
+   */
+  readonly freshInRun: readonly number[];
+  /** Unreachable notes by object: `'fresh'` inside the retention window, `'expired'` once it has passed. */
+  readonly notes: Readonly<Record<number, UnreachableNote>>;
+  /** How far the gc run under way has got. */
+  readonly gcPhase: GcPhase;
+  /** What its mark reached. */
+  readonly gcMarked: readonly number[];
+}
+
+function sortedUnique(ids: readonly number[]): readonly number[] {
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+/** The store and its gc, as a model's state key has them. */
+function sweptStoreKey(s: SweptStoreState): string {
+  const notes = Object.keys(s.notes).map(Number).sort((a, b) => a - b).map((id) => `${id}:${s.notes[id]}`);
+  return [s.objects.join('.'), s.freshInRun.join('.'), notes.join('.'), s.gcPhase, s.gcMarked.join('.')].join('|');
+}
+
+/**
+ * The state once objects are stored. One the store held is renewed, as a
+ * write, or a restore's `touchReachable`, renews it: whatever gc had noted of
+ * it no longer stands. It keeps the time it was written at, as it does in the
+ * local store, so a run under way may note it again.
+ */
+function storing<S extends SweptStoreState>(s: S, ids: readonly number[]): S {
+  const notes = { ...s.notes };
+  for (const id of ids) delete notes[id];
+  const written = ids.filter((id) => !s.objects.includes(id));
+  return { ...s, objects: sortedUnique([...s.objects, ...written]), freshInRun: sortedUnique([...s.freshInRun, ...written]), notes };
+}
+
+/**
+ * The steps gc and the retention window take from a state. Nothing here looks
+ * at the live ref but the mark, as a run begins: a sweep goes by what its mark
+ * reached, by what was written since, and by the notes.
+ *
+ * @param s - The state
+ * @param at - What the model says of it: `live`, the objects the live ref
+ *   reaches; `begins`, whether a run may begin; `writing`, whether a write has
+ *   stored objects the ref does not name yet, which the window outlasts; and
+ *   `ended`, what a run's end changes besides the store
+ * @returns The steps, the window's first
+ */
+function retentionGcSteps<S extends SweptStoreState>(
+  s: S,
+  at: { readonly live: readonly number[]; readonly begins: boolean; readonly writing: boolean; readonly ended?: (next: S) => S },
+): ModelStep<S, string>[] {
+  const steps: ModelStep<S, string>[] = [];
+  if (s.gcPhase === 'idle' && !at.writing && Object.values(s.notes).some((note) => note === 'fresh')) {
+    const notes: Record<number, UnreachableNote> = {};
+    for (const id of Object.keys(s.notes)) notes[Number(id)] = 'expired';
+    steps.push({ action: 'clock:retention-window-elapsed', next: { ...s, notes }, fairness: ['clock'] });
+  }
+
+  if (s.gcPhase === 'idle' && at.begins) {
+    const marked = at.live.filter((id) => s.objects.includes(id));
+    steps.push({
+      action: `gc:mark(${marked.join(',')})`,
+      next: { ...s, gcPhase: 'marked', gcMarked: marked, freshInRun: [] },
+      fairness: ['gc'],
+    });
+  } else if (s.gcPhase === 'marked') {
+    // What the mark reached has its note cleared, and what it did not is
+    // noted, unless it was written since the run began
+    const notes: Record<number, UnreachableNote> = { ...s.notes };
+    for (const id of s.objects) {
+      if (s.gcMarked.includes(id)) delete notes[id];
+      else if (notes[id] === undefined && !s.freshInRun.includes(id)) notes[id] = 'fresh';
+    }
+    steps.push({ action: 'gc:sweep-note', next: { ...s, gcPhase: 'noted', notes }, fairness: ['gc'] });
+  } else if (s.gcPhase === 'noted') {
+    // Deleted only where the note still stands, its window passed
+    const deleted = s.objects.filter((id) => !s.gcMarked.includes(id) && s.notes[id] === 'expired');
+    const notes: Record<number, UnreachableNote> = { ...s.notes };
+    for (const id of deleted) delete notes[id];
+    const next: S = { ...s, gcPhase: 'idle', gcMarked: [], objects: s.objects.filter((id) => !deleted.includes(id)), notes };
+    steps.push({ action: `gc:sweep-delete(${deleted.join(',')})`, next: at.ended?.(next) ?? next, fairness: ['gc'] });
+  }
+  return steps;
+}
+
 /** Options for {@link lockHierarchyModel}. */
 export interface LockHierarchyModelOptions {
   /**
@@ -1212,10 +1309,9 @@ export interface RecordCommitGcModelOptions {
 type WriterPhase = 'idle' | 'read' | 'wrote_obj' | 'done';
 type RestorePhase = 'idle' | 'touched' | 'done';
 type CompactPhase = 'idle' | 'done';
-type GcPhase = 'idle' | 'marked' | 'noted';
-type UnreachableNote = 'fresh' | 'expired';
 
-interface RecordGcModelState {
+/** The live objects are manifests 0..2 and segments 10..12. */
+interface RecordGcModelState extends SweptStoreState {
   /** Current ref state manifest id (0 = genesis, 1 = w1/w1Dup, 2 = w2). Child segment is `id + 10`. */
   readonly refObj: number;
   /** Monotonic ref revision counter for CAS. */
@@ -1224,15 +1320,6 @@ interface RecordGcModelState {
   readonly idemKeys: readonly string[];
   /** Count of times key `'K1'` actually mutated the logical record value. */
   readonly k1AppliedCount: number;
-  /** Live object ids in the object store (manifests 0..2 and segments 10..12). */
-  readonly objects: readonly number[];
-  /**
-   * Objects written or touched after the current GC run began (`lastModified >= gc.after`,
-   * matching `gc.ts:857`). Cleared when a new GC run starts (`gc:mark`).
-   */
-  readonly freshInRun: readonly number[];
-  /** Unreachable notes per object id (`'fresh'` inside retention window, `'expired'` eligible for conditional delete). */
-  readonly notes: Readonly<Record<number, UnreachableNote>>;
   /** Writer 1 (keyed `'K1'` — may hit ambiguous timeout and retry). */
   readonly w1Phase: WriterPhase;
   readonly w1BaseRev: number;
@@ -1248,9 +1335,6 @@ interface RecordGcModelState {
   /** Restore of archived 2-level backup `(0, 10)` with CAS `restoreBaseRev`. */
   readonly restorePhase: RestorePhase;
   readonly restoreBaseRev: number;
-  /** Concurrent two-sweep retention GC (`gc.ts:849-880`, zero peeking at live `refObj` during sweep). */
-  readonly gcPhase: GcPhase;
-  readonly gcMarked: readonly number[];
   /** Remaining post-completion idle sweeps (bounds state space while still testing quiescent sweeps). */
   readonly postSweepsLeft: number;
 }
@@ -1269,22 +1353,6 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
   const dropIdemOnCompact = options.dropIdemOnCompact ?? false;
 
   const segOf = (manifestId: number): number => manifestId + 10;
-  const sortedUnique = (arr: readonly number[]): readonly number[] => [...new Set(arr)].sort((a, b) => a - b);
-  const withoutNotes = (notes: Readonly<Record<number, UnreachableNote>>, ids: readonly number[]): Readonly<Record<number, UnreachableNote>> => {
-    let changed = false;
-    for (const id of ids) {
-      if (id in notes) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) return notes;
-    const next = { ...notes };
-    for (const id of ids) delete next[id];
-    return next;
-  };
-  const notesKey = (notes: Readonly<Record<number, UnreachableNote>>): string =>
-    Object.keys(notes).map(Number).sort((a, b) => a - b).map((id) => `${id}:${notes[id]}`).join('.');
 
   const initial: RecordGcModelState = {
     refObj: 0,
@@ -1329,13 +1397,11 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
     initial: [initial],
     maxStates: options.maxStates ?? 100_000,
     stateKey: (s) => [
-      s.refObj, s.rev, s.idemKeys.join('.'), s.k1AppliedCount,
-      s.objects.join('.'), s.freshInRun.join('.'), notesKey(s.notes),
+      s.refObj, s.rev, s.idemKeys.join('.'), s.k1AppliedCount, sweptStoreKey(s),
       s.w1Phase, s.w1BaseRev, s.w1RetriesLeft,
       s.w1DupPhase, s.w1DupBaseRev,
       s.w2Phase, s.w2BaseRev,
-      s.compactPhase, s.restorePhase, s.restoreBaseRev,
-      s.gcPhase, s.gcMarked.join('.'), s.postSweepsLeft,
+      s.compactPhase, s.restorePhase, s.restoreBaseRev, s.postSweepsLeft,
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<RecordGcModelState, string>[] = [];
@@ -1348,18 +1414,7 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
           steps.push({ action: 'w1:read', next: { ...s, w1Phase: 'read', w1BaseRev: s.rev }, fairness: ['w1'] });
         }
       } else if (s.w1Phase === 'read') {
-        const pair = [1, segOf(1)];
-        steps.push({
-          action: 'w1:write-objs',
-          next: {
-            ...s,
-            w1Phase: 'wrote_obj',
-            objects: sortedUnique([...s.objects, ...pair]),
-            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
-            notes: withoutNotes(s.notes, pair),
-          },
-          fairness: ['w1'],
-        });
+        steps.push({ action: 'w1:write-objs', next: { ...storing(s, [1, segOf(1)]), w1Phase: 'wrote_obj' }, fairness: ['w1'] });
       } else if (s.w1Phase === 'wrote_obj') {
         if (s.rev === s.w1BaseRev) {
           const committed: RecordGcModelState = {
@@ -1393,18 +1448,7 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
           steps.push({ action: 'w1Dup:read', next: { ...s, w1DupPhase: 'read', w1DupBaseRev: s.rev }, fairness: ['w1Dup'] });
         }
       } else if (s.w1DupPhase === 'read') {
-        const pair = [1, segOf(1)];
-        steps.push({
-          action: 'w1Dup:write-objs',
-          next: {
-            ...s,
-            w1DupPhase: 'wrote_obj',
-            objects: sortedUnique([...s.objects, ...pair]),
-            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
-            notes: withoutNotes(s.notes, pair),
-          },
-          fairness: ['w1Dup'],
-        });
+        steps.push({ action: 'w1Dup:write-objs', next: { ...storing(s, [1, segOf(1)]), w1DupPhase: 'wrote_obj' }, fairness: ['w1Dup'] });
       } else if (s.w1DupPhase === 'wrote_obj') {
         if (s.rev === s.w1DupBaseRev) {
           steps.push({
@@ -1429,18 +1473,7 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
       if (s.w2Phase === 'idle') {
         steps.push({ action: 'w2:read', next: { ...s, w2Phase: 'read', w2BaseRev: s.rev }, fairness: ['w2'] });
       } else if (s.w2Phase === 'read') {
-        const pair = [2, segOf(2)];
-        steps.push({
-          action: 'w2:write-objs',
-          next: {
-            ...s,
-            w2Phase: 'wrote_obj',
-            objects: sortedUnique([...s.objects, ...pair]),
-            freshInRun: sortedUnique([...s.freshInRun, ...pair]),
-            notes: withoutNotes(s.notes, pair),
-          },
-          fairness: ['w2'],
-        });
+        steps.push({ action: 'w2:write-objs', next: { ...storing(s, [2, segOf(2)]), w2Phase: 'wrote_obj' }, fairness: ['w2'] });
       } else if (s.w2Phase === 'wrote_obj') {
         if (s.rev === s.w2BaseRev) {
           steps.push({
@@ -1470,18 +1503,12 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
       // $restore of archived 2-level backup (0, 10) once genesis is no longer live
       if (s.restorePhase === 'idle' && s.refObj !== 0) {
         const pair = [0, segOf(0)];
-        const wholePresent = s.objects.includes(0) && s.objects.includes(segOf(0));
+        const wholePresent = pair.every((id) => s.objects.includes(id));
         if (touchOnRestore) {
           if (wholePresent) {
             steps.push({
               action: 'restore:touch-reachable',
-              next: {
-                ...s,
-                restorePhase: 'touched',
-                restoreBaseRev: s.rev,
-                freshInRun: sortedUnique([...s.freshInRun, ...pair]),
-                notes: withoutNotes(s.notes, pair),
-              },
+              next: { ...storing(s, pair), restorePhase: 'touched', restoreBaseRev: s.rev },
               fairness: ['restore'],
             });
           } else {
@@ -1523,73 +1550,15 @@ export function recordCommitGcModel(options: RecordCommitGcModelOptions = {}): M
         }
       }
 
-      // Explicit retention-window advancement (models `now - since >= windowMs` elapsing
-      // between sweeps while no in-window write/restore is mid-critical-section; never peeks at `refObj`!)
-      const hasFreshNotes = Object.values(s.notes).some((n) => n === 'fresh');
-      if (hasFreshNotes && s.gcPhase === 'idle' && !anyWriteOrRestoreInWindow(s)) {
-        const matured: Record<number, UnreachableNote> = {};
-        for (const [k, v] of Object.entries(s.notes)) {
-          matured[Number(k)] = v === 'fresh' ? 'expired' : v;
-        }
-        steps.push({
-          action: 'clock:retention-window-elapsed',
-          next: { ...s, notes: matured },
-        });
-      }
-
-      // Honest two-sweep GC matching gc.ts:849-880 (ZERO peeking at live `s.refObj` during sweep!)
-      if (s.gcPhase === 'idle' && (!allOpsDone(s) || s.postSweepsLeft > 0)) {
-        // gc:mark walks root manifest + its child segment and resets `freshInRun` (`gc.after = now`)
-        const marked: number[] = [];
-        if (s.objects.includes(s.refObj)) {
-          marked.push(s.refObj);
-          const seg = segOf(s.refObj);
-          if (s.objects.includes(seg)) marked.push(seg);
-        }
-        steps.push({
-          action: `gc:mark(${marked.join(',')})`,
-          next: {
-            ...s,
-            gcPhase: 'marked',
-            gcMarked: marked,
-            freshInRun: [],
-          },
-          fairness: ['gc'],
-        });
-      } else if (s.gcPhase === 'marked') {
-        // gc:sweep-note (gc.ts:850-871): clear notes on marked objects; note unreached non-fresh objects as 'fresh'
-        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
-        for (const id of s.objects) {
-          if (s.gcMarked.includes(id)) {
-            delete nextNotes[id];
-          } else if (nextNotes[id] === undefined && !s.freshInRun.includes(id)) {
-            nextNotes[id] = 'fresh';
-          }
-        }
-        steps.push({
-          action: 'gc:sweep-note',
-          next: { ...s, gcPhase: 'noted', notes: nextNotes },
-          fairness: ['gc'],
-        });
-      } else if (s.gcPhase === 'noted') {
-        // gc:sweep-delete (gc.ts:873-880): conditional delete ONLY when note STILL stands as 'expired'
-        const toDelete = s.objects.filter((id) => !s.gcMarked.includes(id) && s.notes[id] === 'expired');
-        const remaining = s.objects.filter((id) => !toDelete.includes(id));
-        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
-        for (const id of toDelete) delete nextNotes[id];
-        steps.push({
-          action: `gc:sweep-delete(${toDelete.join(',')})`,
-          next: {
-            ...s,
-            gcPhase: 'idle',
-            gcMarked: [],
-            objects: remaining,
-            notes: nextNotes,
-            postSweepsLeft: allOpsDone(s) ? Math.max(0, s.postSweepsLeft - 1) : s.postSweepsLeft,
-          },
-          fairness: ['gc'],
-        });
-      }
+      // The retention window, and gc's mark (the root manifest and its child
+      // segment), note and delete
+      const done = allOpsDone(s);
+      steps.push(...retentionGcSteps(s, {
+        live: [s.refObj, segOf(s.refObj)],
+        begins: !done || s.postSweepsLeft > 0,
+        writing: anyWriteOrRestoreInWindow(s),
+        ended: (next) => done ? { ...next, postSweepsLeft: Math.max(0, next.postSweepsLeft - 1) } : next,
+      }));
 
       return steps;
     },
@@ -2043,7 +2012,7 @@ export interface CompositeRecordCommitGcModelOptions {
 
 type CompositeWriterPhase = 'idle' | 'read' | 'prepared' | 'done';
 
-interface CompositeRecordGcModelState {
+interface CompositeRecordGcModelState extends SweptStoreState {
   /** Current committed version of external source `erp` (`0 | 1`). Object id is `10 + refErp`. */
   readonly refErp: number;
   /** Current committed version of solution source `own` (`0 | 1`). Object id is `20 + refOwn`. */
@@ -2057,12 +2026,6 @@ interface CompositeRecordGcModelState {
   readonly ownClobberedErp: boolean;
   /** True iff an `erp` load ever overwrote `refOwn`. */
   readonly erpClobberedOwn: boolean;
-  /** Live object ids in the object store. */
-  readonly objects: readonly number[];
-  /** Objects written or touched since the active GC run began (`lastModified >= gc.after`). */
-  readonly freshInRun: readonly number[];
-  /** Unreachable notes per object id (`'fresh'` or `'expired'`). */
-  readonly notes: Readonly<Record<number, UnreachableNote>>;
   /** Solution `own` mutation advancing `own: 0 -> 1`. */
   readonly ownPhase: CompositeWriterPhase;
   readonly ownBaseRev: number;
@@ -2076,9 +2039,7 @@ interface CompositeRecordGcModelState {
   /** `$restore` of archived composite snapshot `(erp=0, own=0)`. */
   readonly restorePhase: RestorePhase;
   readonly restoreBaseRev: number;
-  /** Honest two-sweep retention GC (zero peeking at live ref during sweep). */
-  readonly gcPhase: GcPhase;
-  readonly gcMarked: readonly number[];
+  /** Sweeps left once every operation is done. */
   readonly postSweepsLeft: number;
 }
 
@@ -2103,22 +2064,6 @@ export function compositeRecordCommitGcModel(
   const ownObj = (v: number): number => 20 + v;
   const spliceObj = (e: number, o: number): number => 30 + e * 2 + o;
   const mergedObj = (e: number, o: number): number => 40 + e * 2 + o;
-  const sortedUnique = (arr: readonly number[]): readonly number[] => [...new Set(arr)].sort((a, b) => a - b);
-  const withoutNotes = (notes: Readonly<Record<number, UnreachableNote>>, ids: readonly number[]): Readonly<Record<number, UnreachableNote>> => {
-    let changed = false;
-    for (const id of ids) {
-      if (id in notes) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) return notes;
-    const next = { ...notes };
-    for (const id of ids) delete next[id];
-    return next;
-  };
-  const notesKey = (notes: Readonly<Record<number, UnreachableNote>>): string =>
-    Object.keys(notes).map(Number).sort((a, b) => a - b).map((id) => `${id}:${notes[id]}`).join('.');
 
   const initial: CompositeRecordGcModelState = {
     refErp: 0,
@@ -2158,12 +2103,10 @@ export function compositeRecordCommitGcModel(
     maxStates: options.maxStates ?? 100_000,
     stateKey: (s) => [
       s.refErp, s.refOwn, s.refMergedErp, s.refMergedOwn, s.rev,
-      s.ownClobberedErp ? 1 : 0, s.erpClobberedOwn ? 1 : 0,
-      s.objects.join('.'), s.freshInRun.join('.'), notesKey(s.notes),
+      s.ownClobberedErp ? 1 : 0, s.erpClobberedOwn ? 1 : 0, sweptStoreKey(s),
       s.ownPhase, s.ownBaseRev, s.ownSnapErp, s.ownPreparedMergedErp,
       s.erpPhase, s.erpBaseRev, s.erpSnapOwn, s.erpPreparedMergedOwn,
-      s.restorePhase, s.restoreBaseRev,
-      s.gcPhase, s.gcMarked.join('.'), s.postSweepsLeft,
+      s.restorePhase, s.restoreBaseRev, s.postSweepsLeft,
     ].join('|'),
     actions: (s) => {
       const steps: ModelStep<CompositeRecordGcModelState, string>[] = [];
@@ -2179,14 +2122,7 @@ export function compositeRecordCommitGcModel(
         const written = [ownObj(1), spliceObj(s.ownSnapErp, 1), mergedObj(s.ownSnapErp, 1)];
         steps.push({
           action: `own:prepare(erp=${s.ownSnapErp})`,
-          next: {
-            ...s,
-            ownPhase: 'prepared',
-            ownPreparedMergedErp: s.ownSnapErp,
-            objects: sortedUnique([...s.objects, ...written]),
-            freshInRun: sortedUnique([...s.freshInRun, ...written]),
-            notes: withoutNotes(s.notes, written),
-          },
+          next: { ...storing(s, written), ownPhase: 'prepared', ownPreparedMergedErp: s.ownSnapErp },
           fairness: ['own'],
         });
       } else if (s.ownPhase === 'prepared') {
@@ -2227,18 +2163,14 @@ export function compositeRecordCommitGcModel(
           });
         } else if (skipSummaryReconcileOnCas) {
           // Negative control: re-splices primary against live erp, but reuses stale merged summary!
-          const freshSplice = spliceObj(s.refErp, 1);
           steps.push({
             action: 'own:cas-splice-without-summary-reconcile',
             next: {
-              ...s,
+              ...storing(s, [spliceObj(s.refErp, 1)]),
               refOwn: 1,
               refMergedErp: s.ownPreparedMergedErp,
               refMergedOwn: 1,
               rev: s.rev + 1,
-              objects: sortedUnique([...s.objects, freshSplice]),
-              freshInRun: sortedUnique([...s.freshInRun, freshSplice]),
-              notes: withoutNotes(s.notes, [freshSplice]),
               ownPhase: 'done',
               ownBaseRev: -1,
               ownSnapErp: -1,
@@ -2250,18 +2182,14 @@ export function compositeRecordCommitGcModel(
           // Healthy source-isolated sparse rebase: if our own source did not move
           // (only sibling `erp` moved), re-splice primary & reconcile merged summary in-place.
           if (s.refOwn === 0) {
-            const rebasedWritten = [spliceObj(s.refErp, 1), mergedObj(s.refErp, 1)];
             steps.push({
               action: `own:cas-rebase-reconcile(erp=${s.refErp})`,
               next: {
-                ...s,
+                ...storing(s, [spliceObj(s.refErp, 1), mergedObj(s.refErp, 1)]),
                 refOwn: 1,
                 refMergedErp: s.refErp,
                 refMergedOwn: 1,
                 rev: s.rev + 1,
-                objects: sortedUnique([...s.objects, ...rebasedWritten]),
-                freshInRun: sortedUnique([...s.freshInRun, ...rebasedWritten]),
-                notes: withoutNotes(s.notes, rebasedWritten),
                 ownPhase: 'done',
                 ownBaseRev: -1,
                 ownSnapErp: -1,
@@ -2289,14 +2217,7 @@ export function compositeRecordCommitGcModel(
         const written = [erpObj(1), spliceObj(1, s.erpSnapOwn), mergedObj(1, s.erpSnapOwn)];
         steps.push({
           action: `erp:prepare(own=${s.erpSnapOwn})`,
-          next: {
-            ...s,
-            erpPhase: 'prepared',
-            erpPreparedMergedOwn: s.erpSnapOwn,
-            objects: sortedUnique([...s.objects, ...written]),
-            freshInRun: sortedUnique([...s.freshInRun, ...written]),
-            notes: withoutNotes(s.notes, written),
-          },
+          next: { ...storing(s, written), erpPhase: 'prepared', erpPreparedMergedOwn: s.erpSnapOwn },
           fairness: ['erp'],
         });
       } else if (s.erpPhase === 'prepared') {
@@ -2339,18 +2260,14 @@ export function compositeRecordCommitGcModel(
           // Healthy source-isolated external load reconciliation: if `erp` itself did
           // not move (only `own` moved), re-splice primary & reconcile merged summary in-place.
           if (s.refErp === 0) {
-            const rebasedWritten = [spliceObj(1, s.refOwn), mergedObj(1, s.refOwn)];
             steps.push({
               action: `erp:cas-rebase-reconcile(own=${s.refOwn})`,
               next: {
-                ...s,
+                ...storing(s, [spliceObj(1, s.refOwn), mergedObj(1, s.refOwn)]),
                 refErp: 1,
                 refMergedErp: 1,
                 refMergedOwn: s.refOwn,
                 rev: s.rev + 1,
-                objects: sortedUnique([...s.objects, ...rebasedWritten]),
-                freshInRun: sortedUnique([...s.freshInRun, ...rebasedWritten]),
-                notes: withoutNotes(s.notes, rebasedWritten),
                 erpPhase: 'done',
                 erpBaseRev: -1,
                 erpSnapOwn: -1,
@@ -2375,13 +2292,7 @@ export function compositeRecordCommitGcModel(
           if (wholePresent) {
             steps.push({
               action: 'restore:touch-reachable',
-              next: {
-                ...s,
-                restorePhase: 'touched',
-                restoreBaseRev: s.rev,
-                freshInRun: sortedUnique([...s.freshInRun, ...targetObjs]),
-                notes: withoutNotes(s.notes, targetObjs),
-              },
+              next: { ...storing(s, targetObjs), restorePhase: 'touched', restoreBaseRev: s.rev },
               fairness: ['restore'],
             });
           } else {
@@ -2438,70 +2349,14 @@ export function compositeRecordCommitGcModel(
         }
       }
 
-      // 4. Retention-window advancement (zero peeking at live ref!)
-      const hasFreshNotes = Object.values(s.notes).some((n) => n === 'fresh');
-      if (hasFreshNotes && s.gcPhase === 'idle' && !anyWriteOrRestoreInWindow(s)) {
-        const matured: Record<number, UnreachableNote> = {};
-        for (const [k, v] of Object.entries(s.notes)) {
-          matured[Number(k)] = v === 'fresh' ? 'expired' : v;
-        }
-        steps.push({
-          action: 'clock:retention-window-elapsed',
-          next: { ...s, notes: matured },
-        });
-      }
-
-      // 5. Honest two-sweep retention GC walking composite roots
-      if (s.gcPhase === 'idle' && (!allOpsDone(s) || s.postSweepsLeft > 0)) {
-        const liveRoots = [
-          erpObj(s.refErp),
-          ownObj(s.refOwn),
-          spliceObj(s.refErp, s.refOwn),
-          mergedObj(s.refMergedErp, s.refMergedOwn),
-        ];
-        const marked = liveRoots.filter((id) => s.objects.includes(id));
-        steps.push({
-          action: `gc:mark(${marked.join(',')})`,
-          next: {
-            ...s,
-            gcPhase: 'marked',
-            gcMarked: marked,
-            freshInRun: [],
-          },
-          fairness: ['gc'],
-        });
-      } else if (s.gcPhase === 'marked') {
-        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
-        for (const id of s.objects) {
-          if (s.gcMarked.includes(id)) {
-            delete nextNotes[id];
-          } else if (nextNotes[id] === undefined && !s.freshInRun.includes(id)) {
-            nextNotes[id] = 'fresh';
-          }
-        }
-        steps.push({
-          action: 'gc:sweep-note',
-          next: { ...s, gcPhase: 'noted', notes: nextNotes },
-          fairness: ['gc'],
-        });
-      } else if (s.gcPhase === 'noted') {
-        const toDelete = s.objects.filter((id) => !s.gcMarked.includes(id) && s.notes[id] === 'expired');
-        const remaining = s.objects.filter((id) => !toDelete.includes(id));
-        const nextNotes: Record<number, UnreachableNote> = { ...s.notes };
-        for (const id of toDelete) delete nextNotes[id];
-        steps.push({
-          action: `gc:sweep-delete(${toDelete.join(',')})`,
-          next: {
-            ...s,
-            gcPhase: 'idle',
-            gcMarked: [],
-            objects: remaining,
-            notes: nextNotes,
-            postSweepsLeft: allOpsDone(s) ? Math.max(0, s.postSweepsLeft - 1) : s.postSweepsLeft,
-          },
-          fairness: ['gc'],
-        });
-      }
+      // 4. The retention window, and gc walking the composite's roots
+      const done = allOpsDone(s);
+      steps.push(...retentionGcSteps(s, {
+        live: [erpObj(s.refErp), ownObj(s.refOwn), spliceObj(s.refErp, s.refOwn), mergedObj(s.refMergedErp, s.refMergedOwn)],
+        begins: !done || s.postSweepsLeft > 0,
+        writing: anyWriteOrRestoreInWindow(s),
+        ended: (next) => done ? { ...next, postSweepsLeft: Math.max(0, next.postSweepsLeft - 1) } : next,
+      }));
 
       return steps;
     },
@@ -2543,6 +2398,215 @@ export function compositeRecordCommitGcModel(
         name: 'concurrent-own-and-erp-both-commit',
         goal: (s) => s.ownPhase === 'done' && s.erpPhase === 'done',
         fairLabels: ['own', 'erp'],
+      },
+    ],
+  };
+}
+
+/** Options for {@link patchLaunchGcModel}. */
+export interface PatchLaunchGcModelOptions {
+  /**
+   * When `false` (default), the record is a plain one, and a Save that loses
+   * the swap launches again over the latest state. When `true`, its two
+   * segments are two sources' of a composite record, and a Save whose source
+   * stands as it read it names what its launch made again, over the latest
+   * state, with no second launch (`tryRebaseCompositePatch`).
+   */
+  readonly composite?: boolean;
+  /**
+   * Negative control: storing a segment the store holds already leaves it as
+   * it was, gc's note of it standing (-> `no-dangling-ref`).
+   */
+  readonly storeSkipsHeld?: boolean;
+  /**
+   * Negative control: the ref is swapped whatever it has come to name since
+   * the Save read it (-> `writes-kept`, and `no-dangling-ref` through a segment
+   * the Save carried).
+   */
+  readonly swapUnchecked?: boolean;
+  /**
+   * Negative control: the ref is swapped before the segment the launch made
+   * is stored (-> `no-dangling-ref`).
+   */
+  readonly swapBeforeStored?: boolean;
+  /** How many launches may be killed, each at any step before its swap (default 1). */
+  readonly maxCrashes?: number;
+  /** Maximum states allowed (default 200,000). */
+  readonly maxStates?: number;
+}
+
+/**
+ * How far a Save has got: the ref read; its program run and its patch unit at
+ * work on the base, in one launch; the segment the unit made stored; and the
+ * manifest naming it, beside the segment carried from the base, stored.
+ */
+type LaunchPhase = 'idle' | 'read' | 'launched' | 'stored' | 'named';
+
+/** The record as a state of it stands: what its left segment holds, and its right. */
+type TwoSegments = readonly [left: number, right: number];
+
+interface LaunchingWriter {
+  /** How many Saves it has yet to land, the one under way among them. */
+  readonly savesLeft: number;
+  readonly phase: LaunchPhase;
+  /** The ref it read: its revision, and the state it names. */
+  readonly baseRev: number;
+  readonly base: TwoSegments;
+}
+
+interface PatchLaunchGcModelState extends SweptStoreState {
+  /** The state the live ref names, and the ref's revision. */
+  readonly ref: TwoSegments;
+  readonly rev: number;
+  /** The writer of the left segment, and the writer of the right. */
+  readonly writers: readonly [LaunchingWriter, LaunchingWriter];
+  /** What each writer's last Save to land put in its segment. */
+  readonly landed: TwoSegments;
+  readonly crashesLeft: number;
+}
+
+/**
+ * Exhaustive formal model of a Save whose delta its program's launch applies
+ * (`TaskRunner.executeMutation`), beside another and two-sweep retention gc.
+ *
+ * What the launch adds to {@link recordCommitGcModel}, which stores a state in
+ * one step, is when each object of it is there:
+ * - the new manifest names segments the launch carried from its base and never
+ *   stored, which gc may take once another write has moved the ref;
+ * - the segment it made is stored before the manifest that names it, and either
+ *   before the ref does, so gc may mark, note and delete in between;
+ * - it may be a segment the store holds from an earlier state, noted
+ *   unreachable: the left segment's second Save puts back what its first
+ *   changed;
+ * - and the launch may be killed at any step, leaving what it stored, which gc
+ *   collects.
+ *
+ * A retry of a Save that landed is {@link recordCommitGcModel}'s.
+ *
+ * @param options - The record's shape, how many launches may be killed, and the negative controls
+ * @returns Model specification ready for {@link modelCheck} / {@link assertModelHolds}
+ *
+ * @example
+ * ```ts
+ * assertModelHolds(patchLaunchGcModel());
+ * assertModelHolds(patchLaunchGcModel({ composite: true }));
+ * ```
+ */
+export function patchLaunchGcModel(options: PatchLaunchGcModelOptions = {}): ModelSpec<PatchLaunchGcModelState, string> {
+  const composite = options.composite ?? false;
+  const storeSkipsHeld = options.storeSkipsHeld ?? false;
+  const swapUnchecked = options.swapUnchecked ?? false;
+  const swapBeforeStored = options.swapBeforeStored ?? false;
+
+  /** What each writer's Saves put in its segment, in order. */
+  const saves: readonly [readonly number[], readonly number[]] = [[1, 0], [1]];
+  const segment = (side: 0 | 1, holds: number): number => 10 * (side + 1) + holds;
+  const manifest = ([left, right]: TwoSegments): number => 30 + left * 2 + right;
+  const objectsOf = (state: TwoSegments): readonly number[] => [manifest(state), segment(0, state[0]), segment(1, state[1])];
+  const withSide = <T>(pair: readonly [T, T], side: 0 | 1, value: T): readonly [T, T] => side === 0 ? [value, pair[1]] : [pair[0], value];
+
+  const resting = (savesLeft: number): LaunchingWriter => ({ savesLeft, phase: 'idle', baseRev: -1, base: [-1, -1] });
+  const initial: PatchLaunchGcModelState = {
+    ref: [0, 0],
+    rev: 0,
+    writers: [resting(saves[0].length), resting(saves[1].length)],
+    landed: [0, 0],
+    crashesLeft: options.maxCrashes ?? 1,
+    objects: sortedUnique(objectsOf([0, 0])),
+    freshInRun: [],
+    notes: {},
+    gcPhase: 'idle',
+    gcMarked: [],
+  };
+
+  const allLanded = (s: PatchLaunchGcModelState): boolean => s.writers.every(({ savesLeft }) => savesLeft === 0);
+  const leftOver = (s: PatchLaunchGcModelState): readonly number[] => s.objects.filter((id) => !objectsOf(s.ref).includes(id));
+
+  return {
+    name: `patch-launch-gc(composite=${String(composite)},storeSkipsHeld=${String(storeSkipsHeld)},swapUnchecked=${String(swapUnchecked)},swapBeforeStored=${String(swapBeforeStored)})`,
+    initial: [initial],
+    maxStates: options.maxStates ?? 200_000,
+    stateKey: (s) => [
+      s.ref.join('.'), s.rev, s.landed.join('.'), s.crashesLeft, sweptStoreKey(s),
+      ...s.writers.map(({ savesLeft, phase, baseRev, base }) => `${savesLeft}/${phase}/${baseRev}/${base.join('.')}`),
+    ].join('|'),
+    actions: (s) => {
+      const steps: ModelStep<PatchLaunchGcModelState, string>[] = [];
+
+      for (const side of [0, 1] as const) {
+        const writer = s.writers[side];
+        const { savesLeft, phase, baseRev, base } = writer;
+        if (savesLeft === 0) continue;
+        const id = side === 0 ? 'left' : 'right';
+        const puts = saves[side][saves[side].length - savesLeft]!;
+        const next = withSide(base, side, puts);
+        const step = (action: string, to: PatchLaunchGcModelState, changes: Partial<LaunchingWriter>): void => {
+          steps.push({ action: `${id}:${action}`, next: { ...to, writers: withSide(to.writers, side, { ...writer, ...changes }) }, fairness: [id] });
+        };
+
+        if (phase === 'idle') {
+          step('read', s, { phase: 'read', baseRev: s.rev, base: s.ref });
+        } else if (phase === 'read') {
+          // The unit reads the base's manifest and the segment its operations
+          // land in, and not the segment it carries
+          if ([manifest(base), segment(side, base[side])].every((read) => s.objects.includes(read))) step('launch', s, { phase: 'launched' });
+          else step('launch-fails(its base is collected)', s, resting(savesLeft));
+        } else if (phase === 'launched' && !swapBeforeStored) {
+          const made = segment(side, puts);
+          step(`store-segment(${made})`, storeSkipsHeld && s.objects.includes(made) ? s : storing(s, [made]), { phase: 'stored' });
+        } else if (phase === 'launched' || phase === 'stored') {
+          step(`name(${manifest(next)})`, storing(s, [manifest(next)]), { phase: 'named' });
+        } else if (s.rev === baseRev || swapUnchecked) {
+          step('swap', { ...s, ref: next, rev: s.rev + 1, landed: withSide(s.landed, side, puts) }, resting(savesLeft - 1));
+        } else if (composite && s.ref[side] === base[side]) {
+          const over = withSide(s.ref, side, puts);
+          step(`swap-lost-name-again(${manifest(over)})`, storing(s, [manifest(over)]), { baseRev: s.rev, base: s.ref });
+        } else {
+          step('swap-lost-launch-again', s, resting(savesLeft));
+        }
+
+        if (s.crashesLeft > 0 && (phase === 'launched' || phase === 'stored' || phase === 'named')) {
+          steps.push({
+            action: `${id}:killed(${phase})`,
+            next: { ...s, crashesLeft: s.crashesLeft - 1, writers: withSide(s.writers, side, resting(savesLeft)) },
+          });
+        }
+      }
+
+      steps.push(...retentionGcSteps(s, {
+        live: objectsOf(s.ref),
+        // Once every Save has landed, a run with nothing to note or delete is
+        // not begun, so that the model ends
+        begins: !allLanded(s) || leftOver(s).some((id) => s.notes[id] !== 'fresh'),
+        writing: s.writers.some(({ phase }) => phase === 'stored' || phase === 'named'),
+      }));
+      return steps;
+    },
+    invariants: [
+      {
+        name: 'no-dangling-ref',
+        check: (s) => {
+          const missing = objectsOf(s.ref).filter((id) => !s.objects.includes(id));
+          return missing.length === 0 ? true : `the live state ${manifest(s.ref)} names ${missing.join(', ')}, which the store does not hold`;
+        },
+      },
+      {
+        name: 'writes-kept',
+        check: (s) => s.ref[0] === s.landed[0] && s.ref[1] === s.landed[1]
+          ? true
+          : `the record holds (${s.ref.join(', ')}) where the Saves that landed left (${s.landed.join(', ')})`,
+      },
+    ],
+    liveness: [
+      {
+        name: 'every-save-lands',
+        goal: allLanded,
+        fairLabels: ['left', 'right'],
+      },
+      {
+        name: 'what-no-state-names-is-collected',
+        goal: (s) => allLanded(s) && leftOver(s).length === 0,
+        fairLabels: ['left', 'right', 'gc', 'clock'],
       },
     ],
   };
