@@ -222,6 +222,9 @@ test.describe("A view's head's compact bar (8 Dec 2026)", { tag: "@desktop" }, (
         await card.click();
         await settled(page);
         await expect(pane.locator("[data-allocation-inspector='details'] [data-inspector-title]")).toBeVisible();
+        // A bin's Details ask the fit for its other gaps as it is selected, and list them once it answers — the page's
+        // settle waits on no fit — so the body is measured as it then stands: 3113's two, K-103 and K-601.
+        await expect(pane.locator("[data-allocation-alternatives] [data-allocation-alternative]")).toHaveCount(2);
         expect(await headSays(pane, ...SCHEDULE_HEAD)).toEqual(["Bin 3113", "LD-2210 · 32 m³"]);
         await pinsItsBar(page, frame, pane, ["Bin 3113", "LD-2210 · 32 m³"]);
     });

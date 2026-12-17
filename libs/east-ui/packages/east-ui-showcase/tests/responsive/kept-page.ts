@@ -98,6 +98,11 @@ async function holdsTooMuch(kept: KeptPage): Promise<boolean> {
 async function keptPage(context: BrowserContext, base: string, file: string): Promise<KeptPage> {
     const page = await context.newPage();
     const kept: KeptPage = { page, file, altered: false };
+    // A clock held is the context's, and outlasts the page: every later spec of the worker would run with it stopped, a
+    // loading placeholder that waits on it never shown. So a spec that asks for it is told, where it asks.
+    Object.defineProperty(page, "clock", {
+        get: () => { throw new Error("the kept page's clock is its context's, which the specs after this one share: a spec that holds the clock takes Playwright's own `test`"); },
+    });
     // A script installed before the page loads runs at a load, and a tag added to the document stays in it through a
     // reset: the test's next visit loads the page for real, as it would a page of its own.
     let load = false;
