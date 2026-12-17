@@ -11,7 +11,9 @@
  * under each policy and under none, which keeps what people set, a deploy that
  * reads no file, and a plan that writes nothing. And over its task outputs:
  * each one a run would take from the execution cache is kept, as that run
- * would write it, and every other is left for the next run.
+ * would write it, and every other is left for the next run. And over a deploy
+ * that stops at any of its writes, which loses no record and no input someone
+ * set, and which the next deploy finishes.
  */
 
 import { describe, it, before, after, type TestContext } from 'node:test';
@@ -33,6 +35,8 @@ import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
 import { packageRead } from '../packages.js';
+import { RecordDeployRefusedError } from '../errors.js';
+import { recordHistory } from '../records.js';
 import { workspaceGetDataset, workspaceGetDatasetHash, workspaceSetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceCreate, workspaceGetPackage, type WorkspaceDeployOptions } from '../workspaces.js';
@@ -40,6 +44,7 @@ import type { OutputsKept } from '../dataflow.js';
 import { workspaceDeploy, workspaceExport } from '../workspace-files.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { BackendContext, BackendSetup } from './setup.js';
+import { stopsAfter } from './stopping-writes.js';
 
 const PKG = 'inputs-pkg';
 const WS = 'inputs-ws';
@@ -673,6 +678,123 @@ export function workspaceDeployTests(setup: BackendSetup): void {
     });
   });
 
+  describe('a deploy that stops part way', () => {
+    let dir: string;
+    const zips: string[] = [];
+    const STOPPED_PKG = 'stopped-pkg';
+    /** The datasets both versions declare. */
+    const BOTH = ['inputs/note', 'inputs/rate', 'records/counter'];
+    const counter: TreePath = [variant('field', 'records'), variant('field', 'counter')];
+
+    // 2.0.0 gives every dataset another value, adds an input and a record, and
+    // drops an input: a record made again from the package holds 9, not 7
+    before(async () => {
+      dir = mkdtempSync(join(tmpdir(), 'e3-contract-'));
+      const versions = {
+        '1.0.0': [
+          e3.input('note', StringType, variant('value', 'one')),
+          e3.input('rate', IntegerType, variant('value', 1n)),
+          e3.input('gone', StringType, variant('value', 'g')),
+          e3.record('counter', IntegerType, { initial: 7n }),
+        ],
+        '2.0.0': [
+          e3.input('note', StringType, variant('value', 'two')),
+          e3.input('rate', IntegerType, variant('value', 2n)),
+          e3.input('fresh', IntegerType, variant('value', 1n)),
+          e3.record('counter', IntegerType, { initial: 9n }),
+          e3.record('extra', IntegerType, { initial: 3n }),
+        ],
+      };
+      for (const [version, members] of Object.entries(versions)) {
+        const zip = join(dir, `${STOPPED_PKG}-${version}.zip`);
+        await e3.export(e3.package(STOPPED_PKG, version, ...members), zip);
+        zips.push(zip);
+      }
+    });
+
+    after(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** A fresh backend holding both versions. */
+    const backend = async (t: TestContext): Promise<Deployed> => {
+      const { storage, repo } = await setup(t);
+      for (const zip of zips) await packageImport(storage, repo, zip);
+      return { storage, repo };
+    };
+
+    /** Deploys 1.0.0 to a workspace, where someone then sets `rate` to 99. */
+    const deployed = async ({ storage, repo }: Deployed, ws: string): Promise<void> => {
+      await workspaceCreate(storage, repo, ws);
+      await workspaceDeploy(storage, repo, ws, STOPPED_PKG, '1.0.0');
+      await workspaceSetDataset(storage, repo, ws, input('rate'), 99n, IntegerType);
+    };
+
+    it('leaves each record and each input someone set, wherever it stops, and the next deploy finishes it', async (t) => {
+      const { storage, repo } = await backend(t);
+      let writes = 0;
+      for (let stopped = true; stopped; writes++) {
+        const ws = `stopped-${writes}`;
+        await deployed({ storage, repo }, ws);
+        const [init] = await recordHistory(storage, repo, ws, 'counter');
+
+        stopped = await workspaceDeploy(stopsAfter(storage, writes), repo, ws, STOPPED_PKG, '2.0.0').then(() => false, (err: Error) => {
+          assert.equal(err.message, 'the writer has stopped');
+          return true;
+        });
+        const at = `after ${writes} writes`;
+        for (const path of BOTH) assert.notEqual(await storage.datasets.read(repo, ws, path), null, `${at}, ${path} has a ref`);
+        assert.equal(await workspaceGetDataset(storage, repo, ws, counter), 7n, `${at}, the record holds its state`);
+        assert.equal(await workspaceGetDataset(storage, repo, ws, input('rate')), 99n, `${at}, the input holds what someone set`);
+
+        const plans: string[] = [];
+        await workspaceDeploy(storage, repo, ws, STOPPED_PKG, '2.0.0', { onRecordPlan: ({ record, action }) => plans.push(`${record} ${action.type}`) });
+        assert.ok(plans.includes('records/counter keep'), `${at}, the next deploy keeps the record: ${plans.join(', ')}`);
+        assert.equal((await workspaceGetPackage(storage, repo, ws)).version, '2.0.0');
+        assert.equal(await workspaceGetDataset(storage, repo, ws, counter), 7n);
+        assert.equal((await recordHistory(storage, repo, ws, 'counter')).at(-1)!.hash, init!.hash, `${at}, its history goes back to its first commit`);
+        assert.equal(await workspaceGetDataset(storage, repo, ws, [variant('field', 'records'), variant('field', 'extra')]), 3n);
+        assert.equal(await workspaceGetDataset(storage, repo, ws, input('rate')), 99n);
+        assert.equal(await workspaceGetDataset(storage, repo, ws, input('note')), 'two');
+        assert.equal(await workspaceGetDataset(storage, repo, ws, input('fresh')), 1n);
+        assert.deepEqual([...await storage.datasets.list(repo, ws)].sort(),
+          ['inputs/fresh', 'inputs/note', 'inputs/rate', 'records/counter', 'records/extra'], `${at}, and what 2.0.0 drops is gone`);
+      }
+      assert.ok(writes > 6, `it stopped at each of a deploy's writes: ${writes - 1}`);
+    });
+
+    it('leaves every dataset both packages declare a ref throughout, for a reader that takes no lock', async (t) => {
+      const { storage, repo } = await backend(t);
+      await deployed({ storage, repo }, WS);
+      let reads = 0;
+      const readAll = async (): Promise<void> => {
+        reads++;
+        for (const path of BOTH) assert.notEqual(await storage.datasets.read(repo, WS, path), null, `read ${reads}: ${path} has a ref`);
+        assert.equal(await workspaceGetDataset(storage, repo, WS, counter), 7n);
+      };
+      await workspaceDeploy(stopsAfter(storage, Infinity, readAll), repo, WS, STOPPED_PKG, '2.0.0');
+      await readAll();
+      assert.ok(reads > 6, `read between each of its writes: ${reads}`);
+    });
+
+    it('refuses a record its deployment declares and the workspace has no ref for, naming it, and mints it under reset', async (t) => {
+      const { storage, repo } = await backend(t);
+      await deployed({ storage, repo }, WS);
+      await storage.datasets.remove(repo, WS, 'records/counter');
+
+      await assert.rejects(workspaceDeploy(storage, repo, WS, STOPPED_PKG, '2.0.0'), (err: Error) => {
+        assert.ok(err instanceof RecordDeployRefusedError);
+        assert.match(err.message, /records\/counter.*has no state in the workspace, whose deployment declares it/s);
+        assert.match(err.message, /--schema=reset/);
+        return true;
+      });
+      assert.equal((await workspaceGetPackage(storage, repo, WS)).version, '1.0.0', 'nothing was deployed');
+      assert.equal(await storage.datasets.read(repo, WS, 'records/counter'), null, 'and nothing made up');
+
+      await workspaceDeploy(storage, repo, WS, STOPPED_PKG, '2.0.0', { schema: 'reset' });
+      assert.equal(await workspaceGetDataset(storage, repo, WS, counter), 9n, 'the package\'s initial value, once asked for');
+    });
+  });
 }
 
 /** A task's output dataset path. */

@@ -44,12 +44,32 @@ export interface SettleOptions {
 /**
  * Samples the page three times, two frames apart: how many of its parts are
  * still starting at most, and whether every virtualized row (the doc list's
- * entries and any example's own) and the document's width held still.
+ * entries and any example's own), the document's width and what each toolbar
+ * has folded held still.
+ *
+ * @remarks
+ * Under Playwright's page clock (`page.clock`) `requestAnimationFrame` is a
+ * timer, which runs whether or not the browser draws: on a busy runner two such
+ * frames, and the two after, went by without one drawn. A frame's width is told
+ * to what lays itself out by it (a `ResizeObserver`'s delivery) only as a frame
+ * is drawn, so a spec that had narrowed a Roster read the toolbar of the width
+ * it had left, and pressed a control the next frame took away. So each wait ends
+ * with a frame the browser has drawn: an `IntersectionObserver`, which the clock
+ * leaves alone, first answers once one has been laid out and its observers told.
  */
 function sample(page: Page, holding: boolean, reading: boolean): Promise<{ starting: number; still: boolean }> {
     return page.evaluate(async ({ holding, reading }) => {
-        const frames = () => new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const drawn = () => new Promise<void>((resolve) => {
+            const observer = new IntersectionObserver(() => {
+                observer.disconnect();
+                resolve();
+            });
+            observer.observe(document.documentElement);
+        });
+        const frames = async () => {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            await drawn();
+        };
         const layout = () => {
             const doc = document.scrollingElement ?? document.documentElement;
             // An example draws once its East has compiled, or failed to; an e3
@@ -71,7 +91,8 @@ function sample(page: Page, holding: boolean, reading: boolean): Promise<{ start
                 const box = row.getBoundingClientRect();
                 return `${row.getAttribute("data-index")}:${Math.round(box.top)}:${Math.round(box.height)}`;
             });
-            return { waiting, at: `${doc.scrollWidth}|${rows.join(",")}` };
+            const toolbars = [...document.querySelectorAll("[data-toolbar-state]")].map((bar) => bar.getAttribute("data-toolbar-state"));
+            return { waiting, at: `${doc.scrollWidth}|${rows.join(",")}|${toolbars.join("|")}` };
         };
         const first = layout();
         await frames();
@@ -140,9 +161,9 @@ export async function escapeLayer(page: Page): Promise<void> {
  * still loading or busy reading what it shows (its main `aria-busy`, unless
  * the spec holds that read — and, asked for, a Plan's rows reading their
  * cells: {@link SettleOptions}), visible deferred
- * previews have started, every virtualized row and the document's width
- * hold still across two frames, and then two more, and no builder's pane is
- * still sliding.
+ * previews have started, every virtualized row, the document's width and what
+ * each toolbar has folded hold still across two frames, and then two more, and
+ * no builder's pane is still sliding.
  *
  * @remarks
  * An example compiles after the first paint, when the page is next idle, and

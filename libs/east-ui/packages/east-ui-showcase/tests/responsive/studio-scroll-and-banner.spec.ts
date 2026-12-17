@@ -24,6 +24,8 @@ import { LAYOUT_THEMES } from "./themes";
 
 const ALERTS_HASH = "e3/studio/alerts/studioAlertsPage";
 const VISUALS_HASH = "e3/studio/studio/studioVisuals";
+/** How many alerts the alerts page's check fires: the quarter's revenue under its goal, and its months'. */
+const FIRING = 2;
 
 test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacing (#1987) @desktop", () => {
     for (const theme of LAYOUT_THEMES) {
@@ -42,6 +44,9 @@ test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacin
             const filters = layout.locator("[data-studio-filters]").first();
 
             await expect(banner).toBeVisible({ timeout: 60_000 });
+            // The page's check fires two alerts, one after the other, and the banner is the newest's still to be dismissed:
+            // both have fired before any is, or the second's banner comes up once the last seen is gone.
+            await expect(entry.locator("[data-studio-alert-bell][data-firing]")).toHaveCount(FIRING, { timeout: 60_000 });
             await expect(filters).toBeVisible();
             await settled(page);
 
@@ -63,7 +68,7 @@ test.describe("Studio SnapGrid virtual scroll (#1986) & AlertOpenedBanner spacin
 
             // Dismissing all firing alerts removes the banner DOM node: filter rail sits flush at the top of
             // [data-studio-layout] with zero phantom gap above it and keeps 12px above the grid.
-            for (let i = 0; i < 4 && (await entry.locator("[data-studio-alert-show-rows]").count()) > 0; i++) {
+            for (let i = 0; i < FIRING; i++) {
                 await banner.getByRole("button", { name: "Dismiss" }).click();
                 await settled(page);
             }

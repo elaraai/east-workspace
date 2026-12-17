@@ -335,6 +335,18 @@ requests; this file is the record of behaviour. Changes land under
   protocol's unit gains a `patch` work and its result a `conflict` outcome,
   neither package-borne nor stored, so a runner of an earlier release refuses
   this release's units.
+- **A deploy that stops part way no longer loses the workspace's records**
+  (#1998). A deploy removed every dataset ref and then wrote them again, so
+  one whose process was killed, whose host ran out of time, or whose store
+  failed a write in between left records without their state. The next deploy
+  took each as new and started it from the package's initial value, and said
+  nothing. A deploy now writes each ref once, over the one the workspace
+  holds, and removes those the package no longer declares last. Deploying
+  again finishes one that stopped, migrations included, and a reader never
+  finds a dataset gone meanwhile. *Wire:* none.
+- **A deploy refuses a record its workspace has lost**, naming it, where it
+  made one from the package's initial value: one the deployed package declares
+  and the workspace has no ref for. `--schema=reset` makes it anew.
 - `STOCK_PLATFORMS_BY_RUNNER.east_c` lists `east-c-datascience`, and rack
   routing sends a runner listing it to the new `c-datascience` tier.
 - The export's check of an imported function's platform calls knows which of

@@ -51,14 +51,23 @@ export interface PriorDeployment {
    *  with. */
   package: PackageObject;
   /** Record ref path -> the ref the workspace holds, the type the deployed
-   *  package declares the record as, and (for composite records) its declared
-   *  source names & source objects. */
-  records: Map<string, {
-    ref: RecordRef;
-    type: EastTypeValue;
-    sources?: ReadonlySet<string>;
-    sourceObjects?: ReadonlyMap<string, RecordSourceObject>;
-  }>;
+   *  package declares the record as, its migration chain by name, and (for
+   *  composite records) its declared source names & source objects. */
+  records: Map<string, HeldRecord>;
+  /** The ref paths of the records the deployed package declares and the
+   *  workspace holds no ref for. A deploy that finishes leaves every dataset
+   *  its package declares a ref, so something that wrote the workspace did not
+   *  finish, or the ref was lost. */
+  missing: ReadonlySet<string>;
+}
+
+/** A record as a workspace's deployment holds it. */
+export interface HeldRecord {
+  ref: RecordRef;
+  type: EastTypeValue;
+  chain: readonly string[];
+  sources?: ReadonlySet<string>;
+  sourceObjects?: ReadonlyMap<string, RecordSourceObject>;
 }
 
 /** What a deploy does to one record, and what it needs to do it. */
@@ -115,7 +124,16 @@ export function typeChange(held: EastTypeValue, declared: EastTypeValue): string
  *   state's type must be what the first remaining step takes, and each step
  *   must take what the one before leaves;
  * - it has applied anything else: refused, since an applied migration was
- *   renamed, reordered or removed, or the package is older than the workspace.
+ *   renamed, reordered or removed, or the package is older than the workspace;
+ * - the deployed package declares it and the workspace has no ref for it:
+ *   refused, since its state was lost and is not the package's to make up.
+ *   Under `reset` it is minted, as one the workspace does not hold.
+ *
+ * A deploy that stopped part way leaves the workspace naming the package
+ * before it, while a record it had migrated holds what its steps left. So a
+ * record with more steps applied than the deployed package declares is read by
+ * the last of them, as this package declares it, and not by the deployed
+ * package ({@link carriedRecord}).
  *
  * Under `reset` a record the other rules refuse is reset instead — `reset`, to
  * the package's initial value, or `unassign`, for a record declared with none,
@@ -175,9 +193,9 @@ export async function planRecordDeployments(
       ...(recordObject.sources.size > 0 && { sources: new Map(recordObject.sources) }),
     };
 
-    const held = prior?.records.get(path);
+    let held = prior?.records.get(path);
     const loadSourceDiff = (
-      heldRecord: NonNullable<typeof held>,
+      heldRecord: HeldRecord,
     ): { pendingLoadSources?: readonly string[]; removedLoadSources?: readonly string[] } => {
       const pendingLoadSources: string[] = [];
       for (const [srcName, srcObj] of recordObject.sources) {
@@ -198,20 +216,25 @@ export async function planRecordDeployments(
         ...(removedLoadSources.length > 0 && { removedLoadSources: removedLoadSources.sort(compareString) }),
       };
     };
-    if (held === undefined) {
-      const action = initial?.type === 'value' ? variant('mint', null) : variant('unassigned', null);
-      deployments.push({ ...deployment, plan: { record: path, action } });
-      continue;
-    }
     const fix = policy === 'reset' ? ''
       : initial?.type === 'value'
         ? ' Deploy with --schema=reset to reset it to the package\'s initial value.'
         : ' Deploy with --schema=reset to unassign it, for its first state to be committed again: the package declares no initial value.';
+    if (held === undefined) {
+      const action = prior?.missing.has(path) === true && policy !== 'reset'
+        ? variant('refused', {
+          reason: `has no state in the workspace, whose deployment declares it: a deploy or a copy that did not finish, or something else, lost it.${fix}`,
+        })
+        : initial?.type === 'value' ? variant('mint', null) : variant('unassigned', null);
+      deployments.push({ ...deployment, plan: { record: path, action } });
+      continue;
+    }
     // Under `reset`, a record declared with no initial value has none to reset
     // to: it goes back to unassigned, and the plan says so
+    const priorRef = held.ref;
     const refuse = (reason: string): RecordDeployment => ({
       ...deployment,
-      prior: held.ref,
+      prior: priorRef,
       plan: {
         record: path,
         action: policy !== 'reset' ? variant('refused', { reason: `${reason}${fix}` })
@@ -226,6 +249,9 @@ export async function planRecordDeployments(
         `an applied migration was renamed, reordered or removed, or the package is older than the workspace.`,
       ));
       continue;
+    }
+    if (applied.length > held.chain.length) {
+      held = await carriedRecord(storage, repo, held, recordObject.migrations[applied.length - 1]!.migration);
     }
     if (applied.length === chain.length) {
       if (!isTypeValueStructurallyEqual(held.type, type)) {
@@ -326,6 +352,29 @@ export async function planRecordDeployments(
     });
   }
   return deployments;
+}
+
+/**
+ * A record a deploy that stopped part way had migrated, as its state is: the
+ * deployed package, which the workspace still names, declares it as it was.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param held - The record, as the deployed package declares it
+ * @param migration - The object hash of the last step the record has applied
+ * @returns The record at the type the step leaves, with the sources its state
+ *   holds. What changed of its load sources, the stopped deploy marked on the
+ *   ref as it committed the steps.
+ */
+async function carriedRecord(storage: StorageBackend, repo: string, held: HeldRecord, migration: string): Promise<HeldRecord> {
+  const { to } = decodeMigrationObject(await storage.objects.read(repo, migration));
+  const state = await readRecordState(storage, repo, held.ref.hash);
+  return {
+    ref: held.ref,
+    type: to,
+    chain: held.chain,
+    ...(state.kind === 'composite' && { sources: new Set(state.sources.keys()) }),
+  };
 }
 
 /** The output a migration step's task writes: the new state whole, or the
@@ -505,8 +554,8 @@ export async function runRecordMigrations(
 }
 
 /**
- * What a deploy commits to each record it keeps, once it has written the
- * package's refs.
+ * What a deploy commits to each record it keeps. Each commit writes the
+ * record's ref, so the package's refs are written but for these records'.
  *
  * @param deployments - What the deploy decided for each record
  * @param migrated - The states {@link runRecordMigrations} left

@@ -25,6 +25,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
+import { inspectTile } from "./studio-configure-page";
 import { LAYOUT_THEMES } from "./themes";
 
 /** The showcase's builder over the units page. */
@@ -94,10 +95,7 @@ for (const theme of LAYOUT_THEMES) {
         test("NV2: with the placement selected, the series pill's note says which split drew nothing", async ({ page }) => {
             const { entry, builder } = await openBuilder(page, theme);
             const tile = builder.locator("[data-snap-grid-tile]", { has: page.locator("[data-studio-visual-tile]") }).first();
-            await tile.click({ position: { x: 30, y: 60 } });
-            const expand = entry.getByRole("button", { name: "Expand Inspector" });
-            if (await expand.count() > 0) await expand.click();
-            const tab = entry.locator("[data-studio-configure]");
+            const tab = await inspectTile(page, entry, tile);
             const pill = tab.locator("[data-well-pill]", { has: page.locator("[data-pill-name]", { hasText: "Units sold" }) });
             await expect(pill.locator("[data-pill-meta]")).toHaveText("split by Kind · no values for predicted", { timeout: 30_000 });
         });

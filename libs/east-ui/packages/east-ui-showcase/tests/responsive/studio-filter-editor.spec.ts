@@ -341,7 +341,8 @@ test.describe("A filter's editor (#1667)", () => {
         await expect(rows.locator("[data-query-line=row]")).toHaveCount(2);
         await settled(page);
         expect(await laid(), "the page's date window").toEqual([ONE_LINE, ONE_LINE]);
-        // The popover of a filter's rows: 460 wide, whichever of the row's it is.
+        // The popover of a filter's rows: 460 wide, whichever of the row's it is, once its opening scale has ended.
+        await animationsOver(page.locator("[data-scope='popover'][data-part='content'][data-state='open']"));
         expect(await width()).toBe(460);
         // Its head — all of these are true — reads as one line: its words centred on its match's slot.
         expect(await rows.locator("[data-condition-rows] > [data-query-line=head]").evaluate((head) => {

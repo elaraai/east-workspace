@@ -39,6 +39,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
+import { inspectTile } from "./studio-configure-page";
 
 /** The showcase's builder over the units page. */
 const HASH = "e3/studio/studio/studioComboNoValues";
@@ -67,10 +68,7 @@ async function openDesktop(page: Page, theme: string): Promise<Opened> {
     const builder = entry.locator("[data-studio-builder]").first();
     const tile = builder.locator("[data-snap-grid-tile]", { has: page.locator("[data-studio-visual-tile]") }).first();
     await expect(tile).toBeVisible({ timeout: 60_000 });
-    await tile.click({ position: { x: 30, y: 60 } });
-    const expand = entry.getByRole("button", { name: "Expand Inspector" });
-    if (await expand.count() > 0) await expand.click();
-    const tab = entry.locator("[data-studio-configure]");
+    const tab = await inspectTile(page, entry, tile);
     await expect(tab.locator("[data-well=series] [data-well-pill]").first()).toBeVisible({ timeout: 30_000 });
     await settled(page);
     return { builder, tab, pill: (name) => seriesPill(page, tab, name) };
