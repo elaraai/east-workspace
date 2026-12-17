@@ -368,11 +368,12 @@ describe('exec: a unit whose host places segments as they are read', () => {
      * asks for from the store — or, given a refusal, answering each ask with
      * it — within a bounded wait. Given segments to place `together`, the host
      * answers nothing until every one of them is asked for: a runner that asks
-     * for one and waits on it before asking for the next never finishes.
+     * for one and waits on it before asking for the next never finishes. Given
+     * the `only` segment it refuses, it places every other.
      *
      * @returns the exit status, stderr, and the segments asked for, in order
      */
-    async function execHosted(unitPath: string, refusal?: string, together: readonly string[] = []): Promise<{ status: number | null; stderr: string; asked: string[] }> {
+    async function execHosted(unitPath: string, refusal?: string, together: readonly string[] = [], only?: string): Promise<{ status: number | null; stderr: string; asked: string[] }> {
         const child = spawn(process.execPath, [bin, 'exec', unitPath], { stdio: ['ignore', 'ignore', 'pipe'] });
         let stderr = '';
         child.stderr.setEncoding('utf8');
@@ -391,7 +392,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
                 // Whole, or not at all: the runner reads either file the moment
                 // it is there, so each is written under a name of its own and
                 // renamed into place, as e3's host writes them.
-                if (refusal !== undefined) {
+                if (refusal !== undefined && (only === undefined || segment === only)) {
                     writeFileSync(`${file}.error.partial`, refusal);
                     renameSync(`${file}.error.partial`, `${file}.error`);
                 } else {
@@ -537,6 +538,27 @@ describe('exec: a unit whose host places segments as they are read', () => {
                 `patch: job 0: beast2 v5: manifest segment ${input}.segments/${hashes[2]}.beast2 cannot be placed: the store is throttling`);
             assert.deepEqual([...refused.asked].sort(), [`${hashes[2]}.beast2`, `${hashes[hashes.length - 3]}.beast2`].sort());
             assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
+        });
+
+        it('fails part way on the one segment its host cannot place, the others placed, leaving no manifest', async () => {
+            const { hashes } = layout();
+            const at = [1, hashes.length >> 1, hashes.length - 2];
+            const landed = at.map((s) => `${hashes[s]}.beast2`);
+            for (const [i, only] of landed.entries()) {
+                for (const name of readdirSync(segmentDir)) rmSync(join(segmentDir, name));
+                rmSync(join(dir, 'patched.beast2.segments'), { recursive: true, force: true });
+                const refused = await execHosted(writePatch(updates(at), true), 'the store is throttling', landed, only);
+                assert.equal(refused.status, 1, refused.stderr);
+                const failed = outcome();
+                if (failed.type !== 'failed') assert.fail(`the outcome is ${failed.type}`);
+                assert.equal(failed.value.message,
+                    `patch: job 0: beast2 v5: manifest segment ${input}.segments/${only} cannot be placed: the store is throttling`);
+                assert.ok(!existsSync(join(dir, 'patched.beast2')), 'no manifest is written');
+                // Refused the last, the job had written what the ops before it
+                // made: nothing names those segments, and the host takes none.
+                const made = existsSync(join(dir, 'patched.beast2.segments')) ? readdirSync(join(dir, 'patched.beast2.segments')).length : 0;
+                assert.equal(made, i, `refused segment ${i + 1} of three, ${made} were written before it`);
+            }
         });
 
         it('asks for nothing for a unit that does not say fetch, and fails on the absent segment at once', async () => {

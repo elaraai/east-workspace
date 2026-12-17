@@ -75,7 +75,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # Linux on both architectures east-c ships for: the corpora hold it to
+        # the same bytes on each.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -220,11 +222,12 @@ jobs:
       - name: npm-launcher smoke
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-            Linux)   TARGET=linux-x64;    BIN=east-c     ;;
-            macOS)   TARGET=darwin-arm64; BIN=east-c     ;;
-            Windows) TARGET=win32-x64;    BIN=east-c.exe ;;
-            *) echo "::error::Unsupported RUNNER_OS $RUNNER_OS"; exit 1 ;;
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)   TARGET=linux-x64;    BIN=east-c     ;;
+            Linux-ARM64) TARGET=linux-arm64;  BIN=east-c     ;;
+            macOS-ARM64) TARGET=darwin-arm64; BIN=east-c     ;;
+            Windows-X64) TARGET=win32-x64;    BIN=east-c.exe ;;
+            *) echo "::error::Unsupported runner $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
           VERSION=$(node -p "require('./package.json').version")
           STAGE=stage-launcher-smoke
@@ -299,6 +302,41 @@ jobs:
         env:
           EAST_TEST_IR_DIR: ${{ github.workspace }}/tmp/east-test-ir
         run: ctest --test-dir build-asan --output-on-failure
+
+  # What a patch unit reads — data a customer's code produced — fuzzed under
+  # ASan for two minutes, from the seeds the harness writes and the inputs the
+  # nightly run (nightly-runners.yml) has found. It is that run's half hour that
+  # looks for new ones; this one holds a change to what is known.
+  fuzz-east-c:
+    name: Fuzz east-c (libFuzzer/ASan)
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential clang libcurl4-openssl-dev
+      - name: The inputs found so far
+        uses: actions/cache/restore@v4
+        with:
+          path: libs/east-c/build-fuzz/corpus
+          key: fuzz-patch-corpus-${{ github.run_id }}
+          restore-keys: fuzz-patch-corpus-
+      - name: Fuzz
+        run: make -C libs/east-c fuzz FUZZ_SECONDS=120
+      # `build-fuzz/packages/east-c/fuzz_patch_replay <file>` replays one.
+      - name: Keep an input that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-patch-failures
+          path: |
+            libs/east-c/build-fuzz/crash-*
+            libs/east-c/build-fuzz/leak-*
+            libs/east-c/build-fuzz/oom-*
+            libs/east-c/build-fuzz/timeout-*
+          if-no-files-found: ignore
 
   # east-c-datascience: east-py-datascience's platform functions on this
   # runtime (OR-Tools, XGBoost, the neural networks on libtorch), built on

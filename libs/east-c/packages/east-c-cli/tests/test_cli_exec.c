@@ -17,8 +17,9 @@
  * Then a patch unit's host, which the corpus cannot play: a unit whose host
  * places segments as they are asked for asks for every segment its ops land in
  * before it waits for any, takes each as the host places it, and fails in the
- * host's words when the host says it cannot place one (not on Windows, where
- * this gate does not start a process it does not wait for).
+ * host's words when the host says it cannot place one, the others placed or
+ * not (not on Windows, where this gate does not start a process it does not
+ * wait for).
  *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
@@ -335,6 +336,7 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
 /* The corpus's patch unit whose host places segments: three ops, each landing
  * in a segment of its own. */
 #define HOSTED_CASE "patch-fetch"
+#define HOSTED_OPS 3
 
 static bool ends_with(const char *name, const char *suffix)
 {
@@ -376,12 +378,35 @@ static void rename_files(const char *dir, const char *from, const char *to)
     closedir(d);
 }
 
+/* Writes to `name` the ask (`<segment>.want`) of a directory that `nth` others
+ * sort before. Returns false, and leaves it empty, when there are no more than
+ * `nth`. */
+static bool nth_ask(const char *dir, size_t nth, char *name, size_t cap)
+{
+    name[0] = '\0';
+    for (size_t i = 0; i <= nth; i++) {
+        char next[256] = "";
+        DIR *d = opendir(dir);
+        if (d) {
+            struct dirent *entry;
+            while ((entry = readdir(d)) != NULL)
+                if (ends_with(entry->d_name, ".want") && strcmp(entry->d_name, name) > 0 &&
+                    (next[0] == '\0' || strcmp(entry->d_name, next) < 0))
+                    snprintf(next, sizeof(next), "%s", entry->d_name);
+            closedir(d);
+        }
+        snprintf(name, cap, "%s", next);
+        if (next[0] == '\0') return false;
+    }
+    return true;
+}
+
 /* Answers every ask in a directory of held-back segments: a segment asked for
  * (`<segment>.want`) and still held (`<segment>.held`) is placed, by a rename,
  * or — when the host refuses — answered with `<segment>.error`, written under
- * another name and renamed, as a host writes one. Returns how many it
- * answered. */
-static size_t answer_asks(const char *dir, const char *refusal)
+ * another name and renamed, as a host writes one. With `only`, that ask alone
+ * is refused, and every other segment placed. Returns how many it answered. */
+static size_t answer_asks(const char *dir, const char *refusal, const char *only)
 {
     size_t answered = 0;
     DIR *d = opendir(dir);
@@ -395,7 +420,7 @@ static size_t answer_asks(const char *dir, const char *refusal)
             continue;
         snprintf(held, sizeof(held), "%s.held", segment);
         if (!file_exists(held)) continue;
-        if (refusal) {
+        if (refusal && (!only || strcmp(entry->d_name, only) == 0)) {
             snprintf(answer, sizeof(answer), "%s.error", segment);
             snprintf(partial, sizeof(partial), "%s.error.partial", segment);
             FILE *f = fopen(partial, "wb");
@@ -416,29 +441,38 @@ static size_t answer_asks(const char *dir, const char *refusal)
 
 /* A patch unit under a host that places segments as they are asked for. The
  * case's segments are held back, the unit started, and its asks answered until
- * it ends. Before the first is answered the unit has asked for more than one:
- * a job asks for every segment its ops land in before it waits for any, so its
- * host places them together. With `refusal`, the host answers that it cannot
- * place a segment, and the unit fails in those words. */
-static void test_patch_host(const char *bin, const char *corpus, const char *scratch,
-                            const char *refusal)
+ * it ends. Before the first is answered the unit has asked for every segment
+ * its ops land in, and for no other: a job asks for them all before it waits
+ * for any, so its host places them together. With `refusal`, the host answers
+ * that it cannot place a segment, and the unit fails in those words, naming it:
+ * every segment, or — from 0 — the `only`-th by name of those its ops land in,
+ * with the others placed. Returns how many segments the unit left written. */
+static size_t test_patch_host(const char *bin, const char *corpus, const char *scratch,
+                              const char *refusal, int only)
 {
-    const char *what = refusal ? HOSTED_CASE " (its host refuses)" : HOSTED_CASE " (hosted)";
+    char what[64], run[32];
+    if (!refusal)
+        snprintf(run, sizeof(run), "hosted");
+    else if (only < 0)
+        snprintf(run, sizeof(run), "refused");
+    else
+        snprintf(run, sizeof(run), "refused-%d", only);
+    snprintf(what, sizeof(what), HOSTED_CASE " (%s)", run);
     char case_dir[4096], dir[4096], path[8192], segments[8192], unit[8192], err[8192];
     snprintf(case_dir, sizeof(case_dir), "%s/%s", corpus, HOSTED_CASE);
-    snprintf(dir, sizeof(dir), "%s/%s-%s", scratch, HOSTED_CASE, refusal ? "refused" : "hosted");
+    snprintf(dir, sizeof(dir), "%s/%s-%s", scratch, HOSTED_CASE, run);
     snprintf(path, sizeof(path), "%s/case.beast2", case_dir);
     EastValue *expected = load(path, case_type());
     CHECK(expected != NULL, "%s: case.beast2 does not decode", what);
     if (!expected) {
         free(east_builtin_get_error());
-        return;
+        return 0;
     }
     CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", what, dir);
     snprintf(segments, sizeof(segments), "%s/base.beast2.segments", dir);
     rename_files(segments, ".beast2", ".beast2.held");
     size_t held = count_files(segments, ".held");
-    CHECK(held >= 3, "%s: the case stages %zu segments, fewer than its three ops land in", what,
+    CHECK(held >= HOSTED_OPS, "%s: the case stages %zu segments, fewer than its ops land in", what,
           held);
 
     snprintf(unit, sizeof(unit), "%s/unit.beast2", dir);
@@ -454,14 +488,21 @@ static void test_patch_host(const char *bin, const char *corpus, const char *scr
     /* A minute for the whole unit: it does its work in well under a second. */
     size_t together = 0;
     size_t answered = 0;
+    char refused[256] = "";
     int status = 0;
     bool ended = pid <= 0;
     for (int tick = 0; !ended && tick < 6000; tick++) {
         size_t asks = count_files(segments, ".want");
-        /* Nothing is answered until the unit has asked for more than one. */
-        if (answered > 0 || asks >= 2) {
-            if (answered == 0) together = asks;
-            answered += answer_asks(segments, refusal);
+        /* Nothing is answered until the unit has asked for every segment its
+         * ops land in. */
+        if (answered > 0 || asks >= HOSTED_OPS) {
+            if (answered == 0) {
+                together = asks;
+                if (only >= 0)
+                    CHECK(nth_ask(segments, (size_t)only, refused, sizeof(refused)),
+                          "%s: no ask to refuse", what);
+            }
+            answered += answer_asks(segments, refusal, only >= 0 ? refused : NULL);
         }
         ended = waitpid(pid, &status, WNOHANG) == pid;
         if (!ended) {
@@ -475,10 +516,10 @@ static void test_patch_host(const char *bin, const char *corpus, const char *scr
     }
     CHECK(ended, "%s: the unit did not end: it asked for %zu segments, and %zu were answered", what,
           count_files(segments, ".want"), answered);
-    CHECK(together >= 2,
-          "%s: the unit asked for one segment and waited for it, where a job asks for every "
-          "segment its ops land in first",
-          what);
+    CHECK(together == HOSTED_OPS,
+          "%s: the unit asked for %zu segments before any was placed, where a job asks for the %d "
+          "its ops land in, and for no other",
+          what, together, HOSTED_OPS);
     int rc = ended && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 
     if (!refusal) {
@@ -497,6 +538,12 @@ static void test_patch_host(const char *bin, const char *corpus, const char *scr
                     east_struct_get_field(outcome->data.variant.value, "message")->data.string.data;
                 CHECK(strncmp(message, "patch: job 0: ", 14) == 0 && strstr(message, refusal),
                       "%s: the failure is not the job's, in its host's words: %s", what, message);
+                /* The segment refused, its ask's name less ".want". */
+                if (refused[0] != '\0') {
+                    refused[strlen(refused) - strlen(".want")] = '\0';
+                    CHECK(strstr(message, refused), "%s: the failure does not name %s: %s", what,
+                          refused, message);
+                }
             }
             east_value_release(result);
         }
@@ -505,6 +552,8 @@ static void test_patch_host(const char *bin, const char *corpus, const char *scr
         CHECK(!file_exists(path), "%s: a manifest is written", what);
     }
     east_value_release(expected);
+    snprintf(path, sizeof(path), "%s/out.beast2.segments", dir);
+    return count_files(path, ".beast2");
 }
 
 #endif /* !_WIN32 */
@@ -593,8 +642,15 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < names->data.array.len; i++)
         test_case(argv[1], corpus, scratch, names->data.array.items[i]->data.string.data);
 #ifndef _WIN32
-    test_patch_host(argv[1], corpus, scratch, NULL);
-    test_patch_host(argv[1], corpus, scratch, "the store is closed");
+    test_patch_host(argv[1], corpus, scratch, NULL, -1);
+    test_patch_host(argv[1], corpus, scratch, "the store is closed", -1);
+    /* Each segment its ops land in refused in turn, the others placed: one of
+     * them is the last the job comes to, after it has written what the ops
+     * before it made. */
+    size_t begun = 0;
+    for (int only = 0; only < HOSTED_OPS; only++)
+        begun += test_patch_host(argv[1], corpus, scratch, "the store is closed", only);
+    CHECK(begun > 0, "no job had written a segment before it came to the one refused");
 #endif
     size_t count = names->data.array.len;
     east_value_release(names);

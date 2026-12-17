@@ -18,7 +18,7 @@ failure's after ``Error: ``, a patch unit's conflict's after
 Then a patch unit's host, which the corpus cannot play: a unit whose host
 places segments as they are asked for asks for every segment its ops land in
 before it waits for any, and fails in its host's words when the host says it
-cannot place one.
+cannot place one, the others placed or not.
 
 The corpus is read from ``$EAST_TEST_IR_DIR/runner_corpus``, which the root
 ``paths.mk`` sets when the run goes through make; ``make test-export`` in
@@ -112,20 +112,23 @@ def test_a_unit_comes_to_typescripts_outputs_and_outcome(name, tmp_path):
 # The corpus's patch unit whose host places segments: three ops, each landing
 # in a segment of its own.
 HOSTED_CASE = "patch-fetch"
+HOSTED_OPS = 3
 hosted = pytest.mark.skipif(
     HOSTED_CASE not in CASES or sys.platform == "win32",
     reason=f"no {HOSTED_CASE} in the runner corpus in {CORPUS_WHERE}, or on Windows, where east-c's "
            "gate does not play a host either")
 
 
-def _run_hosted(unit_dir: Path, refusal: str | None) -> tuple[int | None, str, int, int]:
+def _run_hosted(unit_dir: Path, refusal: str | None, only: int | None = None) -> tuple[int | None, str, int, int]:
     """Runs the hosted case's unit under a host that answers its asks.
 
     Every segment the case stages is held back first. Then the unit is started
     and each ask (``<segment>.want``) is answered: the segment placed, by a
     rename, or — with ``refusal`` — ``<segment>.error`` written under another
-    name and renamed, as a host writes one. Nothing is answered until the unit
-    has asked for more than one segment.
+    name and renamed, as a host writes one. With ``only``, one segment is
+    refused, that one by name of those the ops land in, and every other is
+    placed. Nothing is answered until the unit has asked for every segment its
+    ops land in.
 
     Returns the exit status (None when the unit did not end), its stderr, how
     many segments it had asked for before the first was answered, and how many
@@ -136,22 +139,24 @@ def _run_hosted(unit_dir: Path, refusal: str | None) -> tuple[int | None, str, i
         file.rename(file.with_name(file.name + ".held"))
     stderr_path = unit_dir.with_name(unit_dir.name + ".stderr.txt")
     together = answered = 0
+    landed: list[Path] = []
     with stderr_path.open("w") as stderr:
         proc = subprocess.Popen(
             [sys.executable, "-m", "east_py_cli", "exec", str(unit_dir / "unit.beast2")],
             stdout=subprocess.DEVNULL, stderr=stderr)
         deadline = time.monotonic() + 120
         while proc.poll() is None and time.monotonic() < deadline:
-            wants = list(segments.glob("*.want"))
-            if answered > 0 or len(wants) >= 2:
+            wants = sorted(segments.glob("*.want"))
+            if answered > 0 or len(wants) >= HOSTED_OPS:
                 if answered == 0:
                     together = len(wants)
+                    landed = wants
                 for want in wants:
                     segment = want.with_name(want.name[:-len(".want")])
                     held = segment.with_name(segment.name + ".held")
                     if not held.exists():
                         continue
-                    if refusal is None:
+                    if refusal is None or (only is not None and want != landed[only]):
                         held.rename(segment)
                     else:
                         partial = segment.with_name(segment.name + ".error.partial")
@@ -177,7 +182,7 @@ def test_a_patch_unit_asks_its_host_for_the_segments_its_ops_land_in_together(tm
     assert status == 0, f"exit {status} after {answered} asks were answered\n{stderr}"
     # A unit that asked for one segment and waited for it would never be
     # answered: its host places the segments a job's ops land in together.
-    assert together >= 2, "more than one segment is asked for before any is placed"
+    assert together == HOSTED_OPS, "the segments its ops land in are asked for, and no other, before any is placed"
     for output in case["outputs"]:
         assert (unit_dir / output["path"]).read_bytes() == bytes(output["bytes"]), output["path"]
 
@@ -196,6 +201,31 @@ def test_a_patch_unit_fails_in_its_hosts_words_when_a_segment_cannot_be_placed(t
     assert message.startswith("patch: job 0: ") and "the store is closed" in message, message
     assert stderr.endswith(f"Error: {message}\n"), stderr
     assert not (unit_dir / "out.beast2").exists(), "no manifest is written"
+
+
+@hosted
+def test_a_patch_unit_fails_part_way_on_the_one_segment_its_host_cannot_place(tmp_path):
+    # Each segment its ops land in refused in turn, the others placed: one of
+    # the three is the last its job comes to, after it has written what the ops
+    # before it made.
+    assert CORPUS_DIR is not None
+    begun = 0
+    for only in range(HOSTED_OPS):
+        unit_dir = tmp_path / f"{HOSTED_CASE}-{only}"
+        shutil.copytree(CORPUS_DIR / HOSTED_CASE, unit_dir)
+        status, stderr, _together, _answered = _run_hosted(unit_dir, "the store is closed", only)
+        assert status == 1, stderr
+        refused = [file.name[:-len(".error")] for file in (unit_dir / "base.beast2.segments").glob("*.error")]
+        assert len(refused) == 1, f"one segment is refused: {refused}"
+        _, result = _decode(unit_dir / "result.beast2")
+        outcome = result["outcome"]
+        assert outcome.type == "failed", f"the outcome {outcome!r}"
+        message = outcome.value["message"]
+        assert message.startswith("patch: job 0: ") and message.endswith(
+            f"base.beast2.segments/{refused[0]} cannot be placed: the store is closed"), message
+        assert not (unit_dir / "out.beast2").exists(), "no manifest is written"
+        begun += any((unit_dir / "out.beast2.segments").glob("*.beast2"))
+    assert begun > 0, "a job had written a segment before it came to the one refused"
 
 
 def test_a_unit_that_cannot_be_read_leaves_no_result_and_exits_2(tmp_path):
