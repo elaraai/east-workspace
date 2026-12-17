@@ -56,6 +56,9 @@ const LEAST_SAVES = 50;
 /** How long gc beside the writers leaves an object nothing names: longer than
  *  any write leaves one it has stored. */
 const GC_WINDOW_MS = 15_000 * SLOWER;
+/** What `verifyRecord` says of a migrated record whose indexes are not
+ *  committed yet. */
+const NO_INDEX_YET: ReadonlySet<string> = new Set(['missing_record_state_envelope', 'missing_index_state']);
 
 const encodeId = encodeBeast2For(StringType);
 const encodeInteger = encodeBeast2For(IntegerType);
@@ -522,11 +525,12 @@ describe('a record many write at once, each write applied in its launch', { skip
       })),
       every(700, () => unlessRefused('read', async () => {
         const { ended } = deploys;
-        const report = await verifyRecord(storage, repo, 'ws', 'jobs', { tier: 'structural' });
-        // A deploy removes each of its workspace's refs and then writes them
-        // again, and a reader takes no lock: one amid a deploy can find none
-        if (report.issues.length > 0 && deploys.begun > ended) ran('read, amid a deploy');
-        else assert.deepEqual(report.issues.map((issue) => issue.message), [], 'a reader sees a state whole');
+        const { issues } = await verifyRecord(storage, repo, 'ws', 'jobs', { tier: 'structural' });
+        // A deploy that migrates a record commits its rows and then its
+        // indexes, and a reader takes no lock: one between the two finds every
+        // row and no index. It finds nothing else amiss amid a deploy
+        if (issues.length > 0 && deploys.begun > ended && issues.every(({ code }) => NO_INDEX_YET.has(code))) ran("read, between a deploy's commits");
+        else assert.deepEqual(issues.map((issue) => issue.message), [], 'a reader sees a state whole');
       })),
       every(1_000, async () => each(Date.now() - started)),
     ], () => { failed = true; });

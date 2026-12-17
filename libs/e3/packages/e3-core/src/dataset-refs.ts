@@ -390,48 +390,60 @@ async function writeRefsFromTreeRecursive(
 }
 
 /**
- * Initialize per-dataset ref files from a package's inline refs map.
+ * Write a workspace's dataset refs from a package's inline refs map.
  *
  * Used during deploy to copy per-dataset refs from the package into
  * the workspace. Walks the structure and writes refs from the package's
- * refs map, falling back to unassigned for any missing entries.
+ * refs map, falling back to unassigned for any missing entries. Each ref is
+ * written over the one the workspace holds, so a dataset has a ref throughout,
+ * and a ref the structure does not declare is left as it is
+ * ({@link removeUndeclaredRefs}).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param ws - Workspace name
  * @param structure - The package's data structure
  * @param refs - Map of refPath to DatasetRef from the package
+ * @param except - Ref paths to leave as the workspace holds them: the records
+ *   a deploy commits, which hold state the package does not
  */
 export async function writeRefsFromPackage(
   storage: StorageBackend,
   repo: string,
   ws: string,
   structure: Structure,
-  refs: Map<string, DatasetRef>
+  refs: Map<string, DatasetRef>,
+  except: ReadonlySet<string>,
 ): Promise<void> {
-  await writeRefsFromPackageRecursive(storage, repo, ws, structure, '', refs);
+  for (const refPath of leafRefPaths(structure)) {
+    if (except.has(refPath)) continue;
+    await storage.datasets.write(repo, ws, refPath, refs.get(refPath) ?? variant('unassigned', null));
+  }
 }
 
-async function writeRefsFromPackageRecursive(
+/**
+ * Remove each dataset ref a workspace holds that a package's structure does
+ * not declare: what the package deployed before declared and this one does not.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param ws - Workspace name
+ * @param structure - The package's data structure
+ */
+export async function removeUndeclaredRefs(
   storage: StorageBackend,
   repo: string,
   ws: string,
   structure: Structure,
-  pathPrefix: string,
-  refs: Map<string, DatasetRef>
 ): Promise<void> {
-  if (structure.type !== 'struct') return;
-
-  for (const [fieldName, childStructure] of structure.value) {
-    const refPath = pathPrefix ? `${pathPrefix}/${fieldName}` : fieldName;
-
-    if (childStructure.type === 'value') {
-      // Leaf dataset: use ref from package, or unassigned if not present
-      const datasetRef = refs.get(refPath) ?? variant('unassigned', null);
-      await storage.datasets.write(repo, ws, refPath, datasetRef);
-    } else if (childStructure.type === 'struct') {
-      // Nested tree: recurse
-      await writeRefsFromPackageRecursive(storage, repo, ws, childStructure, refPath, refs);
-    }
+  const declared = new Set(leafRefPaths(structure));
+  for (const refPath of await storage.datasets.list(repo, ws)) {
+    if (!declared.has(refPath)) await storage.datasets.remove(repo, ws, refPath);
   }
+}
+
+/** The ref path of every dataset a structure declares, in its order. */
+function leafRefPaths(structure: Structure, prefix = ''): string[] {
+  if (structure.type !== 'struct') return [prefix];
+  return [...structure.value].flatMap(([field, child]) => leafRefPaths(child, prefix === '' ? field : `${prefix}/${field}`));
 }
