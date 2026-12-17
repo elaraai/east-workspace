@@ -73,7 +73,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { settled } from "./settle";
-import { openConfigure } from "./studio-configure-page";
+import { inspectTile, openConfigure } from "./studio-configure-page";
 
 /** The showcase's page of chart axes. */
 const PAGE = "e3/studio/studio/studioChartAxes";
@@ -429,10 +429,7 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             await page.setViewportSize({ width: 1440, height: 1100 });
             const { entry, canvas } = await openNumbers(page, theme);
             const tile = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="n-wait"]') });
-            await tile.click({ position: { x: 30, y: 60 } });
-            const expand = entry.getByRole("button", { name: "Expand Inspector" });
-            if (await expand.count() > 0) await expand.click();
-            const tab = entry.locator("[data-studio-configure]");
+            const tab = await inspectTile(page, entry, tile);
             const section = tab.locator('[data-configure-section="axes"]');
             const heading = section.locator("[data-fold] > button");
             await heading.scrollIntoViewIfNeeded();
@@ -483,8 +480,7 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             // width: closed to reach the tile, then opened on it.
             const columns = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="n-calls"]') });
             await entry.getByRole("button", { name: "Collapse Inspector", exact: true }).click();
-            await columns.click({ position: { x: 30, y: 20 } });
-            if (await expand.count() > 0) await expand.click();
+            await inspectTile(page, entry, columns, { x: 30, y: 20 });
             await expect(tab.locator('[data-configure-section="axes"] [data-configure-axis]').first()).toBeVisible({ timeout: 20_000 });
             expect(await tab.locator('[data-configure-section="axes"] [data-configure-axis]').evaluateAll((groups) => groups.map((group) => group.getAttribute("data-configure-axis")))).toEqual(["value"]);
         });
@@ -493,10 +489,7 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             await page.setViewportSize({ width: 1440, height: 1100 });
             const { entry, canvas } = await openNumbers(page, theme);
             const tile = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="n-wait"]') });
-            await tile.click({ position: { x: 30, y: 60 } });
-            const expand = entry.getByRole("button", { name: "Expand Inspector" });
-            if (await expand.count() > 0) await expand.click();
-            const section = entry.locator('[data-studio-configure] [data-configure-section="axes"]');
+            const section = (await inspectTile(page, entry, tile)).locator('[data-configure-section="axes"]');
             const heading = section.locator("[data-fold] > button");
             await heading.scrollIntoViewIfNeeded();
             await heading.click();
@@ -539,10 +532,7 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             await page.setViewportSize({ width: 1440, height: 1100 });
             const { entry, canvas } = await openNumbers(page, theme);
             const tile = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="n-load"]') });
-            await tile.click({ position: { x: 30, y: 20 } });
-            const expand = entry.getByRole("button", { name: "Expand Inspector" });
-            if (await expand.count() > 0) await expand.click();
-            const section = entry.locator('[data-studio-configure] [data-configure-section="axes"]');
+            const section = (await inspectTile(page, entry, tile, { x: 30, y: 20 })).locator('[data-configure-section="axes"]');
             const heading = section.locator("[data-fold] > button");
             await heading.scrollIntoViewIfNeeded();
             // Its number axis is set, so its Axes start open; opened here where they do not.
@@ -601,10 +591,7 @@ test.describe("A Studio chart's axes as its author sets them (#1960)", () => {
             const tile = canvas.locator("[data-snap-grid-tile]", { has: page.locator('[data-studio-placement="nv-units"]') });
             // Over its days it stands on a time axis: its labels are dates.
             expect((await bottomTicks(tile))[0]).toBe("Aug 01");
-            await tile.click({ position: { x: 30, y: 20 } });
-            const expand = entry.getByRole("button", { name: "Expand Inspector" });
-            if (await expand.count() > 0) await expand.click();
-            const tab = entry.locator("[data-studio-configure]");
+            const tab = await inspectTile(page, entry, tile, { x: 30, y: 20 });
             const well = tab.locator('[data-well="x"]');
             // The pill's field changed in place, as an author changes it: the day for the units.
             await well.locator("[data-pill-field]").click();

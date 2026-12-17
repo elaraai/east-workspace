@@ -84,6 +84,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
 import { escapeLayer, settled } from "./settle";
+import { inspectTile } from "./studio-configure-page";
 import { railAt } from "./studio-filters-page";
 import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
 import { token } from "./tokens";
@@ -176,11 +177,7 @@ async function openInspector(page: Page, key: string): Promise<Locator> {
     await entry.scrollIntoViewIfNeeded();
     const placed = entry.locator(`[data-snap-grid-tile="${key}"]`);
     await expect(placed.locator("[data-studio-alert-bell]")).toBeVisible({ timeout: 60_000 });
-    await placed.click({ position: { x: 30, y: 60 } });
-    // The inspector's pane is a rail at this width: open it.
-    const expand = entry.getByRole("button", { name: "Expand Inspector" });
-    if (await expand.count() > 0) await expand.click();
-    const section = entry.locator('[data-studio-configure] [data-configure="alerts"]');
+    const section = (await inspectTile(page, entry, placed)).locator('[data-configure="alerts"]');
     await expect(section).toBeVisible({ timeout: 20_000 });
     await section.scrollIntoViewIfNeeded();
     await settled(page);
@@ -322,9 +319,10 @@ test.describe("A Studio page's alerts (#1674)", () => {
         // The quarter's revenue, 392,489, is under its goal of 400,000: its one row meets the condition now.
         await expect(open.locator("[data-studio-alert-now]")).toContainText("1 of 1 row meets it now", { timeout: 30_000 });
         await open.locator("[data-studio-alert-save]").click();
-        await expect.poll(async () => (await listed(popover(page))).map((row) => row.name)).toEqual(["Quarter under goal", `${name} alert`]);
-        // The page's check fires it, as it fired the quarter's own.
-        await expect.poll(async () => (await listed(popover(page))).map((row) => row.status), { timeout: 30_000 }).toEqual(["firing", "firing"]);
+        // The list has it, and the page's check fires it, as it fired the quarter's own. Which of the two leads is the
+        // clock's: an alert fires at a minute, the later minute first, and two that fired in one minute stand by name.
+        await expect.poll(async () => Object.fromEntries((await listed(popover(page))).map((row) => [row.name, row.status])), { timeout: 30_000 })
+            .toEqual({ "Quarter under goal": "firing", [`${name} alert`]: "firing" });
         await expect(entry.locator("[data-studio-alert-bar]")).toHaveText("3");
         open = popover(page);
         await open.locator(`[data-studio-alert="${name} alert"]`).click();

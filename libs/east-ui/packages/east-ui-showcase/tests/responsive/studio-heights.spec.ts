@@ -265,7 +265,8 @@ test.describe("A tile's height on the snap grid", () => {
             ...seeded,
             cells: seeded.cells.map((cell) => (cell.key === "v-months" ? { ...cell, height: fixed(400n) } : cell.key === "v-customers" ? { ...cell, height: FULL } : cell)),
         }));
-        await expect.poll(read).toEqual({ row: 400, cell: 400, plot: rest.plot + 160 });
+        // Once the page has heard the write, up to 5 s on (`mutateE3`).
+        await expect.poll(read, { timeout: 15_000 }).toEqual({ row: 400, cell: 400, plot: rest.plot + 160 });
     });
 
     test("H4: on a page, auto-height decks, tables and lists with many items stay bounded at 400px and scroll inside their tile, short and empty ones stay snug, and a stretched one fills a taller row", async ({ page }) => {
