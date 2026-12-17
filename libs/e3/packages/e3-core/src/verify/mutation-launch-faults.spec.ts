@@ -30,7 +30,6 @@ import e3 from '@elaraai/e3';
 import type { MutationApply, MutationResult, MutationSpec, TaskExecuteOptions, TaskRunner } from '../execution/interfaces.js';
 import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
-import { recordApplyMode } from '../record-apply.js';
 import { recordMutate, type MutationOutcome } from '../records.js';
 import type { LockHandle, LockService, StorageBackend } from '../storage/interfaces.js';
 import { createTempDir, removeTempDir } from '../test-helpers.js';
@@ -205,9 +204,7 @@ function faulted(storage: StorageBackend, how: How, at: number): {
 // The sweep
 // =============================================================================
 
-describe('a mutation\'s launch, with a fault at each call it makes of the store', {
-  skip: recordApplyMode() === 'segments' ? 'the apply before the patch is the process\'s, and no launch\'s' : false,
-}, () => {
+describe('a mutation\'s launch, with a fault at each call it makes of the store', () => {
   let tempDir: string;
   let zip: string;
 

@@ -515,48 +515,30 @@ describe("a mutation's delta in its launch", () => {
     /** What the process says of the stale delta. */
     let message: string;
 
-    /** Takes an answer with `E3_TEST_RECORD_APPLY` set to `mode`. */
-    async function taken(mode: 'patch' | 'both', deltaHash: string, apply: MutationApply): Promise<string | undefined> {
-      const was = process.env.E3_TEST_RECORD_APPLY;
-      process.env.E3_TEST_RECORD_APPLY = mode;
-      try {
-        return (await appliedDelta(storage, repo, targets, deltaHash, apply)).targets.get('primary');
-      } finally {
-        if (was === undefined) delete process.env.E3_TEST_RECORD_APPLY;
-        else process.env.E3_TEST_RECORD_APPLY = was;
-      }
+    /** The primary the write takes from an answer. */
+    async function taken(deltaHash: string, apply: MutationApply): Promise<string | undefined> {
+      return (await appliedDelta(storage, repo, targets, deltaHash, apply)).targets.get('primary');
     }
 
-    it('is the launch\'s where it applied it, and the process\'s, to the same manifest, where it left it', async () => {
+    it('is the launch\'s where it applied it, and the process\'s where it left it', async () => {
       // A manifest the process would not leave says whose answer is taken
-      assert.equal(await taken('patch', delta, applied(other)), other);
-      assert.equal(await taken('patch', delta, { kind: 'left', why: 'a test' }), after);
-      assert.equal(await taken('both', delta, applied(after)), after);
+      assert.equal(await taken(delta, applied(other)), other);
+      assert.equal(await taken(delta, { kind: 'left', why: 'a test' }), after);
     });
 
     it('refuses in the class the process refuses in, and the launch\'s words', async () => {
       for (const [refusal, of] of [['external', ExternalSourceWriteError], ['conflict', DeltaConflictError], ['integrity', SummaryIntegrityError]] as const) {
-        await assert.rejects(taken('patch', delta, { kind: 'refused', refusal, message: `the ${refusal} one` }), (err) => {
+        await assert.rejects(taken(delta, { kind: 'refused', refusal, message: `the ${refusal} one` }), (err) => {
           assert.ok(err instanceof of, `${refusal} is thrown as ${of.name}`);
           assert.equal(err.message, `the ${refusal} one`);
           return true;
         });
       }
-      await assert.rejects(taken('patch', stale, { kind: 'left', why: 'a test' }), (err) => err instanceof DeltaConflictError && err.message === message);
-      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'conflict', message }), (err) => err instanceof DeltaConflictError && err.message === message);
-    });
-
-    it('is held to the process\'s where a test asks for both: another manifest, class or words is refused', async () => {
-      const differ = /^Error: record apply: the launch and the process differ: the launch answers /;
-      await assert.rejects(taken('both', delta, applied(other)), new RegExp(`${differ.source}manifests primary ${other}, and the process manifests primary ${after}$`));
-      await assert.rejects(taken('both', delta, { kind: 'refused', refusal: 'conflict', message }), differ);
-      await assert.rejects(taken('both', stale, applied(after)), differ);
-      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'integrity', message }), differ);
-      await assert.rejects(taken('both', stale, { kind: 'refused', refusal: 'conflict', message: 'other words' }), differ);
+      await assert.rejects(taken(stale, { kind: 'left', why: 'a test' }), (err) => err instanceof DeltaConflictError && err.message === message);
     });
 
     it('is no answer where it holds another kind of record\'s manifests', async () => {
-      await assert.rejects(taken('patch', delta, { kind: 'applied', written: { kind: 'composite', result: { sources: new Map(), indexes: new Map() } } }),
+      await assert.rejects(taken(delta, { kind: 'applied', written: { kind: 'composite', result: { sources: new Map(), indexes: new Map() } } }),
         /a launch answered a plain record's delta with a composite record's manifests/);
     });
   });

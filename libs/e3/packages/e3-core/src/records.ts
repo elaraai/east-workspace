@@ -59,7 +59,7 @@ import {
 } from '@elaraai/e3-types';
 import {
   DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError,
-  applyCompositeDeltaEntries, applyCompositeSummaryMergedDelta, applyDeltaEntries, recordApplyMode,
+  applyCompositeDeltaEntries, applyCompositeSummaryMergedDelta, applyDeltaEntries,
   type CompositeDeltaResult, type DeltaEntry,
 } from './record-apply.js';
 import { appliedDelta, type WrittenOf } from './record-launch.js';
@@ -1150,9 +1150,7 @@ async function runMutation<T extends MutationTargets>(
   run: RunContext,
 ): Promise<{ delta: string; written: WrittenOf<T> } | UnitFailure> {
   const { execution, apply } = await withinLimit(run, async (options): Promise<MutationResult> => {
-    // The apply before the patch is this process's alone, so where a test asks
-    // for it no launch applies
-    if (runner.executeMutation !== undefined && recordApplyMode() !== 'segments') {
+    if (runner.executeMutation !== undefined) {
       return runner.executeMutation(storage, { taskHash, inputHashes: inputs, targets }, options);
     }
     return {

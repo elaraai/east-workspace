@@ -40,9 +40,6 @@
 import {
   ConflictError,
   EastError,
-  SortedMap,
-  SortedSet,
-  applyFor,
   compareFor,
   decodeBeast2For,
   fromEastTypeValue,
@@ -52,6 +49,7 @@ import {
   variant,
   type Beast2PatchFold,
   type EastTypeValue,
+  type SortedMap,
   type option,
 } from '@elaraai/east';
 import {
@@ -61,53 +59,15 @@ import {
   type RecordSummaryOp,
   type RecordSummaryTotals,
 } from '@elaraai/e3-types';
-import { OBJECT_CONCURRENCY, readInOrder } from './concurrency.js';
+import { readInOrder } from './concurrency.js';
 import { DatasetSegments } from './dataset-open.js';
 import { summaryFold } from './record-fold.js';
-import { storeCollection, storePatchedCollection, type CollectionSource } from './store-collection.js';
+import { storePatchedCollection } from './store-collection.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
-/**
- * How many of a target's ops are taken ahead of the ones being applied: a
- * composite record's ops wait this many deep for the source they go to, and
- * the apply before the patch ({@link writeTargetBySegments}) read the segments
- * this many fall in while it applied the ones before (#1573).
- */
+/** How many of a composite record's ops wait for the source they go to, at
+ *  most, while the delta is read on. */
 const OPS_AHEAD = 4096;
-
-/**
- * How a target's ops are applied, which a test sets in the environment of the
- * process e3 runs in (`E3_TEST_RECORD_APPLY`), read at each target:
- *
- * - `patch`, or nothing set: by the streaming patch ({@link writeTarget}),
- *   which is how e3 applies them.
- * - `segments`: by the apply before it ({@link writeTargetBySegments}).
- * - `both`: each way, the two held to one answer
- *   ({@link writeTargetBothWays}).
- *
- * The apply before the patch is kept while the two are held to each other
- * (#1990), and goes with this setting once they have agreed over the volume
- * that issue states.
- *
- * Under `both` a write reads and stores for each apply, so a test that counts
- * one write's storage work skips itself there (`countsBothApplies`, in
- * e3-core's test helpers).
- */
-export type RecordApplyMode = 'patch' | 'segments' | 'both';
-
-/**
- * The {@link RecordApplyMode} set, read where there is an environment to read.
- *
- * @returns The mode: `patch` where nothing is set, or there is no environment
- * @throws {Error} When `E3_TEST_RECORD_APPLY` is set to anything else, naming
- *   what it is set to
- */
-export function recordApplyMode(): RecordApplyMode {
-  const set = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.E3_TEST_RECORD_APPLY;
-  if (set === undefined || set === '' || set === 'patch') return 'patch';
-  if (set === 'segments' || set === 'both') return set;
-  throw new Error(`E3_TEST_RECORD_APPLY is 'patch', 'segments' or 'both', not '${set}'`);
-}
 
 /** How many of a delta's own segments are read ahead of the one its entries
  *  are taken from. */
@@ -158,9 +118,6 @@ export class ExternalSourceWriteError extends Error {
 
 /** A summary's totals for one key, decoded. */
 type Totals = RecordSummaryTotals;
-
-/** The largest Integer: a total past it cannot be stored. */
-const INTEGER_MAX = (1n << 63n) - 1n;
 
 /** A delta's entries, read in order a segment at a time, with the next one in
  *  view.
@@ -482,9 +439,9 @@ export interface CompositeDeltaResult {
  *   into `state.indexes.get(idx).sources.get(s)`.
  * - Summary index ops (`merged.type === 'some'`) carry `{ ik, k: sourceName }`,
  *   updating each touched `sources.get(s)` under `{ ik, k: null }` AND folding
- *   the combined net delta across all touched sources into `merged` in one
- *   single `addToTotals` pass (preventing cross-source intermediate overflow
- *   false positives and deleting from `merged` only when combined `count === 0n`).
+ *   the combined net delta across all touched sources into `merged` as one
+ *   change a key (preventing cross-source intermediate overflow false
+ *   positives and deleting from `merged` only when combined `count === 0n`).
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1002,20 +959,19 @@ export async function summarizeDelta(
  * segments they fall in, and write the target's new manifest.
  *
  * @remarks
- * The target goes through the store's door as the runs of segments no op
- * touches, as they are stored, and each touched segment's elements with its
- * ops applied. A run is carried over wherever the edited value still starts a
- * segment at it. A target an older e3 wrote — one blob, or a manifest cut
- * under an earlier rule — is refused, by the opener or the door.
+ * The target's ops are East's patch operations for its collection, in key
+ * order, and the store's door applies them (`storePatchedCollection`): each
+ * segment they land in is read once and walked with them, and every other
+ * segment is named again unread. A summary's arm is a fold's changes
+ * ({@link totalsFold}). A target an older e3 wrote — one blob, or a manifest
+ * cut under an earlier rule — is refused, by the opener or the door.
  *
- * The ops are taken a batch at a time, {@link OPS_AHEAD} of them, and the
- * segments a batch falls in are read in order, {@link OBJECT_CONCURRENCY} at
- * a time, while the segments before them are applied and written (#1573). A
- * single segment receiving more than {@link OPS_AHEAD} ascending ops is
- * streamed across batches using a forward cursor over its existing entries so
- * peak memory stays bounded. Once the target has
- * taken its last op it touches the cursor no more, and says so, so the next
- * target's ops are taken while its segments are written.
+ * Once the target has taken its last op it touches the cursor no more, and
+ * says so, so the next target's ops are taken while its segments are written.
+ * `written` fails with a {@link DeltaConflictError} when the target refuses an
+ * op, in `applyFor`'s words, the target's name before them; and with a
+ * {@link SummaryIntegrityError} when a change leaves a total the summary
+ * cannot hold.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -1035,30 +991,14 @@ function applyTarget(
 ): { taken: Promise<void>; written: Promise<string> } {
   let release!: () => void;
   const taken = new Promise<void>((resolve) => { release = resolve; });
-  const mode = recordApplyMode();
-  const write = mode === 'patch' ? writeTarget : mode === 'segments' ? writeTargetBySegments : writeTargetBothWays;
-  const written = write(storage, repo, target, segments, cursor, release);
+  const written = writeTarget(storage, repo, target, segments, cursor, release);
   // A write that fails before its last op is taken releases the cursor too
   written.then(release, release);
   return { taken, written };
 }
 
-/**
- * The write of {@link applyTarget}: `release` is called once the target's
- * last op is taken, and the cursor is not touched again.
- *
- * @remarks
- * The target's ops are East's patch operations for its collection, in key
- * order, and the store's door applies them (`storePatchedCollection`): each
- * segment they land in is read once and walked with them, and every other
- * segment is named again unread. A summary's arm is a fold's changes
- * ({@link totalsFold}).
- *
- * @throws {DeltaConflictError} When the target refuses an op, in `applyFor`'s
- *   words, the target's name before them.
- * @throws {SummaryIntegrityError} When a change leaves a total the summary
- *   cannot hold.
- */
+/** The write of {@link applyTarget}: `release` is called once the target's
+ *  last op is taken, and the cursor is not touched again. */
 async function writeTarget(
   storage: StorageBackend,
   repo: string,
@@ -1098,258 +1038,6 @@ async function writeTarget(
 }
 
 /**
- * The write of {@link applyTarget} each way, held to one answer: what a test
- * of the patch against the apply before it runs (`E3_TEST_RECORD_APPLY=both`).
- *
- * @remarks
- * Takes the target's ops whole, which neither way does, and applies them by
- * the patch and by the apply before it. Both must give one manifest, or
- * refuse with one class of error and one message.
- *
- * @throws {Error} When the two differ, naming the target and both answers.
- */
-async function writeTargetBothWays(
-  storage: StorageBackend,
-  repo: string,
-  target: string,
-  segments: DatasetSegments,
-  cursor: DeltaCursor,
-  release: () => void,
-): Promise<string> {
-  const held: DeltaEntry[] = [];
-  for (let entry = await cursor.peek(); entry !== undefined && entry.target === target; entry = await cursor.peek()) {
-    held.push(entry);
-    cursor.take();
-  }
-  release();
-  const each = [writeTarget, writeTargetBySegments].map((write) =>
-    write(storage, repo, target, segments, new DeltaCursor(inOrder(held)), () => { /* released above */ }));
-  const [patched, bySegments] = await Promise.allSettled(each) as [PromiseSettledResult<string>, PromiseSettledResult<string>];
-  /** An answer in words: the manifest, or the refusal. */
-  const said = (answer: PromiseSettledResult<string>): string => {
-    if (answer.status === 'fulfilled') return `manifest ${answer.value}`;
-    const reason: unknown = answer.reason;
-    return reason instanceof Error ? `${reason.name}: ${reason.message}` : 'a refusal that is no Error';
-  };
-  if (said(patched) !== said(bySegments)) {
-    throw new Error(`record apply: the patch and the apply before it differ on '${target}': ` +
-      `the patch answers ${said(patched)}, and the apply before it ${said(bySegments)}`);
-  }
-  if (patched.status === 'rejected') throw patched.reason;
-  return patched.value;
-}
-
-/**
- * The write of {@link applyTarget} as it was before the patch: each touched
- * segment decoded whole, changed in memory and encoded again. Kept as the
- * second oracle the patch is held to ({@link RecordApplyMode}).
- */
-async function writeTargetBySegments(
-  storage: StorageBackend,
-  repo: string,
-  target: string,
-  segments: DatasetSegments,
-  cursor: DeltaCursor,
-  release: () => void,
-): Promise<string> {
-  const typeValue = segments.typeValue;
-  const keyType = segmentKeyTypeOf(typeValue);
-  if (keyType === null) {
-    throw new Error(`a mutation delta addresses Set and Dict targets by key; '${target}' holds Array`);
-  }
-  const keyCompare = compareFor(keyType as never) as (a: unknown, b: unknown) => number;
-  const apply = applyFor(typeValue);
-  const decodeSegment = decodeBeast2For(typeValue) as (bytes: Uint8Array) => unknown;
-  // A summary's arm adds to its totals (#1039): told by its first op, as every
-  // op of one target is the same kind.
-  const first = await cursor.peek();
-  const summary = first !== undefined && first.target === target && (first.op as { type: string }).type === 'add';
-  const printKey = summary ? printFor(fromEastTypeValue(keyType as EastTypeValue)) : undefined;
-
-  // Which segment a key falls in. A key before every fence lands in segment 0
-  // and one past them all in the last, so an insert always has a segment to
-  // join — that is what makes a growing collection re-cut rather than
-  // accumulate a segment per write.
-  const segmentOf = async (key: unknown): Promise<number> =>
-    segments.segmentCount === 0 ? 0 : segments.segmentFor(key);
-
-  /** Forward cursor over a split segment's existing entries so streaming
-   *  more than {@link OPS_AHEAD} ascending ops through one segment advances in
-   *  O(B log B) total instead of rebuilding the tail on every chunk. */
-  type BeforeCursor = { readonly entries: readonly unknown[]; at: number };
-
-  function toCursor(before: unknown): BeforeCursor {
-    return {
-      entries: typeValue.type === 'Set'
-        ? [...(before as SortedSet<unknown>)]
-        : [...(before as SortedMap<unknown, unknown>).entries()],
-      at: 0,
-    };
-  }
-
-  function takeBeforeUntil(beforeCursor: BeforeCursor, cutKey: unknown | undefined): unknown {
-    if (typeValue.type === 'Set') {
-      const chunk = new SortedSet<unknown>(undefined, keyCompare);
-      while (beforeCursor.at < beforeCursor.entries.length) {
-        const k = beforeCursor.entries[beforeCursor.at]!;
-        if (cutKey !== undefined && keyCompare(k, cutKey) > 0) break;
-        chunk.add(k);
-        beforeCursor.at++;
-      }
-      return chunk;
-    }
-    const chunk = new SortedMap<unknown, unknown>(undefined, keyCompare);
-    while (beforeCursor.at < beforeCursor.entries.length) {
-      const [k, v] = beforeCursor.entries[beforeCursor.at] as [unknown, unknown];
-      if (cutKey !== undefined && keyCompare(k, cutKey) > 0) break;
-      chunk.set(k, v);
-      beforeCursor.at++;
-    }
-    return chunk;
-  }
-
-  /** Applies `ops` to a decoded segment (or chunk thereof) and yields its
-   *  resulting canonical elements once the door reads them. */
-  function* editedElementsFrom(before: unknown, ops: Array<[unknown, unknown]>): Generator<unknown> {
-    const after = summary
-      ? addToTotals(target, before as SortedMap<unknown, Totals>, ops, keyCompare, printKey!)
-      : applyOps(apply, target, before, new SortedMap<unknown, unknown>(ops, keyCompare));
-    yield* typeValue.type === 'Set'
-      ? after as SortedSet<unknown>
-      : (after as SortedMap<unknown, unknown>).entries();
-  }
-
-  type BatchGroup = {
-    segment: number;
-    ops: Array<[unknown, unknown]>;
-    continues: boolean;
-    continued: boolean;
-  };
-
-  /** Whether the target's last op is taken: the cursor is the next target's. */
-  let ended = false;
-  /** Segment currently split across batches when its ops exceed {@link OPS_AHEAD}. */
-  let openSegment: number | undefined;
-
-  /** The target's next ops by the segment each falls in, which arrive
-   *  together — the ops ascend, and so do the segments they fall in — bounded
-   *  to {@link OPS_AHEAD} ops per batch even within a single segment (bulk
-   *  inserts into an empty target or monotonic tail appends). Once the run
-   *  ends, the cursor is released and none is taken. */
-  async function nextBatch(): Promise<BatchGroup[]> {
-    const groups: BatchGroup[] = [];
-    let taken = 0;
-    while (!ended) {
-      const entry = await cursor.peek();
-      if (entry === undefined || entry.target !== target) {
-        ended = true;
-        openSegment = undefined;
-        release();
-        break;
-      }
-      const segment = await segmentOf(entry.key);
-      let last = groups.at(-1);
-      if (last === undefined || last.segment !== segment) {
-        if (taken >= OPS_AHEAD) break;
-        const continues = last === undefined && openSegment === segment;
-        openSegment = undefined;
-        last = { segment, ops: [], continues, continued: false };
-        groups.push(last);
-      } else if (taken >= OPS_AHEAD) {
-        const cutKey = last.ops[last.ops.length - 1]![0];
-        if (keyCompare(entry.key, cutKey) > 0) {
-          last.continued = true;
-          openSegment = segment;
-          break;
-        }
-      }
-      last.ops.push([entry.key, entry.op]);
-      cursor.take();
-      taken++;
-    }
-    return groups;
-  }
-
-  /** The target's segments `[from, to)`, as they are stored: carrying the
-   *  manifest, which the door then reads no part of again (#1573). */
-  const untouched = (from: number, to: number): CollectionSource => ({ stored: segments.hash, from, to, manifest: segments.manifest });
-
-  async function* sources(): AsyncGenerator<CollectionSource> {
-    let at = 0;
-    let pendingCursor: BeforeCursor | undefined;
-    for (let groups = await nextBatch(); groups.length > 0; groups = await nextBatch()) {
-      const reads = readInOrder(groups.length, OBJECT_CONCURRENCY, (k) => {
-        const group = groups[k]!;
-        if (group.continues || group.segment >= segments.segmentCount) return Promise.resolve(null);
-        return segments.segment(group.segment);
-      });
-      for (const group of groups) {
-        if (!group.continues && at < group.segment) yield untouched(at, group.segment);
-        const read = await reads.next();
-        const bytes = read.done === true ? null : read.value;
-        if (group.continues) {
-          const cutKey = group.continued ? group.ops[group.ops.length - 1]![0] : undefined;
-          const chunk = takeBeforeUntil(pendingCursor!, cutKey);
-          if (!group.continued) pendingCursor = undefined;
-          yield { elements: editedElementsFrom(chunk, group.ops) };
-        } else {
-          const before = bytes !== null ? decodeSegment(bytes) : emptyOf(typeValue, keyCompare);
-          if (group.continued) {
-            pendingCursor = toCursor(before);
-            const cutKey = group.ops[group.ops.length - 1]![0];
-            yield { elements: editedElementsFrom(takeBeforeUntil(pendingCursor, cutKey), group.ops) };
-          } else {
-            yield { elements: editedElementsFrom(before, group.ops) };
-          }
-          at = group.segment + 1;
-        }
-      }
-    }
-    if (at < segments.segmentCount) yield untouched(at, segments.segmentCount);
-  }
-
-  return storeCollection(storage, repo, typeValue, sources());
-}
-
-/**
- * A summary's totals with a write's changes added (#1039): each key's change
- * added to the total held, a key the summary does not hold inserted, and a
- * total whose count reaches zero deleted.
- *
- * @remarks
- * A count is how many rows touch a key's period, so a total held has a positive
- * count, and the milliseconds the rows cover are never negative and are none
- * without a row. A change that would break either says the summary disagrees
- * with its record, and the write fails naming the key and `e3 reindex` rather
- * than store a total no rebuild could sum. One that would carry a total past
- * the largest Integer fails too, naming a finer tile: that total agrees with
- * the record, and a rebuild sums it, and refuses it, alike.
- *
- * @param target - The summary's name, for the refusal
- * @param before - The segment's totals, by key
- * @param ops - The segment's ops, each `add` and its change, in key order
- * @param keyCompare - The summary's key order
- * @param printKey - Prints a key, for the refusal
- * @returns The segment's totals after the changes
- * @throws {SummaryIntegrityError} When a change leaves a total the summary cannot hold
- */
-function addToTotals(
-  target: string,
-  before: SortedMap<unknown, Totals>,
-  ops: Array<[unknown, unknown]>,
-  keyCompare: (a: unknown, b: unknown) => number,
-  printKey: (key: unknown) => string,
-): SortedMap<unknown, Totals> {
-  const after = new SortedMap<unknown, Totals>([...before], keyCompare);
-  for (const [key, op] of ops) {
-    const total = totalAfter(target, key, after.get(key), addedBy(target, key, op, printKey), printKey);
-    if (total === undefined) after.delete(key);
-    else after.set(key, total);
-  }
-  return after;
-}
-
-/**
  * What an op of a summary's arm adds to the total under its key.
  *
  * @param target - The summary's name, for the refusal
@@ -1367,45 +1055,6 @@ export function addedBy(target: string, key: unknown, op: unknown, printKey: (ke
     throw new SummaryIntegrityError(`${target}: a summary's arm carries '${String((op as { type: unknown }).type)}' under ${printKey(key)}, where every op adds to a total`);
   }
   return change.value;
-}
-
-/**
- * The total a summary holds under a key once a change is added to it (#1039),
- * as the apply before the patch adds it. The patch's is {@link summaryFold},
- * which is held to this one's totals and words while both exist.
- *
- * @param target - The summary's name, for the refusal
- * @param key - The key
- * @param held - The total the summary holds under the key, if it holds one
- * @param change - What is added to it
- * @param printKey - Prints a key, for the refusal
- * @returns The total after the change; `undefined` when its count comes to
- *   zero, and the key is held no longer
- * @throws {SummaryIntegrityError} When the change leaves a total the summary
- *   cannot hold
- */
-function totalAfter(
-  target: string,
-  key: unknown,
-  held: Totals | undefined,
-  change: Totals,
-  printKey: (key: unknown) => string,
-): Totals | undefined {
-  const count = (held?.count ?? 0n) + change.count;
-  const ms = (held?.ms ?? 0n) + change.ms;
-  const refuse = (why: string, remedy = 'the summary disagrees with its record; rebuild it (e3 reindex)') => new SummaryIntegrityError(
-    `${target}: the total under ${printKey(key)} would be ${count} rows covering ${ms} ms — ${why}: ${remedy}`);
-  if (count < 0n) throw refuse('fewer than no rows');
-  if (ms < 0n) throw refuse('less than no time');
-  // Agreeing with its record: a rebuild sums the same total, and refuses it too.
-  if (count > INTEGER_MAX || ms > INTEGER_MAX) {
-    throw refuse('past the largest Integer, which no total holds and a rebuild sums too', 'declare a finer tile, whose totals are smaller');
-  }
-  if (count === 0n) {
-    if (ms !== 0n) throw refuse('time with no row');
-    return undefined;
-  }
-  return { count, ms };
 }
 
 /**
@@ -1429,27 +1078,4 @@ function totalsFold(target: string, keyType: EastTypeValue): Beast2PatchFold {
       throw err;
     }
   };
-}
-
-/** A value with the target's ops applied; an op that disagrees with it is the
- *  stale-write conflict, reported against the target. */
-function applyOps(
-  apply: (value: unknown, patch: unknown) => unknown,
-  target: string,
-  before: unknown,
-  ops: SortedMap<unknown, unknown>,
-): unknown {
-  try {
-    return apply(before, variant('patch', ops));
-  } catch (err) {
-    if (err instanceof ConflictError) throw new DeltaConflictError(`${target}: ${err.message}`);
-    throw err;
-  }
-}
-
-/** An empty value of a target's collection type, in its own key order. */
-function emptyOf(typeValue: EastTypeValue, keyCompare: (a: unknown, b: unknown) => number): unknown {
-  return typeValue.type === 'Set'
-    ? new SortedSet<unknown>(undefined, keyCompare)
-    : new SortedMap<unknown, unknown>(undefined, keyCompare);
 }

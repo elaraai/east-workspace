@@ -33,7 +33,7 @@ import { workspaceGetDataset, workspaceGetDatasetStatus, workspaceSetDataset } f
 import { packageExport, packageImport } from './package-files.js';
 import { workspaceCreate, workspaceGetPackage } from './workspaces.js';
 import { workspaceDeploy, workspaceExport } from './workspace-files.js';
-import { countsBothApplies, createTestRepo, removeTestRepo, createTempDir, removeTempDir, stockRunners, withEnv } from './test-helpers.js';
+import { createTestRepo, removeTestRepo, createTempDir, removeTempDir, stockRunners, withEnv } from './test-helpers.js';
 import { LocalStorage } from './storage/local/index.js';
 import { objectPath } from './storage/local/localHelpers.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
@@ -1436,12 +1436,11 @@ describe('record indexes', () => {
     assert.strictEqual(await countExecutions(), after, 'the rebuild re-ran nothing');
   });
 
-  it('reads only the segments a write touches: the runner gets the record as its manifest, linked', { skip: countsBothApplies() }, async () => {
+  it('reads only the segments a write touches: the runner gets the record as its manifest, linked', async () => {
     // The program opens the state from the manifest it is staged as, whose
     // segments are links to the record's own objects, so handing the record
     // over reads none of it. What this process reads is the apply's: the
-    // segment the rewritten row lives in. With both applies run, each reads
-    // it, and the count is no one write's.
+    // segment the rewritten row lives in.
     await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed_many',
       [encodeBeast2For(IntegerType)(12_000n)], { actor: 'cli:test' });
     const primary = await DatasetSegments.open(storage, repo, (await state()).primary);

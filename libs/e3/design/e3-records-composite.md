@@ -300,9 +300,10 @@ materialized `merged: some(hash)`.
   2. **Changed in `<= 8` segments of non-`source` manifests** (detected in
      $O(\text{segments})$ by comparing segment hashes — 0 commit reads) → diff
      only those changed segments (`latest_other_sum - base_other_sum`) into one
-     exact net tile delta and apply once via `addToTotals`.
+     exact net tile delta and apply once through the summary's fold
+     (`summaryFold`, `record-fold.ts`).
   3. **Changed in `> 8` segments** (e.g. concurrent sibling `wms` load) **or if
-     `addToTotals` hits an overflow/underflow boundary** (eliminating
+     the fold refuses a total past an overflow/underflow boundary** (eliminating
      non-associative intermediate overflow false positives) → re-run Stage 3
      `mergeSummaries(latest.indexes[sum].sources)` on `TaskRunner` (~20–50 ms
      in `east-c`, never blocking the API server).

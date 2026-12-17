@@ -1054,11 +1054,6 @@ export interface RecordOracleFuzzConfig<K, V> {
   readonly idempotentRetryProb?: number;
   /** Probability of injecting a stale-patch conflict and verifying zero state change (default `0.05`). */
   readonly staleConflictProb?: number;
-  /**
-   * Makes each mutation the run commits, replays or has refused, by calling `run` once (default: calls it).
-   * A run whose writes are made in different ways — by one release's apply and by another's — chooses each one's here.
-   */
-  readonly write?: <T>(run: () => Promise<T>) => Promise<T>;
 }
 
 /** Summary report produced by {@link runRecordOracleFuzz}. */
@@ -1158,9 +1153,8 @@ export async function runRecordOracleFuzz<K, V>(
   const resolved = await resolveRecord(storage, repo, workspace, recordName);
   if (resolved === null) throw new Error(`runRecordOracleFuzz: record '${recordName}' disappeared`);
 
-  const write = config.write ?? ((run) => run());
   const mutate = (mutation: string, args: Uint8Array[], options: RecordMutateOptions): Promise<MutationOutcome> =>
-    write(() => recordMutate(storage, runner, repo, workspace, recordName, mutation, args, options));
+    recordMutate(storage, runner, repo, workspace, recordName, mutation, args, options);
 
   for (let op = 1; op <= config.operations; op++) {
     const roll = rand();

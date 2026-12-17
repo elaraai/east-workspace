@@ -58,7 +58,6 @@ import {
   runRecordOracleFuzz,
   verifyCollectionManifest,
   verifyRecordInvariants,
-  type RecordOracleFuzzConfig,
 } from './record-oracle.js';
 import { InProcessUnitRunner, SimulatedCluster, assertReferentialIntegrity } from './sim-cluster.js';
 import { LocalStorage } from '../storage/local/index.js';
@@ -72,7 +71,7 @@ import { readRecordState, recordCompact, recordHistory, recordMutate, recordRein
 import { datasetWrite } from '../trees.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
-import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, withEnv } from '../test-helpers.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
 
 const strCmp = compareFor(StringType);
 const strEq = equalFor(StringType);
@@ -289,37 +288,6 @@ type CompositeKey = ValueTypeOf<typeof CompositeKeyType>;
 type SimpleVal = ValueTypeOf<typeof SimpleValType>;
 const compKeyCmp = compareFor(CompositeKeyType);
 
-/** How a fuzz run makes each of its writes. */
-type Write = NonNullable<RecordOracleFuzzConfig<unknown, unknown>['write']>;
-
-/**
- * A fuzz run as two tests: as the process applies a record's delta, and as a
- * mixed fleet does, as during a rolling deploy (#1990, F2) — each write made by
- * the patch or by the apply before it, drawn from a stream of its own, so the
- * run makes the same writes in the same order as the first. A segment, a
- * manifest or a state that one apply wrote and the other cannot read, or
- * carries on from to other bytes, fails the run's comparison with a rebuild.
- *
- * @param name - The run's name
- * @param seed - The seed the mixed fleet's draws are made from
- * @param run - The run, given how to make each write
- */
-function eachFleet(name: string, seed: number, run: (write: Write) => Promise<void>): void {
-  it(name, () => run((write) => write()));
-  it(`${name} — by a mixed fleet`, {
-    skip: process.env.E3_TEST_RECORD_APPLY ? `E3_TEST_RECORD_APPLY=${process.env.E3_TEST_RECORD_APPLY} says how every write is applied` : false,
-  }, async () => {
-    const next = randomStream(seed);
-    const made = { patch: 0, segments: 0 };
-    await run((write) => {
-      const apply = next() < 0.5 ? 'patch' : 'segments';
-      made[apply]++;
-      return withEnv({ E3_TEST_RECORD_APPLY: apply }, write);
-    });
-    assert.ok(made.patch >= 5 && made.segments >= 5, `each apply makes some of the writes: ${JSON.stringify(made)}`);
-  });
-}
-
 describe('Layer 3: Multi-Segment Differential Oracle', () => {
   let tempDir: string;
 
@@ -451,7 +419,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     });
   });
 
-  eachFleet('Schema A (multi-segment, 180 ops across 8 index kinds with independent oracles, read-only verify check, and multi-piece summary mergeIr)', 1003, async (write) => {
+  it('Schema A (multi-segment, 180 ops across 8 index kinds with independent oracles, read-only verify check, and multi-piece summary mergeIr)', async () => {
     const cluster = new SimulatedCluster({ seed: 1001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -508,7 +476,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         },
       },
       seed: 1002,
-      write,
       operations: 180,
       verifyEvery: 90,
       compactProb: 0.03,
@@ -626,7 +593,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     }
   });
 
-  eachFleet('Schema B (multi-segment, 150 ops on entries + _rows + on + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate/LAST_INSTANT values)', 2003, async (write) => {
+  it('Schema B (multi-segment, 150 ops on entries + _rows + on + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate/LAST_INSTANT values)', async () => {
     const cluster = new SimulatedCluster({ seed: 2001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -673,7 +640,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 2002,
-      write,
       operations: 150,
       verifyEvery: 75,
       compactProb: 0.03,
@@ -724,7 +690,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.ok((report.maxIndexSegments.get('by_metric') ?? 0) >= 2);
   });
 
-  eachFleet('Schema C (multi-segment, 120 ops on nestedSeries + _span + lean on with independent oracle checks)', 3003, async (write) => {
+  it('Schema C (multi-segment, 120 ops on nestedSeries + _span + lean on with independent oracle checks)', async () => {
     const cluster = new SimulatedCluster({ seed: 3001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -776,7 +742,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 3002,
-      write,
       operations: 120,
       verifyEvery: 60,
       compactProb: 0.03,
@@ -814,7 +779,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.ok(report.maxIndexSegments.has('in_time_span'));
   });
 
-  eachFleet('Schema D: wide-row CDC tier (> 1 MiB across < 15 rows splits by byte threshold and preserves equivalence)', 4003, async (write) => {
+  it('Schema D: wide-row CDC tier (> 1 MiB across < 15 rows splits by byte threshold and preserves equivalence)', async () => {
     const cluster = new SimulatedCluster({ seed: 4001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -860,7 +825,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 4002,
-      write,
       operations: 25,
       verifyEvery: 12,
       generateKey: (next) => `w-${String(Math.floor(next() * 18)).padStart(2, '0')}`,
@@ -872,7 +836,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.ok(report.maxPrimarySegments >= 2);
   });
 
-  eachFleet('Schema E: non-String Struct<Float, Integer> keys (NaN/±Inf/-0.0/MAX_INT), unindexed ownDelta, bulk collapse to 0 & regrow, replace patch, and GC reclamation', 6003, async (write) => {
+  it('Schema E: non-String Struct<Float, Integer> keys (NaN/±Inf/-0.0/MAX_INT), unindexed ownDelta, bulk collapse to 0 & regrow, replace patch, and GC reclamation', async () => {
     const cluster = new SimulatedCluster({ seed: 6001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -930,7 +894,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       initialRows: initial,
       patchMutation: 'patch',
       seed: 6002,
-      write,
       operations: 80,
       verifyEvery: 40,
       compactProb: 0.05,
@@ -1044,7 +1007,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     }
   });
 
-  eachFleet('Schema F (composite multi-segment over all 8 index kinds: external refusal, untouched erp invariance, multi-piece reindex, and Tier 3 equivalence)', 7003, async (write) => {
+  it('Schema F (composite multi-segment over all 8 index kinds: external refusal, untouched erp invariance, multi-piece reindex, and Tier 3 equivalence)', async () => {
     const cluster = new SimulatedCluster({ seed: 7001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -1208,7 +1171,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         },
       },
       seed: 7002,
-      write,
       operations: 100,
       verifyEvery: 50,
       compactProb: 0.03,
@@ -1304,7 +1266,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.equal(verified.kind, 'composite');
   });
 
-  eachFleet('Schema G (composite multi-segment entries + _rows + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate + colliding ik across sources)', 8003, async (write) => {
+  it('Schema G (composite multi-segment entries + _rows + adversarial NaN/±Inf/-0.0/MAX_INT/NUL/UTF8-surrogate + colliding ik across sources)', async () => {
     const cluster = new SimulatedCluster({ seed: 8001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -1373,7 +1335,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       patchMutation: 'patch',
       isWritableKey: (k) => isVariant(k) && k.type === 'own',
       seed: 8002,
-      write,
       operations: 70,
       verifyEvery: 35,
       compactProb: 0.04,
@@ -1415,7 +1376,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
     assert.equal(verified.ok, true, `Schema G verifyRecord failed: ${JSON.stringify(verified.issues)}`);
   });
 
-  eachFleet('Schema H (composite nestedSeries + _span + wide rows > 64 KiB across < 15 rows -> byte-threshold CDC + merged _span + Tier 3 equivalence)', 9003, async (write) => {
+  it('Schema H (composite nestedSeries + _span + wide rows > 64 KiB across < 15 rows -> byte-threshold CDC + merged _span + Tier 3 equivalence)', async () => {
     const cluster = new SimulatedCluster({ seed: 9001 });
     await cluster.init();
     const runner = cluster.createInstance().runner;
@@ -1498,7 +1459,6 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       patchMutation: 'patch',
       isWritableKey: (k) => isVariant(k) && k.type === 'own',
       seed: 9002,
-      write,
       operations: 20,
       verifyEvery: 10,
       compactProb: 0.05,
