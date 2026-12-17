@@ -461,10 +461,16 @@ describe('a record many write at once, each write applied in its launch', { skip
         await lock.release();
       }
     });
+    /** The gc that last held the repository, ended or not. */
+    let holding: Promise<unknown> = Promise.resolve();
     let copies = 0;
     await allEnded([
       ...Array.from({ length: WRITERS }, (_, w) => writer(w)),
       every(1_000, () => unlessRefused('gc beside', async () => {
+        // It takes no lock, so nothing refuses it while the gc below holds the
+        // repository. That one has no age gate, and would delete the files this
+        // one is writing
+        await holding;
         const { deletedObjects } = await repoGc(storage, repo, { retention: { windowMs: GC_WINDOW_MS }, minAge: 1_000 });
         if (deletedObjects > 0) ran('gc beside, objects taken');
         taken += deletedObjects;
@@ -476,10 +482,10 @@ describe('a record many write at once, each write applied in its launch', { skip
         taken = 0;
         pausing++;
         while (working > 0) await delay(2);
-        const sweeping = repoGc(storage, repo, { minAge: 0 });
+        holding = repoGc(storage, repo, { minAge: 0 });
         await delay(5);
         pausing--;
-        await sweeping;
+        await holding;
         ran('gc alone');
       }),
       every(1_500, () => unlessRefused('reindex', async () => {
