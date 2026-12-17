@@ -7,15 +7,21 @@
  * Re-cutting, held to the Writer: whatever pieces a value arrives in — the
  * Writer's segments of parts of it, or elements, split anywhere — the re-cut
  * writes the segments the Writer writes for the whole value, and an edit
- * costs the segments around it.
+ * costs the segments around it. A segment it reads is held to the Writer's
+ * bytes, element by element, and no element is decoded to be moved.
  */
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { ArrayType, BlobType, DictType, IntegerType, SetType, StringType, StructType, type EastType } from "../../../types.js";
-import { compareFor } from "../../../comparison.js";
-import { SortedMap, SortedSet } from "../../../index.js";
 import {
+  ArrayType, BlobType, DateTimeType, DictType, FloatType, FunctionType, IntegerType, SetType, StringType, StructType, type EastType,
+} from "../../../types.js";
+import { compareFor } from "../../../comparison.js";
+import { East, SortedMap, SortedSet } from "../../../index.js";
+import { BufferWriter } from "../../binary-utils.js";
+import {
+  Beast2ElementWriter,
+  Beast2SegmentError,
   carveBeast2,
   encodeBeast2FenceFor,
   encodeBeast2PagedFor,
@@ -28,6 +34,7 @@ import {
   type Beast2RecutOptions,
   type Beast2RecutPiece,
   type Beast2RecutStats,
+  type Beast2Segment,
   type Beast2SegmentRef,
 } from "../index.js";
 
@@ -256,5 +263,105 @@ describe("beast2 v5 recut", () => {
 
   test("refuses a type that is not a collection", () => {
     assert.throws(() => recutBeast2For(IntegerType), /Array, Set or Dict/);
+  });
+
+  describe("a segment it reads", () => {
+    // A row with a field of each kind the Writer writes one way and a decoder
+    // reads more than one way.
+    const Held = StructType({ id: IntegerType, xs: ArrayType(IntegerType), at: DateTimeType, x: FloatType, name: StringType });
+    const HeldTable = DictType(StringType, Held);
+    type HeldRow = { id: bigint; xs: bigint[]; at: Date; x: number; name: string };
+    const held = (i: number): HeldRow => ({ id: BigInt(i), xs: [1n, 2n], at: new Date(0), x: 1.5, name: "a" });
+    const keyBytes = encodeBeast2FenceFor(StringType);
+
+    /** Bytes written with a writer's own calls. */
+    const bytesOf = (write: (writer: BufferWriter) => void): Uint8Array => {
+      const writer = new BufferWriter();
+      write(writer);
+      return writer.toUint8Array().slice();
+    };
+    /** The fields of {@link held}'s row as the Writer writes them, in order. */
+    const fields = (i: number): Record<keyof HeldRow, Uint8Array> => ({
+      id: bytesOf((w) => w.writeZigzag(BigInt(i))),
+      xs: new Uint8Array([0x00, 0x02, 0x02, 0x04, 0x00]),
+      at: bytesOf((w) => w.writeZigzag(0n)),
+      x: bytesOf((w) => w.writeFloat64LE(1.5)),
+      name: new Uint8Array([0x01, 0x61]),
+    });
+    /** A pair's bytes and its key's length: row `i`, with the fields given in
+     *  place of the Writer's. */
+    const pair = (i: number, instead: Partial<Record<keyof HeldRow, Uint8Array>> = {}): [bytes: Uint8Array, keyLength: number] => {
+      const k = keyBytes(key(i));
+      const parts = { ...fields(i), ...instead };
+      return [new Uint8Array(Buffer.concat([k, parts.id, parts.xs, parts.at, parts.x, parts.name])), k.length];
+    };
+    /** The Writer's segments of elements given as their bytes, whatever the
+     *  bytes are: how a test makes a segment no Writer wrote. */
+    const segmentsOfBytes = (elements: [bytes: Uint8Array, keyLength: number][]): Ref[] => {
+      const segments: Beast2Segment[] = [];
+      const writer = new Beast2ElementWriter(HeldTable, { segment: (segment) => { segments.push(segment); } });
+      for (const [bytes, keyLength] of elements) writer.addEncoded(bytes, keyLength);
+      writer.finish();
+      return segments.map((segment) => ({ count: segment.count, fence: segment.fence, read: () => segment.blob, carve: () => segment.blob }));
+    };
+    /** A re-cut of one element and then a segment of rows 1 to 3, which it
+     *  reads: the whole does not start a segment where the piece does. */
+    const recutReading = (rows: [bytes: Uint8Array, keyLength: number][]): Promise<{ blob: Uint8Array; stats: Beast2RecutStats }> =>
+      recut(HeldTable, [{ elements: [[key(0), held(0)]] }, { segments: segmentsOfBytes(rows) }]);
+
+    test("is moved by its bytes when they are the Writer's", async () => {
+      const whole = new SortedMap(Array.from({ length: 4 }, (_, i): [string, HeldRow] => [key(i), held(i)]), compareFor(StringType));
+      // The bytes this test writes by hand are the ones the Writer writes.
+      assert.deepEqual(pair(2)[0], new Uint8Array(Buffer.concat([keyBytes(key(2)), encodeBeast2FenceFor(Held)(held(2))])));
+      const { blob, stats } = await recutReading([pair(1), pair(2), pair(3)]);
+      assert.deepEqual(blob, encodeBeast2PagedFor(HeldTable)(whole));
+      assert.equal(stats.carried, 0);
+    });
+
+    test("is refused when an element decodes but is not the bytes the Writer writes for it", async () => {
+      const refused = (instead: Partial<Record<keyof HeldRow, Uint8Array>>, message: RegExp): Promise<void> =>
+        assert.rejects(recutReading([pair(1), pair(2, instead), pair(3)]), (err: unknown) => {
+          assert.ok(err instanceof Beast2SegmentError, `a Beast2SegmentError, not ${String(err)}`);
+          assert.match(err.message, message);
+          return true;
+        });
+      // 2 is zigzag 4, one byte: not 0x84 0x00.
+      await refused({ id: new Uint8Array([0x84, 0x00]) }, /an Integer is not a minimal varint/);
+      // [1, 2] as two runs, where the Writer writes one.
+      await refused({ xs: new Uint8Array([0x00, 0x01, 0x02, 0x01, 0x04, 0x00]) }, /an Array's elements are not written in one run/);
+      // A millisecond past the last date a Date holds.
+      await refused({ at: bytesOf((w) => w.writeZigzag(8_640_000_000_000_001n)) }, /a DateTime is outside the dates a Date holds/);
+      // The negative NaN, which a decoder reads as NaN.
+      await refused({ x: new Uint8Array([0, 0, 0, 0, 0, 0, 0xf8, 0xff]) }, /a Float is a NaN other than the one the Writer writes/);
+      // U+0000 as two bytes.
+      await refused({ name: new Uint8Array([0x02, 0xc0, 0x80]) }, /a String is not well-formed UTF-8/);
+
+      // And in a key: its length as two bytes.
+      const k = keyBytes(key(2));
+      const padded = new Uint8Array(Buffer.concat([new Uint8Array([0x80 | k[0]!, 0x00]), k.subarray(1)]));
+      const row = encodeBeast2FenceFor(Held)(held(2));
+      await assert.rejects(recutReading([pair(1), [new Uint8Array(Buffer.concat([padded, row])), padded.length], pair(3)]), (err: unknown) =>
+        err instanceof Beast2SegmentError && /a String's length is not a minimal varint/.test(err.message));
+    });
+
+    test("is refused when an element aliases a container of the element before it", async () => {
+      // Row 2's `xs` as an alias to row 1's: a segment from before aliasing
+      // was scoped to an element.
+      await assert.rejects(recutReading([pair(1), pair(2, { xs: new Uint8Array([0x01, 0x01]) }), pair(3)]), (err: unknown) =>
+        err instanceof Beast2SegmentError && /a container alias reaches outside its root element/.test(err.message));
+    });
+
+    test("is decoded to be stepped over when its elements hold a function, and moved by its bytes all the same", async () => {
+      const Handlers = DictType(StringType, StructType({ id: IntegerType, run: FunctionType([IntegerType], IntegerType) }));
+      const triple = East.compile(East.function([IntegerType], IntegerType, ($, x) => x.multiply(3n)), []);
+      const elements = Array.from({ length: 40 }, (_, i): [string, { id: bigint; run: unknown }] => [key(i), { id: BigInt(i), run: triple }]);
+      const valueOf = (part: typeof elements): never => new SortedMap(part, compareFor(StringType)) as never;
+      const tail = encodeBeast2PagedFor(Handlers)(valueOf(elements.slice(1)));
+      const reads = { count: 0 };
+      const { blob, stats } = await recut(Handlers, [{ elements: elements.slice(0, 1) }, { segments: refsOf(Handlers, tail, reads) }]);
+      assert.deepEqual(blob, encodeBeast2PagedFor(Handlers)(valueOf(elements)));
+      assert.ok(reads.count >= 1, "the piece's segment was read");
+      assert.equal(stats.carried, 0);
+    });
   });
 });

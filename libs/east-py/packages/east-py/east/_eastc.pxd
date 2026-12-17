@@ -864,9 +864,20 @@ cdef extern from "east/unit.h":
         char *zero
         char *combine
 
+    # One job of a patch unit: the base's manifest, the ops, the fold's IR
+    # file (NULL for none) and where the patched collection's manifest goes.
+    ctypedef struct EastUnitPatchJob:
+        char *base
+        char *ops
+        char *fold
+        char *output
+
     ctypedef struct EastUnit:
         bint merge
         bint intake
+        bint patch
+        EastUnitPatchJob *jobs
+        size_t num_jobs
         char *program
         char **inputs
         size_t num_inputs
@@ -895,6 +906,10 @@ cdef extern from "east/unit.h":
 
     ctypedef struct EastUnitResult:
         bint ok
+        # Not ok: a patch job's ops do not apply to its base (the outcome
+        # `conflict`), and which job, rather than the unit failing.
+        bint conflict
+        int64_t job
         const char *message
         const EastUnitLocation *locations
         size_t num_locations
@@ -929,6 +944,29 @@ cdef extern from "east/unit.h":
         size_t rewritten
 
     bint east_unit_intake(const EastUnit *unit, EastBeast2IntakeStats *stats)
+
+    # A patch unit's jobs done, one after another, by the library itself —
+    # their folds loaded and compiled there, since a patch calls no platform
+    # function. `outcome` is always filled, and owns its message and locations
+    # until east_unit_patch_outcome_free.
+    ctypedef enum EastUnitPatchStatus:
+        EAST_UNIT_PATCH_OK
+        EAST_UNIT_PATCH_CONFLICT
+        EAST_UNIT_PATCH_FAILED
+
+    ctypedef struct EastUnitPatchOutcome:
+        EastUnitPatchStatus status
+        int64_t job
+        char *message
+        EastUnitLocation *locations
+        size_t num_locations
+        double load_ms
+        double compile_ms
+        double execute_ms
+        double output_ms
+
+    void east_unit_patch(const EastUnit *unit, EastUnitPatchOutcome *outcome)
+    void east_unit_patch_outcome_free(EastUnitPatchOutcome *outcome)
 
 
 # ─── compat.h ────────────────────────────────────────────────────────────

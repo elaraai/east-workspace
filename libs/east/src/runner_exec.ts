@@ -8,9 +8,9 @@
  * TypeScript unit runner, over a {@link UnitIO}.
  *
  * A unit (`UnitType`) runs a program on its inputs, merges the parts of one
- * output that earlier units wrote, or takes a delivered collection in, and
- * names where its output and its result go. A program's output is written by
- * its kind:
+ * output that earlier units wrote, takes a delivered collection in, or patches
+ * stored collections, and names where its output and its result go. A
+ * program's output is written by its kind:
  * - a value as one blob, or as a manifest directory when it is a collection;
  * - an array through the Writer;
  * - a set or a dict through the RunSorter, as sorted runs;
@@ -19,12 +19,17 @@
  * A delivery taken in is read a segment at a time from its file, and written
  * through the Writer as a manifest directory (`intakeBeast2For`).
  *
+ * A patch applies each of its jobs' operations to a stored Set or Dict
+ * (`patchUnitJobs`): it reads the segments the operations land in, and writes
+ * the result's manifest with only the segments it made.
+ *
  * Collections are written as manifest directories, which a store takes in by
  * linking their files. A collection that holds functions is written under the
  * program's source map — a merge unit's, under its first part's, which a unit
  * wrote so — so the closures in it keep their lines; any other's bytes never
- * depend on where the program was written. The result (`UnitResultType`) records the outcome —
- * `ok`, or the failure's message and source locations — with where the time
+ * depend on where the program was written. The result (`UnitResultType`)
+ * records the outcome — `ok`, the failure's message and source locations, or
+ * the conflict a patch job refused its operations with — with where the time
  * went and the host's peak memory. east-c and east-py implement the same
  * protocol, and the conformance corpus holds the three to the same output
  * bytes and outcomes.
@@ -71,6 +76,7 @@ import {
   segmentPath,
 } from "./runner_io.js";
 import { loadUnitMergeFunction, loadUnitPartSourceMap, mergeUnitParts } from "./runner_merge.js";
+import { UnitPatchConflictError, patchUnitJobs } from "./runner_patch.js";
 
 /** A unit's `run` work. */
 type RunWork = Extract<Unit["work"], { type: "run" }>["value"];
@@ -80,6 +86,9 @@ type MergeWork = Extract<Unit["work"], { type: "merge" }>["value"];
 
 /** A unit's `intake` work. */
 type IntakeWork = Extract<Unit["work"], { type: "intake" }>["value"];
+
+/** A unit's `patch` work. */
+type PatchWork = Extract<Unit["work"], { type: "patch" }>["value"];
 
 /** Adds the time since the last lap to one phase of the result's timings. */
 type Lap = (phase: keyof UnitTimings) => void;
@@ -98,8 +107,8 @@ export interface UnitRunInput {
  *
  * @remarks
  * The report says what happened and the host says it in its own words:
- * east-node's prints the lines east-c and east-py print. A merge or intake
- * unit reads no program inputs, and reports nothing.
+ * east-node's prints the lines east-c and east-py print. A merge, intake or
+ * patch unit reads no program inputs, and reports nothing.
  */
 export interface UnitRunReport extends UnitInputReport {
   /**
@@ -184,8 +193,9 @@ interface Host {
  * @param options - the host's platform resolver, its memory gauges, the
  *   decoded weight a lazy input's pager keeps, and who hears how the inputs
  *   are read
- * @returns the result — a failure is its outcome, never a throw. The host
- *   writes it where the unit's `result` says, if it keeps it
+ * @returns the result — a failure is its outcome, and so is a patch job's
+ *   conflict, never a throw. The host writes it where the unit's `result`
+ *   says, if it keeps it
  *
  * @remarks
  * The unit's thread grant caps the frame pool for the rest of the process: a
@@ -212,21 +222,26 @@ export async function executeUnit(unit: Unit, io: UnitIO, options: ExecuteUnitOp
   };
   let outcome: UnitOutcome;
   try {
+    // A patch calls no platform function, so none is resolved for it.
+    if (unit.work.type === "patch" && unit.platforms.length > 0) {
+      throw new Error("exec: patch: a patch calls no platform function, and its unit names platforms");
+    }
     const platforms: PlatformFunction[] = [];
     for (const name of unit.platforms) platforms.push(...await options.platforms(name));
     const host: Host = { io, platforms, fetch: unit.fetch, resident: options.resident, cacheBytes: options.cacheBytes, report: options.report, lap };
-    if (unit.work.type === "run") {
-      await runWork(unit.work.value, host);
-    } else if (unit.work.type === "merge") {
-      mergeWork(unit.work.value, host);
-    } else {
-      intakeWork(unit.work.value, host);
+    switch (unit.work.type) {
+      case "run": await runWork(unit.work.value, host); break;
+      case "merge": mergeWork(unit.work.value, host); break;
+      case "intake": intakeWork(unit.work.value, host); break;
+      case "patch": await patchWork(unit.work.value, host); break;
     }
     outcome = variant("ok", null);
   } catch (err) {
-    outcome = err instanceof EastError
-      ? variant("failed", { message: err.eastMessage, locations: err.location })
-      : variant("failed", { message: (err as Error)?.message ?? String(err), locations: [] });
+    outcome = err instanceof UnitPatchConflictError
+      ? variant("conflict", { job: BigInt(err.job), message: err.message, locations: err.locations })
+      : err instanceof EastError
+        ? variant("failed", { message: err.eastMessage, locations: err.location })
+        : variant("failed", { message: (err as Error)?.message ?? String(err), locations: [] });
   }
   return { outcome, peakBytes: options.peakBytes?.() ?? 0n, timings };
 }
@@ -430,6 +445,23 @@ function intakeWork(work: IntakeWork, host: Host): void {
     : {};
   intake(delivery, manifestDirectory(io, work.output), { ...segments, parallel: true });
   lap("execute");
+}
+
+/**
+ * Applies each job's operations to its stored collection, and writes each
+ * result's manifest with the segments the job made.
+ *
+ * @throws {UnitPatchConflictError} When a job refuses its ops: the unit's
+ *   `conflict`.
+ * @throws {Error} When a job cannot do its work — in the words each runner
+ *   uses.
+ */
+async function patchWork(work: PatchWork, host: Host): Promise<void> {
+  await patchUnitJobs(host.io, work.jobs, {
+    fetch: host.fetch,
+    ...(host.cacheBytes !== undefined && { cacheBytes: host.cacheBytes }),
+    lap: host.lap,
+  });
 }
 
 /**

@@ -37,8 +37,11 @@ one or more **internal mutable sources** under **one logical record** and
    index read (point lookup, range scan, time window, pagination,
    summary/totals, `e3.index` in tasks/functions) equals rebuilding that index
    from `H.primary`, with exact `#1916` overflow guards.
-4. **Zero Runtime Changes:** `east-c`, `east-node`, `east-py`,
-   `key_bound.ts`/`key_bound.c`, and BEAST2 v5 readers require zero changes.
+4. **No Reader or Stored-Form Changes:** `key_bound.ts`/`key_bound.c`, the
+   BEAST2 v5 readers and every stored form require zero changes. The runners
+   (`east-c`, `east-node`, `east-py`) have since gained one unit of work,
+   `patch` (`e3-data-architecture.md` §3.5, #1990), which applies operations
+   by key to a stored collection; nothing they read or ran before changed.
 5. **Cloud-Native Seams (`e3-cloud` First-Class):** Zero process-local
    coordination (`WeakMap`s, in-RAM `wake()`), zero blocking unbounded locks,
    zero `LocalStorage`-only worker hacks, dedicated `< 100`-byte DynamoDB

@@ -19,6 +19,7 @@ make test-east-c-datascience  # The data-science suites (make -C libs/east-py te
 make stage-datascience        # Stage the datascience libraries as the npm package ships them
 make check-datascience-floor  # … and hold every file to the glibc floor (passes for a build on it: AlmaLinux 9)
 make bench-cli # The interpreter, dict-output and paged-read benchmarks (needs a built libs/east)
+make fuzz     # libFuzzer under ASan over what a patch unit reads (needs clang; FUZZ_SECONDS=60)
 make clean    # Remove build directory
 ```
 
@@ -45,6 +46,15 @@ make test-all          # gates + both
 # ASan/LSan over the whole corpus — the oracle for any lifetime change
 REBUILD=1 make leak-check-all
 ```
+
+The ctest gates (`make unit`) hold what no IR reaches. Two read TypeScript's
+exported beast2 corpus, and skip without it: `test_beast2_corpus` writes every
+corpus value to TypeScript's bytes, and `test_beast2_recut` re-cuts and patches
+every one and holds each result to the Writer. Two more hold a patch unit with
+no corpus: `test_unit_patch_memory` holds its memory as its collection and its
+operations grow, and `fuzz_patch_replay --self-test` replays the fuzz target's
+seeds and a fixed set of inputs made from them
+(`packages/east-c/fuzz/fuzz_patch.c`; `make fuzz` runs it coverage-guided).
 
 ## Architecture
 

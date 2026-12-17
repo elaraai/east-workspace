@@ -36,17 +36,30 @@ The CLI carries the standard platform (`-p east-c-std`, or `std`). The data-scie
 ### Running a unit (`exec`)
 
 `east-c exec <unit.beast2>` is the command e3 runs: the machine-facing twin
-of `run`. The unit file names the work — a program to run over its inputs, or
-the parts of an output to merge — with the platforms, the threads the runner
+of `run`. The unit file names the work — a program to run over its inputs,
+the parts of an output to merge, a delivered collection to take in, or stored
+collections to patch — with the platforms, the threads the runner
 may use, the output's kind (a value the program returns, or an array, set,
 dict or fold it emits into), and where to write the output and a typed
-result: the outcome (`ok`, or `failed` with the message and its source
-locations), the peak memory, and the time spent loading, compiling, executing
+result: the outcome (`ok`, `failed` with the message and its source
+locations, or `conflict` for a patch whose operations its base refuses), the
+peak memory, and the time spent loading, compiling, executing
 and writing. Paths in a unit may be relative to its file, so a unit and the
 files it names replay wherever they are moved together. A run unit says how its
 inputs are read (`decode`, below). It exits 0 when the outcome is `ok` and 1
-when the result records a failure; `-v` prints where the time went and the peak
-memory.
+when the result records a failure or a conflict, which it also writes to
+stderr: `Error: <message>`, or `Conflict: job <n>: <message>` naming the patch
+job, then a line `  at <file>:<line>:<column>` for each source location. `-v`
+prints where the time went and the peak memory.
+
+A **patch** unit changes stored Sets and Dicts, a job each: a job names the
+collection's manifest, the operations by key — what a patch of the collection
+holds, or with a fold function a Dict of the changes it takes — and where the
+result's manifest goes. It reads only the segments its operations land in, so
+its host may leave every other segment out, checks each against the hash it is
+named by, and writes the result's manifest and only the segments it made. It
+names no platforms. east-node and east-py run the same unit to the same bytes;
+east-py's is this one (`east_unit_patch`, `east/unit.h`).
 
 ### How inputs are read
 

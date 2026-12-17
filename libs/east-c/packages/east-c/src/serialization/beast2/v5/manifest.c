@@ -142,59 +142,75 @@ static bool file_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-/* Makes the segment file at `path` present when it is absent and the host
- * places segments as they are read (EAST_BEAST2_FETCH_SEGMENTS_ENV): creates
- * `<path>.want` beside where it would be, and waits for the host to place the
- * file or to write `<path>.error`, why it cannot — each whole, renamed into
- * place, since this reads either the moment it is there. Without the switch
- * an absent file is left for its open to fail, as ever. False with the
- * message posted when the host cannot place it, or the ask cannot be made. */
-static bool fetch_segment(const char *path)
+/* Whether the host places segments as they are read. */
+static bool host_places_segments(void)
 {
     const char *fetch = getenv(EAST_BEAST2_FETCH_SEGMENTS_ENV);
-    if (file_exists(path) || !fetch || strcmp(fetch, "1") != 0) return true;
-    char msg[1024];
-    size_t need = strlen(path) + sizeof(".error");
+    return fetch && strcmp(fetch, "1") == 0;
+}
+
+/* Asks the host for the segment file at `path`: creates `<path>.want` beside
+ * where it would be. False with the message posted. */
+static bool ask_for_segment(const char *path)
+{
+    size_t need = strlen(path) + sizeof(".want");
     char *want = malloc(need);
-    char *error = malloc(need);
-    if (!want || !error) {
-        free(want);
-        free(error);
+    if (!want) {
         east_builtin_error("beast2 v5: out of memory asking for a manifest segment");
         return false;
     }
     snprintf(want, need, "%s.want", path);
-    snprintf(error, need, "%s.error", path);
-    bool ok = true;
-    FILE *asked = fopen(want, "ab");
-    if (!asked) {
+    FILE *file = fopen(want, "ab");
+    bool asked = file != NULL;
+    if (asked) {
+        fclose(file);
+    } else {
+        char msg[1024];
         snprintf(msg, sizeof(msg), "beast2 v5: cannot ask for manifest segment %s: %s", path,
                  strerror(errno));
         east_builtin_error(msg);
-        ok = false;
-    } else {
-        fclose(asked);
-        /* The runner has nothing else to do while it waits: it sleeps between
-         * looks, a little longer each time. */
-        unsigned long wait = 1000;
-        while (!file_exists(path)) {
-            FILE *refused = fopen(error, "rb");
-            if (refused) {
-                char why[512];
-                size_t n = fread(why, 1, sizeof(why) - 1, refused);
-                fclose(refused);
-                why[n] = '\0';
-                snprintf(msg, sizeof(msg), "beast2 v5: manifest segment %s cannot be placed: %s",
-                         path, why);
-                east_builtin_error(msg);
-                ok = false;
-                break;
-            }
-            usleep(wait);
-            wait = wait * 2 < FETCH_WAIT_MAX_US ? wait * 2 : FETCH_WAIT_MAX_US;
-        }
     }
     free(want);
+    return asked;
+}
+
+bool b2v5_want_segment(const char *path)
+{
+    if (file_exists(path) || !host_places_segments()) return true;
+    return ask_for_segment(path);
+}
+
+bool b2v5_fetch_segment(const char *path)
+{
+    if (file_exists(path) || !host_places_segments()) return true;
+    size_t need = strlen(path) + sizeof(".error");
+    char *error = malloc(need);
+    if (!error) {
+        east_builtin_error("beast2 v5: out of memory asking for a manifest segment");
+        return false;
+    }
+    snprintf(error, need, "%s.error", path);
+    bool ok = ask_for_segment(path);
+    /* The runner has nothing else to do while it waits: it sleeps between
+     * looks, a little longer each time. */
+    unsigned long wait = 1000;
+    while (ok && !file_exists(path)) {
+        FILE *refused = fopen(error, "rb");
+        if (refused) {
+            char msg[1024];
+            char why[512];
+            size_t n = fread(why, 1, sizeof(why) - 1, refused);
+            fclose(refused);
+            why[n] = '\0';
+            snprintf(msg, sizeof(msg), "beast2 v5: manifest segment %s cannot be placed: %s", path,
+                     why);
+            east_builtin_error(msg);
+            ok = false;
+            break;
+        }
+        usleep(wait);
+        wait = wait * 2 < FETCH_WAIT_MAX_US ? wait * 2 : FETCH_WAIT_MAX_US;
+    }
     free(error);
     return ok;
 }
@@ -216,7 +232,7 @@ static bool manifest_dir_open(void *ctx, size_t i, const uint8_t **data, size_t 
         east_builtin_error("beast2 v5: out of memory opening a manifest segment");
         return false;
     }
-    if (!fetch_segment(path)) {
+    if (!b2v5_fetch_segment(path)) {
         free(path);
         return false;
     }

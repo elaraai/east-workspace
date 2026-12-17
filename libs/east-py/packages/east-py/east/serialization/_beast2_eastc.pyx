@@ -1424,8 +1424,10 @@ cdef object _py_path(const char* path):
 
 
 def _read_unit(object path):
-    """The unit file at ``path`` as a dict: ``merge`` and ``intake`` (whether
-    the work is a merge or an intake rather than a run), ``program``,
+    """The unit file at ``path`` as a dict: ``merge``, ``intake`` and ``patch``
+    (whether the work is a merge, an intake or a patch rather than a run),
+    ``jobs`` (a patch's: each its ``base``, ``ops``, ``fold`` — None for none —
+    and ``output``), ``program``,
     ``inputs`` (a merge's parts, an intake's delivery), ``whole`` (a run
     unit's ``decode``: whether every input is decoded whole before the program
     runs, rather than each collection opened lazily), ``range``, ``type``
@@ -1449,9 +1451,19 @@ def _read_unit(object path):
         platforms = []
         for i in range(unit.num_platforms):
             platforms.append((<bytes>unit.platforms[i]).decode("utf-8"))
+        jobs = []
+        for i in range(unit.num_jobs):
+            jobs.append({
+                "base": _py_path(unit.jobs[i].base),
+                "ops": _py_path(unit.jobs[i].ops),
+                "fold": _py_path(unit.jobs[i].fold),
+                "output": _py_path(unit.jobs[i].output),
+            })
         return {
             "merge": bool(unit.merge),
             "intake": bool(unit.intake),
+            "patch": bool(unit.patch),
+            "jobs": jobs,
             "program": _py_path(unit.program),
             "inputs": inputs,
             "whole": bool(unit.whole),
@@ -1481,12 +1493,14 @@ _FETCH_SEGMENTS_ENV = (<bytes>_eastc.EAST_BEAST2_FETCH_SEGMENTS_ENV).decode("asc
 
 
 def _write_unit_result(object path, bint ok, object message, object locations,
-                       object peak_bytes, object timings):
+                       object peak_bytes, object timings, object conflict=None):
     """Write a unit's result to ``path``: the outcome — ok, or the failure's
     ``message`` and ``locations``, ``(filename, line, column)`` innermost
     first — with the peak memory and ``timings`` (``load``, ``compile``,
-    ``execute`` and ``output``, in milliseconds). Raises OSError with
-    east-c's message when it cannot be written."""
+    ``execute`` and ``output``, in milliseconds). With ``conflict``, the place
+    of a patch unit's job in its jobs, the outcome is that job's conflict
+    rather than a failure. Raises OSError with east-c's message when it
+    cannot be written."""
     _ensure_eastc_runtime()
     cdef bytes c_path = _c_path(path)
     cdef bytes c_message = (message or "").encode("utf-8")
@@ -1502,7 +1516,10 @@ def _write_unit_result(object path, bint ok, object message, object locations,
         c_locations[i].line = locations[i][1]
         c_locations[i].column = locations[i][2]
     cdef _eastc.EastUnitResult result
+    memset(&result, 0, sizeof(result))
     result.ok = ok
+    result.conflict = conflict is not None
+    result.job = conflict if conflict is not None else 0
     result.message = <const char*>c_message
     result.locations = c_locations
     result.num_locations = n
@@ -1781,6 +1798,93 @@ def _unit_intake(object input_path, object type_path, object segments, object ou
     if not _eastc.east_unit_intake(&unit, &stats):
         _consume_eastc_error("exec: the delivery cannot be taken in", ValueError)
     return {"rows": stats.rows, "segments": stats.segments, "rewritten": stats.rewritten}
+
+
+_UNIT_PATCH_STATUSES = ("ok", "conflict", "failed")
+
+
+def _unit_patch(object jobs, object platforms):
+    """A patch unit's jobs done — east-c's ``east_unit_patch``, the very code
+    the east-c CLI runs: each job's ops applied to the Set or Dict its base
+    manifest names, and the manifest of the patched collection written beside
+    the segments the base does not hold. ``jobs`` are the unit's, each its
+    ``base``, ``ops``, ``fold`` (None for none) and ``output``; ``platforms``
+    the unit's, which a patch refuses to be given any of. A job's fold is
+    loaded and compiled in east-c, against no platform.
+
+    Returns how the unit ended, never raising for it: ``status`` (``ok``,
+    ``conflict`` or ``failed``), a conflict's ``job``, the ``message`` and
+    ``locations`` (``(filename, line, column)``, innermost first) of a
+    conflict or a failure, and ``timings``, the milliseconds each phase took."""
+    _ensure_eastc_runtime()
+    # Every path's bytes, kept alive for the call.
+    cdef list held = []
+    cdef size_t n = len(jobs)
+    cdef size_t n_platforms = len(platforms)
+    cdef _eastc.EastUnitPatchJob* c_jobs = <_eastc.EastUnitPatchJob*>malloc(
+        (n if n > 0 else 1) * sizeof(_eastc.EastUnitPatchJob))
+    cdef char** c_platforms = <char**>malloc((n_platforms if n_platforms > 0 else 1) * sizeof(char*))
+    cdef _eastc.EastUnit unit
+    cdef _eastc.EastUnitPatchOutcome outcome
+    cdef size_t i
+    cdef bytes c_text
+    memset(&outcome, 0, sizeof(outcome))
+    try:
+        if c_jobs == NULL or c_platforms == NULL:
+            raise MemoryError()
+        for i in range(n):
+            job = jobs[i]
+            c_text = _c_path(job["base"])
+            held.append(c_text)
+            c_jobs[i].base = <char*>c_text
+            c_text = _c_path(job["ops"])
+            held.append(c_text)
+            c_jobs[i].ops = <char*>c_text
+            c_jobs[i].fold = NULL
+            if job["fold"] is not None:
+                c_text = _c_path(job["fold"])
+                held.append(c_text)
+                c_jobs[i].fold = <char*>c_text
+            c_text = _c_path(job["output"])
+            held.append(c_text)
+            c_jobs[i].output = <char*>c_text
+        for i in range(n_platforms):
+            c_text = str(platforms[i]).encode("utf-8")
+            held.append(c_text)
+            c_platforms[i] = <char*>c_text
+        memset(&unit, 0, sizeof(unit))
+        unit.patch = True
+        unit.jobs = c_jobs
+        unit.num_jobs = n
+        unit.platforms = c_platforms
+        unit.num_platforms = n_platforms
+        _eastc.east_unit_patch(&unit, &outcome)
+        locations = []
+        for i in range(outcome.num_locations):
+            filename = b""
+            if outcome.locations[i].filename != NULL:
+                filename = <bytes>outcome.locations[i].filename
+            locations.append((filename.decode("utf-8", errors="replace"),
+                              outcome.locations[i].line, outcome.locations[i].column))
+        message = None
+        if outcome.message != NULL:
+            message = (<bytes>outcome.message).decode("utf-8", errors="replace")
+        return {
+            "status": _UNIT_PATCH_STATUSES[<int>outcome.status],
+            "job": outcome.job,
+            "message": message,
+            "locations": locations,
+            "timings": {
+                "load": outcome.load_ms,
+                "compile": outcome.compile_ms,
+                "execute": outcome.execute_ms,
+                "output": outcome.output_ms,
+            },
+        }
+    finally:
+        _eastc.east_unit_patch_outcome_free(&outcome)
+        free(c_jobs)
+        free(c_platforms)
 
 
 def _set_thread_limit(int threads):

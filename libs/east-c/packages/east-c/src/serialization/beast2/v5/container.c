@@ -292,6 +292,19 @@ void b2v5_write_stacks(ByteBuffer *buf, EastSourceMap *sm, size_t from, size_t t
     }
 }
 
+/* Frees a stack that failed part way through its frames — the `frames` read so
+ * far, and its array — and leaves the map's stacks as they were before it: a
+ * stack counts in the map only once it has parsed whole, so nothing else
+ * would free it. */
+static void drop_partial_stack(EastSourceMap *sm, size_t idx, uint64_t frames)
+{
+    for (uint64_t j = 0; j < frames; j++)
+        free(sm->stacks[idx][j].filename);
+    free(sm->stacks[idx]);
+    sm->stacks[idx] = NULL;
+    sm->stack_counts[idx] = 0;
+}
+
 bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size_t *offset,
                         uint64_t n_new)
 {
@@ -329,11 +342,15 @@ bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size
             for (uint64_t j = 0; j < frame_count; j++) {
                 size_t fn_len;
                 char *fn = b2_read_string_varint(data, len, offset, &fn_len);
-                if (!fn) return false;
+                if (!fn) {
+                    drop_partial_stack(sm, idx, j);
+                    return false;
+                }
                 uint64_t line, col;
                 if (!read_varint_checked(data, len, offset, &line) ||
                     !read_varint_checked(data, len, offset, &col)) {
                     free(fn);
+                    drop_partial_stack(sm, idx, j);
                     return false;
                 }
                 sm->stacks[idx][j].filename = fn;

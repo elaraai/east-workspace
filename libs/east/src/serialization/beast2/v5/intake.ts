@@ -11,7 +11,7 @@
  * rows are already the bytes the Writer writes for them; sometimes an older
  * writer or another tool, whose bytes differ in ways decoding and encoding again
  * would remove. Each segment is walked by its type without building a value
- * ({@link canonicalSkipperFor}), and when every row of it is the Writer's
+ * ({@link canonicalElementWalkerFor}), and when every row of it is the Writer's
  * encoding its rows go to the Writer as they stand, which cuts and frames them
  * again: for a delivery the Writer wrote, that walk and that framing are the
  * whole cost.
@@ -33,7 +33,7 @@
  * segment is read in.
  */
 
-import { type EastTypeValue, EastTypeValueType, isTypeValueEqual } from "../../../type_of_type.js";
+import { type EastTypeValue, EastTypeValueType, isDataTypeValue, isTypeValueEqual } from "../../../type_of_type.js";
 import type { EastType } from "../../../types.js";
 import { SourceMap } from "../../../location.js";
 import { printFor } from "../../east.js";
@@ -51,7 +51,7 @@ import { SEGMENT_MAX_BYTES, decodeBeast2FenceFor } from "./boundary.js";
 import { type Beast2SyncRangeReader, readBeast2ExtentsSync, readExact } from "./range.js";
 import { elementEncoderFor } from "./stream.js";
 import { Beast2ManifestWriter, type Beast2ManifestSink } from "./manifest-writer.js";
-import { BEAST2_ZERO_WIDTH_MAX, Beast2NotCanonicalError, type CanonicalSkipper, canonicalSkipperFor, zeroWidth } from "./canonical.js";
+import { BEAST2_ZERO_WIDTH_MAX, Beast2NotCanonicalError, canonicalElementWalkerFor, zeroWidth } from "./canonical.js";
 
 /** Head reads the header sections are parsed from, in order: neither section
  *  says how long it is before it is parsed. The last is a ceiling — a type
@@ -99,34 +99,6 @@ function malformed(n: number, reason: string): never {
   refuse(`segment ${n} of the delivery is malformed: ${reason}`);
 }
 
-/** Whether a type holds a function anywhere. */
-function holdsFunction(type: EastTypeValue, seen = new Set<EastTypeValue>()): boolean {
-  if (seen.has(type)) return false;
-  seen.add(type);
-  switch (type.type) {
-    case "Function":
-    case "AsyncFunction":
-      return true;
-    case "Array":
-    case "Set":
-    case "Ref":
-    case "Vector":
-    case "Matrix":
-      return holdsFunction(type.value as EastTypeValue, seen);
-    case "Dict":
-      return holdsFunction(type.value.key, seen) || holdsFunction(type.value.value, seen);
-    case "Struct":
-    case "Variant":
-      return type.value.some((field) => holdsFunction(field.type, seen));
-    case "Recursive": {
-      const node = type.value as { type: "wrapper"; value: { inner: EastTypeValue } } | { type: "ref" };
-      return node.type === "wrapper" && holdsFunction(node.value.inner, seen);
-    }
-    default:
-      return false;
-  }
-}
-
 /**
  * Builds an intake: `intake(delivery, sink)` reads a delivered collection of
  * `type` and writes it through the Writer as a manifest directory.
@@ -164,7 +136,7 @@ export function intakeBeast2For<T extends EastType>(
   if (typeValue.type !== "Array" && typeValue.type !== "Set" && typeValue.type !== "Dict") {
     refuse(`a delivery is an Array, Set or Dict, not ${typeValue.type}`);
   }
-  if (holdsFunction(typeValue)) refuse("the declared type holds a function, which a delivery does not carry");
+  if (!isDataTypeValue(typeValue)) refuse("the declared type holds a function, which a delivery does not carry");
   const kind = typeValue.type;
   const keyType: EastTypeValue | null = kind === "Array" ? null
     : kind === "Set" ? (typeValue as { value: EastTypeValue }).value : (typeValue as { value: { key: EastTypeValue } }).value.key;
@@ -179,15 +151,10 @@ export function intakeBeast2For<T extends EastType>(
     ? zeroWidth((typeValue as { value: { key: EastTypeValue } }).value.key) && zeroWidth((typeValue as { value: { value: EastTypeValue } }).value.value)
     : zeroWidth((typeValue as { value: EastTypeValue }).value);
 
-  // A row's skippers, strict and lenient: a Dict's key and then its value.
-  const skippers = (lenient: boolean): { key: CanonicalSkipper; value: CanonicalSkipper | null } => kind === "Dict"
-    ? {
-      key: canonicalSkipperFor((typeValue as { value: { key: EastTypeValue } }).value.key, { lenient }),
-      value: canonicalSkipperFor((typeValue as { value: { value: EastTypeValue } }).value.value, { lenient }),
-    }
-    : { key: canonicalSkipperFor((typeValue as { value: EastTypeValue }).value, { lenient }), value: null };
-  const strict = skippers(false);
-  const lenient = skippers(true);
+  // A row's walkers, strict and lenient: each steps over a row and says how
+  // long its key is.
+  const strict = canonicalElementWalkerFor(typeValue);
+  const lenient = canonicalElementWalkerFor(typeValue, { lenient: true });
 
   // A row's decoder, for a segment read and written again.
   const typeCtx = new Map<bigint, any>();
@@ -239,15 +206,6 @@ export function intakeBeast2For<T extends EastType>(
       rows++;
     };
 
-    /** Walks a row with a pair of skippers, and returns its key's length. */
-    const walk = (reader: BufferReader, pair: { key: CanonicalSkipper; value: CanonicalSkipper | null }, rowDefs: EastTypeValue[]): number => {
-      const start = reader.offset;
-      pair.key(reader, rowDefs);
-      const keyLength = reader.offset - start;
-      pair.value?.(reader, rowDefs);
-      return kind === "Array" ? 0 : keyLength;
-    };
-
     /**
      * Takes segment `n` in: `count` rows from `start` in a frame's logical
      * bytes. Returns where the segment ends.
@@ -262,7 +220,7 @@ export function intakeBeast2For<T extends EastType>(
         for (let i = 0; i < count; i++) {
           const at = reader.offset;
           defs.length = 0;
-          const keyLength = walk(reader, strict, defs);
+          const keyLength = strict(reader, defs);
           spans.push(at, reader.offset, keyLength);
         }
       } catch (err) {
@@ -281,7 +239,7 @@ export function intakeBeast2For<T extends EastType>(
       const loose = new BufferReader(logical, start);
       const shared: EastTypeValue[] = [];
       try {
-        for (let i = 0; i < count; i++) walk(loose, lenient, shared);
+        for (let i = 0; i < count; i++) lenient(loose, shared);
       } catch (err) {
         if (err instanceof Beast2NotCanonicalError) refuse(`segment ${n} of the delivery holds a row that does not decode: ${err.reason}`);
         throw err;

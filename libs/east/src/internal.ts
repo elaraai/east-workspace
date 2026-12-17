@@ -48,6 +48,7 @@ export {
     type UnitFileFormat, type UnitInputOptions, type UnitInputsOptions,
 } from './runner_io.js';
 export { mergeUnitParts, loadUnitMergeFunction, type UnitMergeFunction, type UnitMergeOptions } from './runner_merge.js';
+export { patchUnitJobs, UnitPatchConflictError, type UnitPatchJob, type UnitPatchOptions } from './runner_patch.js';
 // What e3 reads and writes its zips with, in every runtime: a deflated entry
 // inflated by Node's zlib where there is one and east's own inflate elsewhere,
 // and the CRC-32 each entry's bytes are named by, likewise

@@ -72,6 +72,9 @@ static EAST_THREAD_ENTRY b2v5_frame_worker(void *arg)
         B2V5FrameJob *job = &pool->ring[pool->claimed % pool->cap];
         pool->claimed++;
         ByteBuffer *logical = job->logical;
+        /* A place kept in the order with nothing to frame: it was done as it
+         * was submitted (b2v5_element_writer_after). */
+        if (!logical) continue;
         job->logical = NULL;
         int32_t codec = pool->codec;
         east_mutex_unlock(&pool->lock);
@@ -560,6 +563,11 @@ void east_beast2_writer_free(Beast2StreamWriter *w)
 typedef struct {
     size_t count;
     ByteBuffer *fence; /* the first key's canonical bytes; empty for an Array */
+    /* Not a segment of this writer's but places kept in its order
+     * (b2v5_element_writer_after), first to last: nothing is framed, and each
+     * is called when the slot is reached. NULL for a segment. */
+    B2V5After *after;
+    B2V5After *after_last;
 } B2V5PendingSegment;
 
 struct Beast2ElementWriter {
@@ -587,6 +595,7 @@ struct Beast2ElementWriter {
     B2V5PendingSegment *inflight; /* in cut order: segment seq in slot seq % pool->cap */
     size_t segments_cut;
     size_t peak_inflight; /* high-water mark of segments on the pool (gate) */
+    bool after_open;      /* the slot submitted last holds places, and takes more */
 };
 
 Beast2ElementWriter *east_beast2_element_writer_new(EastType *type, int32_t codec_id)
@@ -736,9 +745,33 @@ static bool element_writer_deliver(Beast2ElementWriter *w, bool wait_all, size_t
         job->done = false;
         B2V5PendingSegment *segment = &w->inflight[pool->appended % pool->cap];
         pool->appended++;
+        /* A place no worker has passed is passed here, so the workers' claims
+         * are never behind what has been handed over: a slot is given to a
+         * later segment only once its sequence number is handed over, and a
+         * worker therefore never claims a place and finds that segment in
+         * its slot. A segment's own number is claimed before it is done. */
+        if (pool->claimed < pool->appended) pool->claimed = pool->appended;
+        bool last = pool->appended == pool->submitted;
         east_mutex_unlock(&pool->lock);
 
         delivered++;
+        if (segment->after) {
+            /* Places kept in the order: each is reached now, or let go once a
+             * segment before it could not be handed over. What is kept next
+             * takes a slot of its own. */
+            B2V5After *after = segment->after;
+            segment->after = NULL;
+            segment->after_last = NULL;
+            if (last) w->after_open = false;
+            while (after) {
+                B2V5After *next = after->next;
+                bool reached = !w->failed;
+                if (!after->fn(after, reached) && reached) w->failed = true;
+                after = next;
+            }
+            east_mutex_lock(&pool->lock);
+            continue;
+        }
         if (!frame && !w->failed) {
             east_builtin_error("beast2 v5: out of memory framing a segment");
             w->failed = true;
@@ -812,6 +845,9 @@ static bool element_writer_emit(Beast2ElementWriter *w, const uint8_t *elements,
     }
     B2V5PendingSegment *segment = &w->inflight[pool->submitted % pool->cap];
     segment->count = count;
+    segment->after = NULL;
+    segment->after_last = NULL;
+    w->after_open = false;
     segment->fence = byte_buffer_new(fence_len ? fence_len : 1);
     if (!segment->fence) {
         byte_buffer_free(logical);
@@ -972,6 +1008,83 @@ size_t east_beast2_element_writer_segments(const Beast2ElementWriter *w)
     return w->sink.segment ? w->sink_segments : w->stream->seg_count;
 }
 
+size_t b2v5_element_writer_open_count(const Beast2ElementWriter *w)
+{
+    return w ? w->cutter.count : 0;
+}
+
+size_t b2v5_element_writer_open_bytes(const Beast2ElementWriter *w)
+{
+    return w ? w->cutter.bytes : 0;
+}
+
+bool b2v5_element_writer_close_segment(Beast2ElementWriter *w)
+{
+    if (!w || !element_writer_open(w)) return false;
+    if (!element_writer_emit(w, w->open->data, w->open->len)) return false;
+    /* The next element opens a segment: the rule starts over, as it does at
+     * a collection's first element. */
+    w->open->len = 0;
+    w->count = 0;
+    w->cutter = (B2V5Cutter){0};
+    return true;
+}
+
+bool b2v5_element_writer_after(Beast2ElementWriter *w, B2V5After *after)
+{
+    if (!after || !after->fn) return false;
+    after->next = NULL;
+    if (!w) {
+        after->fn(after, false);
+        return false;
+    }
+    /* Only this thread submits and hands over, so it reads the pool's two
+     * counters of those as it stands; workers move neither. */
+    B2V5FramePool *pool = w->sink.segment ? w->pool : NULL;
+    if (pool && !w->failed) {
+        /* Behind places already kept at the end of the order: the same slot,
+         * so a long run carried over takes one. */
+        if (w->after_open && pool->appended < pool->submitted) {
+            B2V5PendingSegment *open = &w->inflight[(pool->submitted - 1) % pool->cap];
+            open->after_last->next = after;
+            open->after_last = after;
+            return true;
+        }
+        /* Back-pressure, as for a segment: with the ring full, hand over what
+         * is done until a slot frees. */
+        while (!w->failed && pool->submitted - pool->appended >= pool->cap)
+            element_writer_deliver(w, false, 1);
+    }
+    if (w->failed) {
+        after->fn(after, false);
+        return false;
+    }
+    /* Nothing is framing: the place is reached now. */
+    if (!pool || pool->submitted == pool->appended) {
+        if (after->fn(after, true)) return true;
+        w->failed = true;
+        return false;
+    }
+    B2V5PendingSegment *slot = &w->inflight[pool->submitted % pool->cap];
+    slot->count = 0;
+    slot->fence = NULL;
+    slot->after = after;
+    slot->after_last = after;
+    east_mutex_lock(&pool->lock);
+    B2V5FrameJob *job = &pool->ring[pool->submitted % pool->cap];
+    job->logical = NULL;
+    job->frame = NULL;
+    job->done = true;
+    /* With no job before it left to claim, no worker need pass it. Behind
+     * jobs still to claim, a worker passes it as it reaches it, or the
+     * hand-over does (element_writer_deliver). */
+    if (pool->claimed == pool->submitted) pool->claimed++;
+    pool->submitted++;
+    east_mutex_unlock(&pool->lock);
+    w->after_open = true;
+    return true;
+}
+
 void east_beast2_element_writer_free(Beast2ElementWriter *w)
 {
     if (!w) return;
@@ -979,8 +1092,15 @@ void east_beast2_element_writer_free(Beast2ElementWriter *w)
     if (w->pool) {
         size_t cap = w->pool->cap;
         b2v5_pool_free(w->pool);
-        for (size_t i = 0; i < cap; i++)
+        for (size_t i = 0; i < cap; i++) {
             byte_buffer_free(w->inflight[i].fence);
+            /* Places never reached: each lets go of what it holds. */
+            for (B2V5After *after = w->inflight[i].after; after;) {
+                B2V5After *next = after->next;
+                after->fn(after, false);
+                after = next;
+            }
+        }
     }
     free(w->inflight);
     east_beast2_writer_free(w->stream);

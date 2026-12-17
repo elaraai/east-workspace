@@ -100,6 +100,59 @@ Beast2ElementWriter *b2v5_element_writer_new_segments(EastType *type, int32_t co
                                                       const Beast2SegmentSink *sink,
                                                       EastSourceMap *sm);
 
+/* What a re-cut asks of the writer it writes through (v5/recut.c), beside
+ * east_beast2_element_writer_add_encoded.
+ *
+ * The open segment as the cut rule counts it: its elements and their logical
+ * bytes, which decide whether a segment may start at the next element. */
+size_t b2v5_element_writer_open_count(const Beast2ElementWriter *w);
+size_t b2v5_element_writer_open_bytes(const Beast2ElementWriter *w);
+/* Writes the open segment, where it holds anything, and leaves none open: the
+ * next element opens a segment, as a collection's first does. For a segment
+ * the rule ends where a segment carried whole begins. False with the message
+ * posted. */
+bool b2v5_element_writer_close_segment(Beast2ElementWriter *w);
+/* A place kept in the order of a segment writer's segments for something that
+ * is not one of them: a re-cut hands its sink the segments it carries over
+ * between those the writer cuts, and the sink takes them all in the
+ * collection's order.
+ *
+ * `fn(after, true)` is called, on the writer's thread, once every segment cut
+ * before the place has been handed to the sink — at once, when none is still
+ * framing on the pool — and before any cut after it: the caller keeps the
+ * sink's order without waiting for the pool. `fn(after, false)` is called
+ * instead when a segment before it could not be handed over, or the writer is
+ * freed first: the place is never reached. Either way it is called exactly
+ * once, and the writer does not touch `after` again, so the callback may free
+ * it. */
+typedef struct B2V5After B2V5After;
+struct B2V5After {
+    /* False refuses, with the message posted: the writer then fails. */
+    bool (*fn)(B2V5After *after, bool reached);
+    B2V5After *next; /* the writer's own */
+};
+/* Keeps a place for `after`. False, with the message posted, once a segment
+ * could not be written, or when the callback refuses. */
+bool b2v5_element_writer_after(Beast2ElementWriter *w, B2V5After *after);
+
+/* A staged manifest's segment file, asked of a host that places segments as
+ * they are read (EAST_BEAST2_FETCH_SEGMENTS_ENV; v5/manifest.c). Without the
+ * switch, or with the file there already, neither does anything, and an absent
+ * file is left for its read to fail.
+ *
+ * Makes the file at `path` present: creates `<path>.want` beside where it
+ * would be, and waits for the host to place the file or to write
+ * `<path>.error`, why it cannot — each whole, renamed into place, since this
+ * reads either the moment it is there. False with the message posted when the
+ * host cannot place it, or the ask cannot be made. */
+bool b2v5_fetch_segment(const char *path);
+/* Asks for the file at `path` ahead of its read, and waits for nothing: work
+ * that knows several segments it will read asks for them all, so the host
+ * places them together. The read that follows still goes through
+ * b2v5_fetch_segment, which waits and hears why a segment cannot be placed.
+ * False with the message posted when the ask cannot be made. */
+bool b2v5_want_segment(const char *path);
+
 /* Append one frame carrying `logical` to buf. codec_id degrades to none for
  * tiny or incompressible payloads. */
 void b2v5_write_frame(ByteBuffer *buf, const uint8_t *logical, size_t logical_len,
@@ -441,6 +494,47 @@ bool b2v5_order_accept(B2V5OrderCheck *order, EastValue *next, bool is_dict);
 bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, uint64_t n,
                                const uint8_t *data, size_t len, size_t *offset, B2V5DecodeCtx *ctx,
                                B2V5OrderCheck *order);
+
+/* ================================================================== */
+/*  The canonical walk (v5/canonical.c — canonical.ts)                  */
+/* ================================================================== */
+
+/* The most elements a container of zero-width elements holds, as every
+ * decoder bounds it (BEAST2_MAX_ZERO_WIDTH_ELEMS). */
+#define B2V5_WALK_ZERO_WIDTH_MAX ((uint64_t)1 << 28)
+
+/* A walk over encoded values by their type, which builds none. Strict, it
+ * takes the bytes the Writer writes for a value and no others; `lenient`, what
+ * the decoder reads too: a varint that is not minimal, the negative NaN, a
+ * container in several runs, and an alias to a container an earlier walk with
+ * the same definitions recorded. Zero-initialized, but for `lenient`; the
+ * caller frees `defs`. */
+typedef struct {
+    bool lenient;
+    /* The containers defined so far, in definition order, which an alias names
+     * one of. A caller empties it (n_defs = 0) wherever aliasing starts over:
+     * at each root element, for the Writer's bytes. */
+    EastType **defs;
+    size_t n_defs;
+    size_t cap;
+    int depth;        /* how deep the walk is in the value: 0 between walks */
+    bool oom;         /* a walk was refused for memory, not for its bytes */
+    char reason[256]; /* what is wrong, once a walk is refused: TypeScript's words */
+} B2V5Walker;
+
+/* Steps *off over one value of `type` in d[0, len). False, with w->reason
+ * saying why, when the bytes are not a value of the type as the walker takes
+ * one; *off is then anywhere. A function value is always refused: its
+ * captures' types are known only once its IR is decoded, so a caller that
+ * must read a collection whose type holds one (east_type_holds_function)
+ * decodes its elements instead. So is a value nested deeper than the decoder
+ * reads one (BEAST2_MAX_DEPTH), whatever its bytes. */
+bool b2v5_walk_value(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type);
+
+/* A Set's element or a Dict's key, decoded from its bare bytes, which it must
+ * fill: keys are of immutable types, so each decodes on its own. The caller's
+ * reference, or NULL when it does not decode. */
+EastValue *b2v5_walk_decode_key(const uint8_t *bytes, size_t len, EastType *type);
 
 /* ================================================================== */
 /*  Column projection (v5/project.c, issue #599)                        */

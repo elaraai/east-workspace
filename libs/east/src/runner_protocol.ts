@@ -11,12 +11,14 @@
  * {@link UnitType} blob, do its work, and write a {@link UnitResultType} blob
  * where the unit says. A unit runs a program, writing what it produces by the
  * kind of output it makes; merges parts of one output kind that earlier units
- * wrote; or takes a delivered collection in, as the Writer writes it.
- * Everything a unit needs is named by path, and a relative path is relative to
- * the unit file, so a unit file and the files it names are a complete,
- * replayable snapshot of the work. An intake's delivery is the one exception:
- * it may be named by an absolute path, where it lies, since a runner only reads
- * it and a delivery of many gigabytes is not staged beside the unit.
+ * wrote; takes a delivered collection in, as the Writer writes it; or patches
+ * stored collections, each a Set or a Dict with operations applied by key,
+ * written as the Writer writes the result. Everything a unit needs is named by
+ * path, and a relative path is relative to the unit file, so a unit file and
+ * the files it names are a complete, replayable snapshot of the work. An
+ * intake's delivery is the one exception: it may be named by an absolute path,
+ * where it lies, since a runner only reads it and a delivery of many gigabytes
+ * is not staged beside the unit.
  *
  * The types live here, beside the collection layer, because every runner and
  * the platform that schedules them read them; east-c declares the same types
@@ -44,10 +46,17 @@
  * does not say so reads
  * an absent segment as the input's own error, at once. Such a unit and the
  * files beside it are a snapshot of the work only once its segments are there.
+ *
+ * A patch reads only the segments of a collection its operations land in, and
+ * a segment beside one of those where the cut rule must look inside it. Its
+ * host stages the collection's manifest and may leave every segment out; a
+ * job then asks for all the segments its operations land in together, before
+ * it waits for any, so a host places them at once.
  */
 
 import { ArrayType, BooleanType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, type ValueTypeOf } from "./types.js";
 import { LocationType } from "./ir.js";
+import { printFor } from "./serialization/east.js";
 
 /**
  * The environment variable a runner's `exec` sets to `1` in its own process
@@ -151,6 +160,51 @@ export const UnitWorkType = VariantType({
     segments: OptionType(StructType({ from: IntegerType, to: IntegerType })),
     output: StringType,
   }),
+  /**
+   * Apply operations to stored collections, each job to one: the collection
+   * `applyFor` gives for the job's base and its ops, written as the Writer
+   * writes that value, segment for segment.
+   *
+   * A job reads the segments of its base its ops land in — each the segment
+   * whose fence is the greatest at or below an op's key, the first for a key
+   * below every fence — and a segment beside one of those where the cut rule
+   * must look inside it; every other segment is carried into the result by
+   * its manifest entry, unread, and need not be staged. Its output is sparse:
+   * the result's manifest at `output`, and in `<output>.segments/` exactly the
+   * segments it names that the base's manifest does not; every other entry
+   * names a segment of the base. It writes no header object: the result's is
+   * the base's.
+   *
+   * Jobs are independent, and a runner runs at most the unit's `threads` at
+   * once; what a job writes depends on neither. The unit ends `ok` once every
+   * job has written its output, and otherwise as the first job, in the order
+   * of `jobs`, that did not: `conflict` when it refused its ops, and `failed`
+   * for anything else. A unit that does not end `ok` leaves no job's
+   * manifest. A patch calls no platform function: its unit names no
+   * platforms, and a fold that calls one is refused.
+   */
+  patch: StructType({
+    jobs: ArrayType(StructType({
+      /** The collection to change: a Set's or a Dict's manifest, under the
+       *  Writer's cut rule and header, its segments in
+       *  `<base>.segments/`. */
+      base: StringType,
+      /** The operations, a Dict over the base's keys in key order — a blob
+       *  or a manifest directory, staged whole. For a `Dict<K, V>` base a
+       *  `Dict<K, Variant{delete: V, insert: V, update: PatchType(V)}>`, and
+       *  for a `Set<K>` a `Dict<K, Variant{delete: Null, insert: Null}>`:
+       *  what a patch of the base holds. With `fold`, a `Dict<K, A>` of the
+       *  changes it takes. */
+      ops: StringType,
+      /** An IR file of a `(K, Option<V>, A) -> Option<V>` function the ops
+       *  are folded with, in place of patch operations: given a key, the value
+       *  the base holds under it and the key's change, it returns the value
+       *  the key holds after, `none` leaving it absent. A Dict's only. */
+      fold: OptionType(StringType),
+      /** Where the job writes the result's manifest. */
+      output: StringType,
+    })),
+  }),
 });
 export type UnitWorkType = typeof UnitWorkType;
 export type UnitWork = ValueTypeOf<typeof UnitWorkType>;
@@ -180,7 +234,7 @@ export const UnitType = StructType({
   /** The work. */
   work: UnitWorkType,
   /** The platform packages the program's platform calls need, named as the
-   *  runner that executes the unit names them. */
+   *  runner that executes the unit names them. A patch names none. */
   platforms: ArrayType(StringType),
   /** The threads the runner may use, its own pools included: one frames every
    *  output inline. */
@@ -203,9 +257,53 @@ export const UnitOutcomeType = VariantType({
    *  as the program's source map gives them — empty when no East code was
    *  running. */
   failed: StructType({ message: StringType, locations: ArrayType(LocationType) }),
+  /**
+   * A patch job refused its ops: an operation the collection it lands on
+   * disagrees with — the conflict `applyFor` raises, in its words — or an
+   * error the job's fold raised. `job` is the job's place in the unit's
+   * `jobs`; the conflict is the first in that job's key order. `locations` are
+   * the fold's, innermost first, and empty when no East code was running.
+   *
+   * A conflict is a stale write, which its caller may make again over the
+   * collection as it now stands; a failure is not.
+   */
+  conflict: StructType({ job: IntegerType, message: StringType, locations: ArrayType(LocationType) }),
 });
 export type UnitOutcomeType = typeof UnitOutcomeType;
 export type UnitOutcome = ValueTypeOf<typeof UnitOutcomeType>;
+
+/**
+ * Formats what a host writes to a unit's stderr for how the unit ended.
+ *
+ * @param outcome - How the unit ended
+ * @returns The report's lines, joined by newlines with none after the last;
+ *   `null` for an `ok` outcome, which writes nothing
+ *
+ * @remarks
+ * A failure's message follows `Error: `, and a conflict's follows
+ * `Conflict: job <n>: `, naming the job whose ops its base refused. Each source
+ * location then has a line of its own, `  at <file>:<line>:<column>`, innermost
+ * first. east-node's `exec` and a browser's unit server write this; east-c and
+ * east-py write the same lines, which the runner corpus holds each to.
+ *
+ * @example
+ * ```ts
+ * const outcome: UnitOutcome = variant("conflict", {
+ *   job: 0n,
+ *   message: 'Cannot insert key "a" - key already exists with value 1',
+ *   locations: [],
+ * });
+ * unitOutcomeReport(outcome);
+ * // 'Conflict: job 0: Cannot insert key "a" - key already exists with value 1'
+ * ```
+ */
+export function unitOutcomeReport(outcome: UnitOutcome): string | null {
+  if (outcome.type === "ok") return null;
+  const integer = printFor(IntegerType);
+  const { message, locations } = outcome.value;
+  const head = outcome.type === "conflict" ? `Conflict: job ${integer(outcome.value.job)}: ${message}` : `Error: ${message}`;
+  return [head, ...locations.map((l) => `  at ${l.filename}:${integer(l.line)}:${integer(l.column)}`)].join("\n");
+}
 
 /** Where a unit's time went, in milliseconds. */
 export const UnitTimingsType = StructType({
@@ -213,7 +311,8 @@ export const UnitTimingsType = StructType({
   load: FloatType,
   /** Compiling the program and the functions its output folds with. */
   compile: FloatType,
-  /** Running the program, or merging the parts. */
+  /** Running the program, merging the parts, taking the delivery in, or
+   *  patching. */
   execute: FloatType,
   /** Finishing the output. */
   output: FloatType,
@@ -225,9 +324,10 @@ export type UnitTimings = ValueTypeOf<typeof UnitTimingsType>;
  * What a runner reports for a unit, written where the unit's `result` says.
  *
  * @remarks
- * The runner exits 0 when the outcome is `ok` and 1 when it records a failure;
- * any other exit, or no result, is a crash. Two runners agree on a unit when
- * their outcomes are equal: `peakBytes` and `timings` are measurements.
+ * The runner exits 0 when the outcome is `ok` and 1 when it records a failure
+ * or a conflict; any other exit, or no result, is a crash. Two runners agree
+ * on a unit when their outcomes are equal: `peakBytes` and `timings` are
+ * measurements.
  */
 export const UnitResultType = StructType({
   /** How the unit ended. */

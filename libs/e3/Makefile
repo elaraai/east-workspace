@@ -5,7 +5,7 @@
 # (EAST_NODE_STD_IR), which e3-web's Chromium compliance spec runs
 include ../../paths.mk
 
-.PHONY: all build build-integration test test-packages test-packages-core test-packages-rest test-as-another-user test-integration test-integration-shard integration-shard-specs lint clean dev link e2e-stack job-launcher install-job help
+.PHONY: all build build-integration test test-packages test-packages-core test-packages-rest test-records-both test-as-another-user test-integration test-integration-shard integration-shard-specs lint clean dev link e2e-stack job-launcher install-job help
 
 # Default target
 all: build
@@ -52,6 +52,16 @@ test-packages-core:
 ## Run every other package's unit tests, as CI's packages job does
 test-packages-rest:
 	pnpm -r --workspace-concurrency=1 --no-bail --filter='./packages/*' --filter='!@elaraai/e3-core' run test
+
+## Run e3-core's specs that write a record with each write applied both ways, by
+## the patch and by the apply before it, the two held to one answer (#1990, C1).
+## It goes when that apply does.
+# The specs are found by what they call, so a new one is held to it too.
+test-records-both:
+	pnpm --filter @elaraai/e3-core run build
+	cd $(CORE) && specs="$$(grep -rlE '\b(recordMutate|recordSystemCommit|recordLoad|apply(Composite)?Delta)\b' dist/src --include='*.spec.js' | sort)" \
+		&& { [ -n "$$specs" ] || { echo "no e3-core spec writes a record" >&2; exit 1; }; } \
+		&& E3_TEST_RECORD_APPLY=both pnpm run test:specs $$specs
 
 ## Run e3-core's spec of a runner whose processes run as another user, which
 ## the package tests skip: switching users needs root, so it runs under sudo,
@@ -178,6 +188,7 @@ help:
 	@echo "  test-packages - Run the unit tests of e3's packages"
 	@echo "  test-packages-core - Run e3-core's unit tests, or SHARD=n's of two CI shards split by recorded time (REPORT=file for its times)"
 	@echo "  test-packages-rest - Run every other package's unit tests, as CI's packages job does"
+	@echo "  test-records-both - Run e3-core's specs that write a record, each write applied by the patch and by the apply before it"
 	@echo "  test-as-another-user - Run the spec of processes run as another user (sudo, POSIX)"
 	@echo "  test-integration - Run the integration tests"
 	@echo "  test-integration-shard SHARD=n - Run one of CI's four integration shards, split by recorded time (SHARDS=n for another count, REPORT=file for its times)"

@@ -4,6 +4,7 @@
  */
 import sorted_btree from "sorted-btree";
 import { defaultKeyCompare } from "../string_order.js";
+import { deleteKey } from "./delete_key.js";
 import { builtinIterator } from "./iterators.js";
 import { copyRange, type KeyTest } from "./range.js";
 
@@ -110,7 +111,7 @@ export class SortedMap<K, T> implements Map<K, T> {
         if (Object.isFrozen(this)) {
             throw new TypeError("Cannot modify frozen SortedMap");
         }
-        return this.btree.delete(value);
+        return deleteKey(this.btree, value);
     }
 
     /**

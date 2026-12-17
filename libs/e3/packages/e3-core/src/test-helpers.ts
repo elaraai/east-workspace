@@ -32,6 +32,7 @@ import { checkHash, checkId } from './errors.js';
 import type { ExecutionResult } from './execution/cache.js';
 import type { DetachedResult } from './execution/interfaces.js';
 import { openZip } from './package-files.js';
+import { recordApplyMode } from './record-apply.js';
 import type { InMemoryStorage } from './storage/in-memory/InMemoryStorage.js';
 import { executionPath } from './storage/local/localHelpers.js';
 import { repoInit } from './storage/local/repository.js';
@@ -543,6 +544,29 @@ export function stockRunners(): { readonly runtimes: StockRunner[]; readonly mis
     ? `needs east-c or east-py on PATH beside east-node; have ${runtimes.map((r) => r.ws).join(', ')}`
     : false;
   return { runtimes, missing };
+}
+
+/**
+ * Why a test that counts the storage work of one record write skips, where it
+ * does: with both applies run (`E3_TEST_RECORD_APPLY=both`, e3-core's
+ * `recordApplyMode`), each target of a write is applied by the patch and again
+ * by the apply before it. What the test then counts — the segments read, the
+ * calls to the store and their rounds — is two applies', and a bound on one
+ * write's says nothing of it.
+ *
+ * @returns The skip's reason where both applies run, else `false`
+ * @throws {Error} When `E3_TEST_RECORD_APPLY` is set to anything e3 does not
+ *   read, naming what it is set to
+ *
+ * @example
+ * ```ts
+ * it('reads only the segments a write touches', { skip: countsBothApplies() }, async () => { … });
+ * ```
+ */
+export function countsBothApplies(): string | false {
+  return recordApplyMode() === 'both'
+    ? 'E3_TEST_RECORD_APPLY=both applies each target twice, by the patch and by the apply before it, so the storage work counted is two applies\', not one write\'s'
+    : false;
 }
 
 // A seeded stream of numbers in [0, 1) (mulberry32), the same rows on every
