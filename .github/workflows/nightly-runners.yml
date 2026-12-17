@@ -2,7 +2,8 @@ name: Runners (nightly)
 
 # What a pull request's tests do a little of, done at length: the runner
 # protocol's generated cases on all three runners, a patch unit's memory at ten
-# million rows, and the fuzzer over what a patch unit reads (#1990).
+# million rows, Saves of a record of a million rows, and the fuzzer over what a
+# patch unit reads (#1990).
 #
 # - nightly on main;
 # - by hand (Run workflow), with the number of seeds a part takes;
@@ -142,6 +143,36 @@ jobs:
         env:
           EAST_SCALE_TESTS: "1"
         run: node --enable-source-maps --test-reporter=spec --test dist/exec-memory.spec.js
+
+  # A record's Saves, each on east-c, on east-node and in e3's own process: one
+  # row of a million read and written in as many segments as one of ten
+  # thousand, and every state held to a rebuild. The log has each Save's time
+  # and its launch's memory, by size and by way.
+  records:
+    name: records
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      E3_RECORD_SCALE_ROWS: ${{ github.event_name == 'pull_request' && '10000,100000' || '10000,1000000' }}
+      E3_RECORD_SCALE_SAVE: "10000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+      - run: pnpm install
+      - name: Build e3 and east-node's runner
+        run: pnpm --filter "e3-integration-tests..." --filter "@elaraai/east-node-cli..." run build
+      - name: Build east-c
+        run: make -C libs/east-c install-cli
+      - name: Saves at scale
+        run: pnpm --filter e3-integration-tests run test:specs dist/record-scale.spec.js
 
   # Half an hour from where the last night stopped: the inputs that reached
   # something new are kept between runs, and the short run every pull request

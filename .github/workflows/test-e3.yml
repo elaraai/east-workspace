@@ -55,12 +55,9 @@ jobs:
         # organisation's runners: Linux and macOS four — e3-core's tests in one,
         # the other packages' in another, the integration specs in two shards —
         # and Windows, the slowest, e3-core's in two and the integration specs
-        # in three. Linux runs one more, while a record's delta has two
-        # applies (#1990): the specs that write a record, each write applied
-        # both ways and the two held to one answer.
+        # in three.
         include:
           - { os: ubuntu-latest, shard: core, core: true }
-          - { os: ubuntu-latest, shard: records-both }
           # The browser specs' runner is pinned: Playwright installs no browser on the Ubuntu 26.04 that ubuntu-latest is rolling on to.
           - { os: ubuntu-latest, shard: packages, runner: ubuntu-24.04 }
           - { os: ubuntu-latest, shard: integration-1, shards: 2 }
@@ -403,12 +400,6 @@ jobs:
           else
             make test-packages-core
           fi
-
-      - name: Run the specs that write a record, each write applied both ways
-        if: matrix.shard == 'records-both'
-        working-directory: libs/e3
-        timeout-minutes: 25
-        run: make test-records-both
 
       - name: Upload e3-core's test times
         if: always() && startsWith(matrix.shard, 'core-')

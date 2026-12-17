@@ -11,9 +11,9 @@
  * The records are the package release 1.0.139 exported and what it answered, in
  * `test/fixtures/release-1.0.139/`, as `test/generate-record-writes-fixture.mjs`
  * wrote them with that release's packages: plain and composite records, and
- * every kind of index. That release has only the apply before the patch, so this
- * holds the patch to it; under `E3_TEST_RECORD_APPLY=both`
- * (`make test-records-both`) it holds both of this build's applies to it.
+ * every kind of index. That release decodes each segment a write touches whole and
+ * encodes it again, where this build patches it as it streams, so the two
+ * implementations are held to one answer.
  *
  * The repository's bytes are too many to keep, so the fixture holds their
  * hashes. Each record is filled here from the same rows, and the state that

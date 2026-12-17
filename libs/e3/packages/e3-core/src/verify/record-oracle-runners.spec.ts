@@ -31,7 +31,6 @@ import type { MutationResult, MutationSpec, TaskExecuteOptions, TaskRunner } fro
 import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
 import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
-import { recordApplyMode } from '../record-apply.js';
 import { splicePrimaryManifest } from '../record-composite.js';
 import { readRecordState, recordMutate, recordSystemCommit } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -248,13 +247,9 @@ for (const runtime of ['east-c', 'east-node'] as const) {
         committed: report.committedMutations, conflicts: report.conflictsVerified, replays: report.idempotentHitsVerified,
         compactions: report.compactions, reindexes: report.reindexes, rollbacks: report.rollbacks, sweeps: report.gcSweeps,
       })) assert.ok(count > 0, `the run has ${made}`);
-      if (recordApplyMode() === 'segments') {
-        assert.deepEqual(heard, [], 'the apply before the patch is the process\'s alone');
-      } else {
-        // Word for word: a launch that left its delta, or that ran anything
-        // elsewhere than its runtime, says so in its log
-        assert.deepEqual([...new Set(heard)].sort(), ['applied', 'refused']);
-      }
+      // Word for word: a launch that left its delta, or that ran anything
+      // elsewhere than its runtime, says so in its log
+      assert.deepEqual([...new Set(heard)].sort(), ['applied', 'refused']);
       assert.equal(existsSync(join(home, 'tried')), runtime === 'east-node', 'the east-c that does not run was tried where there is one');
     }
 
