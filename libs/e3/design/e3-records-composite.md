@@ -364,6 +364,16 @@ materialized `merged: some(hash)`.
   `key.k.type` into `indexes[idx].sources[s]`, and folds per-source summary
   deltas (`sources[s]`) + combined net delta (`merged`, single `INTEGER_MAX`
   check). Never opens any external source's segments.
+- **In the program's launch (`routeMutation`, `record-launch.ts`, #1990):** the
+  same demultiplexing (`routeCompositeDelta`) writes each of those collections'
+  ops as one job of a `patch` unit, which the program's runner applies beside
+  it: a job for each source changed, one for each source of each index, and a
+  summary's `merged` after its sources. The launch answers `$external`,
+  `$conflict` and a job's refusal as `applyCompositeDelta` raises them. It
+  leaves the delta to `applyCompositeDelta` where the routing meets anything
+  else, such as an op on a source no mutation may write, or sources' changes to
+  one total whose sum no Integer holds (`e3-data-architecture.md` §3.7). A
+  load's delta (§4.2) is applied by `applyCompositeDelta` alone.
 - **CAS & Linearizability:**
   - `mutation.patch()` (never reads external rows): commits as long as
     `latest.sources[s] === baseSource[s]` for every touched solution source `s`

@@ -21,17 +21,23 @@
 
 import {
   ArrayType,
+  DateTimeType,
   DictType,
   East,
   FunctionType,
   IntegerType,
   NullType,
+  OptionType,
+  PatchType,
   SetType,
   SortedMap,
   SortedSet,
   StringType,
+  StructType,
+  UnitType,
   compareFor,
   decodeBeast2For,
+  diffFor,
   encodeBeast2For,
   encodeBeast2PagedFor,
   encodeEastIR,
@@ -78,14 +84,20 @@ import {
   splitCallPrepare,
   splitCallRun,
   uuidv7,
+  verifyRecord,
   workspaceCreate,
   workspaceDeploy,
   workspaceSetDataset,
   type DetachedSpec,
+  type MutationOutcome,
+  type MutationResult,
+  type MutationSpec,
   type ObjectStore,
+  type RecordMutateOptions,
   type RunningExecution,
   type StorageBackend,
   type TaskResult,
+  type TaskRunner,
 } from '@elaraai/e3-core/portable';
 import { Console } from '@elaraai/east-web-std';
 import {
@@ -96,7 +108,7 @@ import {
   type WebTaskRunnerOptions,
 } from '../execution/WebTaskRunner.js';
 import { UnitPool } from '../execution/pool.js';
-import type { UnitWorker } from '../execution/protocol.js';
+import type { UnitWorker, WorkerMessage } from '../execution/protocol.js';
 import type { LocksAdapter } from '../storage/adapters.js';
 import type { WebStorage } from '../storage/WebStorage.js';
 import type { AdapterCase, AdapterSetup } from './adapter-contract.js';
@@ -288,6 +300,8 @@ const EventsType = ArrayType(IntegerType);
 const SalesType = DictType(IntegerType, IntegerType);
 const CountsType = DictType(StringType, IntegerType);
 const IntDictType = DictType(IntegerType, IntegerType);
+const JobType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
+const JobsType = DictType(StringType, JobType);
 
 /** A stock runner with east-node-std, as a task's default is. */
 const STANDARD: RunnerValue = variant('east_node', { platforms: ['@elaraai/east-node-std'], decode: variant('lazy', null) });
@@ -416,6 +430,28 @@ async function deploy(setup: RunnerSetup, runner: WebTaskRunner): Promise<void> 
   await workspaceDeploy(setup.storage, setup.repo, WORKSPACE, FIXTURE_PACKAGE, FIXTURE_VERSION, { runner });
 }
 
+/** A worker, with what it is sent or how it ends in place of its own,
+ *  everything else handed through. */
+function wrapped(worker: UnitWorker, over: Partial<Pick<UnitWorker, 'postMessage' | 'terminate'>>): UnitWorker {
+  return {
+    postMessage: (message, transfer) => worker.postMessage(message, transfer),
+    terminate: () => worker.terminate(),
+    ...over,
+    get onmessage() {
+      return worker.onmessage;
+    },
+    set onmessage(handler) {
+      worker.onmessage = handler;
+    },
+    get onerror() {
+      return worker.onerror;
+    },
+    set onerror(handler) {
+      worker.onerror = handler;
+    },
+  };
+}
+
 /**
  * Wraps the workers a pool starts to count their starts and their
  * terminations, handing everything else through.
@@ -424,26 +460,90 @@ function counting(counts: { started: number; terminated: number }): (start: () =
   return (start) => {
     const worker = start();
     counts.started++;
-    return {
-      postMessage: (message, transfer) => worker.postMessage(message, transfer),
-      get onmessage() {
-        return worker.onmessage;
-      },
-      set onmessage(handler) {
-        worker.onmessage = handler;
-      },
-      get onerror() {
-        return worker.onerror;
-      },
-      set onerror(handler) {
-        worker.onerror = handler;
-      },
+    return wrapped(worker, {
       terminate: () => {
         counts.terminated++;
         worker.terminate();
       },
-    };
+    });
   };
+}
+
+/**
+ * Wraps the workers a pool starts so that a `patch` unit never reaches one:
+ * `take` is given it in the worker's place, with what answers the pool as the
+ * worker would. Every other unit is handed through.
+ */
+function takingPatches(take: (id: number, answer: (message: WorkerMessage) => void) => void): (start: () => UnitWorker) => UnitWorker {
+  return (start) => {
+    const worker = start();
+    return wrapped(worker, {
+      postMessage: (message, transfer) => {
+        if (message.kind === 'run' && decodeBeast2For(UnitType)(message.unit).work.type === 'patch') {
+          take(message.id, (answer) => worker.onmessage?.(new MessageEvent('message', { data: answer })));
+        } else {
+          worker.postMessage(message, transfer);
+        }
+      },
+    });
+  };
+}
+
+/** A launch of a mutation: what it was asked, and what it answered. */
+type Launch = MutationResult & { readonly spec: MutationSpec };
+
+/** A runner that tells `heard` of each launch of a mutation. */
+function hearing(runner: WebTaskRunner, heard: Launch[]): TaskRunner {
+  return new Proxy(runner, {
+    get(target, property): unknown {
+      if (property === 'executeMutation') {
+        return async (...args: Parameters<WebTaskRunner['executeMutation']>) => {
+          const result = await target.executeMutation(...args);
+          heard.push({ ...result, spec: args[1] });
+          return result;
+        };
+      }
+      const value: unknown = Reflect.get(target, property);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
+
+/** The job numbered `i` of the record the fixture package keeps them in. */
+function jobOf(i: number): ValueTypeOf<typeof JobType> {
+  const start = Date.UTC(2026, 0, 1 + (i % 28), i % 24);
+  return { press: `P${i % 40}`, start: some(new Date(start)), end: some(new Date(start + (1 + (i % 40)) * 3_600_000)) };
+}
+
+/** A job's id. */
+const jobId = (i: number): string => `j-${String(i).padStart(5, '0')}`;
+
+/** The jobs numbered `0 … n-1`. */
+function jobsOf(n: number): SortedMap<string, ValueTypeOf<typeof JobType>> {
+  return new SortedMap(Array.from({ length: n }, (_, i) => [jobId(i), jobOf(i)] as const), compareFor(StringType));
+}
+
+/** Writes the change from one state of the jobs to another, as a Save does. */
+function saveJobs(
+  setup: RunnerSetup,
+  runner: TaskRunner,
+  from: ValueTypeOf<typeof JobsType>,
+  to: ValueTypeOf<typeof JobsType>,
+  options: Partial<RecordMutateOptions> = {},
+): Promise<MutationOutcome> {
+  return recordMutate(setup.storage, runner, setup.repo, WORKSPACE, 'jobs', 'patch', [encodeBeast2For(PatchType(JobsType))(diffFor(JobsType)(from, to))],
+    { actor: 'e3-web', ...options });
+}
+
+/** Asserts the jobs are as given, and each index what a rebuild of it from them
+ *  holds. */
+async function assertJobs(setup: RunnerSetup, expected: ValueTypeOf<typeof JobsType>, message: string): Promise<void> {
+  const ref = await setup.storage.datasets.read(setup.repo, WORKSPACE, 'records/jobs');
+  ok(ref?.type === 'value', message);
+  same(JobsType, decodeBeast2For(JobsType)(await readDatasetWhole(setup.storage, setup.repo, ref.value.hash)), expected, message);
+  const report = await verifyRecord(setup.storage, setup.repo, WORKSPACE, 'jobs', { tier: 'equivalence' });
+  equal(report.indexesChecked, 2, `${message}: both indexes are held to a rebuild`);
+  deepEqual(report.issues.map((issue) => issue.message), [], message);
 }
 
 /**
@@ -1094,6 +1194,70 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       const manifest = await readManifest(storage, repo, index.manifest);
       ok(manifest !== null);
       equal(manifestElementCount(manifest), 2, 'its index holds an entry for each row');
+    },
+  },
+  {
+    name: 'applies a Save to a record and its indexes on a worker, in the launch that ran its program, and refuses a stale one there',
+    run: async (setup) => {
+      const heard: Launch[] = [];
+      const runner = hearing(setup.runner(setup.pool()), heard);
+      await deploy(setup, setup.runner(setup.pool()));
+      const all = jobsOf(6_000);
+      equal((await saveJobs(setup, runner, jobsOf(0), all)).kind, 'committed', 'every job, into a record of none');
+      await assertJobs(setup, all, 'the jobs are what was saved');
+
+      // Each launch gives a worker its own copy of the program the summary's
+      // totals are folded with, which e3 keeps one of.
+      const moved = new SortedMap(all, compareFor(StringType));
+      moved.set(jobId(3_000), { ...jobOf(3_000), press: 'P7' });
+      equal((await saveJobs(setup, runner, all, moved)).kind, 'committed', 'one job, to another press');
+      await assertJobs(setup, moved, 'the job is on its new press');
+      const fewer = new SortedMap(moved, compareFor(StringType));
+      fewer.delete(jobId(0));
+      fewer.delete(jobId(5_999));
+      equal((await saveJobs(setup, runner, moved, fewer)).kind, 'committed', 'the first job and the last, deleted');
+      await assertJobs(setup, fewer, 'the two jobs are gone');
+
+      const stale = await saveJobs(setup, runner, jobsOf(0), jobsOf(2), { maxAttempts: 1 });
+      ok(stale.kind === 'conflict' && /j-00001/.test(stale.detail ?? ''), `a job saved as new that is there is a conflict, naming it: ${stale.kind}`);
+      await assertJobs(setup, fewer, 'and nothing of it is written');
+
+      deepEqual(heard.map(({ execution, apply }) => `${execution.state}: ${apply.kind}${apply.kind === 'left' ? `, ${apply.why}` : ''}`),
+        ['success: applied', 'success: applied', 'success: applied', 'success: refused'], 'each delta was answered in its launch');
+    },
+  },
+  {
+    name: 'commits a Save whose patch no worker could run, the e3 worker applying it, and its program\'s log saying why',
+    run: async (setup) => {
+      const heard: Launch[] = [];
+      const runner = hearing(setup.runner(setup.pool({
+        units: takingPatches((id, answer) => answer({ kind: 'broken', id, message: 'out of memory' })),
+      })), heard);
+      await deploy(setup, setup.runner(setup.pool()));
+      equal((await saveJobs(setup, runner, jobsOf(0), jobsOf(50))).kind, 'committed');
+      await assertJobs(setup, jobsOf(50), 'the jobs are what was saved');
+      deepEqual(heard.map(({ apply }) => apply), [{ kind: 'left', why: 'the unit worker could not run the unit: out of memory' }]);
+      const { spec, execution } = heard[0]!;
+      equal(await logOf(setup, spec.taskHash, spec.inputHashes, execution, 'stderr'),
+        'e3: the launch did not apply the delta, so e3 applies it in its own process: the unit worker could not run the unit: out of memory\n');
+    },
+  },
+  {
+    name: 'cancels a Save aborted as its patch runs: the worker terminated, its execution recorded cancelled, and nothing written',
+    run: async (setup) => {
+      const counts = { started: 0, terminated: 0 };
+      const controller = new AbortController();
+      const heard: Launch[] = [];
+      const taking = takingPatches(() => controller.abort());
+      const runner = hearing(setup.runner(setup.pool({ width: 1, units: (start) => counting(counts)(() => taking(start)) })), heard);
+      await deploy(setup, setup.runner(setup.pool()));
+      const outcome = await settled('the Save to end once aborted', saveJobs(setup, runner, jobsOf(0), jobsOf(50), { signal: controller.signal }));
+      deepEqual(outcome, { kind: 'failed', exitCode: -1, stderr: 'aborted' });
+      deepEqual(counts, { started: 1, terminated: 1 }, 'the worker that held the patch was terminated');
+      deepEqual(heard.map(({ execution, apply }) => [execution.state, execution.cancelled, apply.kind]), [['error', true, 'left']]);
+      const { spec, execution } = heard[0]!;
+      equal((await recordOf(setup, spec.taskHash, spec.inputHashes, execution.executionId))?.type, 'cancelled');
+      await assertJobs(setup, jobsOf(0), 'the record holds what it held');
     },
   },
   {

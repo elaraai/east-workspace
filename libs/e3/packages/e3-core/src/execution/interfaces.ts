@@ -13,6 +13,7 @@
 
 import type { EastTypeValue } from '@elaraai/east';
 import type { ExecutionStatus, PartitionProgress, RunnerValue, StopReason } from '@elaraai/e3-types';
+import type { CompositeDeltaResult, CompositeDeltaState } from '../record-apply.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 
 // =============================================================================
@@ -324,6 +325,65 @@ export interface IntakeResult {
 }
 
 // =============================================================================
+// Mutations
+// =============================================================================
+
+/**
+ * The collections of a record a mutation's delta may change, each by the
+ * manifest it holds: what the delta is applied to, as data, so a launch on
+ * another machine is given it as it stands.
+ */
+export type MutationTargets =
+  /** A plain record's: `primary`, and each index by its name. */
+  | { readonly kind: 'plain'; readonly targets: ReadonlyMap<string, string> }
+  /** A composite record's: its state, and the sources the write may change. */
+  | { readonly kind: 'composite'; readonly state: CompositeDeltaState; readonly allowed: ReadonlySet<string> };
+
+/** The manifests a mutation's delta left, for the collections it changed. */
+export type MutationWritten =
+  | { readonly kind: 'plain'; readonly targets: Map<string, string> }
+  | { readonly kind: 'composite'; readonly result: CompositeDeltaResult };
+
+/**
+ * How a launch applied the delta its program emitted.
+ */
+export type MutationApply =
+  /** Every collection the delta names is stored as it leaves it. */
+  | { readonly kind: 'applied'; readonly written: MutationWritten }
+  /** The delta is refused, and nothing of it is applied. `external`: it writes
+   *  a source no mutation may, and is never retried. `conflict`: the write is
+   *  stale, and may be made again over the record as it now stands.
+   *  `integrity`: a summary cannot hold a total it comes to. `message` is what
+   *  the same refusal says in the process. */
+  | { readonly kind: 'refused'; readonly refusal: 'external' | 'conflict' | 'integrity'; readonly message: string }
+  /** The launch did not apply it, and `why`: the execution was served from the
+   *  cache, say, or no runner there patches. Whoever asked applies the delta,
+   *  which is the execution's output, in its own process. */
+  | { readonly kind: 'left'; readonly why: string };
+
+/**
+ * One mutation: a record's program, and what the delta it emits is applied to
+ * (see {@link TaskRunner.executeMutation}).
+ */
+export interface MutationSpec {
+  /** Hash of the program's TaskObject, whose output is the delta. */
+  readonly taskHash: string;
+  /** Hashes of the program's inputs. */
+  readonly inputHashes: string[];
+  /** What the delta is applied to. */
+  readonly targets: MutationTargets;
+}
+
+/** What {@link TaskRunner.executeMutation} answers. */
+export interface MutationResult {
+  /** The program's execution, as {@link TaskRunner.execute} answers it: its
+   *  output is the delta, whether the delta was applied or refused. */
+  readonly execution: TaskResult;
+  /** How its delta was applied; `left` when the execution did not succeed. */
+  readonly apply: MutationApply;
+}
+
+// =============================================================================
 // Detached Execution
 // =============================================================================
 
@@ -568,4 +628,29 @@ export interface TaskRunner {
    *   without saying why the delivery is refused.
    */
   intake(storage: StorageBackend, spec: IntakeSpec, options?: IntakeOptions): Promise<IntakeResult>;
+
+  /**
+   * Run a record's program and apply the delta it emits to the record's
+   * collections, in one launch.
+   *
+   * @remarks
+   * The program is run as {@link execute} runs it, the same execution recorded,
+   * logged, and served from the cache. Its delta is then applied where it
+   * lies, by a `patch` unit beside it, and stored with the manifests it leaves.
+   * The execution is recorded a success once there is an answer, applied or
+   * refused, since the delta is the program's output either way. A time limit
+   * the caller keeps with `signal` covers the launch, its apply with it.
+   *
+   * A launch that cannot apply leaves the delta (`left`), and the caller
+   * applies it in its own process, to the same bytes: an execution the cache
+   * served starts no launch, and a runner of another release may not patch. So
+   * a runner may go without this member too, and its caller then calls
+   * `execute`, and applies the delta itself.
+   *
+   * @param storage - Storage backend
+   * @param spec - The program, its inputs, and what its delta is applied to
+   * @param options - Execution options, as `execute` takes them
+   * @returns The program's execution, and how its delta was applied
+   */
+  executeMutation?(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult>;
 }

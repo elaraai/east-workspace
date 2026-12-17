@@ -11,13 +11,13 @@
  * runner given one does the work, writes its output by the output's kind, and
  * records a result (`UnitResultType`). What each unit is — a task object's
  * `run` unit, the `merge` units that assemble a split task's pieces, a
- * function call's `run` unit, an `intake` unit — and where its output is once
- * it has run are every backend's (`unit-forms.ts`). This module stages them
- * here: each file a unit names, linked into its directory beside the unit's
- * own file. It takes what a task's units wrote into the store through its
- * door: a value or an array as the manifest the runner wrote, a set or a dict
- * from its runs, which a `merge` unit assembles when there are several, and a
- * fold as the value it folded to.
+ * function call's `run` unit, an `intake` unit, a mutation's `patch` unit — and
+ * where its output is once it has run are every backend's (`unit-forms.ts`).
+ * This module stages them here: each file a unit names, linked into its
+ * directory beside the unit's own file. It takes what a task's units wrote into
+ * the store through its door: a value or an array as the manifest the runner
+ * wrote, a set or a dict from its runs, which a `merge` unit assembles when
+ * there are several, and a fold as the value it folded to.
  *
  * Spawning a unit is the caller's: the local runner spawns a process, and
  * another backend runs it wherever it runs units. Every path a unit names is
@@ -37,6 +37,7 @@ import {
   UnitType,
   decodeBeast2For,
   encodeBeast2For,
+  variant,
   type EastTypeValue,
   type Unit,
   type UnitResult,
@@ -51,6 +52,8 @@ import {
   OUTPUT_MERGE_DIR,
   OUTPUT_MERGE_FILE,
   OUTPUT_MERGE_RESULT,
+  PATCH_UNIT_FILE,
+  PATCH_UNIT_RESULT,
   UNIT_FILE,
   UNIT_OUTPUT_DIR,
   UNIT_RESULT_FILE,
@@ -61,9 +64,12 @@ import {
   mergeUnitOf,
   outputMergeUnitOf,
   outputRunsOf,
+  patchUnitOf,
   runUnitOf,
   unitOutputOf,
+  type PatchJob,
   type StockRunner,
+  type UnitOutputPlace,
 } from './unit-forms.js';
 
 export type { StockRunner } from './unit-forms.js';
@@ -83,16 +89,32 @@ export interface StagedUnit {
   readonly result: string;
 }
 
-/** A unit of a task — its `run` unit, or a `merge` of what its pieces wrote —
- *  staged in its directory. */
-export interface TaskUnit extends StagedUnit {
+/** A unit staged in a directory that holds every file it names. */
+export interface UnitInDir extends StagedUnit {
   /** The directory the unit and every file it names are in. */
   readonly dir: string;
   /** The unit, as its file holds it. */
   readonly unit: Unit;
+}
+
+/** A unit of a task — its `run` unit, or a `merge` of what its pieces wrote —
+ *  staged in its directory. */
+export interface TaskUnit extends UnitInDir {
   /** The runner that executes it. */
   readonly runner: StockRunner;
 }
+
+/**
+ * The stock runners a unit of e3's own runs on, in the order a host tries
+ * them: east-c, which starts in milliseconds and works natively, then
+ * east-node. An `intake` unit and a `patch` unit run no author's program and
+ * call no platform function, so every runner runs them alike, and what `decode`
+ * says of a program's inputs is nothing to them.
+ */
+export const OWN_UNIT_RUNNERS: readonly StockRunner[] = [
+  variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+  variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+];
 
 /** A path a unit names: relative to the unit's directory, with forward slashes,
  *  which every runtime reads on every platform. */
@@ -262,6 +284,25 @@ export async function stageIntakeUnit(
 }
 
 /**
+ * Stages a mutation's `patch` unit in `dir` ({@link patchUnitOf}), beside the
+ * unit of the program whose delta it applies. Its collections' segments are
+ * left to a `SegmentFetcher`, whatever the store: a patch reads only those its
+ * operations land in, and placing every segment of every index would cost with
+ * the record rather than with the change.
+ *
+ * @param dir - The program's scratch directory, which holds the jobs' files
+ * @param jobs - The jobs, in the order a refusal is answered in
+ * @param threads - The threads the runner may use (`unitThreads`)
+ * @returns The staged unit
+ */
+export async function stagePatchUnit(dir: string, jobs: readonly PatchJob[], threads: number): Promise<UnitInDir> {
+  const unit = patchUnitOf(jobs, threads, true);
+  const file = path.join(dir, PATCH_UNIT_FILE);
+  await fs.writeFile(file, encodeBeast2For(UnitType)(unit));
+  return { file, result: path.join(dir, PATCH_UNIT_RESULT), dir, unit };
+}
+
+/**
  * The command a stock runner is run by: `east-node`, `east-py` or `east-c`.
  *
  * @param runner - The stock runner
@@ -347,13 +388,15 @@ export async function stageOutputMerge(unit: TaskUnit): Promise<StagedUnit | nul
  * its output needed with what that wrote — so the unit runs again from a clean
  * directory, as it does once the guard, or its cgroup's cap, has stopped it: a
  * runner writes its output directories only when they are empty. A `patch`
- * unit's output is each of its jobs'.
+ * unit's output is each of its jobs'; what the program beside it wrote, its
+ * merge with it, is the delta, and stays.
  *
  * @param unit - The unit, staged
  */
-export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
+export async function clearUnitOutput(unit: UnitInDir): Promise<void> {
   const work = unit.unit.work;
   let written: string[];
+  let merge: string[] = [];
   if (work.type === 'intake') {
     written = [work.value.output];
   } else if (work.type === 'patch') {
@@ -364,11 +407,30 @@ export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
       : output.type === 'fold' ? output.value.path
         : output.type === 'dict' ? output.value.dir
           : output.value];
+    merge = [OUTPUT_MERGE_FILE, OUTPUT_MERGE_RESULT, OUTPUT_MERGE_DIR];
   }
-  const names = [...written.flatMap((file) => [file, `${file}.segments`]), UNIT_RESULT_FILE, OUTPUT_MERGE_FILE, OUTPUT_MERGE_RESULT, OUTPUT_MERGE_DIR];
-  for (const name of names) {
+  for (const name of [...written.flatMap((file) => [file, `${file}.segments`]), unit.unit.result, ...merge]) {
     await fs.rm(path.join(unit.dir, name), { recursive: true, force: true });
   }
+}
+
+/** Where what a finished unit wrote is ({@link unitOutputOf}). */
+async function outputPlace(unit: TaskUnit): Promise<UnitOutputPlace> {
+  return unitOutputOf(unit.unit, emitsRuns(unit.unit) ? await outputRuns(unit) : []);
+}
+
+/**
+ * The file a finished unit's output is in, merged if it needed a merge, for a
+ * host that reads it where it lies: one blob, or a manifest directory's
+ * manifest, its segments in `<file>.segments/`.
+ *
+ * @param unit - The unit, which has run, and whose merge has run if it needed
+ *   one
+ * @returns The file, or `null` for a set or a dict that emitted nothing
+ */
+export async function unitOutputFile(unit: TaskUnit): Promise<string | null> {
+  const place = await outputPlace(unit);
+  return 'file' in place ? path.join(unit.dir, place.file) : null;
 }
 
 /**
@@ -393,7 +455,7 @@ export async function clearUnitOutput(unit: TaskUnit): Promise<void> {
  */
 export async function storeUnitOutput(storage: StorageBackend, repo: string, unit: TaskUnit): Promise<string> {
   const at = (file: string): string => path.join(unit.dir, file);
-  const place = unitOutputOf(unit.unit, emitsRuns(unit.unit) ? await outputRuns(unit) : []);
+  const place = await outputPlace(unit);
   if ('file' in place) return storeDatasetFile(storage, repo, at(place.file), { canonical: true });
   return storeCollection(storage, repo, emittedCollectionType(await fs.readFile(at(place.program)), place.empty), []);
 }

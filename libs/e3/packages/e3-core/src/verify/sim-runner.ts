@@ -12,7 +12,8 @@
  *   module-level `hashMemo` cache sharing), BEAST2 round-trip verification on state reads,
  *   and hard AWS DynamoDB (400 KiB) + Step Functions (256 KiB Base64-JSON envelope) limits
  * - {@link InProcessUnitRunner}: portable, subprocess-free `TaskRunner` backed by
- *   `@elaraai/east`'s `executeUnit` + `InMemoryUnitIO`, with shared cluster session liveness,
+ *   `@elaraai/east`'s `executeUnit` + `InMemoryUnitIO`, a mutation's delta applied in its
+ *   program's launch as every runner applies one, with shared cluster session liveness,
  *   simulated clock timestamps, full post-running error cleanup, cancellation/timeout enforcement,
  *   and strict platform resolution
  * - {@link assertReferentialIntegrity}: exhaustive reachability & graph integrity verifier
@@ -93,12 +94,15 @@ import type {
   IntakeResult,
   IntakeSpec,
   MergeParts,
+  MutationResult,
+  MutationSpec,
   RunningExecution,
   SplitUnit,
   TaskExecuteOptions,
   TaskResult,
   TaskRunner,
 } from '../execution/interfaces.js';
+import { applyInMemory } from '../execution/mutation-memory.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -117,6 +121,7 @@ import {
 import { inputsHash } from '../executions.js';
 import { collectAllRoots, gcObjectReaders, markReachable } from '../gc.js';
 import { isObjectHash } from '../objects.js';
+import { launchMutation, storedBeside, type LaunchedPatch, type MutationLaunch } from '../record-launch.js';
 import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import type {
   DatasetRefStore,
@@ -1131,7 +1136,26 @@ export class InProcessUnitRunner implements TaskRunner {
     this.aliveSessions.delete(this.owner.bootId);
   }
 
-  async execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
+  execute(storage: StorageBackend, taskHash: string, inputHashes: string[], options: TaskExecuteOptions = {}): Promise<TaskResult> {
+    return this.run(storage, taskHash, inputHashes, options, null);
+  }
+
+  /** Runs a record's program, and applies the delta it emits with a second
+   *  unit over the files it left, in memory ({@link applyInMemory}). */
+  executeMutation(storage: StorageBackend, spec: MutationSpec, options: TaskExecuteOptions = {}): Promise<MutationResult> {
+    return launchMutation(spec, (launch) => this.run(storage, spec.taskHash, spec.inputHashes, options, launch));
+  }
+
+  /** Runs a whole task as one execution; `mutation`, what the delta it emits
+   *  is applied to in the same launch, `null` for a task that is no
+   *  mutation's. */
+  private async run(
+    storage: StorageBackend,
+    taskHash: string,
+    inputHashes: string[],
+    options: TaskExecuteOptions,
+    mutation: MutationLaunch | null,
+  ): Promise<TaskResult> {
     const inHash = inputsHash(inputHashes);
     const startTime = this.now();
     if (options.force !== true) {
@@ -1155,11 +1179,11 @@ export class InProcessUnitRunner implements TaskRunner {
           ...(options.onPartitionProgress !== undefined && { onPartitionProgress: options.onPartitionProgress }),
         },
         (unitInputs, unitIds, merge, _expectedPeakBytes, own) =>
-          this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own),
+          this.runUnit(storage, taskHash, task, unitInputs, unitIds, options, merge, !own, null),
         { width: this.width, owner: this.owner, executionAlive: this.liveness },
       ));
     }
-    return toTaskResult(await this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false));
+    return toTaskResult(await this.runUnit(storage, taskHash, task, inputHashes, ids, options, null, false, mutation));
   }
 
   async executeUnit(storage: StorageBackend, taskHash: string, unit: SplitUnit, options: TaskExecuteOptions = {}): Promise<TaskResult> {
@@ -1171,7 +1195,7 @@ export class InProcessUnitRunner implements TaskRunner {
     const ids: ExecutionIds = { inHash, executionId: this.nextId(), startTime: this.now() };
     const task = await readTaskObject(storage, this.repo, taskHash, unit.inputs, ids, !unit.own);
     if (!('body' in task)) return toTaskResult(task);
-    return toTaskResult(await this.runUnit(storage, taskHash, task, unit.inputs, ids, options, unit.merge, !unit.own));
+    return toTaskResult(await this.runUnit(storage, taskHash, task, unit.inputs, ids, options, unit.merge, !unit.own, null));
   }
 
   async executionAlive(storage: StorageBackend, taskHash: string, inHash: string, running: RunningExecution): Promise<boolean> {
@@ -1315,6 +1339,7 @@ export class InProcessUnitRunner implements TaskRunner {
     options: TaskExecuteOptions,
     merge: MergeParts | null,
     isUnit: boolean,
+    mutation: MutationLaunch | null,
   ): Promise<ExecutionResult> {
     const attempt = new ExecutionAttempt(storage, this.repo, taskHash, inputHashes, ids, isUnit);
     if (task.body.type === 'command' || task.runner.type === 'custom') {
@@ -1353,10 +1378,11 @@ export class InProcessUnitRunner implements TaskRunner {
 
     const startedAt = new Date(this.now());
     await attempt.recordOwner(this.owner, startedAt);
-    await attempt.recordRunning(this.owner, startedAt);
 
-    // Every failure after `recordRunning` MUST settle the execution record (never leaving a zombie 'running' entry!)
+    // Every failure from `recordRunning` on MUST settle the execution record (never leaving a zombie 'running' entry!):
+    // its own write may land and report that it failed
     try {
+      await attempt.recordRunning(this.owner, startedAt);
       this.executedUnits++;
       const io = new InMemoryUnitIO([...files.entries()]);
       let unitResult = await executeUnit(form.unit, io, { platforms: (name) => this.resolvePlatforms(name) });
@@ -1400,8 +1426,24 @@ export class InProcessUnitRunner implements TaskRunner {
         return await attempt.recordFailed(1, `Exit code: 1\nstderr:\nError: ${msg}`);
       }
 
-      const outputHash = await this.storeUnitOutput(storage, form.unit, runs, outputFiles, staged);
-      return await attempt.recordSuccess(outputHash);
+      let launched: Extract<LaunchedPatch<'aborted'>, { store: unknown }> | null = null;
+      if (mutation !== null) {
+        const patched = await applyInMemory<'aborted'>(storage, this.repo, { unit: form.unit, runs, files: outputFiles }, mutation.targets, {
+          run: async (unit, patchFiles) => {
+            const patchIo = new InMemoryUnitIO(patchFiles);
+            const { outcome } = await executeUnit(unit, patchIo, { platforms: (name) => this.resolvePlatforms(name) });
+            return options.signal?.aborted ? { ended: 'aborted' } : { outcome, files: patchIo.files };
+          },
+          note: (line) => attempt.note(line),
+        });
+        if ('ended' in patched) return await attempt.recordStopped('cancelled', 'cancelled: aborted during the patch unit');
+        launched = patched;
+      }
+
+      const { outputHash, applied } = await storedBeside(this.storeUnitOutput(storage, form.unit, runs, outputFiles, staged), launched);
+      const succeeded = await attempt.recordSuccess(outputHash);
+      if (applied !== undefined) mutation!.answered(ids.executionId, applied);
+      return succeeded;
     } catch (err) {
       if (options.signal?.aborted) {
         return attempt.recordStopped('cancelled', 'cancelled: aborted on error');

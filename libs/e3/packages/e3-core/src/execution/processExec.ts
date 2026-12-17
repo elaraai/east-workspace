@@ -21,7 +21,7 @@ import type { Readable } from 'stream';
 import crossSpawn from 'cross-spawn';
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { createRequire } from 'module';
-import { FETCH_SEGMENTS_ENV } from '@elaraai/east';
+import { FETCH_SEGMENTS_ENV, type CollectionManifest } from '@elaraai/east';
 import { DatasetSegments, openDatasetObject } from '../dataset-open.js';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -201,11 +201,24 @@ export interface MarshalInputsOptions {
    */
   fetcher?: SegmentFetcher;
   /**
+   * The segments, by hash, the fetcher is to place without being asked: those
+   * a host knows its runner reads. They are asked for as the manifest is
+   * placed, so neither waits on the other. Only with `fetcher`.
+   */
+  wanted?: readonly string[];
+  /**
    * The user and group the runner runs as ({@link ProcessSettings}): a
    * segment directory left to the fetcher is given to them, since the runner
    * asks for a segment by writing there. Every file staged is left as it is.
    */
   owner?: Pick<ProcessSettings, 'uid' | 'gid'>;
+}
+
+/** A collection already opened: its manifest, and the hash of the object that
+ *  holds it, which the caller vouches is that manifest's. */
+export interface OpenedManifest {
+  readonly hash: string;
+  readonly manifest: CollectionManifest;
 }
 
 /** One object staged at a path, for a runner to read. */
@@ -219,7 +232,7 @@ interface Placement {
 /**
  * Places what staging an input decided on, {@link OBJECT_CONCURRENCY} at a
  * time; a segment is handed to the fetcher instead, when there is one, to be
- * placed as the runner asks for it.
+ * placed as the runner asks for it, or at once where its host wants it.
  */
 async function place(storage: StorageBackend, repo: string, placements: readonly Placement[], options: MarshalInputsOptions): Promise<void> {
   const fetcher = options.fetcher;
@@ -228,6 +241,10 @@ async function place(storage: StorageBackend, repo: string, placements: readonly
     fetcher.add(placement.hash, placement.dest);
     return false;
   });
+  if (fetcher !== undefined && options.wanted !== undefined) {
+    const wanted = new Set(options.wanted);
+    fetcher.want(placements.filter(({ hash, segment }) => segment === true && wanted.has(hash)).map(({ dest }) => dest));
+  }
   await eachAtMost(now, OBJECT_CONCURRENCY, ({ hash, dest }) =>
     storage.objects.materialize(repo, hash, dest, { link: options.link !== false }));
 }
@@ -248,11 +265,11 @@ async function place(storage: StorageBackend, repo: string, placements: readonly
 async function inputPlacements(
   storage: StorageBackend,
   repo: string,
-  dataset: string,
+  dataset: string | OpenedManifest,
   inputPath: string,
   options: MarshalInputsOptions,
 ): Promise<Placement[]> {
-  const { hash, manifest } = await openDatasetObject(storage, repo, dataset);
+  const { hash, manifest } = typeof dataset === 'string' ? await openDatasetObject(storage, repo, dataset) : dataset;
   if (manifest === null) return [{ hash, dest: inputPath }];
   if (options.manifests === true) {
     // The manifest itself, then its segments as sibling files named by
@@ -297,16 +314,18 @@ async function inputPlacements(
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
- * @param dataset - The hash of the object the dataset's ref names
+ * @param dataset - The hash of the object the dataset's ref names; or the
+ *   manifest it is stored as, for a caller that has opened it, whose head is
+ *   then not read again
  * @param inputPath - Where the input is staged
  * @param options - Whether it may share the object's storage, whether the
  *   runner opens a manifest, and the fetcher its segments are left to, with
- *   the user who asks for them
+ *   those it is to place at once and the user who asks for the others
  */
 export async function stageInput(
   storage: StorageBackend,
   repo: string,
-  dataset: string,
+  dataset: string | OpenedManifest,
   inputPath: string,
   options: MarshalInputsOptions = {}
 ): Promise<void> {

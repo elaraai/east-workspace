@@ -23,6 +23,11 @@ export {
   type IntakeSpec,
   type IntakeOptions,
   type IntakeResult,
+  type MutationTargets,
+  type MutationWritten,
+  type MutationApply,
+  type MutationSpec,
+  type MutationResult,
 } from './interfaces.js';
 
 // A local runner's intake of a delivered collection, on east-c or east-node
@@ -65,6 +70,10 @@ export {
   type UnitStage,
   type UnitOutputPlace,
 } from './unit-forms.js';
+
+// A mutation's delta applied in its program's launch, for a runner whose units'
+// files are in memory
+export { applyInMemory, type MemoryPatchHost, type MemoryPatchRun, type ProgramInMemory } from './mutation-memory.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and
 // the driver that runs a task on its own — whose judgement of what still runs

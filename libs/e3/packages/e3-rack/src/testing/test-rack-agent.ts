@@ -777,7 +777,7 @@ export class TestRackAgent {
     const hosted = readRackRun(event);
     if (hosted !== undefined) return this.hostRun(lease, event, hosted, stop, signal);
     const run = decodeRunnerEvent(event.runnerEvent);
-    if (run.mode === 'intake') throw new Error('Test agent runs tasks, units and calls');
+    if (run.mode === 'intake' || run.mode === 'mutation') throw new Error('Test agent runs tasks, units and calls');
     const heartbeat = setInterval(() => {
       void this.heartbeat().catch(() => stop.abort());
     }, this.options.timings?.heartbeatMs ?? 15000);

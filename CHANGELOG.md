@@ -323,6 +323,18 @@ requests; this file is the record of behaviour. Changes land under
 
 ### e3
 
+- **A Save of a record with indexes is applied on the record's runner**, in the
+  launch that runs its mutation (#1990): east-c reads and writes the segments
+  the change touches, in the primary and in each index, where e3's own process
+  did. A browser's e3 does it on a worker. The record, its indexes, its history
+  and every refusal are what they were, byte for byte and word for word, and
+  nothing is to be migrated. What a caller may notice: a mutation's time limit
+  (`limits.timeoutMs`, `budgetMs`) covers an apply its launch makes; its execution's
+  peak memory is the higher of the two units'; and its log has a line where its
+  launch left the apply to e3's process, saying why. *Wire:* the runner
+  protocol's unit gains a `patch` work and its result a `conflict` outcome,
+  neither package-borne nor stored, so a runner of an earlier release refuses
+  this release's units.
 - **A deploy that stops part way no longer loses the workspace's records**
   (#1998). A deploy removed every dataset ref and then wrote them again, so
   one whose process was killed, whose host ran out of time, or whose store

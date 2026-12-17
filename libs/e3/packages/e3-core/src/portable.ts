@@ -129,6 +129,11 @@ export type {
   IntakeSpec,
   IntakeOptions,
   IntakeResult,
+  MutationTargets,
+  MutationWritten,
+  MutationApply,
+  MutationSpec,
+  MutationResult,
   DetachedArg,
   DetachedSpec,
   DetachedResult,
@@ -423,6 +428,22 @@ export {
   type CompositeDeltaResult,
   type DeltaArmSummary,
 } from './record-apply.js';
+
+// A mutation's delta applied in the launch that ran its program: what every
+// runner that does it shares, and the apply of one whose units' files are in
+// memory
+export {
+  launchMutation,
+  storedBeside,
+  type LaunchedPatch,
+  type MutationLaunch,
+} from './record-launch.js';
+export {
+  applyInMemory,
+  type MemoryPatchHost,
+  type MemoryPatchRun,
+  type ProgramInMemory,
+} from './execution/mutation-memory.js';
 
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {

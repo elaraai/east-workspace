@@ -358,6 +358,15 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
+// A mutation's delta applied in the launch that ran its program: what every
+// runner that does it shares
+export {
+  launchMutation,
+  storedBeside,
+  type LaunchedPatch,
+  type MutationLaunch,
+} from './record-launch.js';
+
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
   splicePrimaryManifest,

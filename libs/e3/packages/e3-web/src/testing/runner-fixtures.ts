@@ -22,11 +22,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ArrayType,
+  DateTimeType,
   DictType,
   East,
   IntegerType,
+  OptionType,
   SortedMap,
   StringType,
+  StructType,
   compareFor,
   decodeBeast2For,
 } from '@elaraai/east';
@@ -40,6 +43,7 @@ const WordsType = ArrayType(StringType);
 const EventsType = ArrayType(IntegerType);
 const SalesType = DictType(IntegerType, IntegerType);
 const CountsType = DictType(StringType, IntegerType);
+const JobsType = DictType(StringType, StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) }));
 
 /**
  * `FileSystem.readFile`, as east-node-std declares it: a task written for
@@ -60,8 +64,9 @@ const PAST_ONE_RUN = 131_072 + 1_000;
  * Defines the fixture package: a task of every output kind, a task that
  * fails, one that logs, one split over its input, one of each kind a browser
  * refuses or cannot serve, one an app's package answers, a record with a
- * mutation and an index, and two loops: one over a collection, which collects
- * what its steps add, and one that runs while a condition holds.
+ * mutation and an index, one a patch writes whose indexes are a plain one and a
+ * summary, and two loops: one over a collection, which collects what its steps
+ * add, and one that runs while a condition holds.
  *
  * @returns The package
  */
@@ -165,6 +170,15 @@ function fixturePackage(): ReturnType<typeof e3.package> {
     }),
   });
 
+  const jobs = e3.record('jobs', JobsType, {
+    initial: new SortedMap([], compareFor(StringType)),
+    indexes: (index) => ({
+      by_press: index.on(['press']),
+      press_load: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'day' }),
+    }),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+  });
+
   // A running total of the events, from an opening amount: each step adds its
   // event, and what the steps leave is collected in step order.
   const opening = e3.input('opening', IntegerType);
@@ -187,7 +201,7 @@ function fixturePackage(): ReturnType<typeof e3.package> {
 
   return e3.package(FIXTURE_PACKAGE, FIXTURE_VERSION,
     lengths, count, sums, distinct, tallies, doubled, total, nothing, fails, chatty, splitCounts, command, customRuntime, ioTask,
-    readsFile, greets, waits, ticking, counts, ledger, halving);
+    readsFile, greets, waits, ticking, counts, jobs, ledger, halving);
 }
 
 /**

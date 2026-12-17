@@ -5,8 +5,9 @@
 
 /**
  * A local runner whose processes run as another user (#1069): a task's
- * runner, a stock runner's unit asking for its segments, a function call, an
- * intake and an environment's install each run as that user, and write where
+ * runner, a stock runner's unit asking for its segments, a Save's program and
+ * the patch beside it (#1990), a function call, an intake and an environment's
+ * install each run as that user, and write where
  * e3 gave it a directory; and what e3 keeps of what they wrote — the objects
  * an output is stored as, a built environment — is e3's own.
  *
@@ -23,19 +24,25 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { pack as tarPack } from 'tar-stream';
 import {
-  ArrayType, BlobType, East, IRType, IntegerType, StringType, decodeBeast2For, encodeBeast2For, encodeEastIR, none, toEastTypeValue, variant,
+  ArrayType, BlobType, DictType, East, IRType, IntegerType, PatchType, SortedMap, StringType, StructType,
+  compareFor, decodeBeast2For, diffFor, encodeBeast2For, encodeEastIR, none, toEastTypeValue, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { EnvironmentSpecType, TASK_OBJECT_KIND, TaskObjectType, type TaskObject } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './LocalTaskRunner.js';
 import { materializeEnvironment } from './environment.js';
 import { runIntake } from './intake.js';
+import type { MutationApply } from './interfaces.js';
 import type { ProcessSettings } from './processExec.js';
 import { scratchRoot } from './scratch.js';
 import { inputsHash } from '../executions.js';
 import { packageImport } from '../package-files.js';
 import { packageRead } from '../packages.js';
+import { verifyRecord } from '../record-verify.js';
+import { recordMutate } from '../records.js';
 import { datasetWrite } from '../trees.js';
+import { workspaceDeploy } from '../workspace-files.js';
+import { workspaceCreate } from '../workspaces.js';
 import { objectWrite } from '../storage/local/LocalObjectStore.js';
 import { LocalStorage } from '../storage/local/index.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -185,6 +192,54 @@ describe('a local runner whose processes run as another user', {
     assert.deepEqual(owners, [uid], 'the user wrote the output');
     assert.deepEqual(notE3s(join(repo, 'objects')), [], 'every object is e3\'s own file');
     assert.equal(result.outputHash, await datasetWrite(storage, repo, 49_999n, IntegerType));
+  });
+
+  it('runs a Save\'s program and the patch beside it as the user, which asks for its segments where e3 gave it, and stores what each wrote as e3\'s own', async () => {
+    const JobType = StructType({ press: StringType, hours: IntegerType });
+    const JobsType = DictType(StringType, JobType);
+    const jobsOf = (hours: (i: number) => bigint) => new SortedMap(
+      Array.from({ length: 5_000 }, (_, i): [string, ValueTypeOf<typeof JobType>] => [`j-${String(i).padStart(5, '0')}`, { press: `P${i % 90}`, hours: hours(i) }]),
+      compareFor(StringType));
+    const jobs = e3.record('jobs', JobsType, {
+      initial: jobsOf(() => 1n),
+      indexes: (index) => ({ by_press: index.on(['press']), by_hours: index.on(['hours']) }),
+      mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+    const zip = join(dir, 'jobs.zip');
+    await e3.export(e3.package('jobs', '1.0.0', jobs), zip);
+    await packageImport(storage, repo, zip);
+    // A row in fifty, so most segments of each collection are written again
+    const patch = encodeBeast2For(PatchType(JobsType))(diffFor(JobsType)(jobsOf(() => 1n), jobsOf((i) => i % 50 === 0 ? 2n : 1n)));
+
+    const states: string[] = [];
+    for (const [workspace, placement] of [['linked', undefined], ['downloaded', 'download']] as const) {
+      await workspaceCreate(storage, repo, workspace);
+      await workspaceDeploy(storage, repo, workspace, 'jobs', '1.0.0', { runner: new LocalTaskRunner(repo) });
+      const owners: number[] = [];
+      const runner = new LocalTaskRunner(repo, undefined, settings);
+      const applies: MutationApply[] = [];
+      const told = Object.create(runner, {
+        executeMutation: {
+          value: async (...[on, spec, options]: Parameters<LocalTaskRunner['executeMutation']>) => {
+            // Run again for each workspace, whose record holds the same state
+            const result = await runner.executeMutation(on, spec, { ...options, force: true });
+            applies.push(result.apply);
+            return result;
+          },
+        },
+      }) as LocalTaskRunner;
+
+      const saved = await recordMutate(watching(owners, placement), told, repo, workspace, 'jobs', 'patch', [patch], { actor: 'another user' });
+
+      assert.ok(saved.kind === 'committed', `${workspace}: ${JSON.stringify(saved)}`);
+      assert.deepEqual(applies.map((apply) => apply.kind), ['applied'], `${workspace}: its launch applied it`);
+      assert.ok(owners.length > 0 && owners.every((owner) => owner === uid), `${workspace}: the user wrote what it left: ${owners.join(', ')}`);
+      assert.deepEqual(notE3s(join(repo, 'objects')), [], `${workspace}: every object is e3's own file`);
+      assert.deepEqual(readdirSync(scratchRoot(repo)), [], `${workspace}: the scratch directory is gone`);
+      states.push(saved.stateHash);
+      assert.deepEqual((await verifyRecord(storage, repo, workspace, 'jobs', { tier: 'equivalence' })).issues, []);
+    }
+    assert.equal(states[0], states[1]);
   });
 
   it('runs a function call as the user: a custom command, and a stock runner asking for the segments of a dataset argument', async () => {

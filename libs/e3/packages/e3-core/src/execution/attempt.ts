@@ -142,6 +142,22 @@ export class ExecutionAttempt {
   }
 
   /**
+   * Says something of the attempt in its log, as a line of its stderr: `e3:
+   * <line>`. A log that cannot be appended to is warned of.
+   *
+   * @param line - What e3 says: why it stopped a runner, or runs another
+   */
+  async note(line: string): Promise<void> {
+    const { storage, repo, taskHash } = this;
+    const { inHash, executionId } = this.ids;
+    try {
+      await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr', `e3: ${line}\n`);
+    } catch (err) {
+      console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
    * Records the attempt's owner, which a `running` record follows: the host
    * that alone writes the attempt's outcome, whose liveness judges whether it
    * can still finish.
@@ -245,13 +261,9 @@ export class ExecutionAttempt {
    * @returns The execution's result
    */
   async recordStopped(outcome: 'cancelled' | 'error' | 'failed', cause: string, peakBytes?: number): Promise<ExecutionResult> {
-    const { storage, repo, taskHash, inputHashes, unit } = this;
+    const { inputHashes, unit } = this;
     const { inHash, executionId, startTime } = this.ids;
-    try {
-      await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr', `e3: ${cause}\n`);
-    } catch (err) {
-      console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await this.note(cause);
     const stopped = { executionId, inputHashes, startedAt: new Date(startTime), completedAt: new Date(), unit };
     const status: ExecutionStatus = outcome === 'cancelled' ? variant('cancelled', { ...stopped, reason: { kind: variant('aborted', null), message: cause } })
       : outcome === 'error' ? variant('error', { ...stopped, message: cause })
@@ -283,13 +295,9 @@ export class ExecutionAttempt {
    * @returns The execution's result, which hands the work back
    */
   async recordHandedBack(cause: string, reason: string, pid: bigint): Promise<ExecutionResult> {
-    const { storage, repo, taskHash, inputHashes, unit } = this;
+    const { inputHashes, unit } = this;
     const { inHash, executionId, startTime } = this.ids;
-    try {
-      await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr', `e3: ${cause}\n`);
-    } catch (err) {
-      console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await this.note(cause);
     await this.end(variant('interrupted', {
       executionId,
       inputHashes,

@@ -68,7 +68,10 @@ answers e3's whole API with e3-api-server's own routes; its unit workers
   every unit on a worker of a pool, through e3-core's shared logic (the
   cache probe, `ExecutionAttempt`'s records, the unit forms, the engine's
   `executeSplitTask`, `storeCollection`, `deliveryPiece`), never a copy of
-  it. `pool.ts` — `UnitPool`: workers started from the app's factory, as wide
+  it. A Save's delta is applied on a worker too, by a `patch` unit in the
+  launch that ran its program (`executeMutation`, through e3-core's
+  `applyInMemory`), and one the unit could not apply in the e3 worker.
+  `pool.ts` — `UnitPool`: workers started from the app's factory, as wide
   as the cores; an abort or a timeout terminates a unit's worker, and a
   worker that stops on its own frees the lifeline it named in `ready`, which
   fails its unit; a worker let go has its `UnitConnection` closed.

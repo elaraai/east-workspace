@@ -14,6 +14,8 @@
  * - `task`: `taskExecute`, a task over its inputs;
  * - `unit`: `taskExecuteUnit`, a piece or a merge of a split task, which its
  *   caller planned;
+ * - `mutation`: `taskExecute` through `launchMutation`, a record's program
+ *   and, in the same launch, the delta it emits applied to the record (#1990);
  * - `run-detached`: `runDetached`, a function or one-shot call;
  * - `intake`: `runIntake`, a delivery the store holds, or a run of its
  *   segments.
@@ -23,7 +25,7 @@
  * `…FromWire` functions.
  */
 
-import { EastTypeType, fromJSONFor, toJSONFor, type EastTypeValue } from '@elaraai/east';
+import { EastTypeType, fromJSONFor, none, some, toJSONFor, type EastTypeValue } from '@elaraai/east';
 import {
   DeliveryRefusedError,
   isObjectHash,
@@ -33,6 +35,10 @@ import {
   type DetachedSpec,
   type IntakeResult,
   type IntakeSpec,
+  type MutationApply,
+  type MutationResult,
+  type MutationTargets,
+  type MutationWritten,
   type SplitUnit,
   type TaskResult,
 } from '@elaraai/e3-core';
@@ -59,6 +65,32 @@ export interface SplitUnitWire {
   /** Whether the unit is its task's own execution */
   readonly own: boolean;
 }
+
+/** A collection of a record, by its name, and its manifest's hash: a pair, since
+ *  a name is any text. */
+export type NamedManifestWire = readonly [name: string, hash: string];
+
+/**
+ * What a mutation's delta is applied to (e3-core's `MutationTargets`): the
+ * manifest each collection of the record holds.
+ */
+export type MutationTargetsWire =
+  /** A plain record's: `primary`, and each index */
+  | { readonly kind: 'plain'; readonly targets: readonly NamedManifestWire[] }
+  /** A composite record's: its state, and the sources the write may change */
+  | {
+    readonly kind: 'composite';
+    readonly sources: readonly NamedManifestWire[];
+    readonly indexes: readonly {
+      readonly name: string;
+      /** The hash of the index's object */
+      readonly index: string;
+      readonly sources: readonly NamedManifestWire[];
+      /** A summary's totals over every source, or `null` for any other index */
+      readonly merged: string | null;
+    }[];
+    readonly allowed: readonly string[];
+  };
 
 /**
  * A detached call (e3-core's `DetachedSpec`). The program and each value
@@ -115,7 +147,8 @@ interface RunnerEventBase {
   readonly timeoutMs: number;
 }
 
-/** What a task and a unit event carry beyond the base. */
+/** What an event of an execution, a task's, a unit's or a mutation's, carries
+ *  beyond the base. */
 interface RunnerExecutionFields {
   /** The run the execution is part of, when a dataflow launched it */
   readonly run?: RunnerRun;
@@ -147,6 +180,25 @@ export interface RunnerUnitEvent extends RunnerEventBase, RunnerExecutionFields 
   readonly unit: SplitUnitWire;
 }
 
+/**
+ * A record's program, and the delta it emits applied to the record in the same
+ * launch: e3-core's `taskExecute`, through `launchMutation`. Its launcher
+ * answers `TaskRunner.executeMutation` with what the container answers.
+ *
+ * @remarks
+ * A record's program calls no platform function, so any stock runtime may run
+ * it, and the container gives `taskExecute` its `anyRuntime`. The container
+ * reads the program's objects and the collections its delta may change, and no
+ * other of the repository (`mutationClosure`).
+ */
+export interface RunnerMutationEvent extends RunnerEventBase, RunnerExecutionFields {
+  readonly mode: 'mutation';
+  /** The program's input hashes, in the order its body takes them */
+  readonly inputHashes: readonly string[];
+  /** What the delta is applied to */
+  readonly targets: MutationTargetsWire;
+}
+
 /** A function or one-shot call: e3-core's `runDetached`. */
 export interface RunnerDetachedEvent extends RunnerEventBase {
   readonly mode: 'run-detached';
@@ -175,7 +227,7 @@ export interface RunnerIntakeEvent extends RunnerEventBase {
 }
 
 /** The runner event, v2. */
-export type RunnerEvent = RunnerTaskEvent | RunnerUnitEvent | RunnerDetachedEvent | RunnerIntakeEvent;
+export type RunnerEvent = RunnerTaskEvent | RunnerUnitEvent | RunnerMutationEvent | RunnerDetachedEvent | RunnerIntakeEvent;
 
 // =============================================================================
 // The answer
@@ -207,12 +259,34 @@ export type RunnerIntakeResponse =
     readonly delivery: string;
   };
 
+/** The manifests a mutation's delta left (e3-core's `MutationWritten`), for the
+ *  collections it changed. */
+export type MutationWrittenWire =
+  | { readonly kind: 'plain'; readonly targets: readonly NamedManifestWire[] }
+  | {
+    readonly kind: 'composite';
+    readonly sources: readonly NamedManifestWire[];
+    readonly indexes: readonly { readonly name: string; readonly sources: readonly NamedManifestWire[]; readonly merged?: string }[];
+  };
+
+/**
+ * A mutation's launch's answer (e3-core's `MutationResult`): its program's
+ * execution, and how its delta was applied, a refusal or a delta left to its
+ * caller among them.
+ */
+export interface RunnerMutationResponse {
+  /** The program's execution */
+  readonly execution: TaskResult;
+  /** How its delta was applied */
+  readonly apply: { readonly kind: 'applied'; readonly written: MutationWrittenWire } | Exclude<MutationApply, { kind: 'applied' }>;
+}
+
 /**
  * What a runner container answers: e3-core's `TaskResult` for a task or a
- * unit, which is JSON as it stands; a detached call's and an intake's
- * outcomes as above.
+ * unit, which is JSON as it stands; a mutation's, a detached call's and an
+ * intake's outcomes as above.
  */
-export type RunnerResponse = TaskResult | RunnerDetachedResponse | RunnerIntakeResponse;
+export type RunnerResponse = TaskResult | RunnerMutationResponse | RunnerDetachedResponse | RunnerIntakeResponse;
 
 // =============================================================================
 // To and from the wire
@@ -249,6 +323,84 @@ export function splitUnitFromWire(wire: SplitUnitWire): SplitUnit {
     merge: wire.merge === null ? null : { parts: [...wire.merge.parts], range: wire.merge.range },
     own: wire.own,
   };
+}
+
+/**
+ * What a mutation's delta is applied to, as the wire carries it.
+ *
+ * @param targets - What it is applied to
+ * @returns Its wire form
+ */
+export function mutationTargetsToWire(targets: MutationTargets): MutationTargetsWire {
+  if (targets.kind === 'plain') return { kind: 'plain', targets: [...targets.targets] };
+  const { state, allowed } = targets;
+  return {
+    kind: 'composite',
+    sources: [...state.sources],
+    indexes: [...state.indexes].map(([name, { index, sources, merged }]) =>
+      ({ name, index, sources: [...sources], merged: merged.type === 'some' ? merged.value : null })),
+    allowed: [...allowed],
+  };
+}
+
+/**
+ * What a mutation's delta is applied to, from the wire.
+ *
+ * @param wire - Its wire form
+ * @returns What it is applied to
+ */
+export function mutationTargetsFromWire(wire: MutationTargetsWire): MutationTargets {
+  if (wire.kind === 'plain') return { kind: 'plain', targets: new Map(wire.targets) };
+  return {
+    kind: 'composite',
+    state: {
+      sources: new Map(wire.sources),
+      indexes: new Map(wire.indexes.map(({ name, index, sources, merged }) =>
+        [name, { index, sources: new Map(sources), merged: merged === null ? none : some(merged) }])),
+    },
+    allowed: new Set(wire.allowed),
+  };
+}
+
+/**
+ * A mutation's outcome as the container answers it.
+ *
+ * @param result - The outcome
+ * @returns Its wire form
+ */
+export function mutationResultToWire({ execution, apply }: MutationResult): RunnerMutationResponse {
+  if (apply.kind !== 'applied') return { execution, apply };
+  const { written } = apply;
+  return {
+    execution,
+    apply: {
+      kind: 'applied',
+      written: written.kind === 'plain' ? { kind: 'plain', targets: [...written.targets] } : {
+        kind: 'composite',
+        sources: [...written.result.sources],
+        indexes: [...written.result.indexes].map(([name, { sources, merged }]) => ({ name, sources: [...sources], ...(merged !== undefined && { merged }) })),
+      },
+    },
+  };
+}
+
+/**
+ * A mutation's outcome, from the container's answer.
+ *
+ * @param response - The answer
+ * @returns The outcome
+ */
+export function mutationResultFromWire({ execution, apply }: RunnerMutationResponse): MutationResult {
+  if (apply.kind !== 'applied') return { execution, apply };
+  const { written: wire } = apply;
+  const written: MutationWritten = wire.kind === 'plain' ? { kind: 'plain', targets: new Map(wire.targets) } : {
+    kind: 'composite',
+    result: {
+      sources: new Map(wire.sources),
+      indexes: new Map(wire.indexes.map(({ name, sources, merged }) => [name, { sources: new Map(sources), ...(merged !== undefined && { merged }) }])),
+    },
+  };
+  return { execution, apply: { kind: 'applied', written } };
 }
 
 /**
@@ -399,6 +551,14 @@ export function decodeRunnerEvent(value: unknown): RunnerEvent {
       return { mode: 'task', ...base, ...executionFields(event), inputHashes: hashes(event.inputHashes, 'inputHashes') };
     case 'unit':
       return { mode: 'unit', ...base, ...executionFields(event), unit: splitUnitWire(event.unit) };
+    case 'mutation':
+      return {
+        mode: 'mutation',
+        ...base,
+        ...executionFields(event),
+        inputHashes: hashes(event.inputHashes, 'inputHashes'),
+        targets: mutationTargetsWire(event.targets),
+      };
     case 'run-detached':
       return {
         mode: 'run-detached',
@@ -410,11 +570,11 @@ export function decodeRunnerEvent(value: unknown): RunnerEvent {
     case 'intake':
       return { mode: 'intake', ...base, spec: intakeSpecWire(event.spec) };
     default:
-      throw new RunnerEventError(`mode is ${JSON.stringify(event.mode)}, not task, unit, run-detached or intake`);
+      throw new RunnerEventError(`mode is ${JSON.stringify(event.mode)}, not task, unit, mutation, run-detached or intake`);
   }
 }
 
-/** The fields a task and a unit event share, checked. */
+/** The fields the events of an execution share, checked. */
 function executionFields(event: Record<string, unknown>): RunnerExecutionFields {
   return {
     taskHash: objectHash(event.taskHash, 'taskHash'),
@@ -443,6 +603,40 @@ function splitUnitWire(value: unknown): SplitUnitWire {
   }
   // A merge unit's inputs name its tag and its parts, so they are text, not hashes
   return { inputs: texts(unit.inputs, 'unit.inputs'), merge, own: flag(unit.own, 'unit.own') };
+}
+
+function mutationTargetsWire(value: unknown): MutationTargetsWire {
+  const targets = record(value, 'targets');
+  switch (targets.kind) {
+    case 'plain':
+      return { kind: 'plain', targets: namedManifests(targets.targets, 'targets.targets') };
+    case 'composite':
+      return {
+        kind: 'composite',
+        sources: namedManifests(targets.sources, 'targets.sources'),
+        indexes: list(targets.indexes, 'targets.indexes').map((item, i) => {
+          const at = `targets.indexes[${i}]`;
+          const index = record(item, at);
+          return {
+            name: text(index.name, `${at}.name`, true),
+            index: objectHash(index.index, `${at}.index`),
+            sources: namedManifests(index.sources, `${at}.sources`),
+            merged: index.merged === null ? null : objectHash(index.merged, `${at}.merged`),
+          };
+        }),
+        allowed: list(targets.allowed, 'targets.allowed').map((source, i) => text(source, `targets.allowed[${i}]`, true)),
+      };
+    default:
+      throw new RunnerEventError(`targets.kind is ${JSON.stringify(targets.kind)}, not plain or composite`);
+  }
+}
+
+function namedManifests(value: unknown, at: string): NamedManifestWire[] {
+  return list(value, at).map((item, i) => {
+    const pair = list(item, `${at}[${i}]`);
+    if (pair.length !== 2) throw new RunnerEventError(`${at}[${i}] is not a name and a manifest`);
+    return [text(pair[0], `${at}[${i}][0]`, true), objectHash(pair[1], `${at}[${i}][1]`)];
+  });
 }
 
 function detachedSpecWire(value: unknown): DetachedSpecWire {
