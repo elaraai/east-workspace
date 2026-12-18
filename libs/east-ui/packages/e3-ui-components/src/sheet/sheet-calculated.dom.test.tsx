@@ -62,15 +62,68 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         expect(cellOf(c, "WO-204", "pricing").textContent).toContain("None");
     });
 
+    test("single-click selects calculated cell without opening popover; double-click, Enter, and F2 enter edit mode", async () => {
+        const { container: c } = await h.mount(ex.sheetCalculated, { storageKey: "sheet-calc-activation" });
+        await settle();
+
+        const spanCell = cellOf(c, "WO-201", "spanMeters");
+        expect(spanCell.querySelector("[data-calculated-trigger]")).toBeNull();
+
+        // Single-click selects the cell (focus ring / aria-selected) WITHOUT opening the popover.
+        await act(async () => {
+            fireEvent.mouseDown(spanCell, { button: 0 });
+            fireEvent.mouseUp(spanCell, { button: 0 });
+        });
+        await settle();
+        expect(spanCell.getAttribute("aria-selected")).toBe("true");
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+
+        // Shift+click on a second calculated cell extends selection range cleanly without opening.
+        const runCell = cellOf(c, "WO-202", "runHours");
+        await act(async () => {
+            fireEvent.mouseDown(runCell, { button: 0, shiftKey: true });
+            fireEvent.mouseUp(runCell, { button: 0, shiftKey: true });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+        expect(runCell.getAttribute("aria-selected")).toBe("true");
+
+        // Re-select WO-201 spanMeters and open via Enter.
+        await act(async () => {
+            fireEvent.mouseDown(spanCell, { button: 0 });
+            fireEvent.mouseUp(spanCell, { button: 0 });
+        });
+        await settle();
+        await act(async () => {
+            fireEvent.keyDown(grid(c), { key: "Enter" });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeTruthy();
+
+        // Close with Escape, then re-open via F2.
+        await act(async () => {
+            fireEvent.keyDown(document.querySelector<HTMLElement>('[data-calculated-popover] [data-field="feet"] input')!, { key: "Escape" });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+
+        await act(async () => {
+            fireEvent.keyDown(grid(c), { key: "F2" });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeTruthy();
+    });
+
     test("desktop popover seeds initial inputs, updates live, gates Apply on invalid/empty, applies atomically and undoes in one step", async () => {
         const { container: c } = await h.mount(ex.sheetCalculated, { storageKey: "sheet-calc-convert" });
         await settle();
 
-        // Click Cut span on WO-201 (2.44 m -> initial seeds 8 ft 0 in).
-        const trigger = cellOf(c, "WO-201", "spanMeters").querySelector<HTMLElement>("[data-calculated-trigger]")!;
-        expect(trigger).toBeTruthy();
+        // Double-click Cut span on WO-201 (2.44 m -> initial seeds 8 ft 0.1 in).
+        const spanCell = cellOf(c, "WO-201", "spanMeters");
         await act(async () => {
-            fireEvent.mouseDown(trigger, { button: 0 });
+            fireEvent.mouseDown(spanCell, { button: 0 });
+            fireEvent.mouseUp(spanCell, { button: 0 });
+            fireEvent.dblClick(spanCell);
         });
         await settle();
 
@@ -125,9 +178,9 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         const { container: c } = await h.mount(ex.sheetCalculated, { storageKey: "sheet-calc-cancel" });
         await settle();
 
-        const trigger = cellOf(c, "WO-201", "spanMeters").querySelector<HTMLElement>("[data-calculated-trigger]")!;
+        const spanCell = cellOf(c, "WO-201", "spanMeters");
         await act(async () => {
-            fireEvent.mouseDown(trigger, { button: 0 });
+            fireEvent.dblClick(spanCell);
         });
         await settle();
 
@@ -145,9 +198,9 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         expect(document.querySelector("[data-calculated-popover]")).toBeNull();
         expect(cellOf(c, "WO-201", "spanMeters").textContent).toContain("2.44");
 
-        // Re-open, edit, press Escape -> cell still stays 2.44 m.
+        // Re-open via double-click, edit, press Escape -> cell still stays 2.44 m.
         await act(async () => {
-            fireEvent.mouseDown(cellOf(c, "WO-201", "spanMeters").querySelector<HTMLElement>("[data-calculated-trigger]")!, { button: 0 });
+            fireEvent.dblClick(cellOf(c, "WO-201", "spanMeters"));
         });
         await settle();
         const popover2 = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
@@ -166,9 +219,8 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         await settle();
 
         // WO-202 has targetQty=640, efficiency=74 (<80% -> warning note shown).
-        const trigger = cellOf(c, "WO-202", "runHours").querySelector<HTMLElement>("[data-calculated-trigger]")!;
         await act(async () => {
-            fireEvent.mouseDown(trigger, { button: 0 });
+            fireEvent.dblClick(cellOf(c, "WO-202", "runHours"));
         });
         await settle();
 
@@ -283,10 +335,9 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         const { container: c } = await h.mount(ex.sheetCalculated, { storageKey: "sheet-calc-multitype" });
         await settle();
 
-        // Click Target ship on WO-201 (2026-06-15).
-        const trigger = cellOf(c, "WO-201", "targetShip").querySelector<HTMLElement>("[data-calculated-trigger]")!;
+        // Double-click Target ship on WO-201 (2026-06-15).
         await act(async () => {
-            fireEvent.mouseDown(trigger, { button: 0 });
+            fireEvent.dblClick(cellOf(c, "WO-201", "targetShip"));
         });
         await settle();
 
@@ -326,6 +377,109 @@ describe("Sheet — calculated columns (`Sheet.column.calculated`)", () => {
         });
         await settle();
         expect(cellOf(c, "WO-201", "targetShip").textContent).toContain("19 Jun 26");
+    });
+
+    test("optional Override input inside the output box overrides calculated/empty/invalid outputs, validates bounds, clears cleanly, and commits atomically", async () => {
+        const { container: c } = await h.mount(ex.sheetCalculated, { storageKey: "sheet-calc-override" });
+        await settle();
+
+        // 1. FloatType override with min bound (0.01) on `spanMeters`.
+        await act(async () => {
+            fireEvent.dblClick(cellOf(c, "WO-201", "spanMeters"));
+        });
+        await settle();
+
+        const popover = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
+        const outBox = popover.querySelector<HTMLElement>("[data-calculated-output-box]")!;
+        const overrideWrap = popover.querySelector<HTMLElement>("[data-calculated-override]")!;
+        const overrideInput = overrideWrap.querySelector<HTMLInputElement>('[data-field="override"] input')!;
+        const applyBtn = popover.querySelector<HTMLButtonElement>("[data-calculated-apply]")!;
+        expect(outBox).toBeTruthy();
+        expect(overrideInput.value).toBe("");
+
+        // Entering a valid override replaces the calculated preview and shows what it overrides.
+        await setInputValue(overrideInput, "5.25");
+        expect(outBox.getAttribute("data-state")).toBe("ok");
+        expect(outBox.hasAttribute("data-overridden")).toBe(true);
+        expect(outBox.textContent).toContain("5.25 m");
+        expect(outBox.textContent).toContain("Overrides calculated");
+        expect(applyBtn.disabled).toBe(false);
+
+        // Out-of-bounds override (0 < min 0.01) disables Apply with an error and ignores Enter.
+        await setInputValue(overrideInput, "0");
+        expect(outBox.getAttribute("data-state")).toBe("invalid");
+        expect(applyBtn.disabled).toBe(true);
+        await act(async () => {
+            fireEvent.keyDown(overrideInput, { key: "Enter" });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeTruthy();
+
+        // Clearing override reverts immediately back to the calculated formula output.
+        await setInputValue(overrideInput, "");
+        expect(outBox.getAttribute("data-state")).toBe("ok");
+        expect(outBox.hasAttribute("data-overridden")).toBe(false);
+        expect(outBox.textContent).toContain("2.44 m");
+
+        // Make formula inputs invalid (0 ft, 0 in) -> Apply disabled -> enter Override 6.5 -> Enter commits 6.50 m!
+        await setInputValue(popover.querySelector<HTMLInputElement>('[data-field="feet"] input')!, "0");
+        await setInputValue(popover.querySelector<HTMLInputElement>('[data-field="inches"] input')!, "0");
+        expect(applyBtn.disabled).toBe(true);
+        await setInputValue(overrideInput, "6.5");
+        expect(outBox.getAttribute("data-state")).toBe("ok");
+        expect(outBox.textContent).toContain("Manual override");
+        expect(applyBtn.disabled).toBe(false);
+        await act(async () => {
+            fireEvent.keyDown(overrideInput, { key: "Enter" });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+        expect(cellOf(c, "WO-201", "spanMeters").textContent).toContain("6.50");
+
+        // 2. Zero-config `override: true` on `runHours` allows overriding even with empty formula inputs.
+        await act(async () => {
+            fireEvent.dblClick(cellOf(c, "WO-202", "runHours"));
+        });
+        await settle();
+        const runPop = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
+        const runApply = runPop.querySelector<HTMLButtonElement>("[data-calculated-apply]")!;
+        expect(runApply.disabled).toBe(true);
+        const runOverride = runPop.querySelector<HTMLInputElement>('[data-calculated-override] [data-field="override"] input')!;
+        await setInputValue(runOverride, "9.5");
+        expect(runPop.querySelector<HTMLElement>("[data-calculated-output-box]")?.textContent).toContain("9.5 h");
+        expect(runPop.querySelector<HTMLElement>("[data-calculated-output-box]")?.textContent).toContain("Manual override");
+        expect(runApply.disabled).toBe(false);
+        await act(async () => {
+            fireEvent.click(runApply);
+        });
+        await settle();
+        expect(cellOf(c, "WO-202", "runHours").textContent).toContain("9.5");
+
+        // 3. DateTimeType override on `targetShip` uses FieldForm Set / DateTimeInput / Clear controls.
+        await act(async () => {
+            fireEvent.dblClick(cellOf(c, "WO-201", "targetShip"));
+        });
+        await settle();
+        const datePop = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
+        const dateOverrideWrap = datePop.querySelector<HTMLElement>("[data-calculated-override]")!;
+        expect(dateOverrideWrap.querySelector('[data-field="override"][data-editor="datetime"]')).toBeTruthy();
+        const setBtn = dateOverrideWrap.querySelector<HTMLButtonElement>("[data-field-set]")!;
+        await act(async () => {
+            fireEvent.click(setBtn);
+        });
+        await settle();
+        expect(datePop.querySelector<HTMLElement>("[data-calculated-output-box]")?.hasAttribute("data-overridden")).toBe(true);
+        expect(datePop.querySelector<HTMLElement>("[data-calculated-output-box]")?.textContent).toContain("Overrides calculated");
+        const clearBtn = dateOverrideWrap.querySelector<HTMLButtonElement>("[data-field-clear]")!;
+        await act(async () => {
+            fireEvent.click(clearBtn);
+        });
+        await settle();
+        expect(datePop.querySelector<HTMLElement>("[data-calculated-output-box]")?.hasAttribute("data-overridden")).toBe(false);
+        await act(async () => {
+            fireEvent.click(datePop.querySelector<HTMLButtonElement>("[data-calculated-cancel]")!);
+        });
+        await settle();
     });
 
     test("phone frame never opens a floating calculated popover and instead renders inline in the bottom cell editor", async () => {

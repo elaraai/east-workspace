@@ -312,7 +312,6 @@ export const CALCULATED_CELL_SLOTS = {
     calculatedCell: {
         display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", minWidth: "0", gap: "{spacing.2}",
         position: "relative", zIndex: "1",
-        "&[data-editable]": { cursor: "pointer" },
     },
     calculatedValue: {
         flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
@@ -355,7 +354,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "linkGrid", "half", "halfLabel", "chip", "chipDashed", "chipPicked", "chipMeta", "chipLine", "chipMore", "chipText", "chipRemove", "lockTag", "lockWarn", "arrow",
         "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantPopover", "variantPopoverActions", "variantEditor", "variantEditorSub",
         "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
-        "calculatedForm", "calculatedHeadMeta", "calculatedItems", "calculatedActions",
+        "calculatedForm", "calculatedHeadMeta", "calculatedItems", "calculatedOutputBox", "calculatedOverride", "calculatedActions",
         "calculatedInline", "calculatedInlineBar", "calculatedInlineValue",
         "retry", "rowError",
         "run", "runRow", "runGutter", "runCell", "runActionCell", "runBand",
@@ -2304,7 +2303,23 @@ export const sheetSlotRecipe = defineSlotRecipe({
         },
         calculatedItems: {
             display: "flex", flexDirection: "column", gap: "{spacing.3}", minWidth: "0",
+            "& > *": { flexShrink: "0" },
             "[data-place=sheet] &": { maxHeight: "42vh", overflowY: "auto", overscrollBehavior: "contain" },
+        },
+        calculatedOutputBox: {
+            display: "flex", flexDirection: "column", flexShrink: "0", minWidth: "0",
+            borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
+            borderRadius: "{radii.md}", overflow: "hidden", background: "bg.surface",
+            "&[data-tone=change]": { borderColor: "border.brand" },
+            "&[data-tone=error]": { borderColor: "status.neg" },
+            "&[data-tone=partial]": { borderStyle: "dashed", borderColor: "border.strong" },
+            "& [data-banner-tone]": { borderWidth: "0", borderRadius: "0" },
+        },
+        calculatedOverride: {
+            paddingX: "12px", paddingY: "{spacing.2.5}",
+            borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "border.subtle",
+            background: "bg.surface",
+            "[data-calculated-output-box][data-tone=partial] &": { borderTopStyle: "dashed" },
         },
         calculatedActions: {
             display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "{spacing.2}",

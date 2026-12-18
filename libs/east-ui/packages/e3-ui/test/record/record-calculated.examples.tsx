@@ -178,6 +178,7 @@ export const recordCalculated = example({
                                 format: Format.Number({ minimumFractionDigits: 1n, maximumFractionDigits: 1n }),
                                 outputLabel: "Safe working load",
                                 actionLabel: "Apply load",
+                                override: true,
                                 inputs: [
                                     Record.calculated.note("Convert gross capacity in pounds and divide by safety factor."),
                                     Record.calculated.field("grossLbs", FloatType, Record.field.number({ label: "Gross capacity", unit: "lb", min: 1 })),
@@ -199,6 +200,7 @@ export const recordCalculated = example({
                                 format: Format.Number({ minimumFractionDigits: 1n, maximumFractionDigits: 1n }),
                                 outputLabel: "Energy budget",
                                 actionLabel: "Apply kWh",
+                                override: true,
                                 inputs: [
                                     Record.calculated.readonly("Rated power", (ctx) => ctx.row.ratedPowerKw.match(
                                         { value: (_$2, kw) => East.str`${kw} kW` },

@@ -20,6 +20,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType,
+    BooleanType,
     DateTimeType,
     East,
     FloatType,
@@ -338,6 +339,109 @@ describe("Sheet.column.calculated — wire kind, evaluation, initial seed & vari
         assert.equal(okStr.type, "ok");
         assert.ok(sameCell(okStr.value, variant("String", "SKU-01")));
     });
+
+    test("compiles optional manual `override` specs automatically from output East type and custom hints", () => {
+        const RowT = StructType({
+            id: StringType,
+            span: FloatType,
+            qty: IntegerType,
+            tag: StringType,
+            shipDate: DateTimeType,
+            approved: BooleanType,
+            plain: FloatType,
+        });
+        const built = East.compile(East.function([], Sheet.Types.Root, ($) => {
+            const rows = $.const([{
+                id: "R-1",
+                span: 2.5,
+                qty: 10n,
+                tag: "A-1",
+                shipDate: new Date("2026-06-15T00:00:00.000Z"),
+                approved: true,
+                plain: 1.0,
+            }], ArrayType(RowT));
+            return createSheetRootWith(rows, {
+                span: Sheet.column.calculated(RowT, FloatType, {
+                    unit: "m",
+                    override: true,
+                    inputs: [Sheet.calculated.field("x", FloatType)],
+                    calculate: (inp) => inp.x,
+                }),
+                qty: Sheet.column.calculated(RowT, IntegerType, {
+                    override: Sheet.field.number({ label: "Manual qty", min: 1n, max: 100n }),
+                    inputs: [Sheet.calculated.field("x", IntegerType)],
+                    calculate: (inp) => inp.x,
+                }),
+                tag: Sheet.column.calculated(RowT, StringType, {
+                    override: Sheet.field.text({ label: "Custom tag", placeholder: "Enter code" }),
+                    inputs: [Sheet.calculated.field("x", StringType)],
+                    calculate: (inp) => inp.x,
+                }),
+                shipDate: Sheet.column.calculated(RowT, DateTimeType, {
+                    override: Sheet.field.date({ label: "Manual date", precision: "date" }),
+                    inputs: [Sheet.calculated.field("x", DateTimeType)],
+                    calculate: (inp) => inp.x,
+                }),
+                approved: Sheet.column.calculated(RowT, BooleanType, {
+                    override: { label: "Force approval", help: "Overrides threshold check" },
+                    inputs: [Sheet.calculated.field("score", FloatType)],
+                    calculate: (inp) => East.greaterEqual(inp.score, 0.5),
+                }),
+                plain: Sheet.column.calculated(RowT, FloatType, {
+                    inputs: [Sheet.calculated.field("x", FloatType)],
+                    calculate: (inp) => inp.x,
+                }),
+            }, { id: "id" }, {});
+        }), [])();
+
+        const colOf = (k: string) => {
+            const col = built.columns.find((c) => equalFor(StringType)(c.key, k))!;
+            assert.equal(col.kind.type, "calculated");
+            return col.kind.value;
+        };
+
+        // `override: true` on Float inherits static `unit: "m"` and sets optional=true.
+        const spanOv = colOf("span").overrideSpec;
+        assert.equal(spanOv.type, "some");
+        assert.equal(spanOv.value.label, "Override");
+        assert.equal(spanOv.value.optional, true);
+        assert.equal(spanOv.value.editor.type, "number");
+        assert.equal(spanOv.value.editor.value.unit.type, "some");
+        assert.equal(spanOv.value.editor.value.unit.value, "m");
+
+        // Custom number hint on Integer.
+        const qtyOv = colOf("qty").overrideSpec;
+        assert.equal(qtyOv.type, "some");
+        assert.equal(qtyOv.value.label, "Manual qty");
+        assert.equal(qtyOv.value.editor.type, "number");
+        assert.equal(qtyOv.value.editor.value.min.type, "some");
+        assert.equal(qtyOv.value.editor.value.min.value, 1);
+
+        // Custom text hint on String.
+        const tagOv = colOf("tag").overrideSpec;
+        assert.equal(tagOv.type, "some");
+        assert.equal(tagOv.value.editor.type, "text");
+        assert.equal(tagOv.value.editor.value.placeholder.type, "some");
+        assert.equal(tagOv.value.editor.value.placeholder.value, "Enter code");
+
+        // Custom date hint on DateTime.
+        const dateOv = colOf("shipDate").overrideSpec;
+        assert.equal(dateOv.type, "some");
+        assert.equal(dateOv.value.editor.type, "datetime");
+        assert.equal(dateOv.value.editor.value.precision.type, "some");
+        assert.equal(dateOv.value.editor.value.precision.value.type, "date");
+
+        // `{ label, help }` on Boolean.
+        const boolOv = colOf("approved").overrideSpec;
+        assert.equal(boolOv.type, "some");
+        assert.equal(boolOv.value.label, "Force approval");
+        assert.equal(boolOv.value.help.type, "some");
+        assert.equal(boolOv.value.help.value, "Overrides threshold check");
+        assert.equal(boolOv.value.editor.type, "checkbox");
+
+        // Omitted override leaves `overrideSpec: none`.
+        assert.equal(colOf("plain").overrideSpec.type, "none");
+    });
 });
 
 describe("Sheet.column.calculated — build-time refusals", () => {
@@ -472,6 +576,45 @@ describe("Sheet.column.calculated — build-time refusals", () => {
             /header.*outer variant column/i,
         );
     });
+
+    test("refuses `override` on Link output columns, readonly/hidden override hints, and undeclared override registers", () => {
+        const LinkRow = StructType({ id: StringType, route: Sheet.Types.Link });
+        assert.throws(
+            () => East.compile(East.function([], Sheet.Types.Root, ($) => {
+                const rows = $.const([{ id: "L-1", route: { from: [], to: [] } }], ArrayType(LinkRow));
+                return createSheetRootWith(rows, {
+                    route: Sheet.column.calculated(LinkRow, Sheet.Types.Link, {
+                        override: true as never,
+                        inputs: [Sheet.calculated.field("x", StringType)],
+                        calculate: () => ({ from: [], to: [] }),
+                    }),
+                }, { id: "id" }, {});
+            }), []),
+            /route.*override.*not supported for Link/i,
+        );
+
+        assert.throws(
+            () => compileCols({
+                spanMeters: Sheet.column.calculated(WorkOrderLine, FloatType, {
+                    override: Sheet.field.readonly({ label: "RO" }),
+                    inputs: [Sheet.calculated.field("x", FloatType)],
+                    calculate: (inp) => inp.x,
+                }),
+            }),
+            /spanMeters.*override.*readonly/i,
+        );
+
+        assert.throws(
+            () => compileCols({
+                item: Sheet.column.calculated(WorkOrderLine, StringType, {
+                    override: Sheet.field.reference({ of: "unknown_reg" }),
+                    inputs: [Sheet.calculated.field("x", StringType)],
+                    calculate: (inp) => inp.x,
+                }),
+            }),
+            /unknown_reg/,
+        );
+    });
 });
 
 // Type-level compile checks (never executed — checked by `tsc`).
@@ -511,5 +654,29 @@ export function _calculatedTypeChecks(): void {
         inputs: [Sheet.calculated.field("x", FloatType)],
         // @ts-expect-error — East.function input struct does not match synthesized `{ x: Float }`
         calculate: wrongFn,
+    });
+
+    // Wrong override FieldHint type for output type V fails typecheck (both direct and wrapped).
+    Sheet.column.calculated(WorkOrderLine, DateTimeType, {
+        // @ts-expect-error — number hint is not valid on DateTimeType override
+        override: Sheet.field.number({ label: "Bad override" }),
+        inputs: [Sheet.calculated.field("d", DateTimeType)],
+        calculate: (inp) => inp.d,
+    });
+    Sheet.column.calculated(WorkOrderLine, DateTimeType, {
+        override: {
+            label: "Bad wrapped",
+            // @ts-expect-error — number hint is not valid on DateTimeType override.hint
+            hint: Sheet.field.number({ min: 0 }),
+        },
+        inputs: [Sheet.calculated.field("d", DateTimeType)],
+        calculate: (inp) => inp.d,
+    });
+    const LinkRowT = StructType({ id: StringType, route: Sheet.Types.Link });
+    Sheet.column.calculated(LinkRowT, Sheet.Types.Link, {
+        // @ts-expect-error — override is not supported on Link outputs
+        override: true,
+        inputs: [Sheet.calculated.field("x", StringType)],
+        calculate: () => ({ from: [], to: [] }),
     });
 }
