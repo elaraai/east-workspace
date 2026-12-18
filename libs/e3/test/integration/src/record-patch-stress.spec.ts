@@ -387,6 +387,8 @@ describe('a record many write at once, each write applied in its launch', { skip
       return !failed && (elapsed < ms || (elapsed < 180_000 && (load.saves < LEAST_SAVES || BESIDE.some((what) => !load.ran.has(what)))));
     };
     let version = 1;
+    /** The latest version imported: the next deploy's, once its import has run. */
+    let imported = 1;
     /** The deploys begun, and those ended. */
     const deploys = { begun: 0, ended: 0 };
     /** What gc beside the writers took since gc last ran alone. */
@@ -500,7 +502,14 @@ describe('a record many write at once, each write applied in its launch', { skip
         assert.ok(outcome.kind === 'committed' || outcome.kind === 'conflict', JSON.stringify(outcome));
       })),
       every(4_000, async () => {
-        await unlessRefused('import', () => importJobs(storage, repo, dir, version + 1));
+        // A version is deployed once it is imported. An import refused, as
+        // while gc holds the repository alone, leaves none to deploy: the
+        // deploy would find no such package, which is no refusal
+        await unlessRefused('import', async () => {
+          await importJobs(storage, repo, dir, version + 1);
+          imported = version + 1;
+        });
+        if (imported <= version) return;
         await alone('migrating deploy', variant('deployment', null), async (lock) => {
           deploys.begun++;
           await workspaceDeploy(storage, repo, 'ws', 'jobs', `${version + 1}.0.0`, { runner: server(), lock })
