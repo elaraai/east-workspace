@@ -26,10 +26,12 @@ import {
     variant,
     type ValueTypeOf,
 } from "@elaraai/east";
-import { fieldSpecs } from "@elaraai/east-ui/internal";
+import { Fields, fieldSpecs, type FieldHint } from "@elaraai/east-ui/internal";
 import { formatters } from "@elaraai/east-ui-components";
 import {
     evaluateCalculated,
+    evaluateCalculatedOverride,
+    resolveOverrideSpec,
     seedCalculatedInputs,
     type SheetCalculatedKindValue,
     type SheetCalculatedResultValue,
@@ -40,14 +42,23 @@ const words = formatters("en-US");
 function makeKind(
     inputType: ReturnType<typeof StructType>,
     calculate: (decoded: Record<string, unknown>) => SheetCalculatedResultValue,
+    outputType: typeof StringType | typeof FloatType | typeof IntegerType | typeof DateTimeType | typeof BooleanType = StringType,
+    overrideHint?: FieldHint<typeof outputType>,
 ): SheetCalculatedKindValue {
     const specs = fieldSpecs(inputType);
     const decode = decodeBeast2For(inputType);
+    const ovSpec = overrideHint !== undefined
+        ? fieldSpecs(
+            StructType({ override: OptionType(outputType) }),
+            { override: overrideHint } as never,
+        )[0]
+        : undefined;
     return {
         inputType: toEastTypeValue(inputType),
-        outputType: toEastTypeValue(StringType),
+        outputType: toEastTypeValue(outputType),
         specs,
         items: Object.keys(inputType.fields).map((name) => variant("field", name)),
+        overrideSpec: ovSpec !== undefined ? some(ovSpec) : none,
         calculate: (bytes: Uint8Array) => calculate(decode(bytes) as Record<string, unknown>),
         initial: none,
         evaluateContext: none,
@@ -187,5 +198,81 @@ describe("sheet/calculated — arbitrary East input types", () => {
         if (tieredOk.state === "ok") {
             expect(tieredOk.formatted).toBe("tiered:10x4.5");
         }
+    });
+
+    test("evaluates optional override across Float, Integer, String, DateTime, and Boolean types with bound validation and unit hydration", () => {
+        const Input = StructType({ x: FloatType });
+        const floatKind = makeKind(
+            Input,
+            () => variant("invalid", "unused"),
+            FloatType,
+            Fields.number({ label: "Manual length", min: 0.5, max: 50 }),
+        );
+
+        // Dynamic unit hydration onto numeric override spec.
+        const hydrated = resolveOverrideSpec(floatKind, "m");
+        expect(hydrated?.editor.type).toBe("number");
+        if (hydrated?.editor.type === "number") {
+            expect(hydrated.editor.value.unit).toEqual(some("m"));
+        }
+
+        // Unset override returns undefined (formula governs).
+        expect(evaluateCalculatedOverride(floatKind, none, words, "m")).toBeUndefined();
+
+        // Out-of-bounds override returns invalid with bound message.
+        const breach = evaluateCalculatedOverride(floatKind, some(0.1), words, "m");
+        expect(breach?.state).toBe("invalid");
+        if (breach?.state === "invalid") {
+            expect(breach.reason).toContain("Manual length");
+            expect(breach.reason).toContain("0.5");
+        }
+
+        // Valid Float override produces Float cell & formatted text with unit.
+        const floatOk = evaluateCalculatedOverride(floatKind, some(4.25), words, "m");
+        expect(floatOk?.state).toBe("ok");
+        if (floatOk?.state === "ok") {
+            expect(floatOk.cell).toEqual(variant("Float", 4.25));
+            expect(floatOk.formatted).toContain("4.25");
+            expect(floatOk.formatted).toContain("m");
+        }
+
+        // Integer, String, DateTime, and Boolean overrides map to exact SheetCellValue arms.
+        const intKind = {
+            ...makeKind(Input, () => variant("invalid", ""), IntegerType),
+            overrideSpec: some(fieldSpecs(StructType({ override: OptionType(IntegerType) }))[0]!),
+        };
+        expect(evaluateCalculatedOverride(intKind, some(42n), words, undefined)).toMatchObject({
+            state: "ok",
+            cell: variant("Integer", 42n),
+        });
+
+        const strKind = {
+            ...makeKind(Input, () => variant("invalid", ""), StringType),
+            overrideSpec: some(fieldSpecs(StructType({ override: OptionType(StringType) }))[0]!),
+        };
+        expect(evaluateCalculatedOverride(strKind, some("CUSTOM-7"), words, undefined)).toMatchObject({
+            state: "ok",
+            cell: variant("String", "CUSTOM-7"),
+            formatted: "CUSTOM-7",
+        });
+
+        const d = new Date("2026-07-04T00:00:00.000Z");
+        const dateKind = {
+            ...makeKind(Input, () => variant("invalid", ""), DateTimeType),
+            overrideSpec: some(fieldSpecs(StructType({ override: OptionType(DateTimeType) }))[0]!),
+        };
+        expect(evaluateCalculatedOverride(dateKind, some(d), words, undefined)).toMatchObject({
+            state: "ok",
+            cell: variant("DateTime", d),
+        });
+
+        const boolKind = {
+            ...makeKind(Input, () => variant("invalid", ""), BooleanType),
+            overrideSpec: some(fieldSpecs(StructType({ override: OptionType(BooleanType) }))[0]!),
+        };
+        expect(evaluateCalculatedOverride(boolKind, some(true), words, undefined)).toMatchObject({
+            state: "ok",
+            cell: variant("Boolean", true),
+        });
     });
 });

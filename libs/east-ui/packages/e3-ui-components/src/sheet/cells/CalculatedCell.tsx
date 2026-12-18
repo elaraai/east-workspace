@@ -5,9 +5,9 @@
 
 /**
  * The resting calculated cell: formatted stored value (with optional unit) and
- * a subtle calculator cue when editable. Clicking anywhere on an editable
- * calculated cell opens the calculator popover on desktop or the bottom cell
- * editor on mobile (`data-calculated-trigger`).
+ * a subtle calculator cue when editable. Single-clicking selects the cell like
+ * any sibling cell; double-click, `Enter`, or `F2` opens the calculator popover
+ * on desktop, and tapping selects and opens the bottom cell editor on mobile.
  *
  * Zero inline styles — every visual token comes from `CALCULATED_CELL_SLOTS`
  * in `sheet.ts` / `record.ts`.
@@ -80,7 +80,6 @@ export const CalculatedCell = memo(function CalculatedCell({
         <div
             className={classOf(styles.calculatedCell)}
             data-slot="calculatedCell"
-            data-calculated-trigger={editable ? "" : undefined}
             data-editable={editable ? "" : undefined}
             data-open={open === true ? "" : undefined}
             data-op-value={mark}

@@ -43,7 +43,15 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         const spanCell = grid.locator('[data-slot="row"][data-row-id="WO-201"] [data-slot="cell"][data-key="spanMeters"]');
         await spanCell.scrollIntoViewIfNeeded();
         await expect(spanCell).toContainText("2.44");
-        await spanCell.locator("[data-calculated-trigger]").click();
+
+        // Single click selects the cell like every sibling cell — NO popover opens.
+        await spanCell.click();
+        await settled(page);
+        await expect(spanCell).toHaveAttribute("aria-selected", "true");
+        await expect(page.locator("[data-calculated-popover]")).toHaveCount(0);
+
+        // Double click opens the calculator popover.
+        await spanCell.dblclick();
         await settled(page);
 
         const popover = page.locator("[data-calculated-popover]").last();
@@ -57,15 +65,26 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         expect(box!.x + box!.width).toBeLessThanOrEqual(1440 - 4);
         expect(box!.y + box!.height).toBeLessThanOrEqual(960 - 4);
 
-        // Initial seed 8 ft 0 in -> change to 10 ft 6 in -> 3.20 m.
+        // Initial seed 8 ft 0.1 in -> invalid 0/0 disables Apply -> override enables Apply -> clearing reverts -> 10 ft 6 in applies 3.20 m.
         const feetInput = popover.locator('[data-field="feet"] input');
         const inchesInput = popover.locator('[data-field="inches"] input');
+        const overrideInput = popover.locator('[data-calculated-override] [data-field="override"] input');
         await expect(feetInput).toHaveValue("8");
         await feetInput.fill("0");
         await inchesInput.fill("0");
         await settled(page);
         await expect(popover.locator("[data-calculated-apply]")).toBeDisabled();
         await expect(popover).toContainText("Enter a length greater than zero.");
+
+        await overrideInput.fill("4.5");
+        await settled(page);
+        await expect(popover.locator("[data-calculated-output]")).toContainText("4.50");
+        await expect(popover.locator("[data-calculated-output]")).toContainText("Manual override");
+        await expect(popover.locator("[data-calculated-apply]")).toBeEnabled();
+
+        await overrideInput.fill("");
+        await settled(page);
+        await expect(popover.locator("[data-calculated-apply]")).toBeDisabled();
 
         await feetInput.fill("10");
         await inchesInput.fill("6");
@@ -79,12 +98,15 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         await expect(spanCell).toContainText("3.20");
     });
 
-    await test.step("multi-type calculator renders DateTime, Variant radios, Integer, Boolean checkbox, and Option<String> text inputs", async () => {
+    await test.step("multi-type calculator opens via Enter and supports DateTime override Set/Clear", async () => {
         const entry = await visitBuilder(page, SHEET_CALCULATED, SHEET_ROOT, undefined);
         const grid = entry.getByRole("grid").first();
         const shipCell = grid.locator('[data-slot="row"][data-row-id="WO-201"] [data-slot="cell"][data-key="targetShip"]');
         await shipCell.scrollIntoViewIfNeeded();
-        await shipCell.locator("[data-calculated-trigger]").click();
+        await shipCell.click();
+        await settled(page);
+        await expect(page.locator("[data-calculated-popover]")).toHaveCount(0);
+        await page.keyboard.press("Enter");
         await settled(page);
 
         const popover = page.locator("[data-calculated-popover]").last();
@@ -94,6 +116,15 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         await expect(popover.locator('[data-field="buildDays"][data-editor="number"]')).toBeVisible();
         await expect(popover.locator('[data-field="addInspectionDay"][data-editor="checkbox"]')).toBeVisible();
         await expect(popover.locator('[data-field="carrierRef"][data-editor="text"]')).toBeVisible();
+        await expect(popover.locator('[data-calculated-override] [data-field="override"][data-editor="datetime"]')).toBeVisible();
+        await expect(popover.locator("[data-calculated-output]")).toContainText("20 Jun 26");
+
+        // Test DateTime override Set + Clear cleanly inside the bordered output box.
+        await popover.locator("[data-calculated-override] [data-field-set]").click();
+        await settled(page);
+        await expect(popover.locator("[data-calculated-output]")).toContainText("Overrides calculated");
+        await popover.locator("[data-calculated-override] [data-field-clear]").click();
+        await settled(page);
         await expect(popover.locator("[data-calculated-output]")).toContainText("20 Jun 26");
 
         await popover.locator('[data-field="serviceTier"]').getByText("Priority (+1d)").click();
@@ -115,7 +146,7 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         const grid = entry.getByRole("grid").first();
         const runCell = grid.locator('[data-slot="row"][data-row-id="WO-202"] [data-slot="cell"][data-key="runHours"]');
         await runCell.scrollIntoViewIfNeeded();
-        await runCell.locator("[data-calculated-trigger]").click();
+        await runCell.dblclick();
         await settled(page);
 
         const popover = page.locator("[data-calculated-popover]").last();
@@ -167,7 +198,7 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         const darkEntry = await visitBuilder(page, SHEET_CALCULATED, SHEET_ROOT, "dark");
         await expect(darkEntry.getByText("WO-201").first()).toBeVisible({ timeout: 30_000 });
         const spanCell = darkEntry.locator('[data-slot="row"][data-row-id="WO-201"] [data-slot="cell"][data-key="spanMeters"]');
-        await spanCell.locator("[data-calculated-trigger]").click();
+        await spanCell.dblclick();
         await settled(page);
         await expect(page.locator("[data-calculated-popover]").last()).toBeVisible();
         await page.locator("[data-calculated-cancel]").last().click();
@@ -183,7 +214,10 @@ test("Record.column.calculated renders standalone, Dict each, and variant calcul
 
     const loadCell = cellOf(entry, "EQ-01", "loadLimitKg");
     await loadCell.scrollIntoViewIfNeeded();
-    await loadCell.locator("[data-calculated-trigger]").click();
+    await loadCell.click();
+    await settled(page);
+    await expect(page.locator("[data-calculated-popover]")).toHaveCount(0);
+    await loadCell.dblclick();
     await settled(page);
 
     const popover = page.locator("[data-calculated-popover]").last();
@@ -223,6 +257,16 @@ test("Calculated cell on mobile opens bottom cell editor with ZERO floating popo
     expect(formBox).not.toBeNull();
     expect(formBox!.x).toBeGreaterThanOrEqual(0);
     expect(formBox!.x + formBox!.width).toBeLessThanOrEqual(390);
+
+    // Output + Override bordered box must keep full unclipped height inside the scrolling mobile form.
+    const outBox = form.locator("[data-calculated-output-box]");
+    await outBox.scrollIntoViewIfNeeded();
+    await settled(page);
+    const outBoxRect = await outBox.boundingBox();
+    const ovInputRect = await form.locator('[data-calculated-override] input').boundingBox();
+    expect(outBoxRect).not.toBeNull();
+    expect(ovInputRect).not.toBeNull();
+    expect(ovInputRect!.y + ovInputRect!.height).toBeLessThanOrEqual(outBoxRect!.y + outBoxRect!.height);
 
     await form.locator('[data-field="feet"] input').fill("11");
     await form.locator('[data-field="inches"] input').fill("0");

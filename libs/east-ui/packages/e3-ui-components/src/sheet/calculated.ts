@@ -17,6 +17,9 @@
 
 import {
     BooleanType,
+    DateTimeType,
+    FloatType,
+    IntegerType,
     StringType,
     decodeBeast2For,
     encodeBeast2For,
@@ -31,6 +34,7 @@ import {
     type EastType,
     type StructType,
     type ValueTypeOf,
+    type option,
 } from "@elaraai/east";
 import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { Sheet } from "@elaraai/e3-ui/internal";
@@ -353,13 +357,84 @@ export function evaluateCalculated(
     }
 }
 
-/** Build `FieldForm` register option lookup for any `reference` input fields inside a calculated column. */
+/**
+ * Resolve a calculated column's optional override `FieldSpecValue`, hydrating
+ * a resolved unit (e.g. driver `uom`) onto numeric specs that carry no unit yet.
+ */
+export function resolveOverrideSpec(
+    kind: SheetCalculatedKindValue,
+    unit: string | undefined,
+): FieldSpecValue | undefined {
+    const spec = getSomeorUndefined(kind.overrideSpec);
+    if (spec === undefined) return undefined;
+    if (spec.editor.type === "number" && spec.editor.value.unit.type === "none" && unit !== undefined && unit !== "") {
+        return {
+            ...spec,
+            editor: variant("number", { ...spec.editor.value, unit: some(unit) }),
+        };
+    }
+    return spec;
+}
+
+/** Wrap a decoded override value of the column's output East type into a wire `SheetCellValue`. */
+function overrideValueToCell(outputType: EastType, value: unknown): SheetCellValue | undefined {
+    if (isTypeEqual(outputType, FloatType)) return variant("Float", value as number);
+    if (isTypeEqual(outputType, IntegerType)) return variant("Integer", value as bigint);
+    if (isTypeEqual(outputType, StringType)) return variant("String", value as string);
+    if (isTypeEqual(outputType, DateTimeType)) return variant("DateTime", value as Date);
+    if (isTypeEqual(outputType, BooleanType)) return variant("Boolean", value as boolean);
+    return undefined;
+}
+
+/** Outcome of validating a manual override value (or `undefined` when override is unset / disabled). */
+export type CalculatedOverrideEvalState =
+    | { state: "invalid"; reason: string }
+    | { state: "ok"; cell: SheetCellValue; formatted: string };
+
+/**
+ * Evaluate the optional manual override field: returns `undefined` when unset
+ * (so the formula output applies), `"invalid"` when a numeric override breaks
+ * its configured `min`/`max` bounds, or `"ok"` with the formatted override cell.
+ */
+export function evaluateCalculatedOverride(
+    kind: SheetCalculatedKindValue,
+    overrideOpt: option<unknown>,
+    words: Formatters,
+    unit: string | undefined,
+): CalculatedOverrideEvalState | undefined {
+    const spec = resolveOverrideSpec(kind, unit);
+    if (spec === undefined) return undefined;
+    const held = getSomeorUndefined(overrideOpt);
+    if (held === undefined) return undefined;
+    const breaches = fieldBreaches([spec], { override: overrideOpt });
+    if (breaches.length > 0) {
+        const first = breaches[0]!;
+        const boundText = fieldFormMessages.numberHelp({
+            min: first.side === "min" ? words.number(first.bound) : undefined,
+            max: first.side === "max" ? words.number(first.bound) : undefined,
+            unit: undefined,
+            step: undefined,
+        });
+        return { state: "invalid", reason: `${spec.label}: ${boundText}` };
+    }
+    const cell = overrideValueToCell(calculatedOutputPayloadType(kind), held);
+    if (cell === undefined) return undefined;
+    return {
+        state: "ok",
+        cell,
+        formatted: formatCalculatedCell(cell, kind, words, unit, true),
+    };
+}
+
+/** Build `FieldForm` register option lookup for any `reference` input or override fields inside a calculated column. */
 export function calculatedRegisterOptions(
     kind: SheetCalculatedKindValue,
     registers: SheetRegisterIndex,
 ): Record<string, FieldOption[]> | undefined {
     const out: Record<string, FieldOption[]> = {};
-    for (const spec of kind.specs) {
+    const overrideSpec = getSomeorUndefined(kind.overrideSpec);
+    const allSpecs = overrideSpec !== undefined ? [...kind.specs, overrideSpec] : kind.specs;
+    for (const spec of allSpecs) {
         if (spec.editor.type !== "reference") continue;
         const regName = spec.editor.value.of;
         if (regName in out) continue;

@@ -421,6 +421,7 @@ export {
     type SheetCalculatedFormula,
     type SheetCalculatedInitial,
     type SheetCalculatedPrint,
+    type SheetCalculatedOverride,
     type SheetCalculatedConfig,
     type SheetCalculatedNamespace,
 } from "./calculated.js";

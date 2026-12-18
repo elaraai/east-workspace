@@ -178,6 +178,33 @@ export type SheetCalculatedPrint<V extends EastType> =
     | Expr<FunctionType<[V], StringType>>;
 
 /**
+ * Optional manual override input shown directly beneath the calculated output
+ * preview:
+ * - `true`: renders an optional `FieldForm` input inferred automatically from
+ *   `V` (labelled `"Override"`, inheriting static/driver `unit` on numeric outputs).
+ * - A `Sheet.field.*` / `Record.field.*` hint type-checked against `V` (e.g.
+ *   `Sheet.field.number({ label: "Manual override", min: 0 })` or
+ *   `Sheet.field.date({ label: "Manual date", precision: "date" })`).
+ * - `{ label?, help?, hint? }`: customizes label and/or help line for any
+ *   output type (including `BooleanType`), with an optional typed `hint`.
+ *
+ * Not supported for `Sheet.Types.Link` outputs.
+ */
+export type SheetCalculatedOverride<V extends EastType> =
+    V extends SheetLinkType
+        ? false
+        : boolean | FieldHint<V> | {
+            /** Rejects mismatched `FieldHint` objects from sliding into the options arm. */
+            readonly [FIELD_HINT]?: never;
+            /** Label shown above the override input (defaults to "Override"). */
+            readonly label?: string;
+            /** Optional helper line shown beneath the override input. */
+            readonly help?: string;
+            /** Optional `Sheet.field.*` / `Record.field.*` hint type-checked against `V`. */
+            readonly hint?: FieldHint<V>;
+        };
+
+/**
  * Config for `Sheet.column.calculated` and `Record.column.calculated`.
  *
  * @typeParam R - The row type (a grouped sheet's line)
@@ -197,6 +224,8 @@ export interface SheetCalculatedConfig<
     calculate: SheetCalculatedFormula<SheetCalculatedInputStructOf<NoInfer<Items>>, SheetContextOf<R, D>, NoInfer<V>, R, D>;
     /** Optional initial input seed when opening the editor; when omitted, inputs start empty. */
     initial?: SheetCalculatedInitial<SheetCalculatedInputStructOf<NoInfer<Items>>, SheetContextOf<R, D>, NoInfer<V>, R, D>;
+    /** Optional manual override input of type `Option<V>` shown beneath the calculated preview; when filled, commits in place of the formula output. */
+    override?: SheetCalculatedOverride<NoInfer<V>>;
     /** Heading shown above the read-only calculated result preview (defaults to "Calculated value"). */
     outputLabel?: SubtypeExprOrValue<StringType>;
     /** Primary commit button label (defaults to "Apply"). */
@@ -216,6 +245,7 @@ export interface SheetAnyCalculatedConfig extends Omit<SheetColumnBaseConfig<Str
     inputs?: readonly unknown[];
     calculate?: unknown;
     initial?: unknown;
+    override?: unknown;
     outputLabel?: SubtypeExprOrValue<StringType>;
     actionLabel?: SubtypeExprOrValue<StringType>;
     unit?: SubtypeExprOrValue<StringType>;
@@ -428,6 +458,8 @@ export interface SheetCalculatedMeta {
     cellTag: "Float" | "Integer" | "String" | "DateTime" | "Boolean" | "Link";
     /** Resolved `FieldForm` specs for `inputType`. */
     specs: FieldSpecValue[];
+    /** Optional `FieldForm` spec for manual override (`OptionType(outputType)`). */
+    overrideSpec?: FieldSpecValue;
     /** Ordered validated items (fields, notes, read-only readouts). */
     items: readonly SheetCalculatedDescribedItem[];
     /** Registers referenced by any `Sheet.field.reference` input hint (checked in `root.ts`). */
@@ -557,6 +589,77 @@ export function describeCalculated(
         }
     }
 
+    // Resolve optional manual override spec (`OptionType(outputType)`).
+    let overrideSpec: FieldSpecValue | undefined;
+    if (cfg.override !== undefined && cfg.override !== false) {
+        if (tag === "Link") {
+            throw new Error(`${where} \`override\` is not supported for Link output columns — manual override supports Float, Integer, String, DateTime, and Boolean outputs`);
+        }
+        let overrideHint: unknown;
+        let overrideLabel: string | undefined;
+        let overrideHelp: string | undefined;
+        if (cfg.override === true) {
+            // Automatic editor derived directly from `OptionType(outputType)`.
+        } else if (typeof cfg.override === "object" && cfg.override !== null && FIELD_HINT in cfg.override) {
+            overrideHint = cfg.override;
+        } else if (typeof cfg.override === "object" && cfg.override !== null && !Array.isArray(cfg.override)) {
+            const opts = cfg.override as { readonly label?: unknown; readonly help?: unknown; readonly hint?: unknown };
+            if (opts.label !== undefined && typeof opts.label !== "string") {
+                throw new Error(`${where} \`override.label\` must be a string`);
+            }
+            if (opts.help !== undefined && typeof opts.help !== "string") {
+                throw new Error(`${where} \`override.help\` must be a string`);
+            }
+            overrideLabel = opts.label as string | undefined;
+            overrideHelp = opts.help as string | undefined;
+            overrideHint = opts.hint;
+        } else {
+            throw new Error(`${where} \`override\` must be a boolean, a Sheet.field.* hint, or { label?, help?, hint? }`);
+        }
+
+        const taggedHint = typeof overrideHint === "object" && overrideHint !== null
+            ? overrideHint as { readonly [FIELD_HINT]?: string }
+            : undefined;
+        if (taggedHint !== undefined && (taggedHint[FIELD_HINT] === "hidden" || taggedHint[FIELD_HINT] === "readonly")) {
+            throw new Error(`${where} \`override\` uses \`${taggedHint[FIELD_HINT]}\` — an override field must be editable`);
+        }
+
+        let resolved: FieldSpecValue[];
+        try {
+            const overrideStruct = StructType({ override: OptionType(outputType) }) as unknown as StructType;
+            resolved = fieldSpecs(
+                overrideStruct,
+                (overrideHint !== undefined ? { override: overrideHint } : {}) as FieldHints<Record<string, EastType>>,
+            );
+        } catch (err) {
+            throw new Error(`${where} \`override\` hint invalid — ${(err as Error).message}`);
+        }
+        let spec = resolved[0]!;
+        if (overrideLabel !== undefined || overrideHelp !== undefined) {
+            spec = {
+                ...spec,
+                ...(overrideLabel !== undefined ? { label: overrideLabel } : {}),
+                ...(overrideHelp !== undefined ? { help: some(overrideHelp) } : {}),
+            };
+        }
+        // Inherit a literal static `unit` on numeric override specs unless the hint already specified one.
+        if (
+            spec.editor.type === "number"
+            && spec.editor.value.unit.type === "none"
+            && typeof cfg.unit === "string"
+            && cfg.unit !== ""
+        ) {
+            spec = {
+                ...spec,
+                editor: variant("number", { ...spec.editor.value, unit: some(cfg.unit) }),
+            };
+        }
+        if (spec.editor.type === "reference") {
+            referencedRegisters.push({ field: "override", register: spec.editor.value.of });
+        }
+        overrideSpec = spec;
+    }
+
     // Validate optional `print` formatter (`V → String`).
     let printFn: ExprType<FunctionType<[EastType], StringType>> | undefined;
     if (cfg.print !== undefined) {
@@ -582,6 +685,7 @@ export function describeCalculated(
         outputType,
         cellTag: tag as SheetCalculatedMeta["cellTag"],
         specs,
+        ...(overrideSpec !== undefined ? { overrideSpec } : {}),
         items,
         referencedRegisters,
         ...(printFn !== undefined ? { printFn } : {}),
@@ -649,7 +753,7 @@ export function buildCalculatedKind(
 ): ExprType<SheetCalculatedKindType> {
     const calcMeta = meta.calculated!;
     const cfg = meta.config as unknown as SheetAnyCalculatedConfig;
-    const { inputType, outputType, cellTag, specs, items, printFn } = calcMeta;
+    const { inputType, outputType, cellTag, specs, overrideSpec, items, printFn } = calcMeta;
 
     // 1. Compile `calculate` → FunctionType([BlobType, SheetContextType], SheetCalculatedResultType).
     let rawCalcFn: ExprType<EastType>;
@@ -874,6 +978,9 @@ export function buildCalculatedKind(
         outputType:      toEastTypeValue(outputType),
         specs:           East.value(specs as unknown as SubtypeExprOrValue<ArrayType<typeof FieldSpecType>>, ArrayType(FieldSpecType)),
         items:           East.value(wireItems, ArrayType(SheetCalculatedItemType)),
+        overrideSpec:    overrideSpec !== undefined
+            ? East.value(some(overrideSpec as unknown as SubtypeExprOrValue<typeof FieldSpecType>), OptionType(FieldSpecType))
+            : East.value(none, OptionType(FieldSpecType)),
         outputLabel:     cfg.outputLabel !== undefined ? some(cfg.outputLabel) : none,
         actionLabel:     cfg.actionLabel !== undefined ? some(cfg.actionLabel) : none,
         unit:            cfg.unit !== undefined ? some(cfg.unit) : none,

@@ -690,6 +690,7 @@ export {
     type SheetCalculatedFormula,
     type SheetCalculatedInitial,
     type SheetCalculatedPrint,
+    type SheetCalculatedOverride,
     type SheetCalculatedConfig,
     type SheetCalculatedNamespace,
     type RecordTitleConfig,

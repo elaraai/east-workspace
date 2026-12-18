@@ -480,6 +480,10 @@ export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
     calculatedCalculate: () => string;
     /** Details inspector button label for a calculated cell with an existing value. */
     calculatedRecalculate: () => string;
+    /** Subline shown under the output preview when a manual override replaces a valid calculated value. */
+    calculatedOverrideReplaces: (p: { value: string }) => string;
+    /** Subline shown under the output preview when a manual override is active while formula inputs are empty or invalid. */
+    calculatedOverrideActive: () => string;
 
     // ── Links (B§4) ────────────────────────────────────────────────────────
     /** An empty live half's label. */
@@ -1250,6 +1254,8 @@ export const sheetMessages: SheetMessages = {
     calculatedInvalidDefault: () => "Invalid inputs",
     calculatedCalculate: () => "Calculate",
     calculatedRecalculate: () => "Recalculate",
+    calculatedOverrideReplaces: ({ value }) => `Overrides calculated ${value}`,
+    calculatedOverrideActive: () => "Manual override",
     actionBarBack: () => "Back to the actions",
     actionBarMore: () => "More…",
     actionBarClose: () => "Close action bar",

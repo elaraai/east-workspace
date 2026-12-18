@@ -28,6 +28,8 @@ import {
     type RefObject,
 } from "react";
 import { Box, chakra, useRecipe } from "@chakra-ui/react";
+import { none, type option } from "@elaraai/east";
+import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { BannerView, FieldForm, SliceEditPopover, getSomeorUndefined } from "@elaraai/east-ui-components";
 import { optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import { FIRST_CONTROL, setAt } from "../actions/form-check.js";
@@ -37,7 +39,9 @@ import {
     calculatedRegisterOptions,
     evaluateCalculated,
     evaluateCalculatedContext,
+    evaluateCalculatedOverride,
     formatCalculatedCell,
+    resolveOverrideSpec,
     seedCalculatedInputs,
     type SheetCalculatedKindValue,
 } from "../calculated.js";
@@ -105,6 +109,17 @@ function useCalculatedController({
     const inputsRef = useRef(inputs);
     inputsRef.current = inputs;
 
+    // Optional manual override value (`Option<V>`, initially unset so the formula governs until filled).
+    const overrideSpec = useMemo(() => resolveOverrideSpec(kind, unit), [kind, unit]);
+    const overrideSpecs = useMemo<readonly FieldSpecValue[] | undefined>(
+        () => (overrideSpec !== undefined ? [overrideSpec] : undefined),
+        [overrideSpec],
+    );
+    const [overrideValue, setOverrideValue] = useState<option<unknown>>(none);
+    const overrideRef = useRef<option<unknown>>(overrideValue);
+    overrideRef.current = overrideValue;
+    const overrideFormValue = useMemo(() => ({ override: overrideValue }), [overrideValue]);
+
     // Evaluate dynamic notes and read-only row/context values once per wire context change.
     const contextTexts = useMemo(() => evaluateCalculatedContext(kind, wireCtx), [kind, wireCtx]);
 
@@ -125,16 +140,36 @@ function useCalculatedController({
         setInputs(updated);
     }, [optVariants]);
 
-    // Synchronously compute live output on every input or context change.
+    const handleOverrideChange = useCallback((_path: readonly string[], next: unknown) => {
+        const opt = (next ?? none) as option<unknown>;
+        overrideRef.current = opt;
+        setOverrideValue(opt);
+    }, []);
+
+    // Synchronously compute live formula output and optional override on every change.
     const evalState = useMemo(
         () => evaluateCalculated(kind, inputs, wireCtx, words, unit),
         [kind, inputs, wireCtx, words, unit],
     );
+    const overrideState = useMemo(
+        () => evaluateCalculatedOverride(kind, overrideValue, words, unit),
+        [kind, overrideValue, words, unit],
+    );
 
-    const canApply = writable && evalState.state === "ok";
+    const effectiveState: "ok" | "empty" | "invalid" = overrideState !== undefined
+        ? overrideState.state
+        : evalState.state;
+    const overridden = overrideState?.state === "ok";
+    const canApply = writable && effectiveState === "ok";
     const applyRef = useRef<() => void>(() => {});
     const applyNow = useCallback(() => {
         if (!writable) return;
+        const latestOverride = evaluateCalculatedOverride(kind, overrideRef.current, words, unit);
+        if (latestOverride !== undefined) {
+            if (latestOverride.state !== "ok") return;
+            onApply(latestOverride.cell);
+            return;
+        }
         const latest = evaluateCalculated(kind, inputsRef.current, wireCtx, words, unit);
         if (latest.state !== "ok") return;
         onApply(latest.cell);
@@ -167,12 +202,19 @@ function useCalculatedController({
     const outputLabel = getSomeorUndefined(kind.outputLabel) ?? m.calculatedOutputLabel();
     const actionLabel = getSomeorUndefined(kind.actionLabel) ?? m.calculatedApply();
 
-    const outputStatus: "change" | "neutral" | "error" = evalState.state === "ok" ? "change" : evalState.state === "empty" ? "neutral" : "error";
-    const outputTitle = evalState.state === "ok"
-        ? evalState.formatted
-        : evalState.state === "empty"
-            ? (evalState.missingLabels.length > 0 ? m.calculatedNeeds({ fields: evalState.missingLabels }) : m.calculatedMissingInputs())
-            : (evalState.reason !== "" ? evalState.reason : m.calculatedInvalidDefault());
+    const outputStatus: "change" | "neutral" | "error" = effectiveState === "ok" ? "change" : effectiveState === "empty" ? "neutral" : "error";
+    const outputTitle = overrideState !== undefined
+        ? (overrideState.state === "ok"
+            ? overrideState.formatted
+            : (overrideState.reason !== "" ? overrideState.reason : m.calculatedInvalidDefault()))
+        : evalState.state === "ok"
+            ? evalState.formatted
+            : evalState.state === "empty"
+                ? (evalState.missingLabels.length > 0 ? m.calculatedNeeds({ fields: evalState.missingLabels }) : m.calculatedMissingInputs())
+                : (evalState.reason !== "" ? evalState.reason : m.calculatedInvalidDefault());
+    const outputDescription = overrideState?.state === "ok"
+        ? (evalState.state === "ok" ? m.calculatedOverrideReplaces({ value: evalState.formatted }) : m.calculatedOverrideActive())
+        : undefined;
 
     return {
         m,
@@ -182,7 +224,11 @@ function useCalculatedController({
         formValue,
         contextTexts,
         handleFieldChange,
-        evalState,
+        overrideSpecs,
+        overrideFormValue,
+        handleOverrideChange,
+        effectiveState,
+        overridden,
         canApply,
         applyNow,
         handleKeyDownCapture,
@@ -191,10 +237,11 @@ function useCalculatedController({
         actionLabel,
         outputStatus,
         outputTitle,
+        outputDescription,
     };
 }
 
-/** Shared body: interleaved East UI `FieldForm` runs (editable + read-only fields), `BannerView` notes, and `BannerView` output preview. */
+/** Shared body: interleaved East UI `FieldForm` runs (editable + read-only fields), `BannerView` notes, and `BannerView` output preview (with optional unified Override input). */
 function CalculatedBody({
     styles,
     bodyRef,
@@ -203,11 +250,16 @@ function CalculatedBody({
     registerOptions,
     contextTexts,
     writable,
-    evalState,
+    effectiveState,
+    overridden,
     outputLabel,
     outputStatus,
     outputTitle,
+    outputDescription,
+    overrideSpecs,
+    overrideFormValue,
     onFieldChange,
+    onOverrideChange,
     onKeyDownCapture,
 }: {
     styles: Styles;
@@ -217,13 +269,19 @@ function CalculatedBody({
     registerOptions: ReturnType<typeof calculatedRegisterOptions>;
     contextTexts: readonly (string | undefined)[];
     writable: boolean;
-    evalState: ReturnType<typeof evaluateCalculated>;
+    effectiveState: "ok" | "empty" | "invalid";
+    overridden: boolean;
     outputLabel: string;
     outputStatus: "change" | "neutral" | "error";
     outputTitle: string;
+    outputDescription: string | undefined;
+    overrideSpecs: readonly FieldSpecValue[] | undefined;
+    overrideFormValue: Record<string, unknown>;
     onFieldChange: (path: readonly string[], next: unknown) => void;
+    onOverrideChange: (path: readonly string[], next: unknown) => void;
     onKeyDownCapture: (event: KeyboardEvent<HTMLDivElement>) => void;
 }) {
+    const outputTone = outputStatus === "change" ? "change" : outputStatus === "error" ? "error" : "partial";
     return (
         <Box
             ref={bodyRef}
@@ -261,14 +319,47 @@ function CalculatedBody({
                 );
             })}
 
-            <Box data-calculated-output="" data-state={evalState.state}>
-                <BannerView
-                    status={outputStatus}
-                    live={evalState.state === "invalid"}
-                    word={outputLabel}
-                    title={outputTitle}
-                />
-            </Box>
+            {overrideSpecs !== undefined ? (
+                <Box
+                    css={styles.calculatedOutputBox}
+                    data-slot="calculatedOutputBox"
+                    data-calculated-output-box=""
+                    data-calculated-output=""
+                    data-state={effectiveState}
+                    data-overridden={overridden ? "" : undefined}
+                    data-tone={outputTone}
+                >
+                    <BannerView
+                        status={outputStatus}
+                        live={effectiveState === "invalid"}
+                        word={outputLabel}
+                        title={outputTitle}
+                        description={outputDescription}
+                    />
+                    <Box css={styles.calculatedOverride} data-slot="calculatedOverride" data-calculated-override="">
+                        <FieldForm
+                            specs={overrideSpecs}
+                            value={overrideFormValue}
+                            options={registerOptions}
+                            onChange={onOverrideChange}
+                            takesUnset
+                            blankNumbers
+                            live
+                            readOnly={!writable}
+                            breaches="error"
+                        />
+                    </Box>
+                </Box>
+            ) : (
+                <Box data-calculated-output="" data-state={effectiveState}>
+                    <BannerView
+                        status={outputStatus}
+                        live={effectiveState === "invalid"}
+                        word={outputLabel}
+                        title={outputTitle}
+                    />
+                </Box>
+            )}
         </Box>
     );
 }
@@ -397,11 +488,16 @@ export const CalculatedPopover = memo(function CalculatedPopover({
                     registerOptions={ctrl.registerOptions}
                     contextTexts={ctrl.contextTexts}
                     writable={writable}
-                    evalState={ctrl.evalState}
+                    effectiveState={ctrl.effectiveState}
+                    overridden={ctrl.overridden}
                     outputLabel={ctrl.outputLabel}
                     outputStatus={ctrl.outputStatus}
                     outputTitle={ctrl.outputTitle}
+                    outputDescription={ctrl.outputDescription}
+                    overrideSpecs={ctrl.overrideSpecs}
+                    overrideFormValue={ctrl.overrideFormValue}
                     onFieldChange={ctrl.handleFieldChange}
+                    onOverrideChange={ctrl.handleOverrideChange}
                     onKeyDownCapture={ctrl.handleKeyDownCapture}
                 />
             </Box>
@@ -469,11 +565,16 @@ export const CalculatedForm = memo(function CalculatedForm({
                 registerOptions={ctrl.registerOptions}
                 contextTexts={ctrl.contextTexts}
                 writable={writable}
-                evalState={ctrl.evalState}
+                effectiveState={ctrl.effectiveState}
+                overridden={ctrl.overridden}
                 outputLabel={ctrl.outputLabel}
                 outputStatus={ctrl.outputStatus}
                 outputTitle={ctrl.outputTitle}
+                outputDescription={ctrl.outputDescription}
+                overrideSpecs={ctrl.overrideSpecs}
+                overrideFormValue={ctrl.overrideFormValue}
                 onFieldChange={ctrl.handleFieldChange}
+                onOverrideChange={ctrl.handleOverrideChange}
                 onKeyDownCapture={ctrl.handleKeyDownCapture}
             />
 

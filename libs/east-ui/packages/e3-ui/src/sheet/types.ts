@@ -1102,6 +1102,7 @@ export type SheetCalculatedItemType = typeof SheetCalculatedItemType;
  * @property outputType - Target cell value East type `V`
  * @property specs - Resolved `FieldForm` specs for the input struct
  * @property items - Ordered form items (fields, notes, and read-only context readouts)
+ * @property overrideSpec - Optional `FieldForm` spec for manual override of type `Option<V>` (`none` when override is disabled)
  * @property outputLabel - Heading above the read-only calculated preview well (`none` ⇒ localized default)
  * @property actionLabel - Primary commit button label (`none` ⇒ localized default "Apply")
  * @property unit - Static unit suffix printed after Float/Integer outputs
@@ -1117,6 +1118,7 @@ export const SheetCalculatedKindType = StructType({
     outputType:      EastTypeType,
     specs:           ArrayType(FieldSpecType),
     items:           ArrayType(SheetCalculatedItemType),
+    overrideSpec:    OptionType(FieldSpecType),
     outputLabel:     OptionType(StringType),
     actionLabel:     OptionType(StringType),
     unit:            OptionType(StringType),

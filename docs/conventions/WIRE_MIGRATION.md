@@ -2695,3 +2695,13 @@ Each wire changed under this rule, with the kind it is.
   collections and writes them as the Writer does, under the manifests and
   segments already stored: no stored form changes, so no repository upgrade
   step ships.
+- **e3-ui's `SheetCalculatedKindType` gains `overrideSpec`** — package-borne.
+  `SheetCalculatedKindType` gains `overrideSpec: Option<FieldSpecType>` after
+  `items`, carrying the optional `FieldForm` spec for a manual override input of
+  type `Option<V>` rendered inside the calculated cell's output card (`none`
+  when `override` is not configured). Because `SheetCalculatedKindType` travels
+  in `SheetColumnKindType.calculated` and `SheetVariantSubcellType.calculated`
+  inside UI task payloads, a UI value encoded under either type does not decode
+  under the other: packages are re-exported, and the dataflow computes each UI
+  task's output again under the new type. A UI task's output is not stored
+  state, so no repository upgrade step ships with it.

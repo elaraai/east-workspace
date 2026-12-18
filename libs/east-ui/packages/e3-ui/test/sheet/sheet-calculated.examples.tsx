@@ -254,6 +254,12 @@ export const sheetCalculated = example({
                                 format: Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }),
                                 outputLabel: "Metric length",
                                 actionLabel: "Apply length",
+                                override: Sheet.field.number({
+                                    label: "Override length",
+                                    unit: "m",
+                                    min: 0.01,
+                                    help: "Enter meters directly to bypass imperial conversion",
+                                }),
                                 inputs: [
                                     Sheet.calculated.note("Convert imperial specification dimensions into metric meters."),
                                     Sheet.calculated.field("feet", IntegerType, Sheet.field.number({ label: "Feet", unit: "ft", min: 0n })),
@@ -277,6 +283,10 @@ export const sheetCalculated = example({
                                 width: "132px",
                                 outputLabel: "Estimated ship date",
                                 actionLabel: "Apply date",
+                                override: Sheet.field.date({
+                                    label: "Override ship date",
+                                    precision: "date",
+                                }),
                                 inputs: [
                                     Sheet.calculated.note("Compute a target ship date from mixed East input types (date, radio variant, integer, checkbox, optional text)."),
                                     Sheet.calculated.field("startDate", DateTimeType, Sheet.field.date({ label: "Start date", precision: "date" })),
@@ -324,6 +334,7 @@ export const sheetCalculated = example({
                                 format: Format.Number({ minimumFractionDigits: 1n, maximumFractionDigits: 1n }),
                                 outputLabel: "Scheduled run time",
                                 actionLabel: "Apply hours",
+                                override: true,
                                 inputs: [
                                     Sheet.calculated.note(
                                         "Target quantity and efficiency reflect the row's current draft, plus 0.25h standard shift allowance.",
@@ -402,6 +413,7 @@ export const sheetCalculated = example({
                                             format: Format.Number({ minimumFractionDigits: 2n, maximumFractionDigits: 2n }),
                                             outputLabel: "Converted USD",
                                             actionLabel: "Apply USD",
+                                            override: true,
                                             inputs: [
                                                 Sheet.calculated.note("Convert a supplier quote from foreign currency using current FX rates."),
                                                 Sheet.calculated.field("currency", StringType, Sheet.field.reference({ of: "currencies", label: "Currency" })),

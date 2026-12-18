@@ -178,11 +178,9 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         // its value, as wide as a finger's press.
         const at = e.target instanceof Element ? e.target.closest("[data-step-value]") : null;
         const value = phoneFrame || (at !== null && e.currentTarget.contains(at));
-        // A press on a part of a cell that composes itself (east-workspace#1955) — a variant's case/value, or a calculated cell.
-        const partEl = e.target instanceof Element ? e.target.closest("[data-variant-zone], [data-calculated-trigger]") : null;
-        const partAttr = partEl !== null && e.currentTarget.contains(partEl)
-            ? (partEl.hasAttribute("data-calculated-trigger") ? "value" : partEl.getAttribute("data-variant-zone"))
-            : null;
+        // A press on a part of a cell that composes itself (east-workspace#1955) — a variant's case or value.
+        const partEl = e.target instanceof Element ? e.target.closest("[data-variant-zone]") : null;
+        const partAttr = partEl !== null && e.currentTarget.contains(partEl) ? partEl.getAttribute("data-variant-zone") : null;
         const part = partAttr === "tag" || partAttr === "value" ? partAttr : undefined;
         dispatch({ t: "cell.down", r, c, shift: e.shiftKey, click: e.detail <= 1, value, part });
     }, [dispatch, phoneFrame, ringGesture, setBarClosedAt]);

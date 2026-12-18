@@ -53,19 +53,29 @@ describe("Record — calculated columns (`Record.column.calculated`)", () => {
         expect(cellOf(c, "EQ-04", "calibration").textContent).toContain("Std");
     });
 
-    test("computes and applies standalone Record calculated cell and Dict `each` cell with row context", async () => {
+    test("single-click selects Record calculated cells without opening; double-click opens standalone & Dict `each` calculators with optional override", async () => {
         const { container: c } = await h.mount(ex.recordCalculated, { storageKey: "record-calc-edit" });
         await settle();
 
-        // 1. Standalone loadLimitKg on EQ-01: 5000 lb / 2 = 1134.0 kg.
-        const loadTrigger = cellOf(c, "EQ-01", "loadLimitKg").querySelector<HTMLElement>("[data-calculated-trigger]")!;
+        // Single-click selects loadLimitKg WITHOUT opening a popover.
+        const loadCell = cellOf(c, "EQ-01", "loadLimitKg");
         await act(async () => {
-            fireEvent.mouseDown(loadTrigger, { button: 0 });
+            fireEvent.mouseDown(loadCell, { button: 0 });
+            fireEvent.mouseUp(loadCell, { button: 0 });
+        });
+        await settle();
+        expect(loadCell.getAttribute("aria-selected")).toBe("true");
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+
+        // 1. Double-click standalone loadLimitKg on EQ-01: 5000 lb / 2 = 1134.0 kg.
+        await act(async () => {
+            fireEvent.dblClick(loadCell);
         });
         await settle();
 
         const popover = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
         expect(popover).toBeTruthy();
+        expect(popover.querySelector("[data-calculated-override]")).toBeTruthy();
         await setInputValue(popover.querySelector<HTMLInputElement>('[data-field="grossLbs"] input')!, "5000");
         await setInputValue(popover.querySelector<HTMLInputElement>('[data-field="safetyFactor"] input')!, "2");
         expect(popover.querySelector<HTMLElement>("[data-calculated-output]")?.textContent).toContain("1,134.0");
@@ -76,10 +86,17 @@ describe("Record — calculated columns (`Record.column.calculated`)", () => {
         await settle();
         expect(cellOf(c, "EQ-01", "loadLimitKg").textContent).toContain("1,134.0");
 
-        // 2. Dict `each` shiftBudgets:night on EQ-02 (empty initially, ratedPowerKw=62): 62 * 6 * 0.8 = 297.6 kWh.
-        const nightTrigger = cellOf(c, "EQ-02", "shiftBudgets:night").querySelector<HTMLElement>("[data-calculated-trigger]")!;
+        // 2. Dict `each` shiftBudgets:night on EQ-02 (empty initially, ratedPowerKw=62): single-click selects, double-click opens; override commits directly without filling formula inputs.
+        const nightCell = cellOf(c, "EQ-02", "shiftBudgets:night");
         await act(async () => {
-            fireEvent.mouseDown(nightTrigger, { button: 0 });
+            fireEvent.mouseDown(nightCell, { button: 0 });
+            fireEvent.mouseUp(nightCell, { button: 0 });
+        });
+        await settle();
+        expect(document.querySelector("[data-calculated-popover]")).toBeNull();
+
+        await act(async () => {
+            fireEvent.dblClick(nightCell);
         });
         await settle();
 
@@ -89,11 +106,16 @@ describe("Record — calculated columns (`Record.column.calculated`)", () => {
         await setInputValue(pop2.querySelector<HTMLInputElement>('[data-field="loadPct"] input')!, "80");
         expect(pop2.querySelector<HTMLElement>("[data-calculated-output]")?.textContent).toContain("297.6");
 
+        // Override the calculated 297.6 kWh with 350.0 kWh.
+        await setInputValue(pop2.querySelector<HTMLInputElement>('[data-calculated-override] [data-field="override"] input')!, "350");
+        expect(pop2.querySelector<HTMLElement>("[data-calculated-output]")?.textContent).toContain("350.0");
+        expect(pop2.querySelector<HTMLElement>("[data-calculated-output]")?.textContent).toContain("Overrides calculated");
+
         await act(async () => {
             fireEvent.click(pop2.querySelector<HTMLButtonElement>("[data-calculated-apply]")!);
         });
         await settle();
-        expect(cellOf(c, "EQ-02", "shiftBudgets:night").textContent).toContain("297.6");
+        expect(cellOf(c, "EQ-02", "shiftBudgets:night").textContent).toContain("350.0");
     });
 
     test("variant derived calculated subcell validates negative output and applies valid offset", async () => {
@@ -107,6 +129,8 @@ describe("Record — calculated columns (`Record.column.calculated`)", () => {
         await settle();
 
         const popover = document.querySelector<HTMLElement>("[data-calculated-popover]")!;
+        // Calibration derived subcell has no `override` configured -> renders single banner without override box.
+        expect(popover.querySelector("[data-calculated-override]")).toBeNull();
         const applyBtn = popover.querySelector<HTMLButtonElement>("[data-calculated-apply]")!;
 
         // Negative resulting offset -> invalid & disabled Apply.
