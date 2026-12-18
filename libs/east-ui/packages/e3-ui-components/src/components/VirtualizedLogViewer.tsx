@@ -9,6 +9,11 @@
  * through them, and Copy. The view follows the log's end while it is there,
  * and says when new lines arrive while it is not.
  *
+ * The view is dark in both colour modes: its root is Chakra's `Theme` with
+ * `appearance="dark"`, so its recipe's colours and the band's controls (the
+ * tabs, the search box, the buttons) read their dark values in a light page
+ * and in a dark one alike, and its scroll bar is the dark one.
+ *
  * A host that draws the view's controls in its own header (#1209) passes
  * `toolbar={false}`, so the view draws no band and the log fills it edge to
  * edge; controls the search with `search`; hears the matches with
@@ -20,7 +25,7 @@
 
 import { useRef, useMemo, useEffect, useState, useCallback, useImperativeHandle, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Box, Text, IconButton, Tabs, type UseTabsReturn, Input, Badge, chakra, useSlotRecipe, type SystemStyleObject } from '@chakra-ui/react';
+import { Box, Text, IconButton, Tabs, type UseTabsReturn, Input, Badge, Theme, chakra, useSlotRecipe, type SystemStyleObject } from '@chakra-ui/react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faCopy, faCheck, faChevronUp, faChevronDown, faArrowDown } from '@fortawesome/free-solid-svg-icons';
 import type { LogViewerControls } from './preview-controls.js';
@@ -300,7 +305,10 @@ export function VirtualizedLogViewer({
     const bare = !toolbar;
 
     return (
-        <Box css={styles['root']} {...(bare && { 'data-bare': '' })}>
+        // The dark theme, whatever the page's mode: the card is dark in both.
+        // It keeps the page's own palette, and takes no fill of its own: the
+        // band and the surface paint the card.
+        <Theme appearance="dark" hasBackground={false} colorPalette="brand" css={styles['root']} {...(bare && { 'data-bare': '' })}>
             {toolbar && (
                 <Box css={styles['band']}>
                     <Tabs.RootProvider value={tabs} size="sm" variant="line">
@@ -427,6 +435,6 @@ export function VirtualizedLogViewer({
                     </Box>
                 )}
             </Box>
-        </Box>
+        </Theme>
     );
 }
