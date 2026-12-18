@@ -114,6 +114,38 @@ describe("the log view's band (#1209)", () => {
     });
 });
 
+describe("the log view's colours", () => {
+    test("are the dark theme's in a light page and a dark one: its root forces the theme, with its band or bare", () => {
+        logs.stdout = "one";
+        const { container, rerenderWith } = renderLogs();
+        const themed = container.querySelector(".chakra-theme.dark")!;
+        expect([
+            themed.contains(screen.getByRole("tab", { name: "stdout" })),
+            themed.contains(screen.getByPlaceholderText("Search...")),
+            themed.contains(screen.getByLabelText("Copy logs")),
+            themed.contains(screen.getByText("one")),
+        ]).toEqual([true, true, true, true]);
+
+        rerenderWith({ toolbar: false });
+        const bare = container.querySelector(".chakra-theme.dark[data-bare]")!;
+        expect(bare.contains(screen.getByText("one"))).toBe(true);
+    });
+
+    test("name no colour that turns light in a dark page", () => {
+        // `bg.inverse` / `fg.inverse` are dark in a light page and light in a
+        // dark one. On a card that is dark in both they drew a white band in
+        // a dark page, and the log's text in its surface's own colour.
+        const recipe = system.getSlotRecipe("logViewer") as { base: Record<string, Record<string, unknown>> };
+        expect(JSON.stringify(recipe.base)).not.toMatch(/inverse|inverted/);
+        expect([
+            recipe.base["band"]!["background"],
+            recipe.base["searchInput"]!["background"],
+            recipe.base["surface"]!["color"],
+            recipe.base["gutter"]!["color"],
+        ]).toEqual(["bg.canvas", "bg.surface", "fg", "fg.subtle"]);
+    });
+});
+
 describe("the log's search (#1209)", () => {
     test("a search the host controls marks its matches in any case, the view drawing no box, count or chevrons, and the host is told the matches", () => {
         logs.stdout = "Error one\nfine\nerror two ERROR";

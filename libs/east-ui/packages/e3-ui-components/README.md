@@ -256,6 +256,9 @@ value's `DatasetPreview`.
 A log, its lines virtualized, under a band holding the stdout/stderr tabs, a
 search that marks its matches and steps through them, and Copy. It follows the
 log's end while it is there, and says when new lines arrive while it is not.
+The view is dark in a light page and in a dark one: it draws itself in the dark
+theme, so its band, its controls and the log's text keep their contrast in
+either colour mode.
 
 ```tsx
 import { useTabs } from '@chakra-ui/react';
