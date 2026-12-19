@@ -71,6 +71,7 @@ import {
 } from './records.js';
 import {
   mergeSummaryManifests,
+  primarySplice,
   reconcileSummaryMerged,
   splicePrimaryManifest,
   splitFlatManifestBySource,
@@ -949,5 +950,134 @@ describe('composite records core', () => {
       [variant('plan', 'p-2'), planRow],
     ], keyCmp);
     assert.ok(equalFor(TableType)(value, expected), 'the record holds both writers\' rows');
+  });
+
+  it('names a spliced primary without storing it: a Save stores it in its commit\'s batch, before the ref, and a draft as it answers', async () => {
+    // Two sources that hold rows: spliced, they are a manifest neither source's is
+    const batchJobs = e3.recordComposite('batch_jobs', JobRow, {
+      sources: (source) => ({
+        erp: source.load(StringType, ArrayType(DeliveryRow), () => {}),
+        own: source.mutations(StringType),
+        plan: source.mutations(StringType),
+      }),
+      initial: {
+        own: new Map([['j-1', job('open', 4n, 0)]]),
+        plan: new Map([['p-1', job('open', 2n, 0)]]),
+      },
+      indexes: (index) => ({ by_status: index.on(['status']) }),
+      mutations: (mutation, { state, edit }) => ({
+        patch: mutation.patch(),
+        add: mutation.edit(East.function([state, StringType, IntegerType, edit], NullType, ($, _s, id, hours, emit) => {
+          $(emit.set(variant('own', id), { status: 'open', hours, start: some(DAY_0), end: some(DAY_0_END) }));
+        })),
+      }),
+    });
+    const zip = join(tempDir, 'composite-batch.zip');
+    await e3.export(e3.package('composite_batch', '1.0.0', batchJobs), zip);
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'ws-batch');
+    await workspaceDeploy(storage, repo, 'ws-batch', 'composite_batch', '1.0.0', { runner });
+
+    const TableType = batchJobs.type;
+    const keyCmp = compareFor(batchJobs.type.key);
+    const ref0 = await storage.datasets.read(repo, 'ws-batch', 'records/batch_jobs');
+    assert.ok(ref0?.type === 'value');
+    const state0 = await readRecordState(storage, repo, ref0.value.hash);
+    assert.ok(state0.kind === 'composite');
+
+    // A splice named and not stored: its one object, written, is the manifest
+    // splicePrimaryManifest stores
+    const ownMoved = await datasetWrite(storage, repo, new SortedMap([[variant('own', 'named-only'), job('open', 9n, 1)]], keyCmp), TableType);
+    const movedSources = new Map([...state0.sources, ['own', ownMoved]]);
+    const splice = await primarySplice(storage, repo, movedSources, toEastTypeValue(TableType));
+    assert.deepEqual(splice.objects.map((object) => object.hash), [splice.hash], 'a source holds a segment: the manifest alone');
+    assert.deepEqual(await storage.objects.touch(repo, [splice.hash]), [false], 'named, and not stored');
+    assert.equal(await splicePrimaryManifest(storage, repo, movedSources, toEastTypeValue(TableType)), splice.hash);
+    assert.deepEqual(await storage.objects.touch(repo, [splice.hash]), [true]);
+    // No source holds a segment: the canonical header is stored before the manifest that names it
+    const empty = await datasetWrite(storage, repo, new SortedMap([], keyCmp), TableType);
+    const emptySplice = await primarySplice(storage, repo, new Map([['erp', empty], ['own', empty], ['plan', empty]]), toEastTypeValue(TableType));
+    assert.equal(emptySplice.objects.length, 2);
+    assert.equal(emptySplice.objects[1]!.hash, emptySplice.hash);
+    assert.equal((await readManifest(storage, repo, empty))!.header, emptySplice.objects[0]!.hash);
+
+    // Every write of objects a Save makes, as the store answered it, and how
+    // many it had made when it swung the ref
+    const writes: Array<{ batch: boolean; hashes: readonly string[] }> = [];
+    let writesAtSwing: number | undefined;
+    const recordedObjects = new Proxy(storage.objects, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        if (typeof val !== 'function') return val;
+        if (prop !== 'write' && prop !== 'writeMany') return (val as (...a: unknown[]) => unknown).bind(target);
+        return async (...args: unknown[]) => {
+          const answered = await (val as (...a: unknown[]) => Promise<string | string[]>).apply(target, args);
+          writes.push(typeof answered === 'string' ? { batch: false, hashes: [answered] } : { batch: true, hashes: [...answered] });
+          return answered;
+        };
+      },
+    });
+    const recordedDatasets = new Proxy(storage.datasets, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        if (typeof val !== 'function') return val;
+        if (prop !== 'writeIf') return (val as (...a: unknown[]) => unknown).bind(target);
+        return (...args: unknown[]) => {
+          writesAtSwing ??= writes.length;
+          return (val as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const recorded = new Proxy(storage, {
+      get(target, prop, receiver) {
+        if (prop === 'objects') return recordedObjects;
+        if (prop === 'datasets') return recordedDatasets;
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        return typeof val === 'function' ? (val as (...a: unknown[]) => unknown).bind(target) : val;
+      },
+    });
+
+    const out = await recordMutate(
+      recorded, runner, repo, 'ws-batch', 'batch_jobs', 'add',
+      [encodeBeast2For(StringType)('j-2'), encodeBeast2For(IntegerType)(7n)],
+      { actor: 'test:batch' },
+    );
+    assert.ok(out.kind === 'committed', JSON.stringify(out));
+    const state = await readRecordState(storage, repo, out.stateHash);
+    assert.ok(state.kind === 'composite');
+    assert.notEqual(state.primary, state0.primary, 'the Save spliced a primary of its own');
+    const stored = writes.flatMap((write, at) => (write.hashes.includes(state.primary) ? [{ at, write }] : []));
+    assert.equal(stored.length, 1, 'the spliced primary goes to the store once');
+    assert.equal(stored[0]!.write.batch, true, 'in a batch, and no write of its own');
+    assert.ok(stored[0]!.write.hashes.includes(out.stateHash), 'with the state object that names it');
+    assert.ok(stored[0]!.write.hashes.includes(out.commitHash), 'and the commit');
+    assert.ok(writesAtSwing !== undefined && stored[0]!.at < writesAtSwing, 'before the ref names the commit');
+
+    // A fresh handle reads what the Save committed
+    const fresh = new LocalStorage(dirname(repo));
+    assert.equal(await touchReachable(fresh, repo, [out.commitHash]), true, 'every object the commit reaches is stored');
+    const saved = new SortedMap([
+      [variant('own', 'j-1'), job('open', 4n, 0)],
+      [variant('own', 'j-2'), job('open', 7n, 0)],
+      [variant('plan', 'p-1'), job('open', 2n, 0)],
+    ], keyCmp);
+    assert.ok(equalFor(TableType)(decodeBeast2For(TableType)(await readDatasetWhole(fresh, repo, state.primary)), saved));
+
+    // A draft commits nothing, so the primary its state names is stored as it answers
+    const resolved = (await resolveRecord(storage, repo, 'ws-batch', 'batch_jobs'))!;
+    const draft = encodeBeast2For(PatchType(TableType))(variant('patch', new SortedMap([
+      [variant('own', 'j-3'), variant('insert', job('open', 1n, 0))],
+    ], keyCmp)));
+    const laid = await recordLayDraft(
+      storage, runner, repo, state,
+      { mutation: resolved.mutations.get('patch')!, args: [draft] },
+      { timeoutMs: 30_000, maxLogBytes: 65_536, declaredIndexes: resolved.indexes },
+    );
+    assert.ok(laid.kind === 'laid', JSON.stringify(laid));
+    assert.ok(laid.state.kind === 'composite');
+    assert.notEqual(laid.state.primary, state.primary);
+    assert.deepEqual(await fresh.objects.touch(repo, [laid.state.primary]), [true], 'the draft\'s spliced primary is stored');
+    const drafted = new SortedMap([...saved, [variant('own', 'j-3'), job('open', 1n, 0)]], keyCmp);
+    assert.ok(equalFor(TableType)(decodeBeast2For(TableType)(await readDatasetWhole(fresh, repo, laid.state.primary)), drafted));
   });
 });

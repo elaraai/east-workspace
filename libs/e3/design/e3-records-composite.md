@@ -375,6 +375,14 @@ materialized `merged: some(hash)`.
   else, such as an op on a source no mutation may write, or sources' changes to
   one total whose sum no Integer holds (`e3-data-architecture.md` §3.7). A
   load's delta (§4.2) is applied by `applyCompositeDelta` alone.
+- **The spliced primary and its commit, one batch:** a Save names its new
+  primary by its content's hash and stores nothing for it (`primarySplice`,
+  `record-composite.ts`), then stores it with the state object, the arguments'
+  tuple and the commit that name it (`storeCommit`): a write of its own was a
+  round trip more on a store whose writes are round trips. Nothing reads any
+  of the batch until the ref names the commit. A draft stores no commit, so it
+  stores the primary as it answers. A load (§4.2), a deploy and a system
+  commit splice and store theirs as before (`splicePrimaryManifest`).
 - **CAS & Linearizability:**
   - `mutation.patch()` (never reads external rows): commits as long as
     `latest.sources[s] === baseSource[s]` for every touched solution source `s`
