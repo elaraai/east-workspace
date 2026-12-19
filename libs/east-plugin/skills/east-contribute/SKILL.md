@@ -93,7 +93,7 @@ Never skip 0, 2, 3 or 7.
 
 ## 0. Understand
 
-Read the body and every comment: a comment may change the scope or overrule the body. An issue usually names the root-cause file and the intended fix. Start there instead of deriving it again, and check its `file:line` citations against today's main, which may have moved. Build to the stated scope and stop: a `Defer` list is not yours. Where the design is ambiguous, or the code contradicts the issue, ask.
+Read the body and every comment: a comment may change the scope or overrule the body. Given the issue's text pasted instead of its number, work from that. An issue usually names the root-cause file and the intended fix. Start there instead of deriving it again, and check its `file:line` citations against today's main, which may have moved. Build to the stated scope and stop: a `Defer` list is not yours. Where the design is ambiguous, or the code contradicts the issue, ask.
 
 ## 1. Triage: issue → lib → skill → CI
 
@@ -120,7 +120,7 @@ grep -l "libs/<lib>/" .github/workflows/*.yml     # every workflow a change unde
 
 | A change under | Starts the tests of |
 |---|---|
-| `libs/east` | every lib, and the diagnostics |
+| `libs/east` | east, east-node, east-web, e3, east-c, east-py, east-ui, the diagnostics |
 | `libs/east-node` | east-node, east-web, e3, east-c, east-py, east-ui |
 | `libs/east-web` | east-web, e3, east-ui |
 | `libs/east-c` | east-c, east-py, e3, east-ui |
