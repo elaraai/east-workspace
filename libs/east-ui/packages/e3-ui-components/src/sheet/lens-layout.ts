@@ -143,6 +143,25 @@ export function lensRegions(placement: LensPlacement): LensRegion[] {
     return out;
 }
 
+/**
+ * Whether the placement has reached a view of the record's rows `[from, to]`:
+ * no stretch the view meets is still to be placed. A placement lists the
+ * segments that hold the narrowing's rows as its windows land, in the order of
+ * the index it reads — the record's own order under an index on one field, so
+ * its first window places the record's first rows alone. Until it has reached
+ * a view, the segments that hold the view's rows are not all listed: what is
+ * read near the view then is not what the view draws, and a layout made of it
+ * draws the view as a band. A complete placement has reached every view.
+ *
+ * @param regions - The record's stretches ({@link lensRegions})
+ * @param from - The view's first row
+ * @param to - The view's last row
+ * @returns Whether every stretch the view meets is placed
+ */
+export function lensReaches(regions: readonly LensRegion[], from: number, to: number): boolean {
+    return !regions.some((region) => region.kind === "unplaced" && region.from <= to && region.to > from);
+}
+
 /** One read the lens makes: a segment of matches' rows by position, and which of them the narrowing holds. */
 export interface LensPiece {
     /** Its key: its first row and how many. */
@@ -183,13 +202,19 @@ export function lensPieces(regions: readonly LensRegion[]): LensPiece[] {
  * they are wanted, however many there are: {@link lensReadInTurns} reads the
  * rest a turn at a time.
  *
+ * A view past every segment wants the last one, the nearest to it — once the
+ * placement is `whole`. Until then the segments that hold its rows are still
+ * to be listed, and it wants none: the last one listed so far is no nearer its
+ * rows than any other, and a read of it is one the view never draws.
+ *
  * @param pieces - Every read the lens takes, in the record's order
  * @param from - The view's first row
  * @param to - The view's last row
  * @param beyond - How many segments past the view on each side
+ * @param whole - Whether every one of the narrowing's rows is placed (default: they are)
  * @returns The groups wanted, in the order they are read
  */
-export function lensDemand(pieces: readonly LensPiece[], from: number, to: number, beyond: number): LensPiece[][] {
+export function lensDemand(pieces: readonly LensPiece[], from: number, to: number, beyond: number, whole = true): LensPiece[][] {
     // Consecutive pieces of one segment read together.
     const groups: LensPiece[][] = [];
     for (const p of pieces) {
@@ -201,7 +226,10 @@ export function lensDemand(pieces: readonly LensPiece[], from: number, to: numbe
     const end = (g: LensPiece[]) => g[g.length - 1]!.from + g[g.length - 1]!.count;
     // The first group ending past the view's first row, and the last starting at or before its last.
     let first = groups.findIndex((g) => end(g) > from);
-    if (first < 0) first = groups.length - 1;
+    if (first < 0) {
+        if (!whole) return [];
+        first = groups.length - 1;
+    }
     let last = first;
     while (last + 1 < groups.length && groups[last + 1]![0]!.from <= to) last++;
     const out = groups.slice(first, last + 1);
