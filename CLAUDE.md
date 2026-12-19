@@ -195,10 +195,11 @@ files living in the skill catalog under `libs/east-plugin/skills/`:
   methodology, the node/link model, and `OntologyType` encoding.
 - `east:east-contribute` (`skills/east-contribute/SKILL.md`) — contribute a
   change to *this monorepo* from a GitHub issue (elaraai/east-workspace):
-  triage → lib(s)/skills, anti-duplication "feature register" discovery,
-  ensure East diagnostics/`tsserver-plugin-east` are live (the real gate is
-  `make lint`), the examples↔tests East-code contract, the full
-  build/test/lint loop + CI gates, and issue → branch → PR conventions.
+  the five hard rules, triage → lib(s)/skills, anti-duplication "feature
+  register" discovery, both East language servers (TypeScript and east-py)
+  live and their findings read after every edit (`make lint` is what CI
+  holds), the examples↔tests East-code contract, the full build/test/lint
+  loop + every CI check, and issue → branch → PR conventions.
 
 ## Workspace conventions
 
