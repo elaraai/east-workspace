@@ -29,9 +29,12 @@
  * - **What it has read** is kept by the record's revision and the narrowing:
  *   a choice keeps the rows, its matches asked again; a new revision reads
  *   both again. Until a new narrowing or revision is laid out — its placement
- *   begun and the segments near the view read — the last layout stands in, so
- *   the sheet never empties between them. Switched off, the lens keeps its
- *   last layout for its host to stand in while the pages are read again.
+ *   reaching the view ({@link lensReaches}) and the segments near the view
+ *   read — the last layout stands in, so the sheet never empties between
+ *   them: a placement that has only begun lists the segments its first
+ *   windows place, and a view far down the record is in none of them. Switched
+ *   off, the lens keeps its last layout for its host to stand in while the
+ *   pages are read again.
  * - **A source read another way** — its id the same, its page no longer
  *   equivalent to the one that read the rows (#809) — has every row read
  *   again, and the last layout stands in until they are (#1599), retained
@@ -57,7 +60,7 @@ import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { entryLookup, recordSliceBasePlace, recordSliceBaseWithinAt, type EntryLookup } from "@elaraai/east-ui-components/internal";
 import { sourceChange } from "../shared/windowed.js";
 import {
-    layoutLens, lensDemand, lensPieces, lensReadInTurns, lensRegions,
+    layoutLens, lensDemand, lensPieces, lensReaches, lensReadInTurns, lensRegions,
     type LensFacts, type LensGeometry, type LensLayout, type LensPiece, type LensPlacement, type LensRow, type LensSegmentState, type LensWords,
 } from "./lens-layout.js";
 import type { SheetPagedSourceValue, SheetRowValue } from "./values.js";
@@ -128,7 +131,7 @@ interface LensRead {
     placementError: string | undefined;
     pieces: readonly LensPiece[];
     landed: ReadonlyMap<string, LandedPiece>;
-    /** Whether the placement has begun and every read near the view has landed: a layout to swap in. */
+    /** Whether the placement has reached the view and every read near the view has landed: a layout to swap in. */
     ready: boolean;
     /** Whether a read the lens asked for is still in flight. */
     loading: boolean;
@@ -205,7 +208,7 @@ export interface RecordLens {
      * what a Save's rows are drawn over as it left them, never as they were before it.
      */
     readBefore: boolean;
-    /** Whether the narrowing's layout is drawn: its placement begun and the segments near the view read. */
+    /** Whether the narrowing's layout is drawn: its placement reaching the view and the segments near the view read. */
     ready: boolean;
     /** Whether a read is still in flight. */
     loading: boolean;
@@ -334,17 +337,22 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
             placementError = readFailure(err);
         }
         let pending = false;
+        // Whether the placement has reached the view: until it has, the segments that hold the view's rows are not all
+        // listed, and what is read near the view is not yet what it draws.
+        let reached = false;
         const landed = new Map<string, LandedPiece>();
         // The segments a piece of which is wanted and not landed yet — on its way, or waiting a turn — in the order wanted.
         const reading: number[] = [];
         let pieces: LensPiece[] = [];
         if (placement !== undefined) {
-            pieces = lensPieces(lensRegions(placement));
+            const regions = lensRegions(placement);
+            pieces = lensPieces(regions);
+            reached = lensReaches(regions, viewFrom, viewTo);
             // A pending jump's segments first, then the view's: the view keeps what it draws while the jump reads.
             const seen = new Set<number>();
             const wanted = [
-                ...(jumpTarget === undefined ? [] : lensDemand(pieces, jumpTarget, jumpTarget, LENS_BEYOND)),
-                ...lensDemand(pieces, viewFrom, viewTo, LENS_BEYOND),
+                ...(jumpTarget === undefined ? [] : lensDemand(pieces, jumpTarget, jumpTarget, LENS_BEYOND, placement.complete)),
+                ...lensDemand(pieces, viewFrom, viewTo, LENS_BEYOND, placement.complete),
             ].filter((group) => {
                 const segment = group[0]!.segment;
                 if (seen.has(segment)) return false;
@@ -420,7 +428,10 @@ export function useRecordLens(input: RecordLensInput): RecordLens {
             }
             for (const key of [...cache.failures.keys()]) if (!landed.has(key)) cache.failures.delete(key);
         }
-        const ready = placement !== undefined && !pending;
+        // A layout to swap in: the view's own segments are listed, and read. A placement that has only begun lists the
+        // segments its first windows place, which a view further on is no part of — the reads near such a view are none
+        // of its rows', and a layout made of them would take every row out of it.
+        const ready = placement !== undefined && reached && !pending;
         const loading = placementError === undefined && (placement === undefined || !placement.complete || pending);
         // Read again for a source that reads them another way: once the rows near the view have landed, they are its own.
         if (cache.reread && (ready || placementError !== undefined)) cache.reread = false;

@@ -24,6 +24,12 @@
  * leaves on the page, and none that lasts less than a task: a frame drawn
  * between an effect and the commit after it is the browser suite's to hold.
  *
+ * Reads land in the order asked, but for those a builder names as landing
+ * late ({@link SavedThroughReload.late}): each of those is let go only once
+ * every other has landed. So a builder is held to the page a slow read of
+ * where its rows sit leaves — its rows read, their layout still on its way —
+ * as much as to the page its rows' own reads leave.
+ *
  * A second check holds a Save to never stopping the editing
  * ({@link editedThroughReload}): while the builder's reads of what it saved
  * are held — its rows standing in from before the Save — a gesture on a row
@@ -62,6 +68,14 @@ export interface SavedThroughReload {
      */
     readonly reads: E3Match;
     /**
+     * Those of the builder's reads that land last: each is let go only once every other read the check holds has
+     * landed, as a slow answer lands after the ones asked beside it. What a builder that lays its rows out from one
+     * read and draws them from others is held to — the reads that draw landed, the one that lays them out still on its
+     * way: a narrowing's placement, whose windows land one after another while the segments near the view are read.
+     * Each is one of `reads`.
+     */
+    readonly late?: E3Match | undefined;
+    /**
      * What the builder draws of what the draft changed, as a person sees it — where a card stands, what a cell says —
      * and nothing a draft's look adds: read at every change of the page, so it answers for a state it does not expect
      * too (an element gone is a look, never a throw).
@@ -82,6 +96,29 @@ const MOST_READS = 200;
 /** The shared history item's control in a builder's toolbar, by its words. */
 const historyButton = (container: HTMLElement, name: string): HTMLButtonElement =>
     within(slot(container, "toolbar")).getByRole<HTMLButtonElement>("button", { name });
+
+/** The builder's reads, held: how many, the next one let go, and all of them. */
+interface HeldReads {
+    readonly held: number;
+    releaseOne(): void;
+    release(): void;
+}
+
+/**
+ * Holds the builder's reads: let go one at a time in the order asked — and, where the check names reads that land
+ * late, those only once no other is held.
+ */
+function holdReads(check: SavedThroughReload): HeldReads {
+    const late = check.late;
+    if (late === undefined) return check.e3.hold(check.reads);
+    const first = check.e3.hold((request) => check.reads(request) && !late(request));
+    const last = check.e3.hold((request) => check.reads(request) && late(request));
+    return {
+        get held() { return first.held + last.held; },
+        releaseOne: () => { if (first.held > 0) first.releaseOne(); else last.releaseOne(); },
+        release: () => { first.release(); last.release(); },
+    };
+}
 
 /** Presses Save — the shared history item's Save in the toolbar, or the check's own step or steps. */
 async function pressSave(check: SavedThroughReload): Promise<void> {
@@ -118,7 +155,7 @@ export async function savedThroughReload(check: SavedThroughReload): Promise<voi
     };
     const observer = new MutationObserver(read);
     observer.observe(check.container, { subtree: true, childList: true, attributes: true, characterData: true });
-    const held = check.e3.hold(check.reads);
+    const held = holdReads(check);
     try {
         await pressSave(check);
         // The Save is on its way: the builder asks for its rows again, and the read is held.
@@ -209,7 +246,7 @@ async function editedThrough(check: EditedThroughReload, redraw: (() => Promise<
         observer = new MutationObserver(read);
         observer.observe(check.container, { subtree: true, childList: true, attributes: true, characterData: true });
     };
-    const held = check.e3.hold(check.reads);
+    const held = holdReads(check);
     try {
         // The page evaluated again is held to the look the draft had from the press of Save on.
         if (redraw !== undefined) observe();
