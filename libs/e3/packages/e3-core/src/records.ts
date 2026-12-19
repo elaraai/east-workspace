@@ -63,7 +63,7 @@ import {
   type CompositeDeltaResult, type DeltaEntry,
 } from './record-apply.js';
 import { appliedDelta, type WrittenOf } from './record-launch.js';
-import { mergeSummaryManifests, splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
+import { mergeSummaryManifests, primarySplice, splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
 import { manifestCutElsewhere } from './store-collection.js';
@@ -896,15 +896,20 @@ async function storeNamed(storage: StorageBackend, repo: string, objects: readon
  * the state's hash and the tuple's before either is stored, and the three go
  * to the store in one batch: a store whose writes are round trips is waited on
  * once, not three times. The manifests the state names are stored already,
- * and the ref that names the commit is written once this returns, so a crash
- * leaves only objects nothing names, which gc reclaims. A record with no index
- * writes no state object: its ref names its primary manifest.
+ * but those given as `unstored`: a composite record's spliced primary, which
+ * is named by its content as the state object is, and goes to the store in
+ * the same batch, where a write of its own was a round trip more. The ref that
+ * names the commit is written once this returns, and nothing reads an object
+ * of the batch until it does, so a crash leaves only objects nothing names,
+ * which gc reclaims. A record with no index writes no state object: its ref
+ * names its primary manifest.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param state - The primary and the indexes the state names
  * @param commit - The commit, but for the state and the arguments it names
  * @param args - The arguments' tuple, when the commit has arguments
+ * @param unstored - Objects the state names that are not stored yet
  * @returns The state's hash, which the ref names, and the commit's
  */
 /** @internal */
@@ -914,8 +919,9 @@ export async function storeCommit(
   state: RecordStateRefs,
   commit: Omit<RecordCommit, 'state' | 'args'>,
   args?: NamedObject,
+  unstored: readonly NamedObject[] = [],
 ): Promise<{ stateHash: string; commitHash: string }> {
-  const objects: NamedObject[] = [];
+  const objects: NamedObject[] = [...unstored];
   const stateBytes = recordStateObject(state);
   let stateHash = state.primary;
   if (stateBytes !== null) {
@@ -1238,7 +1244,8 @@ async function unitAnswer(
  * batch: the run's task object and its arguments, the same for every attempt,
  * stored once beside the state's first read, once the record's ref shows the
  * call runs; the new state's segments, then each target's manifest; and the
- * state object, the arguments' tuple and the commit. A wave is stored before
+ * state object, the arguments' tuple and the commit, with a composite record's
+ * spliced primary among them ({@link storeCommit}). A wave is stored before
  * the next names it, and every one before the ref does. Nothing written is
  * read back: the launch that ran the program applies its delta from the files
  * it left there, and a patch's delta is applied from the entries in hand while
@@ -1351,6 +1358,7 @@ export async function recordMutate(
         let commitRefValue = existing.ref.value;
         let commitRevision = existing.revision;
         let commitState = write.state;
+        let commitUnstored = write.unstored;
         // Sparse `mutation.patch()` on a composite record never reads external rows:
         // if an external source load landed mid-save (moving `latest.primary` while
         // leaving every touched solution source identical), rebase in < 2 ms without
@@ -1367,7 +1375,7 @@ export async function recordMutate(
               at: new Date(),
               delta: write.delta !== undefined ? some(write.delta) : none,
             },
-            argsTuple);
+            argsTuple, commitUnstored);
 
           // Self-vector carries the head commit; the idempotency slots (when keyed)
           // let the next retry short-circuit. Every mutation rewrites them — one
@@ -1433,6 +1441,7 @@ export async function recordMutate(
                     commitRefValue = latest.ref.value;
                     commitRevision = latest.revision;
                     commitState = rebased.state;
+                    commitUnstored = rebased.unstored;
                     continue;
                   }
                   if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
@@ -1556,7 +1565,7 @@ async function tryRebaseCompositePatch(
   latestState: CompositeRecordStateRefs,
   run: RunContext,
   hardDeadline?: number,
-): Promise<{ readonly state: CompositeRecordStateRefs } | UnitFailure | null> {
+): Promise<{ readonly state: CompositeRecordStateRefs; readonly unstored?: readonly NamedObject[] } | UnitFailure | null> {
   // Index schemas must still match declared package.
   if (latestState.indexes.size !== resolved.indexes.size) return null;
   for (const [name, hash] of resolved.indexes) {
@@ -1575,12 +1584,14 @@ async function tryRebaseCompositePatch(
     }
   }
 
-  // Re-splice primary over `latestState.sources` with our touched solution sources overlaid.
+  // Re-splice primary over `latestState.sources` with our touched solution
+  // sources overlaid: named here, and stored with the commit that names it.
   const rebasedSources = new Map(latestState.sources);
   for (const [src, hash] of deltaResult.sources) rebasedSources.set(src, hash);
-  const rebasedPrimary = deltaResult.sources.size === 0
-    ? latestState.primary
-    : await splicePrimaryManifest(storage, repo, rebasedSources, resolved.type);
+  const rebasedSplice = deltaResult.sources.size === 0
+    ? null
+    : await primarySplice(storage, repo, rebasedSources, resolved.type);
+  const rebasedPrimary = rebasedSplice?.hash ?? latestState.primary;
 
   // Overlay per-source index manifests; for summary indexes whose `merged` moved
   // concurrently (e.g. external load landed), apply our small net summary delta
@@ -1674,6 +1685,7 @@ async function tryRebaseCompositePatch(
       sources: rebasedSources,
       indexes: rebasedIndexes,
     },
+    ...(rebasedSplice !== null && { unstored: rebasedSplice.objects }),
   };
 }
 
@@ -1684,6 +1696,11 @@ type MutationWrite =
     delta?: string;
     baseState?: CompositeRecordStateRefs;
     deltaResult?: CompositeDeltaResult;
+    /** Objects the state names that are not stored yet, each named by its
+     *  content's hash: a composite record's spliced primary. Whoever takes the
+     *  state stores them before anything names it: a Save in its commit's
+     *  batch ({@link storeCommit}), a draft as it answers. */
+    unstored?: readonly NamedObject[];
   }
   | UnitFailure
   /** A delta op disagreed with the state it landed on — the key is in the text. */
@@ -1818,9 +1835,12 @@ async function writeDelta(
 
     const nextSources = new Map(state.sources);
     for (const [src, hash] of deltaResult.sources) nextSources.set(src, hash);
-    const nextPrimary = deltaResult.sources.size === 0
-      ? state.primary
-      : await splicePrimaryManifest(storage, repo, nextSources, declaredType);
+    // The spliced primary is named here and stored by whoever takes the state,
+    // with what names it: a write of its own was a round trip more
+    const splice = deltaResult.sources.size === 0
+      ? null
+      : await primarySplice(storage, repo, nextSources, declaredType);
+    const nextPrimary = splice?.hash ?? state.primary;
     const nextIndexes = new Map<string, CompositeRecordIndexState>(
       [...state.indexes].map(([name, entry]) => [name, { ...entry, sources: new Map(entry.sources) }]),
     );
@@ -1836,6 +1856,7 @@ async function writeDelta(
       delta: deltaHash,
       baseState: state,
       deltaResult,
+      ...(splice !== null && { unstored: splice.objects }),
     };
   }
 
@@ -2269,6 +2290,8 @@ export async function recordLayDraft(
     throw new Error(`a draft's write ended ${failure.kind}, which no write's run does`);
   }
   if ('conflictDetail' in write) return { kind: 'conflict', detail: write.conflictDetail };
+  // A draft stores no commit, so what its state names is stored here
+  if (write.unstored !== undefined) await storeNamed(storage, repo, write.unstored);
   return { kind: 'laid', state: write.state };
 }
 
