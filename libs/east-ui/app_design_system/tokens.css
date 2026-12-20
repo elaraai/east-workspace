@@ -1,0 +1,258 @@
+/* East Design System — generated from tokens.json */
+:root, [data-theme="light"] {
+  --brand-50: #f0fffe; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-100: #c2fcfc; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-200: #94f9f9; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-300: #79f8f8; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-400: #5ce5e5; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-500: #488e97; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-600: #3a7780; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-700: #2b4b55; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-800: #1f363d; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --brand-900: #111b22; /* Raw deep-teal scale — feeds the aliases; never referenced directly. */
+  --gray-50: #f8fafa; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-100: #f1f5f5; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-200: #e2e8e8; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-300: #cbd5d5; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-400: #9bb0b0; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-500: #6b8080; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-600: #4a5f5f; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-700: #374848; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-800: #253333; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --gray-900: #1a2626; /* Raw cool green-grey neutral — feeds the aliases; never referenced directly. */
+  --teal-500: #14b8a6; /* Chart accent — series 2 (after brand-d), inside chart marks only. */
+  --purple-500: #8b5cf6; /* Chart accent — series 3, inside chart marks only. */
+  --blue-500: #3b82f6; /* Chart accent — series 4, inside chart marks only. */
+  --green-500: #22c55e; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
+  --orange-500: #f97316; /* Chart accent — series 5, inside chart marks only. */
+  --red-500: #ef4444; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
+  --yellow-500: #eab308; /* Raw chart-only accent hue — inside chart marks only, never chrome, text, borders or fills. */
+  --ink: #111b22; /* Primary text and headings on paper, paper-2, paper-3 and brand-tint — 17.4 / 16.7 / 15.9:1 on paper / -2 / -3 light, 14.2 / 11.9 / 10.1:1 dark. */
+  --ink-2: #2b4b55; /* Strong secondary text on paper, paper-2, paper-3 — 9.4 / 8.9 / 8.5:1 light, 10.8 / 9.1 / 7.7:1 dark. */
+  --ink-3: #4a5f5f; /* Secondary text and ledes on paper, paper-2, paper-3 — 6.8 / 6.5 / 6.2:1 light, 8.4 / 7.1 / 6.0:1 dark. */
+  --ink-4: #5d7171; /* Labels, captions, annotations, placeholders — the lightest readable text, on paper, paper-2, paper-3 and brand-tint: 5.2 / 4.9 / 4.7:1 and 4.7:1 on brand-tint light, 6.5 / 5.5 / 4.6:1 and 5.3:1 dark. */
+  --ink-5: #9bb0b0; /* Disabled text and icons, muted marks (the muted tone of map markers and graph nodes, the 3rd stacked-column segment) — never readable text (2.3:1). */
+  --paper: #ffffff; /* Frames, rows and controls. */
+  --paper-2: #f8fafa; /* Page background, bands, sidebar, rail; hover on paper. */
+  --paper-3: #f1f5f5; /* Wells, count chips; selected rows and cells; hover on paper-2. */
+  --rule: #e2e8e8; /* 1px dividers inside frames. */
+  --rule-strong: #cbd5d5; /* Frame edges, input and overlay borders; the empty-state glyph. */
+  --brand: #488e97; /* Marks and dots (same in both themes). */
+  --brand-d: #3a7780; /* Interactive brand — Primary, links, checks, series 1; text and ticks on it are paper (5.1:1 light, 6.4:1 dark). Lifts one step in dark. */
+  --brand-dd: #2b4b55; /* Hover and pressed brand; text on brand-tint for an active control. */
+  --brand-tint: #e8f6f7; /* An active control or a dirty value — the only tinted background in chrome; chart bands at 0.7. */
+  --pos: #2f7a5b; /* Good / up — dots, marks and the 6% wash; at least 3:1 on every paper. */
+  --neg: #b85a4a; /* Bad / down — dots, marks and the 6% wash; at least 3:1 on every paper. */
+  --warn: #b6842b; /* Caution — dots, marks, the 6% wash, the triangle-exclamation icon; at least 3:1 on every paper. */
+  --info: #416b9f; /* Neutral note in its own blue, never brand-d — dots, marks and the 6% wash. */
+  --pos-text: #2a7557; /* Positive valence set as text — at least 4.5:1 on paper, paper-2, paper-3 and brand-tint, and on its own 6% wash over each, in both themes. */
+  --neg-text: #a94c3e; /* Negative valence set as text, and the destructive menu item — at least 4.5:1 on every paper, brand-tint and its own 6% wash over each, in both themes. */
+  --warn-text: #8f6100; /* Caution set as text — at least 4.5:1 on every paper, brand-tint and its own 6% wash over each, in both themes. */
+  --info-text: var(--info); /* Note set as text — in light the base passes (4.6:1 on its wash over brand-tint); its own step in dark. */
+  --bg-inverse: var(--brand-900); /* Stamp and Tooltip fill only. */
+  --fg-inverse: #ffffff; /* Text on bg-inverse. */
+  --heat-4: var(--brand-d); /* Sequential ramp step 4 — heat cells and map areas; value text paper. Steps 1–3 mix brand-d into paper (color-mix, in tokens/colors.css). */
+  --heat-5: var(--brand-dd); /* Sequential ramp step 5, the top step — values above the domain clamp to it; value text paper. */
+  --bg-primary: var(--paper); /* Deprecated — never use; kept so older mocks resolve. Use paper. */
+  --bg-secondary: var(--paper-2); /* Deprecated — never use; kept so older mocks resolve. Use paper-2. */
+  --bg-tertiary: var(--paper-3); /* Deprecated — never use; kept so older mocks resolve. Use paper-3. */
+  --fg-primary: var(--ink); /* Deprecated — never use; kept so older mocks resolve. Use ink. */
+  --fg-secondary: var(--ink-3); /* Deprecated — never use; kept so older mocks resolve. Use ink-3. */
+  --fg-muted: var(--ink-4); /* Deprecated — never use; kept so older mocks resolve. Use ink-4. */
+  --border-subtle: var(--rule); /* Deprecated — never use; kept so older mocks resolve. Use rule. */
+  --border-strong: var(--rule-strong); /* Deprecated — never use; kept so older mocks resolve. Use rule-strong. */
+  --border-focus: var(--brand); /* Deprecated — never use; kept so older mocks resolve. Use shadow-focus. */
+  --card-bg: var(--paper); /* Deprecated — never use; kept so older mocks resolve. Use paper. */
+  --card-border: var(--rule-strong); /* Deprecated — never use; kept so older mocks resolve. Use rule-strong. */
+  --link: var(--brand-d); /* Deprecated — never use; kept so older mocks resolve. Use brand-d. */
+  --link-hover: var(--brand-dd); /* Deprecated — never use; kept so older mocks resolve. Use brand-dd. */
+  --brand-l: var(--brand-200); /* Deprecated — never use; kept so older mocks resolve. No replacement. */
+  --shadow-focus: 0 0 0 3px rgba(72, 142, 151, 0.35); /* The focus ring, outside on controls — the one allowed shadow. Light: 3px of brand at 35%. Dark: 3px of brand-d at 80% (a color-mix in tokens/layout.css), 4.6 / 4.0 / 3.5:1 on paper / -2 / -3. */
+  --shadow-focus-inset: inset 0 0 0 3px rgba(72, 142, 151, 0.35); /* The focus ring drawn inset, on cells and rows. Dark value as shadow-focus. */
+  --shadow-xs: 0 1px 2px rgba(17, 27, 34, 0.05); /* Deprecated — not allowed; kept only so older mocks resolve. */
+  --shadow-sm: 0 1px 2px rgba(17, 27, 34, 0.06), 0 1px 3px rgba(17, 27, 34, 0.08); /* Deprecated — not allowed; kept only so older mocks resolve. */
+  --shadow-md: 0 4px 6px -1px rgba(17, 27, 34, 0.08), 0 2px 4px -2px rgba(17, 27, 34, 0.06); /* Deprecated — not allowed; kept only so older mocks resolve. */
+  --shadow-lg: 0 10px 15px -3px rgba(17, 27, 34, 0.10), 0 4px 6px -4px rgba(17, 27, 34, 0.08); /* Deprecated — not allowed; kept only so older mocks resolve. */
+  --shadow-xl: 0 20px 25px -5px rgba(17, 27, 34, 0.12), 0 8px 10px -6px rgba(17, 27, 34, 0.10); /* Deprecated — not allowed; kept only so older mocks resolve. */
+}
+[data-theme="dark"] {
+  --ink: #f1f5f5;
+  --ink-2: #cfd9d9;
+  --ink-3: #aec3c3;
+  --ink-4: #96acac;
+  --ink-5: #4a5f5f;
+  --paper: #1a2626;
+  --paper-2: #253333;
+  --paper-3: #2e3f3f;
+  --rule: #374848;
+  --rule-strong: #4a5f5f;
+  --brand-d: #65b2bd;
+  --brand-dd: #81ccd5;
+  --brand-tint: #1f363d;
+  --pos: #4da583;
+  --neg: #d98a7c;
+  --warn: #d4a74f;
+  --info: #7ca7df;
+  --pos-text: #67bf9c;
+  --neg-text: #eb9b8c;
+  --warn-text: #d7aa52;
+  --info-text: #87b3eb;
+  --bg-inverse: #ffffff;
+  --fg-inverse: var(--brand-900);
+  --heat-4: var(--brand-d);
+  --heat-5: var(--brand-dd);
+  --bg-primary: var(--paper);
+  --bg-secondary: var(--paper-2);
+  --bg-tertiary: var(--paper-3);
+  --fg-primary: var(--ink);
+  --fg-secondary: var(--ink-3);
+  --fg-muted: var(--ink-4);
+  --border-subtle: var(--rule);
+  --border-strong: var(--rule-strong);
+  --border-focus: var(--brand);
+  --card-bg: var(--paper);
+  --card-border: var(--rule-strong);
+  --link: var(--brand-d);
+  --link-hover: var(--brand-dd);
+  --brand-l: var(--brand-200);
+}
+:root {
+  --sp-0: 0; /* No space. */
+  --sp-1: 4px; /* Icon to control inside a rail chip; 4px scale step. */
+  --sp-2: 8px; /* Internal gaps; 4px scale step. */
+  --sp-3: 12px; /* Rail frame padding; table cell horizontal padding; 4px scale step. */
+  --sp-4: 16px; /* Gap between sibling frames in Main; 4px scale step. */
+  --sp-5: 20px; /* Main frame padding; the first and last table cells in Main; 4px scale step. */
+  --sp-6: 24px; /* Main side padding; 4px scale step. */
+  --sp-8: 32px; /* Main top and bottom padding; 4px scale step. */
+  --sp-10: 40px; /* 4px scale step. */
+  --sp-12: 48px; /* 4px scale step. */
+  --sp-16: 64px; /* 4px scale step. */
+  --sp-20: 80px; /* 4px scale step. */
+  --r-sm: 4px; /* Chips, counts, NEW, DeltaPill, kbd, bars. */
+  --r-md: 6px; /* Buttons, inputs, menus, popovers, and the cards and columns inside a Frame (Item card, Board column, graph node). */
+  --r-lg: 10px; /* Frames, dialogs, the Commit bar, the Stamp. */
+  --r-full: 9999px; /* Avatars and dots only — nothing is pill-shaped. */
+  --fs-label-xs: 9.5px; /* Mono labels: annotation lines, section eyebrows. */
+  --fs-label-sm: 10px; /* Mono labels: eyebrows, table headers, axis labels. */
+  --fs-label-md: 10.5px; /* Mono labels: compact and condensed breadcrumb, legend. */
+  --fs-label-lg: 11px; /* Mono labels: breadcrumb, tabs, segmented control, tooltip, sidebar items. */
+  --fs-body-sm: 12.5px; /* Running text (Inter Tight): buttons, captions. */
+  --fs-body: 13px; /* Running text: body, table cells. */
+  --fs-body-lg: 14px; /* Running text: ledes. */
+  --fs-title-xs: 15px; /* Titles (DM Sans): empty-state title, h5. */
+  --fs-title-sm: 16px; /* Titles: condensed app-bar title, h4. */
+  --fs-title-md: 18px; /* Titles: compact app-bar title, h3. */
+  --fs-title-lg: 20px; /* Titles: dialog title, h2. */
+  --fs-title-xl: 24px; /* Titles: page title, h1. */
+  --fs-num: 26px; /* Large numbers, mono tabular 600: Stat values, data-rail cells. */
+  --fw-light: 300; /* Light. */
+  --fw-normal: 400; /* Running text; the muted no-data italic. */
+  --fw-medium: 500; /* Numerals (.num). */
+  --fw-semibold: 600; /* Labels, h3, h4, h6, large numbers. */
+  --fw-bold: 700; /* Titles h1, h2, h5. */
+  --fw-extra: 800; /* Extra bold. */
+  --lh-tight: 1.25; /* h1, h2. */
+  --lh-snug: 1.375; /* h3, h4, h5. */
+  --lh-normal: 1.5; /* h6, small text, captions. */
+  --lh-relaxed: 1.625; /* Body paragraphs and ledes. */
+  --font-brand: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body: 'Inter Tight', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: 'Chivo Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --text-h1: 700 24px/1.25 var(--font-brand); /* Page title. */
+  --text-h2: 700 20px/1.25 var(--font-brand); /* Dialog title. */
+  --text-h3: 600 18px/1.375 var(--font-brand); /* Compact app-bar title. */
+  --text-h4: 600 16px/1.375 var(--font-brand); /* Condensed app-bar title. */
+  --text-h5: 700 15px/1.375 var(--font-brand); /* Empty-state title. */
+  --text-h6: 600 14px/1.5 var(--font-body); /* Body-family heading. */
+  --text-lead: 400 14px/1.625 var(--font-body); /* Ledes, in ink-3. */
+  --text-p: 400 13px/1.625 var(--font-body); /* Running text and table cells. */
+  --text-small: 400 12.5px/1.5 var(--font-body); /* Secondary text, in ink-3. */
+  --text-caption: 400 12.5px/1.5 var(--font-body); /* Captions, in ink-4. */
+  --text-eyebrow: 600 10px/1.5 var(--font-mono); /* Eyebrows and keys — uppercase, ink-4 (components/bundle.css adds the case and ink). */
+  --text-num-lg: 600 26px/1 var(--font-mono); /* Large numbers, tabular — Stat values, data-rail cells. */
+}
+.h1 {
+  font-family: var(--font-brand);
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.h2 {
+  font-family: var(--font-brand);
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.h3 {
+  font-family: var(--font-brand);
+  font-size: 18px;
+  line-height: 1.375;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.h4 {
+  font-family: var(--font-brand);
+  font-size: 16px;
+  line-height: 1.375;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.h5 {
+  font-family: var(--font-brand);
+  font-size: 15px;
+  line-height: 1.375;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.h6 {
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.lead {
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.625;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.p {
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.625;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.small {
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.caption {
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.num-lg {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0;
+}

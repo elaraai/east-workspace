@@ -1,0 +1,24 @@
+<!-- @dsCard group="Parts · Actions & data voice" height=570 width=700 subtitle="14 × 14 · unchecked, hover, checked, indeterminate, focus, disabled · with a label · the leading column of a collection" -->
+<div id="east-card"></div>
+<script>
+(function () {
+  // Renders the spec card from its own file, so the card stays the one source.
+  // The Font Awesome stylesheet the card links from cdnjs is served from this system's own files.
+  var src = new URL('../../guidelines/cards/parts-checkbox.html', document.baseURI).href;
+  var fa = /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/font-awesome\/6\.5\.2\/css\/all\.min\.css$/;
+  var local = ['../../vendor/fontawesome-free-6.5.2/css/fontawesome.min.css', '../../vendor/fontawesome-free-6.5.2/css/solid.min.css'];
+  var slot = document.getElementById('east-card');
+  function sheet(href) { var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); }
+  fetch(src).then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); }).then(function (text) {
+    var doc = new DOMParser().parseFromString(text, 'text/html');
+    doc.head.querySelectorAll('link[rel="stylesheet"], style').forEach(function (el) {
+      if (el.tagName === 'STYLE') { var s = document.createElement('style'); s.textContent = el.textContent; document.head.appendChild(s); return; }
+      var href = new URL(el.getAttribute('href'), src).href;
+      if (fa.test(href)) local.forEach(function (h) { sheet(new URL(h, document.baseURI).href); }); else sheet(href);
+    });
+    var frag = document.createDocumentFragment();
+    Array.prototype.forEach.call(doc.body.childNodes, function (n) { frag.appendChild(document.importNode(n, true)); });
+    slot.replaceWith(frag);
+  }).catch(function () { slot.textContent = 'Spec card not found: guidelines/cards/parts-checkbox.html'; });
+})();
+</script>

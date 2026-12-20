@@ -15,8 +15,9 @@ production tag it maps to.
 
 What East looks like is prescribed by three things, and only these:
 
-1. **Tokens** — `styles.css` → `tokens/colors.css`, `tokens/typography.css`,
-   `tokens/layout.css`, plus the base element styles in `_ds_bundle.css`.
+1. **Tokens** — `tokens.json` (compiled to `tokens.css`) and `styles.css` →
+   `tokens.css`, `tokens/colors.css`, `tokens/typography.css`,
+   `tokens/layout.css`, plus the base element styles in `components/bundle.css`.
 2. **Guidelines** — `guidelines/guidelines/`: `component-rules.md` (the
    compliance checklist); `app-layout.md`, `base-components.md`, `charts.md`
    (anatomy, exact dimensions, the production tag for each pattern);
@@ -298,11 +299,21 @@ interaction idioms outside it.
 ## Where things are
 
 - `styles.css` — the single stylesheet entry. Link this one file.
-- `tokens/colors.css`, `tokens/typography.css`, `tokens/layout.css` — the
-  tokens; dark overrides under `[data-theme="dark"]`.
-- `_ds_bundle.css` — base element styles (headings, text classes, links),
+- `tokens.json` — the tokens, light and dark, compiled to `tokens.css`
+  (`styles.css` imports it first).
+- `tokens/colors.css`, `tokens/typography.css`, `tokens/layout.css` — what
+  `tokens.json` cannot hold (the color-mix() heat steps 1–3 and dark focus
+  ring, the motion tokens, the Google Fonts import); dark overrides under
+  `[data-theme="dark"]`.
+- `components/bundle.css` — base element styles (headings, text classes, links),
   imported by `styles.css`.
 - `guidelines/index.md` — the guideline index; the five guidelines live in
   `guidelines/guidelines/`.
 - `guidelines/cards/` — foundation and component spec cards.
-- `SKILL.md` — the agent entry point · `thumbnail.html` — the project tile.
+- `components/<Name>/preview.html` — a live preview of each component spec
+  card, rendered from its file in `guidelines/cards/`; `components/<Name>/README.md`
+  — the card's subtitle and its guideline section.
+- `vendor/fontawesome-free-6.5.2/` — Font Awesome Free (solid), which the
+  previews load in place of the CDN.
+- `assets/notes/SKILL.from-standalone.md` — the agent entry point ·
+  `components/Cover/preview.html` — the project tile.
