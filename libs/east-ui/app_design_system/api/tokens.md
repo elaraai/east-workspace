@@ -168,7 +168,7 @@ font-family: var(--font-brand);   /* the family alone */
 | style | CSS | size / line, italic, letter spacing | weight | family | usage |
 | --- | --- | --- | --- | --- | --- |
 | `h1` | `.h1`, `--text-h1` | 24px / 1.25, letter-spacing -0.02em | 700 | `brand` | Page title. |
-| `h2` | `.h2`, `--text-h2` | 20px / 1.25, letter-spacing -0.015em | 700 | `brand` | Dialog title. |
+| `h2` | `.h2`, `--text-h2` | 20px / 1.25, letter-spacing -0.015em | 700 | `brand` | Second-level title, one step under the page title. |
 | `h3` | `.h3`, `--text-h3` | 18px / 1.375, letter-spacing -0.01em | 600 | `brand` | Compact app-bar title. |
 | `h4` | `.h4`, `--text-h4` | 16px / 1.375, letter-spacing -0.01em | 600 | `brand` | Condensed app-bar title. |
 | `h5` | `.h5`, `--text-h5` | 15px / 1.375, letter-spacing -0.01em | 700 | `brand` | Empty-state title. |
@@ -231,7 +231,7 @@ padding: var(--sp-0);
 | --- | --- | --- |
 | `--r-sm` | 4px | Chips, counts, NEW, DeltaPill, kbd, bars. |
 | `--r-md` | 6px | Buttons, inputs, menus, popovers, and the cards and columns inside a Frame (Item card, Board column, graph node). |
-| `--r-lg` | 10px | Frames, dialogs, the Commit bar, the Stamp. |
+| `--r-lg` | 10px | Frames, the Commit bar, the Stamp. |
 | `--r-full` | 9999px | Avatars and dots only — nothing is pill-shaped. |
 
 ## Shadow
@@ -280,7 +280,7 @@ The only text sizes; var(--fs-*) in every card.
 | `--fs-title-xs` | 15px | Titles (DM Sans): empty-state title, h5. |
 | `--fs-title-sm` | 16px | Titles: condensed app-bar title, h4. |
 | `--fs-title-md` | 18px | Titles: compact app-bar title, h3. |
-| `--fs-title-lg` | 20px | Titles: dialog title, h2. |
+| `--fs-title-lg` | 20px | Titles: second-level title, h2. |
 | `--fs-title-xl` | 24px | Titles: page title, h1. |
 | `--fs-num` | 26px | Large numbers, mono tabular 600: Stat values, data-rail cells. |
 

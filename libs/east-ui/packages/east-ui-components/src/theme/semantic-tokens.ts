@@ -6,14 +6,15 @@
 /**
  * Semantic tokens for the canonical Elara Chakra v3 system.
  *
- * The design system (`libs/east-ui/app_design_system/`, a read-only download of
- * claude.ai/design's "East Design System") names its colours in
- * `tokens/colors.css`: `--ink` … `--ink-5`, `--paper` … `--paper-3`, `--rule`,
+ * The design system (`libs/east-ui/app_design_system/`, the export of the
+ * artifact "East Design System" in Claude) names its colours in `tokens.css`,
+ * and the heat ramp's mixed steps in `tokens/colors.css`: `--ink` … `--ink-5`,
+ * `--paper` … `--paper-3`, `--rule`,
  * `--rule-strong`, `--brand`, `--brand-d`, `--brand-dd`, `--brand-tint`, the
  * valence bases `--pos` / `--neg` / `--warn` / `--info` and their `-text` steps,
  * the heat ramp `--heat-1` … `--heat-5`, and `--bg-inverse` / `--fg-inverse`.
  * Each has exactly ONE token here holding its value in both colour modes (the
- * first block below); `design-system.test.ts` reads the download and fails,
+ * first block below); `design-system.test.ts` reads the export and fails,
  * naming the token, the moment a value here drifts from it. The `elara`
  * tokens (#1409) are the one group the design system does not declare yet:
  * the Optimise design holds their values, and the same test holds them.
@@ -59,7 +60,7 @@ export const semanticTokens = defineSemanticTokens({
     colors: {
         /* ─── The design system's colours: one token each ────────────────
          *
-         * Values as `tokens/colors.css` declares them, light then dark. */
+         * Values as `tokens.css` declares them, light then dark. */
 
         /* Ink — text. Readable text is `fg.subtle` (`--ink-4`) or darker:
          * at least 4.5:1 on every paper and on `brandTint`, in both themes.
@@ -345,8 +346,8 @@ export const semanticTokens = defineSemanticTokens({
      * The focus ring is the one shadow the design system allows: outside on
      * controls (`focus`), inset on cells and rows (`focusInset`) — 3px of
      * `--brand` at 35% in light, of the lifted `--brand-d` at 80% in dark
-     * (`tokens/layout.css`). Nothing else is ever shadowed: frames, overlays,
-     * dialogs and the Commit bar separate by a 1px rule. Chakra's elevation
+     * (`tokens/layout.css`). Nothing else is ever shadowed: frames, overlays
+     * and the Commit bar separate by a 1px rule. Chakra's elevation
      * scale is therefore `none` in both themes, so its default recipes and any
      * `boxShadow="md"` cast nothing. */
     shadows: {

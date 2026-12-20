@@ -1211,6 +1211,12 @@ const example = East.function([], UIComponentType, $ => {
 
 ### Dialog
 
+> **Being removed: never write a new one.** East has no dialogs, no command
+> palette and no modal. A confirmation before a destructive or irreversible
+> act, and a form that makes or names something, each live in a `Popover`
+> anchored to the control that opened it (below). This entry stays only
+> while the existing uses are moved off the component.
+
 ```typescript
 import { East } from "@elaraai/east";
 import { Dialog, Button, Text, UIComponentType } from "@elaraai/east-ui";

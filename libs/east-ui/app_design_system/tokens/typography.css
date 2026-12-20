@@ -1,6 +1,6 @@
 /* East — typography tokens.
  * Three families, three jobs:
- *   --font-brand (DM Sans)      display: page, frame and dialog titles
+ *   --font-brand (DM Sans)      display: page and frame titles
  *   --font-body  (Inter Tight)  running UI text
  *   --font-mono  (Chivo Mono)   ALL numerals (tabular) incl. large numbers,
  *                               labels/eyebrows, keys, statuses, kbd — the system's "data voice"

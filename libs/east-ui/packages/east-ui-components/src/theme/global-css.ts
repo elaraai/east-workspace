@@ -5,7 +5,7 @@
 
 /**
  * Global CSS for the Elara Chakra v3 system — the East Design System's base
- * element styles (`app_design_system/_ds_bundle.css`).
+ * element styles (`app_design_system/components/bundle.css`).
  *
  *  - Sets the html/body baseline (Inter Tight, `--ink`, `--paper-2`, tabular
  *    figures, no letters joined).

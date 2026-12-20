@@ -67,8 +67,8 @@ Icons come from the Font Awesome CDN (see Icons).
 - **Joining facts** — " · " between facts on one line; " / " in paths and
   breadcrumbs.
 - **Actions** — buttons are verbs. The commit cluster is always
-  "Override · Modify · Apply". A Dialog's Primary names the verb and its
-  object ("Archive roster"), never "OK" or "Yes".
+  "Override · Modify · Apply". A confirmation's Primary names the verb and
+  its object ("Archive roster"), never "OK" or "Yes".
 - **Status** — one or two words after a dot: Committed, Pending, Stale.
 - **Consequences, not warnings** — say what happens in plain terms: "3
   shifts fall below minimum cover on Thursday." Help text states range,
@@ -135,6 +135,10 @@ nothing is decorative.
   are mono, 600, uppercase, 0.1–0.18em tracking, `--ink-4`.
 - No italic, except muted "no data" values (Chivo Mono italic 400 is
   loaded for them).
+- No letters are joined: `font-variant-ligatures: no-common-ligatures` on
+  every page (`tokens/typography.css`). A mono letter takes one cell, and
+  Chivo Mono's joins draw ff, fi, fl, ffi and ffl each in one, which breaks
+  its columns.
 
 ### Space & density
 
@@ -161,12 +165,12 @@ nothing is decorative.
 - Radii: `--r-sm` 4px chips, counts, NEW, DeltaPill, kbd, bars · `--r-md`
   6px buttons, inputs, menus, popovers, and the cards and columns that sit
   inside a Frame (Item card, Board column, graph node) · `--r-lg` 10px
-  frames, dialogs, the Commit bar, the Stamp · `--r-full` avatars and dots
+  frames, the Commit bar, the Stamp · `--r-full` avatars and dots
   only. Nothing is pill-shaped; a 6px Progress bar is square-ended.
 - The focus ring is the one allowed shadow: outside on controls
   (`--shadow-focus`), inset on cells and rows (`--shadow-focus-inset`) —
   3px of `--brand` at 35% in light, of `--brand-d` at 80% in dark.
-  Frames, overlays, dialogs and the Commit bar cast none.
+  Frames, overlays and the Commit bar cast none.
 - Dashed means ephemeral, partial, stale or placeholder; solid is committed
   truth. Never decorative.
 
@@ -189,8 +193,9 @@ nothing is decorative.
   the live dot.
 - **Focus** — the focus ring, inset on cells and rows.
 - **Disabled** — `--ink-5` text and icons.
-- **Destructive** — through a `<Dialog>` whose Primary carries the named
-  verb; `--neg-text` only on the destructive menu item. There is no red button.
+- **Destructive** — through a confirmation popover anchored to the control
+  that asked, whose Primary carries the named verb; `--neg-text` only on
+  the destructive menu item. There is no red button, and no dialog.
 
 ### Motion
 
@@ -218,7 +223,9 @@ itself never moves. Under `prefers-reduced-motion` the echo is removed.
   strip · <768 the sidebar locks collapsed · ≤560 sidebar overlay, one
   column, and the rail's tabs open the Drawer.
 - The sidebar toggles by its chevron only; `[` and `]` page.
-- Banners over modals: the one modal is `<Dialog>`, a confirmation step,
+- Banners, never modals: there is no dialog, no command palette and no
+  modal of any kind. A confirmation, an edit and a picker are each a
+  `<Popover>` anchored to the control that opened it; a confirmation is
   never a commit surface.
 
 ### Charts
@@ -278,7 +285,7 @@ scale.
 
 Build mocks from the spec cards and the guidelines, which carry exact
 dimensions: app frame, sidebar, app-bar densities, commit bar →
-`app-layout.md`; buttons, forms, collections, tables, tabs, menus, dialogs,
+`app-layout.md`; buttons, forms, collections, tables, tabs, menus, popovers,
 chips → `base-components.md`; charts → `charts.md`; the hard constraints →
 `component-rules.md`. A part a foundation card defines is reproduced from
 that card, never redrawn; a part with no card yet is proposed, not
@@ -291,7 +298,7 @@ label 9.5–11px, and check the only shadow is the focus ring.
 Designs here are handed off to East engineers who implement them with the
 `@elaraai/east-ui` / `@elaraai/e3-ui` component libraries (East JSX:
 `<App>`, `<Card>`, `<Stat>`, `<Table>`, `<Chart>`, `<Plan>`, `<Banner>`,
-`<Status>`, `<Tabs>`, `<Dialog>`, `<ActionBar>`, `<ChipRail>`, …). The
+`<Status>`, `<Tabs>`, `<Popover>`, `<ActionBar>`, `<ChipRail>`, …). The
 guidelines and cards name the matching production tag for each pattern —
 keep that vocabulary and anatomy so every mock translates 1:1; don't invent
 interaction idioms outside it.

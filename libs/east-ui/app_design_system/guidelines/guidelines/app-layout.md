@@ -15,14 +15,15 @@ shell (collapsible sidebar + breadcrumb + logo + routed body); `<NavList>`,
    freshness (run anchor `run #N`, trust chips).
 3. **Override is first-class** — every commit surface offers
    `Override · Modify · Apply` in that order; never behind a menu; reason
-   capture required. A Dialog is not a commit surface.
+   capture required. A confirmation is not a commit surface.
 4. **Status is dot + word** — never pills, coloured cards, badge fills.
 5. **Brand-tint = active or dirty** — `--brand-tint` marks an active
    control or an unsaved value and is used nowhere else (chart bands
    aside). Selected rows and cells are `--paper-3`.
-6. **Banners over modals** — stale/partial/guardrail/change render as
-   in-flow banners next to what they describe; the one modal is
-   `<Dialog>`, a confirmation step for irreversible and destructive actions.
+6. **Banners, never modals** — stale/partial/guardrail/change render as
+   in-flow banners next to what they describe. There is no dialog, no
+   command palette and no modal: an irreversible or destructive action is
+   confirmed in a `<Popover>` anchored to the control that asked.
 7. **Mono labels frame everything** — eyebrows/statuses/keys:
    Chivo Mono · 9.5–11px · 600 · 0.1–0.18em · uppercase.
 8. **Composition over invention** — new surfaces compose catalogued

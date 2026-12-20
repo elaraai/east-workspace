@@ -13,7 +13,7 @@ body { margin: 0; padding: 16px 20px; }
 .kbd.inv { background: transparent; border-color: color-mix(in oklch, var(--fg-inverse) 40%, transparent); color: var(--fg-inverse); }
 .tip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--bg-inverse); color: var(--fg-inverse); border: 1px solid var(--rule-strong); border-radius: var(--r-md); font-family: var(--font-mono); font-size: var(--fs-label-lg); line-height: 1.5; white-space: nowrap; }
 .combo { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: var(--fs-label-md); color: var(--ink-4); white-space: nowrap; }
-.map { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(5, auto); grid-auto-flow: column; column-gap: 24px; align-content: start; }
+.map { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(4, auto); grid-auto-flow: column; column-gap: 24px; align-content: start; }
 .mr { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--rule); }
 .act { white-space: nowrap; font-size: var(--fs-body-sm); color: var(--ink-2); }
 .txt { font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2); white-space: nowrap; }
@@ -39,7 +39,7 @@ body { margin: 0; padding: 16px 20px; }
 <div class="cap"><span class="f">key cap · 20 tall, min 20 wide, pad 0 4</span> · <span class="f">--paper-2, 1px --rule-strong, --r-sm</span> · <span class="f">mono 11/500 --ink-2</span> · <span class="f">case kept: g and G are different keys</span></div>
 </div>
 <div class="item">
-<div class="line wide"><span class="combo"><span class="kbd">⌘</span><span class="kbd">k</span></span><span class="combo"><span class="kbd">⌘</span><span class="kbd">/</span></span><span class="combo"><span class="kbd">⌥</span>+ drag</span><span class="combo"><span class="kbd">⇧</span>+ click</span><span class="combo"><span class="kbd">j</span>/<span class="kbd">k</span></span></div>
+<div class="line wide"><span class="combo"><span class="kbd">⌘</span><span class="kbd">D</span></span><span class="combo"><span class="kbd">⌘</span><span class="kbd">/</span></span><span class="combo"><span class="kbd">⌥</span>+ drag</span><span class="combo"><span class="kbd">⇧</span>+ click</span><span class="combo"><span class="kbd">j</span>/<span class="kbd">k</span></span></div>
 <div class="cap"><span class="f">chord · caps 4 apart, no plus</span> · <span class="f">with a pointer · "+ drag" in mono --ink-4</span> · <span class="f">alternatives · "/" between</span></div>
 </div>
 <div class="item full">
@@ -49,12 +49,11 @@ body { margin: 0; padding: 16px 20px; }
 <div class="mr"><span class="combo"><span class="kbd">esc</span></span><span class="act">Discard dirty</span></div>
 <div class="mr"><span class="combo"><span class="kbd">⌥</span>+ drag</span><span class="act">Duplicate</span></div>
 <div class="mr"><span class="combo"><span class="kbd">⌘</span><span class="kbd">/</span></span><span class="act">Search</span></div>
-<div class="mr"><span class="combo"><span class="kbd">⌘</span><span class="kbd">k</span></span><span class="act">Command palette</span></div>
 <div class="mr"><span class="combo"><span class="kbd">j</span>/<span class="kbd">k</span></span><span class="act">Queue next / prev</span></div>
 <div class="mr"><span class="combo"><span class="kbd">[</span>/<span class="kbd">]</span></span><span class="act">Page prev / next</span></div>
 <div class="mr"><span class="combo"><span class="kbd">g</span>/<span class="kbd">G</span></span><span class="act">First / last page</span></div>
 </div>
-<div class="cap"><span class="f">the East shortcut set</span> · <span class="f">no key toggles the sidebar — its chevron does</span></div>
+<div class="cap"><span class="f">the East shortcut set</span> · <span class="f">no key toggles the sidebar — its chevron does</span> · <span class="f">no command palette</span></div>
 </div>
 <div class="item">
 <div class="txt">Press <span class="kbd">⏎</span> to apply or <span class="kbd">esc</span> to discard.</div>

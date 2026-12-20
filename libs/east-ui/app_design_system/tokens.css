@@ -131,7 +131,7 @@
   --sp-20: 80px; /* 4px scale step. */
   --r-sm: 4px; /* Chips, counts, NEW, DeltaPill, kbd, bars. */
   --r-md: 6px; /* Buttons, inputs, menus, popovers, and the cards and columns inside a Frame (Item card, Board column, graph node). */
-  --r-lg: 10px; /* Frames, dialogs, the Commit bar, the Stamp. */
+  --r-lg: 10px; /* Frames, the Commit bar, the Stamp. */
   --r-full: 9999px; /* Avatars and dots only — nothing is pill-shaped. */
   --fs-label-xs: 9.5px; /* Mono labels: annotation lines, section eyebrows. */
   --fs-label-sm: 10px; /* Mono labels: eyebrows, table headers, axis labels. */
@@ -143,7 +143,7 @@
   --fs-title-xs: 15px; /* Titles (DM Sans): empty-state title, h5. */
   --fs-title-sm: 16px; /* Titles: condensed app-bar title, h4. */
   --fs-title-md: 18px; /* Titles: compact app-bar title, h3. */
-  --fs-title-lg: 20px; /* Titles: dialog title, h2. */
+  --fs-title-lg: 20px; /* Titles: second-level title, h2. */
   --fs-title-xl: 24px; /* Titles: page title, h1. */
   --fs-num: 26px; /* Large numbers, mono tabular 600: Stat values, data-rail cells. */
   --fw-light: 300; /* Light. */
@@ -160,7 +160,7 @@
   --font-body: 'Inter Tight', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: 'Chivo Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --text-h1: 700 24px/1.25 var(--font-brand); /* Page title. */
-  --text-h2: 700 20px/1.25 var(--font-brand); /* Dialog title. */
+  --text-h2: 700 20px/1.25 var(--font-brand); /* Second-level title, one step under the page title. */
   --text-h3: 600 18px/1.375 var(--font-brand); /* Compact app-bar title. */
   --text-h4: 600 16px/1.375 var(--font-brand); /* Condensed app-bar title. */
   --text-h5: 700 15px/1.375 var(--font-brand); /* Empty-state title. */
