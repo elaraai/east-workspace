@@ -35,7 +35,12 @@
  *   cell whose number its column has no room for, shows the whole label as a
  *   tooltip (#1264, #1266, #1269) — read from what the page draws as the hover
  *   lands — and a hover card open on the element says more, so the tooltip
- *   gives way to it.
+ *   gives way to it;
+ * - a popover open on an element takes the space over it: no tooltip of the
+ *   element, or of anything in it, is drawn while it is open — one open as
+ *   the click comes, or asked for after it — since both hang from the
+ *   element's top edge and the tooltip would lie on the popover. It says
+ *   itself again once the popover closes with the pointer still there.
  *
  * The open element and its resolved body live in the controller; the DOM node
  * a surface anchors to lives here, out of the store. A surface anchors with
@@ -568,8 +573,10 @@ export function PlanOverlays({ anchors, styles, storageKey }: {
                     </Portal>
                 </HoverCard.Root>
             )}
-            {/* A hover card open on the tooltip's element says more: the tooltip gives way (#1264). */}
-            {tooltip !== null && !(hover !== null && anchors.hover !== null && anchors.hover === anchors.tooltip) && (
+            {/* A hover card open on the tooltip's element says more: the tooltip gives way (#1264) — as it does to a
+                popover open on its element, or on what holds it, which hangs where the tooltip would. */}
+            {tooltip !== null && !(hover !== null && anchors.hover !== null && anchors.hover === anchors.tooltip)
+                && !(popover !== null && anchors.popover !== null && anchors.tooltip !== null && anchors.popover.contains(anchors.tooltip)) && (
                 <Tooltip.Root
                     key={tooltip.key}
                     open
