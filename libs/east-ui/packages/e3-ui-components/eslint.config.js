@@ -137,10 +137,11 @@ export default [
       // (node:fs via sha256/export) and so drags node:fs into browser bundles
       // (issue #99). The e3-free '@elaraai/e3-ui/internal' entry exposes the
       // same factories/types for renderers — always import from there.
-      // No modals: the design system's one modal is east-ui's <Dialog>, a
-      // confirmation step before a destructive or irreversible act. A form
-      // that makes or names something is the edit popover (SliceEditPopover)
-      // hanging from the control that starts it.
+      // No dialogs and no modals (libs/east-ui/CLAUDE.md › No dialogs): a
+      // confirmation before a destructive or irreversible act (ConfirmPopover,
+      // src/shared/library-frame.tsx) and a form that makes or names something
+      // are each the edit popover (SliceEditPopover) hanging from the control
+      // that starts it.
       'no-restricted-imports': ['error', {
         paths: [{
           name: '@elaraai/e3-ui',
@@ -148,7 +149,7 @@ export default [
         }, {
           name: '@chakra-ui/react',
           importNames: ['Dialog'],
-          message: "No modals: a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. The one modal is east-ui's <Dialog>, a confirmation step before a destructive or irreversible act — never Chakra's Dialog in a renderer.",
+          message: "No dialogs: a confirmation before a destructive or irreversible act is ConfirmPopover (src/shared/library-frame.tsx), and a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. East has no modal — see docs/conventions/EAST_UI_DESIGN_GATE.md.",
         }],
       }],
       'headers/header-format': ['error', {

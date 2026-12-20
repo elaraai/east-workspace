@@ -120,6 +120,10 @@ Root config:
 - `docker/services/docker-compose.yml` — test services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin)
 - `Makefile` — top-level orchestration
 - `east.code-workspace` — VS Code multi-root workspace
+- `AGENTS.md` — for the agents that read it in place of this file (Codex,
+  Antigravity): it holds no rule of its own, names the hard rules above and
+  sends its reader here and to each lib's `CLAUDE.md`. A hard rule added,
+  dropped or renamed here changes its list in the same change.
 
 `e3-cloud` (east-aws) is closed source — separate repo `elaraai/e3-cloud`.
 
@@ -252,6 +256,13 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
   `FunctionType` (never invoked at build time; capture only data +
   bind-handles); factories reify mapper callbacks via `shared/reify.ts`,
   never splice.
+- [`docs/conventions/EAST_UI_DESIGN_GATE.md`](docs/conventions/EAST_UI_DESIGN_GATE.md)
+  — the four steps before designing, mocking or writing any UI in
+  `libs/east-ui` (the design system's card, a mock in its own styles, the
+  part that already draws it, one sibling read in full), and the renderer
+  reuse map: each pattern of the design system and the shared part that
+  draws it (`SliceEditPopover`, `Fields.specs` into `FieldForm`,
+  `BannerView`, `BuilderFrame`, …). No dialogs and no command palette.
 
 ## Dependency management
 

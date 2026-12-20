@@ -65,16 +65,17 @@ const PAGING_NO_SPREAD = [
   }
 ];
 
-// No modals. The design system's one modal is <Dialog>, a confirmation step
-// before a destructive or irreversible act: east-ui's Dialog renderer draws
-// it, and the command palette is an overlay of its own. A form that makes or
-// names something — a new page, a template, a cohort — is the edit popover
-// (SliceEditPopover) hanging from the control that starts it.
+// No dialogs and no modals (libs/east-ui/CLAUDE.md › No dialogs). A
+// confirmation before a destructive or irreversible act, and a form that
+// makes or names something — a new page, a template, a cohort — are each the
+// edit popover (SliceEditPopover) hanging from the control that starts it.
+// east-ui's own Dialog and its command palette are being removed: nothing
+// new opens either.
 const NO_MODALS = {
   paths: [{
     name: '@chakra-ui/react',
     importNames: ['Dialog'],
-    message: "No modals: a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. The one modal is east-ui's <Dialog>, a confirmation step before a destructive or irreversible act — render it through that component, never Chakra's Dialog directly."
+    message: "No dialogs: a confirmation before a destructive or irreversible act, and a form that makes or names something, are each the edit popover (SliceEditPopover) hanging from its trigger. East has no modal — see docs/conventions/EAST_UI_DESIGN_GATE.md."
   }]
 };
 
@@ -121,7 +122,7 @@ export default [
     }
   },
   {
-    // The two overlays that ARE Chakra's Dialog: east-ui's <Dialog>, and the command palette.
+    // The two overlays that ARE Chakra's Dialog, both being removed: east-ui's <Dialog>, and the command palette.
     files: ['src/overlays/dialog/index.tsx', 'src/overlays/command-palette/index.tsx'],
     rules: {
       'no-restricted-imports': 'off'

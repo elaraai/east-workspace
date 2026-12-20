@@ -1,0 +1,122 @@
+# East UI design gate and renderer reuse map
+
+**Before designing, mocking or writing any UI in `libs/east-ui` — a mock, a
+renderer, a recipe, a slot — go through the four steps below, in order, and
+say in the pull request what each found.**
+
+The usual failure is not a wrong token. It is UI built beside the part that
+already draws it: a second popover, a hand-made form, a banner of one's own.
+The gate makes the lookup happen before the first line, and the map says
+where each pattern of the design system already lives in the renderers.
+
+This page routes; it does not restate. The rules are in the design system
+(`libs/east-ui/app_design_system/`), in
+[`libs/east-ui/CLAUDE.md`](../../libs/east-ui/CLAUDE.md) and in the two
+renderer packages' `CLAUDE.md`. Where this page and one of them disagree,
+that file is right and this page is the bug: fix it in the same pull request.
+
+## The gate
+
+### 1. Look it up in the design system
+
+Read, for the thing you are about to draw:
+
+- `app_design_system/README.md`, and
+  `app_design_system/guidelines/guidelines/component-rules.md`, whose
+  self-review list is the check you will be held to;
+- the card of each part it is made of:
+  `app_design_system/guidelines/cards/parts-*.html` (its anatomy, sizes and
+  states are the spec);
+- `libs/east-ui/CLAUDE.md` › Where the code departs from the design system.
+  **There are no dialogs, no command palette and no portal modals.** A
+  confirmation, an edit and a picker are each a popover anchored to what
+  opened it.
+
+A part that no card and no guideline defines is proposed
+(`guidelines/guidelines/component-review.md`), not improvised.
+
+### 2. A mock uses the design system's own styles
+
+An HTML mock links `app_design_system/styles.css` and is written in its
+classes and tokens: no raw hex, no style of its own. Its parts match their
+cards' anatomy. A mock in another look cannot be told apart from a redesign,
+so what it proposes about layout cannot be judged.
+
+### 3. Find the part that already draws it
+
+Before a new React part, a new slot recipe or a new piece of state, find the
+row of the map below and start from what it names. A near match is extended
+where it lives. A part that only one package has, and a second now needs, is
+moved to a neutral owner and its first user moved onto it in the same change:
+copying its markup into a new recipe is not reuse.
+
+### 4. Read one sibling that already does the same thing
+
+Open one component that solves the same problem and read it in full before
+writing yours. A sibling is a good one when it stands on the map's parts: the
+Sheet's action form (`ActionForm`, `e3-ui-components/src/sheet/actions/`) and
+its calculated cell (`CalculatedPopover`,
+`e3-ui-components/src/sheet/cells/CalculatedForm.tsx`) for an anchored form;
+the Plan's inspector (`e3-ui-components/src/plan/frame/inspector.tsx`) for an
+inspector. A newly written component is not a reference by being new: one
+that wraps a raw Chakra popover around its form has none of what the shared
+popover gives, a phone's form among it.
+
+## The renderer reuse map
+
+`euc/` is `libs/east-ui/packages/east-ui-components/src/`, and `e3c/` is
+`libs/east-ui/packages/e3-ui-components/src/`. **Public** parts are exported
+from `@elaraai/east-ui-components`; **internal** ones from
+`@elaraai/east-ui-components/internal`, the entry a sibling renderer package
+uses instead of reaching into private files; **e3 shared** ones live in
+e3-ui-components' own `src/shared/` and are not exported.
+
+| The design calls for | Start from | Where | Card |
+|---|---|---|---|
+| An anchored popover that edits, holds a form or picks | `SliceEditPopover` (public). On a phone it becomes a view over the builder, or the frame's bottom panel, by itself | `euc/slice/edit/` | `parts-popover`, `parts-slice-edit` |
+| A confirmation before a destructive act | `ConfirmPopover` with `ConfirmSentence` (e3 shared): a `SliceEditPopover` whose foot holds Cancel and the named verb. Never a dialog | `e3c/shared/library-frame.tsx` | `parts-popover`, `parts-slice-edit` |
+| Naming something new | `NamePopover` (e3 shared) | `e3c/shared/name-popover.tsx` | `parts-slice-edit` |
+| A form over an East type | `Fields.specs(Type, hints)` (east-ui) into `<FieldForm>` (public). `Fields.specs` takes a struct: wrap any other type in a struct of one field, as the Sheet's actions do | east-ui `src/contracts/fields.ts`, `euc/forms/field-form/` | `parts-input-search`, `parts-checkbox` |
+| A notice, in a body or as a band under a toolbar | `BannerView` (public); an edit session's errors and conflicts are `SessionBanners` (public) | `euc/feedback/banner/`, `euc/editing/banners.tsx` | `parts-banner` |
+| A button | Chakra's `<Button variant size>`, which takes the theme's `button` recipe; an element that is not Chakra's takes it through `useRecipe({ key: "button" })`, an icon-only one through `useRecipe({ key: "iconButton" })` | `euc/theme/recipes/` | `parts-button` |
+| A builder: one toolbar over a pane or two beside a main area | `BuilderFrame` (public), never laid out by hand | `euc/layout/builder-frame/` | `app-frame-roles` |
+| A toolbar and what sits in it | `Toolbar`, `ChipMenu`, `historyToolbarItem`, `useKeySearchToolbarItem` (public); `ToolbarMore` (internal) | `euc/toolbar/`, `euc/editing/history-item.tsx`, `euc/collections/key-search/` | `parts-toolbar`, `parts-collection-toolbar` |
+| Drafts, Save, undo and redo, a refused write | `EditSession`, `EditHistory`, `useEditSession` (public); `HistoryBar` (internal). Never state of your own | `euc/editing/` | `parts-history-bar` |
+| A phone's frame (560px or narrower) | `NARROW_FRAME`, `useContainerWidth`, `useContainerBelow`, `useCoarsePointer` (public). A phone has no anchored popover: an editor docks in the `BuilderFrame`'s drawer or its bottom panel (`phonePanel`), a menu goes through `FrameMenuLayer` and a select through `FrameSelectLayer` (internal) | `euc/layout/builder-frame/`, `euc/contracts/adaptive.ts` | `app-mobile` |
+| A menu | Chakra's `Menu` inside `FrameMenuLayer` (internal), which gives it its phone form | `euc/layout/builder-frame/frame-layer.tsx` | `parts-menu` |
+| An empty state | `EmptyStateView` (public) | `euc/feedback/empty-state/` | `parts-empty-state` |
+| Loading | `BuilderFrame`'s `loading`; `LoadingRowBar`, `PlaceholderCard`, `UnloadedRun`, `LoadingLine` (internal) | `euc/collections/loading/`, `euc/layout/builder-frame/loading-line.tsx` | `parts-skeleton` |
+| A status word, a change | `StatusTag`, `MetricChipFrame` (internal) | `euc/collections/deck/cards.tsx`, `euc/display/metric-chip/` | `parts-deltapill-status` |
+| A segment strip that switches a view | `Seg`, `SegMenu` (e3 shared) | `e3c/shared/schedule/segments.tsx` | `parts-segment-group` |
+| A footer band, paging | `PageFoot`, `PaneFoot` (internal) | `euc/collections/pagination/`, `euc/collections/shared/` | `parts-pagination` |
+| A tooltip | Chakra's `Tooltip` over the theme's `tooltip` slot recipe; it takes no pointer | `euc/theme/slot-recipes/tooltip.ts` | `parts-tooltip` |
+| A key search over rows or a value | `DatasetKeySearch`, `useKeySearchToolbarItem` (public) | `euc/collections/key-search/` | `parts-input-search` |
+| A drag, a pan, a pinch, a lane drawn on | The drag layer, and `useSurfaceGestures` and `followPointer` (internal) for a part's own pointers | `euc/dnd/`, `euc/pointer/` | none |
+| Any styling | A slot recipe naming theme tokens, read with `useSlotStyles` or `useSlotClass` (internal). A place worked out as the component renders goes through `style`, which the lint rule `east-ui/inline-places` holds. A touch target takes `coarseHitArea` (internal) | `euc/theme/`, `euc/style/hit-area.ts` | `component-rules.md` |
+
+The Sheet's phone cell editor (`SheetCellEditor`,
+`e3c/sheet/frame/inspector.tsx`) is the Sheet's own part, mounted in the
+frame's bottom container: it is an example of docking an editor on a phone,
+not a shared part to import.
+
+### Where the longer lists are
+
+- `libs/east-ui/packages/e3-ui-components/CLAUDE.md` › Reuse actual
+  implementations: a builder's concerns, each with its starting point (pane
+  placement, Slice, drafts and Save, Library, Search Records, a page's scope,
+  drag, pointers, typography).
+- `libs/east-ui/packages/east-ui-components/CLAUDE.md` › Visual style (tokens,
+  inline places, the palette, tooltips), › Builder frame (its props, panes,
+  phone frame, shared toolbar items, the editing core) and › Field form.
+- `libs/east-ui/packages/east-ui-components/src/internal.ts`: every internal
+  export, each with a comment naming who uses it.
+- The root [`CLAUDE.md`](../../CLAUDE.md) › behaviour lives in shared, tested
+  layers: the layers a rule belongs in, lowest first. The map above is for
+  what is drawn; that rule is for what is decided.
+
+### Keeping the map true
+
+A row names a symbol and the folder that holds it, never a line. When a part
+moves, is renamed or gains an owner, its row changes in the same pull
+request, and so does any card it points at. A name in this page that the code
+no longer has is a bug in this page.

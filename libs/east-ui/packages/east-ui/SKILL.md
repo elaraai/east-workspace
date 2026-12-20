@@ -1,6 +1,6 @@
 ---
 name: east-ui
-description: "Type-safe UI components for the East language, authored as JSX tags in .tsx files that compile to East IR: layout (Box, Stack, Grid, SnapGrid, Splitter, Dock), forms (Input, Select, Combobox, Slider, Switch, Field, date and time ranges), data display (Table with nested rows, DataList, TreeView, ValueTree, Matrix, Map, Library, Deck, Blend, Slice.Rail), charts (Chart layers Chart.Line/Column/Bar/Area/Scatter/Band/Pie with reference lines, Sparkline), overlays (Dialog, Drawer, Popover, Menu, Tooltip, CommandPalette), feedback (Banner, Status, Progress), disclosure (Tabs, Accordion, SegmentGroup), reactive state (Reactive, State.bind, Match), value formats (Format.*, Chart.format.*) and the status colour vocabulary. Use when writing East programs that define user interfaces; binding them to e3 workspace data is e3-ui's."
+description: "Type-safe UI components for the East language, authored as JSX tags in .tsx files that compile to East IR: layout (Box, Stack, Grid, SnapGrid, Splitter, Dock), forms (Input, Select, Combobox, Slider, Switch, Field, date and time ranges), data display (Table with nested rows, DataList, TreeView, ValueTree, Matrix, Map, Library, Deck, Blend, Slice.Rail), charts (Chart layers Chart.Line/Column/Bar/Area/Scatter/Band/Pie with reference lines, Sparkline), overlays (Popover, Drawer, Menu, Tooltip; no dialogs), feedback (Banner, Status, Progress), disclosure (Tabs, Accordion, SegmentGroup), reactive state (Reactive, State.bind, Match), value formats (Format.*, Chart.format.*) and the status colour vocabulary. Use when writing East programs that define user interfaces; binding them to e3 workspace data is e3-ui's."
 ---
 
 # East UI
@@ -187,12 +187,11 @@ Task → Which tag?
 │   ├─ <Breadcrumb items={…}> — ancestor trail
 │   └─ <NavList sections={…}> — sidebar nav
 ├─ Overlays (floating content) — `trigger` is a UIComponent prop; the body is children
-│   ├─ <Dialog> — the one modal: a confirmation before a destructive or irreversible act, never a form
-│   ├─ <Popover> — click-triggered panel; a form that makes or names something lives in one
+│   ├─ <Popover> — click-triggered panel anchored to its trigger; a confirmation before a destructive or irreversible act, and a form that makes or names something, each live in one
+│   ├─ No dialogs and no command palette — East has no modal; <Dialog>, Dialog.open and <CommandPalette> are being removed, so never write a new one
 │   ├─ <Drawer> — side panel
 │   ├─ <HoverCard> / <Tooltip> / <ToggleTip> — hover preview card / hover tooltip (a string) / click-toggle tooltip
 │   ├─ <Menu trigger={…} items={…}> — dropdown / context menu
-│   ├─ <CommandPalette commands={…}> — ⌘K palette with search + groups
 │   ├─ <Hotkey chord="mod+k" onTrigger={fn}> — invisible keydown listener
 │   └─ <ActionBar items={…}> — sticky bottom bulk-action bar
 ├─ Reactive (state-driven re-render)
