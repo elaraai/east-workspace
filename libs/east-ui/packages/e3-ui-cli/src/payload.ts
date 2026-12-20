@@ -19,7 +19,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { encodeEastIR, fromJSONFor, decodeEastIR, encodeBeast2For, type EastIR } from '@elaraai/east';
+import { encodeEastIR, decodeJSONFor, decodeEastIR, encodeBeast2For, type EastIR } from '@elaraai/east';
 import { IRType } from '@elaraai/east/internal';
 import { loadComponentFromSource } from './load-source.js';
 import { assertStandaloneRenderable } from './detect.js';
@@ -88,10 +88,10 @@ export async function buildPayload(input: ShotInput): Promise<ComponentPayload> 
             break;
         }
         case 'json': {
-            const text = input.path
-                ? await readFile(input.path, 'utf8')
-                : Buffer.from(await readStdin()).toString('utf8');
-            bytes = encodeBeast2For(IRType)(fromJSONFor(IRType)(JSON.parse(text)));
+            // East's own JSON decoder reads the bytes: it says where the text
+            // stops being JSON, or stops being IR.
+            const json = input.path ? new Uint8Array(await readFile(input.path)) : await readStdin();
+            bytes = encodeBeast2For(IRType)(decodeJSONFor(IRType)(json));
             break;
         }
     }

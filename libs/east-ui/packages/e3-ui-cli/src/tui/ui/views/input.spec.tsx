@@ -12,7 +12,7 @@
 
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { ArrayType, BooleanType, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, none, variant } from '@elaraai/east';
+import { ArrayType, BooleanType, DateTimeType, DictType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, equalFor, none, printFor, some, variant, type ValueTypeOf } from '@elaraai/east';
 import { dictOf, fakeRepo, type FakeApi } from '../../api.fake.js';
 import { inputView } from '../../state/actions.js';
 import { KEY, mountApp, type Mounted } from '../../testing/harness.js';
@@ -51,7 +51,10 @@ function repo(): FakeApi {
     return api;
 }
 
-const stored = (api: FakeApi) => api.stored('main', '.inputs.params')!.value as ReturnType<typeof params>;
+/** The input as the repository holds it: a value of its East type. */
+const stored = (api: FakeApi) => api.stored('main', '.inputs.params')!.value as ValueTypeOf<typeof ParamsType>;
+const printDateTime = printFor(DateTimeType);
+const sameNotes = equalFor(OptionType(StringType));
 
 describe('the input view', () => {
     test('edits every leaf kind, adds, removes, tags and sets, then applies (S12)', async () => {
@@ -150,12 +153,13 @@ describe('the input view', () => {
         const value = stored(api);
         assert.equal(value.min_confidence, 0.57);
         assert.equal(value.horizon_days, 21n);
-        assert.equal((value.seasonality as { type: string }).type, 'monthly');
+        assert.equal(value.seasonality.type, 'monthly');
         assert.deepEqual(value.stores, ['Bakery', 'Produce', '']);
         assert.deepEqual([...value.holidays.keys()].sort(), ['easter', 'xmas']);
-        assert.equal(value.holidays.get('easter')?.toISOString(), '2026-04-05T00:00:00.000Z');
-        assert.equal((value.notes as unknown as { type: string; value: string }).type, 'some');
-        assert.equal((value.notes as unknown as { type: string; value: string }).value, 'hello');
+        const easter = value.holidays.get('easter');
+        assert.ok(easter !== undefined, 'the entry added is stored');
+        assert.equal(printDateTime(easter), '2026-04-05T00:00:00.000');
+        assert.ok(sameNotes(value.notes, some('hello')), 'the option set, then filled');
         assert.equal(value.enabled, false);
         await mounted.waitFor(() => /^ · Horizon days\s+21\s*$/.test(mounted!.lines()[5] ?? '') && !/DIRTY/.test(mounted!.lines()[0] ?? ''));
         assert.doesNotMatch(mounted.frame(), /┆/);

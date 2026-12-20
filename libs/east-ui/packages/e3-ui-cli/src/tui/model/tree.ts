@@ -169,7 +169,9 @@ let memo: { key: TreeModelKey; model: TreeModel } | null = null;
 let builds = 0;
 
 function sameKey(a: TreeModelKey, b: TreeModelKey): boolean {
-    return a.type === b.type && a.kind === b.kind && a.root === b.root && a.pages === b.pages && a.totalRows === b.totalRows
+    // The type is held by identity, as the root and the pages are: the same
+    // object while the dataset is the same, and an equal one only costs a build.
+    return Object.is(a.type, b.type) && a.kind === b.kind && a.root === b.root && a.pages === b.pages && a.totalRows === b.totalRows
         && a.open === b.open && a.baseDepth === b.baseDepth && a.editable === b.editable && a.index === b.index;
 }
 
