@@ -352,7 +352,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "editorCombobox", "editorMenu", "editorOption", "editorOptionMeta",
         "editorTime",
         "linkGrid", "half", "halfLabel", "chip", "chipDashed", "chipPicked", "chipMeta", "chipLine", "chipMore", "chipText", "chipRemove", "lockTag", "lockWarn", "arrow",
-        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantPopover", "variantPopoverActions", "variantEditor", "variantEditorSub",
+        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantEditor", "variantEditorSub",
         "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
         "calculatedForm", "calculatedHeadMeta", "calculatedItems", "calculatedOutputBox", "calculatedOverride", "calculatedActions",
         "calculatedInline", "calculatedInlineBar", "calculatedInlineValue",
@@ -2267,6 +2267,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
         pagerMenuLabel: { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         pagerMenuKind: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
         // ── Variant split cell (east-workspace#1955): [● Tag ▾] | Value ──
+        // Its list of cases is its own (`variantMenu`); a struct case's form and a calculated case's calculator open in
+        // the edit popover (`sliceEdit`), which draws its own box.
         ...VARIANT_CELL_SLOTS,
         variantMenu: {
             minWidth: "152px", maxWidth: "min(260px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.1}",
@@ -2284,15 +2286,6 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-highlighted]": { background: "bg.subtle" },
             "&[data-selected]": { background: "brandTint", fontWeight: "600" },
             "&[data-unset]": { color: "fg.subtle" },
-        },
-        variantPopover: {
-            minWidth: "260px", maxWidth: "min(340px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.3}",
-            background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
-            borderRadius: "{radii.md}", zIndex: "popover",
-            display: "flex", flexDirection: "column", gap: "{spacing.2}",
-        },
-        variantPopoverActions: {
-            display: "flex", justifyContent: "flex-end", gap: "{spacing.2}",
         },
         variantEditor: {
             display: "flex", alignItems: "center", width: "100%", height: "100%", minWidth: "0", gap: "{spacing.2}", paddingInline: "0",

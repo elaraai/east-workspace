@@ -134,8 +134,17 @@ test("Sheet.column.variant aligns tag rails, stays behind sticky gutter, updates
         expect(editorFontSize).toBe("12.5px");
         expect(editorFontSize).toBe(idleFontSize);
 
-        const popover = page.locator('[data-slot="variantPopover"]').last();
+        // The design system's edit popover, named for its column and case: its head says so, its foot holds Cancel · Apply.
+        const popover = page.getByRole("dialog", { name: "Lead time: Custom" });
         await expect(popover).toBeVisible();
+        await expect(popover.locator("[data-slice-edit-label]")).toHaveText("Lead time: Custom");
+        await expect(popover.locator("[data-slice-edit-actions] button")).toHaveText(["Cancel", "Apply"]);
+        // It hangs under its cell, inside the page, and the keyboard is in its first field.
+        const [cellBox, popoverBox] = [await customCell.boundingBox(), await popover.boundingBox()];
+        expect(popoverBox!.y).toBeGreaterThanOrEqual(cellBox!.y + cellBox!.height - 1);
+        expect(popoverBox!.x).toBeGreaterThanOrEqual(0);
+        expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(1440);
+        await expect(popover.getByLabel("Min days")).toBeFocused();
         await popover.getByLabel("Min days").fill("15");
         await popover.getByLabel("Max days").fill("25");
         await popover.getByRole("button", { name: "Apply" }).click();
@@ -143,6 +152,18 @@ test("Sheet.column.variant aligns tag rails, stays behind sticky gutter, updates
 
         // Live summary must update immediately from 14–21d to 15–25d.
         await expect(customCell).toContainText("15–25d");
+
+        // ⏎ in a field is Apply: what was typed in that field, not yet told, is written with the rest, and the
+        // popover closes.
+        await customCell.locator('[data-slot="variantValue"]').click();
+        await settled(page);
+        await expect(popover).toBeVisible();
+        await popover.getByLabel("Max days").fill("30");
+        await popover.getByLabel("Min days").fill("16");
+        await popover.getByLabel("Min days").press("Enter");
+        await settled(page);
+        await expect(popover).toHaveCount(0);
+        await expect(customCell).toContainText("16–30d");
     });
 
     await test.step("Inspector FieldForm renders active case field for Option<Variant> Discount", async () => {
@@ -192,7 +213,7 @@ test("Record.column.variant renders Dict each variants, toggles boolean subcell 
     expect(editorFontSize).toBe("12.5px");
     expect(editorFontSize).toBe(otIdleFontSize);
 
-    const popover = page.locator('[data-slot="variantPopover"]').last();
+    const popover = page.getByRole("dialog", { name: "Overtime: Tiered" });
     await expect(popover).toBeVisible();
     await expect(popover).toContainText("Max hours");
     await expect(popover).toContainText("Rate tier");

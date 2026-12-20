@@ -13,13 +13,18 @@
  * - Details `<CalculatedInspectorField />`: current value + Calculate/Recalculate
  *   toggle expanding `<CalculatedForm place="inline" />` in flow.
  *
+ * Cancel and Apply are Default buttons in all three, never a Primary, as an
+ * action's form's are in the same three places: a popover's foot holds no
+ * Primary, and Apply writes a cell's value as any edit of the cell does.
+ * Enter in a field applies, by the Sheet's one rule for a form's Enter
+ * (`../actions/form-keys.ts`).
+ *
  * @packageDocumentation
  */
 
 import {
     memo,
     useCallback,
-    useEffect,
     useMemo,
     useRef,
     useState,
@@ -33,6 +38,8 @@ import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { BannerView, FieldForm, SliceEditPopover, getSomeorUndefined } from "@elaraai/east-ui-components";
 import { optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import { FIRST_CONTROL, setAt } from "../actions/form-check.js";
+import { useFirstControlFocus } from "../actions/form-focus.js";
+import { listOpen, takeOnEnter } from "../actions/form-keys.js";
 import {
     CALCULATED_READONLY_PREFIX,
     calculatedFormBlocks,
@@ -50,16 +57,6 @@ import type { SheetCellValue, SheetContextValue } from "../values.js";
 import { useSheetWords } from "../words.js";
 
 type Styles = Record<string, Record<string, unknown>>;
-
-/** Whether a nested Ark/Chakra select, combobox, or date-picker popup is currently open. */
-function hasOpenNestedPopup(): boolean {
-    if (typeof document === "undefined") return false;
-    return document.querySelector(
-        '[data-scope="select"][data-part="content"][data-state="open"], '
-        + '[data-scope="combobox"][data-part="content"][data-state="open"], '
-        + '[data-scope="date-picker"][data-part="content"][data-state="open"]',
-    ) !== null;
-}
 
 export interface CalculatedCommonProps {
     /** Sheet slot styles (`sheetSlotRecipe`). */
@@ -178,24 +175,15 @@ function useCalculatedController({
 
     const handleKeyDownCapture = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key === "Escape") {
-            if (hasOpenNestedPopup()) return;
+            // A list a field has open closes on its own Esc.
+            if (listOpen()) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();
             return;
         }
-        if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
-            const at = event.target as HTMLElement;
-            if (
-                at.tagName === "TEXTAREA"
-                || at.closest('[aria-expanded="true"], [data-scope="tags-input"], [data-editor="checklist"]') !== null
-                || hasOpenNestedPopup()
-            ) return;
-            if (at.tagName === "BUTTON" && at.getAttribute("role") !== "radio") return;
-            event.preventDefault();
-            event.stopPropagation();
-            queueMicrotask(() => applyRef.current());
-        }
+        // ⏎ in a field applies the calculator, as every form of the Sheet takes its Enter (`form-keys.ts`).
+        takeOnEnter(event, () => applyRef.current());
     }, [onCancel]);
 
     const currentText = !cellIsBlank(currentCell) ? formatCalculatedCell(currentCell, kind, words, unit, true) : "";
@@ -401,31 +389,13 @@ export const CalculatedPopover = memo(function CalculatedPopover({
         kind, currentCell, unit, registers, wireCtx, writable, onApply, onCancel,
     });
 
-    // Focus the first input control on open (matching ActionForm).
-    useEffect(() => {
-        if (!open) return undefined;
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                const field = ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => {
-            cancelAnimationFrame(first);
-            cancelAnimationFrame(second);
-        };
-    }, [open, ctrl.bodyRef]);
+    // On open, the focus in the first field, its value selected, as an action's form takes it.
+    useFirstControlFocus(ctrl.bodyRef, open);
 
     const setContent = useCallback((el: HTMLDivElement | null) => {
-        if (el !== null) {
-            el.setAttribute("data-calculated-popover", "");
-            el.setAttribute("role", "dialog");
-            el.setAttribute("aria-label", title);
-        }
+        if (el !== null) el.setAttribute("data-calculated-popover", "");
         if (contentRef !== undefined) contentRef.current = el;
-    }, [contentRef, title]);
+    }, [contentRef]);
 
     const stopDown = (e: MouseEvent) => e.stopPropagation();
 
@@ -441,6 +411,7 @@ export const CalculatedPopover = memo(function CalculatedPopover({
             still
             contentRef={setContent}
             initialFocusEl={() => ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL) ?? null}
+            ariaLabel={title}
             label={(
                 <>
                     {title}
@@ -461,9 +432,11 @@ export const CalculatedPopover = memo(function CalculatedPopover({
                     >
                         {ctrl.m.actionFormCancel()}
                     </chakra.button>
+                    {/* A popover's foot holds Default actions, never a Primary (the design system's Overlays), as an
+                        action's form's does (F8). */}
                     <chakra.button
                         type="button"
-                        css={buttonRecipe({ variant: "solid", size: "xs" })}
+                        css={buttonRecipe({ variant: "outline", size: "xs" })}
                         data-calculated-apply=""
                         disabled={!ctrl.canApply}
                         onClick={ctrl.applyNow}
@@ -531,21 +504,7 @@ export const CalculatedForm = memo(function CalculatedForm({
         kind, currentCell, unit, registers, wireCtx, writable, onApply, onCancel,
     });
 
-    useEffect(() => {
-        if (!autoFocus) return undefined;
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                const field = ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => {
-            cancelAnimationFrame(first);
-            cancelAnimationFrame(second);
-        };
-    }, [autoFocus, ctrl.bodyRef]);
+    useFirstControlFocus(ctrl.bodyRef, autoFocus);
 
     const buttonSize = place === "sheet" ? "md" : "xs";
 
@@ -587,9 +546,11 @@ export const CalculatedForm = memo(function CalculatedForm({
                 >
                     {ctrl.m.actionFormCancel()}
                 </chakra.button>
+                {/* Default, as in the popover's foot, and as an action's form's in the same two places (`ActionPanel`,
+                    `ActionBar`): a Primary is always 32 tall, and commits. */}
                 <chakra.button
                     type="button"
-                    css={buttonRecipe({ variant: "solid", size: buttonSize })}
+                    css={buttonRecipe({ variant: "outline", size: buttonSize })}
                     data-calculated-apply=""
                     disabled={!ctrl.canApply}
                     onClick={ctrl.applyNow}

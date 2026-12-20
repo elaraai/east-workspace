@@ -137,9 +137,9 @@ const RAW_POPOVER_FILES = [
   // A table cell's typing field on a narrow canvas, floated over its cell:
   // the field alone, written as it is left, with no form around it.
   'src/plan/rows/TableRow.tsx',
-  // A variant cell's list of cases, a listbox under its trigger. Its struct
-  // form is a popover built by hand, kept until it moves onto
-  // SliceEditPopover as the calculated case beside it has.
+  // A variant cell's list of cases: a listbox under its trigger, the keyboard
+  // staying on the trigger, with no head, body or foot to it. Its struct form
+  // and its calculator are SliceEditPopover.
   'src/sheet/cells/VariantEditor.tsx'
 ];
 
