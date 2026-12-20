@@ -184,6 +184,16 @@ describe("Sheet — variant columns (east-workspace#1955)", () => {
         expect(dialog.textContent).toContain("Min days");
         expect(dialog.textContent).toContain("Max days");
 
+        // The design system's edit popover: named for its column and case, its head saying so, Cancel · Apply in its foot.
+        expect(dialog.getAttribute("aria-label")).toBe("Lead time: Custom");
+        expect(dialog.querySelector("[data-slice-edit-label]")?.textContent).toBe("Lead time: Custom");
+        expect(Array.from(dialog.querySelectorAll("[data-slice-edit-actions] button"), (button) => button.textContent)).toEqual(["Cancel", "Apply"]);
+        // Two frames on, the keyboard is in its first field, its value selected — never on a stepper beside it.
+        await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }); });
+        const min = dialog.querySelector<HTMLInputElement>('[data-field="min"] input')!;
+        expect(document.activeElement).toBe(min);
+        expect([min.selectionStart, min.selectionEnd]).toEqual([0, min.value.length]);
+
         // Click Apply to close cleanly.
         const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-variant-apply]")!;
         await act(async () => {
@@ -191,6 +201,35 @@ describe("Sheet — variant columns (east-workspace#1955)", () => {
         });
         await settle();
         expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    test("the struct popover's Cancel, its head's × and Esc each end the edit and write nothing", async () => {
+        const { container: c } = await h.mount(ex.sheetVariant, { storageKey: "sheet-variant-struct-cancel" });
+        await settle();
+
+        for (const close of ["cancel", "×", "Esc"] as const) {
+            await act(async () => {
+                fireEvent.mouseDown(valueOf(c, "PO-104", "leadTime")!, { button: 0 });
+            });
+            await settle();
+            const dialog = screen.getByRole("dialog", { name: "Lead time: Custom" });
+            // Min days, 14, stepped up to 15 by its key and told.
+            const min = dialog.querySelector<HTMLInputElement>('[data-field="min"] input')!;
+            min.focus();
+            await act(async () => { fireEvent.keyDown(min, { key: "ArrowUp" }); });
+            await act(async () => { fireEvent.keyDown(min, { key: "Enter" }); });
+            await settle();
+            expect(min.value, close).toBe("15");
+
+            await act(async () => {
+                if (close === "cancel") fireEvent.click(dialog.querySelector<HTMLElement>("[data-variant-cancel]")!);
+                else if (close === "×") fireEvent.click(dialog.querySelector<HTMLElement>("[data-slice-edit-head] button[aria-label='Close']")!);
+                else fireEvent.keyDown(min, { key: "Escape" });
+            });
+            await settle();
+            expect(screen.queryByRole("dialog"), close).toBeNull();
+            expect(valueOf(c, "PO-104", "leadTime")?.textContent, close).toContain("14–21d");
+        }
     });
 
     test("click-away commits changed variant draft instead of wiping, while untouched open-then-click-away is a no-op", async () => {

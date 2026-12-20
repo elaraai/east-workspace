@@ -13,7 +13,8 @@
  * own too, the popover staying. Its head draws its close × unless its host
  * says its foot holds what closes it — a filter's editor's Cancel — and then
  * the focus goes to its body's first control, else its foot's first action,
- * never the link at its foot's start.
+ * never the link at its foot's start. It is called what its host names it,
+ * and given no name it has none: its head's words are drawn, not its name.
  */
 
 import { useState, type ReactElement } from "react";
@@ -154,6 +155,41 @@ describe("the edit popover's close ×", () => {
             await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
         });
         expect(document.activeElement).toBe(trigger);
+    });
+});
+
+describe("the edit popover's name", () => {
+    beforeEach(() => { vi.stubGlobal("ResizeObserver", ResizeObserverStub); });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    /** A cell's editor, as a Sheet's is: its head says its column and case, and its host may name it. */
+    function Named({ ariaLabel }: { ariaLabel?: string }) {
+        const [open, setOpen] = useState(false);
+        return <ChakraProvider value={system}>
+            <SliceEditPopover open={open} onOpenChange={setOpen} label="Lead time: Custom" trigger={<button type="button">Choose</button>}
+                {...(ariaLabel === undefined ? {} : { ariaLabel })}>
+                <button type="button">Min days</button>
+            </SliceEditPopover>
+        </ChakraProvider>;
+    }
+    /** The popover opened: its box. */
+    const opened = async (ui: ReactElement): Promise<HTMLElement> => {
+        render(ui);
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choose" })); await Promise.resolve(); });
+        return document.querySelector<HTMLElement>("[data-scope='popover'][data-part='content'][data-state='open']")!;
+    };
+
+    test("is the one its host gives it: a dialog found by that name", async () => {
+        const content = await opened(<Named ariaLabel="Lead time, Custom" />);
+        expect(content.getAttribute("aria-label")).toBe("Lead time, Custom");
+        expect(screen.getByRole("dialog", { name: "Lead time, Custom" })).toBe(content);
+    });
+
+    test("given none, it has none: its head's words are drawn, never read as its name", async () => {
+        const content = await opened(<Named />);
+        expect(content.querySelector("[data-slice-edit-label]")?.textContent).toBe("Lead time: Custom");
+        expect(content.hasAttribute("aria-label")).toBe(false);
+        expect(screen.queryByRole("dialog", { name: "Lead time: Custom" })).toBeNull();
     });
 });
 

@@ -18,8 +18,11 @@
  *     `date`, `reference`, `enum`, `person`, `set`, `link`, and `custom` so
  *     every native control (number stepper, segmented date input, combobox,
  *     ghost register input) works identically inside the split cell.
- *   - Renders an anchored Portal `<FieldForm />` popover for `StructType` and
- *     nested `VariantType` (`form`) cases.
+ *   - Opens the design system's edit popover (`SliceEditPopover`) under the
+ *     cell for `StructType` and nested `VariantType` (`form`) cases: the
+ *     column and case in its head, a `<FieldForm />` in its body, Cancel and
+ *     Apply in its foot, as a `calculated` case opens its calculator. The
+ *     focus goes to its first field.
  *   - Renders an interactive toggle/checkbox/cycle chip for `boolean`, `toggle`,
  *     and `cycle` subcells.
  * - **Two-zone keyboard navigation (`HOP_GRACE_MS`):**
@@ -57,11 +60,12 @@ import {
     variant,
     type EastType,
 } from "@elaraai/east";
-import { FieldForm, getSomeorUndefined, type FieldOption } from "@elaraai/east-ui-components";
+import { FieldForm, SliceEditPopover, getSomeorUndefined, type FieldOption } from "@elaraai/east-ui-components";
 import { frameBounds, optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import { renderRecordStepSubcell } from "../../record/cells.js";
 import { recordMessages } from "../../record/messages.js";
 import { setAt } from "../actions/form-check.js";
+import { useFirstControlFocus } from "../actions/form-focus.js";
 import { NULL_CELL, resolveMember, type SheetColumnMeta, type SheetRegisterIndex } from "../model.js";
 import { candidateAt, ghostFor, resolveFor, type CandidateContext } from "../candidates.js";
 import { editText, parseCell, type ParseContext } from "../parse/index.js";
@@ -206,6 +210,7 @@ export const VariantEditor = memo(function VariantEditor({
     const stepRef = useRef<HTMLButtonElement | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
     const popoverRef = useRef<HTMLDivElement | null>(null);
+    const formRef = useRef<HTMLDivElement | null>(null);
     const hopAt = useRef<number>(Date.now());
     const committedRef = useRef(false);
     const dirtyRef = useRef(seed !== undefined);
@@ -284,17 +289,8 @@ export const VariantEditor = memo(function VariantEditor({
         boundary: () => frameBounds(() => triggerRef.current, () => menuRef.current),
     }), []);
 
-    const popoverPositioning = useMemo(() => ({
-        placement: "bottom-start" as const,
-        offset: { mainAxis: 4, crossAxis: 0 },
-        flip: true,
-        slide: true,
-        overflowPadding: 8,
-        getAnchorRect: () => rootRef.current?.getBoundingClientRect() ?? null,
-        boundary: () => frameBounds(() => rootRef.current, () => popoverRef.current),
-    }), []);
-
-    const calculatedHangFrom = useCallback(() => {
+    // The cell's own rect, which a form's and a calculator's edit popover hang from.
+    const hangFromCell = useCallback(() => {
         const box = rootRef.current?.getBoundingClientRect();
         return box === undefined ? null : { x: box.x, y: box.y, width: box.width, height: box.height };
     }, []);
@@ -648,6 +644,10 @@ export const VariantEditor = memo(function VariantEditor({
         });
     }, [activeCase, formOptVariants]);
 
+    // A struct case's form, open: the focus in its first field, its value selected, as an action's form and a
+    // calculator take it — and again on another case's form.
+    useFirstControlFocus(formRef, formOpen && activeCase?.subcell.type === "form" ? activeCase.case : false);
+
     // Inline boolean / toggle / cycle stepper inside the value zone: the grid's own step of the subcell, and committed.
     const stepInlineSubcell = useCallback((back: boolean) => {
         if (tag === undefined) return;
@@ -957,60 +957,54 @@ export const VariantEditor = memo(function VariantEditor({
                 </Portal>
             </ChakraPopover.Root>
 
-            {activeCase !== undefined && activeCase.subcell.type === "form" && (
-                <ChakraPopover.Root
-                    open={formOpen}
-                    positioning={popoverPositioning}
-                    autoFocus={false}
+            {/* A struct's or a nested variant's fields: the design system's edit popover, hung under the cell. This
+                editor closes it on a press outside it, committing what was changed, so the popover leaves that press
+                alone; Esc, its × and Cancel end the edit and write nothing. Its foot's actions are the popover's
+                Default ones, never a Primary. */}
+            {activeCase !== undefined && activeCase.subcell.type === "form" && formOpen && (
+                <SliceEditPopover
+                    key={activeCase.case}
+                    open
+                    onOpenChange={(next) => { if (!next) onCancel(); }}
                     closeOnInteractOutside={false}
-                    closeOnEscape={false}
-                    lazyMount
-                    unmountOnExit
-                >
-                    <Portal>
-                        <ChakraPopover.Positioner>
-                            <ChakraPopover.Content
-                                ref={popoverRef}
-                                css={styles.variantPopover}
-                                role="dialog"
-                                aria-label={`${meta.header}: ${activeCase.label}`}
-                                data-slot="variantPopover"
-                                onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
-                                    if (e.key === "Escape") {
-                                        e.stopPropagation();
-                                        e.preventDefault();
-                                        onCancel();
-                                    }
-                                }}
+                    anchor={null}
+                    hangFrom={hangFromCell}
+                    placement="bottom-start"
+                    still
+                    contentRef={popoverRef}
+                    label={`${meta.header}: ${activeCase.label}`}
+                    ariaLabel={`${meta.header}: ${activeCase.label}`}
+                    footActions={(
+                        <>
+                            <chakra.button
+                                type="button"
+                                css={buttonRecipe({ variant: "outline", size: "xs" })}
+                                data-variant-cancel=""
+                                onClick={onCancel}
                             >
-                                <FieldForm
-                                    specs={activeCase.subcell.value.specs}
-                                    value={formRoot}
-                                    options={formOptions}
-                                    onChange={handleFormChange}
-                                    takesUnset
-                                />
-                                <Box css={styles.variantPopoverActions} data-slot="variantPopoverActions">
-                                    <chakra.button
-                                        type="button"
-                                        css={buttonRecipe({ variant: "ghost", size: "xs" })}
-                                        onClick={onCancel}
-                                    >
-                                        {m.actionFormCancel()}
-                                    </chakra.button>
-                                    <chakra.button
-                                        type="button"
-                                        css={buttonRecipe({ variant: "solid", size: "xs" })}
-                                        data-variant-apply=""
-                                        onClick={() => commitNow("stay")}
-                                    >
-                                        {m.variantApply()}
-                                    </chakra.button>
-                                </Box>
-                            </ChakraPopover.Content>
-                        </ChakraPopover.Positioner>
-                    </Portal>
-                </ChakraPopover.Root>
+                                {m.actionFormCancel()}
+                            </chakra.button>
+                            <chakra.button
+                                type="button"
+                                css={buttonRecipe({ variant: "outline", size: "xs" })}
+                                data-variant-apply=""
+                                onClick={() => commitNow("stay")}
+                            >
+                                {m.variantApply()}
+                            </chakra.button>
+                        </>
+                    )}
+                >
+                    <Box ref={formRef} data-variant-form="">
+                        <FieldForm
+                            specs={activeCase.subcell.value.specs}
+                            value={formRoot}
+                            options={formOptions}
+                            onChange={handleFormChange}
+                            takesUnset
+                        />
+                    </Box>
+                </SliceEditPopover>
             )}
 
             {activeCase !== undefined && activeCase.subcell.type === "calculated" && formOpen && (
@@ -1018,7 +1012,7 @@ export const VariantEditor = memo(function VariantEditor({
                     key={activeCase.case}
                     open
                     closeOnInteractOutside={false}
-                    hangFrom={calculatedHangFrom}
+                    hangFrom={hangFromCell}
                     contentRef={popoverRef}
                     styles={styles}
                     kind={activeCase.subcell.value}

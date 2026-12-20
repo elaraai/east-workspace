@@ -19,7 +19,6 @@
 import {
     memo,
     useCallback,
-    useEffect,
     useMemo,
     useRef,
     useState,
@@ -33,6 +32,7 @@ import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import { BannerView, FieldForm, SliceEditPopover, getSomeorUndefined } from "@elaraai/east-ui-components";
 import { optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import { FIRST_CONTROL, setAt } from "../actions/form-check.js";
+import { useFirstControlFocus } from "../actions/form-focus.js";
 import {
     CALCULATED_READONLY_PREFIX,
     calculatedFormBlocks,
@@ -401,31 +401,13 @@ export const CalculatedPopover = memo(function CalculatedPopover({
         kind, currentCell, unit, registers, wireCtx, writable, onApply, onCancel,
     });
 
-    // Focus the first input control on open (matching ActionForm).
-    useEffect(() => {
-        if (!open) return undefined;
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                const field = ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => {
-            cancelAnimationFrame(first);
-            cancelAnimationFrame(second);
-        };
-    }, [open, ctrl.bodyRef]);
+    // On open, the focus in the first field, its value selected, as an action's form takes it.
+    useFirstControlFocus(ctrl.bodyRef, open);
 
     const setContent = useCallback((el: HTMLDivElement | null) => {
-        if (el !== null) {
-            el.setAttribute("data-calculated-popover", "");
-            el.setAttribute("role", "dialog");
-            el.setAttribute("aria-label", title);
-        }
+        if (el !== null) el.setAttribute("data-calculated-popover", "");
         if (contentRef !== undefined) contentRef.current = el;
-    }, [contentRef, title]);
+    }, [contentRef]);
 
     const stopDown = (e: MouseEvent) => e.stopPropagation();
 
@@ -441,6 +423,7 @@ export const CalculatedPopover = memo(function CalculatedPopover({
             still
             contentRef={setContent}
             initialFocusEl={() => ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL) ?? null}
+            ariaLabel={title}
             label={(
                 <>
                     {title}
@@ -531,21 +514,7 @@ export const CalculatedForm = memo(function CalculatedForm({
         kind, currentCell, unit, registers, wireCtx, writable, onApply, onCancel,
     });
 
-    useEffect(() => {
-        if (!autoFocus) return undefined;
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                const field = ctrl.bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => {
-            cancelAnimationFrame(first);
-            cancelAnimationFrame(second);
-        };
-    }, [autoFocus, ctrl.bodyRef]);
+    useFirstControlFocus(ctrl.bodyRef, autoFocus);
 
     const buttonSize = place === "sheet" ? "md" : "xs";
 

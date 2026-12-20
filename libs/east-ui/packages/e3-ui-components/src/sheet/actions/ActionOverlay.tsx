@@ -27,6 +27,7 @@ import { useSheetWords } from "../words.js";
 import type { SheetRegisterIndex } from "../model.js";
 import { verbOf, type ActionCase } from "./model.js";
 import { FIRST_CONTROL, emptyRequired, getAt, setAt } from "./form-check.js";
+import { useFirstControlFocus } from "./form-focus.js";
 
 /**
  * The overlay open on an action — a cell's, or one a host opened for the rows it acts on by their ids
@@ -283,18 +284,7 @@ export const ActionForm = memo(function ActionForm({ state, registers, consequen
     };
     useOutsideDismiss(insideOverlay, onClose);
     // On open, the focus in the first field, its value selected (K5) — once the control that opened it has let it go.
-    useEffect(() => {
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                // A date's first segment is its control (F1 of the hand retest).
-                const field = bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-    }, []);
+    useFirstControlFocus(bodyRef, true);
     const anchor = state.anchor;
     // Anchor on the real control's centre so the virtual reference stays onscreen; F3's −24 px left offset is applied
     // via `positioning.offset` before Floating UI `shift()`, which clamps the popover inside the frame/viewport near
