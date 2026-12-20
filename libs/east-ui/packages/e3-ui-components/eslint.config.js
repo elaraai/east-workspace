@@ -5,6 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from '../east-ui-components/eslint/inline-places.js';
+import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from '../east-ui-components/eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
 // that builds or holds East values. The IR-authoring rules are for East programs,
@@ -97,6 +98,49 @@ const NO_STAND_INS = [
   }
 ];
 
+// This is a BROWSER renderer package. The bare '@elaraai/e3-ui' barrel
+// re-exports ui(), which value-imports the Node-only '@elaraai/e3' (node:fs
+// via sha256/export) and so drags node:fs into browser bundles (issue #99).
+// The e3-free '@elaraai/e3-ui/internal' entry exposes the same factories and
+// types for renderers — always import from there.
+const E3_UI_BARREL = {
+  name: '@elaraai/e3-ui',
+  message: "Import from '@elaraai/e3-ui/internal' instead — the bare '@elaraai/e3-ui' barrel pulls Node-only '@elaraai/e3' (node:fs) into the browser bundle (issue #99)."
+};
+
+// No dialogs and no modals of any kind (libs/east-ui/CLAUDE.md › No dialogs):
+// east-ui-components' eslint/no-modals.js lists what is refused — a dialog or
+// a modal by name from any module, drawn or written here, the <dialog>
+// element, a `modal` overlay, and the packages that draw one — and ESLint's
+// `no-alert` refuses the browser's own beside them. Every
+// `no-restricted-syntax` list below carries NO_MODAL_SYNTAX, since a later
+// block replaces a rule's options.
+//
+// And no popover built by hand. An anchored edit, form or picker is
+// SliceEditPopover; a confirmation before a destructive or irreversible act
+// is ConfirmPopover with ConfirmSentence (src/shared/library-frame.tsx); a
+// name asked for is NamePopover (src/shared/name-popover.tsx). Chakra's
+// `Popover` is imported only by the files of RAW_POPOVER_FILES, each listed
+// with what it draws. A file joins that list with what it draws and why no
+// shared part draws it, never to get past the rule.
+const RAW_POPOVER = {
+  name: '@chakra-ui/react',
+  importNames: ['Popover'],
+  message: "No popover built by hand: an anchored edit, form or picker is SliceEditPopover (@elaraai/east-ui-components), a confirmation is ConfirmPopover with ConfirmSentence (src/shared/library-frame.tsx), and a name asked for is NamePopover (src/shared/name-popover.tsx). Chakra's Popover is imported only by the files eslint.config.js lists in RAW_POPOVER_FILES — see docs/conventions/EAST_UI_DESIGN_GATE.md."
+};
+const RAW_POPOVER_FILES = [
+  // The app's own popover body on a drawn element of the Plan's canvas: hung
+  // from the element's rect, beside its hover card and its tooltip.
+  'src/plan/root/overlays.tsx',
+  // A table cell's typing field on a narrow canvas, floated over its cell:
+  // the field alone, written as it is left, with no form around it.
+  'src/plan/rows/TableRow.tsx',
+  // A variant cell's list of cases, a listbox under its trigger. Its struct
+  // form is a popover built by hand, kept until it moves onto
+  // SliceEditPopover as the calculated case beside it has.
+  'src/sheet/cells/VariantEditor.tsx'
+];
+
 export default [
   {
     ignores: ['dist/**', 'node_modules/**', 'coverage/**']
@@ -132,48 +176,37 @@ export default [
       'react-hooks/exhaustive-deps': 'warn',
       'east/east-rules': EAST_HOST_VALUES,
       'east-ui/inline-places': 'error',
-      // This is a BROWSER renderer package. The bare '@elaraai/e3-ui' barrel
-      // re-exports ui(), which value-imports the Node-only '@elaraai/e3'
-      // (node:fs via sha256/export) and so drags node:fs into browser bundles
-      // (issue #99). The e3-free '@elaraai/e3-ui/internal' entry exposes the
-      // same factories/types for renderers — always import from there.
-      // No dialogs and no modals (libs/east-ui/CLAUDE.md › No dialogs): a
-      // confirmation before a destructive or irreversible act (ConfirmPopover,
-      // src/shared/library-frame.tsx) and a form that makes or names something
-      // are each the edit popover (SliceEditPopover) hanging from the control
-      // that starts it.
-      'no-restricted-imports': ['error', {
-        paths: [{
-          name: '@elaraai/e3-ui',
-          message: "Import from '@elaraai/e3-ui/internal' instead — the bare '@elaraai/e3-ui' barrel pulls Node-only '@elaraai/e3' (node:fs) into the browser bundle (issue #99).",
-        }, {
-          name: '@chakra-ui/react',
-          importNames: ['Dialog'],
-          message: "No dialogs: a confirmation before a destructive or irreversible act is ConfirmPopover (src/shared/library-frame.tsx), and a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. East has no modal — see docs/conventions/EAST_UI_DESIGN_GATE.md.",
-        }],
-      }],
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL, RAW_POPOVER], patterns: NO_MODAL_MODULES }],
+      'no-alert': 'error',
       'headers/header-format': ['error', {
         source: 'string',
         content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
       }],
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER]
+    }
+  },
+  {
+    // The files that may import Chakra's Popover: the rule without that one path.
+    files: RAW_POPOVER_FILES,
+    rules: {
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL], patterns: NO_MODAL_MODULES }]
     }
   },
   {
     // A later block REPLACES a rule's options for the files it matches, so the
-    // Plan's list carries the formatter guard as well as its own (#810).
+    // Plan's list carries the modal and formatter guards as well as its own (#810).
     files: ['src/plan/**/*.ts', 'src/plan/**/*.tsx'],
     ignores: TESTS,
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...PLAN_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...PLAN_NO_SPREAD]
     }
   },
   {
-    // The Sheet's own block, carrying the formatter guard as well as its own (#859).
+    // The Sheet's own block, carrying the modal and formatter guards as well as its own (#859).
     files: ['src/sheet/**/*.ts', 'src/sheet/**/*.tsx'],
     ignores: TESTS,
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...SHEET_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...SHEET_NO_SPREAD]
     }
   },
   {

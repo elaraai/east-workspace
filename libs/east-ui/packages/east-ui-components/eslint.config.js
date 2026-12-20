@@ -5,6 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from './eslint/inline-places.js';
+import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from './eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
 // that builds or holds East values. The IR-authoring rules are for East programs,
@@ -65,19 +66,38 @@ const PAGING_NO_SPREAD = [
   }
 ];
 
-// No dialogs and no modals (libs/east-ui/CLAUDE.md › No dialogs). A
-// confirmation before a destructive or irreversible act, and a form that
+// No dialogs and no modals of any kind (libs/east-ui/CLAUDE.md › No dialogs).
+// A confirmation before a destructive or irreversible act, and a form that
 // makes or names something — a new page, a template, a cohort — are each the
 // edit popover (SliceEditPopover) hanging from the control that starts it.
-// east-ui has no Dialog and no command palette, and nothing here imports
-// Chakra's.
-const NO_MODALS = {
-  paths: [{
-    name: '@chakra-ui/react',
-    importNames: ['Dialog'],
-    message: "No dialogs: a confirmation before a destructive or irreversible act, and a form that makes or names something, are each the edit popover (SliceEditPopover) hanging from its trigger. East has no modal — see docs/conventions/EAST_UI_DESIGN_GATE.md."
-  }]
+// ./eslint/no-modals.js lists what is refused: a dialog or a modal by name
+// from any module, drawn or written here, the <dialog> element, a `modal`
+// overlay, and the packages that draw one; ESLint's `no-alert` refuses the
+// browser's own beside them. Every `no-restricted-syntax` list below carries
+// NO_MODAL_SYNTAX, since a later block replaces a rule's options.
+//
+// And no popover built by hand. An anchored edit, form or picker is
+// SliceEditPopover (src/slice/edit), which every builder shares; an app's own
+// popover is east-ui's <Popover>. Chakra's `Popover` is imported only by the
+// files of RAW_POPOVER_FILES: the shared popovers themselves, and two
+// components' own. A file joins that list with what it draws and why
+// neither shared part draws it, never to get past the rule.
+const RAW_POPOVER = {
+  name: '@chakra-ui/react',
+  importNames: ['Popover'],
+  message: "No popover built by hand: an anchored edit, form or picker is SliceEditPopover (src/slice/edit), and an app's own popover is east-ui's <Popover> (src/overlays/popover). Chakra's Popover is imported only by the files eslint.config.js lists in RAW_POPOVER_FILES — see docs/conventions/EAST_UI_DESIGN_GATE.md."
 };
+const RAW_POPOVER_FILES = [
+  // The shared popovers themselves.
+  'src/slice/edit/index.tsx', // SliceEditPopover
+  'src/overlays/popover/index.tsx', // east-ui's <Popover>
+  'src/overlays/toggle-tip/index.tsx', // east-ui's <ToggleTip>
+  'src/overlays/tooltip/index.tsx', // east-ui's <Tooltip>
+  // A component's own, anchored to what the component draws.
+  'src/collections/deck/index.tsx', // a Deck card's view, hung from the card's own rect
+  'src/collections/matrix/index.tsx' // a Matrix cell's popover body
+];
+const NO_MODAL_IMPORTS = ['error', { paths: [RAW_POPOVER], patterns: NO_MODAL_MODULES }];
 
 export default [
   {
@@ -114,7 +134,9 @@ export default [
       'react-hooks/exhaustive-deps': 'warn',
       'east/east-rules': EAST_HOST_VALUES,
       'east-ui/inline-places': 'error',
-      'no-restricted-imports': ['error', NO_MODALS],
+      'no-restricted-imports': NO_MODAL_IMPORTS,
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
+      'no-alert': 'error',
       'headers/header-format': ['error', {
         source: 'string',
         content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
@@ -122,11 +144,18 @@ export default [
     }
   },
   {
+    // The files that may import Chakra's Popover: the rule without that one path.
+    files: RAW_POPOVER_FILES,
+    rules: {
+      'no-restricted-imports': ['error', { patterns: NO_MODAL_MODULES }]
+    }
+  },
+  {
     // Everything but the formatter module itself formats through it (#850).
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     ignores: ['src/format/**', ...TESTS],
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER]
     }
   },
   {
@@ -134,7 +163,7 @@ export default [
     // paged canvases' shared parts carry the formatter guard as well as their own (#810).
     files: ['src/collections/window-ledger.ts', 'src/collections/window-residency.ts'],
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...PAGING_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...PAGING_NO_SPREAD]
     }
   },
   {

@@ -215,7 +215,10 @@ on a raw Chakra `Popover`: an anchored edit, form or picker is
 `SliceEditPopover`, a confirmation `ConfirmPopover` with `ConfirmSentence`
 (`src/shared/library-frame.tsx`), a name asked for `NamePopover`
 (`src/shared/name-popover.tsx`), a form `Fields.specs` into `FieldForm`.
-There are no dialogs. The rule's full text is
+There are no dialogs. Lint refuses both: a dialog or a modal of any kind
+(east-ui-components' `eslint/no-modals.js`), and an import of Chakra's
+`Popover` outside the files `eslint.config.js` lists in `RAW_POPOVER_FILES`,
+each with what it draws. The rule's full text is
 [`../../CLAUDE.md`](../../CLAUDE.md)'s first section; "Reuse actual
 implementations" below is this package's own list.
 

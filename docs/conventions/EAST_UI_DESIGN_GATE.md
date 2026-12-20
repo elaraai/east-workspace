@@ -114,6 +114,28 @@ not a shared part to import.
   layers: the layers a rule belongs in, lowest first. The map above is for
   what is drawn; that rule is for what is decided.
 
+### What lint refuses
+
+Most of the gate is an instruction. These parts of it fail `make lint` in
+both renderer packages:
+
+- **A dialog or a modal of any kind**: by name from any module (`Dialog`,
+  `AlertDialog`, `Modal`, `CommandPalette`, a hook or a part of one), drawn
+  or written in the package; the `<dialog>` element and `showModal()`; a
+  `modal` prop that is not `false`, `aria-modal` and `role="alertdialog"`; a
+  package whose one job is to draw one; and the browser's `alert`, `confirm`
+  and `prompt`. The lists are east-ui-components' `eslint/no-modals.js`,
+  with their own tests (`test/lint/no-modals.spec.ts` beside it), and both
+  packages' `eslint.config.js` spread them. `role="dialog"` stays: it is a
+  popover's ARIA role.
+- **A popover built by hand**: Chakra's `Popover` is imported only by the
+  files a package's `eslint.config.js` lists in `RAW_POPOVER_FILES`: the
+  shared popovers themselves, and a few parts each listed with what it
+  draws. A file joins that list with what it draws and why no shared part
+  draws it, never to get past the rule.
+- **A place composed from numbers in a style prop**: `east-ui/inline-places`
+  (the map's last row).
+
 ### Keeping the map true
 
 A row names a symbol and the folder that holds it, never a line. When a part

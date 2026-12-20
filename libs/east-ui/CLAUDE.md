@@ -157,9 +157,15 @@ otherwise.
   a `<Dialog>` or a `<CommandPalette>` back is wrong: correct it, never
   follow it. The code has none either: east-ui's `Dialog`, `Dialog.open`
   and `CommandPalette`, with their renderers and recipes, were removed on
-  20 December 2026, and lint refuses an import of Chakra's `Dialog` in both
-  renderer packages. `Drawer` stays. Popovers render through a portal, as
-  they always have.
+  20 December 2026. Lint holds it in both renderer packages
+  (`packages/east-ui-components/eslint/no-modals.js`): a dialog or a modal
+  is refused by name from any module, drawn or written there, as the
+  `<dialog>` element, as a `modal` overlay, as a package that draws one,
+  and as the browser's `alert`, `confirm` and `prompt`. Lint also refuses a
+  popover built by hand: Chakra's `Popover` is imported only by the files
+  each package's `eslint.config.js` lists (`RAW_POPOVER_FILES`), each with
+  what it draws. `Drawer` stays. Popovers render through a portal, as they
+  always have.
 
 ## Plugin skills (DO NOT EDIT casually)
 

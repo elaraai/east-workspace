@@ -32,8 +32,11 @@ system's own styles, find the part that already draws it in that page's
 renderer reuse map, and read one sibling that does the same thing in full.
 This package holds most of the map's parts (`SliceEditPopover`, `FieldForm`,
 `BannerView`, `BuilderFrame`, `Toolbar`, `HistoryBar`, …): a new React part,
-slot recipe or piece of state comes only after the map shows none fits. The
-rule's full text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section.
+slot recipe or piece of state comes only after the map shows none fits. Lint
+refuses two things outright (`eslint/no-modals.js`, `eslint.config.js`): a
+dialog or a modal of any kind, and an import of Chakra's `Popover` outside
+the files `RAW_POPOVER_FILES` lists, each with what it draws. The rule's full
+text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section.
 
 ## Visual style
 
