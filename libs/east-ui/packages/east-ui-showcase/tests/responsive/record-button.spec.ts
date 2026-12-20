@@ -9,14 +9,14 @@
  * Reorder column, a label alone, among the columns that scroll; Press 4's page off, saying why, and Press 6 with none —
  * and the same presses read only, their Page an icon alone (`recordButtonIcon`).
  *
- * At a desktop's width a control is the ghost button at its smallest in the link's ink: 26 tall, 8 at each side,
- * 11.5/500, radius 6, no fill at rest, its icon 11 and 8 before its label, its words starting where its column's
+ * At a desktop's width a control is the ghost button at its smallest in the link's ink: 24 tall, 8 at each side,
+ * 12.5/500, radius 6, no fill at rest, its icon 11 and 8 before its label, its words starting where its column's
  * header's do; under the pointer `bg.subtle` and the link's hover ink; off, `fg.faint` on no fill, under the pointer
  * too, `aria-disabled` with the app's reason its title; a row without one an empty cell. A press on it calls the app
  * with the row's key — the line over the Record says which — puts the ring on its cell and drafts nothing; a press
  * beside it in its cell is a press on the cell, and calls nothing; the off one hears nothing. ⏎ with the ring on its
  * cell presses it, and does nothing on the off one or the empty one; the strip says the control and the row, what it
- * does and the key — off, why. Held at the right it still takes the pointer. An icon alone is 26 square with a 14
+ * does and the key — off, why. Held at the right it still takes the pointer. An icon alone is 24 square with a 14
  * icon, centred in a 44 column whose header draws no words, named by its label and the row's, its label its title;
  * read only, it presses. In a phone's frame a control is 44 tall, and a tap anywhere in its cell presses it.
  *
@@ -113,7 +113,7 @@ async function key(page: Page, name: string): Promise<void> {
     await settled(page);
 }
 
-test("a button cell is the ghost button in the link's ink — 26 tall, 11.5/500, its words on its header's edge — off in fg.faint on no fill, saying why, and none in a row left without one; a press calls the app with the row's key, rings its cell and drafts nothing, a press beside it calls nothing; ⏎ presses it; held at the right it takes the pointer; an icon alone is 26 square, centred in a 44 column with no header words, and presses in a read-only Record (#1915, B4 · 1–14) @desktop", async ({ page }) => {
+test("a button cell is the ghost button in the link's ink — 24 tall, 12.5/500, its words on its header's edge — off in fg.faint on no fill, saying why, and none in a row left without one; a press calls the app with the row's key, rings its cell and drafts nothing, a press beside it calls nothing; ⏎ presses it; held at the right it takes the pointer; an icon alone is 24 square, centred in a 44 column with no header words, and presses in a read-only Record (#1915, B4 · 1–14) @desktop", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     const link = { rest: await (async () => { await visitBuilder(page, PLAN, RECORD_ROOT, "light"); return token(page, "link"); })(), hover: await token(page, "link-hover") };
 
@@ -131,7 +131,7 @@ test("a button cell is the ghost button in the link's ink — 26 tall, 11.5/500,
         const open = await drawn(controlOf(entry, "P-02", "page"));
         for (const [name, control] of [["Reorder", reorder], ["Open", open]] as const) {
             expect([control.height, control.size, control.weight, control.padding, control.radius, control.ink, control.bg, control.tab, control.fromHeader, control.reached], name)
-                .toEqual([26, "11.5px", "500", ["8px", "8px"], "6px", link.rest, CLEAR, -1, 0, true]);
+                .toEqual([24, "12.5px", "500", ["8px", "8px"], "6px", link.rest, CLEAR, -1, 0, true]);
         }
         expect([reorder.icon, open.icon, open.iconToLabel]).toEqual([null, 11, 8]);
         await expect(controlOf(entry, "P-02", "page")).toHaveText("Open");
@@ -147,7 +147,7 @@ test("a button cell is the ghost button in the link's ink — 26 tall, 11.5/500,
         await expect(off).toHaveAttribute("title", "Press 4 has no page yet");
         await page.mouse.move(-1, -1);
         const offAt = await drawn(off);
-        expect([offAt.ink, offAt.bg, offAt.opacity, offAt.height]).toEqual([v.c["fg-faint"], CLEAR, "1", 26]);
+        expect([offAt.ink, offAt.bg, offAt.opacity, offAt.height]).toEqual([v.c["fg-faint"], CLEAR, "1", 24]);
         await off.hover();
         await settled(page);
         const offUnder = await drawn(off);
@@ -217,7 +217,7 @@ test("a button cell is the ghost button in the link's ink — 26 tall, 11.5/500,
         await expect(entry.locator('[data-record] [data-slot="row"][data-draft]')).toHaveCount(0);
     });
 
-    await test.step("read only, an icon alone: 26 square, centred in a 44 column with no header words, named and pressing", async () => {
+    await test.step("read only, an icon alone: 24 square, centred in a 44 column with no header words, named and pressing", async () => {
         const entry = await visitBuilder(page, ICON, RECORD_ROOT, "light");
         await expect(entry.locator('[data-record] [data-slot="row"]').first()).toBeVisible({ timeout: 30_000 });
         await page.mouse.move(-1, -1);
@@ -225,7 +225,7 @@ test("a button cell is the ghost button in the link's ink — 26 tall, 11.5/500,
         const icon = await drawn(control);
         // B4 · 7: the ghost icon button at its smallest, in the link's ink, in the middle of its 44 column.
         expect([icon.width, icon.height, icon.radius, icon.icon, icon.ink, icon.bg, icon.fromMiddle, icon.column, icon.tab, icon.reached])
-            .toEqual([26, 26, "4px", 14, link.rest, CLEAR, 0, 44, -1, true]);
+            .toEqual([24, 24, "4px", 14, link.rest, CLEAR, 0, 44, -1, true]);
         await expect(control).toHaveAccessibleName("Open Press 1");
         await expect(control).toHaveAttribute("title", "Open");
         // Its header draws no words, and keeps its name.

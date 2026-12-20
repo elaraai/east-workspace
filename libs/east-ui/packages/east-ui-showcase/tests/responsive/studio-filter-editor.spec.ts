@@ -139,11 +139,12 @@ test.describe("A filter's editor (#1667)", () => {
         };
         /**
          * How the rows are drawn wherever a filter is written: a row 28 tall; its slots the small Select's trigger, 26; its
-         * × the extra-small icon button, 26 square; Remove group the extra-small button, as tall, its words 11.5 / 500.
+         * × the design system's small icon button, 24 square; Remove group its small button, as tall, its words the
+         * slots' 12.5, at 500.
          */
         const ROWS = {
-            look: "inline", crosses: [[26, 26], [26, 26], [26, 26]], icons: ["xmark", "xmark", "xmark"], foot: ["Add condition", "Remove group"],
-            removeGroup: [true, 26, "11.5px", "500"], inLine: true, afterAdd: true, inHead: 0, row: 28, slot: 26,
+            look: "inline", crosses: [[24, 24], [24, 24], [24, 24]], icons: ["xmark", "xmark", "xmark"], foot: ["Add condition", "Remove group"],
+            removeGroup: [true, 24, "12.5px", "500"], inLine: true, afterAdd: true, inHead: 0, row: 28, slot: 26,
         };
 
         // A reader's rail: a new filter's editor.
