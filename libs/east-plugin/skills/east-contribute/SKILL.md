@@ -268,6 +268,7 @@ cd libs/<lib> && make help                               # the lib's own targets
 | `Release` › `validate-release` | `libs/**` or `scripts/**` changed | the release dry-run on three platforms could not build, pack, publish to its local registry or install what you changed |
 | `Proof (editing)` › `editing proof` | every pull request | you changed a file the editing core's proof reads: label the pull request `proof:editing` and wait for the proof, which takes hours |
 | `Restricted Terms` | every pull request, issue, comment and review | a restricted term is in a title, a body, a commit message, an added line or a path. It says where, never the term |
+| `Design Gate` | every pull request, and again when its description is edited | it changes a renderer's `.tsx` or a theme file in east-ui-components or e3-ui-components, and its description has no `Design gate` section answering the gate's four steps (§9). It says which step, and what to paste |
 
 Watch them with `gh pr checks <n> --repo elaraai/east-workspace --watch`, and fix a red check on the same branch.
 
@@ -290,7 +291,7 @@ Build and verify first. **Commit and push only when the user asks**, and never m
 - **Start from today's main**, in a worktree of its own (`git worktree add ../<slug> -b <branch> origin/main`) or a clean checkout, never on a branch left from earlier work. Told to continue on an open pull request's branch, stay on it.
 - **Branch:** `elaraai/<type>/<slug>`, as in `elaraai/fix/e3-statestore-windows-rename-retry`. Never commit to main.
 - **Commit:** Conventional Commits scoped by package: `fix(e3-core): …`, `feat(e3-ui): …`, `test(east-ui-showcase): …`, `docs(east-plugin): …`. End with the attribution trailer your own harness gives you; never copy a model's name out of a document, this one included.
-- **Pull request:** the title is the commit's subject. The body says why and what changed; for a bug, the cause; **the layer changed and what runs on it**; for anything drawn, what each step of the design gate found; what you ran and what it showed; what is not in this change; a task list of the checks still open (CI, a look by hand); and `Closes #<n>`. Note what you searched in §2.
+- **Pull request:** the title is the commit's subject. The body says why and what changed; for a bug, the cause; **the layer changed and what runs on it**; for anything drawn, a `## Design gate` section with the gate's four steps numbered, each saying what it found (`EAST_UI_DESIGN_GATE.md` › What the pull request says; the `Design Gate` check fails without it); what you ran and what it showed; what is not in this change; a task list of the checks still open (CI, a look by hand); and `Closes #<n>`. Note what you searched in §2.
 - **This repository is public.** No customer or person, no private deployment, host or address, and no link into a private system, in an issue, a pull request, a commit message, code or a fixture. Use a neutral example. `Restricted Terms` fails the pull request otherwise.
 
 ```bash
