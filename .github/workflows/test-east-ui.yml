@@ -682,13 +682,16 @@ jobs:
   # Lint reads the declarations the checked build wrote (#1466). Its typed
   # rules hold the e3 renderers' whole program at once, which since the Plan's
   # rows became its resources (#1541) needs more than the 4 GiB the other jobs
-  # take: it takes 6 GiB, of the runner's 16.
+  # take: it takes 8 GiB, of the runner's 16. At 6 it passed by chance: on 20
+  # Dec 2026 the same code passed four times and ran out of memory twice, its
+  # heap at the limit each time. Given 8, the e3 renderers' lint peaks at
+  # about 7.1 GiB resident, and it runs nearly alone at that peak.
   lint:
     needs: checked
     name: lint
     runs-on: ubuntu-latest
     env:
-      NODE_OPTIONS: --max-old-space-size=6144
+      NODE_OPTIONS: --max-old-space-size=8192
 
     steps:
       - uses: actions/checkout@v4
