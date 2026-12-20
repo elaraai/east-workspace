@@ -117,7 +117,12 @@ raw value. The token guard
 `make test`) reads `app_design_system/tokens.css` and `tokens/*.css` and
 fails, naming the token, when a theme value drifts from the design system's
 in either colour mode, or when the no-ligatures rule is gone — so after a new
-export it names exactly what the theme must follow.
+export it names exactly what the theme must follow. A part's sizes are held
+the same way where a test reads its card: the button's and the icon button's
+by `packages/east-ui-components/src/theme/recipes/button-sizes.test.ts`,
+which reads the Button card's own rules (`guidelines/cards/parts-button.html`:
+32 tall, and the small one 24) and fails naming the size. The theme's small
+button is its `xs`; its `sm`, 28, is a toolbar row's control height.
 
 Visual verification has two halves, and neither stands in for the other.
 

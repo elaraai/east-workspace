@@ -682,8 +682,9 @@ export const recordSlotRecipe = defineSlotRecipe({
             "[data-selected] &": { background: "bg.surface" },
         },
         /* A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` in the link's ink,
-           composed in the renderer over it — the ghost button at `xs`, 26 tall, 8 at each side, 11.5 / 500, radius md, 8
-           to its icon; or, for an icon alone, the ghost icon button at `xs`, 26 × 26, radius sm — this slot over either. */
+           composed in the renderer over it — the ghost button at `xs`, 24 tall, 8 at each side, 12.5 / 500, radius md, 8
+           to its icon; or, for an icon alone, the ghost icon button at `xs`, 24 × 24, radius sm — this slot over either.
+           Each an even 24 in a cell's even room, 34, 30 or 26 by the density. */
         press: {
             color: "link",
             /* Its label starts where its column's header does: the button's own 8px of padding taken back, and no edge before

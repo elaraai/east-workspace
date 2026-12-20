@@ -32,12 +32,13 @@ const SHEET_CALCULATED = "e3/sheet/sheet-calculated/sheetCalculated";
 const RECORD_CALCULATED = "e3/record/record-calculated/recordCalculated";
 const SHEET_ROOT = "[data-sheet-card]";
 
-/** How each of some buttons is drawn: its words, its height, and its fill, edge and ink together. */
-const looksOf = (buttons: Locator): Promise<{ text: string; height: number; look: string }[]> => buttons.evaluateAll((all) => all.map((button) => {
+/** How each of some buttons is drawn: its words, its height, its type's size, and its fill, edge and ink together. */
+const looksOf = (buttons: Locator): Promise<{ text: string; height: number; type: string; look: string }[]> => buttons.evaluateAll((all) => all.map((button) => {
     const style = getComputedStyle(button);
     return {
         text: (button.textContent ?? "").trim(),
         height: Math.round(button.getBoundingClientRect().height),
+        type: style.fontSize,
         look: [style.backgroundColor, style.borderTopColor, style.borderTopWidth, style.color].join(" | "),
     };
 }));
@@ -101,11 +102,12 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         await settled(page);
         await expect(popover.locator("[data-calculated-output]")).toContainText("3.20");
         await expect(popover.locator("[data-calculated-apply]")).toBeEnabled();
-        // A popover's foot holds Default buttons, never a Primary: Apply is drawn as Cancel is, at its height.
+        // A popover's foot holds Default buttons, never a Primary: Apply is drawn as Cancel is — each the design
+        // system's small button, 24 tall in the body face at 12.5.
         const foot = await looksOf(popover.locator("[data-slice-edit-actions] button"));
         expect(foot.map((button) => button.text)).toEqual(["Cancel", "Apply length"]);
         expect(foot[1]!.look).toEqual(foot[0]!.look);
-        expect(foot[1]!.height).toBe(foot[0]!.height);
+        expect(foot.map((button) => [button.height, button.type])).toEqual([[24, "12.5px"], [24, "12.5px"]]);
         await popover.locator("[data-calculated-apply]").click();
         await settled(page);
 
