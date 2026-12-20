@@ -248,9 +248,8 @@ checklist.
 
 - **Font Awesome 6 Free, `fa-solid` only**, from the CDN:
   `<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">`
-- 14px inline, 16px alone in a button (14 in a small one and in a
-  toolbar's row); beside a button's words, the words' size. Colour
-  inherits `currentColor`. Three icons
+- 14px, inline and alone in a button; beside a button's words, the
+  words' size. Colour inherits `currentColor`. Three icons
   carry semantic colour: `triangle-exclamation` (`--warn`),
   `circle-exclamation` (`--neg`), `check` (`--pos`).
 - Every icon has an accessible label; icon-only buttons are 32×32 (24×24

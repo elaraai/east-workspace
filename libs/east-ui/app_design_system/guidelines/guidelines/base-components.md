@@ -47,9 +47,9 @@ commitment — every commit surface, always this order (trains a motor habit).
 (`Archive roster`, `Delete scenario`). `--neg` appears only on the
 destructive menu item, as `--neg-text`.
 
-**Icon buttons**: 32×32, the icon 16 (24×24 at sm; 26×26 beside a small
-labelled button, so the two stand one height; 28×28 in a toolbar's row;
-the icon 14 in each), with `aria-label` and a Tooltip that names them,
+**Icon buttons**: 32×32 (24×24 at sm; 26×26 beside a small labelled
+button, so the two stand one height; 28×28 in a toolbar's row), the icon
+14 in each, with `aria-label` and a Tooltip that names them,
 toolbars and row-end only; ghost variant (no border, `--ink-3`, hover
 `--paper-3` + `--ink`) for repeated in-row controls. Labelled icon+text
 buttons: icon leading, the words' size, 8px gap; trailing icons only for
@@ -102,8 +102,8 @@ marker and a loading button.
 - **Radio group** — form choice from a small set; selected mark `--brand-d`.
 - **Segmented control** (`<SegmentGroup>`, the SegmentGroup card) —
   view-state toggle (horizon, view-mode): 2–4 options, applies
-  immediately, never inside a form. md 32 in toolbars, sm 24 in a 36px
-  band. 1px `--rule-strong` box, `--r-md`, options split by 1px
+  immediately, never inside a form. md 32, sm 24 in a 36px band, and the
+  row's 28 in a toolbar's row (Toolbar & slice). 1px `--rule-strong` box, `--r-md`, options split by 1px
   `--rule-strong`; mono uppercase 600 / 0.16em, 11px at md and 10.5px at
   sm; rest `--ink-4`, hover `--paper-2` + `--ink-2`, active `--brand-tint`
   fill + `--brand-dd` text, focus ring, disabled `--ink-5`.
@@ -191,7 +191,10 @@ clips horizontally only, with 3px of clip room at each end so focus rings
 show. It takes its width from its container, never its content. Items are
 `flex: none`; the first end item takes the slack. Gap md 10 (the Plan) · lg
 12 (every other host). Overlays float over the page: the band never
-changes height.
+changes height. Every control in the row stands 28, so the row reads as one
+line: a chip, the chip a row folds into, a seg strip, the search pill, key
+search and every button. Outside a row each keeps its own height. This is
+east-ui's rule (`theme/toolbar-row.ts`).
 
 **Bands** — eyebrow (`frameEyebrow`: Table, Deck, Library, Chart,
 Schematic) ≥ 44, pad 8 12, `--paper`, hairline `--rule` below; Table, Deck
@@ -226,8 +229,8 @@ its summary chip and caret (the Plan's range cluster at Range, the Sheet's
 default rail at Search). Series, the history bar, key search, diagnostics
 and the paged badge never fold.
 
-**Rail chip** (east-ui `chip`, not the `<ChipRail>` chip) — 22, pad 0 10,
-gap 6, 1px `--rule-strong`, `--r-sm`, `--paper`, Inter Tight 12.5/500
+**Rail chip** (east-ui `chip`, not the `<ChipRail>` chip) — 22, and the
+row's 28 in a toolbar's row, pad 0 10, gap 6, 1px `--rule-strong`, `--r-sm`, `--paper`, Inter Tight 12.5/500
 `--ink-2`. Numeric: mono 11. Caps: mono 10.5/600/0.1em, a control's own
 label (`+ FILTER`, `+ DIMENSION`, `+ COHORT`). Tones: neutral · brand
 (`--brand-tint`, 1px `--brand-d`, `--brand-dd`) · dashed (`--ink-4`) · more
@@ -252,7 +255,7 @@ rail) · focused (standalone) · editor (the sectioned editor).
   with `×`, then `+N more`, then `+ FILTER`. Folded: `Filter`, `N filters`.
 - **search** — the pill: 28, 200–480, mono 11, `/` hint, no magnifier
   inside. Folded: `Search`, `"query"`. On a paged source that declares
-  `seek`, key search replaces it: a 26 combobox, `N matches`, `k of n`,
+  `seek`, key search replaces it: a 28 combobox, `N matches`, `k of n`,
   Previous / Next match.
 - **range** — one numeric chip (`All time`, or `JUN 29 – SEP 20` + `84d`),
   the seg strip beside it when it has resolutions. Folded: `Range`.
@@ -334,9 +337,9 @@ horizon as a slice affordance, and the host table above.
 - **Row gap** — the Plan's md 10 → 12, as every host. Reason: the 4px scale.
 - **Sheet tabs** — 30 tall in a 46 band, mono 10.5/600/0.12em, pad 0 2, gap 7 → the Tabs part, 11/600/0.16em, at the band's full height with the underline on its hairline; pad 0 4, gap 8; hover `--paper-2` + `--ink-2`; focus inset, kept with the underline. Reason: the Tabs part; the underline should mark the sheet beneath.
 - **Tab ×** — on every tab → visible on the active, hovered and focused tab; its 14 box always kept. Reason: noise; hover never re-folds.
-- **`+ TAB`** — solid 22, mono 9.5 → the dashed caps chip (`+ FILTER`'s), a 22 square when compact. Reason: one add affordance.
-- **Context switch** — a hand-built 22 strip of tinted pills → SegmentGroup sm 24 after a `CONTEXT` caption (mono 10/600/0.14em), the caption being what drops at rank 12. Reason: view modes → SegmentGroup (component-rules §5).
-- **Grain and resolution strips** — 25, pad 5 11, mono 10/600/0.1em, `--rule` splits, `--r-sm` → SegmentGroup sm 24: pad 0 8, mono 10.5/600/0.16em, `--rule-strong` splits, `--r-md`, the outside focus ring, disabled `--ink-5`; folded, the caps chip. Supersedes the earlier 6 → 4 radius change. Reason: the SegmentGroup card.
+- **`+ TAB`** — solid 22, mono 9.5 → the dashed caps chip (`+ FILTER`'s), a square when compact. Reason: one add affordance.
+- **Context switch** — a hand-built 22 strip of tinted pills → SegmentGroup at the row's 28 after a `CONTEXT` caption (mono 10/600/0.14em), the caption being what drops at rank 12. Reason: view modes → SegmentGroup (component-rules §5).
+- **Grain and resolution strips** — 25, pad 5 11, mono 10/600/0.1em, `--rule` splits, `--r-sm` → SegmentGroup at the row's 28: pad 0 8, mono 10.5/600/0.16em, `--rule-strong` splits, `--r-md`, the outside focus ring, disabled `--ink-5`; folded, the caps chip. Supersedes the earlier 6 → 4 radius change. Reason: the SegmentGroup card.
 - **Plan summary, Sheet count line** — mono 10/600/0.1em caps `--ink-4`, and mono 10.5 `--ink-4` → Slice.Summary's voice: mono 10.5 `--ink-3`, tabular, the counts 600 `--ink`, sentence case. Reason: caps numerals at 10 read slowly; one voice for every count.
 - **Paged badge** — 20, pad 0 6, `--paper-3`, mono 9.5/600/0.1em caps `--ink-4` → the Tag with a dashed edge: 20, pad 0 8, `--paper-3`, 1px dashed `--rule-strong`, mono 10/500 `--ink-3`, `Loaded rows only`, and a Tooltip with the n. Reason: a named fact is a Tag; dashed means partial; `--ink-3` at 10 reads.
 - **Loading** — none → past `--dur-base`, the Loading Status takes the slot of the count it will change (the Plan's summary, the Sheet's count line, Slice.Summary's N of M), held at that count's width. Reason: a slice change had no in-flight state; nothing re-folds.
@@ -648,9 +651,9 @@ mono (provenance is non-negotiable); errors in the help slot, not a toast.
 
 ## Icons
 
-Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px inline, 16px
-alone in a button (14 in a small one and in a toolbar's row); beside a
-button's words, the words' size. Icon colour inherits `currentColor`;
+Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px, inline and
+alone in a button; beside a button's words, the words' size. Icon colour
+inherits `currentColor`;
 only the three state icons
 carry semantic colour (warn `triangle-exclamation`, neg
 `circle-exclamation`, pos `check`). Every icon has an accessible label. No

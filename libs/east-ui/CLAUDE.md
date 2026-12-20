@@ -121,8 +121,9 @@ export it names exactly what the theme must follow. A part's sizes are held
 the same way where a test reads its card: the button's and the icon button's
 by `packages/east-ui-components/src/theme/recipes/button-sizes.test.ts`,
 which reads the Button card's own rules (`guidelines/cards/parts-button.html`:
-32 tall, the small one 26 with its words at 11.5, a toolbar row's 28, and
-an icon beside words at the words' size) and fails naming the size. The
+32 tall, the small one 26 with its words at 11.5, a toolbar row's 28, an
+icon beside words at the words' size and an icon alone at 14) and fails
+naming the size. The
 theme's small button is its `xs`; its `sm`, 28, is a toolbar row's control
 height. That test says the two differ, never which one is wrong: see the
 small button under the departures below.
@@ -162,7 +163,7 @@ The design system is followed everywhere. Where the user rules it wrong, the
 design system is corrected, in the artifact and in this folder, so the two
 agree. A ruling the design system does not carry yet is listed here, and an
 audit, a review or a new export never moves the code back towards the design
-system's text on it. Today there is none: the two below were departures
+system's text on it. Today there is none: those below were departures
 until 20 December 2026, and stay listed because an older export says
 otherwise.
 
@@ -179,6 +180,16 @@ otherwise.
   or icon size is measured in pixels against the words before and after,
   and shown to the user, before it lands. An export that brings the 24 or
   the 16 back is wrong: correct it, never follow it.
+
+- **A size the product already draws stands.** Later on 20 December 2026
+  the user ruled the rest the same way: the product was right as it stood,
+  and where the design system differs from it by a pixel or two the design
+  system is corrected to the product, in the artifact and this folder,
+  without raising the difference as a decision. Corrected then: an icon
+  alone in a button is 14 (an older export says 16), and every control in
+  a toolbar's row stands the row's 28 (`theme/toolbar-row.ts`; an older
+  export draws a row's chips at 22 and its seg strips at 24). New UI is
+  still built to the design system.
 
 - **No dialogs.** East has no dialogs, no command palette and no portal
   modals, and the design system now says so too

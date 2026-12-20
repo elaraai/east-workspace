@@ -10,15 +10,17 @@
  * body face at `--fs-body-sm`; the small one, 26 tall with 8 in 11.5px; and a
  * toolbar row's, 28 tall, the button otherwise. An icon button is a square: 32,
  * a toolbar row's 28, the small one 24 on its own and 26 beside a small
- * button; and an icon beside a button's words is the words' size. The theme
- * draws the buttons as its `md`, `xs` and `sm`, the squares as its `md`, `sm`,
- * `2xs` and `xs`.
+ * button; an icon beside a button's words is the words' size, and an icon
+ * alone in a square is 14. The theme draws the buttons as its `md`, `xs` and
+ * `sm`, the squares as its `md`, `sm`, `2xs` and `xs`.
  *
  * This reads the card's own rules and holds both recipes to them, naming the
  * size on any drift, so neither moves without the other. Which one follows is
  * a decision, not this test's: on 20 Dec 2026 the theme's small button was
  * moved to the card's 24 at 12.5, an icon beside its words then stood a pixel
  * lower against them, and it was put back and the card corrected to the theme.
+ * Later that day the card's 16px icon alone in a 32 square went the same way,
+ * to the theme's 14.
  */
 
 import { describe, expect, test } from "vitest";
@@ -62,7 +64,7 @@ describe("the button's sizes are the design system's (the Button card)", () => {
     const card = {
         md: rule(".btn"), sm: rule(".btn.sm"), row: rule(".btn.row"),
         square: rule(".btn.ib"), smallSquare: rule(".btn.sm.ib"), pairSquare: rule(".btn.sm.ib.pair"), rowSquare: rule(".btn.row.ib"),
-        icon: rule(".btn i"), smallIconAlone: rule(".btn.sm.ib i"), rowIconAlone: rule(".btn.row.ib i"),
+        icon: rule(".btn i"), iconAlone: rule(".btn.ib i"),
     };
 
     test("the card draws what this reads it for: a button, a small one, a toolbar row's, and their squares", () => {
@@ -74,8 +76,8 @@ describe("the button's sizes are the design system's (the Button card)", () => {
         // The small square is 24 on its own, and 26 beside a small button, as tall as it.
         expect([card.smallSquare.get("width"), card.smallSquare.get("height")]).toEqual(["24px", "24px"]);
         expect([card.pairSquare.get("width"), card.pairSquare.get("height")]).toEqual(["26px", card.sm.get("height")]);
-        // An icon beside words is the words' size; alone in a small square or a toolbar row's, 14.
-        expect([card.icon.get("font-size"), card.smallIconAlone.get("font-size"), card.rowIconAlone.get("font-size")]).toEqual(["1em", "14px", "14px"]);
+        // An icon beside words is the words' size; alone in a square, 14.
+        expect([card.icon.get("font-size"), card.iconAlone.get("font-size")]).toEqual(["1em", "14px"]);
     });
 
     test("the theme's button, `md`, is the card's: its height, its inline padding, its face's size", () => {
@@ -96,17 +98,16 @@ describe("the button's sizes are the design system's (the Button card)", () => {
         expect(px(buttons["sm"]!["fontSize"])).toBe(px(buttons["md"]!["fontSize"]));
     });
 
-    test("an icon button is the card's square — 32, a toolbar row's 28, the small 24, the 26 beside a small button — and under 32 its icon the card's 14", () => {
+    test("an icon button is the card's square — 32, a toolbar row's 28, the small 24, the 26 beside a small button — and its icon the card's 14", () => {
         const drawn = [
-            ["md", card.square.get("width"), card.md.get("height"), undefined],
-            ["sm", card.rowSquare.get("width"), card.row.get("height"), card.rowIconAlone.get("font-size")],
-            ["2xs", card.smallSquare.get("width"), card.smallSquare.get("height"), card.smallIconAlone.get("font-size")],
-            ["xs", card.pairSquare.get("width"), card.pairSquare.get("height"), card.smallIconAlone.get("font-size")],
+            ["md", card.square.get("width"), card.md.get("height")],
+            ["sm", card.rowSquare.get("width"), card.row.get("height")],
+            ["2xs", card.smallSquare.get("width"), card.smallSquare.get("height")],
+            ["xs", card.pairSquare.get("width"), card.pairSquare.get("height")],
         ] as const;
-        for (const [size, width, height, icon] of drawn) {
+        for (const [size, width, height] of drawn) {
             expect([px(squares[size]!["width"]), px(squares[size]!["height"])], size).toEqual([width, height]);
-            // The 32 square's icon is not held: the card draws 16 there and the theme 14, as each did before this test.
-            if (icon !== undefined) expect(px(squares[size]!["fontSize"]), size).toBe(icon);
+            expect(px(squares[size]!["fontSize"]), size).toBe(card.iconAlone.get("font-size"));
         }
     });
 
