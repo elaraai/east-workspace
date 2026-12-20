@@ -22,7 +22,7 @@
  *     cell for `StructType` and nested `VariantType` (`form`) cases: the
  *     column and case in its head, a `<FieldForm />` in its body, Cancel and
  *     Apply in its foot, as a `calculated` case opens its calculator. The
- *     focus goes to its first field.
+ *     focus goes to its first field, and `Enter` in a field is Apply.
  *   - Renders an interactive toggle/checkbox/cycle chip for `boolean`, `toggle`,
  *     and `cycle` subcells.
  * - **Two-zone keyboard navigation (`HOP_GRACE_MS`):**
@@ -66,6 +66,7 @@ import { renderRecordStepSubcell } from "../../record/cells.js";
 import { recordMessages } from "../../record/messages.js";
 import { setAt } from "../actions/form-check.js";
 import { useFirstControlFocus } from "../actions/form-focus.js";
+import { takeOnEnter } from "../actions/form-keys.js";
 import { NULL_CELL, resolveMember, type SheetColumnMeta, type SheetRegisterIndex } from "../model.js";
 import { candidateAt, ghostFor, resolveFor, type CandidateContext } from "../candidates.js";
 import { editText, parseCell, type ParseContext } from "../parse/index.js";
@@ -255,10 +256,16 @@ export const VariantEditor = memo(function VariantEditor({
     const [hi, setHi] = useState<number>(0);
     const [pickKey, setPickKey] = useState<string | undefined>(undefined);
 
-    // Form root state for `StructType` / nested `VariantType` popovers.
+    // Form root state for `StructType` / nested `VariantType` popovers — and the same as its last write left it, which
+    // ⏎ in a field takes before the form has drawn again.
     const [formRoot, setFormRoot] = useState<Record<string, unknown>>(() =>
         activeCase?.subcell.type === "form" ? decodeFormRoot(activeCase, initVal) : {},
     );
+    const formRootRef = useRef(formRoot);
+    const writeFormRoot = useCallback((root: Record<string, unknown>) => {
+        formRootRef.current = root;
+        setFormRoot(root);
+    }, []);
 
     // Highlighted index inside the flat bordered tag listbox (0 = "Not set" when optional).
     const menuItems = useMemo(() => {
@@ -402,7 +409,7 @@ export const VariantEditor = memo(function VariantEditor({
             return;
         }
         if (nextCase.subcell.type === "form") {
-            setFormRoot(decodeFormRoot(nextCase, seeded));
+            writeFormRoot(decodeFormRoot(nextCase, seeded));
             setBuffer("");
             setMenuOpen(false);
             setFormOpen(openValueZone);
@@ -424,7 +431,7 @@ export const VariantEditor = memo(function VariantEditor({
             setZone("value");
             setSubFocus((f) => ({ seq: f.seq + 1, selectAll: true }));
         }
-    }, [activeCase, subMeta, buffer, val, formRoot, pickKey, kind, wireCtx, meta, registers, words, resolveActiveValue]);
+    }, [activeCase, subMeta, buffer, val, formRoot, pickKey, kind, wireCtx, meta, registers, words, resolveActiveValue, writeFormRoot]);
 
     /** Commit the current variant state as ONE transaction. */
     const commitNow = useCallback((move: "down" | "right" | "left" | "stay" | "blur" = "stay", override?: { tag?: string | undefined; val?: SheetVariantValueValue }) => {
@@ -635,18 +642,23 @@ export const VariantEditor = memo(function VariantEditor({
 
     const handleFormChange = useCallback((path: readonly string[], next: unknown) => {
         dirtyRef.current = true;
-        setFormRoot((prev) => {
-            const updated = setAt(prev, path, next, formOptVariants) as Record<string, unknown>;
-            if (activeCase !== undefined) {
-                setVal(encodeFormRoot(activeCase, updated));
-            }
-            return updated;
-        });
-    }, [activeCase, formOptVariants]);
+        const updated = setAt(formRootRef.current, path, next, formOptVariants) as Record<string, unknown>;
+        writeFormRoot(updated);
+        if (activeCase !== undefined) setVal(encodeFormRoot(activeCase, updated));
+    }, [activeCase, formOptVariants, writeFormRoot]);
 
     // A struct case's form, open: the focus in its first field, its value selected, as an action's form and a
     // calculator take it — and again on another case's form.
     useFirstControlFocus(formRef, formOpen && activeCase?.subcell.type === "form" ? activeCase.case : false);
+
+    // A struct case's form applied — its Apply, or ⏎ in a field: the case's fields as their last edit left them, the
+    // cell's value in one transaction.
+    const applyForm = (): void => {
+        if (activeCase?.subcell.type !== "form") return;
+        commitNow("stay", { val: encodeFormRoot(activeCase, formRootRef.current) });
+    };
+    const applyFormRef = useRef(applyForm);
+    applyFormRef.current = applyForm;
 
     // Inline boolean / toggle / cycle stepper inside the value zone: the grid's own step of the subcell, and committed.
     const stepInlineSubcell = useCallback((back: boolean) => {
@@ -960,7 +972,9 @@ export const VariantEditor = memo(function VariantEditor({
             {/* A struct's or a nested variant's fields: the design system's edit popover, hung under the cell. This
                 editor closes it on a press outside it, committing what was changed, so the popover leaves that press
                 alone; Esc, its × and Cancel end the edit and write nothing. Its foot's actions are the popover's
-                Default ones, never a Primary. */}
+                Default ones, never a Primary. ⏎ in a field is Apply, as every form of the Sheet takes its Enter
+                (`form-keys.ts`): its fields tell what is typed as the keyboard leaves them, so it leaves for Apply
+                first. */}
             {activeCase !== undefined && activeCase.subcell.type === "form" && formOpen && (
                 <SliceEditPopover
                     key={activeCase.case}
@@ -988,14 +1002,20 @@ export const VariantEditor = memo(function VariantEditor({
                                 type="button"
                                 css={buttonRecipe({ variant: "outline", size: "xs" })}
                                 data-variant-apply=""
-                                onClick={() => commitNow("stay")}
+                                onClick={applyForm}
                             >
                                 {m.variantApply()}
                             </chakra.button>
                         </>
                     )}
                 >
-                    <Box ref={formRef} data-variant-form="">
+                    <Box
+                        ref={formRef}
+                        data-variant-form=""
+                        onKeyDownCapture={(event: KeyboardEvent<HTMLDivElement>) => {
+                            takeOnEnter(event, () => applyFormRef.current(), () => popoverRef.current?.querySelector<HTMLElement>("[data-variant-apply]"));
+                        }}
+                    >
                         <FieldForm
                             specs={activeCase.subcell.value.specs}
                             value={formRoot}

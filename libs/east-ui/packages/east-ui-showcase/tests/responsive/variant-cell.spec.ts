@@ -152,6 +152,18 @@ test("Sheet.column.variant aligns tag rails, stays behind sticky gutter, updates
 
         // Live summary must update immediately from 14–21d to 15–25d.
         await expect(customCell).toContainText("15–25d");
+
+        // ⏎ in a field is Apply: what was typed in that field, not yet told, is written with the rest, and the
+        // popover closes.
+        await customCell.locator('[data-slot="variantValue"]').click();
+        await settled(page);
+        await expect(popover).toBeVisible();
+        await popover.getByLabel("Max days").fill("30");
+        await popover.getByLabel("Min days").fill("16");
+        await popover.getByLabel("Min days").press("Enter");
+        await settled(page);
+        await expect(popover).toHaveCount(0);
+        await expect(customCell).toContainText("16–30d");
     });
 
     await test.step("Inspector FieldForm renders active case field for Option<Variant> Discount", async () => {

@@ -22,7 +22,7 @@
  * Run: `pnpm exec playwright test calculated-cell`.
  */
 
-import { expect } from "playwright/test";
+import { expect, type Locator } from "playwright/test";
 import { visitBuilder } from "./builder-page";
 import { test } from "./kept-page";
 import { RECORD_ROOT, cellOf } from "./record-page";
@@ -31,6 +31,16 @@ import { settled } from "./settle";
 const SHEET_CALCULATED = "e3/sheet/sheet-calculated/sheetCalculated";
 const RECORD_CALCULATED = "e3/record/record-calculated/recordCalculated";
 const SHEET_ROOT = "[data-sheet-card]";
+
+/** How each of some buttons is drawn: its words, its height, and its fill, edge and ink together. */
+const looksOf = (buttons: Locator): Promise<{ text: string; height: number; look: string }[]> => buttons.evaluateAll((all) => all.map((button) => {
+    const style = getComputedStyle(button);
+    return {
+        text: (button.textContent ?? "").trim(),
+        height: Math.round(button.getBoundingClientRect().height),
+        look: [style.backgroundColor, style.borderTopColor, style.borderTopWidth, style.color].join(" | "),
+    };
+}));
 
 test("Sheet.column.calculated popover geometry, live calculation, row context, variant subcell & dark mode @desktop", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -91,6 +101,11 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         await settled(page);
         await expect(popover.locator("[data-calculated-output]")).toContainText("3.20");
         await expect(popover.locator("[data-calculated-apply]")).toBeEnabled();
+        // A popover's foot holds Default buttons, never a Primary: Apply is drawn as Cancel is, at its height.
+        const foot = await looksOf(popover.locator("[data-slice-edit-actions] button"));
+        expect(foot.map((button) => button.text)).toEqual(["Cancel", "Apply length"]);
+        expect(foot[1]!.look).toEqual(foot[0]!.look);
+        expect(foot[1]!.height).toBe(foot[0]!.height);
         await popover.locator("[data-calculated-apply]").click();
         await settled(page);
 
@@ -272,6 +287,11 @@ test("Calculated cell on mobile opens bottom cell editor with ZERO floating popo
     await form.locator('[data-field="inches"] input').fill("0");
     await settled(page);
     await expect(form.locator("[data-calculated-output]")).toContainText("3.35");
+    // In the phone's form too, Apply is a Default button, drawn as Cancel is.
+    const actions = await looksOf(form.locator("[data-calculated-cancel], [data-calculated-apply]"));
+    expect(actions.map((button) => button.text)).toEqual(["Cancel", "Apply length"]);
+    expect(actions[1]!.look).toEqual(actions[0]!.look);
+    expect(actions[1]!.height).toBe(actions[0]!.height);
     await form.locator("[data-calculated-apply]").click();
     await settled(page);
     await expect(spanCell).toContainText("3.35");
