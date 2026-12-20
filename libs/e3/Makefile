@@ -105,9 +105,12 @@ test-integration-shard: build-integration
 integration-shard-specs:
 	@echo $(INTEGRATION_SHARD)
 
-## Run all linters: every package's, and the integration specs'
+## Run all linters: every package's, and the integration specs'. The East
+## rules the lint runs are built first: east-diagnostics, then the eslint
+## plugin that loads them from its dist.
 lint:
 	@echo "Linting all packages..."
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	pnpm -r --filter='./packages/*' --filter='./test/*' run lint
 
 ## Pre-build the local @elaraai stack the environment e2e materializes.

@@ -162,8 +162,10 @@ $(PROOF_EDITING_PARTS:%=proof-editing-%): proof-editing-%:
 test-export:
 	pnpm --filter @elaraai/east-ui run test:export
 
-## Run linting for all packages
+## Run linting for all packages. The East rules the lint runs are built
+## first: east-diagnostics, then the eslint plugin that loads them from its dist.
 lint:
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	pnpm -r $(PACKAGES) run lint
 
 ## Run the showcase dev server. The renderer (east-ui-components) resolves

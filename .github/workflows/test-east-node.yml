@@ -6,6 +6,9 @@ on:
     paths:
       - "libs/east/**"
       - "libs/east-node/**"
+      # The East rules gate these packages' lint: a rule change runs it.
+      - "libs/east-diagnostics/**"
+      - "libs/eslint-plugin-east/**"
       - "docker/services/**"
       - ".github/workflows/test-east-node.yml"
   # Every PR, whatever its base: a PR stacked on another PR's branch is
@@ -14,6 +17,8 @@ on:
     paths:
       - "libs/east/**"
       - "libs/east-node/**"
+      - "libs/east-diagnostics/**"
+      - "libs/eslint-plugin-east/**"
       - "docker/services/**"
       - ".github/workflows/test-east-node.yml"
 
@@ -47,6 +52,8 @@ jobs:
         working-directory: libs/east-node
         run: make build
 
+      # `make lint` builds the East rules it runs (east-diagnostics, then
+      # eslint-plugin-east) before it lints.
       - name: Lint
         working-directory: libs/east-node
         run: make lint

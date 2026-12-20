@@ -136,12 +136,16 @@ test:
 # ── Code Quality ─────────────────────────────────────────────────────
 
 ## Run linter: ruff, then the East rules (#638) over every package's own
-## East bodies — the build's refusals at edit time, as an editor sees them.
+## East bodies — the build's refusals at edit time, as an editor sees them —
+## then east-py-datascience's TypeScript, whose lint runs TypeScript's East
+## rules: east-diagnostics, and the eslint plugin that loads them from its
+## dist, are built first.
 EAST_LINT_PATHS = packages/east-py/east packages/east-py-std packages/east-py-io \
 	packages/east-py-cli/east_py_cli packages/east-py-datascience/src
 lint: lint-headers
 	uv run ruff check packages/
 	uv run east-py lint $(EAST_LINT_PATHS)
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	cd packages/east-py-datascience && pnpm run lint
 
 ## Check license headers (fails if any files need updating)

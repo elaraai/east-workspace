@@ -1,6 +1,7 @@
 import tseslint from '@typescript-eslint/eslint-plugin';
 import tsparser from '@typescript-eslint/parser';
 import headers from 'eslint-plugin-headers';
+import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 
 const AGPL_HEADER = 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.';
 
@@ -33,6 +34,18 @@ export default [
         source: 'string',
         content: AGPL_HEADER
       }]
+    }
+  },
+  // East values through East (docs/conventions/EAST_TS_INTEROP.md §11): East's own
+  // rules over host code that builds or reads East values, in the sources and the
+  // specs beside them — none built or cast by hand, none printed, parsed, compared
+  // or dispatched on as plain JavaScript — as e3 and the UI libraries run them.
+  // They read types, from the project the block above parses with.
+  {
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
+    plugins: { east },
+    rules: {
+      'east/east-rules': ['error', { only: hostValueRules }]
     }
   },
   {

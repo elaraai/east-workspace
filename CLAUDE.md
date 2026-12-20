@@ -30,7 +30,8 @@ real, decoded East values. `printFor` / `parseFor`, `equalFor` / `compareFor`,
 `variant()` / `some()` / `none` — never `String()`, `new Date(text)`, `===`,
 `typeof`, a struct-keyed `Map` or a `{ type, value }` literal or cast. See
 [`docs/conventions/EAST_TS_INTEROP.md`](docs/conventions/EAST_TS_INTEROP.md);
-the UI packages' `make lint` fails on each of these.
+`make lint` fails on each of these in e3, the UI packages and the node, web
+and terminal packages its §11 lists.
 
 ## HARD RULE: never build a UI component from East UI components
 

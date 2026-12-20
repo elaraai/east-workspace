@@ -2,6 +2,7 @@ import tseslint from '@typescript-eslint/eslint-plugin';
 import tsparser from '@typescript-eslint/parser';
 import headers from 'eslint-plugin-headers';
 import browserFloor from '../../../east/eslint/browser-floor.js';
+import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 
 export default [
   {
@@ -91,6 +92,18 @@ export default [
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/no-misused-promises': 'off',
       'no-console': 'off'
+    }
+  },
+  // East values through East (docs/conventions/EAST_TS_INTEROP.md §11): East's own
+  // rules over host code that builds or reads East values, in the sources and the
+  // tests — none built or cast by hand, none printed, parsed, compared or
+  // dispatched on as plain JavaScript — as e3 and the UI libraries run them. They
+  // read types, from the projects the blocks above parse with.
+  {
+    files: ['src/**/*.ts', 'test/**/*.ts'],
+    plugins: { east },
+    rules: {
+      'east/east-rules': ['error', { only: hostValueRules }]
     }
   }
 ];
