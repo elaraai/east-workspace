@@ -9,7 +9,10 @@ UI).
 Before designing, mocking or writing any UI in this lib — a mock, a
 renderer, a recipe, a slot — go through
 [`../../docs/conventions/EAST_UI_DESIGN_GATE.md`](../../docs/conventions/EAST_UI_DESIGN_GATE.md),
-in order, and say in the pull request what each step found:
+in order, and say in the pull request what each step found, in a
+`## Design gate` section of its description (that page › What the pull
+request says), which the `Design Gate` check requires of a pull request
+that changes a renderer's `.tsx` or the theme:
 
 1. **Look it up in the design system**: `app_design_system/README.md`,
    `guidelines/guidelines/component-rules.md` and the card of each part

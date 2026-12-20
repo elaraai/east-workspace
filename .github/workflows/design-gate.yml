@@ -1,0 +1,64 @@
+name: Design Gate
+
+# Fails a pull request that changes what is drawn — a renderer's .tsx or the
+# theme, in east-ui-components or e3-ui-components, tests aside — until its
+# description has a "Design gate" section saying what each of the gate's four
+# steps found (docs/conventions/EAST_UI_DESIGN_GATE.md › What the pull request
+# says). A pull request that draws nothing passes untouched.
+#
+# The check itself is scripts/lib/design-gate.mjs, with its tests beside it
+# (scripts/test/design-gate.test.mjs, run by `make check-version`).
+#
+# pull_request_target runs this file as the base branch has it, for pull
+# requests from forks too, and runs again when the description is edited. The
+# one thing it checks out is the base branch's copy of the script, which is
+# what pull_request_target checks out by default: it runs none of the pull
+# request's code, and the files and the description it reads come from the
+# API. So a pull request cannot change what it is held to: a change to the
+# check counts once it is on the base branch.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the base branch's copy of the check
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/lib/design-gate.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read the description's design gate
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { pathToFileURL } = require("node:url");
+            const script = path.join(process.env.GITHUB_WORKSPACE, "scripts/lib/design-gate.mjs");
+            if (!fs.existsSync(script)) {
+              core.notice("The base branch has no design gate check: nothing to hold this pull request to");
+              return;
+            }
+            const { designGate, gateFailure } = await import(pathToFileURL(script).href);
+            const pr = context.payload.pull_request;
+            const files = await github.paginate(github.rest.pulls.listFiles,
+              { ...context.repo, pull_number: pr.number, per_page: 100 });
+            const { drawn, problems } = designGate({ files, body: pr.body });
+            if (drawn.length === 0) {
+              core.notice("This pull request changes no renderer and no theme file: the design gate asks nothing of it");
+            } else if (problems.length === 0) {
+              core.notice(`The description's "Design gate" section answers each step, for the ${drawn.length === 1 ? "file that draws" : `${drawn.length} files that draw`} UI`);
+            } else {
+              core.setFailed(gateFailure(drawn, problems));
+            }

@@ -62,6 +62,39 @@ inspector. A newly written component is not a reference by being new: one
 that wraps a raw Chakra popover around its form has none of what the shared
 popover gives, a phone's form among it.
 
+### What the pull request says
+
+A pull request that changes what is drawn carries a section headed
+**Design gate** in its description, its four steps numbered, each saying what
+it found:
+
+```md
+## Design gate
+
+1. Design system: <!-- the cards and guidelines read, and what they say of this -->
+2. Mock: <!-- the mock, in the design system's own styles, or why there is none -->
+3. Reuse: <!-- the reuse map's row and the part started from, or why none fits -->
+4. Sibling: <!-- the sibling read in full, and what was taken from it -->
+```
+
+A step with nothing to find says so and why (`2. No mock: a handler's fix,
+nothing drawn changes`). A bare `none`, `n/a` or `done` is no answer, and
+neither is the guidance left in its comments.
+
+The `Design Gate` check holds it (`.github/workflows/design-gate.yml`, the
+check itself `scripts/lib/design-gate.mjs`, its tests beside it). It fails a
+pull request that changes a renderer's `.tsx` or a file of the theme
+(`east-ui-components/src/theme/`), in either renderer package, tests aside,
+until the section is there with each step answered, and it runs again when
+the description is edited. A pull request that draws nothing passes
+untouched. It reads the description and the list of changed files, and the
+check as the base branch has it: a change to the check counts once it is
+merged.
+
+The check reads that the steps are answered, never whether an answer is
+true. That is a reviewer's: the section says which card, which part and
+which sibling the change stands on, so a review starts by opening them.
+
 ## The renderer reuse map
 
 `euc/` is `libs/east-ui/packages/east-ui-components/src/`, and `e3c/` is
