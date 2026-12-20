@@ -7,7 +7,7 @@
  * Coarse-pointer hit-area inflation (#346).
  *
  * @remarks
- * The spec's control density (24–40 px buttons, 14 px checkboxes/thumbs) is
+ * The spec's control density (26–40 px buttons, 14 px checkboxes/thumbs) is
  * deliberate on desktop and must not change visually. On touch devices every
  * interactive control still needs a ≥44 px effective target, so under the
  * `_coarse` condition (`@media (pointer: coarse)`, declared in

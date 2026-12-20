@@ -19,12 +19,17 @@ east-ui doesn't have yet is named here and marked "no east-ui slot".
 - **Link/ghost** — navigation only · `--brand-d` text, hover `--brand-dd` ·
   trailing `→` if onward
 
-**Sizes** — md 32 (default): 12px inline padding, icon 16 · sm 24: 8px
-inline padding, icon 14. Both Inter Tight 12.5px (`--fs-body-sm`),
+**Sizes** — md 32 (default): 12px inline padding, Inter Tight 12.5px
+(`--fs-body-sm`) · sm 26: 8px inline padding, Inter Tight 11.5px. Both
 `--r-md`. sm is only for a 36px band — the eyebrow row, the 36 footer
-band — for rows at compact 32 and condensed 28, and for the slice
-toolbar's band and its popovers' feet (Toolbar & slice). Comfortable 36 rows
-keep the md 32 ghost icon button. Primary and Override are always md.
+band — for rows at compact 32 and condensed 28, and for a popover's foot
+(Toolbar & slice). Comfortable 36 rows keep the md 32 ghost icon button.
+Primary and Override are always md. **In a toolbar's row** a button stands
+the row's 28, with md's padding and face, as tall as the search pill
+beside it (Toolbar & slice). These are east-ui's sizes (`button` recipe:
+`md`, `xs`, and `sm` for the row), and a test holds the recipe and the
+Button card to each other; the small button's words are 11.5 because at
+12.5 an icon beside them stands a pixel low against them.
 
 **Loading** — an action that hasn't answered after `--dur-base` keeps its
 label and fill; an 8px live dot in the label's colour (the Status pulse)
@@ -42,11 +47,13 @@ commitment — every commit surface, always this order (trains a motor habit).
 (`Archive roster`, `Delete scenario`). `--neg` appears only on the
 destructive menu item, as `--neg-text`.
 
-**Icon buttons**: 32×32 (24×24 at sm) with `aria-label` and a Tooltip that
-names them, toolbars and row-end only; ghost variant (no border, `--ink-3`,
-hover `--paper-3` + `--ink`) for repeated in-row controls. Labelled
-icon+text buttons: icon leading, 8px gap; trailing icons only for onward
-navigation (arrow) or disclosure (chevron).
+**Icon buttons**: 32×32, the icon 16 (24×24 at sm; 26×26 beside a small
+labelled button, so the two stand one height; 28×28 in a toolbar's row;
+the icon 14 in each), with `aria-label` and a Tooltip that names them,
+toolbars and row-end only; ghost variant (no border, `--ink-3`, hover
+`--paper-3` + `--ink`) for repeated in-row controls. Labelled icon+text
+buttons: icon leading, the words' size, 8px gap; trailing icons only for
+onward navigation (arrow) or disclosure (chevron).
 
 ## Keyboard (`<Hotkey>`, `<Kbd>`)
 
@@ -230,7 +237,7 @@ Every chip and trigger is a button and takes `--shadow-focus`; segments,
 tabs and context options take the inset ring. One caret everywhere:
 `fa-chevron-down` 8 in its part's ink, `--ink-4` after a trigger. Every part
 that sits in the row is `--r-sm`: chips, the search pill, the seg strip,
-the context switch, `+ TAB`, the badge; buttons (sm 24) and the edit
+the context switch, `+ TAB`, the badge; buttons (the row's 28) and the edit
 popover are `--r-md`. No chip has a disabled look: an unavailable part is
 hidden.
 
@@ -273,7 +280,7 @@ says `~N` in its tab counts instead.
 nested editor opens inline, never as a popover on a popover.
 SliceEditPopover: `--paper`, 1px `--rule-strong`, `--r-md`, no shadow, sm
 320 · lg 380, 12 arrow; head mono 10.5/600/0.04em with `×`; body pad 12
-14, 50vh (flush 0); foot `--paper-2`, a link left, Default sm 24 actions
+14, 50vh (flush 0); foot `--paper-2`, a link left, Default sm 26 actions
 right, never a Primary. Presets, compare, resolution, picks, typing, `×`,
 Clear all, toggles, the legend and the brush apply at once; Add, Apply and
 Save wait for their button.
@@ -281,8 +288,8 @@ Save wait for their button.
 **Plan** — start: the cluster (cohort · filter · search), `scope`, `seek`,
 the grain strip `GROUP · RESOURCE`, the range cluster, the resolution strip
 `WEEK · DAY`, diagnostics (≤ 360, truncated); end: the summary, Series
-(Default sm 24), the history bar. Under 480 wide there is no band: one
-wrapping row, gap 8, pad 10 12 8, of the rail as one cluster (range
+(Default, the row's 28), the history bar. Under 480 wide there is no band:
+one wrapping row, gap 8, pad 10 12 8, of the rail as one cluster (range
 included), the resolution menu, diagnostics and history. **Sheet** —
 start: the view tabs, the context switch (`CONTEXT none ± 1 ± 3`), the
 count line; end: `seek`, the rail (default `search`), the badge, history.
@@ -358,12 +365,12 @@ horizon as a slice affordance, and the host table above.
 - **Head ×** — 22, `--ink` → the ghost icon button sm 24 (`--ink-3`, hover `--paper-3` + `--ink`).
 - **Section captions** — mono 11/600/0.18em → 10/600/0.14em. Reason: they outranked the popover's own 10.5 head.
 - **Fields** — 26 → the Input's 32, mono 13/500 for ids and numbers, tags as 22 brand chips. Reason: the Field and Input parts.
-- **Actions** — Add filter's body Add + foot Done, Edit's body Apply + foot Cancel, the disclosure's body Apply + Cancel → one row per editor, in its foot: Cancel · Add, Cancel · Apply. The cohort builder's clause Add stays in the body at md 32. Reason: sm 24 only in feet (component-rules §4); no duplicate closers.
+- **Actions** — Add filter's body Add + foot Done, Edit's body Apply + foot Cancel, the disclosure's body Apply + Cancel → one row per editor, in its foot: Cancel · Add, Cancel · Apply. The cohort builder's clause Add stays in the body at md 32. Reason: sm 26 only in feet (component-rules §4); no duplicate closers.
 - **Edit · {fieldId}** — the locked field repeated as a `--brand-dd` label → dropped; the head names it. Reason: brand means interactive.
 - **Hints** — all mono 10 `--ink-3` → missing input stays help; invalid input (a start after its end, a non-whole number) is the Field's error: 1px `--neg` edge, `--neg-text`. Reason: Field › invalid.
 - **Range presets** — Inter Tight 12.5 → the rail chip, mono 11. Reason: numerals are mono.
 - **Split by** — link-style names 12 apart and a Done foot → a flush list of Menu items (32, pad 0 12, hover `--paper-2`, focus inset, the current dimension checked `--brand-d`), no foot. Reason: Links are navigation only; a pick applies and closes.
-- **Remove cohort** — a `--neg-text` foot link → a Default sm 24 `Remove cohort…` that asks first, inline in the popover (never a popover on a popover): `Can't be undone` · `Remove cohort "Late"?` · Cancel + `Remove cohort`. Reason: destructive → a Confirmation; `--neg` only on a destructive menu item.
+- **Remove cohort** — a `--neg-text` foot link → a Default sm 26 `Remove cohort…` that asks first, inline in the popover (never a popover on a popover): `Can't be undone` · `Remove cohort "Late"?` · Cancel + `Remove cohort`. Reason: destructive → a Confirmation; `--neg` only on a destructive menu item.
 - **Row ×** — a 20 glyph in `N active filters` and the cohort clause boxes → the ghost icon button sm 24, in 32 rows. Reason: target size.
 - **Saving** — none → Save, Apply and Add take the Button's loading form past `--dur-base`.
 - **Foot link** — mono 11 → the Link, Inter Tight 12.5/500 `--brand-d`. Reason: the foot's buttons are Inter Tight; the Link part.
@@ -389,7 +396,7 @@ horizon as a slice affordance, and the host table above.
 **History bar**
 
 - **Messages** — a mono 11 status sentence before the buttons, and an error line that grows the band → no sentence in the band: stale, unknown outcome, rejected and conflict each raise the Banner band under the toolbar (stale; guard `Unconfirmed`; error `Rejected`, `Conflict`, the latest error joining the message); reconciling shows the Loading Status; applying shows only Apply's loading form. Reason: the band never changes height; the row keeps its width for the slice; Banner is the in-flow notice.
-- **Buttons** — five Default icon squares (a hidden issues slot, Undo, Redo, Discard ×, Apply ✓ in `--pos`) → Undo and Redo ghost icon sm 24, Discard a Default icon `fa-trash-can`, Apply a labelled Default sm 24, at the same width; Retry request and Retry refresh (`fa-rotate`) → `Retry`, the aria-label keeping which. Reason: the commit reads as a word; × read as close; the check isn't a state icon.
+- **Buttons** — five Default icon squares (a hidden issues slot, Undo, Redo, Discard ×, Apply ✓ in `--pos`) → Undo and Redo ghost icon buttons, Discard a Default icon `fa-trash-can`, Apply a labelled Default, each the row's 28, at the same width; Retry request and Retry refresh (`fa-rotate`) → `Retry`, the aria-label keeping which. Reason: the commit reads as a word; × read as close; the check isn't a state icon.
 - **Issues** — icon-only in a reserved 24 slot → icon + count (mono 11/600), only while there are issues.
 - **Applying** — everything disabled, aria-busy only → Apply's loading form; Undo, Redo and Discard disabled.
 - **Discard** — immediate → asks first, in a Confirmation anchored to Discard; in a phone's frame, where nothing is anchored, in a band under the row (`Can't be undone` · `Discard N draft changes?` · Cancel + `Discard changes`). Never a dialog. Reason: it clears the drafts and the history (component-rules §4).
@@ -399,7 +406,7 @@ horizon as a slice affordance, and the host table above.
 - **Series button** — `fa-layer-group`, Split's family icon in the same row → `fa-eye`; `4 of 7` meta while any series is hidden; open `--paper-2` → `--paper-3`.
 - **Rows** — hover `--paper-3` → `--paper-2` (`--paper-3` on a row means selected); focus the inset ring, ↑ ↓ move, Space toggles; pad 8 14 → 8 12, at least 44; eye 9 → 12 in a 14 slot.
 - **Search** — the rail pill with a magnifier inside → the Search Input, 32.
-- **Show all** — none → a foot `Show all` (Default sm 24) while any series is hidden.
+- **Show all** — none → a foot `Show all` (Default sm 26) while any series is hidden.
 
 **Drawing fix** — the cards' Tooltip gains the Tooltip card's 1px `--rule-strong` edge.
 
@@ -641,8 +648,10 @@ mono (provenance is non-negotiable); errors in the help slot, not a toast.
 
 ## Icons
 
-Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px inline, 16px in
-buttons. Icon colour inherits `currentColor`; only the three state icons
+Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px inline, 16px
+alone in a button (14 in a small one and in a toolbar's row); beside a
+button's words, the words' size. Icon colour inherits `currentColor`;
+only the three state icons
 carry semantic colour (warn `triangle-exclamation`, neg
 `circle-exclamation`, pos `check`). Every icon has an accessible label. No
 `fa-regular`/`fa-brands`, no SVG, no emoji.

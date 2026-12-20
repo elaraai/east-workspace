@@ -17,10 +17,12 @@
  *  - `commit-primary` — the one committing action (the `solid` look).
  *
  * Sizes:
- *  - `xs` — 24 px: the design system's small button (the Button card's
- *           `sm 24`: 8px inline padding, the body face at 12.5) — a popover's
- *           foot, a 36px band, a compact or condensed row. Held to the card
- *           by `button-sizes.test.ts`.
+ *  - `xs` — 26 px: the design system's small button (the Button card's
+ *           `sm 26`: 8px inline padding, the body face at 11.5) — a popover's
+ *           foot, a 36px band, a compact or condensed row. Its words stay
+ *           11.5: at 12.5 an icon beside them stood a pixel lower against
+ *           them (measured 20 Dec 2026, and put back). Held to the card by
+ *           `button-sizes.test.ts`.
  *  - `sm` — 28 px: the height every control in a toolbar's row stands
  *           (`theme/toolbar-row.ts`)
  *  - `md` — 32 px (default): the design system's button
@@ -52,7 +54,7 @@ export const buttonRecipe = defineRecipe({
          * segment above its neighbours. */
         position: "relative",
         /* Touch hit target (#346) — ≥44px effective area on coarse pointers;
-         * visual size (24–40px per the spec) is unchanged. */
+         * visual size (26–40px per the spec) is unchanged. */
         ...coarseHitArea(),
         /* In a phone's main or pane its neighbours stand close, and would cut a halo: 44 by its box, under a finger
          * (hand test, 4 Nov 2026). The toolbar's rows keep their controls' height and take the halo. */
@@ -176,7 +178,7 @@ export const buttonRecipe = defineRecipe({
             },
         },
         size: {
-            xs: { height: "24px", paddingX: "{spacing.2}", fontSize: "{fontSizes.body.sm}"  /* 12.5 */ },
+            xs: { height: "26px", paddingX: "{spacing.2}", fontSize: "11.5px" },
             sm: { height: "28px", paddingX: "{spacing.3}", fontSize: "{fontSizes.body.sm}"  /* 12.5 */ },
             md: { height: "32px", paddingX: "{spacing.3}", fontSize: "12.5px" },
             lg: { height: "40px", paddingX: "{spacing.5}", fontSize: "{fontSizes.body.lg}"  /* 14 */ },

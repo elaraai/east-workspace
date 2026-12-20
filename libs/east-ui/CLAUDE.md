@@ -121,8 +121,11 @@ export it names exactly what the theme must follow. A part's sizes are held
 the same way where a test reads its card: the button's and the icon button's
 by `packages/east-ui-components/src/theme/recipes/button-sizes.test.ts`,
 which reads the Button card's own rules (`guidelines/cards/parts-button.html`:
-32 tall, and the small one 24) and fails naming the size. The theme's small
-button is its `xs`; its `sm`, 28, is a toolbar row's control height.
+32 tall, the small one 26 with its words at 11.5, a toolbar row's 28, and
+an icon beside words at the words' size) and fails naming the size. The
+theme's small button is its `xs`; its `sm`, 28, is a toolbar row's control
+height. That test says the two differ, never which one is wrong: see the
+small button under the departures below.
 
 Visual verification has two halves, and neither stands in for the other.
 
@@ -159,9 +162,23 @@ The design system is followed everywhere. Where the user rules it wrong, the
 design system is corrected, in the artifact and in this folder, so the two
 agree. A ruling the design system does not carry yet is listed here, and an
 audit, a review or a new export never moves the code back towards the design
-system's text on it. Today there is none: the one below was a departure
-until 20 December 2026, and stays listed because an older export says
+system's text on it. Today there is none: the two below were departures
+until 20 December 2026, and stay listed because an older export says
 otherwise.
+
+- **The small button is 26 tall with 11.5px words, and an icon beside a
+  button's words is the words' size.** An older export says the small
+  button is 24 tall at 12.5 with a 14px icon, and a button's icon 16. On
+  20 December 2026 the theme was moved to that text, an icon then stood a
+  pixel lower against the small button's words, and the user ruled the
+  theme right: it was put back and the design system corrected
+  (`guidelines/cards/parts-button.html`, `base-components.md` › Buttons,
+  `component-rules.md` §2 and §4, `README.md` › Type and Icons). A button
+  in a toolbar's row is the row's 28 (`theme/toolbar-row.ts`). Where icons
+  sit against words was tuned by eye: a change to a button's height, face
+  or icon size is measured in pixels against the words before and after,
+  and shown to the user, before it lands. An export that brings the 24 or
+  the 16 back is wrong: correct it, never follow it.
 
 - **No dialogs.** East has no dialogs, no command palette and no portal
   modals, and the design system now says so too

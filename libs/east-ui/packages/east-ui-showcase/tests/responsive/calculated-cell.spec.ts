@@ -103,11 +103,11 @@ test("Sheet.column.calculated popover geometry, live calculation, row context, v
         await expect(popover.locator("[data-calculated-output]")).toContainText("3.20");
         await expect(popover.locator("[data-calculated-apply]")).toBeEnabled();
         // A popover's foot holds Default buttons, never a Primary: Apply is drawn as Cancel is — each the design
-        // system's small button, 24 tall in the body face at 12.5.
+        // system's small button, 26 tall in the body face at 11.5.
         const foot = await looksOf(popover.locator("[data-slice-edit-actions] button"));
         expect(foot.map((button) => button.text)).toEqual(["Cancel", "Apply length"]);
         expect(foot[1]!.look).toEqual(foot[0]!.look);
-        expect(foot.map((button) => [button.height, button.type])).toEqual([[24, "12.5px"], [24, "12.5px"]]);
+        expect(foot.map((button) => [button.height, button.type])).toEqual([[26, "11.5px"], [26, "11.5px"]]);
         await popover.locator("[data-calculated-apply]").click();
         await settled(page);
 
