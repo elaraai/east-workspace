@@ -87,10 +87,13 @@ export function jsPrintDiffers(type: ts.Type, t: TsModule): boolean {
 }
 
 /** Is `id` JavaScript's own global (`String`, `BigInt`, `Set`, `JSON`, …) — declared
- * by the default library, not shadowed by a local or an import? */
+ * by the default library, not shadowed by a local or an import? What declares the
+ * global's VALUE decides: another package may add members to its interface — Node's
+ * types give `String` and `Array` an `at()` — and the global is JavaScript's still. */
 export function isGlobalBuiltin(id: ts.Identifier, ctx: RuleContext): boolean {
   const declarations = ctx.checker.getSymbolAtLocation(id)?.declarations ?? [];
-  return declarations.length > 0 && declarations.every((d) => {
+  const values = declarations.filter((d) => !ctx.ts.isInterfaceDeclaration(d));
+  return values.length > 0 && values.every((d) => {
     const file = d.getSourceFile();
     return ctx.program?.isSourceFileDefaultLibrary(file) ?? /\/typescript\/lib\/lib\.[^/]*\.d\.ts$/.test(file.fileName.replace(/\\/g, "/"));
   });

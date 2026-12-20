@@ -144,6 +144,19 @@ describe("cells", () => {
         expect(cellText(cell("DateTime", utcDate(2026, 2, 16)), columns.list[0]!, de)).toBe("16 Feb 26");
     });
 
+    test("a Float cell's text by its own tag is as East prints it, as a series' numbers are: what a column that says no format of its own shows", () => {
+        expect(rawCellText(cell("Float", 12))).toBe("12.0");
+        expect(rawCellText(cell("Float", 14.5))).toBe("14.5");
+        expect(rawCellText(cell("Integer", 12n))).toBe("12");
+        // A text column holding a Float has no format to read it by.
+        const [note] = indexColumns([
+            { key: "note", header: "Note", sub: none, width: none, kind: variant("text", null), dataType: null, payloadType: null, editable: true, fill: [], detailCell: none },
+        ] as never).list;
+        expect(cellText(cell("Float", 12), note!, en)).toBe("12.0");
+        // A quantity column reads the same cell in the viewer's language, as before.
+        expect(cellText(cell("Float", 12), columns.list[1]!, en)).toBe("12");
+    });
+
     test("a trace's series (east-workspace#1728): its numbers as data in the viewer's language, between separators never their decimal one; empty, blank; 240 wide", () => {
         const [trace] = indexColumns([
             { key: "load", header: "Load", sub: none, width: none, kind: variant("trace", {

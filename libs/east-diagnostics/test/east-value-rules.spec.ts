@@ -61,6 +61,22 @@ test("no-host-print-of-east-values: a Float written as a CSS length styles an el
   assert.equal(hits(printed, "no-host-print-of-east-values").length, 4);
 });
 
+test("no-host-print-of-east-values: String is JavaScript's own where another package adds to its interface — and a local of that name is not", () => {
+  // Node's types give `String` an `at()`: with them installed — every Node
+  // package, and every test run under Node — `String(row.x)` went unflagged.
+  const dir = process.cwd();
+  const entry = join(dir, "__global_augmented_entry__.ts");
+  const shadowed = join(dir, "__global_shadowed_entry__.ts");
+  const files = {
+    [join(dir, "__global_augmented__.d.ts")]: `export {};\ndeclare global { interface String { fixtureAt(index: number): string | undefined } }\n`,
+    [entry]: `${PRELUDE}export const a = String(row.x);\nexport const b = String(row.id);\n`,
+    [shadowed]: `${PRELUDE}const String = (x: unknown): string => typeof x;\nexport const a = String(row.x);\n`,
+  };
+  const prints = (file: string) => analyzeProgram(files, file, {}).filter((d) => d.ruleName === "no-host-print-of-east-values");
+  assert.equal(prints(entry).length, 1, "the Float printed by JavaScript's String, and the String left alone");
+  assert.equal(prints(shadowed).length, 0, "a local called String is not JavaScript's");
+});
+
 test("no-host-print-of-east-values: follows a const bound to an East value", () => {
   const src = `const x = row.x;\nexport const a = String(x);\n`;
   assert.equal(hits(src, "no-host-print-of-east-values").length, 1);

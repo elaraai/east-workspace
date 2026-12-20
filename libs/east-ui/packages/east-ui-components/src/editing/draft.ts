@@ -11,11 +11,13 @@
  * @packageDocumentation
  */
 import { OptionType, StringType, equalFor, none, some, variant, type EastType, type VariantType, type ValueTypeOf } from "@elaraai/east";
-import { EditingBatchReadinessType, EditingIssueType, EditingReadinessType } from "@elaraai/east-ui/internal";
+import { EditingBatchReadinessType, EditingIssueType, EditingReadinessType, type EditingDraftFieldType } from "@elaraai/east-ui/internal";
 import { DRAFT_ISSUE_TEXT } from "./messages.js";
 import { conflictSteps, type ConflictPoint, type ConflictStep } from "./merge.js";
 
 type Issue = ValueTypeOf<typeof EditingIssueType>;
+/** One field of a draft, whatever its type: missing, a value, or the text typed that could not be read. */
+type DraftField = ValueTypeOf<ReturnType<typeof EditingDraftFieldType>>;
 /** A batch's readiness — every draft's issues together. */
 export type BatchReadiness = ValueTypeOf<typeof EditingBatchReadinessType>;
 
@@ -96,14 +98,14 @@ export function normalizeDraft(type: EastType, draft: unknown, entry: string): {
     const invalid: Issue[] = [];
     const visit = (type: EastType, value: unknown, field?: string, row?: number): unknown => {
         if (type.type === "Variant" && "missing" in type.cases && "value" in type.cases && "invalid" in type.cases) {
-            const state = value as ValueTypeOf<VariantType>;
+            const state = value as DraftField;
             if (state.type === "value") return state.value;
             const domain = type.cases.value!;
             if (state.type === "missing" && domain.type === "Variant" && domain.cases.none?.type === "Null" && domain.cases.some !== undefined && Object.keys(domain.cases).length === 2) return none;
             (state.type === "invalid" ? invalid : missing).push(raiseIssue(state.type === "invalid" ? "invalid" : "incomplete", {
                 entry, row: row === undefined ? none : some(BigInt(row)), field: field === undefined ? none : some(field),
                 // The canonical English the patch events carry; a surface shows it in its words.
-                message: state.type === "invalid" ? DRAFT_ISSUE_TEXT.invalid(String(state.value)) : DRAFT_ISSUE_TEXT.required,
+                message: state.type === "invalid" ? DRAFT_ISSUE_TEXT.invalid(state.value) : DRAFT_ISSUE_TEXT.required,
             }));
             return undefined;
         }

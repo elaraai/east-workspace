@@ -25,7 +25,7 @@
  * @packageDocumentation
  */
 
-import { some, variant } from "@elaraai/east";
+import { FloatType, IntegerType, printFor, some, variant } from "@elaraai/east";
 import { formatDateTime, tokenizeDateTimeFormat } from "@elaraai/east/internal";
 import type { ValueTreeLeafValue, ValueTreeNodeValue, ValueTreeStepValue } from "./materialize.js";
 
@@ -38,6 +38,11 @@ export const PREVIEW_PARTS = 3;
 
 /** How a datetime leaf reads — its UTC instant to the second, through East's formatter. */
 const LEAF_DATETIME = tokenizeDateTimeFormat("YYYY-MM-DD HH:mm:ss");
+
+/** How a number leaf reads — as East writes it, so a Float of 5 reads `5.0` and
+ *  is told from the Integer `5` beside it. */
+const printInteger = printFor(IntegerType);
+const printFloat = printFor(FloatType);
 
 /**
  * The kind of a flattened row.
@@ -318,14 +323,15 @@ export function contentOf(node: ValueTreeNodeValue): ValueTreeNodeValue {
  * Formats a leaf for display.
  *
  * @param leaf - The leaf value
- * @returns Strings verbatim, numbers as printed, booleans as `true` / `false`,
- *   datetimes as `YYYY-MM-DD HH:MM:SS`, null as `—`
+ * @returns Strings verbatim, numbers as East prints them (a Float of 5 as
+ *   `5.0`), booleans as `true` / `false`, datetimes as `YYYY-MM-DD HH:MM:SS`,
+ *   null as `—`
  */
 export function fmtLeaf(leaf: ValueTreeLeafValue): string {
     switch (leaf.type) {
         case "string": return leaf.value;
-        case "integer": return String(leaf.value);
-        case "float": return String(leaf.value);
+        case "integer": return printInteger(leaf.value);
+        case "float": return printFloat(leaf.value);
         case "boolean": return leaf.value ? "true" : "false";
         case "datetime": return formatDateTime(leaf.value, LEAF_DATETIME);
         default: return "—";
