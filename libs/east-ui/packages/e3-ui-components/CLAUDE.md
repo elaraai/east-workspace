@@ -1303,14 +1303,26 @@ Inline values are for computed geometry only, written through `style` (or a
 CSS variable set there), never a Chakra style prop, which mints a CSS class
 for each value that the page never removes (east-ui-components' CLAUDE.md ›
 Visual style, #1440); the lint rule `east-ui/inline-places` refuses a style
-prop given a number worked out as the component renders. Reuse the app's named text styles
+prop given a number worked out as the component renders. And
+`east-ui/recipe-styles` refuses every other style written on an element here:
+a Chakra style prop (`gap`, `color`, a condition such as `_hover`), or a `css`
+object written in place. It goes in the component's slot recipe
+(east-ui-components' `src/theme/slot-recipes/`), a new slot where none fits,
+and is read as `css={styles.slot}`. A Chakra part that sets a style prop of its
+own (`HStack`'s gap) keeps it over a `css` it is given, so such a box is a
+`Box` with its slot. The files written before the recipes each hold a ceiling
+in `eslint.config.js` (`RECIPE_STYLE_CEILINGS`) that only goes down
+([`EAST_UI_DESIGN_GATE.md`](../../../../docs/conventions/EAST_UI_DESIGN_GATE.md)
+› What lint refuses). Reuse the app's named text styles
 and existing recipe parts for toolbar, column headings, axis labels, rows,
 cards, inspector, library and footer. Verify every role: font family, size,
 weight, line height, tracking, case and tabular numerals. Merely loading the
 same font family does not establish parity with Plan.
 
 Use existing icons and the shared sizing helper where Font Awesome's stylesheet
-would otherwise override recipe dimensions. Check the actual SVG dimensions
+would otherwise override recipe dimensions. An icon is one of Font Awesome's
+solid set (`@fortawesome/free-solid-svg-icons`): lint refuses its other styles
+and every other icon set (east-ui-components' `eslint/icon-set.js`). Check the actual SVG dimensions
 and baseline, not just the requested CSS. Reuse selected/draft/warning/focus
 treatments and test combinations. Decorative grips are quiet until hover or
 keyboard focus, following Plan and Library. A drag preview and its caption must

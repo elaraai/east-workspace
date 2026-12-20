@@ -31,7 +31,7 @@ const TARGET = {
 export const queryPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-query-phone",
     slots: ["bar", "seg", "segItem", "segIcon", "countTarget", "count", "runTarget", "run", "runIcon", "runLive",
-        "result", "resultSection", "resultNote", "viewContext", "liveCheck", "resultRow", "resultKey", "resultValue", "resultHead", "resultLines", "resultActions", "resultAction",
+        "result", "resultSection", "resultNote", "viewContext", "liveCheck", "resultRow", "resultKey", "resultValue", "resultSource", "resultHead", "resultLines", "resultActions", "resultAction",
         "live", "liveDot", "liveText", "liveClose",
         "queryNotice", "noMatch", "emptySteps", "emptyGlyph", "emptyTitle", "emptyList", "emptyLink", "tabHint", "queryView", "queryBand", "copy", "queryScroll", "queryHead", "queryEyebrow", "queryName", "queryDescription", "queryNotices", "queryJq", "querySteps",
         "source", "sourceTile", "sourceText", "sourceTitle", "sourceKind", "shape", "shapeText", "shapeInsert",
@@ -90,6 +90,8 @@ export const queryPhoneSlotRecipe = defineSlotRecipe({
         resultRow: { display: "grid", gridTemplateColumns: "96px minmax(0, 1fr)", columnGap: "12px", fontSize: "body", lineHeight: "20px" },
         resultKey: { color: "fg.muted" },
         resultValue: { color: "fg", overflowWrap: "anywhere", "&[data-mono]": { fontFamily: "mono", fontSize: "label.md" } },
+        /* One source a run read, each on a line of its own in the value. */
+        resultSource: { display: "block" },
         resultHead: { fontFamily: "mono", fontSize: "label.xs", fontWeight: "600", letterSpacing: "0.14em", textTransform: "uppercase", color: "fg.subtle" },
         resultLines: { display: "flex", flexDirection: "column", gap: "4px", margin: "0", padding: "0", listStyle: "none", fontSize: "body.sm", lineHeight: "18px", color: "fg.strong", "& code": { display: "block", fontFamily: "mono", fontSize: "label.md", color: "fg.muted", overflowWrap: "anywhere" } },
         resultActions: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px" },

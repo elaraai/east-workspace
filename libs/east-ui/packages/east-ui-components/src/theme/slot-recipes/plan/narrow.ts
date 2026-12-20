@@ -20,7 +20,7 @@ import { RULER_BANDS } from "./shell.js";
 
 /** The slots this part styles. */
 export const narrowSlots = [
-    "narrowRoot", "narrowTabCount", "narrowRuler", "narrowRulerTrack",
+    "narrowRoot", "narrowTabs", "narrowTabCount", "narrowRuler", "narrowRulerTrack",
     "narrowRulerTick", "narrowSection", "narrowSectionTitle", "narrowSectionGo", "narrowScope",
     "narrowScopeTitle", "narrowScopeMeta", "narrowBack", "narrowList", "narrowCard",
     "narrowCardHead", "narrowCardTitle", "narrowCardEnd", "narrowCardSub", "narrowCardBody",
@@ -53,6 +53,9 @@ export const narrowBase = {
         // unbounded one grows with its list.
         "&[data-plan-fill]": { flex: 1, minHeight: 0 },
     },
+    // The tab strip: the column's first item, which keeps its height while
+    // the list under it takes what is left and scrolls.
+    narrowTabs: { flexShrink: 0 },
     // The plain mono numeral beside a tab label (the spec's "counts":
     // never a tinted pill). It inherits the trigger's ink — active reads
     // ink, inactive muted — and drops the label's tracking.

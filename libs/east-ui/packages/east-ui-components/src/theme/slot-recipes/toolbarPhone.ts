@@ -62,7 +62,7 @@ const FILLED = { content: '""', position: "absolute", insetInline: "0", insetBlo
 
 export const toolbarPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-toolbar-phone",
-    slots: ["filters", "search", "searchGroup", "views", "view", "viewLabel", "viewCount", "viewAdd", "count"],
+    slots: ["filters", "search", "searchGroup", "views", "viewList", "view", "viewLabel", "viewCount", "viewAdd", "count"],
     base: {
         filters: {
             ...BUTTON,
@@ -106,6 +106,8 @@ export const toolbarPhoneSlotRecipe = defineSlotRecipe({
             scrollbarWidth: "none",
             "&::-webkit-scrollbar": { display: "none" },
         },
+        /* The tablist around the tabs: no box of its own, so each tab is one of the strip's items beside `+ Tab`. */
+        viewList: { display: "contents" },
         view: {
             flex: "none",
             height: "44px",

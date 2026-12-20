@@ -33,10 +33,15 @@ renderer reuse map, and read one sibling that does the same thing in full.
 This package holds most of the map's parts (`SliceEditPopover`, `FieldForm`,
 `BannerView`, `BuilderFrame`, `Toolbar`, `HistoryBar`, …): a new React part,
 slot recipe or piece of state comes only after the map shows none fits. Lint
-refuses two things outright (`eslint/no-modals.js`, `eslint.config.js`): a
-dialog or a modal of any kind, and an import of Chakra's `Popover` outside
-the files `RAW_POPOVER_FILES` lists, each with what it draws. The rule's full
-text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section.
+refuses three things outright (`eslint/no-modals.js`, `eslint/icon-set.js`,
+`eslint.config.js`): a dialog or a modal of any kind, an import of Chakra's
+`Popover` outside the files `RAW_POPOVER_FILES` lists, each with what it
+draws, and an icon from any set but Font Awesome's solid one. The rule's full
+text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section. This package's
+`eslint/` holds the rules both renderer packages run, each with its cases in
+`test/lint/` (`inline-places.js`, `recipe-styles.js`, which e3-ui-components
+runs, `no-modals.js`, `icon-set.js`), and `test/docs/reuse-map.spec.ts` holds
+the gate page's reuse map to the code.
 
 ## Visual style
 

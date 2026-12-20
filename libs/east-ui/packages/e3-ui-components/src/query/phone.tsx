@@ -106,7 +106,7 @@ const QueryPhoneBar = memo(function QueryPhoneBar({ state, view, keptCount, onVi
                         {row(m.thisResultQuery(), name)}
                         {row(m.thisResultGives(), givesLine)}
                         {row(m.thisResultRun(), runLine, true)}
-                        {reads.length > 0 && row(m.thisResultReads(), <>{reads.map((source, i) => <Box as="span" key={i} display="block">{source}</Box>)}</>, true)}
+                        {reads.length > 0 && row(m.thisResultReads(), <>{reads.map((source, i) => <Box as="span" key={i} css={styles.resultSource}>{source}</Box>)}</>, true)}
                     </Box>
                     {badge !== undefined && (
                         <Box css={styles.resultSection}>

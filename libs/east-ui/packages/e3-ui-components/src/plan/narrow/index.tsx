@@ -669,7 +669,7 @@ export function PlanNarrow({
         <Tabs.Root asChild value={activeTab} onValueChange={(d) => setTab(d.value as NarrowTab)}
             variant="line" size="md">
             <Box css={styles.narrowRoot} data-plan-narrow data-plan-fill={fill ? "" : undefined}>
-                <Tabs.List data-slot="narrowTabs" flexShrink={0}>
+                <Tabs.List css={styles.narrowTabs} data-slot="narrowTabs">
                     {tabs.map((t) => (
                         <Tabs.Trigger key={t.key} value={t.key} data-plan-tab={t.key}>
                             {t.label}
