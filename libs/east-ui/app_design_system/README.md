@@ -126,7 +126,9 @@ nothing is decorative.
 - The sizes are tokens and there are no others: labels 9.5 / 10 / 10.5 /
   11px (`--fs-label-*`), running text 12.5 / 13 / 14px (`--fs-body-*`),
   titles 15 / 16 / 18 / 20 / 24px (`--fs-title-*`), large numbers 26px
-  (`--fs-num`). `h1`–`h3` are 24 / 20 / 18.
+  (`--fs-num`). `h1`–`h3` are 24 / 20 / 18. The one size outside them is
+  the small button's words, 11.5px, written as a number on the Button
+  card: at 12.5 an icon beside them stands a pixel low against them.
 - Every numeral is mono, tabular (`font-feature-settings: "tnum" 1`) and
   500 (`.num`) — cells, values, numerals in running text. A numeral inside
   a label, meta line or caption takes that line's weight. Large numbers
@@ -246,7 +248,9 @@ checklist.
 
 - **Font Awesome 6 Free, `fa-solid` only**, from the CDN:
   `<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">`
-- 14px inline, 16px in buttons; colour inherits `currentColor`. Three icons
+- 14px inline, 16px alone in a button (14 in a small one and in a
+  toolbar's row); beside a button's words, the words' size. Colour
+  inherits `currentColor`. Three icons
   carry semantic colour: `triangle-exclamation` (`--warn`),
   `circle-exclamation` (`--neg`), `check` (`--pos`).
 - Every icon has an accessible label; icon-only buttons are 32×32 (24×24

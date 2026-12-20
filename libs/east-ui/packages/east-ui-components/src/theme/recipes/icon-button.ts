@@ -6,16 +6,17 @@
 /**
  * IconButton recipe — square button sized for an icon glyph.
  *
- * Sizes match the button recipe's — `xs` 24, `sm` 28, `md` 32, `lg` 40 — so a
- * pair of label + icon triggers can sit on the same row. `xs` is the design
- * system's small icon button, 24×24 (the Button card's `sm 24`).
+ * Sizes match the button recipe's — `xs` 26, `sm` 28, `md` 32, `lg` 40 — so a
+ * pair of label + icon triggers can sit on the same row.
  *
- * `2xs` is as large, with the labelled button's radius in place of this
- * recipe's own: the design system's small ghost icon button (`.ibtn.sm`,
- * 24×24 at `--r-md`), a frame's eyebrow menu.
+ * The smallest, `2xs`, is the design system's small ghost icon button on its
+ * own (the Button card's `.btn.sm.ib`, 24×24 at `--r-md`): a frame's eyebrow
+ * menu. The card's squares — 32, the small 24, the 26 beside a small button,
+ * a toolbar row's 28 — are `md`, `2xs`, `xs` and `sm`, held to it by
+ * `button-sizes.test.ts`.
  *
  * Each size's glyph is an even number of pixels tall in its even square — 14
- * in 24 and 28 (the design system's small icon), 14 in 32, 16 in 40 — so its
+ * in 24, 26 and 28 (the design system's small icon), 14 in 32, 16 in 40 — so its
  * box starts on a whole pixel at the square's middle. An odd glyph in an even
  * square starts on a half pixel, which the browser draws a pixel up or down by
  * where the page puts the button: a 13px cross in a 28px square stood 9 rows
@@ -55,7 +56,7 @@ export const iconButtonRecipe = defineRecipe({
         },
         size: {
             "2xs": { width: "24px", height: "24px", fontSize: "14px", borderRadius: "{radii.md}" },
-            xs: { width: "24px", height: "24px", fontSize: "14px" },
+            xs: { width: "26px", height: "26px", fontSize: "14px" },
             sm: { width: "28px", height: "28px", fontSize: "14px" },
             md: { width: "32px", height: "32px", fontSize: "14px" },
             lg: { width: "40px", height: "40px", fontSize: "16px" },

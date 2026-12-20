@@ -490,14 +490,14 @@ test.describe("The builder's inspector's alerts (#1674)", () => {
             return {
                 // The list's box: the section's width.
                 list: [list.left - own.left, own.right - list.right],
-                // New alert: at the section's start, under the list, the design system's small button, 24 high; the hint under it.
+                // New alert: at the section's start, under the list, the row controls' 26 high; the hint under it.
                 add: [add.textContent, button.left - own.left, button.height, button.top >= list.bottom, said.top >= button.bottom],
                 hint: hint.textContent,
             };
         });
         expect(read).toEqual({
             list: [0, 0],
-            add: ["New alert", 0, 24, true, true],
+            add: ["New alert", 0, 26, true, true],
             hint: "Checked on the published page. An alert is saved as you write it, not with the page.",
         });
         expect(await passes(section)).toBe(false);
@@ -552,7 +552,7 @@ test.describe("The builder's inspector's alerts (#1674)", () => {
                 },
                 foot: {
                     says: [foot[0]!.textContent, cancel.textContent, foot[1]!.textContent],
-                    // Delete at the section's start; Cancel 8 before Save, at its end; one line of small buttons, 24 high, under the table.
+                    // Delete at the section's start; Cancel 8 before Save, at its end; one line of the row controls' 26, under the table.
                     at: [remove.left - own.left, save.left - keep.right, own.right - save.right],
                     line: [remove.top === keep.top && keep.top === save.top, remove.height, remove.top >= table.bottom],
                 },
@@ -565,7 +565,7 @@ test.describe("The builder's inspector's alerts (#1674)", () => {
                 { says: ["mean margin", "is less than", "0.19"], cross: [0, true, true], lines: 2 },
             ],
             now: { table: [0, 0, 16, 16], heads: ["region", "revenue", "mean margin"], paged: false, cells: ["QLD", "80,902.44", "18.92%"], edges: [0, 0] },
-            foot: { says: ["Delete", "Cancel", "Save"], at: [0, 8, 0], line: [true, 24, true] },
+            foot: { says: ["Delete", "Cancel", "Save"], at: [0, 8, 0], line: [true, 26, true] },
         });
         expect(await passes(section)).toBe(false);
         // Its field's list (the manual test read `mean margin 0.19 – 0.19` here): each field's range over the rows the

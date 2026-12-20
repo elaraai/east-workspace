@@ -61,7 +61,8 @@ contract every new component is drawn against.
 - [ ] Titles use `--font-brand` (DM Sans) with negative tracking (−0.01 to
       −0.02em) at the title sizes, 15–24px (`--fs-title-xs` …
       `--fs-title-xl`); running text uses `--font-body` (Inter Tight)
-      12.5–14px (`--fs-body-sm` … `--fs-body-lg`). No other sizes.
+      12.5–14px (`--fs-body-sm` … `--fs-body-lg`). No other sizes, the
+      small button's words aside: 11.5px (base-components › Buttons).
 - [ ] No font outside the three families. No italic except muted "no data" values.
 - [ ] An absent value is words, never a dash, a blank or a zero: "no
       data", or the reason when the value cannot exist yet ("not
@@ -121,9 +122,10 @@ contract every new component is drawn against.
       the control that opened it; nothing takes the page away from what it
       is about.
 - [ ] One `primary` button per surface, right-aligned in its action cluster.
-- [ ] Buttons are md 32. sm 24 only inside a 36px band (eyebrow row,
-      footer band), a compact or condensed row, or the slice toolbar's band
-      and its popovers' feet; Primary and Override are always 32.
+- [ ] Buttons are md 32. sm 26 only inside a 36px band (eyebrow row,
+      footer band), a compact or condensed row, or a popover's foot; in a
+      toolbar's row a button stands the row's 28; Primary and Override are
+      always 32.
 - [ ] `[` and `]` page; the sidebar toggles by its chevron only.
 
 ## 5 · Composition (reuse before invention)
