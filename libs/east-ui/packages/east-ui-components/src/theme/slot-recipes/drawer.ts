@@ -9,8 +9,8 @@ import { defineSlotRecipe } from "@chakra-ui/react";
 
 export const drawerSlotRecipe = defineSlotRecipe({
     className: "elara-drawer",
-    /* `eyebrow` extends Chakra's Drawer anatomy — same mono heading as the
-     * Dialog surface header. */
+    /* `eyebrow` extends Chakra's Drawer anatomy — the mono heading over the
+     * drawer's title. */
     slots: ["trigger", "backdrop", "positioner", "content", "eyebrow", "title", "description", "header", "body", "footer", "closeTrigger"],
     base: {
         // The drawer opens WITHOUT a slide/fade transition (the Chakra default

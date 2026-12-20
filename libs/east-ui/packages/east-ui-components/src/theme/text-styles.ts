@@ -8,7 +8,7 @@
  *
  * Components consume them via `<Text textStyle="eyebrow" />` etc. The first
  * block is the East Design System's own text styles, one for each of its
- * classes (`app_design_system/_ds_bundle.css`: `.h1` … `.h6`, `.p`, `.lead`,
+ * classes (`app_design_system/components/bundle.css`: `.h1` … `.h6`, `.p`, `.lead`,
  * `.small`, `.caption`, `.eyebrow`, `.mono`, `.num`, `.num-lg`) plus
  * `absent`, its "no data" value. Every other name is an older or IR name,
  * held to the same rules:
@@ -68,7 +68,7 @@ export const textStyles = defineTextStyles({
 
     /** Page title — DM Sans 24 / 700 / −0.02em. */
     h1: { value: { ...H1, color: "fg" } },
-    /** Dialog title, h2 — DM Sans 20 / 700 / −0.015em. */
+    /** Second-level title, h2 — DM Sans 20 / 700 / −0.015em. */
     h2: { value: { ...H2, color: "fg" } },
     /** Compact bar, h3 — DM Sans 18 / 600 / −0.01em. */
     h3: { value: { ...H3, color: "fg" } },

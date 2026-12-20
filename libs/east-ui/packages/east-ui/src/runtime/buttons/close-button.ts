@@ -7,7 +7,7 @@ import { CloseButton as CloseButtonFactory, type CloseButtonOptions } from "../.
 import { optionsTag, type JsxTag } from "../combinators.js";
 
 /**
- * Dismiss affordance — a self-labelled "X" button for closing a dialog,
+ * Dismiss affordance — a self-labelled "X" button for closing a drawer,
  * banner, toast, or panel. It has no visible label (the glyph is fixed),
  * so it takes no children; the `label` prop sets the accessible name and
  * every other option is a flat prop ({@link CloseButtonOptions}).

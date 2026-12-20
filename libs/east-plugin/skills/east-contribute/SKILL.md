@@ -58,6 +58,7 @@ What does the change touch?
 ├─ East code in python ..... a file importing east → §3, §5
 ├─ A decoded East value .... a renderer, a store, a codec → hard rule 2, §5
 ├─ A UI component .......... an interface and a renderer, over shared layers → hard rules 3 to 5, §2
+├─ Anything drawn .......... a mock, a renderer, a recipe, a slot → the design gate first (§2)
 ├─ What e3 stores or ships . WIRE_MIGRATION.md, BEAST2_WIRE_VERSION.md, §5's e3 rules
 └─ A runner capability ..... east-node, east-c and east-py together, or none (§5)
 ```
@@ -107,7 +108,7 @@ Load the per-package skill before writing against a lib's API, and read that lib
 | C runtime | `libs/east-c` | none | `libs/east-c/CLAUDE.md`, `BEAST2_WIRE_VERSION.md` |
 | Python runtime | `libs/east-py/packages/east-py{,-std,-io,-datascience,-cli}` | `east-py`, `east-py-std`, `east-py-io`, `east-py-datascience` | `EAST_PY_INTEROP.md`, `PYTHON_OPTIONAL_DEPS.md` |
 | Execution engine | `libs/e3/packages/{e3-types,e3,e3-core,e3-cli,e3-api-client,e3-api-server,e3-rack,e3-api-tests,e3-web}` | `e3` | `E3_BACKEND_SEAMS.md`, `WIRE_MIGRATION.md`, `libs/e3/design/` |
-| UI | `libs/east-ui/packages/{east-ui,east-ui-components,e3-ui,e3-ui-components,e3-ui-cli}`, the two showcases, `east-ui-e2e` | `east-ui`, `e3-ui`, `e3-ui-cli` | `EAST_UI_PROP_PATTERNS.md`, `BROWSER_FLOOR.md`, each package's `CLAUDE.md` |
+| UI | `libs/east-ui/packages/{east-ui,east-ui-components,e3-ui,e3-ui-components,e3-ui-cli}`, the two showcases, `east-ui-e2e` | `east-ui`, `e3-ui`, `e3-ui-cli` | `EAST_UI_DESIGN_GATE.md`, `EAST_UI_PROP_PATTERNS.md`, `BROWSER_FLOOR.md`, each package's `CLAUDE.md` |
 | Scaffolder | `libs/create` | `e3-create` | its README |
 | Diagnostics | `libs/{east-diagnostics,eslint-plugin-east,tsserver-plugin-east}` | none | each README |
 | Agent plugins | `libs/{east-plugin,east-claude-plugin,east-codex-plugin}` | none | `libs/east-plugin/README.md`, `SKILLS_STANDARD.md` |
@@ -155,6 +156,8 @@ A near match is extended, not copied. A new capability goes in the lib that owns
 4. Grep every sibling for the same thing hand-rolled, and move each copy onto the layer in the same change.
 5. Say in the pull request what is shared, what runs on it, and what you searched.
 
+**Anything drawn goes through the design gate first.** Before designing, mocking or writing any UI in `libs/east-ui` (a mock, a renderer, a recipe, a slot), work through `docs/conventions/EAST_UI_DESIGN_GATE.md`, in order: look the thing up in the design system (`libs/east-ui/app_design_system/`: its README, `component-rules.md`, the card of each part); write a mock in the design system's own styles; find the part that already draws it in that page's **renderer reuse map**; read one sibling that already does the same thing, in full. The usual failure is not a wrong token: it is a second popover, form or banner built beside the shared one. There are no dialogs and no command palette.
+
 ## 3. Tooling: both language servers, before and after every edit
 
 Most of this monorepo is East code, or code that handles East values: an e3 record's mutations and indexes, a `ui()` body, an east-ui factory, a renderer decoding a payload, a python platform module, every `*.examples.ts`. `tsc`, `mypy` and `ruff` see none of East's own mistakes. The East language servers do, and the plugin runs both, here as in any East project:
@@ -200,11 +203,11 @@ An editor gets the same rules from `@elaraai/tsserver-plugin-east`, `east-node l
 | TypeScript building or reading East values | `EAST_TS_INTEROP.md`, the `east` skill |
 | Python building or reading East values | `EAST_PY_INTEROP.md`, the `east-py` skill |
 | A python module wrapping an optional native library | `PYTHON_OPTIONAL_DEPS.md`, the package's `CLAUDE.md` |
-| An east-ui or e3-ui factory, tag or renderer | `EAST_UI_PROP_PATTERNS.md`, `libs/east-ui/CLAUDE.md`, the package's `CLAUDE.md` |
+| An east-ui or e3-ui factory, tag or renderer | `EAST_UI_DESIGN_GATE.md`, `EAST_UI_PROP_PATTERNS.md`, `libs/east-ui/CLAUDE.md`, the package's `CLAUDE.md` |
 | Code a browser runs | `BROWSER_FLOOR.md` |
 | A platform function | the owning package's skill |
 
-**In the UI packages**, a renderer names theme tokens and recipes, never a raw value, and there are no dialogs: `libs/east-ui/CLAUDE.md` holds both, and `east-ui-components/CLAUDE.md` the renderer patterns and `BuilderFrame`.
+**In the UI packages**, a renderer names theme tokens and recipes, never a raw value, and there are no dialogs: `libs/east-ui/CLAUDE.md` holds both, and `east-ui-components/CLAUDE.md` the renderer patterns and `BuilderFrame`. A new React part, slot recipe or piece of state is written only once the design gate's reuse map (§2) has no part that draws it.
 
 **Match the package you are in, not its oldest sibling.** Read the code beside your change before copying an idiom from elsewhere.
 
@@ -287,7 +290,7 @@ Build and verify first. **Commit and push only when the user asks**, and never m
 - **Start from today's main**, in a worktree of its own (`git worktree add ../<slug> -b <branch> origin/main`) or a clean checkout, never on a branch left from earlier work. Told to continue on an open pull request's branch, stay on it.
 - **Branch:** `elaraai/<type>/<slug>`, as in `elaraai/fix/e3-statestore-windows-rename-retry`. Never commit to main.
 - **Commit:** Conventional Commits scoped by package: `fix(e3-core): …`, `feat(e3-ui): …`, `test(east-ui-showcase): …`, `docs(east-plugin): …`. End with the attribution trailer your own harness gives you; never copy a model's name out of a document, this one included.
-- **Pull request:** the title is the commit's subject. The body says why and what changed; for a bug, the cause; **the layer changed and what runs on it**; what you ran and what it showed; what is not in this change; a task list of the checks still open (CI, a look by hand); and `Closes #<n>`. Note what you searched in §2.
+- **Pull request:** the title is the commit's subject. The body says why and what changed; for a bug, the cause; **the layer changed and what runs on it**; for anything drawn, what each step of the design gate found; what you ran and what it showed; what is not in this change; a task list of the checks still open (CI, a look by hand); and `Closes #<n>`. Note what you searched in §2.
 - **This repository is public.** No customer or person, no private deployment, host or address, and no link into a private system, in an issue, a pull request, a commit message, code or a fixture. Use a neutral example. `Restricted Terms` fails the pull request otherwise.
 
 ```bash
@@ -315,4 +318,4 @@ gh pr create --repo elaraai/east-workspace --title "fix(<package>): …" --body 
 
 - **east-design**, **east-project**: building *with* East, the opposite direction from this skill.
 - **east**, **e3**, **east-node-std**, **east-node-io**, **east-py**, **east-py-std**, **east-py-io**, **east-py-datascience**, **east-ui**, **e3-ui**, **e3-ui-cli**, **e3-create**: the per-package skills. Load the one for the lib you are changing.
-- **The documents this skill routes to:** the root `CLAUDE.md`; `docs/conventions/{EAST_TS_INTEROP,EAST_PY_INTEROP,EAST_UI_PROP_PATTERNS,EXAMPLES_AUTHORING,MAKEFILE_TARGETS,PYTHON_OPTIONAL_DEPS,SKILLS_STANDARD,BROWSER_FLOOR,BEAST2_WIRE_VERSION,WIRE_MIGRATION,E3_BACKEND_SEAMS,EAST_CODEGEN}.md`; and each lib's `STANDARDS.md` and `CLAUDE.md`.
+- **The documents this skill routes to:** the root `CLAUDE.md`; `docs/conventions/{EAST_TS_INTEROP,EAST_PY_INTEROP,EAST_UI_PROP_PATTERNS,EAST_UI_DESIGN_GATE,EXAMPLES_AUTHORING,MAKEFILE_TARGETS,PYTHON_OPTIONAL_DEPS,SKILLS_STANDARD,BROWSER_FLOOR,BEAST2_WIRE_VERSION,WIRE_MIGRATION,E3_BACKEND_SEAMS,EAST_CODEGEN}.md`; and each lib's `STANDARDS.md` and `CLAUDE.md`.

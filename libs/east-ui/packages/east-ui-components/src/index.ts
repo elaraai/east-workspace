@@ -402,9 +402,6 @@ export {
     EastChakraHoverCard,
     type HoverCardValue,
     type EastChakraHoverCardProps,
-    EastChakraDialog,
-    type DialogValue,
-    type EastChakraDialogProps,
     EastChakraDrawer,
     type DrawerValue,
     type EastChakraDrawerProps,
@@ -418,7 +415,6 @@ export {
     // Programmatic overlay management
     OverlayManagerProvider,
     type OverlayManagerProviderProps,
-    DialogOpenImpl,
     DrawerOpenImpl,
     OverlayImpl,
 } from "./overlays/index.js";

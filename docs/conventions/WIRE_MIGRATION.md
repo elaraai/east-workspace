@@ -2705,3 +2705,26 @@ Each wire changed under this rule, with the kind it is.
   under the other: packages are re-exported, and the dataflow computes each UI
   task's output again under the new type. A UI task's output is not stored
   state, so no repository upgrade step ships with it.
+- **east-ui's `UIComponentType` loses its `Dialog` and `CommandPalette`
+  arms** — package-borne. East has no dialog, no command palette and no
+  modal: a confirmation, a form and a picker are each a `Popover` anchored to
+  the control that opened it, so nothing replaces either by name. The two
+  arms go, with their factories and tags (`Dialog`, `CommandPalette`), their
+  types (`DialogStyleType`, `CommandPaletteType`, `CommandPaletteStyleType`,
+  `CommandType`) and the UI platform function `dialog_open`, which
+  `Dialog.open` called; east-ui-components loses their renderers and
+  `DialogOpenImpl`, so `OverlayImpl` holds the drawer's alone. `Drawer` and
+  `drawer_open` stay. A variant's cases are in name order, so every case from
+  `Configurator` to `DeckRows` moves down one and every case from
+  `Disclosure` on moves down two, and a UI value encoded under either type
+  does not decode under the other: packages are re-exported, and the dataflow
+  computes each UI task's output again under the new type. Re-exporting does
+  not carry a page that wrote `<Dialog>`, `Dialog.open` or
+  `<CommandPalette>`: it does not compile until each is written as a
+  `Popover`. Until a package is re-exported, a reader that decodes its UI
+  outputs against the type the package declares, as `UITaskPreview` does,
+  still reads them; one holding a `Dialog` or a `CommandPalette` draws
+  nothing in its place, the renderer having no arm for it, and one whose
+  handler calls `Dialog.open` fails, the `dialog_open` platform function it
+  calls being gone. A UI task's output is not stored state, so no repository
+  upgrade step ships with it.

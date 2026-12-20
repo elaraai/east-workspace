@@ -206,15 +206,15 @@ probe-collections:
 	-pnpm --filter @elaraai/east-ui-components exec playwright install chromium
 	pnpm --filter @elaraai/east-ui-components exec tsx scripts/probe-collections.ts
 
-## Serve the design system's read-only download (`app_design_system/` — the
-## East Design System from claude.ai/design: tokens, base styles, guidelines and
-## spec cards) statically over HTTP for review. Lists every routable IPv4
-## interface up front so a remote browser (Tailscale, LAN, etc.) can pick the
-## right address.
+## Serve the design system's export (`app_design_system/` — the East Design
+## System, the export of its artifact in Claude: tokens, base styles, guidelines,
+## spec cards and a preview a part) statically over HTTP for review. Lists every
+## routable IPv4 interface up front so a remote browser (Tailscale, LAN, etc.)
+## can pick the right address.
 design:
 	@port=5174; \
 	echo "Serving app_design_system/ at:"; \
-	echo "  http://localhost:$$port  (spec cards: /guidelines/cards/)"; \
+	echo "  http://localhost:$$port  (spec cards: /guidelines/cards/, a part's preview: /components/<Name>/preview.html)"; \
 	ip -4 -o addr show scope global 2>/dev/null \
 	    | awk '{print $$4}' | cut -d/ -f1 \
 	    | sed "s|.*|  http://&:$$port|"; \
@@ -299,7 +299,7 @@ help:
 	@echo "  test-export       - Export east-ui's suites as IR to this checkout's tmp/east-ui-tests"
 	@echo "  lint              - Run linters"
 	@echo "  showcase          - Run showcase dev server"
-	@echo "  design            - Serve the design system's download (app_design_system/, read-only) on :5174"
+	@echo "  design            - Serve the design system's export (app_design_system/) on :5174"
 	@echo "  examples              - Rebuild east-ui + e3-ui (example sources)"
 	@echo "  east-ui-examples-html-all     - Snapshot every east-ui example to standalone HTML"
 	@echo "  test-responsive               - The showcase's Playwright suite (desktop + mobile); SHARD=n/total and TEST_LIST=file optional"

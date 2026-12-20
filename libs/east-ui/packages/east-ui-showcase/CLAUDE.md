@@ -108,9 +108,10 @@ visual change with a visual invariant there — computed styles measured in
 the page, in the light theme, and in dark too where the check holds a colour
 (`tests/responsive/themes.ts`) — and before it is called finished, screenshot
 it and read the screenshots: a spec holds only what someone thought to measure.
-The design system it measures against is the read-only download in
+The design system it measures against is the export in
 `../../app_design_system/` (see [`../../CLAUDE.md`](../../CLAUDE.md) › Canonical
-design source).
+design source); `tests/responsive/foundations.spec.ts` reads its `tokens.css`,
+`tokens/*.css` and `components/bundle.css`.
 
 ## Keep responsive checks economical
 
@@ -248,7 +249,7 @@ and establish a stable hit target; a previous drop or tab change can scroll it.
 |---|---|
 | `make east-ui-examples-html-all` | Snapshots every example to standalone HTML. |
 | `make east-ui-examples-html-<pathKey>` | Snapshots one example (e.g. `disclosure/tabs`). |
-| `make design` | Serves the design system's download (`app_design_system/`, read-only) on :5174. |
+| `make design` | Serves the design system's export (`app_design_system/`) on :5174. |
 | `make test-responsive` | The Playwright suite in `tests/responsive/` (DOM specs over every catalog page, the shell, the code reference, the Plan's geometry, the Sheet's ring under the keyboard, the load, and the e3 the page runs, at desktop + mobile) against the built showcase, exactly as CI runs it; `SHARD=n/total` runs one shard, with an optional `TEST_LIST` from `select-responsive`. Each spec waits for the page to be at rest (`settle.ts`: no e3 example still starting, the layout still), never for a fixed time, and nothing retries. |
 
 ## See also

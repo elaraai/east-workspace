@@ -108,7 +108,7 @@ export { ColorTokenType, ColorShadeType, COLOR_HUES, COLOR_SHADES, type ColorHue
 export { ValueFormatType } from "./contracts/format.js";
 export { Sparkline } from "./charts/index.js";
 export { Accordion, Carousel, Collapsible, Disclosure, OptionList, SegmentGroup, Story, Tabs } from "./disclosure/index.js";
-export { Tooltip, Menu, Dialog, dialog_open, Drawer, drawer_open, Popover, HoverCard, ActionBar, ToggleTip, CommandPalette } from "./overlays/index.js";
+export { Tooltip, Menu, Drawer, drawer_open, Popover, HoverCard, ActionBar, ToggleTip } from "./overlays/index.js";
 export { Hotkey, HotkeyType } from "./platform/hotkey/index.js";
 export { Reactive } from "./reactive/index.js";
 export { Match, type MatchCases, type MatchInput } from "./reactive/match.js";

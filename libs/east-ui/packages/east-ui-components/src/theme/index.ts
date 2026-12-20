@@ -63,7 +63,6 @@ import { ontologyMarkRecipe } from "./recipes/ontology-mark.js";
 
 import { tagSlotRecipe } from "./slot-recipes/tag.js";
 import { tabsSlotRecipe } from "./slot-recipes/tabs.js";
-import { dialogSlotRecipe } from "./slot-recipes/dialog.js";
 import { popoverSlotRecipe } from "./slot-recipes/popover.js";
 import { tooltipSlotRecipe } from "./slot-recipes/tooltip.js";
 import { menuSlotRecipe } from "./slot-recipes/menu.js";
@@ -120,7 +119,6 @@ import { studioPhoneSlotRecipe } from "./slot-recipes/studioPhone.js";
 import { drawerStackRailSlotRecipe } from "./slot-recipes/drawerStack.js";
 import { optionListSlotRecipe } from "./slot-recipes/optionList.js";
 import { codeBlockSlotRecipe } from "./slot-recipes/codeBlock.js";
-import { commandPaletteSlotRecipe } from "./slot-recipes/commandPalette.js";
 import { actionBarSlotRecipe } from "./slot-recipes/actionBar.js";
 import { segmentedMeterSlotRecipe } from "./slot-recipes/segmentedMeter.js";
 import { barStripSlotRecipe } from "./slot-recipes/barStrip.js";
@@ -231,7 +229,6 @@ const config = defineConfig({
         slotRecipes: {
             tag:             tagSlotRecipe,
             tabs:            tabsSlotRecipe,
-            dialog:          dialogSlotRecipe,
             popover:         popoverSlotRecipe,
             tooltip:         tooltipSlotRecipe,
             menu:            menuSlotRecipe,
@@ -288,7 +285,6 @@ const config = defineConfig({
             drawerStackRail: drawerStackRailSlotRecipe,
             optionList:      optionListSlotRecipe,
             codeBlock:       codeBlockSlotRecipe,
-            commandPalette:  commandPaletteSlotRecipe,
             actionBar:       actionBarSlotRecipe,
             segmentedMeter: segmentedMeterSlotRecipe,
             barStrip:        barStripSlotRecipe,

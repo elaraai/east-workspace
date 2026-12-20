@@ -32,25 +32,25 @@ export { HotkeyType } from "./types.js";
  *
  * @example
  * ```ts
- * import { East, BooleanType, NullType } from "@elaraai/east";
- * import { CommandPalette, Hotkey, Reactive, Stack, State, UIComponentType } from "@elaraai/east-ui";
+ * import { East, IntegerType, NullType } from "@elaraai/east";
+ * import { Hotkey, Reactive, Stack, State, Text, UIComponentType } from "@elaraai/east-ui";
  *
  * const example = East.function([], UIComponentType, (_$) => {
  *     return Reactive.Root(East.function([], UIComponentType, $ => {
- *         const openBind = $.let(State.bind([BooleanType], "cmdk.open", false));
- *         const open = $.let(openBind.read(), BooleanType);
- *         const trigger = $.const(East.function([], NullType, ($) => {
- *             $(openBind.write(true));
+ *         const atBind = $.let(State.bind([IntegerType], "queue.at", 1n));
+ *         const at = $.let(atBind.read());
+ *         const next = $.const(East.function([], NullType, ($) => {
+ *             const cur = $.let(atBind.read());
+ *             $(atBind.write(cur.add(1n)));
  *         }));
- *         const onOpenChange = $.const(East.function([BooleanType], NullType, ($, next) => {
- *             $(openBind.write(next));
+ *         const previous = $.const(East.function([], NullType, ($) => {
+ *             const cur = $.let(atBind.read());
+ *             $(atBind.write(cur.subtract(1n)));
  *         }));
  *         return Stack.VStack([
- *             Hotkey.Root("mod+k", trigger),
- *             CommandPalette.Root(
- *                 [{ id: "x", label: "Example", action: trigger }],
- *                 { open, onOpenChange },
- *             ),
+ *             Hotkey.Root("j", next),
+ *             Hotkey.Root("k", previous),
+ *             Text.Root(East.str`Decision ${East.print(at)}`),
  *         ]);
  *     }));
  * });
@@ -79,8 +79,8 @@ interface HotkeyNamespace {
  * @remarks
  * Use `Hotkey.Root(chord, onTrigger)` to bind. Mount lifecycle owns
  * the listener registration. Compose with `Reactive.Root` +
- * `State.bind` to drive controlled-open state on overlays like
- * `CommandPalette`, `Dialog`, `Drawer`.
+ * `State.bind` to write the State the chord changes — a queue's
+ * position on `j` / `k`, a page on `[` / `]`.
  */
 export const Hotkey: HotkeyNamespace = {
     /**

@@ -6,8 +6,8 @@ Development app for `@elaraai/east-ui` types and `@elaraai/east-ui-components`
 React renderers. Hosts the runtime demo and the responsive suite
 (`tests/responsive/`, `make test-responsive` from `libs/east-ui/`), which
 measures every example's computed styles against the East Design System — in
-both themes, with no screenshots. The design system itself is the read-only
-download in `libs/east-ui/app_design_system/`.
+both themes, with no screenshots. The design system itself is the export in
+`libs/east-ui/app_design_system/`.
 
 ## Setup
 
@@ -23,7 +23,7 @@ Run from `libs/east-ui/`:
 make east-ui-examples-html-all                 # Snapshot every east-ui example to standalone HTML
 make east-ui-examples-html-<pathKey>           # Snapshot one example (e.g. disclosure/tabs)
 make test-responsive                           # The responsive suite over the built showcase
-make design                                    # Serve the design system's download (app_design_system/) on :5174
+make design                                    # Serve the design system's export (app_design_system/) on :5174
 ```
 
 Run from this package directory:

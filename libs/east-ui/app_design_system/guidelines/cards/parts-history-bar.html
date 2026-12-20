@@ -1,4 +1,4 @@
-<!-- @dsCard group="Parts · Toolbar & slice" viewport="700x2260" subtitle="The editing session's history bar · Undo, Redo, Discard, Apply and Retry in every state · the issues count · each session state, its message in a Banner band under the toolbar · Discard's Dialog · improvements marked (proposed)" name="History bar" -->
+<!-- @dsCard group="Parts · Toolbar & slice" viewport="700x2380" subtitle="The editing session's history bar · Undo, Redo, Discard, Apply and Retry in every state · the issues count · each session state, its message in a Banner band under the toolbar · Discard's confirmation, a popover anchored to it · improvements marked (proposed)" name="History bar" -->
 <!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="../../styles.css"><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"><link rel="stylesheet" href="slice-parts.css">
 <style>
 .hr{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:1;min-width:0}
@@ -15,11 +15,12 @@
 .bn.guard{background:color-mix(in oklch,var(--warn) 6%,transparent);border-bottom:1px solid var(--warn)}.bn.guard .bm{color:var(--warn)}.bn.guard .bw{color:var(--warn-text)}
 .bn.err{background:color-mix(in oklch,var(--neg) 6%,transparent);border-bottom:1px solid var(--neg)}.bn.err .bm{color:var(--neg)}.bn.err .bw{color:var(--neg-text)}
 .stubr{height:28px;background:var(--paper)}
-.dlg{width:420px;max-width:100%;box-sizing:border-box;display:grid;gap:12px;padding:20px;background:var(--paper);border:1px solid var(--rule-strong);border-radius:var(--r-lg)}
-.dlg .eb{font-family:var(--font-mono);font-size:var(--fs-label-sm);font-weight:600;letter-spacing:0.14em;text-transform:uppercase;color:var(--ink-4)}
-.dlg .tt{font-family:var(--font-brand);font-size:var(--fs-title-lg);font-weight:700;letter-spacing:-0.015em;line-height:1.2;color:var(--ink)}
-.dlg .cq{font-size:var(--fs-body);line-height:1.5;color:var(--ink-2)}
-.dlg .ac{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
+.anc{position:relative}
+.anc .stubr{height:208px}
+.anc .pw{position:absolute;top:44px;right:12px}
+.pop.cf .bd{gap:6px}
+.pop.cf .q{font-family:var(--font-body);font-size:var(--fs-body);font-weight:600;line-height:1.3;color:var(--ink)}
+.pop.cf .cq{font-family:var(--font-body);font-size:var(--fs-body-sm);line-height:1.5;color:var(--ink-3)}
 .bt.pri{background:var(--brand-d);border-color:var(--brand-d);color:var(--paper);font-weight:600}
 </style></head><body>
 <div class="wrap">
@@ -67,10 +68,11 @@
 <div class="cap"><span class="f"><b>no status sentence in the band</b>: the band never changes height, and the row keeps its width for the slice (proposed)</span> · <span class="f">each message is the Banner band under the toolbar: edge to edge, pad 8 20, its bottom rule</span> · <span class="f">stale: dashed · unknown outcome: guard · rejected and conflict: error, role alert</span> · <span class="f">the words Stale · Unconfirmed · Rejected · Conflict are new; the messages are east-ui's</span> · <span class="f">in flight: Apply's loading form, or the Loading Status</span> · <span class="f">idle: nothing</span></div>
 </div>
 <div class="sec">
-<div class="k">Discard · confirmed in the Dialog (proposed)</div>
-<div class="dlg" role="dialog" aria-label="Discard draft changes"><span class="eb">Can't be undone</span><span class="tt">Discard <span class="num">12</span> draft changes?</span><span class="cq">The drafts and their history go. The plan stays as it was at revision <span class="num">418</span>.</span><div class="ac"><span class="bt md" role="button">Cancel</span><span class="bt md pri" role="button">Discard changes</span></div></div>
-<div class="cap"><span class="f">Discard clears the drafts and the history, so it confirms like every destructive action</span> · <span class="f">the Dialog recipe: mono eyebrow, DM Sans 20, the consequence, Cancel + the named verb as Primary, no ×</span></div>
+<div class="k">Discard · asks first, in a confirmation anchored to it (proposed)</div>
+<div class="anc"><div class="slice"><div class="band rule"><div class="hr"><span class="bt ib gh" role="button" aria-label="Undo"><i class="fa-solid fa-arrow-rotate-left" aria-hidden="true"></i></span><span class="bt ib gh dis" role="button" aria-label="Redo" aria-disabled="true"><i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i></span><span class="bt ib op" role="button" aria-label="Discard changes" aria-haspopup="dialog" aria-expanded="true"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></span><span class="bt" role="button">Apply</span></div></div><div class="stubr"></div></div>
+<div class="pw"><div class="pop sm cf" role="dialog" aria-label="Discard draft changes"><span class="arw" style="right:72px"></span><div class="hd">Can't be undone</div><div class="bd"><span class="q">Discard <span class="num">12</span> draft changes?</span><span class="cq">The drafts and their history go. The plan stays as it was at revision <span class="num">418</span>.</span></div><div class="ft"><span class="acts"><span class="bt md" role="button">Cancel</span><span class="bt md pri" role="button">Discard changes</span></span></div></div></div></div>
+<div class="cap"><span class="f">Discard clears the drafts and the history, so it confirms like every destructive action</span> · <span class="f"><b>never a dialog</b>: the Confirmation is the edit popover, anchored under Discard, nothing dimmed and nothing modal</span> · <span class="f">Discard holds its open state, --paper-3, while it asks</span> · <span class="f">the arrow's tip 4 from Discard, the popover shifted to stay 12 inside the frame</span> · <span class="f">head: the mono label, no ×</span> · <span class="f">body: what it asks 13/600 --ink, the consequence 12.5 --ink-3, 6 apart</span> · <span class="f">foot: Cancel + the named verb as Primary, md 32</span> · <span class="f">focus on Cancel as it opens; Esc and a press outside are Cancel</span> · <span class="f">in a phone's frame, where nothing is anchored, it is a band under the row</span></div>
 </div>
 </div>
-<div class="ann"><b>HistoryBar (editHistory recipe) · editing sessions</b> · <span class="f">row gap 8, right-aligned, nowrap</span> · <span class="f">[issues N] Undo · Redo · Discard · Apply | Retry (proposed)</span> · <span class="f">Undo, Redo ghost icon sm 24 (proposed)</span> · <span class="f">Discard Default icon, fa-trash-can, opens the Dialog (proposed)</span> · <span class="f">Apply, Retry Default sm 24 labelled (proposed)</span> · <span class="f">loading: the live dot leads the label (proposed)</span> · <span class="f">issues: icon + count, no slot at 0 (proposed)</span> · <span class="f">messages: a Banner band under the toolbar; reconciling: the Loading Status (proposed)</span> · <span class="f">keys: Undo ⌘ Z / Ctrl Z · Redo ⌘ ⇧ Z / Ctrl ⇧ Z / Ctrl Y</span> · <span class="f">Apply sends one checked batch</span> · <span class="f">never folds</span></div>
+<div class="ann"><b>HistoryBar (editHistory recipe) · editing sessions</b> · <span class="f">row gap 8, right-aligned, nowrap</span> · <span class="f">[issues N] Undo · Redo · Discard · Apply | Retry (proposed)</span> · <span class="f">Undo, Redo ghost icon sm 24 (proposed)</span> · <span class="f">Discard Default icon, fa-trash-can, opens its confirmation popover (proposed)</span> · <span class="f">Apply, Retry Default sm 24 labelled (proposed)</span> · <span class="f">loading: the live dot leads the label (proposed)</span> · <span class="f">issues: icon + count, no slot at 0 (proposed)</span> · <span class="f">messages: a Banner band under the toolbar; reconciling: the Loading Status (proposed)</span> · <span class="f">keys: Undo ⌘ Z / Ctrl Z · Redo ⌘ ⇧ Z / Ctrl ⇧ Z / Ctrl Y</span> · <span class="f">Apply sends one checked batch</span> · <span class="f">never folds</span></div>
 </body></html>

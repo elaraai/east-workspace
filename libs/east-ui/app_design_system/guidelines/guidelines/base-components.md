@@ -10,7 +10,7 @@ east-ui doesn't have yet is named here and marked "no east-ui slot".
 
 ## Buttons (`<Button>`, `<IconButton>`) — four roles, never invent a fifth
 
-- **Primary** — commits a patch, or confirms in a `<Dialog>` · `--brand-d`
+- **Primary** — commits a patch, or confirms in a Confirmation · `--brand-d`
   fill, `--paper` text, hover `--brand-dd` · one per surface
 - **Default** — non-destructive route · `--paper` fill, `--rule-strong`
   border, hover `--paper-2`
@@ -36,8 +36,9 @@ leaving). No spinner, no progress text.
 **Commit cluster**: `Override · Modify · Apply`, left→right, increasing
 commitment — every commit surface, always this order (trains a motor habit).
 
-**Destructive actions** — there is no red button. The action (a menu item,
-a row action) opens a `<Dialog>`; its Primary carries the named verb
+**Destructive actions** — there is no red button, and no dialog. The action
+(a menu item, a row action) opens a Confirmation, a popover anchored to it
+(Overlays › Confirmation); its Primary carries the named verb
 (`Archive roster`, `Delete scenario`). `--neg` appears only on the
 destructive menu item, as `--neg-text`.
 
@@ -47,12 +48,12 @@ hover `--paper-3` + `--ink`) for repeated in-row controls. Labelled
 icon+text buttons: icon leading, 8px gap; trailing icons only for onward
 navigation (arrow) or disclosure (chevron).
 
-## Keyboard (`<Hotkey>`, `<Kbd>`, `<CommandPalette>`)
+## Keyboard (`<Hotkey>`, `<Kbd>`)
 
 `⏎` apply/commit · `⌫` clear selection · `esc` discard dirty · `⌥`+drag
-duplicate · `⌘ /` search · `⌘ k` command palette · `j`/`k` queue next/prev ·
+duplicate · `⌘ /` search · `j`/`k` queue next/prev ·
 `[`/`]` page prev/next · `g`/`G` first/last page. No key toggles the
-sidebar — its chevron does.
+sidebar — its chevron does. There is no command palette.
 
 **Kbd** — every key the UI shows is a Kbd cap: in running text, in the
 search Input's hint, as a Menu accelerator and inside a Tooltip. Cap 20
@@ -107,7 +108,7 @@ marker and a loading button.
   it, Inter Tight 13 `--ink`. In a collection it leads the row in a 46px
   column (20 + 14 + 12); `⇧`-click selects a range.
 - **Search input** (`<Input>` · search, the Input card) — 240 × 32 in a
-  form, dialog or panel, `--paper`, 1px `--rule-strong`, `--r-md`, pad 0 12, gap 8:
+  form, popover or panel, `--paper`, 1px `--rule-strong`, `--r-md`, pad 0 12, gap 8:
   `fa-magnifying-glass` 14 `--ink-4`, query 13 `--ink`, placeholder
   `--ink-4`, the `⌘ /` Kbd hint at the end while empty and unfocused.
   Hover `--paper-2`, focus ring (hint hidden), filled shows a `×` clear
@@ -362,7 +363,7 @@ horizon as a slice affordance, and the host table above.
 - **Hints** — all mono 10 `--ink-3` → missing input stays help; invalid input (a start after its end, a non-whole number) is the Field's error: 1px `--neg` edge, `--neg-text`. Reason: Field › invalid.
 - **Range presets** — Inter Tight 12.5 → the rail chip, mono 11. Reason: numerals are mono.
 - **Split by** — link-style names 12 apart and a Done foot → a flush list of Menu items (32, pad 0 12, hover `--paper-2`, focus inset, the current dimension checked `--brand-d`), no foot. Reason: Links are navigation only; a pick applies and closes.
-- **Remove cohort** — a `--neg-text` foot link → a Default sm 24 `Remove cohort…` that opens the Dialog. Reason: destructive → Dialog; `--neg` only on a destructive menu item.
+- **Remove cohort** — a `--neg-text` foot link → a Default sm 24 `Remove cohort…` that asks first, inline in the popover (never a popover on a popover): `Can't be undone` · `Remove cohort "Late"?` · Cancel + `Remove cohort`. Reason: destructive → a Confirmation; `--neg` only on a destructive menu item.
 - **Row ×** — a 20 glyph in `N active filters` and the cohort clause boxes → the ghost icon button sm 24, in 32 rows. Reason: target size.
 - **Saving** — none → Save, Apply and Add take the Button's loading form past `--dur-base`.
 - **Foot link** — mono 11 → the Link, Inter Tight 12.5/500 `--brand-d`. Reason: the foot's buttons are Inter Tight; the Link part.
@@ -391,7 +392,7 @@ horizon as a slice affordance, and the host table above.
 - **Buttons** — five Default icon squares (a hidden issues slot, Undo, Redo, Discard ×, Apply ✓ in `--pos`) → Undo and Redo ghost icon sm 24, Discard a Default icon `fa-trash-can`, Apply a labelled Default sm 24, at the same width; Retry request and Retry refresh (`fa-rotate`) → `Retry`, the aria-label keeping which. Reason: the commit reads as a word; × read as close; the check isn't a state icon.
 - **Issues** — icon-only in a reserved 24 slot → icon + count (mono 11/600), only while there are issues.
 - **Applying** — everything disabled, aria-busy only → Apply's loading form; Undo, Redo and Discard disabled.
-- **Discard** — immediate → the Dialog (`Can't be undone` · `Discard N draft changes?` · Cancel + `Discard changes`). Reason: it clears the drafts and the history (component-rules §4).
+- **Discard** — immediate → asks first, in a Confirmation anchored to Discard; in a phone's frame, where nothing is anchored, in a band under the row (`Can't be undone` · `Discard N draft changes?` · Cancel + `Discard changes`). Never a dialog. Reason: it clears the drafts and the history (component-rules §4).
 
 **Pick panel**
 
@@ -518,10 +519,11 @@ pill.
   circles for avatars. Labels, headers and units stay real; the Loading
   Status in the eyebrow carries the pulse. No shimmer.
 
-## Overlays (`<Tooltip>`, `<Popover>`, `<HoverCard>`, `<Menu>`, `<Dialog>`)
+## Overlays (`<Tooltip>`, `<Popover>`, `<HoverCard>`, `<Menu>`)
 
 No overlay casts a shadow; each separates from the page with a 1px
-`--rule-strong` edge.
+`--rule-strong` edge. Every overlay is anchored to the control that opened
+it: there is no dialog, no command palette and no modal of any kind.
 
 - **Tooltip** — text only: a definition, a formula, an n, or the name of
   an icon-only control (the collapsed sidebar, icon buttons), with its
@@ -535,21 +537,29 @@ No overlay casts a shadow; each separates from the page with a 1px
   arrow. Widths xs 240 · sm 280 (default; the map's overlay card) · md 320
   · lg 360; the slice editor's own sm 320 · lg 380 (Toolbar & slice).
   Sections pad 12 split by 1px `--rule`; body is the key/value
-  part. Links and Default actions, never a Primary. Trust chip → full
-  stamp is the canonical popover.
+  part. Links and Default actions, never a Primary, the Confirmation's
+  foot aside. Trust chip → full stamp is the canonical popover.
 - **Menu** — secondary/tertiary actions; kebab trigger (`fa-ellipsis`, the
   ghost icon button); 200–280 wide; group headers mono 9.5/600 caps; items
   32, pad 0 12; accelerators are Kbd caps, right-aligned, 24 clear of the
   label; a disabled item's reason sits in the accelerator slot in mono
   `--ink-4`; destructive items in `--neg-text` at the bottom after a
-  hairline, no accelerator, each opening a `<Dialog>`.
-- **Dialog** — the ONLY modal, and a confirmation step, not a commit
-  surface: it confirms an irreversible or destructive action started
-  elsewhere (publish, archive, delete) and never holds fields, edits or
-  the `Override · Modify · Apply` cluster. `--paper` · 1px `--rule-strong`
-  · `--r-lg` · no shadow. Mono eyebrow naming the irreversibility · DM
-  Sans 20px title (`--fs-title-lg`) · concrete consequence in human terms
-  · exactly Cancel (Default) + Primary carrying the named verb. No close-X.
+  hairline, no accelerator, each opening its Confirmation.
+- **Confirmation** (`<Popover>`) — a popover anchored to the control that
+  asked, never a dialog and never modal: nothing dims, and the page behind
+  it stays live. A confirmation step, not a commit surface: it confirms an
+  irreversible or destructive action (publish, archive, delete) and never
+  holds fields, edits or the `Override · Modify · Apply` cluster. The edit
+  popover's chrome (Toolbar & slice › Editing): `--paper` · 1px
+  `--rule-strong` · `--r-md` · no shadow. Head: the mono label naming the
+  irreversibility (`Can't be undone`), no close-×. Body: what it asks
+  (`Archive roster "Night"?`), then the concrete consequence in human
+  terms. Foot: exactly Cancel (Default) + the Primary carrying the named
+  verb, the one popover foot that holds a Primary. Focus is on Cancel as
+  it opens; `esc` and a press outside are Cancel. While the action runs
+  the Primary takes its loading form and Cancel is off; refused, it says
+  why and stays. One asked from inside a popover is drawn inline, in that
+  popover's body, never as a popover on a popover.
   **Toast is forbidden** — transient feedback is a Banner in the
   originating surface. Drawer is only the rail's presentation at ≤560px.
 - **Accordion** — long Configure surfaces only; headers carry eyebrow +
@@ -644,7 +654,7 @@ frames 12px, table cells 12px horizontally (the first and last take the
 Frame's padding), internal gaps 8px. Radii: `--r-sm` 4px
 chips, counts, NEW, DeltaPill, kbd, run bars · `--r-md` 6px buttons,
 controls, menus, popovers, and the cards and columns inside a Frame (Item
-card, Board column, graph node) · `--r-lg` 10px frames, dialogs, the
+card, Board column, graph node) · `--r-lg` 10px frames, the
 Commit bar, the Stamp. The focus ring is the only shadow: outside on
 controls (`--shadow-focus`), inset on cells and rows
 (`--shadow-focus-inset`).

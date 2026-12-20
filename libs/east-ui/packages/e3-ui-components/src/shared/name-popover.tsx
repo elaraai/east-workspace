@@ -21,8 +21,8 @@
  * puts under the name. A key that is an input method's — pressed while it
  * composes, or ending its composition — is the composition's, and ⌘ or Ctrl ⏎
  * its host's, left as it came: a query builder runs its query on it. Esc, ×, a
- * click outside and Cancel close it. It is never a modal: the design system's
- * one modal is a confirmation step, not a form.
+ * click outside and Cancel close it. It is never a modal: East has none
+ * (`libs/east-ui/CLAUDE.md` › No dialogs).
  *
  * It says no words of its own: its host passes each one, from its own message
  * table. Its layout is the `sliceEdit` recipe's `form` and `field` slots, and

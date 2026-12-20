@@ -7,6 +7,7 @@
 
 export * from "./clipboard.examples.js";
 export * from "./download.examples.js";
+export * from "./hotkey.examples.js";
 export * from "./share.examples.js";
 export * from "./slice.examples.js";
 export * from "./slice-local.examples.js";

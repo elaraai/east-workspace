@@ -118,7 +118,7 @@ Below the table, when needed:
   or stated in a guideline. Values copied from a screenshot.
 - New interaction idioms — anything outside the guidelines' vocabulary:
   toasts, pill or boxed tabs, hover lift, a shadow other than the focus
-  ring, a red button, a modal other than `<Dialog>`.
+  ring, a red button, a dialog, a command palette or any modal.
 - Hand-building a row, cell, chip or toolbar that a foundation card
   already defines.
 - Improvising a missing foundation part — propose it.

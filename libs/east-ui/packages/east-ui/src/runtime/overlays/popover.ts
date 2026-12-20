@@ -10,11 +10,12 @@ import { container, type ContainerProps, type JsxTag } from "../combinators.js";
 
 /**
  * Popover — a non-modal floating panel anchored to a `trigger` and opened by
- * click. Unlike a {@link Dialog} it does not capture the page; use it for an
- * inline edit form, a small chart, or a details panel that should sit next to
- * its trigger. The body is the children (any UI components); an optional title
- * and description render as a header. Placement, a pointing arrow, and an
- * `onOpenChange` callback are flat props ({@link PopoverOptions}).
+ * click. It does not capture the page; use it for a confirmation before a
+ * destructive act (East has no dialog), an inline edit form, a small chart, or
+ * a details panel that should sit next to its trigger. The body is the
+ * children (any UI components); an optional title and description render as a
+ * header. Placement, a pointing arrow, and an `onOpenChange` callback are flat
+ * props ({@link PopoverOptions}).
  *
  * @example
  * ```tsx

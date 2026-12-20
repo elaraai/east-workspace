@@ -71,14 +71,14 @@ contract every new component is drawn against.
 
 - [ ] Structure comes from 1px rules: `--rule` for inside-card dividers,
       `--rule-strong` for frame edges, inputs and overlay edges. The focus
-      ring (§4) is the one allowed shadow: frames, menus, popovers, dialogs
+      ring (§4) is the one allowed shadow: frames, menus, popovers
       and the Commit bar are never shadowed.
 - [ ] Component sits on `--paper`; header/footer bands use `--paper-2`;
       wells use `--paper-3`. Page background is `--paper-2`.
 - [ ] Radii: `--r-sm` 4px chips, counts, NEW, DeltaPill, kbd, bars ·
       `--r-md` 6px buttons, inputs, menus, popovers and the cards and
       columns inside a Frame (Item card, Board column, graph node) ·
-      `--r-lg` 10px frames, dialogs, the Commit bar and the Stamp.
+      `--r-lg` 10px frames, the Commit bar and the Stamp.
       `--r-full` only on avatars and dots. Nothing pill-shaped: a 6px
       Progress bar is square-ended.
 - [ ] Dashed border/hairline = ephemeral, partial, stale, or placeholder.
@@ -111,10 +111,15 @@ contract every new component is drawn against.
       `--ease-in-out` for state toggles only. No bounces, no spring
       physics. The only animation loop allowed is the status-dot pulse.
 - [ ] Actions use the four `<Button>` roles — never invent a new button
-      style. Destructive actions go through `<Dialog>`, whose Primary
-      button carries the named verb (Archive roster, Delete scenario);
-      there is no red button. In a destructive flow `--neg` appears only on
-      the destructive menu item, as `--neg-text`.
+      style. Destructive actions are confirmed in a `<Popover>` anchored to
+      the control that asked, whose Primary button carries the named verb
+      (Archive roster, Delete scenario); there is no red button. In a
+      destructive flow `--neg` appears only on the destructive menu item,
+      as `--neg-text`.
+- [ ] No dialog, no command palette and no modal of any kind. A
+      confirmation, an edit and a picker are each a `<Popover>` anchored to
+      the control that opened it; nothing takes the page away from what it
+      is about.
 - [ ] One `primary` button per surface, right-aligned in its action cluster.
 - [ ] Buttons are md 32. sm 24 only inside a 36px band (eyebrow row,
       footer band), a compact or condensed row, or the slice toolbar's band
@@ -164,3 +169,5 @@ contract every new component is drawn against.
    `--brand-tint` (active control or dirty value) or a 6% valence wash?
    Every selected row `--paper-3`? Every valence-coloured word a `-text`
    token?
+7. Find every overlay — is it anchored to the control that opened it? A
+   dialog, a command palette or any modal is a violation (rule 4).

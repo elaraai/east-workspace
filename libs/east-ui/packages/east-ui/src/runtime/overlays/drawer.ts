@@ -17,11 +17,10 @@ type DrawerBuilders = {
 /**
  * Drawer — a modal panel that slides in from an edge of the screen. Use it for
  * navigation, filters, settings, or a detail view that benefits from more room
- * than a {@link Popover} yet should not take over the page like a centred
- * {@link Dialog}. The body is the children; `placement` chooses the edge it
- * enters from and `size` its extent. An optional title and description form the
- * header; placement, size, and an `onOpenChange` callback are flat props
- * ({@link DrawerOptions}).
+ * than a {@link Popover} gives. The body is the children; `placement` chooses
+ * the edge it enters from and `size` its extent. An optional title and
+ * description form the header; placement, size, and an `onOpenChange` callback
+ * are flat props ({@link DrawerOptions}).
  *
  * @example
  * ```tsx

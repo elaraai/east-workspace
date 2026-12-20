@@ -180,8 +180,8 @@ export { Chart, Sparkline } from "./runtime/charts/index.js";
 export { Accordion, Carousel, Collapsible, Disclosure, OptionList, SegmentGroup, Story, Tabs } from "./runtime/disclosure/index.js";
 
 // Overlays
-export { Tooltip, Menu, Dialog, Drawer, Popover, HoverCard, ActionBar, ToggleTip, CommandPalette } from "./runtime/overlays/index.js";
-export { dialog_open, drawer_open } from "./overlays/index.js";
+export { Tooltip, Menu, Drawer, Popover, HoverCard, ActionBar, ToggleTip } from "./runtime/overlays/index.js";
+export { drawer_open } from "./overlays/index.js";
 export { HotkeyType } from "./platform/hotkey/index.js";
 export { Hotkey } from "./runtime/platform-hotkey.js";
 

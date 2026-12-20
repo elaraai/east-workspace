@@ -15,8 +15,9 @@ production tag it maps to.
 
 What East looks like is prescribed by three things, and only these:
 
-1. **Tokens** — `styles.css` → `tokens/colors.css`, `tokens/typography.css`,
-   `tokens/layout.css`, plus the base element styles in `_ds_bundle.css`.
+1. **Tokens** — `tokens.json` (compiled to `tokens.css`) and `styles.css` →
+   `tokens.css`, `tokens/colors.css`, `tokens/typography.css`,
+   `tokens/layout.css`, plus the base element styles in `components/bundle.css`.
 2. **Guidelines** — `guidelines/guidelines/`: `component-rules.md` (the
    compliance checklist); `app-layout.md`, `base-components.md`, `charts.md`
    (anatomy, exact dimensions, the production tag for each pattern);
@@ -66,8 +67,8 @@ Icons come from the Font Awesome CDN (see Icons).
 - **Joining facts** — " · " between facts on one line; " / " in paths and
   breadcrumbs.
 - **Actions** — buttons are verbs. The commit cluster is always
-  "Override · Modify · Apply". A Dialog's Primary names the verb and its
-  object ("Archive roster"), never "OK" or "Yes".
+  "Override · Modify · Apply". A confirmation's Primary names the verb and
+  its object ("Archive roster"), never "OK" or "Yes".
 - **Status** — one or two words after a dot: Committed, Pending, Stale.
 - **Consequences, not warnings** — say what happens in plain terms: "3
   shifts fall below minimum cover on Thursday." Help text states range,
@@ -134,6 +135,10 @@ nothing is decorative.
   are mono, 600, uppercase, 0.1–0.18em tracking, `--ink-4`.
 - No italic, except muted "no data" values (Chivo Mono italic 400 is
   loaded for them).
+- No letters are joined: `font-variant-ligatures: no-common-ligatures` on
+  every page (`tokens/typography.css`). A mono letter takes one cell, and
+  Chivo Mono's joins draw ff, fi, fl, ffi and ffl each in one, which breaks
+  its columns.
 
 ### Space & density
 
@@ -160,12 +165,12 @@ nothing is decorative.
 - Radii: `--r-sm` 4px chips, counts, NEW, DeltaPill, kbd, bars · `--r-md`
   6px buttons, inputs, menus, popovers, and the cards and columns that sit
   inside a Frame (Item card, Board column, graph node) · `--r-lg` 10px
-  frames, dialogs, the Commit bar, the Stamp · `--r-full` avatars and dots
+  frames, the Commit bar, the Stamp · `--r-full` avatars and dots
   only. Nothing is pill-shaped; a 6px Progress bar is square-ended.
 - The focus ring is the one allowed shadow: outside on controls
   (`--shadow-focus`), inset on cells and rows (`--shadow-focus-inset`) —
   3px of `--brand` at 35% in light, of `--brand-d` at 80% in dark.
-  Frames, overlays, dialogs and the Commit bar cast none.
+  Frames, overlays and the Commit bar cast none.
 - Dashed means ephemeral, partial, stale or placeholder; solid is committed
   truth. Never decorative.
 
@@ -188,8 +193,9 @@ nothing is decorative.
   the live dot.
 - **Focus** — the focus ring, inset on cells and rows.
 - **Disabled** — `--ink-5` text and icons.
-- **Destructive** — through a `<Dialog>` whose Primary carries the named
-  verb; `--neg-text` only on the destructive menu item. There is no red button.
+- **Destructive** — through a confirmation popover anchored to the control
+  that asked, whose Primary carries the named verb; `--neg-text` only on
+  the destructive menu item. There is no red button, and no dialog.
 
 ### Motion
 
@@ -217,7 +223,9 @@ itself never moves. Under `prefers-reduced-motion` the echo is removed.
   strip · <768 the sidebar locks collapsed · ≤560 sidebar overlay, one
   column, and the rail's tabs open the Drawer.
 - The sidebar toggles by its chevron only; `[` and `]` page.
-- Banners over modals: the one modal is `<Dialog>`, a confirmation step,
+- Banners, never modals: there is no dialog, no command palette and no
+  modal of any kind. A confirmation, an edit and a picker are each a
+  `<Popover>` anchored to the control that opened it; a confirmation is
   never a commit surface.
 
 ### Charts
@@ -277,7 +285,7 @@ scale.
 
 Build mocks from the spec cards and the guidelines, which carry exact
 dimensions: app frame, sidebar, app-bar densities, commit bar →
-`app-layout.md`; buttons, forms, collections, tables, tabs, menus, dialogs,
+`app-layout.md`; buttons, forms, collections, tables, tabs, menus, popovers,
 chips → `base-components.md`; charts → `charts.md`; the hard constraints →
 `component-rules.md`. A part a foundation card defines is reproduced from
 that card, never redrawn; a part with no card yet is proposed, not
@@ -290,7 +298,7 @@ label 9.5–11px, and check the only shadow is the focus ring.
 Designs here are handed off to East engineers who implement them with the
 `@elaraai/east-ui` / `@elaraai/e3-ui` component libraries (East JSX:
 `<App>`, `<Card>`, `<Stat>`, `<Table>`, `<Chart>`, `<Plan>`, `<Banner>`,
-`<Status>`, `<Tabs>`, `<Dialog>`, `<ActionBar>`, `<ChipRail>`, …). The
+`<Status>`, `<Tabs>`, `<Popover>`, `<ActionBar>`, `<ChipRail>`, …). The
 guidelines and cards name the matching production tag for each pattern —
 keep that vocabulary and anatomy so every mock translates 1:1; don't invent
 interaction idioms outside it.
@@ -298,11 +306,21 @@ interaction idioms outside it.
 ## Where things are
 
 - `styles.css` — the single stylesheet entry. Link this one file.
-- `tokens/colors.css`, `tokens/typography.css`, `tokens/layout.css` — the
-  tokens; dark overrides under `[data-theme="dark"]`.
-- `_ds_bundle.css` — base element styles (headings, text classes, links),
+- `tokens.json` — the tokens, light and dark, compiled to `tokens.css`
+  (`styles.css` imports it first).
+- `tokens/colors.css`, `tokens/typography.css`, `tokens/layout.css` — what
+  `tokens.json` cannot hold (the color-mix() heat steps 1–3 and dark focus
+  ring, the motion tokens, the Google Fonts import); dark overrides under
+  `[data-theme="dark"]`.
+- `components/bundle.css` — base element styles (headings, text classes, links),
   imported by `styles.css`.
 - `guidelines/index.md` — the guideline index; the five guidelines live in
   `guidelines/guidelines/`.
 - `guidelines/cards/` — foundation and component spec cards.
-- `SKILL.md` — the agent entry point · `thumbnail.html` — the project tile.
+- `components/<Name>/preview.html` — a live preview of each component spec
+  card, rendered from its file in `guidelines/cards/`; `components/<Name>/README.md`
+  — the card's subtitle and its guideline section.
+- `vendor/fontawesome-free-6.5.2/` — Font Awesome Free (solid), which the
+  previews load in place of the CDN.
+- `assets/notes/SKILL.from-standalone.md` — the agent entry point ·
+  `components/Cover/preview.html` — the project tile.

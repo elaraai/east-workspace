@@ -160,8 +160,8 @@ export const UITaskPreview = memo(function UITaskPreview({
     const { loading: preloading, error: preloadError } = usePreloadReactiveDatasets(preloads);
 
     // Per-render scoped `Data.bind` impl (strict path validation against
-    // the manifest). `OverlayImpl` here is the UI overlay (modal/dialog)
-    // impl — unrelated to data bindings despite the name.
+    // the manifest). `OverlayImpl` here is the UI overlay impl (a drawer
+    // opened from code) — unrelated to data bindings despite the name.
     const scopedPlatforms = useMemo<PlatformFunction[] | undefined>(
         () =>
             manifest

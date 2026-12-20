@@ -6,15 +6,19 @@
 /**
  * The token guard: the theme follows the design system.
  *
- * The East Design System lives in claude.ai/design ("East Design System") and
- * is downloaded, read-only, into `libs/east-ui/app_design_system/`. Its tokens
- * are `tokens/colors.css`, `tokens/typography.css` and `tokens/layout.css`: a
- * light block (`:root`) and a dark one (`[data-theme="dark"], .dark`). This
- * reads those files and holds every design-system token to the theme token
+ * The East Design System is kept in `libs/east-ui/app_design_system/` (see
+ * `libs/east-ui/CLAUDE.md` › Canonical design source). Its tokens are
+ * `tokens.css`, compiled from its `tokens.json`, and what that file cannot
+ * hold, in `tokens/colors.css` (the heat ramp's mixed steps),
+ * `tokens/layout.css` (motion, the dark focus ring) and
+ * `tokens/typography.css` (the fonts' import, and no letters joined): light
+ * blocks under `:root` and dark ones under `[data-theme="dark"]`. This reads
+ * those files and holds every design-system token to the theme token
  * {@link TABLE} names for it — its value in light and in dark, resolved through
  * the theme's references exactly as Chakra layers them — and fails naming the
  * token on any drift. A new token in the design system fails too, until the
- * table maps it.
+ * table maps it. Its text shorthands (`--text-h1` …) are held to the theme's
+ * text styles ({@link TEXT}).
  *
  * It also holds every token a theme module names to existing: a reference to a
  * token that isn't there (`{easings.smooth}`, `warning.subtle.strong`) resolves
@@ -26,51 +30,64 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { system } from "./index.js";
+import { globalCss } from "./global-css.js";
 
-/** The download's token files. */
-const TOKENS = fileURLToPath(new URL("../../../../app_design_system/tokens/", import.meta.url));
-const TOKEN_FILES = ["colors.css", "typography.css", "layout.css"] as const;
+/** The design system's folder, and the files that declare its tokens. */
+const DS_DIR = fileURLToPath(new URL("../../../../app_design_system/", import.meta.url));
+const TOKEN_FILES = ["tokens.css", "tokens/colors.css", "tokens/typography.css", "tokens/layout.css"] as const;
 
 type Mode = "light" | "dark";
 const MODES = ["light", "dark"] as const satisfies readonly Mode[];
 
 // ─── The design system's tokens, read from its CSS ──────────────────────────
 
-/** One file's custom properties, by block. */
+/** One file's declarations, by block: its custom properties and the rest. */
 interface Declared { light: Map<string, string>; dark: Map<string, string> }
 
 /**
- * A token file's custom properties: `:root` is the light block, the
- * `[data-theme="dark"], .dark` block the dark one. Any other selector fails —
- * the guard must learn it before it can hold the theme to it.
+ * A token file's declarations. A block whose selectors include `:root` is a
+ * light one (`:root`, or `:root, [data-theme="light"]`); one whose selectors
+ * include `[data-theme="dark"]` is a dark one (alone, or with `.dark`). A
+ * block under one class is a text-style class of `tokens.css` (`.h1` …
+ * `.num-lg`), which declares no token and is passed over. Any other selector
+ * fails — the guard must learn it before it can hold the theme to it.
  */
 function declared(file: string): Declared {
-    const css = readFileSync(join(TOKENS, file), "utf8")
+    const css = readFileSync(join(DS_DIR, file), "utf8")
         .replace(/\/\*[\s\S]*?\*\//gu, "")
         .replace(/@import\s+url\([^)]*\)\s*;/gu, "");
     const out: Declared = { light: new Map(), dark: new Map() };
     for (const block of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
         const selector = block[1]!.trim().replace(/\s+/gu, " ");
-        const into = selector === ":root" ? out.light
-            : selector === '[data-theme="dark"], .dark' ? out.dark
-            : undefined;
-        if (into === undefined) throw new Error(`tokens/${file}: a block under "${selector}", which the guard does not read`);
-        for (const decl of block[2]!.split(";")) {
+        const selectors = selector.split(",").map((s) => s.trim());
+        const decls = block[2]!.split(";").flatMap((decl) => {
             const colon = decl.indexOf(":");
-            if (colon < 0) continue;
-            const name = decl.slice(0, colon).trim();
-            if (name.startsWith("--")) into.set(name, decl.slice(colon + 1).trim());
+            return colon < 0 ? [] : [[decl.slice(0, colon).trim(), decl.slice(colon + 1).trim()] as const];
+        });
+        const light = selectors.includes(":root");
+        const dark = selectors.includes('[data-theme="dark"]');
+        if (light === dark) {
+            const textClass = !light && selectors.length === 1 && /^\.[a-z][\w-]*$/u.test(selector);
+            if (textClass && decls.every(([name]) => !name.startsWith("--"))) continue;
+            throw new Error(`${file}: a block under "${selector}", which the guard does not read`);
         }
+        const into = light ? out.light : out.dark;
+        for (const [name, value] of decls) into.set(name, value);
     }
     return out;
 }
 
-const DS: Declared = { light: new Map(), dark: new Map() };
+/** Every declaration of the design system's light and dark blocks, its tokens among them. */
+const DECLARED: Declared = { light: new Map(), dark: new Map() };
 for (const file of TOKEN_FILES) {
     const d = declared(file);
-    for (const [k, v] of d.light) DS.light.set(k, v);
-    for (const [k, v] of d.dark) DS.dark.set(k, v);
+    for (const [k, v] of d.light) DECLARED.light.set(k, v);
+    for (const [k, v] of d.dark) DECLARED.dark.set(k, v);
 }
+
+/** The tokens alone: the custom properties. */
+const tokensOf = (block: Map<string, string>) => new Map([...block].filter(([name]) => name.startsWith("--")));
+const DS: Declared = { light: tokensOf(DECLARED.light), dark: tokensOf(DECLARED.dark) };
 
 /**
  * A design-system token's value in a mode, its `var()`s resolved in that mode.
@@ -303,22 +320,69 @@ const ROWS = TABLE.flatMap(([ds, theme, aliases]) => [
     ...(aliases ?? []).map((alias) => ({ ds, theme: alias, role: "an alias" })),
 ]);
 
-describe("the theme follows the design system (app_design_system/tokens)", () => {
+/**
+ * The design system's text shorthands — each a `font` value: a weight, a size
+ * over a line height, a family — and the theme's text style that holds it
+ * (`text-styles.ts`).
+ */
+const TEXT: ReadonlyArray<readonly [ds: string, style: string]> = [
+    ["--text-h1", "h1"],
+    ["--text-h2", "h2"],
+    ["--text-h3", "h3"],
+    ["--text-h4", "h4"],
+    ["--text-h5", "h5"],
+    ["--text-h6", "h6"],
+    ["--text-lead", "lead"],
+    ["--text-p", "body"],
+    ["--text-small", "small"],
+    ["--text-caption", "caption"],
+    ["--text-eyebrow", "eyebrow"],
+    ["--text-num-lg", "num-lg"],
+];
+
+/** A text shorthand's parts in a mode: `<weight> <size>/<line height> <family>`. */
+function shorthand(name: string, mode: Mode): { weight: string; size: string; line: string; family: string } {
+    const parts = /^(\d+)\s+([\d.]+px)\/([\d.]+)\s+(.+)$/u.exec(dsValue(name, mode));
+    if (parts === null) throw new Error(`${name}: not a font shorthand the guard reads`);
+    return { weight: parts[1]!, size: parts[2]!, line: parts[3]!, family: parts[4]! };
+}
+
+/**
+ * One property of a theme text style in a mode: a `{reference}` resolved, a
+ * font by its bare name, or a literal. A style that names no weight or no
+ * family takes the page's: 400, in the body face (`global-css.ts`).
+ */
+function styleValue(style: string, prop: "fontWeight" | "fontSize" | "lineHeight" | "fontFamily", mode: Mode): string {
+    const token = tokenOf(nodeAt(THEME.textStyles, style.split(".")));
+    if (token === undefined || token.value === null || typeof token.value !== "object") throw new Error(`the theme has no text style ${style}`);
+    const raw = (token.value as Record<string, unknown>)[prop];
+    if (raw === undefined) {
+        if (prop === "fontWeight") return themeValue("fontWeights.normal", mode);
+        if (prop === "fontFamily") return themeValue("fonts.body", mode);
+        throw new Error(`the text style ${style} names no ${prop}`);
+    }
+    if (typeof raw !== "string") throw new Error(`the text style ${style}: a ${prop} of no shape the guard reads`);
+    const reference = /^\{([^}]+)\}$/u.exec(raw);
+    if (reference !== null) return themeValue(reference[1]!.trim(), mode);
+    return prop === "fontFamily" ? themeValue(`fonts.${raw}`, mode) : raw;
+}
+
+describe("the theme follows the design system (app_design_system)", () => {
     test("the design system's token files hold both blocks", () => {
         // The guard reads something: the files have their tokens and their dark overrides.
         expect(DS.light.size).toBeGreaterThan(100);
         expect(DS.dark.size).toBeGreaterThan(20);
     });
 
-    test("the table maps every token the design system declares", () => {
-        const mapped = new Set(TABLE.map(([ds]) => ds));
+    test("the tables map every token the design system declares", () => {
+        const mapped = new Set([...TABLE.map(([ds]) => ds), ...TEXT.map(([ds]) => ds)]);
         const unmapped = [...new Set([...DS.light.keys(), ...DS.dark.keys()])]
             .filter((name) => !mapped.has(name) && !NOT_THEMED.has(name));
         expect(unmapped, "design-system tokens the theme does not map").toEqual([]);
     });
 
-    test("the table maps only tokens the design system declares", () => {
-        const gone = TABLE.map(([ds]) => ds).filter((ds) => !DS.light.has(ds) && !DS.dark.has(ds));
+    test("the tables map only tokens the design system declares", () => {
+        const gone = [...TABLE.map(([ds]) => ds), ...TEXT.map(([ds]) => ds)].filter((ds) => !DS.light.has(ds) && !DS.dark.has(ds));
         expect(gone, "mapped tokens the design system no longer declares").toEqual([]);
     });
 
@@ -328,6 +392,25 @@ describe("the theme follows the design system (app_design_system/tokens)", () =>
             const got = comparable(ds, themeValue(theme, mode));
             expect(got, `${ds} in ${mode}: the theme's ${theme} drifted from the design system`).toBe(want);
         }
+    });
+
+    test.each(TEXT)("%s is the text style %s in both themes", (ds, style) => {
+        for (const mode of MODES) {
+            const want = shorthand(ds, mode);
+            const drifted = `${ds} in ${mode}: the theme's text style ${style} drifted from the design system`;
+            expect(normal(styleValue(style, "fontWeight", mode)), `${drifted} (weight)`).toBe(normal(want.weight));
+            expect(normal(styleValue(style, "fontSize", mode)), `${drifted} (size)`).toBe(normal(want.size));
+            expect(normal(styleValue(style, "lineHeight", mode)), `${drifted} (line height)`).toBe(normal(want.line));
+            expect(fontStack(styleValue(style, "fontFamily", mode)), `${drifted} (family)`).toBe(fontStack(want.family));
+        }
+    });
+
+    test("no letters are joined, on the design system's own pages and on the theme's", () => {
+        // `tokens/typography.css` turns the joins off at `:root`; the theme does at `html, body` (`global-css.ts`).
+        const declaredJoins = DECLARED.light.get("font-variant-ligatures");
+        expect(declaredJoins, "the design system's :root").toBe("no-common-ligatures");
+        const page = (globalCss as unknown as Record<string, Record<string, unknown> | undefined>)["html, body"];
+        expect(page?.["fontVariantLigatures"], "the theme's html, body").toBe(declaredJoins);
     });
 });
 
