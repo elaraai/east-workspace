@@ -27,6 +27,15 @@ in order, and say in the pull request what each step found:
 The usual failure is not a wrong token: it is UI built beside the part that
 already draws it.
 
+`make lint` holds what of the gate can be checked (that page › What lint
+refuses): no dialog or modal and no popover built by hand; one icon set,
+Font Awesome's solid (`packages/east-ui-components/eslint/icon-set.js`);
+and, in e3-ui-components, a component's styles from its slot recipe, never
+a Chakra style prop or a `css` object where the element is written
+(`east-ui/recipe-styles`). `make test` holds the reuse map to the code:
+every part it names is declared where it says
+(`packages/east-ui-components/test/docs/reuse-map.spec.ts`).
+
 ## Packages
 
 ### General-purpose UI

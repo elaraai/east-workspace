@@ -5,6 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from './eslint/inline-places.js';
+import { ONLY_SOLID_ICONS } from './eslint/icon-set.js';
 import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from './eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
@@ -97,7 +98,13 @@ const RAW_POPOVER_FILES = [
   'src/collections/deck/index.tsx', // a Deck card's view, hung from the card's own rect
   'src/collections/matrix/index.tsx' // a Matrix cell's popover body
 ];
-const NO_MODAL_IMPORTS = ['error', { paths: [RAW_POPOVER], patterns: NO_MODAL_MODULES }];
+// One icon set (libs/east-ui/app_design_system/README.md › Icons): Font
+// Awesome 6 Free, solid only. ./eslint/icon-set.js lists Font Awesome's other
+// styles and the other icon sets, each refused where it is imported. Every
+// `no-restricted-imports` below carries REFUSED_MODULES, since a later block
+// replaces a rule's options.
+const REFUSED_MODULES = [...NO_MODAL_MODULES, ...ONLY_SOLID_ICONS];
+const NO_MODAL_IMPORTS = ['error', { paths: [RAW_POPOVER], patterns: REFUSED_MODULES }];
 
 export default [
   {
@@ -147,7 +154,7 @@ export default [
     // The files that may import Chakra's Popover: the rule without that one path.
     files: RAW_POPOVER_FILES,
     rules: {
-      'no-restricted-imports': ['error', { patterns: NO_MODAL_MODULES }]
+      'no-restricted-imports': ['error', { patterns: REFUSED_MODULES }]
     }
   },
   {

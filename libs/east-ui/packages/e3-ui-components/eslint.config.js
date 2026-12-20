@@ -5,6 +5,8 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from '../east-ui-components/eslint/inline-places.js';
+import recipeStyles from '../east-ui-components/eslint/recipe-styles.js';
+import { ONLY_SOLID_ICONS } from '../east-ui-components/eslint/icon-set.js';
 import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from '../east-ui-components/eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
@@ -141,6 +143,44 @@ const RAW_POPOVER_FILES = [
   'src/sheet/cells/VariantEditor.tsx'
 ];
 
+// One icon set (libs/east-ui/app_design_system/README.md › Icons): Font
+// Awesome 6 Free, solid only. east-ui-components' eslint/icon-set.js lists
+// Font Awesome's other styles and the other icon sets, each refused where it
+// is imported. Every `no-restricted-imports` below carries REFUSED_MODULES,
+// since a later block replaces a rule's options.
+const REFUSED_MODULES = [...NO_MODAL_MODULES, ...ONLY_SOLID_ICONS];
+
+// What a component draws is styled by its slot recipe (`east-ui/recipe-styles`,
+// east-ui-components' eslint/recipe-styles.js): no Chakra style prop on an
+// element, and no `css` object written in place. A new file holds none.
+//
+// A file below was written before the recipes and holds some still: the task
+// and dataset previews, the Decide loop and the Ontology, 1,087 between them.
+// Every builder holds none. A file's number is how many it holds, and it is
+// a ceiling: at it the file passes; one more fails; and one fewer fails too,
+// until the number here is lowered to match, so a ceiling only ever goes
+// down and is removed at none. No file is added to this list, and no number
+// in it is raised.
+const RECIPE_STYLE_CEILINGS = {
+  'src/components/DatasetPreview.tsx': 25,
+  'src/components/DataTaskPreview.tsx': 13,
+  'src/components/EastValueViewer.tsx': 102,
+  'src/components/InputPreview.tsx': 15,
+  'src/components/PagedDatasetPreview.tsx': 27,
+  'src/components/StatusDisplay.tsx': 51,
+  'src/components/TaskPreview.tsx': 16,
+  'src/components/UITaskPreview.tsx': 4,
+  'src/decision/facets.tsx': 201,
+  'src/decision/journal.tsx': 43,
+  'src/decision/lever-editor.tsx': 15,
+  'src/decision/queue.tsx': 69,
+  'src/ontology/index.tsx': 106,
+  'src/ontology/NodePropertiesDrawer.tsx': 65,
+  'src/ontology/OntologyEdge.tsx': 14,
+  'src/ontology/OntologyNode.tsx': 67,
+  'src/ontology/OntologyTable.tsx': 254
+};
+
 export default [
   {
     ignores: ['dist/**', 'node_modules/**', 'coverage/**']
@@ -162,8 +202,9 @@ export default [
       'headers': headers,
       'react-hooks': reactHooks,
       'east': east,
-      // A place a renderer works out goes through `style`, never a Chakra style prop (#1440).
-      'east-ui': { rules: { 'inline-places': inlinePlaces } }
+      // A place a renderer works out goes through `style`, never a Chakra style prop (#1440); every other style is
+      // its slot recipe's.
+      'east-ui': { rules: { 'inline-places': inlinePlaces, 'recipe-styles': recipeStyles } }
     },
     rules: {
       ...tseslint.configs.recommended.rules,
@@ -176,7 +217,8 @@ export default [
       'react-hooks/exhaustive-deps': 'warn',
       'east/east-rules': EAST_HOST_VALUES,
       'east-ui/inline-places': 'error',
-      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL, RAW_POPOVER], patterns: NO_MODAL_MODULES }],
+      'east-ui/recipe-styles': ['error', { ceilings: RECIPE_STYLE_CEILINGS }],
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL, RAW_POPOVER], patterns: REFUSED_MODULES }],
       'no-alert': 'error',
       'headers/header-format': ['error', {
         source: 'string',
@@ -189,7 +231,7 @@ export default [
     // The files that may import Chakra's Popover: the rule without that one path.
     files: RAW_POPOVER_FILES,
     rules: {
-      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL], patterns: NO_MODAL_MODULES }]
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL], patterns: REFUSED_MODULES }]
     }
   },
   {

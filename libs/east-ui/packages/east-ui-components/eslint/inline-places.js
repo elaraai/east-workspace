@@ -31,6 +31,7 @@
  */
 
 import ts from "typescript";
+import { chakraStyle, intrinsic, ours } from "./chakra-props.js";
 
 /** A type every value of which is one of a few: a literal, a boolean, nothing, or a union of those. */
 function bounded(type) {
@@ -44,16 +45,6 @@ function numeric(type) {
     if (type.isUnion()) return type.types.some(numeric);
     if ((type.flags & ts.TypeFlags.Number) !== 0) return true;
     return (type.flags & ts.TypeFlags.TemplateLiteral) !== 0 && type.types.some((part) => (part.flags & ts.TypeFlags.Number) !== 0);
-}
-
-/** A symbol Chakra's styled system declares: one of its CSS properties, or a condition holding some (`_hover`). */
-function chakraStyle(symbol) {
-    return (symbol?.declarations ?? []).some((d) => /styled-system[\\/]generated[\\/](system|conditions)\.gen\.d\.ts$/.test(d.getSourceFile().fileName));
-}
-
-/** A declaration in the code being linted, not a library's. */
-function ours(node) {
-    return !/[\\/]node_modules[\\/]/.test(node.getSourceFile().fileName);
 }
 
 /** How many steps back a value is followed: a local, a property or a helper of this code, each a step. */
@@ -127,10 +118,6 @@ export function composedStyleProps(sourceFile, checker) {
 
     const hits = [];
     const hit = (node, prop) => hits.push({ start: node.getStart(sourceFile), end: node.getEnd(), prop });
-    const intrinsic = (attributes) => {
-        const tag = attributes.parent.tagName;
-        return ts.isIdentifier(tag) && /^[a-z]/.test(tag.text);
-    };
     const visit = (node) => {
         if (ts.isJsxAttribute(node) && node.initializer !== undefined && ts.isJsxExpression(node.initializer) && node.initializer.expression !== undefined
             && !intrinsic(node.parent)) {

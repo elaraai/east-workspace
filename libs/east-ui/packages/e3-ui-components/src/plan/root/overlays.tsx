@@ -537,7 +537,7 @@ export function PlanOverlays({ anchors, styles, storageKey }: {
                     <Portal>
                         <Popover.Positioner>
                             <Popover.Content css={styles.elementOverlay} data-plan-overlay="popover">
-                                <Popover.Body padding={0}>
+                                <Popover.Body css={styles.elementOverlayBody}>
                                     <PlanPartBoundary part={{ kind: "popover" }} resetKey={popover.body} styles={styles}>
                                         <EastChakraComponent value={popover.body} storageKey={`${storageKey}.popover`} />
                                     </PlanPartBoundary>

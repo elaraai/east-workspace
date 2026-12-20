@@ -62,7 +62,7 @@
  */
 
 import { useCallback, useMemo } from "react";
-import { Box, Button, HStack, chakra, useRecipe } from "@chakra-ui/react";
+import { Box, Button, chakra, useRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { StringType, equalFor } from "@elaraai/east";
 import { faAngleDown, faAngleUp, faAnglesDown, faAnglesUp, faArrowPointer, faLink, faTriangleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
@@ -287,12 +287,12 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             <FontAwesomeIcon icon={fold ? faAngleUp : faAngleDown} />
         </Button>;
     }, [levels, words, controller]);
-    const levelStepper = useCallback((compact = false) => <HStack gap="1" data-plan-fold-levels="">
+    const levelStepper = useCallback((compact = false) => <Box css={styles?.foldLevels} data-plan-fold-levels="">
         {levelButton(true)}
         {!compact && <SegMenu label={words.m.levelsLabel()} name="levels" items={levelItems} active={String(levels.open)}
             onPick={(key) => controller.setOpenLevels(Number(key))} />}
         {levelButton(false)}
-    </HStack>, [levelButton, levelItems, levels, words, controller]);
+    </Box>, [levelButton, levelItems, levels, words, controller, styles]);
     // The tools (#1541, U10), while a link kind is editable: Select and Connect, one strip, as the Schematic's are — its
     // words first, then its icons alone — and Connect's menu of the kind it draws while several are editable. Picking a
     // kind holds Connect.

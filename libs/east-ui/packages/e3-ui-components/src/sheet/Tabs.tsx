@@ -240,7 +240,7 @@ export const SheetTabs = memo(function SheetTabs(props: SheetTabsProps) {
         );
         return (
             <Box css={phone.views} data-slot="tabs" data-strip="phone">
-                <Box display="contents" role="tablist" aria-label={m.tabList()}>
+                <Box css={phone.viewList} role="tablist" aria-label={m.tabList()}>
                     {tab(ALL, m.tabAll(), wholeCount, active === null, m.tabAllTitle())}
                     {views.map((v) => tab(v.id, v.name, v.count, active === v.id, v.title))}
                 </Box>

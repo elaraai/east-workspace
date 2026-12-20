@@ -343,11 +343,11 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "pane", "toolbarCount", "toolbarBadge",
         "tabs", "tabList", "tab", "tabLabel", "tabCount", "tabDot", "tabClose", "tabAdd", "tabMore", "tabMenu", "tabRename",
         "searchViews", "searchViewsActions",
-        "header", "headerGutter", "headerNumber", "headerCell", "headerLabel", "headerSub",
+        "headerHost", "header", "headerGutter", "headerNumber", "headerCell", "headerLabel", "headerSub",
         "row", "rowBlank", "gutter", "rail", "connector", "checkbox", "gutterNumber", "numberMeasure", "gutterButton", "gutterBar", "rowGrip", "rowActions", "dragGhost",
         "cell", "cellIssue", "cellText", "cellMono", "cellWord", "cellNum", "cellUnit", "cellRes", "cellGhost", "cellDot",
         "ring", "rangeWash", "hatch", "nextTarget", "takeButton",
-        "editor", "editorField", "editorMirror", "editorGhost", "editorInput", "editorResolve", "editorBadge", "editorError",
+        "editor", "editorField", "editorMirror", "editorGhost", "editorInput", "editorMeta", "editorResolve", "editorBadge", "editorError",
         "editorNumber", "editorNumberInput", "editorStepper", "editorDate",
         "editorCombobox", "editorMenu", "editorOption", "editorOptionMeta",
         "editorTime",
@@ -690,6 +690,9 @@ export const sheetSlotRecipe = defineSlotRecipe({
             alignItems: "center",
             gap: "1",
         },
+        // What holds the header — the Sheet's or a host's — and, on a grouped sheet, the sticky copies of a band and an
+        // open line laid under it: they are placed against it.
+        headerHost: { position: "relative" },
         // the header band: 48 px `bg.panel`, `border.strong` below. The box of the grid's selection layer it lays over
         // itself, which draws on that rule (east-workspace#1915).
         header: {
@@ -1366,6 +1369,15 @@ export const sheetSlotRecipe = defineSlotRecipe({
             overflow: "hidden",
             textOverflow: "ellipsis",
             maxWidth: "260px",
+        },
+        // What a register's field says after the buffer: the replacement it would resolve to, then `k/n` over its
+        // candidates, 8 apart and 8 clear of the buffer, never giving way to it.
+        editorMeta: {
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            paddingLeft: "8px",
+            flex: "none",
         },
         editorResolve: {
             display: "inline-flex",

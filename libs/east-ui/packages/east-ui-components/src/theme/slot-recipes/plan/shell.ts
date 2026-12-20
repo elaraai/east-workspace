@@ -46,7 +46,7 @@ export const shellSlots = [
     "brushCaption", "brushMeta", "brushPending", "horizonLens", "ruler", "rulerTrack", "rulerRow", "rulerTick", "rulerLabel", "focusBar",
     "focusBack", "focusCaption", "diagnostic", "rowDiagnostic", "partError", "diagnostics",
     "diagnosticChip", "chipIcon", "runBand", "runRow", "runGutter", "runPlot", "windowRetry",
-    "cursorLine", "cursorChip", "elementOverlay", "libraryPane", "libraryPending",
+    "cursorLine", "cursorChip", "elementOverlay", "elementOverlayBody", "foldLevels", "libraryPane", "libraryPending",
     "barLegend", "barLegendTitle", "barLegendItems", "barLegendItem", "barLegendSwatch",
 ] as const;
 
@@ -393,6 +393,12 @@ export const shellBase = {
         maxWidth: "360px",
         fontSize: "13px",
     },
+    // The popover's body inside it: the overlay's own padding is the one
+    // padding, so the popover's body adds none.
+    elementOverlayBody: { padding: 0 },
+    // The toolbar's level stepper: Fold a level, the levels' menu and Open a
+    // level, in one line, a step of the scale apart.
+    foldLevels: { display: "flex", flexDirection: "row", alignItems: "center", gap: "1" },
     // A library tab's body over a source of the rail (#1344): it fills the
     // tab, and takes no gesture while its source resolves — the shared
     // Library pane's part, as the Calendar's and the Sheet's tabs take it.

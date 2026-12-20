@@ -92,7 +92,7 @@ e3-ui-components' own `src/shared/` and are not exported.
 | A tooltip | Chakra's `Tooltip` over the theme's `tooltip` slot recipe; it takes no pointer | `euc/theme/slot-recipes/tooltip.ts` | `parts-tooltip` |
 | A key search over rows or a value | `DatasetKeySearch`, `useKeySearchToolbarItem` (public) | `euc/collections/key-search/` | `parts-input-search` |
 | A drag, a pan, a pinch, a lane drawn on | The drag layer, and `useSurfaceGestures` and `followPointer` (internal) for a part's own pointers | `euc/dnd/`, `euc/pointer/` | none |
-| Any styling | A slot recipe naming theme tokens, read with `useSlotStyles` or `useSlotClass` (internal). A place worked out as the component renders goes through `style`, which the lint rule `east-ui/inline-places` holds. A touch target takes `coarseHitArea` (internal) | `euc/theme/`, `euc/style/hit-area.ts` | `component-rules.md` |
+| Any styling | A slot recipe naming theme tokens, read with `useSlotStyles` or `useSlotClass` (internal), never a Chakra style prop or a `css` object where the element is written (`east-ui/recipe-styles`). A place worked out as the component renders goes through `style`, which the lint rule `east-ui/inline-places` holds. A touch target takes `coarseHitArea` (internal) | `euc/theme/`, `euc/style/hit-area.ts` | `component-rules.md` |
 
 The Sheet's phone cell editor (`SheetCellEditor`,
 `e3c/sheet/frame/inspector.tsx`) is the Sheet's own part, mounted in the
@@ -116,8 +116,8 @@ not a shared part to import.
 
 ### What lint refuses
 
-Most of the gate is an instruction. These parts of it fail `make lint` in
-both renderer packages:
+Most of the gate is an instruction. These parts of it fail `make lint`, in
+both renderer packages unless one is named:
 
 - **A dialog or a modal of any kind**: by name from any module (`Dialog`,
   `AlertDialog`, `Modal`, `CommandPalette`, a hook or a part of one), drawn
@@ -135,6 +135,27 @@ both renderer packages:
   draws it, never to get past the rule.
 - **A place composed from numbers in a style prop**: `east-ui/inline-places`
   (the map's last row).
+- **A style written on an element**, in e3-ui-components:
+  `east-ui/recipe-styles` (east-ui-components' `eslint/recipe-styles.js`,
+  its cases in `test/lint/`) refuses a Chakra style prop on an element
+  (`gap`, `color`, `fontSize`, a condition such as `_hover`), one a spread
+  of the file's own carries onto it, and a `css` object written in place,
+  alone, in an array beside a recipe's styles, or as an arm of a choice.
+  The style moves into the component's slot recipe and is read as
+  `css={styles.slot}`. What stays: a recipe's variant props (`size`,
+  `variant`) and `colorPalette`, a prop a component declares itself, and
+  `style`. Every builder holds none. The files written before the recipes
+  (the task and dataset previews, the Decide loop, the Ontology) each have a
+  ceiling in `eslint.config.js` (`RECIPE_STYLE_CEILINGS`), the number of
+  such styles the file holds: one more fails, and one fewer fails until the
+  number is lowered to match, so the list only shrinks. No file is added to
+  it. east-ui-components is not under the rule: its east-ui renderers draw
+  the style values an app gives them.
+- **An icon from another set**: Font Awesome 6 Free, solid only
+  (`app_design_system/README.md` › Icons). east-ui-components'
+  `eslint/icon-set.js` lists Font Awesome's other styles and the other icon
+  sets, each refused where it is imported
+  (`test/lint/icon-set.spec.ts` beside it).
 
 ### Keeping the map true
 
@@ -142,3 +163,10 @@ A row names a symbol and the folder that holds it, never a line. When a part
 moves, is renamed or gains an owner, its row changes in the same pull
 request, and so does any card it points at. A name in this page that the code
 no longer has is a bug in this page.
+
+`make test` holds it (east-ui-components'
+`test/docs/reuse-map.spec.ts`): it reads the table above and fails, naming
+the row, when a path under Where is gone or is a file where the row writes a
+folder, when a part under Start from is declared nowhere under the Where of
+a row that names it, or when a card under Card is not one of the design
+system's.

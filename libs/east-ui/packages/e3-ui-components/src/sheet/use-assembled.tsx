@@ -504,7 +504,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
     // Each header lays the grid's selection layer over itself, last (east-workspace#1915): the rule under it is the rule
     // over the body's first row.
     const header = (
-        <Box ref={headerRef} position="relative">
+        <Box ref={headerRef} css={styles.headerHost}>
             {HostHeader !== undefined
                 // A host's header (#1531): its column cells are `headerCell`s, as the Sheet's, which a key's reveal reads.
                 ? <HostHeader columns={columns.list} gridTemplate={gridTemplate} layout={hostLayout} rowPx={rowPx} rowIds={rows.map((row) => row.id)} whole={entries.whole}
@@ -612,7 +612,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
                     fillParent
                     header={header}
                     // A host's grid has no padding under its rows (#1531): its empty state, when it shows one.
-                    footer={hostGrid === undefined ? <Box height={`${BOTTOM_PAD_PX}px`} /> : empty}
+                    footer={hostGrid === undefined ? <div style={{ height: `${BOTTOM_PAD_PX}px` }} /> : empty}
                     count={body.length}
                     estimateSize={sizeOf}
                     getItemKey={itemKey}
