@@ -7,9 +7,15 @@ name: Restricted Terms
 # secret; a failure names where a term was found and which line of the secret
 # it is, never the term.
 #
+# A term may be allowed in one file's added lines, as part of one kind of text:
+# the script's `allowed` list, which names the file, the secret's line and the
+# text the term may be part of, never the term. Everywhere else in that file,
+# in its path and in every other file, the term still fails the scan.
+#
 # pull_request_target runs this file as main has it, with the secret, for pull
 # requests from forks too. It checks nothing out and runs none of the pull
-# request's code: the text it reads comes from the API.
+# request's code: the text it reads comes from the API. So a pull request
+# cannot allow itself anything: an allowance counts once it is on main.
 on:
   pull_request_target:
     types: [opened, edited, synchronize, reopened]
@@ -49,10 +55,40 @@ jobs:
               core.notice("RESTRICTED_TERMS is not set: nothing to check");
               return;
             }
+            // A term allowed in one file's added lines, where it is part of
+            // the text `within` matches. `line` is the secret's own line
+            // number, so an entry moves with the secret: when a line is added
+            // to or taken from the secret above one named here, change the
+            // number here with it. Left stale, an entry no longer allows its
+            // term, which fails the scan as before, and allows whichever
+            // term took its line, in that file's same text alone.
+            const allowed = [
+              // Font Awesome Free's icon class names (`fa-…`), in the
+              // stylesheet the design system's previews load: an icon's name
+              // is its vendor's word for a picture.
+              {
+                path: "libs/east-ui/app_design_system/vendor/fontawesome-free-6.5.2/css/fontawesome.min.css",
+                line: 18,
+                within: /\bfa-[a-z0-9-]+/g,
+              },
+            ];
             const hits = new Set();
             const matching = (text) => terms.filter(([, re]) => re.test(text || "")).map(([n]) => n);
             const scan = (text, where) => {
               for (const n of matching(text)) hits.add(`line ${n} of the secret, in ${where}`);
+            };
+            // The added lines of one file: a term found only inside the text
+            // an allowance of that file names is noted, and any other fails.
+            const scanAdded = (text, path, where) => {
+              for (const n of matching(text)) {
+                const allowance = allowed.find((a) => a.path === path && a.line === n);
+                const outside = allowance ? text.replace(allowance.within, "") : text;
+                if (allowance && !matching(outside).includes(n)) {
+                  core.notice(`line ${n} of the secret is allowed in the lines ${path} adds, where it is part of ${allowance.within}`);
+                } else {
+                  hits.add(`line ${n} of the secret, in ${where}`);
+                }
+              }
             };
             const { eventName, payload } = context;
             if (eventName === "pull_request_target") {
@@ -69,7 +105,7 @@ jobs:
                 scan(f.filename, `the path of changed file ${i + 1}`);
                 const added = (f.patch || "").split("\n")
                   .filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
-                scan(added, pathHit ? `the lines changed file ${i + 1} adds` : `the lines ${f.filename} adds`);
+                scanAdded(added, f.filename, pathHit ? `the lines changed file ${i + 1} adds` : `the lines ${f.filename} adds`);
                 if (!f.patch && f.status !== "removed") {
                   core.warning(`${pathHit ? `changed file ${i + 1}` : f.filename}: GitHub gives no diff for it (binary or too large), so its lines were not read`);
                 }
