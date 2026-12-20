@@ -37,7 +37,7 @@ export interface ElevationProps {
  * - `raised` — subtle lift (card on page).
  * - `overlay` — floating overlay (popover / menu).
  * - `floating` — pinned floating (toolbars).
- * - `modal` — top-most (dialog / drawer).
+ * - `modal` — top-most (drawer).
  *
  * @param token - An `ElevationLiteral` value
  * @returns A `{ boxShadow, zIndex, background }` triple of theme token paths

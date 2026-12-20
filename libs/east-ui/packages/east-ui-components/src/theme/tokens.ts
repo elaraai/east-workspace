@@ -209,8 +209,8 @@ export const tokens = defineTokens({
         },
         // Large numbers (mono, tabular, 600): Stat values, data-rail cells.
         num: { value: "26px" },
-        /** @deprecated `body` — the size the CommandPalette recipe still
-         *  names (due for removal); nothing else may. */
+        /** @deprecated `body` — the size the jq editor's and the query
+         *  results' recipes still name; nothing new may. */
         control: { value: "{fontSizes.body}" },
     },
     lineHeights: {

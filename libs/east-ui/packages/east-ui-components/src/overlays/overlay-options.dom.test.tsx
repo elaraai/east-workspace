@@ -18,7 +18,7 @@ import { render, cleanup, act, fireEvent, screen } from "@testing-library/react"
 import { ChakraProvider } from "@chakra-ui/react";
 import { East, BooleanType, NullType, decodeBeast2For, type ValueTypeOf } from "@elaraai/east";
 import {
-    ActionBar, Button, Dialog, Drawer, HoverCard, Popover, Reactive, Stack, State, Text, ToggleTip, UIComponentType,
+    ActionBar, Button, Drawer, HoverCard, Popover, Reactive, Stack, State, Text, ToggleTip, UIComponentType,
 } from "@elaraai/east-ui/internal";
 import { system } from "../theme/index.js";
 import { EastChakraComponent } from "../component.js";
@@ -112,28 +112,6 @@ describe("an overlay a callback opens through State (#1036)", () => {
         await settle();
         expect(openContent("popover")!.textContent).toContain("TIP-BODY");
         expect(screen.getByRole("button", { name: "Why" }).closest("[data-part=trigger]")!.getAttribute("data-state")).toBe("open");
-    });
-
-    test("OO1: a dialog — the button writes its State, and Esc writes it back", async () => {
-        const program = East.compile(East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
-            const asking = $.let(State.bind([BooleanType], "oo.dialog", false));
-            const ask = $.const(East.function([], NullType, ($2) => { $2(asking.write(true)); }));
-            return Stack.HStack([
-                Button.Root("Remove cohort…", { onClick: ask }),
-                Dialog.Root([Text.Root("DIALOG-BODY")], { trigger: Text.Root("Late"), title: "Remove cohort Late?", open: asking.read(), onOpenChange: asking.write }),
-            ]);
-        }))), getRegisteredPlatformImplementations()) as () => ValueTypeOf<typeof UIComponentType>;
-        mount(program());
-        await settle();
-        expect(openContent("dialog")).toBeNull();
-
-        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Remove cohort…" })); });
-        await settle();
-        expect(openContent("dialog")!.textContent).toContain("DIALOG-BODY");
-
-        await escape("dialog");
-        expect(openContent("dialog")).toBeNull();
-        expect(stateOf("oo.dialog")).toBe(false);
     });
 
     test("OO1: a drawer — the button writes its State, and Esc writes it back", async () => {

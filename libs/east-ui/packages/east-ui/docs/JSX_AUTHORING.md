@@ -441,7 +441,7 @@ factory's expected struct/array — **East code, no JSX, no bucketing**:
   item values (`Tabs.Item(value, title, body)`, `Select.Item(value, label)`) on
   an `items=` prop — item metadata is not a `UIComponentType`, so it is config,
   not item child sub-tags.
-- **Overlays (Dialog/Drawer/Popover/HoverCard/Tooltip/Menu/…):** both `trigger`
+- **Overlays (Drawer/Popover/HoverCard/Tooltip/Menu/…):** both `trigger`
   and the body **are** UI components, so they stay JSX-native: `trigger` is a
   `SubtypeExprOrValue<UIComponentType>` prop, body is children, flat config/
   visual props.

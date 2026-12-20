@@ -35,7 +35,7 @@ export {
 // ============================================================================
 
 /**
- * Creates a CloseButton — a dismiss affordance used by Dialog, Drawer, Alert,
+ * Creates a CloseButton — a dismiss affordance used by Drawer, Alert,
  * Banner, Toast, and Tag's closable mode.
  *
  * @param options - Main-level fields plus optional `style` sub-struct
@@ -103,8 +103,8 @@ function buildCloseButtonStyle(style: CloseButtonStyle): ExprType<CloseButtonSty
 }
 
 /**
- * CloseButton primitive — dismiss affordance used by Dialog / Drawer /
- * Alert / Banner / Toast / Tag (closable).
+ * CloseButton primitive — dismiss affordance used by Drawer / Alert /
+ * Banner / Toast / Tag (closable).
  *
  * @remarks
  * Use `CloseButton.Root(options?)` to create a close affordance, or access

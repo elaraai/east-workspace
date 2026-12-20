@@ -188,11 +188,11 @@ Task → Which tag?
 │   └─ <NavList sections={…}> — sidebar nav
 ├─ Overlays (floating content) — `trigger` is a UIComponent prop; the body is children
 │   ├─ <Popover> — click-triggered panel anchored to its trigger; a confirmation before a destructive or irreversible act, and a form that makes or names something, each live in one
-│   ├─ No dialogs and no command palette — East has no modal; <Dialog>, Dialog.open and <CommandPalette> are being removed, so never write a new one
+│   ├─ No dialogs and no command palette — East has no modal, and no <Dialog>, Dialog.open or <CommandPalette> to write
 │   ├─ <Drawer> — side panel
 │   ├─ <HoverCard> / <Tooltip> / <ToggleTip> — hover preview card / hover tooltip (a string) / click-toggle tooltip
 │   ├─ <Menu trigger={…} items={…}> — dropdown / context menu
-│   ├─ <Hotkey chord="mod+k" onTrigger={fn}> — invisible keydown listener
+│   ├─ <Hotkey chord="j" onTrigger={fn}> — invisible keydown listener (modifiers join with +, as "mod+/")
 │   └─ <ActionBar items={…}> — sticky bottom bulk-action bar
 ├─ Reactive (state-driven re-render)
 │   ├─ <Reactive>{$ => { …State.bind reads…; return <…/>; }}</Reactive> — re-renders when read State keys change

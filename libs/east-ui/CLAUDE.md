@@ -155,9 +155,11 @@ otherwise.
   slice-edit and history-bar cards (`guidelines/cards/parts-popover.html`,
   `parts-slice-edit.html`, `parts-history-bar.html`). An export that brings
   a `<Dialog>` or a `<CommandPalette>` back is wrong: correct it, never
-  follow it. In code, `Dialog`, `CommandPalette` and `Dialog.open` still
-  exist and are being removed, so never write a new use of one; `Drawer`
-  stays for now. Popovers render through a portal, as they always have.
+  follow it. The code has none either: east-ui's `Dialog`, `Dialog.open`
+  and `CommandPalette`, with their renderers and recipes, were removed on
+  20 December 2026, and lint refuses an import of Chakra's `Dialog` in both
+  renderer packages. `Drawer` stays. Popovers render through a portal, as
+  they always have.
 
 ## Plugin skills (DO NOT EDIT casually)
 

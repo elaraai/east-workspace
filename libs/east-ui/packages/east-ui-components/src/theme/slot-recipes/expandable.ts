@@ -12,7 +12,7 @@
  * Stacking: the expanded surface sits at `zIndex: 900` — above host app
  * chrome, deliberately below every Chakra floating tier (dropdown 1000,
  * modal 1400, popover 1500, toast 1700, tooltip 1800) so Selects, Menus,
- * Dialogs, and Toasts raised from inside the expanded region stack above it.
+ * Drawers, and Toasts raised from inside the expanded region stack above it.
  *
  * @packageDocumentation
  */

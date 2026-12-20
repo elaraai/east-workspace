@@ -201,13 +201,11 @@ import { OptionListStyleType } from "./disclosure/option-list/types.js";
 import { TooltipStyleType } from "./overlays/tooltip/types.js";
 import { MenuItemType, MenuStyleType } from "./overlays/menu/types.js";
 import { TreeViewStyleType, TreeViewSelectionModeType } from "./collections/tree-view/types.js";
-import { DialogStyleType } from "./overlays/dialog/types.js";
 import { DrawerStyleType } from "./overlays/drawer/types.js";
 import { PopoverStyleType } from "./overlays/popover/types.js";
 import { HoverCardStyleType } from "./overlays/hover-card/types.js";
 import { ActionBarItemType, ActionBarStyleType } from "./overlays/action-bar/types.js";
 import { ToggleTipStyleType } from "./overlays/toggle-tip/types.js";
-import { CommandPaletteType } from "./overlays/command-palette/types.js";
 import { HotkeyType } from "./platform/hotkey/types.js";
 
 /**
@@ -436,8 +434,8 @@ const UIComponentTypeImpl = RecursiveType(node => VariantType({
     /**
      * Expandable — region that expands in place (CSS takeover, no portal)
      * to fill the app container and collapses back into the layout.
-     * Distinct from Collapsible (in-flow show/hide) and Dialog/Drawer
-     * (portalled overlays). See `layout/expandable/`.
+     * Distinct from Collapsible (in-flow show/hide) and Drawer (a
+     * portalled overlay). See `layout/expandable/`.
      */
     Expandable: StructType({
         content: node,
@@ -1088,15 +1086,6 @@ const UIComponentTypeImpl = RecursiveType(node => VariantType({
         style: OptionType(MenuStyleType),
     }),
 
-    Dialog: StructType({
-        trigger: node,
-        body: ArrayType(node),
-        eyebrow: OptionType(StringType),
-        title: OptionType(StringType),
-        description: OptionType(StringType),
-        style: OptionType(DialogStyleType),
-    }),
-
     Drawer: StructType({
         trigger: node,
         body: ArrayType(node),
@@ -1135,7 +1124,6 @@ const UIComponentTypeImpl = RecursiveType(node => VariantType({
         style: OptionType(ToggleTipStyleType),
     }),
 
-    CommandPalette: CommandPaletteType,
     Hotkey: HotkeyType,
 
     // Reactive - for selective re-rendering

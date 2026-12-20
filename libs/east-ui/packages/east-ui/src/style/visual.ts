@@ -232,7 +232,7 @@ export function BoxShadow(shadow: BoxShadowLiteral): ExprType<BoxShadowType> {
  * @property sticky - Sticky headers, subnavs
  * @property banner - Region-top banners
  * @property overlay - Backdrop / dim layer
- * @property modal - Dialogs
+ * @property modal - Drawers
  * @property popover - Popovers, hover-cards
  * @property toast - Toast notifications
  * @property tooltip - Tooltips (topmost)
@@ -288,13 +288,13 @@ export function ZIndexToken(token: ZIndexTokenLiteral): ExprType<ZIndexTokenType
  * @remarks
  * Create instances using the {@link Elevation} function. Resolves in the
  * consumer's theme to a `{ boxShadow, zIndex, background }` triple.
- * `Card.elevation`, `Popover`, `Dialog`, `Drawer` reference this token.
+ * `Card.elevation`, `Popover`, `Drawer` reference this token.
  *
  * @property flat - No shadow, no lift
  * @property raised - Card-on-page
  * @property overlay - Floating overlay (popover, menu)
  * @property floating - Pinned floating (toolbars)
- * @property modal - Top-most (dialogs / drawers)
+ * @property modal - Top-most (drawers)
  */
 export const ElevationType = VariantType({
     flat: NullType,

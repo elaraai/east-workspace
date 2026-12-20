@@ -109,11 +109,9 @@ import {
     EastChakraMenu,
     EastChakraPopover,
     EastChakraHoverCard,
-    EastChakraDialog,
     EastChakraDrawer,
     EastChakraActionBar,
     EastChakraToggleTip,
-    EastChakraCommandPalette,
 } from "./overlays";
 import { EastChakraHotkey } from "./platform/hotkey";
 import { EastReactiveComponent } from "./reactive";
@@ -291,11 +289,9 @@ export const EastChakraComponent = memo(function EastChakraComponent({ value, st
             Menu: (v) => <EastChakraMenu value={v} storageKey={childKey(storageKey, "Menu")} />,
             Popover: (v) => <EastChakraPopover value={v} storageKey={childKey(storageKey, "Popover")} />,
             HoverCard: (v) => <EastChakraHoverCard value={v} storageKey={childKey(storageKey, "HoverCard")} />,
-            Dialog: (v) => <EastChakraDialog value={v} storageKey={childKey(storageKey, "Dialog")} />,
             Drawer: (v) => <EastChakraDrawer value={v} storageKey={childKey(storageKey, "Drawer")} />,
             ActionBar: (v) => <EastChakraActionBar value={v} />,
             ToggleTip: (v) => <EastChakraToggleTip value={v} storageKey={childKey(storageKey, "ToggleTip")} />,
-            CommandPalette: (v) => <EastChakraCommandPalette value={v} />,
             Hotkey: (v) => <EastChakraHotkey value={v} />,
 
             // Reactive

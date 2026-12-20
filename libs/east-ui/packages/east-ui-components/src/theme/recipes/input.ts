@@ -10,7 +10,8 @@
  *  - `numeric` — mono + right-aligned tabular figures for parameter forms,
  *    matrix cells, KPI inputs.
  *  - `dirty` — flags an uncommitted edit (matrix dirty cells).
- *  - `flushed` — borderless strip for the command-palette input.
+ *  - `flushed` — an underlined strip with no border (an Input's `flushed`
+ *    variant).
  *  Always paired with a static `<label>` above; no floating labels.
  *
  * Each size is one line of {@link fieldHeights} (#1220), its text centred in
@@ -44,7 +45,7 @@ export const inputRecipe = defineRecipe({
                 fontWeight: "semibold",
                 color: "fg",
             },
-            /** Borderless variant for command-palette input strips. */
+            /** Underlined, with no border — an Input's `flushed` variant. */
             flushed: {
                 borderWidth: "0",
                 borderRadius: "0",

@@ -1209,44 +1209,10 @@ const example = East.function([], UIComponentType, $ => {
 
 ## Overlays
 
-### Dialog
-
-> **Being removed: never write a new one.** East has no dialogs, no command
-> palette and no modal. A confirmation before a destructive or irreversible
-> act, and a form that makes or names something, each live in a `Popover`
-> anchored to the control that opened it (below). This entry stays only
-> while the existing uses are moved off the component.
-
-```typescript
-import { East } from "@elaraai/east";
-import { Dialog, Button, Text, UIComponentType } from "@elaraai/east-ui";
-
-const example = East.function([], UIComponentType, $ => {
-    return Dialog.Root(
-        Button.Root("Open Dialog"),
-        [Text.Root("Dialog content")],
-        { title: "Confirm Action", size: "md" }
-    );
-});
-```
-
-| Signature | Description | Example |
-|-----------|-------------|---------|
-| `Dialog.Root(trigger: UIComponent, body: UIComponent[], style?: DialogStyle): ExprType<UIComponentType>` | Create dialog | `Dialog.Root(Button.Root("Open"), [...])` |
-
-**DialogStyle Properties:**
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `title` | `SubtypeExprOrValue<StringType>` | Dialog title |
-| `description` | `SubtypeExprOrValue<StringType>` | Dialog description |
-| `size` | `SubtypeExprOrValue<DialogSizeType> \| DialogSizeLiteral` | "xs", "sm", "md", "lg", "xl", "cover", "full" |
-| `placement` | `SubtypeExprOrValue<DialogPlacementType> \| DialogPlacementLiteral` | "center", "top", "bottom" |
-| `motionPreset` | `SubtypeExprOrValue<DialogMotionPresetType> \| DialogMotionPresetLiteral` | "scale", "slide-in-bottom", "slide-in-top", "none" |
-| `closeOnInteractOutside` | `SubtypeExprOrValue<BooleanType>` | Close when clicking outside |
-| `closeOnEscape` | `SubtypeExprOrValue<BooleanType>` | Close on escape key |
-
----
+> **No dialogs.** East has no dialog, no command palette and no modal. A
+> confirmation before a destructive or irreversible act, and a form that makes
+> or names something, each live in a `Popover` anchored to the control that
+> opened it (below).
 
 ### Drawer
 

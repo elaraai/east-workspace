@@ -177,7 +177,7 @@ export type StoryProgressType = typeof StoryProgressType;
  * TypeScript options bag for `Story.Step`.
  *
  * @remarks
- * `stage` is a UIComponent prop (the established `Dialog.trigger` shape) —
+ * `stage` is a UIComponent prop (the established `Drawer.trigger` shape) —
  * any east-ui subtree, usually a `Chart`, equally a `Table` or composed
  * `Card`. The stage slot is unchromed; a keyframe that wants framing
  * composes it itself.

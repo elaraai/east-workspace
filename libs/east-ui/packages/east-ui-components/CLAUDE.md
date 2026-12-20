@@ -23,6 +23,18 @@ host-value rules) over source and tests and fails on a JavaScript stand-in;
 - build variants with `variant()` / `some()` / `none`, in tests too, and
   assert over whole values (`toEqual(variant(…))` checks East's brand).
 
+## HARD RULE: the design gate comes before any UI
+
+Before a renderer, a recipe, a slot or a mock is designed or written here, go
+through [`EAST_UI_DESIGN_GATE.md`](../../../../docs/conventions/EAST_UI_DESIGN_GATE.md),
+in order: look the part up in the design system, mock it in the design
+system's own styles, find the part that already draws it in that page's
+renderer reuse map, and read one sibling that does the same thing in full.
+This package holds most of the map's parts (`SliceEditPopover`, `FieldForm`,
+`BannerView`, `BuilderFrame`, `Toolbar`, `HistoryBar`, …): a new React part,
+slot recipe or piece of state comes only after the map shows none fits. The
+rule's full text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section.
+
 ## Visual style
 
 **Canonical design source: the East Design System**, an artifact in Claude
@@ -179,7 +191,7 @@ src/
   disclosure/                # Tabs, Accordion, Carousel
   layout/                    # Box, Flex, Grid, Stack, Splitter, Separator
   forms/                     # Input, Select, Checkbox, Switch, Slider, etc.
-  overlays/                  # Dialog, Drawer, Popover, Tooltip, Menu
+  overlays/                  # Drawer, Popover, Tooltip, Menu, HoverCard (no dialog)
   display/                   # Badge, Tag, Avatar, Stat, Icon
   typography/                # Text, Heading, Code, CodeBlock, Link
   charts/                    # Sparkline, Area, Bar, Line, Pie

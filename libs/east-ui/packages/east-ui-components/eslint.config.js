@@ -69,8 +69,8 @@ const PAGING_NO_SPREAD = [
 // confirmation before a destructive or irreversible act, and a form that
 // makes or names something — a new page, a template, a cohort — are each the
 // edit popover (SliceEditPopover) hanging from the control that starts it.
-// east-ui's own Dialog and its command palette are being removed: nothing
-// new opens either.
+// east-ui has no Dialog and no command palette, and nothing here imports
+// Chakra's.
 const NO_MODALS = {
   paths: [{
     name: '@chakra-ui/react',
@@ -119,13 +119,6 @@ export default [
         source: 'string',
         content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
       }]
-    }
-  },
-  {
-    // The two overlays that ARE Chakra's Dialog, both being removed: east-ui's <Dialog>, and the command palette.
-    files: ['src/overlays/dialog/index.tsx', 'src/overlays/command-palette/index.tsx'],
-    rules: {
-      'no-restricted-imports': 'off'
     }
   },
   {

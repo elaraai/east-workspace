@@ -203,6 +203,22 @@ host-value rules) over source and tests and fails on a JavaScript stand-in;
 [`EAST_TS_INTEROP.md`](../../../../docs/conventions/EAST_TS_INTEROP.md)
 §7–§11 names each utility and the rule that enforces it.
 
+## HARD RULE: the design gate comes before any UI
+
+Before a renderer, a recipe, a slot or a mock is designed or written here, go
+through [`EAST_UI_DESIGN_GATE.md`](../../../../docs/conventions/EAST_UI_DESIGN_GATE.md),
+in order: look the part up in the design system, mock it in the design
+system's own styles, find the part that already draws it in that page's
+renderer reuse map, and read one sibling that does the same thing in full.
+In this package the usual miss is an anchored form or a confirmation built
+on a raw Chakra `Popover`: an anchored edit, form or picker is
+`SliceEditPopover`, a confirmation `ConfirmPopover` with `ConfirmSentence`
+(`src/shared/library-frame.tsx`), a name asked for `NamePopover`
+(`src/shared/name-popover.tsx`), a form `Fields.specs` into `FieldForm`.
+There are no dialogs. The rule's full text is
+[`../../CLAUDE.md`](../../CLAUDE.md)'s first section; "Reuse actual
+implementations" below is this package's own list.
+
 ## Architecture
 
 - Two entries (`vite.config.ts`): the package's, which needs a DOM as it

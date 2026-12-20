@@ -1,14 +1,14 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1521,
-    "totalFiles": 265,
+    "totalEntries": 1515,
+    "totalFiles": 264,
     "packages": {
       "east": 595,
       "east-node-std": 60,
       "east-node-io": 63,
       "east-py-datascience": 79,
-      "east-ui": 329,
+      "east-ui": 323,
       "e3-ui": 335,
       "e3": 46,
       "e3-ui-cli": 8,
@@ -38427,197 +38427,6 @@
       "source": "// NavList configurator — a structure-preset axis plus icons and shell-surface switches driving one live nav list; the aside routes onSelect through State and reads it back\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        const NAV_LIST_FLAT_SECTIONS: NavSectionInput[] = [\n            {\n                items: [\n                    { key: \"dashboard\", label: \"Dashboard\", active: true },\n                    { key: \"orders\", label: \"Orders\", badge: \"12\" },\n                    { key: \"settings\", label: \"Settings\" },\n                ],\n            },\n        ];\n        const NAV_LIST_FLAT_ICON_SECTIONS: NavSectionInput[] = [\n            {\n                items: [\n                    { key: \"dashboard\", label: \"Dashboard\", icon: { prefix: \"fas\", name: \"gauge\" }, active: true },\n                    { key: \"orders\", label: \"Orders\", icon: { prefix: \"fas\", name: \"list\" }, badge: \"12\" },\n                    { key: \"settings\", label: \"Settings\", icon: { prefix: \"fas\", name: \"gear\" } },\n                ],\n            },\n        ];\n        const NAV_LIST_GROUPED_SECTIONS: NavSectionInput[] = [\n            {\n                label: \"Account\",\n                items: [\n                    { key: \"profile\", label: \"Profile\", active: true },\n                    { key: \"security\", label: \"Security\" },\n                    { key: \"billing\", label: \"Billing\" },\n                ],\n            },\n            {\n                label: \"Workspace\",\n                items: [\n                    { key: \"members\", label: \"Members\", badge: \"3\" },\n                    { key: \"integrations\", label: \"Integrations\" },\n                ],\n            },\n            {\n                label: \"Help\",\n                items: [\n                    { key: \"docs\", label: \"Documentation\" },\n                    { key: \"contact\", label: \"Contact support\" },\n                ],\n            },\n        ];\n        const NAV_LIST_GROUPED_ICON_SECTIONS: NavSectionInput[] = [\n            {\n                label: \"Account\",\n                items: [\n                    { key: \"profile\", label: \"Profile\", icon: { prefix: \"fas\", name: \"user\" }, active: true },\n                    { key: \"security\", label: \"Security\", icon: { prefix: \"fas\", name: \"shield-halved\" } },\n                    { key: \"billing\", label: \"Billing\", icon: { prefix: \"fas\", name: \"credit-card\" } },\n                ],\n            },\n            {\n                label: \"Workspace\",\n                items: [\n                    { key: \"members\", label: \"Members\", icon: { prefix: \"fas\", name: \"users\" }, badge: \"3\" },\n                    { key: \"integrations\", label: \"Integrations\", icon: { prefix: \"fas\", name: \"plug\" } },\n                ],\n            },\n            {\n                label: \"Help\",\n                items: [\n                    { key: \"docs\", label: \"Documentation\", icon: { prefix: \"fas\", name: \"book\" } },\n                    { key: \"contact\", label: \"Contact support\", icon: { prefix: \"fas\", name: \"headset\" } },\n                ],\n            },\n        ];\n        return (\n            <Reactive>{$ => {\n                // The NavList factory takes TS section-input arrays, so each\n                // structure preset carries its four pre-built lists — plain /\n                // icons × card / shell — and the switches pick among them (the\n                // chip-rail labeled-mode precedent).\n                const structures = $.const([\n                    {\n                        label: \"flat\", sections: 1n,\n                        plain: <NavList sections={NAV_LIST_FLAT_SECTIONS} />,\n                        icons: <NavList sections={NAV_LIST_FLAT_ICON_SECTIONS} />,\n                        shellPlain: <NavList surface=\"shell\" background=\"bg.subtle\" sections={NAV_LIST_FLAT_SECTIONS} />,\n                        shellIcons: <NavList surface=\"shell\" background=\"bg.subtle\" sections={NAV_LIST_FLAT_ICON_SECTIONS} />,\n                    },\n                    {\n                        label: \"grouped\", sections: 3n,\n                        plain: <NavList sections={NAV_LIST_GROUPED_SECTIONS} />,\n                        icons: <NavList sections={NAV_LIST_GROUPED_ICON_SECTIONS} />,\n                        shellPlain: <NavList surface=\"shell\" background=\"bg.subtle\" sections={NAV_LIST_GROUPED_SECTIONS} />,\n                        shellIcons: <NavList surface=\"shell\" background=\"bg.subtle\" sections={NAV_LIST_GROUPED_ICON_SECTIONS} />,\n                    },\n                ], ArrayType(StructType({ label: StringType, sections: IntegerType, plain: UIComponentType, icons: UIComponentType, shellPlain: UIComponentType, shellIcons: UIComponentType })));\n\n                const structureBind = $.let(State.bind([StringType], \"navlist_structure\", \"grouped\"));\n                const iconsBind     = $.let(State.bind([BooleanType], \"navlist_icons\", false));\n                const shellBind     = $.let(State.bind([BooleanType], \"navlist_shell\", false));\n                // The aside is the reactive row — clicking an item writes its\n                // key to State, which re-renders the active highlight and the\n                // readout (the old reactive example's key).\n                const activeBind    = $.let(State.bind([StringType], \"navlist.example.active\", \"profile\"));\n\n                const sKey    = $.let(structureBind.read());\n                const iconsOn = $.let(iconsBind.read());\n                const shell   = $.let(shellBind.read());\n                const active  = $.let(activeBind.read(), StringType);\n\n                const onStructure = $.const(East.function([StringType], NullType, ($, next) => { $(structureBind.write(next)); }));\n                const onIcons     = $.const(East.function([BooleanType], NullType, ($, next) => { $(iconsBind.write(next)); }));\n                const onShell     = $.const(East.function([BooleanType], NullType, ($, next) => { $(shellBind.write(next)); }));\n                const onSelect    = $.const(East.function([StringType], NullType, ($, key) => { $(activeBind.write(key)); }));\n\n                // Each selection is a lookup into the same array the control renders.\n                const structure = $.let(structures.filter((_$, o) => o.label.equal(sKey)).get(0n));\n                const list = $.let(shell.ifElse(\n                    _$ => iconsOn.ifElse(_$ => structure.shellIcons, _$ => structure.shellPlain),\n                    _$ => iconsOn.ifElse(_$ => structure.icons, _$ => structure.plain),\n                ));\n\n                return (\n                    <Configurator\n                        controls={[\n                            Configurator.Control(\"Structure\", sKey,\n                                <SegmentGroup value={sKey} onChange={onStructure} size=\"sm\"\n                                    items={structures.map((_$, o) => SegmentGroup.Item(o.label, <Text>{o.label.upperCase()}</Text>))} />),\n                            // A Slot, not a Control: the two switches report as the\n                            // Icons / Surface spec rows below rather than as one\n                            // value.\n                            Configurator.Slot(\"Treatment\",\n                                <HStack gap=\"5\" align=\"center\" wrap=\"wrap\">\n                                    <Switch checked={iconsOn} label=\"Icons\" onChange={onIcons} />\n                                    <Switch checked={shell} label=\"Shell surface\" onChange={onShell} />\n                                </HStack>),\n                        ]}\n                        preview={list}\n                        aside={{\n                            label: \"Selection · Reactive\",\n                            body: (\n                                <VStack gap=\"3\" align=\"flex-start\">\n                                    <NavList\n                                        sections={[\n                                            {\n                                                label: \"Settings\",\n                                                items: [\n                                                    { key: \"profile\", label: \"Profile\", active: active.equals(\"profile\") },\n                                                    { key: \"security\", label: \"Security\", active: active.equals(\"security\") },\n                                                    { key: \"billing\", label: \"Billing\", active: active.equals(\"billing\"), badge: \"Trial\" },\n                                                ],\n                                            },\n                                        ]}\n                                        onSelect={onSelect}\n                                    />\n                                    <Text textStyle=\"body-sm\" color=\"fg.muted\">{East.str`Selected: ${active}`}</Text>\n                                </VStack>\n                            ),\n                        }}\n                        spec={[\n                            Configurator.Spec(\"Sections\", East.print(structure.sections)),\n                            Configurator.Spec(\"Icons\", iconsOn.ifElse(_$ => \"leading\", _$ => \"none\")),\n                            Configurator.Spec(\"Surface\", shell.ifElse(_$ => \"shell · bg.subtle\", _$ => \"card\")),\n                        ]}\n                    />\n                );\n            }}</Reactive>\n        );\n    })"
     },
     {
-      "id": "east-ui:command-palette.examples.tsx:commandPaletteBasic",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/command-palette.examples.tsx",
-      "suite": "",
-      "test": "Basic palette with three flat commands",
-      "keywords": [
-        "CommandPalette",
-        "Root",
-        "launcher",
-        "cmdk"
-      ],
-      "imports": [
-        "import { East, ArrayType, BooleanType, IntegerType, NullType, StringType, StructType, example } from \"@elaraai/east\";",
-        "import { Hotkey, State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { CommandPalette, Configurator, Reactive, SegmentGroup, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// Basic palette with three flat commands\n// inputs: []\nEast.function([], UIComponentType, ($) => {\n        const noop = $.const(East.function([], NullType, (_$) => { /* run command */ }));\n        return (\n            <CommandPalette commands={[\n                { id: \"save\", label: \"Save\", shortcut: \"⌘S\", action: noop },\n                { id: \"open\", label: \"Open…\", shortcut: \"⌘O\", action: noop },\n                { id: \"find\", label: \"Find in files\", shortcut: \"⌘⇧F\", action: noop },\n            ]} />\n        );\n    })"
-    },
-    {
-      "id": "east-ui:command-palette.examples.tsx:commandPaletteWithHotkey",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/command-palette.examples.tsx",
-      "suite": "",
-      "test": "⌘K opens the palette via Hotkey + State.bind — controlled-open pattern",
-      "keywords": [
-        "CommandPalette",
-        "Hotkey",
-        "Reactive",
-        "State",
-        "mod+k",
-        "ctrl+k",
-        "shortcut"
-      ],
-      "imports": [
-        "import { East, ArrayType, BooleanType, IntegerType, NullType, StringType, StructType, example } from \"@elaraai/east\";",
-        "import { Hotkey, State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { CommandPalette, Configurator, Reactive, SegmentGroup, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// ⌘K opens the palette via Hotkey + State.bind — controlled-open pattern\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const openBind = $.let(State.bind([BooleanType], \"cmdk.example.open\", false));\n            const open = $.let(openBind.read(), BooleanType);\n            const noop = $.const(East.function([], NullType, (_$) => { /* run command */ }));\n            const trigger = $.const(East.function([], NullType, ($) => {\n                $(openBind.write(true));\n            }));\n            const onOpenChange = $.const(East.function([BooleanType], NullType, ($, next) => {\n                $(openBind.write(next));\n            }));\n            return (\n                <VStack gap=\"2\" align=\"flex-start\">\n                    <Hotkey chord=\"mod+k\" onTrigger={trigger} />\n                    <CommandPalette\n                        open={open}\n                        onOpenChange={onOpenChange}\n                        triggerKey=\"mod+k\"\n                        commands={[\n                            { id: \"go.home\", label: \"Go to Home\", shortcut: \"G H\", group: \"Navigate\", action: noop },\n                            { id: \"act.run\", label: \"Run scenario\", shortcut: \"⌘↵\", group: \"Actions\", action: noop },\n                            { id: \"set.theme\", label: \"Toggle theme\", group: \"Settings\", action: noop },\n                        ]}\n                    />\n                </VStack>\n            );\n        }}</Reactive>\n    ))"
-    },
-    {
-      "id": "east-ui:command-palette.examples.tsx:commandPaletteVariants",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/command-palette.examples.tsx",
-      "suite": "",
-      "test": "CommandPalette configurator — command-set, trigger-chord and colour axes driving one live palette behind its trigger",
-      "keywords": [
-        "CommandPalette",
-        "group",
-        "navigation",
-        "actions",
-        "keywords",
-        "synonyms",
-        "search",
-        "triggerKey",
-        "shortcut",
-        "colour",
-        "color",
-        "escape",
-        "hatches",
-        "SegmentGroup",
-        "Switch",
-        "Configurator",
-        "getTag",
-        "configurator"
-      ],
-      "imports": [
-        "import { East, ArrayType, BooleanType, IntegerType, NullType, StringType, StructType, example } from \"@elaraai/east\";",
-        "import { Hotkey, State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { CommandPalette, Configurator, Reactive, SegmentGroup, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// CommandPalette configurator — command-set, trigger-chord and colour axes driving one live palette behind its trigger\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return (\n            <Reactive>{$ => {\n                const noop = $.const(East.function([], NullType, (_$) => { /* run command */ }));\n\n                // The trigger chord is a plain combo string, so the axis is a\n                // bare array of the value itself.\n                const chords = $.const([\"mod+k\", \"mod+/\"], ArrayType(StringType));\n\n                // Colour slots come as a set — the recipe row mirrors the slot\n                // recipe's defaults, branded shows the escape hatches.\n                const colors = $.const([\n                    { label: \"recipe\",  background: \"bg.surface\", borderColor: \"border.strong\", inputBackground: \"bg.surface\", selectedBackground: \"bg.subtle\", groupLabelColor: \"fg.subtle\" },\n                    { label: \"branded\", background: \"bg\",         borderColor: \"border.brand\",  inputBackground: \"bg.subtle\",  selectedBackground: \"bg.brand.subtle\", groupLabelColor: \"link\" },\n                ], ArrayType(StructType({ label: StringType, background: StringType, borderColor: StringType, inputBackground: StringType, selectedBackground: StringType, groupLabelColor: StringType })));\n\n                const commandsBind = $.let(State.bind([StringType], \"commandpalette_commands\", \"grouped\"));\n                const triggerBind  = $.let(State.bind([StringType], \"commandpalette_trigger\", \"mod+k\"));\n                const colorBind    = $.let(State.bind([StringType], \"commandpalette_color\", \"recipe\"));\n\n                const sKey = $.let(commandsBind.read());\n                const kKey = $.let(triggerBind.read());\n                const cKey = $.let(colorBind.read());\n\n                const onCommands = $.const(East.function([StringType], NullType, ($, next) => { $(commandsBind.write(next)); }));\n                const onTrigger  = $.const(East.function([StringType], NullType, ($, next) => { $(triggerBind.write(next)); }));\n                const onColor    = $.const(East.function([StringType], NullType, ($, next) => { $(colorBind.write(next)); }));\n\n                // Each selection is a lookup into the same array the control renders.\n                const chord = $.let(chords.filter((_$, s) => s.equal(kKey)).get(0n));\n                const color = $.let(colors.filter((_$, o) => o.label.equal(cKey)).get(0n));\n\n                // The factory takes a TS command array (each action is wired at\n                // build time), so each set carries its pre-built palette over\n                // the SAME chord + colour expressions.\n                const sets = $.const([\n                    {\n                        label: \"flat\", count: 3n,\n                        palette: (\n                            <CommandPalette\n                                placeholder=\"Search commands…\" triggerKey={chord}\n                                background={color.background} borderColor={color.borderColor} inputBackground={color.inputBackground}\n                                selectedBackground={color.selectedBackground} groupLabelColor={color.groupLabelColor}\n                                commands={[\n                                    { id: \"help\", label: \"Show help\", action: noop },\n                                    { id: \"act.export\", label: \"Export current view\", action: noop },\n                                    { id: \"set.theme\", label: \"Toggle theme\", action: noop },\n                                ]}\n                            />\n                        ),\n                    },\n                    {\n                        label: \"grouped\", count: 5n,\n                        palette: (\n                            <CommandPalette\n                                placeholder=\"Search commands…\" triggerKey={chord}\n                                background={color.background} borderColor={color.borderColor} inputBackground={color.inputBackground}\n                                selectedBackground={color.selectedBackground} groupLabelColor={color.groupLabelColor}\n                                commands={[\n                                    { id: \"go.home\", label: \"Go to Home\", shortcut: \"G H\", group: \"Navigate\", action: noop },\n                                    { id: \"go.scenarios\", label: \"Go to Scenarios\", shortcut: \"G S\", group: \"Navigate\", action: noop },\n                                    { id: \"act.run\", label: \"Run scenario\", shortcut: \"⌘↵\", group: \"Actions\", action: noop },\n                                    { id: \"act.export\", label: \"Export current view\", group: \"Actions\", action: noop },\n                                    { id: \"set.theme\", label: \"Toggle theme\", group: \"Settings\", action: noop },\n                                ]}\n                            />\n                        ),\n                    },\n                    {\n                        label: \"keywords\", count: 2n,\n                        palette: (\n                            <CommandPalette\n                                placeholder=\"Search commands…\" triggerKey={chord}\n                                background={color.background} borderColor={color.borderColor} inputBackground={color.inputBackground}\n                                selectedBackground={color.selectedBackground} groupLabelColor={color.groupLabelColor}\n                                commands={[\n                                    { id: \"audit\", label: \"Show audit trail\", keywords: [\"logs\", \"history\", \"events\"], action: noop },\n                                    { id: \"perm\", label: \"Manage permissions\", keywords: [\"roles\", \"access\"], action: noop },\n                                ]}\n                            />\n                        ),\n                    },\n                ], ArrayType(StructType({ label: StringType, count: IntegerType, palette: UIComponentType })));\n\n                const commandSet = $.let(sets.filter((_$, o) => o.label.equal(sKey)).get(0n));\n\n                return (\n                    <Configurator\n                        controls={[\n                            Configurator.Control(\"Commands\", sKey,\n                                <SegmentGroup value={sKey} onChange={onCommands} size=\"sm\"\n                                    items={sets.map((_$, o) => SegmentGroup.Item(o.label, <Text>{o.label.upperCase()}</Text>))} />),\n                            Configurator.Control(\"Trigger\", kKey,\n                                <SegmentGroup value={kKey} onChange={onTrigger} size=\"sm\"\n                                    items={chords.map((_$, s) => SegmentGroup.Item(s, <Text>{s.upperCase()}</Text>))} />),\n                            Configurator.Control(\"Colour\", cKey,\n                                <SegmentGroup value={cKey} onChange={onColor} size=\"sm\"\n                                    items={colors.map((_$, o) => SegmentGroup.Item(o.label, <Text>{o.label.upperCase()}</Text>))} />),\n                        ]}\n                        preview={commandSet.palette}\n                        spec={[\n                            Configurator.Spec(\"Commands\", East.print(commandSet.count)),\n                            Configurator.Spec(\"Search\", sKey.equal(\"keywords\").ifElse(_$ => \"labels + keywords\", _$ => \"labels\")),\n                        ]}\n                    />\n                );\n            }}</Reactive>\n        );\n    })"
-    },
-    {
-      "id": "east-ui:dialog.examples.tsx:dialogBasic",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/dialog.examples.tsx",
-      "suite": "",
-      "test": "Modal overlay dialog",
-      "keywords": [
-        "Dialog",
-        "Root",
-        "title",
-        "description",
-        "modal"
-      ],
-      "imports": [
-        "import { East, BooleanType, IntegerType, NullType, example, some, none } from \"@elaraai/east\";",
-        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Button, Card, Configurator, Dialog, HStack, Reactive, Status, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// Modal overlay dialog\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return (\n            <Dialog trigger={<Button>Open Dialog</Button>} eyebrow=\"Confirm · cannot be undone\" title=\"Confirm Action\" description=\"Are you sure you want to proceed?\">\n                <Text>This is a dialog. It appears as a modal overlay and captures focus.</Text>\n                <HStack gap=\"2\" justify=\"flex-end\">\n                    <Button variant=\"outline\">Cancel</Button>\n                    <Button variant=\"solid\">Confirm</Button>\n                </HStack>\n            </Dialog>\n        );\n    })"
-    },
-    {
-      "id": "east-ui:dialog.examples.tsx:dialogVariants",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/dialog.examples.tsx",
-      "suite": "",
-      "test": "Dialog — the lg settings composition on one live dialog; the aside counts opens and closes via onOpenChange",
-      "keywords": [
-        "Dialog",
-        "Root",
-        "size",
-        "lg",
-        "Card",
-        "Reactive",
-        "State",
-        "onOpenChange",
-        "interactive",
-        "Configurator",
-        "configurator"
-      ],
-      "imports": [
-        "import { East, BooleanType, IntegerType, NullType, example, some, none } from \"@elaraai/east\";",
-        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Button, Card, Configurator, Dialog, HStack, Reactive, Status, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// Dialog — the lg settings composition on one live dialog; the aside counts opens and closes via onOpenChange\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const openCountBind = $.let(State.bind([IntegerType], \"dialog_open_count\", 0n));\n            const closeCountBind = $.let(State.bind([IntegerType], \"dialog_close_count\", 0n));\n            const openCount = $.let(openCountBind.read());\n            const closeCount = $.let(closeCountBind.read());\n            const onOpenChange = $.const(East.function([BooleanType], NullType, ($, isOpen) => {\n                const oc = $.let(openCountBind.read());\n                const cc = $.let(closeCountBind.read());\n                $.if(isOpen, $ => {\n                    $(openCountBind.write(oc.add(1n)));\n                }).else($ => {\n                    $(closeCountBind.write(cc.add(1n)));\n                });\n            }));\n\n            // ONE dialog — the lg settings composition.\n            const preview = $.const(\n                <Dialog trigger={<Button variant=\"outline\">Open Settings</Button>} title=\"Settings\" size=\"lg\" onOpenChange={onOpenChange}>\n                    <VStack gap=\"4\">\n                        <Text>Configure your preferences below. Changes will be saved automatically.</Text>\n                        <Card>\n                            <Text>Notification settings, privacy options, and more would go here.</Text>\n                        </Card>\n                        <HStack gap=\"2\" justify=\"flex-end\">\n                            <Button variant=\"solid\">Got it!</Button>\n                        </HStack>\n                    </VStack>\n                </Dialog>,\n            );\n\n            return (\n                <Configurator\n                    controls={[\n                    ]}\n                    preview={preview}\n                    aside={{\n                        label: \"onOpenChange · Reactive\",\n                        body: (\n                            <HStack gap=\"3\">\n                                <Status label={<Text>{East.str`OPENED · ${East.print(openCount)}`}</Text>} value=\"success\" />\n                                <Status label={<Text>{East.str`CLOSED · ${East.print(closeCount)}`}</Text>} value=\"danger\" />\n                            </HStack>\n                        ),\n                    }}\n                    spec={[\n                        Configurator.Spec(\"Size\", \"lg\"),\n                    ]}\n                />\n            );\n        }}</Reactive>\n    ))"
-    },
-    {
-      "id": "east-ui:dialog.examples.tsx:dialogProgrammatic",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/dialog.examples.tsx",
-      "suite": "",
-      "test": "Dialog.open() without trigger",
-      "keywords": [
-        "Dialog",
-        "open",
-        "programmatic",
-        "onClick"
-      ],
-      "imports": [
-        "import { East, BooleanType, IntegerType, NullType, example, some, none } from \"@elaraai/east\";",
-        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Button, Card, Configurator, Dialog, HStack, Reactive, Status, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// Dialog.open() without trigger\n// inputs: []\nEast.function([], UIComponentType, (_$) => {\n        return (\n            <Button\n                variant=\"solid\"\n                onClick={East.function([], NullType, $ => {\n                    $(Dialog.open(East.value({\n                        body: [\n                            <Text>This dialog was opened programmatically using Dialog.open().</Text>,\n                            <HStack gap=\"2\" justify=\"flex-end\">\n                                <Button variant=\"solid\">Cool!</Button>\n                            </HStack>,\n                        ],\n                        eyebrow: some(\"Confirm · programmatic\"),\n                        title: some(\"Programmatic Dialog\"),\n                        description: some(\"No trigger element needed\"),\n                        style: none,\n                    }, Dialog.Types.OpenInput)));\n                })}\n            >Open Dialog Programmatically</Button>\n        );\n    })"
-    },
-    {
-      "id": "east-ui:dialog.examples.tsx:dialogOpenFromState",
-      "skill": "east-ui",
-      "package": "east-ui",
-      "file": "east-ui/packages/east-ui/test/overlays/dialog.examples.tsx",
-      "suite": "",
-      "test": "The one modal, a confirmation, opened from a callback: its `open` reads State, and Cancel and the act's verb close it; a click outside does not dismiss it",
-      "keywords": [
-        "Dialog",
-        "open",
-        "onOpenChange",
-        "State",
-        "Reactive",
-        "controlled",
-        "callback",
-        "confirm",
-        "closeOnInteractOutside"
-      ],
-      "imports": [
-        "import { East, BooleanType, IntegerType, NullType, example, some, none } from \"@elaraai/east\";",
-        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
-        "import { Button, Card, Configurator, Dialog, HStack, Reactive, Status, Text, VStack } from \"@elaraai/east-ui\";"
-      ],
-      "languages": [
-        "tsx"
-      ],
-      "source": "// The one modal, a confirmation, opened from a callback: its `open` reads State, and Cancel and the act's verb close it; a click outside does not dismiss it\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const asking = $.let(State.bind([BooleanType], \"dialog_open_from_state\", false));\n            const ask = $.const(East.function([], NullType, ($) => { $(asking.write(true)); }));\n            const close = $.const(East.function([], NullType, ($) => { $(asking.write(false)); }));\n            return (\n                <HStack gap=\"3\">\n                    <Button variant=\"outline\" onClick={ask}>Remove cohort…</Button>\n                    <Dialog trigger={<Text color=\"fg.muted\">Late · 412</Text>} eyebrow=\"Can't be undone\" title=\"Remove cohort Late?\"\n                        open={asking.read()} onOpenChange={asking.write} closeOnInteractOutside={false}>\n                        <HStack gap=\"2\" justify=\"flex-end\">\n                            <Button variant=\"outline\" onClick={close}>Cancel</Button>\n                            <Button variant=\"solid\" onClick={close}>Remove cohort</Button>\n                        </HStack>\n                    </Dialog>\n                </HStack>\n            );\n        }}</Reactive>\n    ))"
-    },
-    {
       "id": "east-ui:drawer.examples.tsx:drawerBasic",
       "skill": "east-ui",
       "package": "east-ui",
@@ -39206,6 +39015,39 @@
         "tsx"
       ],
       "source": "// Button that downloads a small binary payload\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const onClick = $.const(East.function([], NullType, ($) => {\n                $(Download.blob(East.value({\n                    filename: \"preview.bin\",\n                    mimeType: \"application/octet-stream\",\n                    data: new Uint8Array([0xDE, 0xAD, 0xBE, 0xEF]),\n                }, Download.Types.BlobInput)));\n            }));\n            return <Button onClick={onClick}>Download bytes</Button>;\n        }}</Reactive>\n    ))"
+    },
+    {
+      "id": "east-ui:hotkey.examples.tsx:hotkeyBasic",
+      "skill": "east-ui",
+      "package": "east-ui",
+      "file": "east-ui/packages/east-ui/test/platform/hotkey.examples.tsx",
+      "suite": "",
+      "test": "Two chords step through a queue — j and k each write the State a Text reads",
+      "keywords": [
+        "Hotkey",
+        "Root",
+        "chord",
+        "keyboard",
+        "shortcut",
+        "keydown",
+        "key",
+        "j",
+        "k",
+        "queue",
+        "next",
+        "previous",
+        "Reactive",
+        "State"
+      ],
+      "imports": [
+        "import { East, IntegerType, NullType, example } from \"@elaraai/east\";",
+        "import { State, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Hotkey, Reactive, Text, VStack } from \"@elaraai/east-ui\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Two chords step through a queue — j and k each write the State a Text reads\n// inputs: []\nEast.function([], UIComponentType, (_$) => (\n        <Reactive>{$ => {\n            const atBind = $.let(State.bind([IntegerType], \"hotkey_example_at\", 1n));\n            const at = $.let(atBind.read());\n            const next = $.const(East.function([], NullType, ($) => {\n                const cur = $.let(atBind.read());\n                $(atBind.write(cur.add(1n)));\n            }));\n            const previous = $.const(East.function([], NullType, ($) => {\n                const cur = $.let(atBind.read());\n                $(atBind.write(cur.subtract(1n)));\n            }));\n            return (\n                <VStack gap=\"2\" align=\"flex-start\">\n                    <Hotkey chord=\"j\" onTrigger={next} />\n                    <Hotkey chord=\"k\" onTrigger={previous} />\n                    <Text>{East.str`Decision ${East.print(at)}`}</Text>\n                    <Text color=\"fg.muted\">Press j for the next decision, k for the one before.</Text>\n                </VStack>\n            );\n        }}</Reactive>\n    ))"
     },
     {
       "id": "east-ui:share.examples.tsx:shareLinkButton",

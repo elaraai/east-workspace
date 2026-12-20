@@ -79,9 +79,9 @@ export type ExpandableType = typeof ExpandableType;
  * same element — the content keeps its React/DOM identity, so transient
  * state (scroll, selection, splitter drag) survives expand/collapse. This is
  * an in-place resize, not an overlay: distinct from `Collapsible` (in-flow
- * show/hide of a region), `Disclosure` (text truncation), and `Dialog` /
- * `Drawer` (portalled overlays with backdrop semantics that render a copy of
- * their content).
+ * show/hide of a region), `Disclosure` (text truncation), and `Drawer` (a
+ * portalled overlay with backdrop semantics that renders a copy of its
+ * content).
  *
  * The expanded surface fills the viewport only when no ancestor element
  * creates a CSS containing block (`transform`, `filter`, `backdrop-filter`,
