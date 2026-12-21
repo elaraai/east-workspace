@@ -464,7 +464,8 @@ bool east_profile_start(bool on)
     const char *interval = getenv(EAST_PROFILE_INTERVAL_ENV);
     if (interval && interval[0]) {
         char *end = NULL;
-        double seconds = strtod(interval, &end);
+        /* "0.5" is half a second under any LC_NUMERIC. */
+        double seconds = east_strtod_c(interval, &end);
         /* Up to about 30 years, so the nanoseconds fit; NaN fails the test. */
         if (end == interval || *end != '\0' || !(seconds > 0 && seconds < 1e9)) {
             fprintf(stderr,

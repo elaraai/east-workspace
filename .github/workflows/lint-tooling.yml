@@ -6,7 +6,9 @@ name: Lint tooling
 # C and Python libs and of docker/), and the tooling packages, which are the
 # East rules themselves (east-diagnostics), their eslint and tsserver surfaces,
 # the agent plugins and the project scaffolder (create). One config holds their
-# rules, eslint.config.mjs at the root.
+# rules, eslint.config.mjs at the root. Beside the JavaScript it lints one
+# folder of TypeScript that sits in no package: libs/east-ui/scripts, the two
+# modules the renderer packages' snapshot harnesses share.
 #
 # It runs when any of them changes, when the config or the root's dev
 # dependencies do, and when East does: the lint is typed against it.
@@ -20,6 +22,7 @@ on:
       - "**/*.js"
       - "**/*.mjs"
       - "**/*.cjs"
+      - "libs/east-ui/scripts/**"
       - "libs/east-diagnostics/**"
       - "libs/eslint-plugin-east/**"
       - "libs/tsserver-plugin-east/**"
@@ -38,6 +41,7 @@ on:
       - "**/*.js"
       - "**/*.mjs"
       - "**/*.cjs"
+      - "libs/east-ui/scripts/**"
       - "libs/east-diagnostics/**"
       - "libs/eslint-plugin-east/**"
       - "libs/tsserver-plugin-east/**"
@@ -100,6 +104,7 @@ jobs:
           --filter @elaraai/create-east
           run lint
 
-      # Every .js, .mjs and .cjs file in the repo, by the root config
+      # Every .js, .mjs and .cjs file in the repo, and the TypeScript of
+      # libs/east-ui/scripts, by the root config
       - name: Lint the plain JavaScript
         run: pnpm run lint:js

@@ -662,7 +662,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                         free(buf);
                         if (is_float) {
                             t.type = TOK_FLOAT;
-                            t.float_val = strtod(pfx, NULL);
+                            t.float_val = east_strtod_c(pfx, NULL);
                         } else {
                             t.type = TOK_INTEGER;
                             t.int_val = strtoll(pfx, NULL, 10);
@@ -676,8 +676,11 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                         te.column = sc + (int)k;
                         ta2_push(&result, te);
                     } else if (is_float) {
+                        /* East text spells the point '.', whatever LC_NUMERIC
+                         * the host has set: the C library's strtod would stop
+                         * at it under a comma locale and hand back 1 for 1.5. */
                         t.type = TOK_FLOAT;
-                        t.float_val = strtod(buf, NULL);
+                        t.float_val = east_strtod_c(buf, NULL);
                         t.text = buf;
                         t.text_len = blen;
                         ta2_push(&result, t);
