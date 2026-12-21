@@ -408,9 +408,12 @@ field, payload or element read out of one), never by a name list, and East's
 | Where | Over |
 |---|---|
 | e3 (`libs/e3`) | every package's `src`, and the integration tests' |
-| east-ui, east-ui-components, e3-ui, e3-ui-components | source and tests |
-| e3-ui-cli | `src`, where its specs sit beside the source |
-| east-node-std, east-node-io, east-web-std | source and tests |
+| east-ui, e3-ui | source and tests |
+| east-ui-components, e3-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs |
+| e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`) |
+| east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file |
+| east-node-std, east-web-std | source and tests |
+| east-node-io | source, tests and `scripts` |
 | east-node-cli | `src`, where its specs sit beside the source |
 | east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
 | The tooling: east-diagnostics, eslint-plugin-east, east-plugin, east-claude-plugin, east-codex-plugin, create | every TypeScript file, tests among them, with `any` refused beside the rules |
@@ -427,11 +430,14 @@ plugin, which loads them from its dist — so a rule changed in the checkout is
 the rule linted with. A change to either runs every one of these lints in
 CI: each lib's own workflow, `Lint TypeScript` for east-py-datascience's,
 which no job of `Test east-py` lints, and `Lint tooling` for the tooling
-packages and the release scripts.
+packages.
 
 The rules read a value's type, so a value typed `any` is one no rule can
 see. e3 and the tooling packages refuse `any`
 (`@typescript-eslint/no-explicit-any`); the other libs do not yet (#2023).
+A plain-JavaScript file has no types at all: the root's `eslint.config.mjs`
+lints every one in the repo for JavaScript's own faults (`lint:js`,
+`MAKEFILE_TARGETS.md` §3), and no East rule can read it.
 
 | Section | Rule |
 |---|---|

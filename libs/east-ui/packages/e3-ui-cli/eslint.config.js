@@ -49,9 +49,8 @@ export default [
     }
   },
   {
-    // The prebuilt browser app (`app/`) is AGPL source too, but it is not in
-    // the package tsconfig (Vite bundles it) — lint it header-only, no
-    // type-aware program.
+    // The prebuilt browser app (`app/`) is AGPL source too: the header, on
+    // its entry and on its Vite config, which no project holds.
     files: ['app/**/*.ts', 'app/**/*.tsx'],
     languageOptions: {
       parser: tsparser,
@@ -67,6 +66,38 @@ export default [
         source: 'string',
         content: AGPL_HEADER
       }]
+    }
+  },
+  {
+    // The app decodes the payload it draws: the East rules, with the types of
+    // the project its build checks it by (`tsc -p app/tsconfig.json`).
+    files: ['app/**/*.tsx'],
+    languageOptions: {
+      parserOptions: {
+        project: './app/tsconfig.json'
+      }
+    },
+    plugins: { east },
+    rules: {
+      'east/east-rules': ['error', { only: hostValueRules }]
+    }
+  },
+  {
+    // The specs' fixtures are what a project writes — a component, a ui() task,
+    // a folder of them — loaded by path as the CLI loads a project's. The East
+    // rules, with the types of the project the build checks them by
+    // (`tsc -p test/tsconfig.json`).
+    files: ['test/**/*.ts', 'test/**/*.tsx'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        project: './test/tsconfig.json',
+        ecmaFeatures: { jsx: true }
+      }
+    },
+    plugins: { east },
+    rules: {
+      'east/east-rules': ['error', { only: hostValueRules }]
     }
   }
 ];

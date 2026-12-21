@@ -1318,6 +1318,9 @@ importers:
       '@elaraai/east-node-cli':
         specifier: workspace:*
         version: link:../../../east-node/packages/east-node-cli
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22
         version: 22.19.15
@@ -1630,6 +1633,9 @@ importers:
       '@elaraai/e3-cli':
         specifier: workspace:*
         version: link:../../../e3/packages/e3-cli
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -1727,6 +1733,9 @@ importers:
       '@elaraai/e3-core':
         specifier: workspace:*
         version: link:../../../e3/packages/e3-core
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15

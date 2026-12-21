@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * Pixel-perfect audit of the Slice.Edit popover + its typed value inputs.
  *

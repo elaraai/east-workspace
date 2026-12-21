@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * Pixel audit of the Collections.Table examples vs the bsys spec
  * (`index.html` "Rows & tables").

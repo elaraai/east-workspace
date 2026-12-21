@@ -5,7 +5,8 @@
  */
 
 // Test fixture: a minimal standalone east-ui component. Consumed by
-// load-source/payload specs via esbuild (NOT compiled by the package tsc).
+// load-source/payload specs via esbuild; the build type-checks it and emits
+// nothing (`tsc -p test/tsconfig.json`).
 import { East } from "@elaraai/east";
 import { UIComponentType, VStack, Text, Badge } from "@elaraai/east-ui";
 

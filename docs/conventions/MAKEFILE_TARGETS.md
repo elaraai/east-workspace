@@ -29,7 +29,7 @@ Run from the workspace root:
 | `make install` | `pnpm install` + `uv sync` (east-py) + `cmake` config (east-c). One-shot setup. |
 | `make build` | Build every TS package in topological order. |
 | `make test` | Run every TS test suite. |
-| `make lint` | Lint every package, and the release scripts under `scripts/`. |
+| `make lint` | Lint every package, and every plain-JavaScript file in the repo. |
 | `make services-up` | Start Docker services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin) for integration tests. |
 | `make services-down` | Stop the services. |
 | `make services-status` | Show service status. |
@@ -69,10 +69,19 @@ The tooling libs have no lint config of their own: east-diagnostics,
 eslint-plugin-east, tsserver-plugin-east, east-plugin, east-claude-plugin,
 east-codex-plugin and create. Each package's `lint` script is `eslint .`,
 which finds the root's `eslint.config.mjs` from the package's folder and
-lints that folder alone. The same config holds the rules for the release
-scripts under `scripts/`, which the root's `lint:scripts` lints, and its dev
-dependencies are the root `package.json`'s. A new tooling package, or a new
-folder of scripts at the root, is added to that config's lists.
+lints that folder alone. Its dev dependencies are the root `package.json`'s.
+A new tooling package is added to that config's list.
+
+Plain JavaScript is the root's, wherever it sits: a lib's config lints its
+TypeScript and no `.js`, `.mjs` or `.cjs` file. The root's `lint:js`
+(`eslint "**/*.{js,mjs,cjs}"`, the last step of the root's `lint`) lints them
+all by the same root config — the release scripts under `scripts/`, a
+package's entry, build, bench and fixture scripts, the lint configs and the
+rules written beside them, and the scripts of the C and Python libs and of
+`docker/`, which have no eslint of their own. A new script is linted with
+nothing added anywhere; what the config passes over (build output, the design
+system's export, the scaffolder's templates) it lists, each with why. CI runs
+it in `Lint tooling`, on any change to such a file.
 
 Lib-specific extras (run `make help` in each):
 
