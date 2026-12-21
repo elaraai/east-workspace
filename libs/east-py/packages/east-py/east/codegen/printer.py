@@ -111,6 +111,7 @@ from east.codegen.doc import (
 from east.codegen.providers import Providers
 from east.codegen.spellings import spelling_for
 from east.codegen.types import TYPE_IMPORTS, type_constructors, type_doc, type_key
+from east.expression.expr.struct import attribute_reads_field
 from east.functions import IMPORT_PLATFORM
 from east.types.types import EastType
 from east.types.values import EastVariant
@@ -904,9 +905,11 @@ class _Printer:
         if kind == "GetField":
             base = self.expr(p["struct"], scope, pre, d)
             name = p["field"]
-            if _ident(name) and not name.startswith("_"):
+            # an attribute where one reads the field; an item reads a field of any
+            # name (`.field(...)` does not: a field named `field` takes it, #2031)
+            if attribute_reads_field(name):
                 return [base, ".", name]
-            return [base, ".field(", repr(name), ")"]
+            return [base, "[", repr(name), "]"]
         if kind in ("Struct", "Variant"):
             return ["East.value", call_args([self.literal_for(p["type"])(node, scope, pre, depth), self.type_ref(p["type"])])]
         if kind in ("NewArray", "NewSet", "NewVector"):
