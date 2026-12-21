@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, FloatType, BooleanType, VectorType, variant, example } from "@elaraai/east";
+import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from "@elaraai/east";
 import { Scipy } from "@elaraai/east-py-datascience";
 
 export const scipyMinimize = example({
@@ -24,9 +24,9 @@ export const scipyMinimize = example({
 
         const x0 = $.let(East.Vector.fromArray([initial_pressure, initial_flow]));
         const config = $.let({
-            method: variant('some', variant('l_bfgs_b', null)),
-            max_iter: variant('some', 100n),
-            tol: variant('some', 0.000001),
+            method: some(variant('l_bfgs_b', null)),
+            max_iter: some(100n),
+            tol: some(0.000001),
         });
 
         const result = $.let(Scipy.optimizeMinimize(objective, x0, config));
@@ -57,9 +57,9 @@ export const scipyMinimizeQuadratic = example({
             c: 0.0,
         });
         const config = $.let({
-            method: variant('some', variant('l_bfgs_b', null)),
-            max_iter: variant('some', 100n),
-            tol: variant('some', 0.000001),
+            method: some(variant('l_bfgs_b', null)),
+            max_iter: some(100n),
+            tol: some(0.000001),
         });
 
         const result = $.let(Scipy.optimizeMinimizeQuadratic(x0, quadratic, config));
@@ -95,19 +95,19 @@ export const scipyDualAnnealing = example({
         });
 
         const config = $.let({
-            maxfun: variant('none', null),
-            maxiter: variant('some', 500n),
-            initial_temp: variant('none', null),
-            restart_temp_ratio: variant('none', null),
-            visit: variant('none', null),
-            accept: variant('none', null),
-            seed: variant('some', 42n),
-            no_local_search: variant('none', null),
+            maxfun: none,
+            maxiter: some(500n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(42n),
+            no_local_search: none,
         });
 
         const result = $.let(Scipy.optimizeDualAnnealing(
             objective,
-            variant('none', null),
+            none,
             bounds,
             config
         ));

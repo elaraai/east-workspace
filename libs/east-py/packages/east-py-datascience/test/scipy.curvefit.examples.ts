@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, FloatType, BooleanType, VectorType, variant, example } from "@elaraai/east";
+import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from "@elaraai/east";
 import { Scipy } from "@elaraai/east-py-datascience";
 
 export const scipyCurveFit = example({
@@ -28,16 +28,16 @@ export const scipyCurveFit = example({
         ));
 
         const config = $.let({
-            max_iter: variant('some', 5000n),
-            initial_guess: variant('some', East.Vector.fromArray([50.0, 0.3, 10.0])),
+            max_iter: some(5000n),
+            initial_guess: some(East.Vector.fromArray([50.0, 0.3, 10.0])),
         });
 
         const result = $.let(Scipy.curveFit(
             variant('custom', {
                 fn: degradation_model,
                 n_params: 3n,
-                param_bounds: variant('none', null),
-                fixed_params: variant('none', null),
+                param_bounds: none,
+                fixed_params: none,
             }),
             time_points,
             sensor_readings,

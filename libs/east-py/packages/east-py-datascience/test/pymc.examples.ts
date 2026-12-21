@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, ArrayType, variant, example } from "@elaraai/east";
+import { East, BooleanType, ArrayType, variant, some, none, example } from "@elaraai/east";
 import { PyMC } from "@elaraai/east-py-datascience";
 
 export const pymcRegression = example({
@@ -27,13 +27,13 @@ export const pymcRegression = example({
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         }, PyMC.Types.PyMCRegressionConfigType);
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -47,8 +47,8 @@ export const pymcRegression = example({
             [185.0, 48.0],
         ]));
         const predict_config = $.let({
-            layer: variant('none', null),
-            n_samples: variant('some', 50n),
+            layer: none,
+            n_samples: some(50n),
         }, PyMC.Types.PyMCPredictConfigType);
         const predictions = $.let(PyMC.predict(model, X_new, predict_config));
 
@@ -78,13 +78,13 @@ export const pymcHierarchical = example({
         const groups = $.let(East.Vector.fromArray([0n, 0n, 0n, 1n, 1n, 1n]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            pooling: variant('some', variant('partial', null)),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            pooling: some(variant('partial', null)),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         }, PyMC.Types.PyMCHierarchicalConfigType);
 
         const model = $.let(PyMC.trainHierarchical(X, Y, groups, config));
@@ -94,8 +94,8 @@ export const pymcHierarchical = example({
 
         // Predict for all training points
         const predict_config = $.let({
-            layer: variant('none', null),
-            n_samples: variant('some', 50n),
+            layer: none,
+            n_samples: some(50n),
         }, PyMC.Types.PyMCPredictConfigType);
         const predictions = $.let(PyMC.predict(model, X, predict_config));
 
@@ -141,28 +141,28 @@ export const pymcMultiLayer = example({
                 input: East.value("features"),
                 output: East.value("targets"),
                 parameter: East.value("beta"),
-                likelihood: variant('none' as const, null),
+                likelihood: none,
             },
         ], ArrayType(PyMC.Types.PyMCLayerSpecType));
 
         const config = $.let({
             layers,
-            priors: variant('none', null),
-            masks: variant('none', null),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
-            force_full_mcmc: variant('some', true),
-            fallback_l1_alpha: variant('none', null),
+            priors: none,
+            masks: none,
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
+            force_full_mcmc: some(true),
+            fallback_l1_alpha: none,
         }, PyMC.Types.PyMCMultiLayerConfigType);
 
         const model = $.let(PyMC.trainMultiLayer(data, config));
 
         // Get posterior distribution of predictions
         const predict_config = $.let({
-            layer: variant('some', East.value("strength_model")),
-            n_samples: variant('some', 20n),
+            layer: some(East.value("strength_model")),
+            n_samples: some(20n),
         }, PyMC.Types.PyMCPredictConfigType);
         const dist = $.let(PyMC.predictDistribution(model, East.Matrix.fromArray([
             [3.5, 1.2],
@@ -200,13 +200,13 @@ export const pymcPosteriorPredictiveCheck = example({
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         }, PyMC.Types.PyMCRegressionConfigType);
 
         const model = $.let(PyMC.trainRegression(X, Y, config));

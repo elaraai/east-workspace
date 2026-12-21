@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, BooleanType, variant, example } from "@elaraai/east";
+import { East, IntegerType, BooleanType, none, some, example } from "@elaraai/east";
 import { LightGBM } from "@elaraai/east-py-datascience";
 
 export const lightgbmTrainPredict = example({
@@ -24,17 +24,17 @@ export const lightgbmTrainPredict = example({
         const y_train = $.let(East.Vector.fromArray([15.0, 22.0, 12.0, 30.0, 18.0, 25.0, 10.0, 35.0]));
 
         const config = $.let({
-            n_estimators: variant('some', 50n),
-            max_depth: variant('some', 4n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(50n),
+            max_depth: some(4n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const model = $.let(LightGBM.trainRegressor(X_train, y_train, config));
@@ -64,17 +64,17 @@ export const lightgbmClassifier = example({
         const y_train = $.let(East.Vector.fromArray([0n, 0n, 0n, 0n, 0n, 1n, 1n, 1n, 1n, 1n]));
 
         const config = $.let({
-            n_estimators: variant('some', 50n),
-            max_depth: variant('some', 4n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(50n),
+            max_depth: some(4n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const model = $.let(LightGBM.trainClassifier(X_train, y_train, config));

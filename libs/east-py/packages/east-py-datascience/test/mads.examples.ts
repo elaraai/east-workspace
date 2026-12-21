@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, FloatType, BooleanType, ArrayType, VectorType, variant, example } from "@elaraai/east";
+import { East, FloatType, BooleanType, ArrayType, VectorType, variant, none, some, example } from "@elaraai/east";
 import { MADS } from "@elaraai/east-py-datascience";
 
 export const madsOptimizeProcessParams = example({
@@ -30,15 +30,15 @@ export const madsOptimizeProcessParams = example({
         });
 
         const config = $.let({
-            max_bb_eval: variant('some', 100n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(100n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, none, config));
 
         return result.success;
     }),
@@ -96,15 +96,15 @@ export const madsOptimizeWithConstraints = example({
         ], ArrayType(MADS.Types.ConstraintType));
 
         const config = $.let({
-            max_bb_eval: variant('some', 200n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(200n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, some(constraints), config));
 
         return result.success;
     }),
@@ -143,15 +143,15 @@ export const madsOptimizeWithBounds = example({
         });
 
         const config = $.let({
-            max_bb_eval: variant('some', 150n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(150n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, none, config));
 
         return result.success;
     }),

@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, variant, none, some, example } from "@elaraai/east";
 import { GoogleOr } from "@elaraai/east-py-datascience";
 
 export const routingSolveVRP = example({
@@ -27,17 +27,17 @@ export const routingSolveVRP = example({
             ],
             num_vehicles: n_vehicles,
             depot: 0n,
-            demands: variant('some', [0n, 1n, 2n, 3n, 1n]),
-            vehicle_capacities: variant('some', [5n, 5n]),
-            time_matrix: variant('none', null),
-            time_windows: variant('none', null),
-            pickup_deliveries: variant('none', null),
+            demands: some([0n, 1n, 2n, 3n, 1n]),
+            vehicle_capacities: some([5n, 5n]),
+            time_matrix: none,
+            time_windows: none,
+            pickup_deliveries: none,
         }, GoogleOr.Types.RoutingModelType);
 
         const config = $.let({
-            first_solution: variant('some', variant('path_cheapest_arc', null)),
-            metaheuristic: variant('none', null),
-            max_time_seconds: variant('some', 10.0),
+            first_solution: some(variant('path_cheapest_arc', null)),
+            metaheuristic: none,
+            max_time_seconds: some(10.0),
         }, GoogleOr.Types.RoutingConfigType);
 
         const result = $.let(GoogleOr.routingSolve(model, config));
@@ -64,27 +64,27 @@ export const routingSolveWithTimeWindows = example({
             ],
             num_vehicles: 1n,
             depot: 0n,
-            demands: variant('some', [0n, 1n, 1n, 1n]),
-            vehicle_capacities: variant('some', [10n]),
-            time_matrix: variant('some', [
+            demands: some([0n, 1n, 1n, 1n]),
+            vehicle_capacities: some([10n]),
+            time_matrix: some([
                 [0n, 10n, 15n, 20n],
                 [10n, 0n, 25n, 30n],
                 [15n, 25n, 0n, 10n],
                 [20n, 30n, 10n, 0n],
             ]),
-            time_windows: variant('some', [
+            time_windows: some([
                 { start: 0n, end: 1000n },   // depot: always open
                 { start: 0n, end: 50n },      // customer 1: morning
                 { start: 20n, end: 80n },     // customer 2: midday
                 { start: 30n, end: 100n },    // customer 3: afternoon
             ]),
-            pickup_deliveries: variant('none', null),
+            pickup_deliveries: none,
         }, GoogleOr.Types.RoutingModelType);
 
         const config = $.let({
-            first_solution: variant('some', variant('path_cheapest_arc', null)),
-            metaheuristic: variant('none', null),
-            max_time_seconds: variant('some', 10.0),
+            first_solution: some(variant('path_cheapest_arc', null)),
+            metaheuristic: none,
+            max_time_seconds: some(10.0),
         }, GoogleOr.Types.RoutingConfigType);
 
         const result = $.let(GoogleOr.routingSolve(model, config));
@@ -111,32 +111,32 @@ export const routingSolvePickupDelivery = example({
             ],
             num_vehicles: 1n,
             depot: 0n,
-            demands: variant('some', [0n, 1n, -1n, 1n, -1n]),
-            vehicle_capacities: variant('some', [2n]),
-            time_matrix: variant('some', [
+            demands: some([0n, 1n, -1n, 1n, -1n]),
+            vehicle_capacities: some([2n]),
+            time_matrix: some([
                 [0n, 8n, 15n, 12n, 20n],
                 [8n, 0n, 10n, 18n, 25n],
                 [15n, 10n, 0n, 20n, 12n],
                 [12n, 18n, 20n, 0n, 8n],
                 [20n, 25n, 12n, 8n, 0n],
             ]),
-            time_windows: variant('some', [
+            time_windows: some([
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
             ]),
-            pickup_deliveries: variant('some', [
+            pickup_deliveries: some([
                 { pickup: 1n, delivery: 2n },
                 { pickup: 3n, delivery: 4n },
             ]),
         }, GoogleOr.Types.RoutingModelType);
 
         const config = $.let({
-            first_solution: variant('some', variant('path_cheapest_arc', null)),
-            metaheuristic: variant('none', null),
-            max_time_seconds: variant('some', 10.0),
+            first_solution: some(variant('path_cheapest_arc', null)),
+            metaheuristic: none,
+            max_time_seconds: some(10.0),
         }, GoogleOr.Types.RoutingConfigType);
 
         const result = $.let(GoogleOr.routingSolve(model, config));
