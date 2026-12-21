@@ -13,6 +13,17 @@ const createRule = ESLintUtils.RuleCreator(
   (name) => `https://github.com/elaraai/east/tree/main/libs/eslint-plugin-east#${name}`,
 );
 
+/** Does `program` hold its one file alone: a single root, and no import
+ * followed to another (`noResolve`)? typescript-eslint builds such a program
+ * for a file it has parsed before in a single run (`eslint --fix-dry-run`;
+ * eslint's API where `CI=true`; its `TSESTREE_SINGLE_RUN`), which is every fix
+ * pass after the first: the changed text, with no project behind it. There an
+ * import names no module of East's, and TypeScript throws when asked what one
+ * binds. */
+function alone(program: ts.Program): boolean {
+  return program.getCompilerOptions().noResolve === true && program.getRootFileNames().length === 1;
+}
+
 /** A diagnostic's edits, as eslint makes them. */
 function editing(changes: readonly EastTextChange[]): TSESLint.ReportFixFunction {
   return (fixer) => changes.map((c) => fixer.replaceTextRange([c.start, c.start + c.length], c.newText));
@@ -25,6 +36,9 @@ function editing(changes: readonly EastTextChange[]): TSESLint.ReportFixFunction
 // A diagnostic's fix goes with it. One the rule set marks `automatic` (it
 // builds the same value at the same type) is an eslint fix, which `--fix`
 // makes; any other is a suggestion, for a person to take in the editor.
+//
+// Every rule reads the types a file imports, so a program that holds the file
+// alone is passed over (`alone`, below).
 export const eastRules = createRule<Options, MessageIds>({
   name: "east-rules",
   meta: {
@@ -60,30 +74,30 @@ export const eastRules = createRule<Options, MessageIds>({
         const program = services.program;
         const sourceFile = program.getSourceFile(context.filename);
         if (sourceFile === undefined) return;
+        if (alone(program)) return;
 
         const diagnostics = runEastRules(ts, program, sourceFile, program.getTypeChecker(), options);
         // An edit is placed in the text the rules read: where eslint holds
         // another (a program built before the file changed), none is passed on
         const editable = sourceFile.text === context.sourceCode.text;
-        // eslint makes a file's fixes together, and refuses one that reaches
-        // into another. Two fixes may hold the same edit (the import each of two
-        // calls needs), and a fix reaches from its first edit to its last, so
-        // the first fix to hold an edit carries it and the rest leave it out.
-        // Should eslint not make that one in this pass, its next pass finds the
-        // diagnostic still there, the first again, carrying the edit.
-        const carried = new Set<string>();
-        const unshared = (changes: readonly EastTextChange[]): EastTextChange[] =>
-          changes.filter((c) => {
-            const key = `${c.start}:${c.length}:${c.newText}`;
-            if (carried.has(key)) return false;
-            carried.add(key);
-            return true;
-          });
+        // eslint makes the fixes of a pass it can make together, and each must
+        // leave code that stands by itself: a later pass may not come, or may
+        // have no types to finish with. Two fixes may hold the same edit (the
+        // import each of two calls needs). The first to hold it is made in this
+        // pass; the others wait for the next, where the import is there and
+        // their fix no longer holds it.
+        const held = new Set<string>();
+        const first = (changes: readonly EastTextChange[]): boolean => {
+          const keys = changes.map((c) => `${c.start}:${c.length}:${c.newText}`);
+          const shared = keys.some((key) => held.has(key));
+          for (const key of keys) held.add(key);
+          return !shared;
+        };
         for (const d of diagnostics) {
           const start = sourceFile.getLineAndCharacterOfPosition(d.start);
           const end = sourceFile.getLineAndCharacterOfPosition(d.start + d.length);
           const fix = editable ? d.fix : undefined;
-          const edits = fix?.automatic === true ? unshared(fix.changes) : [];
+          const edits = fix?.automatic === true && first(fix.changes) ? fix.changes : [];
           context.report({
             loc: {
               start: { line: start.line + 1, column: start.character },
