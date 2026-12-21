@@ -13,8 +13,6 @@ import {
     decodeBeast2For,
     decodeEastFor,
     decodeJSONFor,
-    type AsyncEastIR,
-    type EastIR,
     type EastTypeValue,
     type UnitIO,
 } from '@elaraai/east';
@@ -441,6 +439,13 @@ export function loadIR(filePath: string): ValueTypeOf<IR> {
 }
 
 /**
+ * A program as it is loaded from its file: an EastIR or AsyncEastIR bundle,
+ * whatever its inputs and its output are. East's own `loadUnitProgram` says
+ * what that is, and this is its type.
+ */
+export type LoadedProgram = ReturnType<typeof loadUnitProgram>;
+
+/**
  * Loads an IR file and returns an EastIR / AsyncEastIR bundle (IR + source
  * map). Prefer this over {@link loadIR} when the caller will compile + run
  * the IR, so that error locations resolve end-to-end.
@@ -449,7 +454,7 @@ export function loadIR(filePath: string): ValueTypeOf<IR> {
  * `.east` (no source map available — field stays null): east's
  * `loadUnitProgram` over this machine's files.
  */
-export function loadEastIR(filePath: string): EastIR<any, any> | AsyncEastIR<any, any> {
+export function loadEastIR(filePath: string): LoadedProgram {
     return loadUnitProgram(nodeUnitIO, filePath);
 }
 

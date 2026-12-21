@@ -4,7 +4,7 @@
  */
 import { East, StringType, NullType } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 /**
  * Where an East program's console output goes: its host's standard output
@@ -152,8 +152,8 @@ export function createConsoleImpl(sink: ConsoleSink): PlatformFunction[] {
         console_log.implement((msg: string) => {
             try {
                 sink.stdout(`${msg}\n`);
-            } catch (err: any) {
-                throw new EastError(`Failed to write to stdout: ${err.message}`, {
+            } catch (err) {
+                throw new EastError(`Failed to write to stdout: ${thrownMessage(err)}`, {
                     location: [{ filename: "console_log", line: 0n, column: 0n }],
                     cause: err
                 });
@@ -162,8 +162,8 @@ export function createConsoleImpl(sink: ConsoleSink): PlatformFunction[] {
         console_error.implement((msg: string) => {
             try {
                 sink.stderr(`${msg}\n`);
-            } catch (err: any) {
-                throw new EastError(`Failed to write to stderr: ${err.message}`, {
+            } catch (err) {
+                throw new EastError(`Failed to write to stderr: ${thrownMessage(err)}`, {
                     location: [{ filename: "console_error", line: 0n, column: 0n }],
                     cause: err
                 });
@@ -172,8 +172,8 @@ export function createConsoleImpl(sink: ConsoleSink): PlatformFunction[] {
         console_write.implement((msg: string) => {
             try {
                 sink.stdout(msg);
-            } catch (err: any) {
-                throw new EastError(`Failed to write to stdout: ${err.message}`, {
+            } catch (err) {
+                throw new EastError(`Failed to write to stdout: ${thrownMessage(err)}`, {
                     location: [{ filename: "console_write", line: 0n, column: 0n }],
                     cause: err
                 });

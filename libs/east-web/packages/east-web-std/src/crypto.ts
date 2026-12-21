@@ -4,7 +4,7 @@
  */
 import { East, StringType, IntegerType, BlobType, sha256Hex } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 /** The most bytes `crypto.getRandomValues` fills in one call. */
 const GET_RANDOM_VALUES_MAX = 65536;
@@ -151,8 +151,8 @@ const CryptoImpl: PlatformFunction[] = [
                 globalThis.crypto.getRandomValues(bytes.subarray(offset, offset + GET_RANDOM_VALUES_MAX));
             }
             return bytes;
-        } catch (err: any) {
-            throw new EastError(`Failed to generate random bytes: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to generate random bytes: ${thrownMessage(err)}`, {
                 location: [{ filename: "crypto_random_bytes", line: 0n, column: 0n }],
                 cause: err
             });
@@ -161,8 +161,8 @@ const CryptoImpl: PlatformFunction[] = [
     crypto_hash_sha256.implement((data: string) => {
         try {
             return sha256Hex(utf8.encode(data));
-        } catch (err: any) {
-            throw new EastError(`Failed to compute SHA-256 hash: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to compute SHA-256 hash: ${thrownMessage(err)}`, {
                 location: [{ filename: "crypto_hash_sha256", line: 0n, column: 0n }],
                 cause: err
             });
@@ -171,8 +171,8 @@ const CryptoImpl: PlatformFunction[] = [
     crypto_hash_sha256_bytes.implement((data: Uint8Array) => {
         try {
             return digestBytes(sha256Hex(data));
-        } catch (err: any) {
-            throw new EastError(`Failed to compute SHA-256 hash: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to compute SHA-256 hash: ${thrownMessage(err)}`, {
                 location: [{ filename: "crypto_hash_sha256_bytes", line: 0n, column: 0n }],
                 cause: err
             });
@@ -181,8 +181,8 @@ const CryptoImpl: PlatformFunction[] = [
     crypto_uuid.implement(() => {
         try {
             return globalThis.crypto.randomUUID();
-        } catch (err: any) {
-            throw new EastError(`Failed to generate UUID: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to generate UUID: ${thrownMessage(err)}`, {
                 location: [{ filename: "crypto_uuid", line: 0n, column: 0n }],
                 cause: err
             });

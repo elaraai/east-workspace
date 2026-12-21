@@ -5,7 +5,7 @@
 
 import { East, FloatType, IntegerType, NullType } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 // Import vendored random library
 import type RNG from "./random/rng.js";
@@ -476,8 +476,8 @@ const RandomImpl: PlatformFunction[] = [
         }
         try {
             return BigInt(uniformIntDist(globalRNG, min, max)());
-        } catch (err: any) {
-            throw new EastError(`Random range generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random range generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_range", line: 0n, column: 0n }],
                 cause: err
             });
@@ -487,8 +487,8 @@ const RandomImpl: PlatformFunction[] = [
     random_exponential.implement((lambda: number) => {
         try {
             return exponentialDist(globalRNG, lambda)();
-        } catch (err: any) {
-            throw new EastError(`Random exponential generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random exponential generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_exponential", line: 0n, column: 0n }],
                 cause: err
             });
@@ -500,8 +500,8 @@ const RandomImpl: PlatformFunction[] = [
             // Weibull = exponential() ^ (1/shape)
             const exp = exponentialDist(globalRNG, 1);
             return Math.pow(exp(), 1 / shape);
-        } catch (err: any) {
-            throw new EastError(`Random Weibull generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Weibull generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_weibull", line: 0n, column: 0n }],
                 cause: err
             });
@@ -511,8 +511,8 @@ const RandomImpl: PlatformFunction[] = [
     random_bernoulli.implement((p: number) => {
         try {
             return BigInt(bernoulliDist(globalRNG, p)());
-        } catch (err: any) {
-            throw new EastError(`Random Bernoulli generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Bernoulli generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_bernoulli", line: 0n, column: 0n }],
                 cause: err
             });
@@ -522,8 +522,8 @@ const RandomImpl: PlatformFunction[] = [
     random_binomial.implement((n: bigint, p: number) => {
         try {
             return BigInt(binomialDist(globalRNG, n, p)());
-        } catch (err: any) {
-            throw new EastError(`Random binomial generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random binomial generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_binomial", line: 0n, column: 0n }],
                 cause: err
             });
@@ -533,8 +533,8 @@ const RandomImpl: PlatformFunction[] = [
     random_geometric.implement((p: number) => {
         try {
             return BigInt(geometricDist(globalRNG, p)());
-        } catch (err: any) {
-            throw new EastError(`Random geometric generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random geometric generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_geometric", line: 0n, column: 0n }],
                 cause: err
             });
@@ -544,8 +544,8 @@ const RandomImpl: PlatformFunction[] = [
     random_poisson.implement((lambda: number) => {
         try {
             return BigInt(poissonDist(globalRNG, lambda)());
-        } catch (err: any) {
-            throw new EastError(`Random Poisson generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Poisson generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_poisson", line: 0n, column: 0n }],
                 cause: err
             });
@@ -555,8 +555,8 @@ const RandomImpl: PlatformFunction[] = [
     random_pareto.implement((alpha: number) => {
         try {
             return paretoDist(globalRNG, alpha)();
-        } catch (err: any) {
-            throw new EastError(`Random Pareto generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Pareto generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_pareto", line: 0n, column: 0n }],
                 cause: err
             });
@@ -566,8 +566,8 @@ const RandomImpl: PlatformFunction[] = [
     random_log_normal.implement((mu: number, sigma: number) => {
         try {
             return logNormalDist(globalRNG, mu, sigma)();
-        } catch (err: any) {
-            throw new EastError(`Random log-normal generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random log-normal generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_log_normal", line: 0n, column: 0n }],
                 cause: err
             });
@@ -577,8 +577,8 @@ const RandomImpl: PlatformFunction[] = [
     random_irwin_hall.implement((n: bigint) => {
         try {
             return irwinHallDist(globalRNG, n)();
-        } catch (err: any) {
-            throw new EastError(`Random Irwin-Hall generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Irwin-Hall generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_irwin_hall", line: 0n, column: 0n }],
                 cause: err
             });
@@ -588,8 +588,8 @@ const RandomImpl: PlatformFunction[] = [
     random_bates.implement((n: bigint) => {
         try {
             return batesDist(globalRNG, n)();
-        } catch (err: any) {
-            throw new EastError(`Random Bates generation failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Random Bates generation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "random_bates", line: 0n, column: 0n }],
                 cause: err
             });

@@ -4,7 +4,7 @@
  */
 import { East, StringType, IntegerType, BooleanType, DictType, OptionType, VariantType, NullType, StructType, BlobType, type ValueTypeOf, SortedMap, compareFor } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 /**
  * HTTP method variant type.
@@ -189,9 +189,9 @@ const FetchImpl: PlatformFunction[] = [
                 });
             }
             return await response.text();
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`Failed to fetch ${url}: ${err.message}`, {
+            throw new EastError(`Failed to fetch ${url}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fetch_get", line: 0n, column: 0n }],
                 cause: err
             });
@@ -207,9 +207,9 @@ const FetchImpl: PlatformFunction[] = [
             }
             const arrayBuffer = await response.arrayBuffer();
             return new Uint8Array(arrayBuffer);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`Failed to fetch ${url}: ${err.message}`, {
+            throw new EastError(`Failed to fetch ${url}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fetch_get_bytes", line: 0n, column: 0n }],
                 cause: err
             });
@@ -230,9 +230,9 @@ const FetchImpl: PlatformFunction[] = [
                 });
             }
             return await response.text();
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`Failed to post to ${url}: ${err.message}`, {
+            throw new EastError(`Failed to post to ${url}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fetch_post", line: 0n, column: 0n }],
                 cause: err
             });
@@ -269,8 +269,8 @@ const FetchImpl: PlatformFunction[] = [
                 body,
                 ok: response.ok,
             };
-        } catch (err: any) {
-            throw new EastError(`Failed to fetch ${url}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to fetch ${url}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fetch_request", line: 0n, column: 0n }],
                 cause: err
             });

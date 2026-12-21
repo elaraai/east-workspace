@@ -8,7 +8,7 @@ import {
     ArrayType, BlobType, BooleanType, DateTimeType, FloatType, IntegerType,
     NeverType, NullType, OptionType, StringType, StructType, VariantType,
     East, printType, some, none, csvParseOptionsToValue,
-    type StructType as StructTypeT,
+    type CsvParseOptions, type StructType as StructTypeT,
 } from "@elaraai/east";
 import { describeEast, Assert, Csv, FileSystem, NodePlatform } from "@elaraai/east-node-std";
 import { tmpdir } from "node:os";
@@ -450,8 +450,11 @@ describe("Csv build-time validation and streaming memory", () => {
             () => East.function([StringType], StringType, ($, p) => Csv.open(StructType({ a: VariantType({ none: IntegerType, some: StringType }) }), p)),
             /unsupported type/,
         );
+        // A config no type admits, an East option beside a plain field, as
+        // untyped JavaScript passes one.
+        const mixed = { delimiter: some(";"), hasHeader: false } as unknown as CsvParseOptions;
         assert.throws(
-            () => East.function([StringType], StringType, ($, p) => Csv.open(PersonType, p, { delimiter: some(";"), hasHeader: false } as any)),
+            () => East.function([StringType], StringType, ($, p) => Csv.open(PersonType, p, mixed)),
             /cannot mix/,
         );
     });

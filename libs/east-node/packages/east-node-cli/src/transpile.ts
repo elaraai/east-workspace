@@ -21,8 +21,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { encodeEastIR, encodeJSONFor, IRType, toSource } from '@elaraai/east';
-import type { EastIR, AsyncEastIR } from '@elaraai/east';
-import { loadIR } from './loader.js';
+import { loadIR, type LoadedProgram } from './loader.js';
 
 /** Options for {@link transpile}. */
 export interface TranspileOptions {
@@ -39,7 +38,7 @@ export interface Transpiled {
     /** The printed TypeScript module. */
     source: string;
     /** The IR the printed module builds — present when `rebuild` was requested. */
-    rebuilt?: EastIR<any, any> | AsyncEastIR<any, any>;
+    rebuilt?: LoadedProgram;
 }
 
 const IR_EXTENSIONS = new Set(['.beast2', '.beast', '.east', '.json']);
@@ -71,7 +70,7 @@ export async function transpile(irPath: string, options: TranspileOptions = {}):
  * it is retargeted at the resolved package so the module loads from a
  * temporary directory that has no `node_modules`.
  */
-async function rebuild(source: string, name: string, importFrom: string): Promise<EastIR<any, any> | AsyncEastIR<any, any>> {
+async function rebuild(source: string, name: string, importFrom: string): Promise<LoadedProgram> {
     const east = import.meta.resolve('@elaraai/east');
     const retargeted = source.replace(`from ${JSON.stringify(importFrom)};`, `from ${JSON.stringify(east)};`);
     const dir = mkdtempSync(join(tmpdir(), 'east-transpile-'));
@@ -97,10 +96,10 @@ async function rebuild(source: string, name: string, importFrom: string): Promis
  * @param outPath - The path it will be written to; its extension picks the format
  * @returns The encoded bytes
  */
-export function encodeRebuilt(eastIR: EastIR<any, any> | AsyncEastIR<any, any>, outPath: string): Uint8Array {
+export function encodeRebuilt(eastIR: LoadedProgram, outPath: string): Uint8Array {
     const ext = extname(outPath).toLowerCase();
     if (ext === '.beast2' || ext === '.beast') return encodeEastIR(eastIR);
-    if (ext === '.json') return encodeJSONFor(IRType)(eastIR.ir as any);
+    if (ext === '.json') return encodeJSONFor(IRType)(eastIR.ir);
     throw new Error(`Unsupported rebuild extension "${ext}". Supported extensions: .beast2, .beast, .json`);
 }
 

@@ -89,7 +89,8 @@ describe('east-node export-functions', () => {
             const imported = East.importFunction('pricing', 'double', FunctionType([IntegerType], IntegerType));
             const user = East.function([IntegerType], IntegerType, ($, x) => imported(x).add(1n));
             const { ir } = East.linkImports(user, [back]);
-            assert.equal(new EastIR(ir as any).compile([])(4n), 9n);
+            assert.ok(ir.type === 'Function');
+            assert.equal(new EastIR(ir).compile([])(4n), 9n);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

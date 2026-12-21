@@ -50,6 +50,12 @@ import {
 
 import { runProgram } from './runner.js';
 import { mergeBlobs } from './merge.js';
+import type { LoadedProgram } from './loader.js';
+
+/** An East function as these tests write one to a file: anything that gives its IR. */
+interface Program {
+  toIR(): LoadedProgram;
+}
 
 /** Runs `run` with console.error captured; returns what it printed. */
 async function stderrOf(run: () => Promise<unknown>): Promise<string> {
@@ -145,7 +151,7 @@ describe('lazy inputs', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function writeIr(fn: { toIR(): any }): string {
+  function writeIr(fn: Program): string {
     const irPath = join(tempDir, 'program.beast2');
     writeFileSync(irPath, encodeEastIR(fn.toIR()));
     return irPath;
@@ -324,7 +330,7 @@ describe('the blob merge and the stdin lifeline (#770)', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function writeIr(name: string, fn: { toIR(): any }): string {
+  function writeIr(name: string, fn: Program): string {
     const irPath = join(tempDir, name);
     writeFileSync(irPath, encodeEastIR(fn.toIR()));
     return irPath;
@@ -812,7 +818,7 @@ describe('frozen inputs', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function writeIr(fn: { toIR(): any }): string {
+  function writeIr(fn: Program): string {
     const irPath = join(tempDir, 'program.beast2');
     writeFileSync(irPath, encodeEastIR(fn.toIR()));
     return irPath;

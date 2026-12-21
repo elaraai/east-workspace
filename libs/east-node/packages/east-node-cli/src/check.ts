@@ -56,10 +56,13 @@ function authorLocations(stack: string | undefined): Location[] {
     return locationsFromStack(stack).filter((l) => !SELF_PATHS.includes(String(l.filename)));
 }
 
+/** A builder as a check sees one: whatever it is given, and whatever it builds. */
+type Builder = (...args: unknown[]) => unknown;
+
 /** The shape of the `East` namespace a check decorates. */
 interface EastNamespace {
-    function: (...args: any[]) => any;
-    asyncFunction: (...args: any[]) => any;
+    function: Builder;
+    asyncFunction: Builder;
 }
 
 // The builders as they were BEFORE anything decorated them, captured the first
@@ -150,7 +153,7 @@ export async function checkModule(modulePath: string): Promise<BuildFinding[]> {
         PRISTINE.set(east, original);
     }
     patching = true;
-    const wrap = (build: (...args: any[]) => any, entry: string) => (...args: any[]): any => {
+    const wrap = (build: Builder, entry: string): Builder => (...args) => {
         const top = depth++ === 0;
         try {
             return build(...args);

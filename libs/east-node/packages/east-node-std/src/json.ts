@@ -9,7 +9,7 @@ import {
     JsonReader, JsonReadError,
 } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
@@ -92,11 +92,11 @@ function get(handle: string, fn: string): JsonReader {
 function wrap<T>(fn: string, body: () => T): T {
     try {
         return body();
-    } catch (err: any) {
+    } catch (err) {
         // An East error is already worded for the caller — the handle lookup's
         // is — so it passes through, as the Time and Fetch wrappers let theirs.
         if (err instanceof EastError) throw err;
-        throw new EastError(`${fn}: ${err.message}`, {
+        throw new EastError(`${fn}: ${thrownMessage(err)}`, {
             location: [{ filename: fn, line: 0n, column: 0n }],
             cause: err,
         });
