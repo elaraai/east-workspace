@@ -75,6 +75,7 @@
     "@elaraai/east-node-cli": "workspace:*",
     "@elaraai/e3-ui-components": "workspace:*",
     "@elaraai/east-ui-components": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@fontsource-variable/chivo-mono": "^5.3.0",
     "@fontsource-variable/dm-sans": "^5.2.0",
     "@fontsource-variable/inter-tight": "^5.2.0",

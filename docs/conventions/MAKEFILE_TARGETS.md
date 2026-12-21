@@ -58,6 +58,13 @@ would run its packages a second time, beside their own runs and ahead of their
 dependencies. What a lib does beyond its packages' scripts — east-web's
 compliance run, say — is its Makefile's.
 
+A lib whose packages lint with the East rules (`east/east-rules`: e3,
+east-ui, east-node, east-web, and east-py for east-py-datascience's
+TypeScript) builds them at the start of its `make lint`: east-diagnostics,
+then eslint-plugin-east, which loads them from its dist. A rule changed in the
+checkout is the rule linted with, and a fresh checkout needs no step of its
+own for them.
+
 Lib-specific extras (run `make help` in each):
 
 | Lib | Notable extras |

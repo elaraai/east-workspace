@@ -1,8 +1,10 @@
 # East ↔ TypeScript interop rules
 
 **Applies to:** any TypeScript code that produces or consumes East values
-(`@elaraai/east`, `@elaraai/east-node-*`, `@elaraai/east-ui`,
-`@elaraai/east-ui-components`, `@elaraai/e3-ui-components`).
+(`@elaraai/east`, `@elaraai/east-node-*`, `@elaraai/east-web-std`,
+`@elaraai/e3-*`, `@elaraai/east-ui`, `@elaraai/east-ui-components`,
+`@elaraai/e3-ui`, `@elaraai/e3-ui-components`, `@elaraai/e3-ui-cli`,
+`@elaraai/east-py-datascience`'s TypeScript).
 
 > **HARD RULE:** an East value is printed, read, compared, ordered, collected
 > and typed through East's utilities — never a JavaScript stand-in — and
@@ -52,6 +54,15 @@ function convertNative(value: unknown) {
 
 A value whose type is already known needs no check at all: narrow a variant
 on its tag (`v.type === "Integer"`).
+
+Two questions are not JavaScript's, and stand:
+
+- `x instanceof Expr` asks East whether `x` is an expression of a program or
+  a value: a factory asks it of an input that may be either.
+- A value not yet known to be anything — what a loader hands back as
+  `unknown` — may be asked what it is before it is read as that:
+  `assert.ok(loaded instanceof SortedMap)`. Cast first and the question is
+  asked of a value already called a `SortedMap`, which tells nothing.
 
 ### Don't
 
@@ -377,11 +388,35 @@ fail on the real thing.
 ## 11. What enforces this
 
 `east/east-rules` (`@elaraai/eslint-plugin-east`) runs the host-value rules
-— its exported `hostValueRules` — over source and tests in the UI packages'
-and e3's `make lint`, at `error`. Each rule recognises an East value by where
-its type comes from (a `ValueTypeOf` struct, a `[variant_symbol]` member, a
-`SortedSet` / `SortedMap`, or a field, payload or element read out of one),
-never by a name list, and East's `StructType` by its import.
+— its exported `hostValueRules` — at `error` in `make lint`. Each rule
+recognises an East value by where its type comes from (a `ValueTypeOf`
+struct, a `[variant_symbol]` member, a `SortedSet` / `SortedMap`, or a
+field, payload or element read out of one), never by a name list, and East's
+`StructType` by its import.
+
+| Where | Over |
+|---|---|
+| e3 (`libs/e3`) | every package's `src`, and the integration tests' |
+| east-ui, east-ui-components, e3-ui, e3-ui-components | source and tests |
+| e3-ui-cli | `src`, where its specs sit beside the source |
+| east-node-std, east-web-std | source and tests |
+| east-node-cli | `src`, where its specs sit beside the source |
+| east-py-datascience's TypeScript | `src` |
+
+Not yet: east-node-io, and east-py-datascience's tests and examples, where
+`prefer-some-none` alone finds some two thousand options built with
+`variant(…)` and waits for a fix it can apply itself (#2023). The rules are
+silent in `libs/east` itself: they tell East code by its import of
+`@elaraai/east`.
+
+A package that runs the rules declares `@elaraai/eslint-plugin-east` as a
+`workspace:*` dev dependency (e3 declares it once, at `libs/e3`, beside the
+one eslint config its packages share).
+Each lib's `make lint` builds the rules first — east-diagnostics, then the
+plugin, which loads them from its dist — so a rule changed in the checkout is
+the rule linted with. A change to either runs every one of these lints in
+CI: each lib's own workflow, and `Lint TypeScript` for east-py-datascience's,
+which no job of `Test east-py` lints.
 
 | Section | Rule |
 |---|---|

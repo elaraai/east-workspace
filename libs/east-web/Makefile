@@ -26,8 +26,10 @@ test:
 test-compliance:
 	pnpm --filter @elaraai/east-web-std run test:compliance
 
-## Run linter (builds first)
+## Run linter (builds first: the East rules the lint runs, east-diagnostics and
+## then the eslint plugin that loads them from its dist, and the packages)
 lint:
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	pnpm -r --filter='./packages/*' run build
 	pnpm -r --filter='./packages/*' run lint
 

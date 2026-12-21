@@ -97,6 +97,16 @@ test("no-js-type-dispatch-on-east-values: silent on a variant's tag and on host 
   assert.equal(hits(src, "no-js-type-dispatch-on-east-values").length, 0);
 });
 
+test("no-js-type-dispatch-on-east-values: `instanceof Expr` asks East whether a field is an expression, under an alias too — the JavaScript classes of the same field are still flagged", () => {
+  // east-node-std's Csv takes a plain options object or East's config, and tells
+  // them apart by whether a field is an expression (or a variant): the field is
+  // read out of a value typed as the config's struct, and may be either.
+  const src = `import { Expr, IntegerExpr, Expr as E } from "@elaraai/east";\ndeclare const config: Row;\nconst fields = config as Record<string, unknown>;\nconst field = fields["n"];\nexport const a = field instanceof Expr;\nexport const b = field instanceof IntegerExpr;\nexport const c = field instanceof E;\n`;
+  assert.equal(hits(src, "no-js-type-dispatch-on-east-values").length, 0);
+  const js = `class Expr {}\ndeclare const config: Row;\nconst fields = config as Record<string, unknown>;\nconst field = fields["at"];\nexport const a = field instanceof Date;\nexport const b = field instanceof Expr;\nexport const c = typeof field === "bigint";\n`;
+  assert.equal(hits(js, "no-js-type-dispatch-on-east-values").length, 3);
+});
+
 // ── no-js-collection-for-east-collection ─────────────────────────────────
 test("no-js-collection-for-east-collection: a JavaScript Set or Map of struct, DateTime or variant keys built for an East Dict, Set or variant payload", () => {
   // JavaScript finds an object key by identity: the struct decoded from the

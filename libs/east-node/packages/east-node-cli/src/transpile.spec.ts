@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import {
     East, IntegerType, StringType, ArrayType, IRType,
-    encodeEastIR, encodeJSONFor, decodeEastIR, toSource, isTypeValueEqual,
+    encodeEastIR, encodeJSONFor, decodeEastIR, toSource, isTypeValueEqual, variant,
 } from '@elaraai/east';
 
 import { transpile, transpileDir, encodeRebuilt } from './transpile.js';
@@ -113,7 +113,8 @@ describe('east-node transpile', () => {
         const dir = scratch();
         try {
             const path = join(dir, 'value.json');
-            writeFileSync(path, JSON.stringify({ type: 'Value', value: { type: { type: 'Integer', value: null }, loc_id: '0', value: { type: 'Integer', value: '1' } } }));
+            // IR whose root is a value — the Integer 1 — as East's own encoder writes it.
+            writeFileSync(path, encodeJSONFor(IRType)(variant('Value', { type: variant('Integer', null), loc_id: 0n, value: variant('Integer', 1n) })));
             await assert.rejects(transpile(path), /must contain a function/);
         } finally {
             rmSync(dir, { recursive: true, force: true });

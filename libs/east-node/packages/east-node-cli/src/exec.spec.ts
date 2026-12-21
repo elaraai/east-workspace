@@ -144,8 +144,7 @@ describe('exec: the runner protocol corpus', () => {
             const ok = expected.outcome.type === 'ok';
             assert.equal(run.status, ok ? 0 : 1, `${name}: exit ${run.status}\n${run.stderr.slice(-2_000)}`);
             const result = decodeBeast2For(UnitResultType)(readFileSync(join(dir, 'result.beast2')));
-            assert.ok(equalOutcome(result.outcome, expected.outcome),
-                `${name}: the outcome ${JSON.stringify(result.outcome, (_k, v: unknown) => typeof v === 'bigint' ? `${v}` : v)}`);
+            assert.ok(equalOutcome(result.outcome, expected.outcome), `${name}: the outcome ${printOutcome(result.outcome)}`);
             assert.ok(result.peakBytes > 0n, `${name}: the peak is measured`);
             for (const output of expected.outputs) {
                 const path = join(dir, output.path);

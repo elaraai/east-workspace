@@ -31,8 +31,10 @@ test-export-std:
 test-export-io:
 	pnpm --filter @elaraai/east-node-io run test:export
 
-## Run linter (builds first)
+## Run linter (builds first: the East rules the lint runs, east-diagnostics and
+## then the eslint plugin that loads them from its dist, and the packages)
 lint:
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	pnpm -r --filter='./packages/*' run build
 	pnpm -r --filter='./packages/*' run lint
 

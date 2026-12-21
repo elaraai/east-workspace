@@ -51,6 +51,7 @@
   },
   "devDependencies": {
     "@elaraai/east-node-std": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/node": "^22.18.1",
     "@typescript-eslint/eslint-plugin": "^8.42.0",
     "@typescript-eslint/parser": "^8.42.0",
