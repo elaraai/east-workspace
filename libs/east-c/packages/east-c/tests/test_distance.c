@@ -181,8 +181,36 @@ static void test_scalars(void)
                 1e308 / 2);
     check_float("a large float and zero", 1e200, 0, 1, 1, 1e200, 1e200);
 
-    check4("datetimes", &east_datetime_type, east_datetime(0), east_datetime(1000), 1000.0 / 1001,
-           1, 1000, 1000);
+    /* A date and time by the milliseconds between the two alone, half at a
+     * day apart */
+    const double day = 86400000.0;
+    check4("datetimes", &east_datetime_type, east_datetime(0), east_datetime(1000),
+           1000.0 / (day + 1000.0), 1, 1000, 1000);
+    const int64_t from = INT64_C(1767225600000); /* 2026-01-01T00:00:00Z */
+    check4("datetimes an hour apart", &east_datetime_type, east_datetime(from),
+           east_datetime(from + 3600000), 0.04, 1, 3600000, 3600000);
+    check4("datetimes a day apart", &east_datetime_type, east_datetime(from),
+           east_datetime(from + 86400000), 0.5, 1, day, day);
+    check4("datetimes a week apart", &east_datetime_type, east_datetime(from),
+           east_datetime(from + INT64_C(604800000)), 0.875, 1, 7 * day, 7 * day);
+    check4("one datetime, in two values", &east_datetime_type, east_datetime(from),
+           east_datetime(from), 0, 0, 0, 0);
+
+    /* The same gap is the same distance wherever in time the two are: two
+     * days across 1970, in 1900 and in 2099, and at each end of what
+     * TypeScript's dates hold */
+    const int64_t starts[5] = {INT64_C(-86400000), INT64_C(-2208988800000), INT64_C(4102272000000),
+                               INT64_C(-8640000000000000), INT64_C(8640000000000000) - 172800000};
+    for (int i = 0; i < 5; i++)
+        check4("datetimes two days apart", &east_datetime_type, east_datetime(starts[i]),
+               east_datetime(starts[i] + 172800000), 2.0 / 3, 1, 2 * day, 2 * day);
+
+    /* However far apart, under 1 */
+    const double span = 17280000000000000.0;
+    check4("the first and the last datetime", &east_datetime_type,
+           east_datetime(INT64_C(-8640000000000000)), east_datetime(INT64_C(8640000000000000)),
+           span / (day + span), 1, span, span);
+    CHECK(span / (day + span) < 1.0, "the first and the last datetime: under 1 apart");
 }
 
 static void test_strings(void)

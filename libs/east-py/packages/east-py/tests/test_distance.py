@@ -16,7 +16,7 @@ Each expected float is written as the sum it is.
 """
 
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -99,10 +99,11 @@ def test_plain_python_values_of_every_kind_reach_the_builtin():
     # The two ends of an integer: the difference is taken whole before it is a float
     assert distance_for(IntegerType, L1)(-(2**63), 2**63 - 1) == 2.0**64
     assert distance_for(FloatType, L1)(math.nan, 1.0) == math.inf
-    # Milliseconds since the epoch: |1000 - 3000| / (1 + 1000 + 3000)
+    # The milliseconds between the two alone, half at a day: 2000 / (86,400,000 + 2000)
     early = datetime.fromtimestamp(1, UTC)
     late = datetime.fromtimestamp(3, UTC)
-    assert distance_for(DateTimeType)(early, late) == 2000 / 4001
+    assert distance_for(DateTimeType)(early, late) == 2000 / 86_402_000
+    assert distance_for(DateTimeType, L1)(early, late) == 2000.0
     assert distance_for(BlobType)(bytes([1, 2, 3]), bytes([1, 9, 3, 4])) == 0.5
     assert distance_for(SetType(IntegerType))({1, 2, 3}, {2, 3, 4}) == 0.5
     prices = DictType(StringType, FloatType)
@@ -113,6 +114,25 @@ def test_plain_python_values_of_every_kind_reach_the_builtin():
     # Two of one case are half as far apart as what they hold: |1 - 3| / (1 + 1 + 3)
     assert distance_for(shape)(variant("circle", 1.0), variant("circle", 3.0)) == 0.5 * (2 / 5)
     assert distance_for(OptionType(FloatType))(some(1.0), none) == 1.0
+
+
+def test_the_same_gap_between_two_datetimes_is_the_same_distance_in_any_year():
+    distance = distance_for(DateTimeType)
+    day = timedelta(days=1)
+    # Two days: across 1970, where a distance weighed against the epoch would
+    # have them 1 apart, and in 1900, 2026 and 2099
+    for start in (datetime(1969, 12, 31, tzinfo=UTC), datetime(1900, 1, 1, tzinfo=UTC),
+                  datetime(2026, 1, 1, tzinfo=UTC), datetime(2099, 12, 30, tzinfo=UTC)):
+        assert distance(start, start + 2 * day) == 2 / 3
+        assert distance(start + 2 * day, start) == 2 / 3
+        assert distance_for(DateTimeType, MAX)(start, start + 2 * day) == 1.0
+        assert distance_for(DateTimeType, L2)(start, start + 2 * day) == 172_800_000.0
+    noon = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    assert distance(noon, noon) == 0.0
+    assert distance(noon, noon + timedelta(hours=1)) == 0.04
+    assert distance(noon, noon + day) == 0.5
+    assert distance(noon, noon + 7 * day) == 0.875
+    assert distance(noon, noon + 365 * day) == 365 / 366
 
 
 def test_east_values_give_what_plain_values_give():

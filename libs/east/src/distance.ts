@@ -44,6 +44,16 @@ export const DISTANCE_ALIGN_BUDGET = 2 ** 20;
  *  difference of two finite floats is finite. */
 const HUGE = 1e150;
 
+/**
+ * The milliseconds apart at which two dates and times are at half the
+ * `normalized` distance: a day.
+ *
+ * @remarks
+ * east-c's `DISTANCE_DAY_MS` (`builtins/comparison.c`) is the same number.
+ * @internal
+ */
+export const DISTANCE_DAY_MS = 86_400_000;
+
 type Measure = DistanceMeasure["type"];
 
 /** What each pair of containers compared so far came to, or {@link WALKING}
@@ -209,6 +219,34 @@ function integerDistance(measure: Measure): (x: bigint, y: bigint) => number {
   return (x, y) => Number(x > y ? x - y : y - x);
 }
 
+/**
+ * The distance of two dates and times, by a measure: taken on the
+ * milliseconds between them alone.
+ *
+ * @remarks
+ * A date and time is counted from 1970 by convention only, so a distance that
+ * weighed the two against that origin, as an integer's does against 0, would
+ * put a day in 1970 far further apart than a day in 2026. `normalized` is
+ * `gap / (DISTANCE_DAY_MS + gap)`: the same for the same gap wherever in time
+ * the two are, half at a day, and under 1 however far apart.
+ */
+function dateTimeDistance(measure: Measure): (x: Date, y: Date) => number {
+  // Two that no gap can be taken of: a date that holds no moment, and one
+  // that does
+  const apart = measure === "normalized" || measure === "max" ? 1 : Infinity;
+  return (x, y) => {
+    // Epoch milliseconds: integers a float holds exactly
+    const tx = x.valueOf();
+    const ty = y.valueOf();
+    if (Number.isNaN(tx)) return Number.isNaN(ty) ? 0 : apart;
+    if (Number.isNaN(ty)) return apart;
+    if (tx === ty) return 0;
+    if (measure === "max") return 1;
+    const gap = Math.abs(tx - ty);
+    return measure === "normalized" ? gap / (DISTANCE_DAY_MS + gap) : gap;
+  };
+}
+
 /** How a measure adds a part's distance to the total of those before it. */
 function addFor(measure: Measure): (total: number, distance: number) => number {
   if (measure === "max") return (total, distance) => distance > total ? distance : total;
@@ -248,10 +286,7 @@ function build(type: EastTypeValue, measure: Measure, ctx: Build): Distance {
   } else if (type.type === "Float") {
     return floatDistance(measure);
   } else if (type.type === "DateTime") {
-    // Epoch milliseconds: integers a float holds exactly
-    const gap = floatDistance(measure);
-    if (measure === "max") return (x: Date, y: Date) => gap(x.valueOf(), y.valueOf()) === 0 ? 0 : 1;
-    return (x: Date, y: Date) => gap(x.valueOf(), y.valueOf());
+    return dateTimeDistance(measure);
   } else if (type.type === "String") {
     if (measure === "max") return (x: string, y: string) => x === y ? 0 : 1;
     return (x: string, y: string, budget) => {
@@ -526,8 +561,9 @@ function arrayEdits(x: unknown[], y: unknown[], element: Distance, budget: numbe
  * | | `normalized` | `max` | `l1` | `l2` |
  * |---|---|---|---|---|
  * | Boolean | 0 or 1 | 0 or 1 | 0 or 1 | 0 or 1 |
- * | Integer, DateTime (ms) | \|x − y\| / (1 + \|x\| + \|y\|) | 0 or 1 | \|x − y\| | \|x − y\| |
+ * | Integer | \|x − y\| / (1 + \|x\| + \|y\|) | 0 or 1 | \|x − y\| | \|x − y\| |
  * | Float | \|x − y\| / (1 + \|x\| + \|y\|) | \|x − y\| / max(1, \|x\|, \|y\|) | \|x − y\| | \|x − y\| |
+ * | DateTime, g the milliseconds between the two | g / (86,400,000 + g) | 0 or 1 | g | g |
  * | String | edits / the longer's code points | 0 or 1 | edits | √edits |
  * | Blob | bytes that differ / the longer's | 0 or 1 | bytes that differ | √ of them |
  * | Vector | by position, a missing element 1, over the longer's length | the largest, 1 for two lengths | the sum, ∞ for two lengths | √ of the squares, ∞ for two lengths |
@@ -541,8 +577,12 @@ function arrayEdits(x: unknown[], y: unknown[], element: Distance, budget: numbe
  *
  * Two NaNs, and two infinities of one sign, are at distance 0; a NaN and a
  * number, or an infinity and anything else, are 1 apart (`normalized`, `max`)
- * or infinitely (`l1`, `l2`). A string's edits are code points changed, taken
- * out and put in, the fewest that turn the one into the other. An array's, by
+ * or infinitely (`l1`, `l2`). Two dates and times are measured by the time
+ * between them and not by how far each is from 1970, so the same gap is the
+ * same distance in any year: by `normalized` a minute is 0.0007, an hour 0.04,
+ * a day 0.5, a week 0.875 and a year 0.997. A string's edits are code points
+ * changed, taken out and put in, the fewest that turn the one into the other.
+ * An array's, by
  * `normalized`, are elements changed, each counting its own distance, and
  * elements taken out and put in, each counting 1, the least total there is: so
  * an element put in at the front of a long array counts once, not once for

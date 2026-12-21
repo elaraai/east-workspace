@@ -101,13 +101,41 @@ await describe("Distance", (test) => {
     test("DateTimes", $ => {
         const early = $.const(new Date(1000), DateTimeType);
         const late = $.const(new Date(3000), DateTimeType);
-        // In milliseconds since the epoch: |1000 - 3000| / (1 + 1000 + 3000)
-        $(assert.equal(East.distance(early, late), 2000 / 4001));
-        $(assert.equal(East.distance(late, early), 2000 / 4001));
+        // By the milliseconds between the two alone, half at a day:
+        // 2000 / (86,400,000 + 2000)
+        $(assert.equal(East.distance(early, late), 2000 / 86_402_000));
+        $(assert.equal(East.distance(late, early), 2000 / 86_402_000));
         $(assert.equal(East.distance(early, late, max), 1.0));
         $(assert.equal(East.distance(early, early, max), 0.0));
         $(assert.equal(East.distance(early, late, l1), 2000.0));
         $(assert.equal(East.distance(early, late, l2), 2000.0));
+
+        // An hour is 3,600,000 / 90,000,000, a day a half, a week 7 / 8
+        const noon = $.const(new Date(Date.UTC(2026, 0, 1, 12)), DateTimeType);
+        $(assert.equal(East.distance(noon, new Date(Date.UTC(2026, 0, 1, 13))), 0.04));
+        $(assert.equal(East.distance(noon, new Date(Date.UTC(2026, 0, 2, 12))), 0.5));
+        $(assert.equal(East.distance(noon, new Date(Date.UTC(2026, 0, 8, 12))), 0.875));
+        // and a century is still under 1
+        const century = Date.UTC(2026, 0, 1, 12) - Date.UTC(1926, 0, 1, 12);
+        $(assert.equal(East.distance(noon, new Date(Date.UTC(1926, 0, 1, 12))), century / (86_400_000 + century)));
+        $(assert.equal(East.distance(noon, new Date(Date.UTC(1926, 0, 1, 12)), l1), century));
+
+        // The same gap is the same distance wherever in time the two are: two
+        // days across 1970, long before it and long after
+        const across = $.const(new Date(Date.UTC(1969, 11, 31)), DateTimeType);
+        $(assert.equal(East.distance(across, new Date(Date.UTC(1970, 0, 2))), 2 / 3));
+        const before = $.const(new Date(Date.UTC(1900, 0, 1)), DateTimeType);
+        $(assert.equal(East.distance(before, new Date(Date.UTC(1900, 0, 3))), 2 / 3));
+        const after = $.const(new Date(Date.UTC(2099, 11, 30)), DateTimeType);
+        $(assert.equal(East.distance(after, new Date(Date.UTC(2100, 0, 1))), 2 / 3));
+        $(assert.equal(East.distance(across, new Date(Date.UTC(1970, 0, 2)), l1), 172_800_000.0));
+
+        // Inside a value: a day apart, and |1 - 2| / (1 + 1 + 2), the mean of
+        // the two fields; the same moment in both is no part of the distance
+        const Visit = StructType({ at: DateTimeType, count: IntegerType });
+        const first = $.const({ at: new Date(Date.UTC(2026, 0, 1)), count: 1n }, Visit);
+        $(assert.equal(East.distance(first, { at: new Date(Date.UTC(2026, 0, 2)), count: 2n }), (0.5 + 0.25) / 2));
+        $(assert.equal(East.distance(first, { at: new Date(Date.UTC(2026, 0, 1)), count: 2n }), (0 + 0.25) / 2));
     });
 
     assert.examples(test, { distanceString: ex.distanceString });

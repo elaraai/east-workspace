@@ -576,6 +576,11 @@ static int compare_for(EastType *type, EastValue *a, EastValue *b)
  * difference of two finite floats is finite. */
 #define DISTANCE_HUGE 1e150
 
+/* The milliseconds apart at which two dates and times are at half the
+ * normalized distance: a day. TypeScript's DISTANCE_DAY_MS (distance.ts) is
+ * the same number. */
+#define DISTANCE_DAY_MS 86400000.0
+
 /* What a pair of containers is kept at while it is being compared. */
 #define DISTANCE_WALKING (-1.0)
 #define DISTANCE_INLINE 16
@@ -929,9 +934,16 @@ static double distance_impl(EastType *type, EastValue *a, EastValue *b, EastDist
     case EAST_TYPE_FLOAT:
         return float_distance(m, a->data.float64, b->data.float64);
     case EAST_TYPE_DATETIME: {
-        /* Epoch milliseconds, as the floats TypeScript holds them in */
-        double gap = float_distance(m, (double)a->data.datetime, (double)b->data.datetime);
-        return m == EAST_DISTANCE_MAX ? (gap == 0.0 ? 0.0 : 1.0) : gap;
+        /* Epoch milliseconds, as the floats TypeScript holds them in. Taken on
+         * the milliseconds between the two alone: a date and time is counted
+         * from 1970 by convention only, so the same gap is the same distance
+         * wherever in time the two are. Normalized is half at a day apart,
+         * and under 1 however far. */
+        double x = (double)a->data.datetime, y = (double)b->data.datetime;
+        if (x == y) return 0.0;
+        if (m == EAST_DISTANCE_MAX) return 1.0;
+        double gap = fabs(x - y);
+        return normalized ? gap / (DISTANCE_DAY_MS + gap) : gap;
     }
     case EAST_TYPE_STRING: {
         size_t ba = a->data.string.len, bb = b->data.string.len;

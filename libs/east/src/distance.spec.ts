@@ -10,7 +10,7 @@ import { matrix } from './containers/matrix.js';
 import { SortedMap } from './containers/sortedmap.js';
 import { SortedSet } from './containers/sortedset.js';
 import { compareFor, equalFor } from './comparison.js';
-import { DISTANCE_ALIGN_BUDGET, distanceFor, type DistanceMeasure } from './distance.js';
+import { DISTANCE_ALIGN_BUDGET, DISTANCE_DAY_MS, distanceFor, type DistanceMeasure } from './distance.js';
 import { randomType, randomValueFor, seedFuzz } from './fuzz.js';
 import {
   ArrayType, BlobType, BooleanType, DateTimeType, DictType, type EastType, FloatType, FunctionType, IntegerType, MatrixType,
@@ -95,9 +95,62 @@ describe('The distance of two East values', () => {
     assert.deepEqual(distances(FloatType, 1e200, 0), [1, 1, 1e200, 1e200]);
   });
 
-  test('measures datetimes by their milliseconds', () => {
-    assert.deepEqual(distances(DateTimeType, new Date(0), new Date(1000)), [1000 / 1001, 1, 1000, 1000]);
-    assert.deepEqual(distances(DateTimeType, new Date(86_400_000), new Date(86_400_000)), [0, 0, 0, 0]);
+  test('measures datetimes by the milliseconds between them, half at a day', () => {
+    const day = DISTANCE_DAY_MS;
+    assert.equal(day, 86_400_000);
+    assert.deepEqual(distances(DateTimeType, new Date(0), new Date(1000)), [1000 / (day + 1000), 1, 1000, 1000]);
+    assert.deepEqual(distances(DateTimeType, new Date(day), new Date(day)), [0, 0, 0, 0]);
+
+    const from = Date.UTC(2026, 0, 1);
+    const apart = (gap: number): number => distanceFor(DateTimeType)(new Date(from), new Date(from + gap));
+    assert.equal(apart(1), 1 / (day + 1));
+    assert.equal(apart(60_000), 60_000 / (day + 60_000));
+    assert.equal(apart(3_600_000), 0.04);
+    assert.equal(apart(day), 0.5);
+    assert.equal(apart(7 * day), 0.875);
+    assert.equal(apart(365 * day), 365 / 366);
+  });
+
+  test('has the same gap the same distance wherever in time two datetimes are', () => {
+    // Two days: across 1970, where a distance weighed against the epoch would
+    // have them 1 apart, in other years, and at each end of what a date holds
+    const gap = 2 * DISTANCE_DAY_MS;
+    const starts = [Date.UTC(1969, 11, 31), Date.UTC(1971, 5, 1), Date.UTC(2026, 0, 1), Date.UTC(2099, 11, 30), -8.64e15, 8.64e15 - gap];
+    for (const start of starts) {
+      const early = new Date(start);
+      assert.deepEqual(distances(DateTimeType, early, new Date(start + gap)), [2 / 3, 1, gap, gap], early.toISOString());
+    }
+  });
+
+  test('keeps datetimes under 1 apart however far, and no nearer by way of a third', () => {
+    const distance = distanceFor(DateTimeType);
+    const span = 2 * 8.64e15;
+    const furthest = distance(new Date(-8.64e15), new Date(8.64e15));
+    assert.equal(furthest, span / (DISTANCE_DAY_MS + span));
+    assert.ok(furthest < 1, `${furthest}`);
+
+    // From a millisecond to a century each side of one moment
+    const from = Date.UTC(2026, 0, 1);
+    const moments = [new Date(from)];
+    for (const gap of [1, 999, 60_000, 3_600_000, DISTANCE_DAY_MS, 7 * DISTANCE_DAY_MS, 365 * DISTANCE_DAY_MS, 36_500 * DISTANCE_DAY_MS]) {
+      moments.push(new Date(from - gap), new Date(from + gap));
+    }
+    for (const a of moments) {
+      for (const b of moments) {
+        for (const c of moments) {
+          assert.ok(distance(a, c) <= distance(a, b) + distance(b, c), `${a.toISOString()}, ${b.toISOString()}, ${c.toISOString()}`);
+        }
+      }
+    }
+  });
+
+  test('is a number for a date that holds no moment', () => {
+    // No runtime but this one can hold such a date, and East's own order has
+    // it level with every other; beside a part that differs it is 1 apart
+    const Dated = StructType({ at: DateTimeType, count: IntegerType });
+    const none = { at: new Date(NaN), count: 1n };
+    assert.deepEqual(distances(Dated, none, { at: new Date(0), count: 2n }), [(1 + 0.25) / 2, 1, Infinity, Infinity]);
+    assert.deepEqual(distances(Dated, none, { at: new Date(NaN), count: 2n }), [(0 + 0.25) / 2, 1, 1, 1]);
   });
 
   test('measures strings by the edits between them', () => {
