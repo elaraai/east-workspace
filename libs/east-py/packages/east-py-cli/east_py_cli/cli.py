@@ -194,8 +194,10 @@ def create_parser() -> argparse.ArgumentParser:
         help="Skip a rule by name (can be repeated)")
     lint_parser.add_argument(
         "--exclude", action="append", default=[], metavar="DIR",
-        help="A directory name to skip when walking (can be repeated; .venv, node_modules, "
-        "build, tests, … are always skipped)")
+        help="A directory not to walk: a name, for every directory called that, or the path "
+        "of one (can be repeated; .venv, node_modules, build, … are always skipped). A "
+        "directory named tests or test is walked, and held to the rules over python's own "
+        "handling of East values alone; name it here to skip it")
     lint_parser.add_argument(
         "--list-rules", action="store_true", help="List the rules and exit")
 
@@ -570,6 +572,10 @@ def cmd_lint(args: argparse.Namespace) -> int:
     a JSON record with ``--format json``. The exit code is 1 when there is
     any finding (a warning included — the gate is the same as ruff's), 0
     when the tree is clean, 2 for a usage error.
+
+    A test tree — what a walk finds under a directory named ``tests`` or
+    ``test`` — is held to the host value rules alone (``HOST_VALUE_RULES``);
+    a path given is diagnosed as given, by every rule.
     """
     import json
 

@@ -123,7 +123,10 @@ make test-file FILE=tests/conformance                    # IR round trip, ~1 min
     allowlist from `capture._allowed_global` — no hand lists — and a name
     imported from the standard library or an installed package is resolved
     (imported, fetched) and put to that same check; a user module's is the
-    build's to tell. Surfaces:
+    build's to tell. `HOST_VALUE_RULES` (`rules/__init__.py`) names the rules
+    over python's own handling of East values, TypeScript's `hostValueRules`:
+    a walk (`lint_paths`) holds a test tree to that set alone, and a new rule
+    of the kind is added to it. Surfaces:
     `east-py lint`, the flake8 plugin and `east-py lsp` (east-py-cli).
 11. **`east/query/`** — typed jq queries (#875; spec
     `libs/east/devdocs/QUERY.md`), each module the twin of its TypeScript
@@ -186,7 +189,8 @@ swaps (`EastStruct = CyEastStruct`) happen in `types/values`, so test with
 ## Type checking
 
 mypy runs gradually typed (`disallow_untyped_defs = false`) — East is
-dynamically typed at the boundary. See `pyproject.toml`.
+dynamically typed at the boundary. See `pyproject.toml`. It is part of the
+lib's `make lint`, and CI's (`Test east-py`).
 
 ## Tests
 
@@ -222,8 +226,13 @@ dynamically typed at the boundary. See `pyproject.toml`.
   an `ok.py` every rule leaves alone and a `bad.py` whose `# expect: <rule>`
   lines are exactly the diagnostics; "one message, two moments" builds the
   very source the rules read and pins the refusal's text against the
-  diagnostic's. `make lint` runs `east-py lint` over every package's East
-  bodies (CI too), so the rules never flag the library's own code.
+  diagnostic's. `make lint` in the lib runs `east-py lint packages scripts`
+  (CI too): every rule over the sources, so the rules never flag the
+  library's own code, and the host value rules over each test tree. The
+  corpus is the one directory that walk passes over (`[tool.east-py]` in the
+  lib's `pyproject.toml`). `tests/test_interop_enforcement.py` holds
+  `docs/conventions/EAST_PY_INTEROP.md` §8, the table of what enforces each
+  of that page's rules, to the rule registry and to the runtime's refusals.
 - **No clocks in CI.** A test that asserts on elapsed time is
   `@pytest.mark.perf` and runs only under `EAST_PERF=1` (`make bench`);
   `tests/conftest.py` skips it otherwise. CI pins the mechanism a timing

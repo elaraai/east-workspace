@@ -29,7 +29,7 @@ Run from the workspace root:
 | `make install` | `pnpm install` + `uv sync` (east-py) + `cmake` config (east-c). One-shot setup. |
 | `make build` | Build every TS package in topological order. |
 | `make test` | Run every TS test suite. |
-| `make lint` | Lint every package, and every plain-JavaScript file in the repo. |
+| `make lint` | Lint every package, and every plain-JavaScript and python file in the repo. |
 | `make services-up` | Start Docker services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin) for integration tests. |
 | `make services-down` | Stop the services. |
 | `make services-status` | Show service status. |
@@ -83,6 +83,29 @@ nothing added anywhere; what the config passes over (build output, the design
 system's export, the scaffolder's templates) it lists, each with why. CI runs
 it in `Lint tooling`, on any change to such a file.
 
+Python is east-py's, wherever it sits. `make lint` in `libs/east-py` runs
+four checks, each a target of its own:
+
+- `lint-headers`: the license headers of this lib's python.
+- `lint-ruff`: ruff over every python file in the checkout. A file under
+  `libs/east-py` reads that lib's configuration (a package's own where it has
+  one); the rest — the release scripts, docker's checks, a package's python
+  tests — read the root's `ruff.toml`, which is east-py's rule set. A new
+  python file anywhere is linted with nothing added; what it passes over
+  (the scaffolder's templates, a carried third-party reader) is listed in the
+  configuration that skips it, with why.
+- `lint-east`: the East rules, `east-py lint packages scripts`. Every rule
+  over the packages' sources, bench and scripts; the rules over python's own
+  handling of East values (`HOST_VALUE_RULES`) over each test tree. No path is
+  listed. `docs/conventions/EAST_PY_INTEROP.md` §8 says what each rule holds.
+- `typecheck`: mypy over each package's source, by the package's own
+  configuration. It says the same with the optional libraries installed and
+  without them.
+
+CI runs `lint-ruff` and `lint-headers` in `Lint Python`, on a change to any
+python file in the repo, and `lint-east` and `typecheck` in `Test east-py`,
+which has the lib built.
+
 Lib-specific extras (run `make help` in each):
 
 | Lib | Notable extras |
@@ -91,7 +114,7 @@ Lib-specific extras (run `make help` in each):
 | `libs/e3` | `make test-packages` and `make test-integration` (the two halves of `make test`), `make test-packages-core` and `make test-packages-rest` (e3-core's unit tests, or `SHARD=n`'s of CI's two shards split by recorded time, and every other package's), `make test-integration-shard SHARD=n` (one of the four integration shards CI runs side by side, split by recorded time, or of `SHARDS=n`; `make integration-shard-specs SHARD=n` prints its specs), `make e2e-stack` (the local stack the environment e2e installs), `make install-job` (the Windows job launcher) |
 | `libs/east-c` | `make unit` (ctest gates), `make test-east-c`, `make test-east-c-std`, `make test-east-c-datascience` (east-py-datascience's OR-Tools, XGBoost and neural-network suites over east-c-datascience's libraries; `make build EAST_C_DATASCIENCE=ON` after `make fetch-ortools fetch-libtorch`, the pinned prebuilt OR-Tools and libtorch), `make sync-datascience-deps` (update east-c-datascience's libtorch, XGBoost and OR-Tools pins and vendored archive from `libs/east-py/uv.lock`), `make stage-datascience` (the libraries as the npm package ships them), `make check-datascience-floor` (every staged file held to the glibc floor; passes for a build on the floor, AlmaLinux 9, as the release builds), `make leak-check-all` (ASan/LSan), `make fuzz` (clang's libFuzzer under ASan over what a patch unit reads — a segment, a patch's operations, a fence and a manifest — for `FUZZ_SECONDS`, 60 by default; needs clang), `make bench-cli` (the interpreter, emit-sink and paged-read benchmarks the CLI is profiled on) |
 | `libs/east-web` | `make test-compliance` (east-node-std's exported compliance suite over east-web-std, from `EAST_NODE_STD_IR`; `make test` exports it first) |
-| `libs/east-py` | `make typecheck` (mypy), `make check` (lint + typecheck + test), `make coverage`, `make test-conformance` (IR → python → IR round trip over the exported corpus + examples, #627); in `packages/east-py`, `make test-file FILE=…` (one test file, or any pytest arguments, against the exported corpora) |
+| `libs/east-py` | `make lint-headers`, `make lint-ruff`, `make lint-east` and `make typecheck` (the four python checks of `make lint`, above), `make check` (lint + test), `make coverage`, `make test-conformance` (IR → python → IR round trip over the exported corpus + examples, #627); in `packages/east-py`, `make test-file FILE=…` (one test file, or any pytest arguments, against the exported corpora) |
 | `libs/east-ui` | `make test-export` (east-ui's suites as IR, into `EAST_UI_TEST_IR`), `make design` (serve the design system's export, `app_design_system/`, on :5174), `make east-ui-examples-html-<key>` (per-example HTML snapshot), `make east-ui-examples-html-all`, `make build-js` (the JavaScript the tests run: the IR by tsc, the renderers with no type-check and no declarations; `build-js-ir` and `build-js-renderers` its two halves), `make build-checked` (every package a test or lint reads type-checked, beside the tests), `make check-apps` (over it, the showcase type-checked), `make build-showcase-js` (the showcase's bundle over `build-js`), `make test-group GROUP=components\|ir\|node\|showcase\|e3-components\|rest\|queries` (seven groups covering every package once, over what is built; e3 renderer Vitest takes `SHARD=n/count`, split by the times CI recorded; the CLI's query-equivalence spec takes `PART=k/n`), `make test-responsive` (the showcase's Playwright suite over the built showcase, exactly as CI runs it; `SHARD=n/total` runs one CI job's share, the tests split by the times CI recorded), `make proof-editing` (the editing core's proof: east-ui-components' harness past the budgets the tests run it at, some hours of a core's time, so no part of `make test`; `PART=orderings\|keys\|states-fields\|states-whole` runs one part; CI runs it, a part a job, for a pull request labelled `proof:editing`, nightly on main and by hand, and holds a pull request that changes what the harness loads to it: `.github/workflows/proof-editing.yml`), `make build-js-east-ui` (east-ui alone, compiled: what the proof reads of this lib's builds) |
 | `libs/east-plugin` | `make index` (regenerate the committed example index, `index.json`, from every lib's `*.examples.ts`), `make package` (build, bundle both hosts and assemble both agent plugins under `marketplace/`, a local marketplace for Claude Code and Codex, never committed; the release publishes them to npm, #1309). `libs/east-claude-plugin` and `libs/east-codex-plugin`: `make build` does the same for one host, `make test` runs that host's tests over its assembled plugin |
 

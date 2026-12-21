@@ -65,4 +65,19 @@ ALL_RULES: tuple[Rule, ...] = (
 
 RULES_BY_NAME: dict[str, Rule] = {rule.name: rule for rule in ALL_RULES}
 
-__all__ = ["ALL_RULES", "RULES_BY_NAME"]
+#: The rules over python's OWN handling of East values: a variant written as a
+#: dict, an Option built the long way round, a decoded variant ordered with
+#: ``<``. They read the code around a body as much as the body, and they are
+#: the rules a TEST tree is held to (``lint_paths``): a test that pins one of
+#: the build's refusals writes the refused body, so the rules that mirror a
+#: refusal stay off it, while a value handled by hand in a test is as wrong
+#: as one in the source. TypeScript's set of the same name
+#: (``hostValueRules``, ``@elaraai/east-diagnostics``) is held to its tests
+#: the same way. A new rule of this kind is added here.
+HOST_VALUE_RULES: tuple[str, ...] = (
+    "prefer-some-none",
+    "no-handrolled-variant",
+    "no-host-comparison-on-east-values",
+)
+
+__all__ = ["ALL_RULES", "HOST_VALUE_RULES", "RULES_BY_NAME"]

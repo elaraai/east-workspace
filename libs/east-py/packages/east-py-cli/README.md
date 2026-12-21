@@ -203,8 +203,20 @@ the same words, over every `.py` file that imports `east`:
 east-py lint src/                       # one `file:line:col: category [rule] message` per finding; exit 1 on any
 east-py lint src/ --format json         # the findings as records
 east-py lint src/ --disable no-deprecated-alias
+east-py lint . --exclude vendor --exclude tests/corpus   # a directory name, or the path of one
 east-py lint --list-rules               # EAS001 body-takes-block-first … EAS009 no-discarded-expression
 ```
+
+A walk holds a **test tree** — what sits under a directory named `tests` or
+`test` below the path given — to the rules over python's own handling of East
+values alone (`prefer-some-none`, `no-handrolled-variant`,
+`no-host-comparison-on-east-values`): a test that pins one of the build's
+refusals writes the refused body, and a variant written as a dict in a test is
+as wrong as one in the source. A path given is diagnosed as given, so
+`east-py lint tests/` and a single file run every rule; `--exclude tests`
+skips the tree. `[tool.east-py]` in `pyproject.toml` takes the same `exclude`
+(a name, or a path from the `pyproject.toml`'s directory) and a `disable`
+list.
 
 A line ending in `# noqa` (or `# noqa: EAS002`) is skipped, as under ruff.
 The same rules run inside flake8 once east-py-cli is installed (`flake8
