@@ -2035,8 +2035,8 @@ export type SheetGroupCheckContextOf<P extends StructType, F extends SheetLinesF
     half:     SheetHalfType;
     member:   SheetMemberType;
 }>;
-/** Either context an author function may take — a flat sheet's over `R`, or a grouped sheet's over the line `R`. */
-export type SheetAnyContextOf<R extends StructType, D extends EastType = any> = SheetContextOf<R, D> | StructType<{
+/** Either context an author function may take — a flat sheet's over `R`, or a grouped sheet's over the line `R` — its driver's row of the type given, or of any. */
+export type SheetAnyContextOf<R extends StructType, D extends EastType = EastType> = SheetContextOf<R, D> | StructType<{
     rowIndex: IntegerType;
     row: SheetDraftOf<R>;
     rows: ArrayTypeOf<SheetDraftOf<R>>;

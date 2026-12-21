@@ -87,7 +87,7 @@ export type PlanCollectionField<R extends EastType> = {
  */
 export type PlanItemsField<R extends EastType> = {
     [F in PlanCollectionField<R>]: PlanEntryFields<R>[F] extends DictType<DateTimeType, EastType> ? never
-        : PlanEntryFields<R>[F] extends DictType<any, StructType> ? F : never
+        : PlanEntryFields<R>[F] extends DictType<EastType, StructType> ? F : never
 }[PlanCollectionField<R>];
 
 /**
@@ -112,7 +112,7 @@ export type PlanValuesField<R extends EastType> = {
  */
 export type PlanChildField<R extends EastType> = {
     [F in PlanCollectionField<R>]: PlanEntryFields<R>[F] extends DictType<DateTimeType, EastType> ? never
-        : PlanEntryFields<R>[F] extends DictType<any, StructType | RecursiveType<any>> ? F : never
+        : PlanEntryFields<R>[F] extends DictType<EastType, StructType | RecursiveType<EastType>> ? F : never
 }[PlanCollectionField<R>];
 
 /**
@@ -124,7 +124,7 @@ export type PlanChildField<R extends EastType> = {
  */
 export type PlanTreeField<R extends EastType> = {
     [F in PlanCollectionField<R>]: PlanEntryFields<R>[F] extends DictType<DateTimeType, EastType> ? never
-        : PlanEntryFields<R>[F] extends DictType<any, R> ? F : never
+        : PlanEntryFields<R>[F] extends DictType<EastType, R> ? F : never
 }[PlanCollectionField<R>];
 
 /**
