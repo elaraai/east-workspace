@@ -13,6 +13,8 @@ import { eastRules } from "../src/rule.js";
 
 const projDir = join(process.cwd(), "test-fixtures", "proj");
 const rule = eastRules as unknown as Rule.RuleModule;
+// typescript-eslint types its parser for its own config helper, not eslint's
+const parser = tsParser as unknown as Linter.Parser;
 const linter = new Linter({ configType: "flat" });
 
 // Build one TS program for both fixtures up front — avoids parser global-cache
@@ -33,11 +35,7 @@ function lint(fixture: string, ruleConfig: unknown = "warn", text?: string) {
     code,
     {
       files: ["**/*.ts"],
-      languageOptions: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        parser: tsParser as any,
-        parserOptions: { programs: [tsProgram] },
-      },
+      languageOptions: { parser, parserOptions: { programs: [tsProgram] } },
       plugins: { east: { rules: { "east-rules": rule } } },
       rules: { "east/east-rules": ruleConfig as never },
     },
@@ -119,11 +117,7 @@ test("eslint-plugin-east: eslint's own fixer makes every automatic fix, over its
     overrideConfigFile: true,
     overrideConfig: [{
       files: ["**/*.ts"],
-      languageOptions: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        parser: tsParser as any,
-        parserOptions: { project: "./tsconfig.json", tsconfigRootDir: projDir },
-      },
+      languageOptions: { parser, parserOptions: { project: "./tsconfig.json", tsconfigRootDir: projDir } },
       plugins: { east: { rules: { "east-rules": rule } } },
       rules: { "east/east-rules": ["warn", { only: ["prefer-some-none"] }] },
     }],
