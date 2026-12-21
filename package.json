@@ -11,7 +11,7 @@
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
     "lint": "pnpm -r run lint && pnpm run lint:js",
-    "lint:js": "eslint \"**/*.{js,mjs,cjs}\"",
+    "lint:js": "eslint \"**/*.{js,mjs,cjs}\" \"libs/east-ui/scripts/**/*.{tsx,mts}\"",
     "test:export": "pnpm -r run test:export"
   },
   "devDependencies": {

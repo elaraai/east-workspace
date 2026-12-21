@@ -34,6 +34,7 @@ on:
       - 'libs/east-claude-plugin/**'
       - 'libs/east/src/codegen/**'
       - 'libs/east-py/packages/east-py/east/codegen/**'
+      - '.github/workflows/plugin-artifacts.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

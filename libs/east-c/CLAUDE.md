@@ -11,8 +11,9 @@ C port of the East language runtime. Four packages:
 ## Commands
 
 ```bash
-make build    # Build the runtime, std and the CLI
+make build    # Build the runtime, std and the CLI; a compiler warning fails it
 make build EAST_C_DATASCIENCE=ON  # … and east-c-datascience's libraries (after make fetch-ortools fetch-libtorch)
+make lint     # clang-format, East's rules for C and clang-tidy (builds nothing)
 make unit     # Run the ctest gates (no exported IR needed)
 make test     # Gates + both compliance suites
 make test-east-c-datascience  # The data-science suites (make -C libs/east-py test-export first)
@@ -24,6 +25,24 @@ make clean    # Remove build directory
 ```
 
 See `../../docs/conventions/MAKEFILE_TARGETS.md` for the full target list.
+
+## East values in C
+
+Read [`../../docs/conventions/EAST_C_INTEROP.md`](../../docs/conventions/EAST_C_INTEROP.md)
+before writing C or C++ that touches an East value. In short: compare with
+`east_value_equal` / `east_value_compare`; read and write a float's text with
+`east_strtod_c` / `east_fmt_double`; read a Set or Dict through
+`east_set_at` / `east_dict_key_at` / `east_dict_val_at`; leave a value's
+collector header to the core; size every write to its buffer (`snprintf`,
+never `sprintf` / `strcpy` / `strcat`); and write a check that must run as a
+counted failure, never an `assert` (the build is a Release build).
+
+Three things hold it. `make build` fails on a compiler warning in east-c's own
+sources (`EAST_C_WERROR`, on for `make build` and CI). `make lint` runs
+East's rules for C (`make lint-sources`: the rules in
+`../../scripts/lib/c-sources.mjs`, each with the files it allows) and
+clang-tidy's bug-finding checks (`make lint-tidy`: `.clang-tidy`). A finding is
+fixed where it is: there is no comment that silences either.
 
 ## Compliance tests
 

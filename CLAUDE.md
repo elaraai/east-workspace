@@ -219,6 +219,12 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
 - [`docs/conventions/EAST_PY_INTEROP.md`](docs/conventions/EAST_PY_INTEROP.md)
   — Python sibling: `compare_for`/`equal_for`, `variant()`/`some`/`none`, eager
   methods delegate to east-c, `coerce_to`/`assert_value_of` at the boundary.
+- [`docs/conventions/EAST_C_INTEROP.md`](docs/conventions/EAST_C_INTEROP.md)
+  — C sibling: `east_value_equal`/`east_value_compare`, a float's text
+  through `east_strtod_c`/`east_fmt_double`, a Set or Dict through its
+  functions, writes sized to their buffer, no `assert` — with what holds
+  each: the compiler (a warning fails `make build`), East's rules for C and
+  clang-tidy in `make lint`, the gates under ASan.
 - [`docs/conventions/EXAMPLES_AUTHORING.md`](docs/conventions/EXAMPLES_AUTHORING.md)
   — the `*.spec.ts` ↔ `*.examples.ts` pattern.
 - [`docs/conventions/PYTHON_OPTIONAL_DEPS.md`](docs/conventions/PYTHON_OPTIONAL_DEPS.md)
@@ -264,6 +270,13 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
   reuse map: each pattern of the design system and the shared part that
   draws it (`SliceEditPopover`, `Fields.specs` into `FieldForm`,
   `BannerView`, `BuilderFrame`, …). No dialogs and no command palette.
+- [`docs/conventions/PULL_REQUEST_CHECKS.md`](docs/conventions/PULL_REQUEST_CHECKS.md)
+  — the one status main requires, `all checks`: every workflow a pull
+  request's changed files start has run on its head commit and none failed,
+  so no lint, test or gate is optional and none runs for a change it is not
+  about; what "not started" means; and how a new check joins (a job of a
+  workflow whose `paths` name what it reads, the workflow named in
+  `pull-request-checks.yml`).
 
 ## Dependency management
 
@@ -306,5 +319,6 @@ duplicate it.
 - Per-lib CLAUDE.md has package-specific orientation; package-level
   CLAUDE.md is stub-or-detailed depending on whether unique guidance
   exists
-- GitHub Actions: per-lib test workflows with `paths` filters; single
+- GitHub Actions: per-lib test workflows with `paths` filters; one required
+  status over them all (`docs/conventions/PULL_REQUEST_CHECKS.md`); single
   publish workflow

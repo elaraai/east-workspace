@@ -1,0 +1,128 @@
+name: Lint coverage
+
+# Every code file is read by a lint.
+#
+# A lint holds only the files it reads: a file in a folder no config names, in
+# a package with no lint, or of a kind a config's patterns miss is read by
+# none, and its lint passes having never run on it. This asks each lint what
+# it reads — eslint by each package's config, ruff, East's rules for C — and
+# holds git's list of TypeScript, JavaScript, python, C and C++ files to the
+# answers: each is read by a lint, or sits under a folder
+# scripts/lib/lint-coverage.mjs lists with why. A listing nothing needs any
+# more fails it too.
+#
+# It lints nothing, so the check itself takes a second: the job is the
+# install, and the build of the East rules the lints' configs load.
+#
+# It runs for a change to a file of any language it holds, and to what decides
+# which files a lint reads: a package's scripts, a lint config, the workspace's
+# packages, ruff's config and version, and the check itself.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.mts"
+      - "**/*.cts"
+      - "**/*.js"
+      - "**/*.jsx"
+      - "**/*.mjs"
+      - "**/*.cjs"
+      - "**/*.py"
+      - "**/*.pyi"
+      - "**/*.c"
+      - "**/*.cc"
+      - "**/*.cpp"
+      - "**/*.h"
+      - "**/*.hh"
+      - "**/*.hpp"
+      - "**/package.json"
+      - "**/eslint.config.js"
+      - "eslint.config.mjs"
+      - "pnpm-workspace.yaml"
+      - "ruff.toml"
+      - "libs/east-py/pyproject.toml"
+      - "libs/east-py/packages/*/pyproject.toml"
+      - "libs/east-py/uv.lock"
+      - "scripts/check-lint-coverage.mjs"
+      - "scripts/lib/lint-coverage.mjs"
+      - "scripts/lib/c-sources.mjs"
+      - ".github/workflows/lint-coverage.yml"
+  # Every PR, whatever its base: a PR stacked on another PR's branch is
+  # checked as one into main is.
+  pull_request:
+    paths:
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.mts"
+      - "**/*.cts"
+      - "**/*.js"
+      - "**/*.jsx"
+      - "**/*.mjs"
+      - "**/*.cjs"
+      - "**/*.py"
+      - "**/*.pyi"
+      - "**/*.c"
+      - "**/*.cc"
+      - "**/*.cpp"
+      - "**/*.h"
+      - "**/*.hh"
+      - "**/*.hpp"
+      - "**/package.json"
+      - "**/eslint.config.js"
+      - "eslint.config.mjs"
+      - "pnpm-workspace.yaml"
+      - "ruff.toml"
+      - "libs/east-py/pyproject.toml"
+      - "libs/east-py/packages/*/pyproject.toml"
+      - "libs/east-py/uv.lock"
+      - "scripts/check-lint-coverage.mjs"
+      - "scripts/lib/lint-coverage.mjs"
+      - "scripts/lib/c-sources.mjs"
+      - ".github/workflows/lint-coverage.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Every code file is read by a lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      # ruff is asked which files it reads, at the version east-py's lock
+      # names. setup-uv 7.6 and later fetch uv from Astral's mirror, not
+      # GitHub's releases, whose downloads time out; its cache stays off, as
+      # in Lint Python.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: pnpm install
+
+      # Every lint config loads the East rules from eslint-plugin-east's dist.
+      # The plugin and every workspace package it depends on are built, in
+      # dependency order; nothing else is, since no file is linted.
+      - name: Build the East rules the lints' configs load
+        run: pnpm --filter "@elaraai/eslint-plugin-east..." run build
+
+      - name: Every code file is read by a lint
+        run: node scripts/check-lint-coverage.mjs

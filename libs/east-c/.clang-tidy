@@ -1,0 +1,65 @@
+# clang-tidy over east-c's own C sources: `make lint-tidy`, part of `make lint`
+# (docs/conventions/EAST_C_INTEROP.md).
+#
+# The checks are named one by one, never by a wildcard, so a newer clang-tidy
+# adds none by itself. Each is here because it finds a bug rather than a
+# style, and because east-c's sources hold it today: a finding is fixed where
+# it is, and no NOLINT comment passes one over. The compiler's own warnings
+# (clang-diagnostic-*) come with every run, and are errors here too.
+#
+# Not here, and why: the path-sensitive analyzer (clang-analyzer-*), which
+# reports what it cannot follow as readily as what is wrong; the checks whose
+# findings are a style (bugprone-branch-clone, misc-include-cleaner, …); and
+# two that find real faults the sources still have, listed in the convention
+# page (bugprone-suspicious-realloc-usage,
+# bugprone-unchecked-string-to-number-conversion).
+Checks: >-
+  -*,
+  bugprone-assert-side-effect,
+  bugprone-bad-signal-to-kill-thread,
+  bugprone-bool-pointer-implicit-conversion,
+  bugprone-casting-through-void,
+  bugprone-chained-comparison,
+  bugprone-float-loop-counter,
+  bugprone-inc-dec-in-conditions,
+  bugprone-incorrect-roundings,
+  bugprone-infinite-loop,
+  bugprone-integer-division,
+  bugprone-macro-repeated-side-effects,
+  bugprone-misplaced-operator-in-strlen-in-alloc,
+  bugprone-misplaced-pointer-arithmetic-in-alloc,
+  bugprone-misplaced-widening-cast,
+  bugprone-multiple-statement-macro,
+  bugprone-non-zero-enum-to-bool-conversion,
+  bugprone-posix-return,
+  bugprone-redundant-branch-condition,
+  bugprone-signal-handler,
+  bugprone-signed-char-misuse,
+  bugprone-sizeof-expression,
+  bugprone-spuriously-wake-up-functions,
+  bugprone-string-literal-with-embedded-nul,
+  bugprone-suspicious-enum-usage,
+  bugprone-suspicious-include,
+  bugprone-suspicious-memory-comparison,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-missing-comma,
+  bugprone-suspicious-semicolon,
+  bugprone-suspicious-string-compare,
+  bugprone-swapped-arguments,
+  bugprone-tagged-union-member-count,
+  bugprone-terminating-continue,
+  bugprone-too-small-loop-variable,
+  bugprone-unsafe-functions,
+  bugprone-unused-return-value,
+  misc-definitions-in-headers,
+  misc-header-include-cycle,
+  misc-misleading-bidirectional,
+  misc-misleading-identifier,
+  misc-misplaced-const,
+  misc-non-copyable-objects,
+  misc-redundant-expression,
+  misc-static-assert
+WarningsAsErrors: '*'
+# East's own headers, not the third-party ones a source includes.
+HeaderFilterRegex: '/libs/east-c/packages/'
+ExcludeHeaderFilterRegex: '/_deps/'
