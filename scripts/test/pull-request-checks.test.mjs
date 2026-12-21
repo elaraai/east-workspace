@@ -343,7 +343,8 @@ describe("this repository's workflows", () => {
     for (const name of ['Test east-c', 'Test east-py', 'Test e3', 'Test east-ui']) assert.ok(c.includes(name), `${name}: ${c.join(', ')}`);
     assert.ok(!c.includes('Test east-node'));
     const script = started(['scripts/east-py-constraints.py']);
-    assert.ok(script.includes('Test create') && script.includes('Release'), script.join(', '));
+    assert.ok(script.includes('Test create') && script.includes('Release') && script.includes('Lint Python'), script.join(', '));
     assert.ok(!script.includes('Test east'), script.join(', '));
+    assert.ok(!every.includes('Lint Python') && !c.includes('Lint Python'), 'a python file alone starts the python lint');
   });
 });
