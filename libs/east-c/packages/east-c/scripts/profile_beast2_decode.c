@@ -199,23 +199,13 @@ int main(int argc, char **argv)
     }
 
     int ir_mode = 0;
-    const char *phase = NULL; /* NULL=all, "decode", "compile", "execute" */
     int arg_idx = 1;
     while (arg_idx < argc && argv[arg_idx][0] == '-') {
-        if (strcmp(argv[arg_idx], "--ir") == 0) {
-            ir_mode = 1;
-            arg_idx++;
-        } else if (strcmp(argv[arg_idx], "--phase") == 0 && arg_idx + 1 < argc) {
-            phase = argv[++arg_idx];
-            arg_idx++;
-        } else {
-            arg_idx++;
-        }
+        if (strcmp(argv[arg_idx], "--ir") == 0) ir_mode = 1;
+        arg_idx++;
     }
     if (arg_idx >= argc) {
-        fprintf(stderr,
-                "Usage: %s [--ir] [--phase decode|compile|execute] <file.beast2> [iterations]\n",
-                argv[0]);
+        fprintf(stderr, "Usage: %s [--ir] <file.beast2> [iterations]\n", argv[0]);
         return 1;
     }
 
@@ -231,8 +221,13 @@ int main(int argc, char **argv)
     fseek(f, 0, SEEK_END);
     long fsize = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *data = malloc(fsize);
-    fread(data, 1, fsize, f);
+    uint8_t *data = fsize > 0 ? malloc((size_t)fsize) : NULL;
+    if (!data || fread(data, 1, (size_t)fsize, f) != (size_t)fsize) {
+        fprintf(stderr, "Cannot read %s\n", path);
+        free(data);
+        fclose(f);
+        return 1;
+    }
     fclose(f);
     fprintf(stderr, "File: %s (%ld bytes, %.2f MB)\n", path, fsize, fsize / 1048576.0);
     fprintf(stderr, "Mode: %s\n\n", ir_mode ? "IR (direct decode)" : "value (beast2_decode_auto)");

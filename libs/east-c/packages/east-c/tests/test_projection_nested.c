@@ -314,7 +314,7 @@ static void test_decode_agrees(void)
                     CHECK(ni->data.struct_.num_fields == 1, "decode: projected item has one field");
                     EastValue *wp = east_struct_get_field(wi, "price");
                     EastValue *np = east_struct_get_field(ni, "price");
-                    CHECK(wp && np && wp->data.float64 == np->data.float64,
+                    CHECK(wp && np && east_value_equal(wp, np),
                           "decode: row %zu item %zu price agrees", i, j);
                 }
             }

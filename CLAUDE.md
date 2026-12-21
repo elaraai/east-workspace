@@ -219,6 +219,12 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
 - [`docs/conventions/EAST_PY_INTEROP.md`](docs/conventions/EAST_PY_INTEROP.md)
   — Python sibling: `compare_for`/`equal_for`, `variant()`/`some`/`none`, eager
   methods delegate to east-c, `coerce_to`/`assert_value_of` at the boundary.
+- [`docs/conventions/EAST_C_INTEROP.md`](docs/conventions/EAST_C_INTEROP.md)
+  — C sibling: `east_value_equal`/`east_value_compare`, a float's text
+  through `east_strtod_c`/`east_fmt_double`, a Set or Dict through its
+  functions, writes sized to their buffer, no `assert` — with what holds
+  each: the compiler (a warning fails `make build`), East's rules for C and
+  clang-tidy in `make lint`, the gates under ASan.
 - [`docs/conventions/EXAMPLES_AUTHORING.md`](docs/conventions/EXAMPLES_AUTHORING.md)
   — the `*.spec.ts` ↔ `*.examples.ts` pattern.
 - [`docs/conventions/PYTHON_OPTIONAL_DEPS.md`](docs/conventions/PYTHON_OPTIONAL_DEPS.md)

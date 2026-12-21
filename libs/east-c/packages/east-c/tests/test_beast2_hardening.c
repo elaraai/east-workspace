@@ -429,7 +429,7 @@ static void v5_gate(void)
         } else {
             char *hex = malloc(v4->len * 2 + 1);
             for (size_t i = 0; i < v4->len; i++)
-                sprintf(hex + 2 * i, "%02x", v4->data[i]);
+                snprintf(hex + 2 * i, 3, "%02x", v4->data[i]);
             hex[v4->len * 2] = '\0';
             if (strcmp(hex, TS_V4_HEX) != 0) {
                 printf("FAIL: encode_v4 bytes differ from the TS reference\n"
@@ -818,7 +818,7 @@ static char *type_section_hex(const ByteBuffer *b)
     if (offset > b->len) return NULL;
     char *hex = malloc((offset - 8) * 2 + 1);
     for (size_t i = 8; i < offset; i++)
-        sprintf(hex + 2 * (i - 8), "%02x", b->data[i]);
+        snprintf(hex + 2 * (i - 8), 3, "%02x", b->data[i]);
     hex[(offset - 8) * 2] = '\0';
     return hex;
 }
