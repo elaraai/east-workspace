@@ -1,10 +1,10 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1515,
-    "totalFiles": 264,
+    "totalEntries": 1525,
+    "totalFiles": 265,
     "packages": {
-      "east": 595,
+      "east": 605,
       "east-node-std": 60,
       "east-node-io": 63,
       "east-py-datascience": 79,
@@ -9502,6 +9502,378 @@
         "FloatAdd",
         "Greater",
         "IntegerSubtract"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceNormalized",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "How far apart two values of one type are, from 0 to 1, with East.distance",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "normalized",
+        "difference",
+        "compare",
+        "how different",
+        "struct"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"sku\",\"type\":{\"type\":\"String\",\"value\":null}},{\"name\":\"quantity\",\"type\":{\"type\":\"Integer\",\"value\":null}},{\"name\":\"price\",\"type\":{\"type\":\"Float\",\"value\":null}},{\"name\":\"shipped\",\"type\":{\"type\":\"Boolean\",\"value\":null}}]},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"4#variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"sku\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"A-1\"}}}},{\"name\":\"quantity\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":9.5}}}},{\"name\":\"shipped\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Boolean\",\"value\":false}}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"sku\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"A-1\"}}}},{\"name\":\"quantity\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":9.5}}}},{\"name\":\"shipped\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Boolean\",\"value\":false}}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"5#0/Let/variable/Variable/type/Struct\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, BooleanType, IntegerType, FloatType, StringType, StructType } from \"@elaraai/east\";\n\nexport const distanceNormalized = East.function([], FloatType, ($) => {\n  const before = $.const(\n    { sku: \"A-1\", quantity: 1n, price: 9.5, shipped: false },\n    StructType({ sku: StringType, quantity: IntegerType, price: FloatType, shipped: BooleanType }),\n  );\n  const after = $.const(\n    { sku: \"A-1\", quantity: 2n, price: 9.5, shipped: false },\n    StructType({ sku: StringType, quantity: IntegerType, price: FloatType, shipped: BooleanType }),\n  );\n  return East.distance(before, after, variant(\"normalized\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, BooleanType, IntegerType, FloatType, StringType, StructType, VariantType\n\n@East.function([], FloatType)\ndef distanceNormalized(b):\n    before = b.const(\n        {'sku': 'A-1', 'quantity': 1, 'price': 9.5, 'shipped': False},\n        StructType([\n            ('sku', StringType),\n            ('quantity', IntegerType),\n            ('price', FloatType),\n            ('shipped', BooleanType),\n        ]),\n    )\n    after = b.const(\n        {'sku': 'A-1', 'quantity': 2, 'price': 9.5, 'shipped': False},\n        StructType([\n            ('sku', StringType),\n            ('quantity', IntegerType),\n            ('price', FloatType),\n            ('shipped', BooleanType),\n        ]),\n    )\n    return East.distance(\n        StructType([\n            ('sku', StringType),\n            ('quantity', IntegerType),\n            ('price', FloatType),\n            ('shipped', BooleanType),\n        ]),\n        before,\n        after,\n        East.value(\n            variant('normalized', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "0.0625",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceSimilarity",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "A similarity score from 0 to 1: one less the normalized distance",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "similarity",
+        "similar",
+        "score",
+        "fuzzy",
+        "match",
+        "normalized"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"sku\",\"type\":{\"type\":\"String\",\"value\":null}},{\"name\":\"quantity\",\"type\":{\"type\":\"Integer\",\"value\":null}},{\"name\":\"price\",\"type\":{\"type\":\"Float\",\"value\":null}},{\"name\":\"shipped\",\"type\":{\"type\":\"Boolean\",\"value\":null}}]},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"4#variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"sku\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"A-1\"}}}},{\"name\":\"quantity\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":9.5}}}},{\"name\":\"shipped\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Boolean\",\"value\":false}}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"sku\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"A-1\"}}}},{\"name\":\"quantity\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}}},{\"name\":\"price\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":9.5}}}},{\"name\":\"shipped\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Boolean\",\"value\":false}}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"FloatSubtract\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"8#0/Let/variable/Variable/type/Struct\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"10#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"10#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, BooleanType, IntegerType, FloatType, StringType, StructType } from \"@elaraai/east\";\n\nexport const distanceSimilarity = East.function([], FloatType, ($) => {\n  const before = $.const(\n    { sku: \"A-1\", quantity: 1n, price: 9.5, shipped: false },\n    StructType({ sku: StringType, quantity: IntegerType, price: FloatType, shipped: BooleanType }),\n  );\n  const after = $.const(\n    { sku: \"A-1\", quantity: 2n, price: 9.5, shipped: false },\n    StructType({ sku: StringType, quantity: IntegerType, price: FloatType, shipped: BooleanType }),\n  );\n  return East.value(1).subtract(East.distance(before, after, variant(\"normalized\", null)));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, BooleanType, IntegerType, FloatType, StringType, StructType, VariantType\n\n@East.function([], FloatType)\ndef distanceSimilarity(b):\n    before = b.const(\n        {'sku': 'A-1', 'quantity': 1, 'price': 9.5, 'shipped': False},\n        StructType([\n            ('sku', StringType),\n            ('quantity', IntegerType),\n            ('price', FloatType),\n            ('shipped', BooleanType),\n        ]),\n    )\n    after = b.const(\n        {'sku': 'A-1', 'quantity': 2, 'price': 9.5, 'shipped': False},\n        StructType([\n            ('sku', StringType),\n            ('quantity', IntegerType),\n            ('price', FloatType),\n            ('shipped', BooleanType),\n        ]),\n    )\n    return (\n        East.value(1.0, FloatType)\n        - East.distance(\n            StructType([\n                ('sku', StringType),\n                ('quantity', IntegerType),\n                ('price', FloatType),\n                ('shipped', BooleanType),\n            ]),\n            before,\n            after,\n            East.value(\n                variant('normalized', east_null),\n                VariantType([\n                    ('l1', NullType),\n                    ('l2', NullType),\n                    ('max', NullType),\n                    ('normalized', NullType),\n                ]),\n            ),\n        )\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "0.9375",
+      "builtins": [
+        "Distance",
+        "FloatSubtract"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceString",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "The normalized distance of two strings: the fewest edits over the longer's length",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "string",
+        "edit distance",
+        "levenshtein",
+        "typo",
+        "fuzzy",
+        "normalized"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"typed\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"flaw\"}}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"meant\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"lawn\"}}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"String\",\"value\":null}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"typed\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"meant\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, FloatType } from \"@elaraai/east\";\n\nexport const distanceString = East.function([], FloatType, ($) => {\n  const typed = $.const(\"flaw\");\n  const meant = $.const(\"lawn\");\n  return East.distance(typed, meant, variant(\"normalized\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, FloatType, StringType, VariantType\n\n@East.function([], FloatType)\ndef distanceString(b):\n    typed = b.const('flaw')\n    meant = b.const('lawn')\n    return East.distance(\n        StringType,\n        typed,\n        meant,\n        East.value(\n            variant('normalized', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "0.5",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceArray",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "An element put in at the front of an array counts once, not once for every element after it",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "array",
+        "aligned",
+        "inserted",
+        "edit distance",
+        "normalized"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"3\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"4\"}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"0\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"3\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"4\"}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, IntegerType, FloatType, ArrayType } from \"@elaraai/east\";\n\nexport const distanceArray = East.function([], FloatType, ($) => {\n  const before = $.const([1n, 2n, 3n, 4n], ArrayType(IntegerType));\n  const after = $.const([0n, 1n, 2n, 3n, 4n], ArrayType(IntegerType));\n  return East.distance(before, after, variant(\"normalized\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, IntegerType, FloatType, ArrayType, VariantType\n\n@East.function([], FloatType)\ndef distanceArray(b):\n    before = b.const([1, 2, 3, 4], ArrayType(IntegerType))\n    after = b.const([0, 1, 2, 3, 4], ArrayType(IntegerType))\n    return East.distance(\n        ArrayType(IntegerType),\n        before,\n        after,\n        East.value(\n            variant('normalized', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "0.2",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceSet",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "The normalized distance of two sets: the keys in one only over the keys in either",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "set",
+        "jaccard",
+        "overlap",
+        "normalized"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewSet\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"3\"}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewSet\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"2\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"3\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"4\"}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Set\",\"value\":{\"type\":\"Integer\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, IntegerType, FloatType, SetType } from \"@elaraai/east\";\n\nexport const distanceSet = East.function([], FloatType, ($) => {\n  const before = $.const(new Set([1n, 2n, 3n]), SetType(IntegerType));\n  const after = $.const(new Set([2n, 3n, 4n]), SetType(IntegerType));\n  return East.distance(before, after, variant(\"normalized\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, IntegerType, FloatType, SetType, VariantType\n\n@East.function([], FloatType)\ndef distanceSet(b):\n    before = b.const(East.new_set(IntegerType, [1, 2, 3]))\n    after = b.const(East.new_set(IntegerType, [2, 3, 4]))\n    return East.distance(\n        SetType(IntegerType),\n        before,\n        after,\n        East.value(\n            variant('normalized', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "0.5",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceVariant",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - how far apart two values are, from 0 to 1",
+      "test": "Two variants of different cases are 1 apart, whatever they hold",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "variant",
+        "case",
+        "tag",
+        "normalized"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"circle\",\"type\":{\"type\":\"Float\",\"value\":null}},{\"name\":\"square\",\"type\":{\"type\":\"Float\",\"value\":null}}]},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"4#variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"case\":\"circle\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}}}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"case\":\"square\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}}}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Variant\",\"value\":{\"$ref\":\"5#0/Let/variable/Variable/type/Variant\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Variant\"}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"normalized\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, FloatType, VariantType } from \"@elaraai/east\";\n\nexport const distanceVariant = East.function([], FloatType, ($) => {\n  const before = $.const(\n    variant(\"circle\", 2),\n    VariantType({ circle: FloatType, square: FloatType }),\n  );\n  const after = $.const(\n    variant(\"square\", 2),\n    VariantType({ circle: FloatType, square: FloatType }),\n  );\n  return East.distance(before, after, variant(\"normalized\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, FloatType, VariantType\n\n@East.function([], FloatType)\ndef distanceVariant(b):\n    before = b.const(\n        variant('circle', 2.0),\n        VariantType([('circle', FloatType), ('square', FloatType)]),\n    )\n    after = b.const(\n        variant('square', 2.0),\n        VariantType([('circle', FloatType), ('square', FloatType)]),\n    )\n    return East.distance(\n        VariantType([('circle', FloatType), ('square', FloatType)]),\n        before,\n        after,\n        East.value(\n            variant('normalized', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "1",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceMax",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - the other measures",
+      "test": "Equal to a tolerance, whatever the values hold: the max measure is the largest difference of any one part",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "max",
+        "tolerance",
+        "approximately equal",
+        "close",
+        "epsilon",
+        "float"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Boolean\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"expected\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":3}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"computed\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":3.0000000001}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"LessEqual\",\"type_parameters\":[{\"type\":\"Float\",\"value\":null}],\"arguments\":[{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"expected\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"computed\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"max\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1e-9}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, BooleanType, FloatType, ArrayType } from \"@elaraai/east\";\n\nexport const distanceMax = East.function([], BooleanType, ($) => {\n  const expected = $.const([1, 2, 3], ArrayType(FloatType));\n  const computed = $.const([1, 2, 3.0000000001], ArrayType(FloatType));\n  return East.lessEqual(East.distance(expected, computed, variant(\"max\", null)), 1e-9);\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, BooleanType, FloatType, ArrayType, VariantType\n\n@East.function([], BooleanType)\ndef distanceMax(b):\n    expected = b.const([1.0, 2.0, 3.0], ArrayType(FloatType))\n    computed = b.const([1.0, 2.0, 3.0000000001], ArrayType(FloatType))\n    return (\n        East.distance(\n            ArrayType(FloatType),\n            expected,\n            computed,\n            East.value(\n                variant('max', east_null),\n                VariantType([\n                    ('l1', NullType),\n                    ('l2', NullType),\n                    ('max', NullType),\n                    ('normalized', NullType),\n                ]),\n            ),\n        )\n        <= 1e-09\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "BooleanType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "true",
+      "builtins": [
+        "Distance",
+        "LessEqual"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceL1",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - the other measures",
+      "test": "The l1 measure: the sum of the differences, as they are",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "l1",
+        "manhattan",
+        "sum",
+        "absolute difference"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1.5}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":4}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"NewArray\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"values\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":1}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":2}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":6}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"Float\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"l1\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, FloatType, ArrayType } from \"@elaraai/east\";\n\nexport const distanceL1 = East.function([], FloatType, ($) => {\n  const before = $.const([1.5, 2, 4], ArrayType(FloatType));\n  const after = $.const([1, 2, 6], ArrayType(FloatType));\n  return East.distance(before, after, variant(\"l1\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, FloatType, ArrayType, VariantType\n\n@East.function([], FloatType)\ndef distanceL1(b):\n    before = b.const([1.5, 2.0, 4.0], ArrayType(FloatType))\n    after = b.const([1.0, 2.0, 6.0], ArrayType(FloatType))\n    return East.distance(\n        ArrayType(FloatType),\n        before,\n        after,\n        East.value(\n            variant('l1', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "2.5",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceL2",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - the other measures",
+      "test": "The l2 measure: the root of the sum of the differences' squares",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "l2",
+        "euclidean",
+        "root",
+        "squares"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"x\",\"type\":{\"type\":\"Float\",\"value\":null}},{\"name\":\"y\",\"type\":{\"type\":\"Float\",\"value\":null}}]},\"loc_id\":\"0\",\"name\":\"from\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"4#variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"x\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":0}}}},{\"name\":\"y\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":0}}}}]}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"to\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Struct\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"fields\":[{\"name\":\"x\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":3}}}},{\"name\":\"y\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Float\",\"value\":4}}}}]}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"5#0/Let/variable/Variable/type/Struct\"}}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"from\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"7#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"to\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variant\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]},\"loc_id\":\"0\",\"case\":\"l2\",\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Null\",\"value\":null}}}}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, variant, FloatType, StructType } from \"@elaraai/east\";\n\nexport const distanceL2 = East.function([], FloatType, ($) => {\n  const from = $.const({ x: 0, y: 0 }, StructType({ x: FloatType, y: FloatType }));\n  const to = $.const({ x: 3, y: 4 }, StructType({ x: FloatType, y: FloatType }));\n  return East.distance(from, to, variant(\"l2\", null));\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, variant, east_null, NullType, FloatType, StructType, VariantType\n\n@East.function([], FloatType)\ndef distanceL2(b):\n    v_0 = b.const({'x': 0.0, 'y': 0.0}, StructType([('x', FloatType), ('y', FloatType)]))\n    to = b.const({'x': 3.0, 'y': 4.0}, StructType([('x', FloatType), ('y', FloatType)]))\n    return East.distance(\n        StructType([('x', FloatType), ('y', FloatType)]),\n        v_0,\n        to,\n        East.value(\n            variant('l2', east_null),\n            VariantType([\n                ('l1', NullType),\n                ('l2', NullType),\n                ('max', NullType),\n                ('normalized', NullType),\n            ]),\n        ),\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[]",
+      "returns": "5",
+      "builtins": [
+        "Distance"
+      ]
+    },
+    {
+      "id": "east:distance.examples.ts:distanceMeasureInput",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/distance.examples.ts",
+      "suite": "East.distance - the other measures",
+      "test": "The measure is a value of DistanceMeasureType: a function can take it as an input",
+      "keywords": [
+        "distance",
+        "East.distance",
+        "DistanceMeasureType",
+        "measure",
+        "parameter",
+        "variant"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DistanceMeasureType, FloatType, IntegerType, SetType, StringType, StructType, VariantType, SortedSet, variant, example } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"Variant\",\"value\":[{\"name\":\"l1\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"l2\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"max\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"normalized\",\"type\":{\"type\":\"Null\",\"value\":null}}]}],\"output\":{\"type\":\"Float\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"5#type/Function/inputs/0/Variant\"}},\"loc_id\":\"0\",\"name\":\"measure\",\"mutable\":false,\"captured\":false}}],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"10\"}}}}},{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"4\"}}}}},{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Float\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"Distance\",\"type_parameters\":[{\"type\":\"Integer\",\"value\":null}],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"before\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"after\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Variant\",\"value\":{\"$ref\":\"10#type/Function/inputs/0/Variant\"}},\"loc_id\":\"0\",\"name\":\"measure\",\"mutable\":false,\"captured\":false}}]}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, NullType, FloatType, VariantType } from \"@elaraai/east\";\n\nexport const distanceMeasureInput = East.function(\n  [VariantType({ l1: NullType, l2: NullType, max: NullType, normalized: NullType })],\n  FloatType,\n  ($, measure) => {\n    const before = $.const(10n);\n    const after = $.const(4n);\n    return East.distance(before, after, measure);\n  },\n);\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, NullType, IntegerType, FloatType, VariantType\n\n@East.function(\n    [\n        VariantType([\n            ('l1', NullType),\n            ('l2', NullType),\n            ('max', NullType),\n            ('normalized', NullType),\n        ]),\n    ],\n    FloatType,\n)\ndef distanceMeasureInput(b, measure):\n    before = b.const(10)\n    after = b.const(4)\n    return East.distance(IntegerType, before, after, measure)\n",
+      "signature": {
+        "inputs": [
+          "VariantType({ l1: NullType, l2: NullType, max: NullType, normalized: NullType })"
+        ],
+        "output": "FloatType",
+        "async": false
+      },
+      "inputs": "[{\"type\":\"l1\",\"value\":null}]",
+      "returns": "6",
+      "builtins": [
+        "Distance"
       ]
     },
     {

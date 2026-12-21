@@ -5,6 +5,7 @@
 import { ArrayType, BlobType, BooleanType, DateTimeType, DictType, type EastType, FloatType, FunctionType, IntegerType, NullType, RefType, SetType, StringType, StructType, VariantType, VectorType, MatrixType, assignTypeId } from "./types.js";
 import { DateTimeFormatTokenType } from "./datetime_format/types.js";
 import { QueryCallType } from "./query/types.js";
+import { DistanceMeasureType } from "./distance.js";
 
 /** @internal */
 export type BuiltinType = {
@@ -14,7 +15,7 @@ export type BuiltinType = {
 }
 
 /** @internal */
-export type BuiltinName = "Is" | "Equal" | "NotEqual" | "Less" | "LessEqual" | "Greater" | "GreaterEqual"
+export type BuiltinName = "Is" | "Equal" | "NotEqual" | "Less" | "LessEqual" | "Greater" | "GreaterEqual" | "Distance"
   | "Diff" | "ApplyPatch" | "ComposePatch" | "InvertPatch"
   | "BooleanNot" | "BooleanOr" | "BooleanAnd" | "BooleanXor"
   | "IntegerToFloat" | "IntegerNegate" | "IntegerAdd" | "IntegerSubtract" | "IntegerMultiply" | "IntegerDivide" | "IntegerRemainder" | "IntegerPow" | "IntegerAbs" | "IntegerSign" | "IntegerLog"
@@ -72,6 +73,12 @@ export const Builtins: Record<BuiltinName, BuiltinType> = {
     type_parameters: ["T"],
     inputs: ["T", "T"] as const,
     output: BooleanType,
+  },
+  // How far apart two values of T are (#2029), by the measure given: `distanceFor`.
+  Distance: {
+    type_parameters: ["T"],
+    inputs: ["T", "T", DistanceMeasureType] as const,
+    output: FloatType,
   },
   // Patch operations - P is the computed PatchType passed from expression building
   // We use two type parameters because the patch type structure varies based on T

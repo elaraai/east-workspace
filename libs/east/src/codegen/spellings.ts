@@ -176,6 +176,7 @@ export const SPELLINGS: Record<string, Spelling> = {
   DictUnionInPlace: { template: "{0}.unionInPlace({1}, {2})", callbacks: [2] },
   DictUpdate: { template: "{0}.update({1}, {2})" },
   Diff: { template: "East.diff({0}, {1})", exprs: [1] },
+  Distance: { template: "East.distance({0}, {1}, {2})" },
   Equal: { template: "East.equal({0}, {1})" },
   FloatAbs: { template: "{0}.abs()" },
   FloatAdd: { template: "{0}.add({1})" },

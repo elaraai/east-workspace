@@ -6,7 +6,7 @@
 import { type AST, type IfElseAST, type Label, type TryCatchAST, type VariableAST } from "../ast.js";
 import { ensure_source_map, get_current_source_map, get_location, get_location_id, printLocations } from "../location.js";
 import { bindingNameAt, parameterNames } from "../naming.js";
-import { type EastType, FunctionType, isSubtype, NullType, printType, isTypeEqual, StringType, NeverType, VariantType, BooleanType, TypeUnion, IntegerType, StructType, ArrayType, type ValueTypeOf, AsyncFunctionType, type RefType, type SetType, type DictType, type RecursiveType, type RecursiveTypeMarker, assignTypeId } from "../types.js";
+import { type EastType, FloatType, FunctionType, isSubtype, NullType, printType, isTypeEqual, StringType, NeverType, VariantType, BooleanType, TypeUnion, IntegerType, StructType, ArrayType, type ValueTypeOf, AsyncFunctionType, type RefType, type SetType, type DictType, type RecursiveType, type RecursiveTypeMarker, assignTypeId } from "../types.js";
 import { typeMismatchError } from "../type_diff.js";
 
 import type { ExprType, SubtypeExprOrValue, TypeOf } from "./types.js";
@@ -29,7 +29,8 @@ import { type CallableFunctionExpr, createFunctionExpr, FunctionExpr } from "./f
 import { astUnderCurrentSourceMap, valueOrExprToAst, valueOrExprToAstTyped } from "./ast.js";
 import type { PlatformFunction } from "../platform.js";
 import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
-import { isVariant } from "../containers/variant.js";
+import { isVariant, variant } from "../containers/variant.js";
+import { DistanceMeasureType } from "../distance.js";
 import { RefExpr } from "./ref.js";
 import { AsyncFunctionExpr, createAsyncFunctionExpr, type CallableAsyncFunctionExpr } from "./asyncfunction.js";
 import { PatchType, type PatchTypeOf } from "../patch/index.js";
@@ -1011,6 +1012,50 @@ export function is<T>(left: Expr<T>, right: SubtypeExprOrValue<NoInfer<T>>): Boo
     type_parameters: [Expr.type(left) as EastType],
     arguments: [Expr.ast(left), rightAst],
   }) as BooleanExpr;
+}
+
+/**
+ * How far apart two values of one type are, as a float that is never negative
+ * and never NaN — the `Distance` builtin, which every runtime computes to the
+ * same float. The python twin is `East.distance`.
+ *
+ * @remarks
+ * Two values that {@link equal} finds equal are at distance 0, and the
+ * distance from `left` to `right` is the one from `right` to `left`. The
+ * measure sets what a value's parts come to: `normalized` (from 0 to 1, so
+ * `1 - distance` is a similarity), `max` (the largest difference of any one
+ * part, for a comparison to a tolerance), `l1` or `l2`. `distanceFor` is the
+ * same function over decoded values, and says what each type comes to.
+ *
+ * @param left - The first value
+ * @param right - The second, a value or expression of the first's type
+ * @param measure - A `DistanceMeasureType`, `normalized` when not given
+ * @returns The distance, as a Float expression
+ *
+ * @example
+ * ```ts
+ * const Order = StructType({ sku: StringType, quantity: IntegerType, price: FloatType });
+ * const similarity = East.function([Order, Order], FloatType, ($, a, b) => {
+ *   $.return(East.value(1.0).subtract(East.distance(a, b)));
+ * });
+ * const sameWithin = East.function([Order, Order], BooleanType, ($, a, b) => {
+ *   $.return(East.lessEqual(East.distance(a, b, variant("max", null)), 1e-9));
+ * });
+ * const compiled = East.compile(similarity, []);
+ * compiled({ sku: "A-1", quantity: 2n, price: 9.5 }, { sku: "A-1", quantity: 3n, price: 9.5 });  // 0.9444…
+ * ```
+ */
+export function distance<T>(left: Expr<T>, right: SubtypeExprOrValue<NoInfer<T>>, measure: SubtypeExprOrValue<typeof DistanceMeasureType> = variant("normalized", null)): FloatExpr {
+  const rightAst = valueOrExprToAstTyped(right, Expr.type(left) as any);
+  const measureAst = valueOrExprToAstTyped(measure, DistanceMeasureType);
+  return fromAst({
+    ast_type: "Builtin",
+    type: FloatType,
+    loc_id: get_location_id(),
+    builtin: "Distance",
+    type_parameters: [Expr.type(left) as EastType],
+    arguments: [Expr.ast(left), rightAst, measureAst],
+  }) as FloatExpr;
 }
 
 /**

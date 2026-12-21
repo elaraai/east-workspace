@@ -13,6 +13,7 @@ takes the type and returns a function (`compareFor(T)(a, b)`).
 | `compareFor(T)(a, b): -1 \| 0 \| 1` | East's total order — the order sets, dicts and `.sort()` use (NaN last) |
 | `equalFor(T)`, `notEqualFor(T)`, `lessFor(T)`, `lessEqualFor(T)`, `greaterFor(T)`, `greaterEqualFor(T)` | The comparisons as East defines them: by value, NaN equal to itself and −0 apart from 0, variants by case name. Never `===`, `<` or a comparator of your own |
 | `isFor(T)(a, b)` | East's `Is`: value for immutable types, identity for mutable containers — but two frozen collections by value, and a `Ref` always by identity |
+| `distanceFor(T, measure?)(a, b): number` | How far apart two values are: never negative, never NaN, 0 for two values `equalFor` finds equal, the same both ways, and the float every runtime's `East.distance` gives. `measure` is a `variant(name, null)` of `DistanceMeasureType`: `normalized` (the default: from 0 to 1, so `1 - d` is a similarity), `max` (the largest difference of any one part: `distanceFor(T, variant("max", null))(a, b) <= 1e-9` is equality to a tolerance, whatever the values hold), `l1` (the sum) or `l2` (the root of the sum of squares). Never a walk of your own over a value or its patch |
 | `new SortedMap(entries?, compareFor(K))` · `new SortedSet(values?, compareFor(K))` | `Map` / `Set` in East order — what decoders return |
 | **Types** |
 | `isValueOf(value, T)` | Whether a TypeScript value is a value of `T` |
