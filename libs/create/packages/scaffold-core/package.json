@@ -11,7 +11,9 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test \"dist/**/*.spec.js\""
+    "test": "node --test \"dist/**/*.spec.js\"",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
   },
   "license": "AGPL-3.0-or-later",
   "devDependencies": {

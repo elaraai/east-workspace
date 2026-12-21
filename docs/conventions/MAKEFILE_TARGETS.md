@@ -29,7 +29,7 @@ Run from the workspace root:
 | `make install` | `pnpm install` + `uv sync` (east-py) + `cmake` config (east-c). One-shot setup. |
 | `make build` | Build every TS package in topological order. |
 | `make test` | Run every TS test suite. |
-| `make lint` | Lint every package. |
+| `make lint` | Lint every package, and the release scripts under `scripts/`. |
 | `make services-up` | Start Docker services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin) for integration tests. |
 | `make services-down` | Stop the services. |
 | `make services-status` | Show service status. |
@@ -59,11 +59,20 @@ dependencies. What a lib does beyond its packages' scripts — east-web's
 compliance run, say — is its Makefile's.
 
 A lib whose packages lint with the East rules (`east/east-rules`: e3,
-east-ui, east-node, east-web, and east-py for east-py-datascience's
-TypeScript) builds them at the start of its `make lint`: east-diagnostics,
-then eslint-plugin-east, which loads them from its dist. A rule changed in the
-checkout is the rule linted with, and a fresh checkout needs no step of its
-own for them.
+east-ui, east-node, east-web, east-py for east-py-datascience's
+TypeScript, and the tooling libs below) builds them at the start of its
+`make lint`: east-diagnostics, then eslint-plugin-east, which loads them from
+its dist. A rule changed in the checkout is the rule linted with, and a fresh
+checkout needs no step of its own for them.
+
+The tooling libs have no lint config of their own: east-diagnostics,
+eslint-plugin-east, tsserver-plugin-east, east-plugin, east-claude-plugin,
+east-codex-plugin and create. Each package's `lint` script is `eslint .`,
+which finds the root's `eslint.config.mjs` from the package's folder and
+lints that folder alone. The same config holds the rules for the release
+scripts under `scripts/`, which the root's `lint:scripts` lints, and its dev
+dependencies are the root `package.json`'s. A new tooling package, or a new
+folder of scripts at the root, is added to that config's lists.
 
 Lib-specific extras (run `make help` in each):
 

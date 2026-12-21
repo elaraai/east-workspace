@@ -40,7 +40,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Expr, IRType, toJSONFor, toEastTypeValue, toSource, typeSource } from "@elaraai/east";
+import {
+    Expr, IRType, toJSONFor, toEastTypeValue, toSource, typeSource, walkIR,
+    type AsyncFunctionType, type EastType, type ExampleDef, type FunctionType, type IR,
+} from "@elaraai/east";
 import { parseExamplesFile, type ParsedExample } from "./examples-file.js";
 import { argument } from "../lib/args.js";
 
@@ -171,37 +174,34 @@ function zeroLocations(value: unknown): unknown {
     return value;
 }
 
-/** The builtin and platform function names an IR (as JSON) calls, sorted and unique. */
-function builtinsOf(irJson: unknown): string[] {
+/** The builtin and platform function names an IR calls, sorted and unique. */
+function builtinsOf(ir: IR): string[] {
     const names = new Set<string>();
-    const walk = (v: unknown): void => {
-        if (Array.isArray(v)) { for (const x of v) walk(x); return; }
-        if (v === null || typeof v !== "object") return;
-        const node = v as { type?: unknown; value?: unknown };
-        if (typeof node.type === "string" && node.value !== null && typeof node.value === "object") {
-            const p = node.value as Record<string, unknown>;
-            if (node.type === "Builtin" && typeof p["builtin"] === "string") names.add(p["builtin"]);
-            if (node.type === "Platform" && typeof p["name"] === "string") names.add(p["name"]);
-        }
-        for (const x of Object.values(v as Record<string, unknown>)) walk(x);
-    };
-    walk(irJson);
+    walkIR(ir, (node) => {
+        if (node.type === "Builtin") names.add(node.value.builtin);
+        if (node.type === "Platform") names.add(node.value.name);
+    });
     return [...names].sort();
 }
 
 const exportIR = toJSONFor(IRType);
 
+/** Whether a built module's export is what `example()` returns. */
+function isExample(value: unknown): value is ExampleDef {
+    return value !== null && typeof value === "object" && "fn" in value && "inputs" in value && Array.isArray(value.inputs);
+}
+
 /**
  * The program fields of one built `example()` export: IR, printed
  * TypeScript, signature, inputs, expected return, builtins.
  */
-function programFields(exportName: string, ex: { fn: any; inputs: unknown[]; returns?: unknown }, libraries: Record<string, object>): Pick<IndexEntry, "ir" | "ts" | "python" | "signature" | "inputs" | "returns" | "builtins"> {
-    const fnType = Expr.type(ex.fn) as { type: string; inputs: any[]; output: any };
+function programFields(exportName: string, ex: ExampleDef, libraries: Record<string, object>): Pick<IndexEntry, "ir" | "ts" | "python" | "signature" | "inputs" | "returns" | "builtins"> {
+    const fnType = Expr.type<FunctionType<EastType[], EastType> | AsyncFunctionType<EastType[], EastType>>(ex.fn);
     const bundle = ex.fn.toIR();
     const irJson = zeroLocations(exportIR(bundle.ir));
     const isExpr = (v: unknown): boolean => v instanceof Expr;
-    const inputs = ex.inputs.some(isExpr) ? null : JSON.stringify(ex.inputs.map((v, i) => toJSONFor(fnType.inputs[i])(v as any)));
-    const returns = ex.returns === undefined || isExpr(ex.returns) ? null : JSON.stringify(toJSONFor(fnType.output)(ex.returns as any));
+    const inputs = ex.inputs.some(isExpr) ? null : JSON.stringify(ex.inputs.map((v, i) => toJSONFor(fnType.inputs[i]!)(v)));
+    const returns = ex.returns === undefined || isExpr(ex.returns) ? null : JSON.stringify(toJSONFor(fnType.output)(ex.returns));
     return {
         ir: JSON.stringify(irJson),
         ts: toSource(bundle.ir, { name: exportName, libraries }),
@@ -213,7 +213,7 @@ function programFields(exportName: string, ex: { fn: any; inputs: unknown[]; ret
         },
         inputs,
         returns,
-        builtins: builtinsOf(irJson),
+        builtins: builtinsOf(bundle.ir),
     };
 }
 
@@ -326,11 +326,11 @@ export async function generateIndex(options: GenerateIndexOptions): Promise<Inde
                     languages: built !== null ? ["typescript", "python"] : filePath.endsWith(".tsx") ? ["tsx"] : ["typescript"],
                 };
                 if (built !== null) {
-                    const value = built[ex.exportName] as { fn?: unknown; inputs?: unknown[] } | undefined;
-                    if (value === undefined || typeof value !== "object" || !("fn" in value) || !Array.isArray(value.inputs)) {
+                    const value = built[ex.exportName];
+                    if (!isExample(value)) {
                         throw new Error(`${relFile}: export "${ex.exportName}" is not an example() in the built module`);
                     }
-                    Object.assign(entry, programFields(ex.exportName, value as { fn: any; inputs: unknown[]; returns?: unknown }, libraries));
+                    Object.assign(entry, programFields(ex.exportName, value, libraries));
                 } else {
                     entry.source = ex.source;
                 }

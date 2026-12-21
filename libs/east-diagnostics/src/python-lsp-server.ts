@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { frame, FrameReader, type JsonRpcMessage } from "./jsonrpc-stdio.js";
+import { frame, FrameReader, stringAt, type JsonRpcMessage } from "./jsonrpc-stdio.js";
 import {
   findEastPy,
   findEastPyProject,
@@ -227,29 +227,32 @@ export function runEastPyLsp(options: EastPyLspOptions = {}): void {
         shutdown(shuttingDown ? 0 : 1);
         return;
       case "textDocument/didOpen": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
-        const text = params?.textDocument?.text;
-        if (path === undefined || typeof text !== "string") return;
-        forward("open", path, params.textDocument.uri, text);
+        const uri = stringAt(params, "textDocument", "uri") ?? "";
+        const path = uriToPath(uri);
+        const text = stringAt(params, "textDocument", "text");
+        if (path === undefined || text === undefined) return;
+        forward("open", path, uri, text);
         return;
       }
       case "textDocument/didChange": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
-        const text = params?.contentChanges?.at?.(-1)?.text;
-        if (path === undefined || typeof text !== "string") return;
-        forward("change", path, params.textDocument.uri, text);
+        const uri = stringAt(params, "textDocument", "uri") ?? "";
+        const path = uriToPath(uri);
+        const text = stringAt(params, "contentChanges", -1, "text");
+        if (path === undefined || text === undefined) return;
+        forward("change", path, uri, text);
         return;
       }
       case "textDocument/didSave": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
+        const uri = stringAt(params, "textDocument", "uri") ?? "";
+        const path = uriToPath(uri);
         if (path === undefined) return;
-        const text = typeof params?.text === "string" ? params.text : (open.get(path)?.text ?? readSource(path));
+        const text = stringAt(params, "text") ?? open.get(path)?.text ?? readSource(path);
         if (text === undefined) return;
-        forward("save", path, params.textDocument.uri, text);
+        forward("save", path, uri, text);
         return;
       }
       case "textDocument/didClose": {
-        const uri: string = params?.textDocument?.uri ?? "";
+        const uri = stringAt(params, "textDocument", "uri") ?? "";
         const path = uriToPath(uri);
         if (path === undefined) return;
         const timer = pendingLint.get(path);
