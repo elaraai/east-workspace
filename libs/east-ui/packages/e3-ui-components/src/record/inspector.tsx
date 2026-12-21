@@ -57,7 +57,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
+import { StringType, defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
 import { Field, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
@@ -192,6 +192,69 @@ interface RecordFact {
     stale: boolean;
 }
 
+const sameText = equalFor(StringType);
+
+/** Whether two rows' facts say the same, each in its place. */
+function sameFacts(a: readonly RecordFact[], b: readonly RecordFact[]): boolean {
+    return a.length === b.length && a.every((fact, i) => {
+        const other = b[i]!;
+        return sameText(fact.key, other.key) && sameText(fact.label, other.label) && sameText(fact.text, other.text) && fact.stale === other.stale;
+    });
+}
+
+/**
+ * A row's facts as they are drawn (IN6): each a read-only field, an age warning once stale. Drawn again only as a fact
+ * says something else.
+ */
+const RecordFactList = memo(function RecordFactList({ facts, record }: { facts: readonly RecordFact[]; record: Styles }) {
+    return (
+        <Box css={record.facts} data-record-facts="">
+            {facts.map((fact) => (
+                <Box key={fact.key} data-record-fact={fact.key}>
+                    <EastChakraField value={{ ...FIELD, label: fact.label, readOnly: some(true), style: some({ ...FIELD_STYLE, schemaKey: some(fact.key) }) }}
+                        storageKey={`record.fact.${fact.key}`}
+                        controlNode={<chakra.input css={record.factValue} readOnly value={fact.text} title={fact.text} aria-label={fact.label}
+                            data-stale={fact.stale ? "" : undefined} />} />
+                </Box>
+            ))}
+        </Box>
+    );
+}, (was, now) => Object.is(was.record, now.record) && sameFacts(was.facts, now.facts));
+
+/**
+ * A row's facts (IN6): the audit's when, verb and who, and the age's count. The one part of a row's Details that reads
+ * the Record's clock, so the one part the clock draws again — and only where a fact says something else: an age moves
+ * on at its hour, or its day. Read by the Details whole, each minute's end drew every field of the form again with
+ * nothing they show moved (a hand probe, 21 Dec 2026).
+ *
+ * @param props - The row, the columns, the words and the Record's styles
+ * @returns The facts, or nothing for a row with none
+ */
+function RecordFacts({ row, columns, words, record }: { row: SheetInspectTarget["row"]; columns: SheetColumnIndex; words: SheetWords; record: Styles }) {
+    const time = useRecordTime();
+    const facts = useMemo((): RecordFact[] => columns.list.flatMap((meta): RecordFact[] => {
+        const kind = meta.raw.kind;
+        const cell = row.cells.get(meta.key);
+        if (kind.type === "audit") {
+            if (cell?.type !== "DateTime") return [{ key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }];
+            const verbCell = row.cells.get(kind.value.verb);
+            const byCell = row.cells.get(kind.value.by);
+            const when = formatDatePattern("YYYY-MM-DD HH:mm", cell.value);
+            return [{ key: meta.key, label: meta.header, stale: false, text: rm.auditTitle({
+                when, verb: verbCell?.type === "String" ? verbCell.value : "", by: byCell?.type === "String" ? byCell.value : "",
+            }) }];
+        }
+        if (kind.type === "age") {
+            const age = ageOf(meta, cell, time);
+            return [age === undefined
+                ? { key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }
+                : { key: meta.key, label: meta.header, text: words.number(age.n), stale: age.stale }];
+        }
+        return [];
+    }), [columns, row, time, words]);
+    return facts.length === 0 ? null : <RecordFactList facts={facts} record={record} />;
+}
+
 /** One row's Details: its head, its issues, its fields, its facts and its gestures (IN2–IN7). */
 function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target, stepFocus }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
     const { m } = words;
@@ -199,7 +262,6 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     const { styles: record, groups } = useRecordGrid();
     const { focus, focused, status, ticks, readOnly } = useRecordInspector();
     const entries = useSheetEntries();
-    const time = useRecordTime();
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form });
     const own = useAuthorDetails({ value, pane, inspect, target, form, struct: edit.struct });
     const issues = targetIssues(target, inspect, form, words);
@@ -318,31 +380,6 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         if (focus !== undefined && (asked !== undefined || (ownShown && focus.r === r))) focused(focus.seq);
     }, [focus, asked, ownShown, r, focused]);
 
-    // Its facts (IN6): the audit's when, verb and who, and the age's count — none on a row the record does not hold yet.
-    const facts = useMemo((): RecordFact[] => {
-        if (isNew) return [];
-        return columns.list.flatMap((meta): RecordFact[] => {
-            const kind = meta.raw.kind;
-            const cell = target.row.cells.get(meta.key);
-            if (kind.type === "audit") {
-                if (cell?.type !== "DateTime") return [{ key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }];
-                const verbCell = target.row.cells.get(kind.value.verb);
-                const byCell = target.row.cells.get(kind.value.by);
-                const when = formatDatePattern("YYYY-MM-DD HH:mm", cell.value);
-                return [{ key: meta.key, label: meta.header, stale: false, text: rm.auditTitle({
-                    when, verb: verbCell?.type === "String" ? verbCell.value : "", by: byCell?.type === "String" ? byCell.value : "",
-                }) }];
-            }
-            if (kind.type === "age") {
-                const age = ageOf(meta, cell, time);
-                return [age === undefined
-                    ? { key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }
-                    : { key: meta.key, label: meta.header, text: words.number(age.n), stale: age.stale }];
-            }
-            return [];
-        });
-    }, [isNew, columns, target.row, time, words]);
-
     // Its gestures (IN7): a copy after it, its title empty and the keyboard in it, and its deletion — none on a Record no
     // gesture changes, nor a gesture the record does not take.
     const capabilities = value.sheet.editing.edits;
@@ -385,18 +422,8 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                         : <FieldForm specs={specs} value={edit.formValue} baseline={edit.baseline} options={edit.options} onChange={edit.onChange}
                             takesUnset readOnly={!inspect.writable || isLocked} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
             </Box>
-            {facts.length > 0 && (
-                <Box css={record.facts} data-record-facts="">
-                    {facts.map((fact) => (
-                        <Box key={fact.key} data-record-fact={fact.key}>
-                            <EastChakraField value={{ ...FIELD, label: fact.label, readOnly: some(true), style: some({ ...FIELD_STYLE, schemaKey: some(fact.key) }) }}
-                                storageKey={`record.fact.${fact.key}`}
-                                controlNode={<chakra.input css={record.factValue} readOnly value={fact.text} title={fact.text} aria-label={fact.label}
-                                    data-stale={fact.stale ? "" : undefined} />} />
-                        </Box>
-                    ))}
-                </Box>
-            )}
+            {/* Its facts (IN6), none on a row the record does not hold yet: what reads the clock, apart from the form. */}
+            {!isNew && <RecordFacts row={target.row} columns={columns} words={words} record={record} />}
             {!readOnly && (capabilities.insertRows || capabilities.removeRows) && (
                 <Box css={phone ? styles.phoneActions : styles.actions} data-inspector-actions="">
                     {capabilities.insertRows && (
