@@ -39,7 +39,10 @@ static const char *const MEASURE_NAMES[4] = {"normalized", "max", "l1", "l2"};
 /* Two floats that are one: the same bits, or both a NaN. */
 static bool same(double x, double y)
 {
-    return memcmp(&x, &y, sizeof(double)) == 0 || (isnan(x) && isnan(y));
+    uint64_t x_bits, y_bits;
+    memcpy(&x_bits, &x, sizeof x_bits);
+    memcpy(&y_bits, &y, sizeof y_bits);
+    return x_bits == y_bits || (isnan(x) && isnan(y));
 }
 
 /* A float's normalized distance, as the table has it. */

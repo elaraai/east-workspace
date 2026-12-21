@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, BlobType, BooleanType, DateTimeType, DictType, DistanceMeasureType, FloatType, IntegerType, OptionType, RefType, SetType, StringType, StructType, VariantType, SortedSet, variant, some, none, ref } from "../src/index.js";
+import { East, ArrayType, BlobType, BooleanType, DateTimeType, DictType, DistanceMeasureType, FloatType, IntegerType, OptionType, RefType, SetType, StringType, StructType, VariantType, SortedMap, SortedSet, compareFor, encodeBeast2PagedFor, variant, some, none, ref } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import * as ex from "./distance.examples.js";
 
@@ -19,6 +19,17 @@ const ROOT_3 = Math.sqrt(3);
 const ROOT_5 = Math.sqrt(5);
 const ROOT_1_25 = Math.sqrt(1.25);
 const ROOT_4_25 = Math.sqrt(4.25);
+
+// A table of thirty rows as the paged writer writes it: opened, it is read
+// from the blob a page at a time
+const RowType = StructType({ id: IntegerType, name: StringType });
+const TableType = DictType(IntegerType, RowType);
+const PAGED_TABLE_BLOB = encodeBeast2PagedFor(TableType)(
+    new SortedMap(
+        Array.from({ length: 30 }, (_, i): [bigint, { id: bigint; name: string }] => [BigInt(i), { id: BigInt(i), name: `row-${i}` }]),
+        compareFor(IntegerType),
+    ),
+);
 
 await describe("Distance", (test) => {
     assert.examples(test, { distanceNormalized: ex.distanceNormalized, distanceSimilarity: ex.distanceSimilarity });
@@ -296,6 +307,30 @@ await describe("Distance", (test) => {
         $(assert.equal(East.distance(East.value(10n), 4n, measure), 0.4));
         $.assign(measure, variant("l1", null));
         $(assert.equal(East.distance(East.value(10n), 4n, measure), 6.0));
+    });
+
+    test("A paged collection is as far from another as the collection it pages", $ => {
+        const blob = $.const(PAGED_TABLE_BLOB, BlobType);
+        const paged = $.let(blob.openBeast(TableType));
+        const again = $.let(blob.openBeast(TableType));
+        $(assert.equal(East.distance(paged, again), 0.0));
+
+        // One row of thirty has two characters of its name's six changed:
+        // 2 / 6 of one field of two, at one key of thirty
+        const changed = $.let(paged.copy());
+        $(changed.update(12n, { id: 12n, name: "row-21" }));
+        $(assert.equal(East.distance(paged, changed), ((2 / 6) / 2) / 30));
+        $(assert.equal(East.distance(changed, paged), ((2 / 6) / 2) / 30));
+        $(assert.equal(East.distance(paged, changed, max), 1.0));
+        // Two edits: their count by l1, and its root by l2
+        $(assert.equal(East.distance(paged, changed, l1), 2.0));
+        $(assert.equal(East.distance(paged, changed, l2), ROOT_2));
+
+        // and a key the paged one has and the other has not counts 1
+        $(changed.delete(29n));
+        $(assert.equal(East.distance(paged, changed), ((2 / 6) / 2 + 1) / 30));
+        $(assert.equal(East.distance(paged, changed, max), 1.0));
+        $(assert.equal(East.distance(paged, changed, l1), 3.0));
     });
 
     test("An alignment past its budget of 2^20 pairs is taken by position", $ => {
