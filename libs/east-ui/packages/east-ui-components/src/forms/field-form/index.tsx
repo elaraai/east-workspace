@@ -97,7 +97,8 @@
  * its bounds don't hold, whatever gave it; and the field a
  * host names (`focus`) takes the keyboard as it is named — a new row's title —
  * or, where a tab or a fold still hides the form, once it shows, kept in view
- * while a pane sliding open widens the form under it. In a pane's body
+ * while a pane sliding open widens the form under it, until the person scrolls:
+ * the pane and the page are then where they left them. In a pane's body
  * (`DockPane`'s, `data-dock-body`) it comes into view as a pane opened afresh
  * shows it, whatever the subject before left the pane scrolled to: by the
  * least scroll from the pane's start, so what stands over the field — an
@@ -345,12 +346,23 @@ function bringIntoView(field: HTMLElement, from: ScrolledFrom): void {
     field.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
+/** What a person scrolls with: a wheel, a finger, a press — a scrollbar's, or anywhere in the page — and a key. */
+const SCROLL_EVENTS = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+
+/** The keys that scroll a pane from inside a box: the others type in it. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["PageUp", "PageDown"]);
+
 /**
  * Keeps the field whose control took the keyboard in view — its label with it — while its form changes width, until
- * the control loses the keyboard: a pane sliding open shows the form narrow first, where the field sits far lower,
- * and widens it under the scroll that brought the control into view. Each width brings it into view again from where
- * the elements around it began as it took the keyboard, scrolled no further than a form already that wide would have
- * scrolled them — never left as far down as the narrow form needed.
+ * the control loses the keyboard or the person scrolls: a pane sliding open shows the form narrow first, where the
+ * field sits far lower, and widens it under the scroll that brought the control into view. Each width brings it into
+ * view again from where the elements around it began as it took the keyboard, scrolled no further than a form already
+ * that wide would have scrolled them — never left as far down as the narrow form needed.
+ *
+ * Once the person scrolls, where the pane and the page stand is theirs: a width that changes after it — the pane
+ * dragged wider, the window resized, a scrollbar's coming as the form grows — moves neither. Kept past it, the form
+ * took the pane back to its start and the page back to where it stood as the field took the keyboard, however far
+ * either had been scrolled since (a Record's Details scrolled under their pinned head, 21 Dec 2026).
  *
  * @param root - The form
  * @param field - The field
@@ -359,15 +371,25 @@ function bringIntoView(field: HTMLElement, from: ScrolledFrom): void {
  */
 function keepInView(root: HTMLElement, field: HTMLElement, control: HTMLElement, from: ScrolledFrom): void {
     if (typeof ResizeObserver !== "function") return;
+    const page = control.ownerDocument;
     let width = root.getBoundingClientRect().width;
+    const stop = (): void => {
+        observer.disconnect();
+        for (const type of SCROLL_EVENTS) page.removeEventListener(type, scrolled, true);
+    };
+    // The person scrolls: a key is a scroll only where it turns the pane.
+    const scrolled = (event: Event): void => {
+        if (event.type !== "keydown" || SCROLL_KEYS.has((event as globalThis.KeyboardEvent).key)) stop();
+    };
     const observer = new ResizeObserver(() => {
-        if (control.ownerDocument.activeElement !== control) { observer.disconnect(); return; }
+        if (page.activeElement !== control) { stop(); return; }
         const now = root.getBoundingClientRect().width;
         if (Math.abs(now - width) < 0.5) return;
         width = now;
         bringIntoView(field, from);
     });
     observer.observe(root);
+    for (const type of SCROLL_EVENTS) page.addEventListener(type, scrolled, { capture: true, passive: true });
 }
 
 /**

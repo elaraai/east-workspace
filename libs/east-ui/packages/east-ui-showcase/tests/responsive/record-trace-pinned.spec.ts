@@ -20,7 +20,7 @@
  * Run: `pnpm exec playwright test record-trace-pinned`.
  */
 
-import { expect, test, type Locator } from "playwright/test";
+import { expect, test, type Locator, type Page } from "playwright/test";
 import { cellOf, openRecord } from "./record-page";
 import { settled } from "./settle";
 
@@ -67,16 +67,38 @@ function underBand(body: Locator): Promise<UnderBand[]> {
     });
 }
 
-test("a machine's Details scrolled till each trace lies under the pinned head: the head stands over it, no step and no now-line over the band — and the band is layered over every part the body holds (a hand test, 11 Dec 2026) @desktop", async ({ page }) => {
+/**
+ * Opens a machine's Details from its title's cell, and scrolls them as a person does: a turn of the wheel over the
+ * head's band.
+ *
+ * @remarks
+ * A click on a row's title gives its Details' title field the keyboard, and a form keeps the field that holds it in
+ * view while its width changes — a pane sliding open — until the person scrolls. Scrolled by a script alone, the
+ * Details were still the form's to move: a width that changed as this spec scrolled them (a scrollbar's coming as
+ * the traces laid out) took them back to their start, the head unpinned and the first field out from under it (main,
+ * 21 Dec 2026). The wheel is the person's scroll; each field's exact place is then set under it.
+ *
+ * @param page - The page
+ * @param row - The machine's key
+ * @returns The pane's body, the machine's Details drawn in it and settled
+ */
+async function detailsScrolledByHand(page: Page, row: string): Promise<Locator> {
     const entry = await openRecord(page, "recordTrace", "light", 1600, "record-display");
     const pane = entry.locator('[data-frame-slot="end"]');
-    await cellOf(entry, "M-03", "name").click();
+    await cellOf(entry, row, "name").click();
     // Beside a grid too narrow to pin it, the inspector is a rail until it is opened.
     const expand = pane.getByRole("button", { name: "Expand Inspector", exact: true });
     if (await expand.isVisible()) await expand.click();
     const body = pane.locator('[role="tabpanel"]:not([hidden])');
-    await expect(body.locator('[data-record-details="row"]')).toHaveAttribute("data-record-entry", "M-03");
+    await expect(body.locator('[data-record-details="row"]')).toHaveAttribute("data-record-entry", row);
     await settled(page);
+    await body.locator("[data-pinned-band]").hover({ position: { x: 2, y: 2 } });
+    await page.mouse.wheel(0, 1);
+    return body;
+}
+
+test("a machine's Details scrolled till each trace lies under the pinned head: the head stands over it, no step and no now-line over the band — and the band is layered over every part the body holds (a hand test, 11 Dec 2026) @desktop", async ({ page }) => {
+    const body = await detailsScrolledByHand(page, "M-03");
     const fields = await underBand(body);
     // Its three traces are fields of the form: Load, the first, scrolls under the band, the band pinned.
     expect(fields.map((f) => f.field).slice(0, 4)).toEqual(["name", "load", "weeks", "history"]);
@@ -92,4 +114,23 @@ test("a machine's Details scrolled till each trace lies under the pinned head: t
     });
     expect(layers.n, "the body holds layered parts: the traces'").toBeGreaterThan(0);
     expect(layers.band, `the band's layer over the ${layers.held} of what it holds`).toBeGreaterThan(layers.held);
+});
+
+test("a machine's Details scrolled by the wheel, the keyboard still in their title: a width the form takes after it moves them nowhere (a hand probe, 21 Dec 2026) @desktop", async ({ page }) => {
+    const body = await detailsScrolledByHand(page, "M-03");
+    await page.mouse.wheel(0, 120);
+    await expect.poll(() => body.evaluate((el) => el.scrollTop), { message: "the wheel scrolls the Details" }).toBeGreaterThan(60);
+    const read = await body.evaluate(async (el) => {
+        const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const form = el.querySelector<HTMLElement>("[data-field-form]")!;
+        const title = el.querySelector<HTMLElement>('[data-inspector-fields] [data-field="name"]')!;
+        const before = { top: el.scrollTop, width: form.getBoundingClientRect().width, inTitle: title.contains(document.activeElement) };
+        // The form at a new width, as a scrollbar's coming or the pane dragged makes it.
+        el.style.paddingRight = "6px";
+        await frames();
+        return { before, after: { top: el.scrollTop, width: form.getBoundingClientRect().width, inTitle: title.contains(document.activeElement) } };
+    });
+    expect(read.before.inTitle, "the keyboard is in the title's field").toBe(true);
+    expect(read.before.width - read.after.width, "the form took a new width").toBeGreaterThan(1);
+    expect(read.after, "the Details stay where the wheel left them, the keyboard where it was").toMatchObject({ top: read.before.top, inTitle: true });
 });
