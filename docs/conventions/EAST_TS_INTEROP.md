@@ -429,7 +429,7 @@ printed.
 | east-node-std, east-web-std | source and tests, with `any` refused beside the rules |
 | east-node-io | source, tests and `scripts`, with `any` refused beside the rules |
 | east-node-cli | `src`, where its specs sit beside the source, with `any` refused beside the rules |
-| east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
+| east-py-datascience's TypeScript | `src`, and the tests and examples under `test`, with `any` refused beside the rules |
 | The tooling: east-diagnostics, eslint-plugin-east, east-plugin, east-claude-plugin, east-codex-plugin, create | every TypeScript file, tests among them, with `any` refused beside the rules |
 
 The rules are silent in `libs/east` itself: they tell East code by its
@@ -448,12 +448,21 @@ packages.
 
 The rules read a value's type, so a value typed `any` is one they cannot
 see: only `no-comparison-by-json-text`, which reads none, holds it. e3, the
-tooling packages, east-node-cli, east-node-std, east-node-io and east-web-std
+tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std
+and east-py-datascience's TypeScript
 refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
 their tests; the other libs do not yet (#2023). What takes its place is the
 type East already declares: an expression of any type is an `Expr`, a type
 value an `EastTypeValue`, a program loaded from a file what its loader
-returns. A `catch` clause's variable is `unknown`, and `thrownMessage(err)`
+returns. A block of any function is taken at its own type
+(`<Ret>($: BlockBuilder<Ret>)`): a block is typed by what its function
+returns and no one type takes every block, so code that only declares and
+emits into the block it is given, and never returns from it, holds it with
+that left out, through one helper (east-py-datascience's `blockOf`). A helper
+that hands back an expression of a type its caller names is declared over
+that type and written over `EastType`, which TypeScript can follow (the same
+file's `widenExpr`, an overload). A `catch` clause's variable is `unknown`,
+and `thrownMessage(err)`
 (`@elaraai/east`) gives what it says: an error's message, or the text of
 anything else thrown. What a driver gives — a column of a row, a field of a
 document — is `unknown` too, typed by the driver's own types where it has
