@@ -235,11 +235,12 @@ static EastValue *float_matrix(size_t rows, size_t cols, const double *values)
 static void test_vectors(void)
 {
     EastType *vectors = east_vector_type(&east_float_type);
-    const double a[3] = {1, 2, 3}, b[3] = {1, 2, 5}, zeros[4] = {0, 0, 0, 0}, far[2] = {3, 4};
+    /* `far` is no name here: Windows' headers define it as nothing */
+    const double a[3] = {1, 2, 3}, b[3] = {1, 2, 5}, zeros[4] = {0, 0, 0, 0}, apart[2] = {3, 4};
     check4("empty vectors", vectors, float_vector(a, 0), float_vector(b, 0), 0, 0, 0, 0);
     check4("vectors", vectors, float_vector(a, 3), float_vector(b, 3), close_to(3, 5) / 3, 2.0 / 5,
            2, 2);
-    check4("vectors far apart", vectors, float_vector(zeros, 2), float_vector(far, 2),
+    check4("vectors far apart", vectors, float_vector(zeros, 2), float_vector(apart, 2),
            (0.75 + 0.8) / 2, 1, 7, 5);
     check4("vectors of two lengths", vectors, float_vector(a, 2), float_vector(a, 3), 1.0 / 3, 1,
            INFINITY, INFINITY);
