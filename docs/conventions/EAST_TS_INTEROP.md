@@ -113,7 +113,19 @@ const bad = new SortedMap([], (a, b) => /* hand-rolled */);                // BA
 ```ts
 if (a === b) { /* WRONG — fails for BigInt vs number, fails for structs */ }
 arr.sort((a, b) => a - b);  // WRONG — overflows BigInt, mis-orders NaN
+if (JSON.stringify(a) === JSON.stringify(b)) { /* WRONG — compares two texts, not two values */ }
 ```
+
+Two values' JSON text is not the values. It differs with the order an
+object's keys were set in, so two equal values compare unequal; it drops
+`undefined` and writes `NaN` as `null` and a `Map` or a `Set` as `{}`, so two
+unequal values compare equal; and `JSON.stringify` throws on a `bigint`, which
+is what an Integer decodes to. `equalFor(T)` compares two East values whatever
+their TypeScript types say of them. Plain data (a manifest, a style object) is
+compared by its fields, or deeply: `isDeepStrictEqual` from `node:util`, or a
+test's `assert.deepEqual` / `toEqual`. A value's text kept in a `const` and
+compared with another's later is the same comparison. A text held against a
+string written out checks the text itself, and stands.
 
 ### The same object: `Object.is`
 
@@ -403,7 +415,9 @@ fail on the real thing.
 recognises an East value by where its type comes from (a `ValueTypeOf`
 struct, a `[variant_symbol]` member, a `SortedSet` / `SortedMap`, or a
 field, payload or element read out of one), never by a name list, and East's
-`StructType` by its import.
+`StructType` by its import. One reads no type at all:
+`no-comparison-by-json-text` flags two JSON texts compared, whatever was
+printed.
 
 | Where | Over |
 |---|---|
@@ -412,9 +426,9 @@ field, payload or element read out of one), never by a name list, and East's
 | east-ui-components, e3-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs |
 | e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`) |
 | east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file |
-| east-node-std, east-web-std | source and tests |
-| east-node-io | source, tests and `scripts` |
-| east-node-cli | `src`, where its specs sit beside the source |
+| east-node-std, east-web-std | source and tests, with `any` refused beside the rules |
+| east-node-io | source, tests and `scripts`, with `any` refused beside the rules |
+| east-node-cli | `src`, where its specs sit beside the source, with `any` refused beside the rules |
 | east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
 | The tooling: east-diagnostics, eslint-plugin-east, east-plugin, east-claude-plugin, east-codex-plugin, create | every TypeScript file, tests among them, with `any` refused beside the rules |
 
@@ -432,9 +446,20 @@ CI: each lib's own workflow, `Lint TypeScript` for east-py-datascience's,
 which no job of `Test east-py` lints, and `Lint tooling` for the tooling
 packages.
 
-The rules read a value's type, so a value typed `any` is one no rule can
-see. e3 and the tooling packages refuse `any`
-(`@typescript-eslint/no-explicit-any`); the other libs do not yet (#2023).
+The rules read a value's type, so a value typed `any` is one they cannot
+see: only `no-comparison-by-json-text`, which reads none, holds it. e3, the
+tooling packages, east-node-cli, east-node-std, east-node-io and east-web-std
+refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
+their tests; the other libs do not yet (#2023). What takes its place is the
+type East already declares: an expression of any type is an `Expr`, a type
+value an `EastTypeValue`, a program loaded from a file what its loader
+returns. A `catch` clause's variable is `unknown`, and `thrownMessage(err)`
+(`@elaraai/east`) gives what it says: an error's message, or the text of
+anything else thrown. What a driver gives — a column of a row, a field of a
+document — is `unknown` too, typed by the driver's own types where it has
+them and by the check that is made of it where it has not: east-node-io's
+`isNativeValueOf(value, T)` asks `isValueOf` (§1) and leaves the value typed
+as what it was found to be.
 A plain-JavaScript file has no types at all: the root's `eslint.config.mjs`
 lints every one in the repo for JavaScript's own faults (`lint:js`,
 `MAKEFILE_TARGETS.md` §3), and no East rule can read it.
@@ -442,7 +467,7 @@ lints every one in the repo for JavaScript's own faults (`lint:js`,
 | Section | Rule |
 |---|---|
 | §1 | `no-js-type-dispatch-on-east-values` |
-| §2 | `no-host-comparison-on-east-values` |
+| §2 | `no-host-comparison-on-east-values`, `no-comparison-by-json-text` |
 | §3 | `no-handrolled-variant`, `prefer-some-none` |
 | §7 | `no-host-print-of-east-values`, `no-host-parse-to-east-values` |
 | §8 | `no-js-collection-for-east-collection` |
@@ -451,6 +476,10 @@ lints every one in the repo for JavaScript's own faults (`lint:js`,
 
 A finding is fixed, never exempted: no file lists, no disable comments. A
 rule that flags correct code gets more precise, with a spec for the case.
+
+A rule added here is asked of Python and C too: `EAST_RULES.md` has a row
+for every rule of the three languages, and a new one fails
+`make check-version` until it has its row.
 
 `eslint --fix` (a package's `lint:fix`) makes one of these fixes itself:
 `prefer-some-none`'s, where the type the call lands in says Option. It
@@ -501,7 +530,7 @@ const Mixed = StructType({ b: FloatType, "10": FloatType });                    
 | Operation | Correct API | Don't |
 |---|---|---|
 | Runtime type check | `isValueOf(v, T)`, or the tag `v.type` | `typeof v`, `instanceof` |
-| Equality | `equalFor(T)(a, b)` | `a === b` |
+| Equality | `equalFor(T)(a, b)` | `a === b`, `JSON.stringify(a) === JSON.stringify(b)` |
 | The same object (memo, cache) | `Object.is(a, b)` | `a === b` on East values |
 | Memo / cache key over a value with functions | `equivalentFor(T)(a, b)` | `equalFor(T)` (every function compares equal) |
 | Less-than | `lessFor(T)(a, b)` | `a < b` |

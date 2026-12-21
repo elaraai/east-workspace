@@ -10,7 +10,7 @@ import {
     type CsvParseOptions, type EastType, type ExprType, type StructType, type SubtypeExprOrValue, type ValueTypeOf,
 } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
@@ -109,9 +109,9 @@ function get(handle: string, fn: string): CsvReader {
 function wrap<T>(fn: string, body: () => T): T {
     try {
         return body();
-    } catch (err: any) {
+    } catch (err) {
         if (err instanceof EastError) throw err;
-        throw new EastError(`${fn}: ${err.message}`, {
+        throw new EastError(`${fn}: ${thrownMessage(err)}`, {
             location: [{ filename: fn, line: 0n, column: 0n }],
             cause: err,
         });

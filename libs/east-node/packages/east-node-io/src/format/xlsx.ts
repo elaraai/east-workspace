@@ -15,7 +15,7 @@
 import { East, BlobType, variant, match } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError, LiteralValueType } from "@elaraai/east/internal";
+import { EastError, LiteralValueType, thrownMessage } from "@elaraai/east/internal";
 import * as XLSX from 'xlsx';
 import {
     XlsxSheetType,
@@ -157,13 +157,21 @@ export const xlsx_write = East.platform("xlsx_write", [XlsxSheetType, XlsxWriteO
 export const xlsx_info = East.platform("xlsx_info", [BlobType], XlsxInfoType);
 
 /**
+ * A cell as SheetJS takes it in an array of rows: text, a number, a boolean,
+ * a date, or `null` for an empty cell.
+ *
+ * @internal
+ */
+type NativeCell = string | number | boolean | Date | null;
+
+/**
  * Converts East LiteralValueType to native JavaScript value for XLSX.
  *
  * @param value - East LiteralValueType value
  * @returns Native JavaScript value
  * @internal
  */
-function convertLiteralToCell(value: ValueTypeOf<typeof LiteralValueType>): any {
+function convertLiteralToCell(value: ValueTypeOf<typeof LiteralValueType>): NativeCell {
     return match(value, {
         Null: () => null,
         String: (v) => v,
@@ -392,11 +400,11 @@ export const XlsxImpl: PlatformFunction[] = [
             }
 
             return eastData;
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) {
                 throw err;
             }
-            throw new EastError(`Failed to read XLSX file: ${err.message}`, {
+            throw new EastError(`Failed to read XLSX file: ${thrownMessage(err)}`, {
                 location: [{ filename: "xlsx_read", line: 0n, column: 0n }],
                 cause: err
             });
@@ -409,7 +417,7 @@ export const XlsxImpl: PlatformFunction[] = [
     ): ValueTypeOf<typeof BlobType> => {
         try {
             // Convert East 2D array to native JavaScript array
-            const nativeData: any[][] = data.map(row =>
+            const nativeData: NativeCell[][] = data.map(row =>
                 row.map(convertLiteralToCell)
             );
 
@@ -438,8 +446,8 @@ export const XlsxImpl: PlatformFunction[] = [
 
             // Convert Buffer to Uint8Array
             return new Uint8Array(buffer);
-        } catch (err: any) {
-            throw new EastError(`Failed to write XLSX file: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to write XLSX file: ${thrownMessage(err)}`, {
                 location: [{ filename: "xlsx_write", line: 0n, column: 0n }],
                 cause: err
             });
@@ -476,8 +484,8 @@ export const XlsxImpl: PlatformFunction[] = [
             });
 
             return { sheets };
-        } catch (err: any) {
-            throw new EastError(`Failed to read XLSX file info: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to read XLSX file info: ${thrownMessage(err)}`, {
                 location: [{ filename: "xlsx_info", line: 0n, column: 0n }],
                 cause: err
             });

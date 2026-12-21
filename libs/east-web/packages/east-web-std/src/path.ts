@@ -4,7 +4,7 @@
  */
 import { East, StringType, ArrayType } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 // Path strings use POSIX (forward-slash) semantics, as east-node-std's pure
 // path ops do on every OS (`node:path/posix`). A browser has no `node:path`,
@@ -401,8 +401,8 @@ const PathImpl: PlatformFunction[] = [
     path_join.implement((segments: string[]) => {
         try {
             return join(segments);
-        } catch (err: any) {
-            throw new EastError(`Failed to join path segments: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to join path segments: ${thrownMessage(err)}`, {
                 location: [{ filename: "path_join", line: 0n, column: 0n }],
                 cause: err
             });
@@ -411,8 +411,8 @@ const PathImpl: PlatformFunction[] = [
     path_resolve.implement((path: string) => {
         try {
             return resolve(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to resolve path: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to resolve path: ${thrownMessage(err)}`, {
                 location: [{ filename: "path_resolve", line: 0n, column: 0n }],
                 cause: err
             });
@@ -421,8 +421,8 @@ const PathImpl: PlatformFunction[] = [
     path_dirname.implement((path: string) => {
         try {
             return dirname(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to get dirname: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to get dirname: ${thrownMessage(err)}`, {
                 location: [{ filename: "path_dirname", line: 0n, column: 0n }],
                 cause: err
             });
@@ -431,8 +431,8 @@ const PathImpl: PlatformFunction[] = [
     path_basename.implement((path: string) => {
         try {
             return basename(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to get basename: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to get basename: ${thrownMessage(err)}`, {
                 location: [{ filename: "path_basename", line: 0n, column: 0n }],
                 cause: err
             });
@@ -441,8 +441,8 @@ const PathImpl: PlatformFunction[] = [
     path_extname.implement((path: string) => {
         try {
             return extname(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to get extname: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to get extname: ${thrownMessage(err)}`, {
                 location: [{ filename: "path_extname", line: 0n, column: 0n }],
                 cause: err
             });

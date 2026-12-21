@@ -203,7 +203,10 @@ A rule's allowed files are listed with it, by path. A file allowed what it no
 longer does fails the check too, so the lists stay what the sources are.
 `scripts/test/c-sources.test.mjs` holds the rules: what each refuses, what it
 passes, and that the repository's sources hold them. A new rule goes in
-`scripts/lib/c-sources.mjs` with its cases in that test.
+`scripts/lib/c-sources.mjs` with its cases in that test, and is asked of
+TypeScript and Python too: `EAST_RULES.md` has a row for every rule of the
+three languages, and a new one fails `make check-version` until it has its
+row.
 
 Four gates hold the faults these rules were written from, at run time:
 `test_json_decode_error` (a decode error over an entry, a field name and a

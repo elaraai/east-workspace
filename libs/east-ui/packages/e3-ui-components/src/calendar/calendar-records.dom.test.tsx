@@ -21,6 +21,7 @@
  * land, then swaps them together. jsdom lays nothing out: the timeline's
  * scroll box is given its width.
  */
+import { isDeepStrictEqual } from "node:util";
 import { describe, expect, test, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -474,7 +475,7 @@ describe("the timeline draws only what moves (#1398, CL9)", () => {
         const bands = () => timeline.querySelectorAll("[data-calendar-cell] > [data-along='x']:not([data-calendar-event], [data-calendar-ghost], [data-calendar-now], [data-calendar-landing], [data-calendar-draw])").length;
         expect(bands()).toBeGreaterThan(0);
         const slots = system.sva(structuredClone(system.getSlotRecipe("calendar")))({}) as Record<string, unknown>;
-        const shade = JSON.stringify(slots["shade"]);
+        const shade = slots["shade"];
         const css = vi.spyOn(system, "css");
         try {
             await scrollTo(timeline, mostOf(timeline));
@@ -482,7 +483,7 @@ describe("the timeline draws only what moves (#1398, CL9)", () => {
             await nextMonth(container);
             expect(bands()).toBeGreaterThan(0);
             // Its class made once at most, the first time a shading draws it; never a band's styles worked out again.
-            expect(css.mock.calls.filter(styles => styles.some(style => JSON.stringify(style) === shade)).length).toBeLessThanOrEqual(1);
+            expect(css.mock.calls.filter(styles => styles.some(style => isDeepStrictEqual(style, shade))).length).toBeLessThanOrEqual(1);
         } finally {
             css.mockRestore();
         }

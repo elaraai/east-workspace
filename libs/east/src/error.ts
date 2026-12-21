@@ -57,3 +57,38 @@ export class EastError extends Error {
     return this.toString();
   }
 }
+
+/**
+ * Gives what a caught value says: the `message` of an error, or of any object
+ * that carries one as a string, and the text of anything else.
+ *
+ * @remarks
+ * JavaScript throws any value, so a `catch` clause's variable is `unknown`.
+ * This is the one reading of it for a message worded around a failure: no
+ * caller types the variable `any` to reach `.message`, or words the other
+ * case by hand. It never throws, whatever it is given.
+ *
+ * @param thrown - The value a `catch` clause caught
+ * @returns Its message
+ *
+ * @example
+ * ```ts
+ * try {
+ *   return readFileSync(path, "utf-8");
+ * } catch (err) {
+ *   throw new EastError(`Failed to read file ${path}: ${thrownMessage(err)}`, { cause: err });
+ * }
+ * ```
+ */
+export function thrownMessage(thrown: unknown): string {
+  try {
+    if (typeof thrown === "object" && thrown !== null && "message" in thrown && typeof thrown.message === "string") {
+      return thrown.message;
+    }
+    return String(thrown);
+  } catch {
+    // An object whose `message` or whose conversion to text throws: what an
+    // object with neither says, without touching this one again.
+    return "[object Object]";
+  }
+}

@@ -95,6 +95,24 @@ def test_1_ordering_a_decoded_variant_raises():
         operator.lt(some(3), some(4))
 
 
+@pytest.mark.parametrize("held", [
+    lambda: some(3),
+    lambda: EastArray(IntegerType, [1, 2]),
+], ids=["variant", "array"])
+def test_1_the_json_text_of_a_decoded_value_raises(held):
+    with pytest.raises(TypeError, match="is not JSON serializable"):
+        json.dumps(held())
+
+
+def test_1_the_json_text_of_plain_data_is_not_the_data():
+    # each text held against the string it is: two texts compared is the mistake the rule reads
+    assert json.dumps({"a": 1, "b": 2}) == '{"a": 1, "b": 2}'
+    assert json.dumps({"b": 2, "a": 1}) == '{"b": 2, "a": 1}'
+    assert {"a": 1, "b": 2} == {"b": 2, "a": 1}, "equal data, two texts"
+    assert json.dumps((1, 2)) == "[1, 2]" and (1, 2) != [1, 2], "a tuple's text is a list's"
+    assert json.dumps({1: "a"}) == '{"1": "a"}' and {1: "a"} != {"1": "a"}, "an int key's text is a string's"
+
+
 def test_1_what_nothing_holds_python_parts_from_east_on_floats():
     nan = float("nan")
     held, other = EastArray(FloatType, [nan]), EastArray(FloatType, [nan])

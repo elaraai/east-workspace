@@ -4,7 +4,7 @@
  */
 import { East, IntegerType, NullType, DateTimeType, StringType } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 /**
  * Computes the UTC offset in minutes for an IANA timezone at a given instant.
@@ -128,8 +128,8 @@ const TimeImpl: PlatformFunction[] = [
     time_now.implement(() => {
         try {
             return BigInt(Date.now());
-        } catch (err: any) {
-            throw new EastError(`Failed to get current time: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to get current time: ${thrownMessage(err)}`, {
                 location: [{ filename: "time_now", line: 0n, column: 0n }],
                 cause: err
             });
@@ -138,8 +138,8 @@ const TimeImpl: PlatformFunction[] = [
     time_sleep.implement(async (ms: bigint) => {
         try {
             await new Promise(resolve => setTimeout(resolve, Number(ms)));
-        } catch (err: any) {
-            throw new EastError(`Failed to sleep: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to sleep: ${thrownMessage(err)}`, {
                 location: [{ filename: "time_sleep", line: 0n, column: 0n }],
                 cause: err
             });
@@ -149,7 +149,7 @@ const TimeImpl: PlatformFunction[] = [
         try {
             const offset = computeUtcOffsetMinutes(datetime, zone);
             return BigInt(offset);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof RangeError) {
                 throw new EastError(
                     `Invalid IANA timezone: "${zone}". ` +
@@ -159,7 +159,7 @@ const TimeImpl: PlatformFunction[] = [
                 );
             }
             if (err instanceof EastError) throw err;
-            throw new EastError(`Failed to get timezone offset for "${zone}": ${err.message}`, {
+            throw new EastError(`Failed to get timezone offset for "${zone}": ${thrownMessage(err)}`, {
                 location: [{ filename: "time_get_timezone_offset", line: 0n, column: 0n }],
                 cause: err
             });

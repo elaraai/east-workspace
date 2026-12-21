@@ -261,17 +261,19 @@ export async function runProgram(
     // Load as an EastIR bundle so source_map travels with the IR and error
     // frames resolve end-to-end.
     const eastIR = loadEastIR(irPath);
-    const ir = eastIR.ir;
     const isAsync = eastIR instanceof EastIR ? false : true;
 
-    // Get the function's input/output types from the IR.
-    const inputTypes = (ir as any)?.value?.type?.value?.inputs ?? [];
-    const outputType = ((ir as any)?.value?.type?.value?.output ?? null) as EastTypeValue | null;
+    // Get the function's input/output types from the IR: its type is a
+    // function's, which declares them.
+    const functionType = eastIR.ir.value.type;
+    const declared = functionType.type === 'Function' || functionType.type === 'AsyncFunction' ? functionType.value : undefined;
+    const inputTypes: EastTypeValue[] = declared?.inputs ?? [];
+    const outputType: EastTypeValue | null = declared?.output ?? null;
 
     if (inputPaths.length !== inputTypes.length) {
         // east-c / east-py parity, down to the signature line: one sentence
         // for one condition, whichever runner the task declares.
-        const signature = `(${(inputTypes as EastTypeValue[]).map((t) => printTypeValue(t)).join(', ')}) -> ` +
+        const signature = `(${inputTypes.map((t) => printTypeValue(t)).join(', ')}) -> ` +
             `${outputType !== null ? printTypeValue(outputType) : '?'}`;
         throw new UsageError(
             `Function expects ${inputTypes.length} inputs, got ${inputPaths.length}\nSignature: ${signature}`,
@@ -297,7 +299,7 @@ export async function runProgram(
 
     // Load inputs, frozen: each collection lazily, unless --decode whole says
     // to decode them before the program runs.
-    const inputs = openInputs(inputPaths, inputTypes as EastTypeValue[], decode, verbose);
+    const inputs = openInputs(inputPaths, inputTypes, decode, verbose);
     /** The verbose summary's account of each lazy input: what paging came
      *  to, against the size of the value, and what the loops that paged them
      *  decoded. */
@@ -313,8 +315,8 @@ export async function runProgram(
     const t1 = now();
 
     let result: unknown;
-    if (!isAsync) {
-        const compiled = (eastIR as EastIR<any, any>).compile(platformFns);
+    if (eastIR instanceof EastIR) {
+        const compiled = eastIR.compile(platformFns);
         const t2 = now();
 
         result = compiled(...inputs);
@@ -331,7 +333,7 @@ export async function runProgram(
             reportLazyReads();
         }
     } else {
-        const compiled = (eastIR as any).compile(platformFns);
+        const compiled = eastIR.compile(platformFns);
         const t2 = now();
 
         result = await compiled(...inputs);
@@ -356,7 +358,7 @@ function maybeWriteOutput(outputPath: string | undefined, result: unknown, outpu
     if (!outputPath) {
         // Print to stdout as .east format (matches east-c / east-py)
         if (outputType) {
-            const printer = printFor(outputType as any);
+            const printer = printFor(outputType);
             console.log(printer(result));
         }
         return now();
@@ -410,7 +412,7 @@ function isCollectionRoot(type: EastTypeValue): boolean {
     return type.type === 'Array' || type.type === 'Set' || type.type === 'Dict';
 }
 
-function writeOutput(filePath: string, value: unknown, type: unknown): void {
+function writeOutput(filePath: string, value: unknown, type: EastTypeValue): void {
     const ext = extname(filePath).toLowerCase();
     switch (ext) {
         case '.beast2':
@@ -418,19 +420,19 @@ function writeOutput(filePath: string, value: unknown, type: unknown): void {
             // Collection-rooted outputs are ALWAYS segmented + indexed, cut by
             // the content-defined rule, so e3's paged dataset reads can seek —
             // one encoding per logical value, at every size.
-            const encoder = isCollectionRoot(type as EastTypeValue)
-                ? encodeBeast2PagedFor(type as any)
-                : encodeBeast2For(type as any);
+            const encoder = isCollectionRoot(type)
+                ? encodeBeast2PagedFor(type)
+                : encodeBeast2For(type);
             writeFileSync(filePath, encoder(value));
             break;
         }
         case '.east': {
-            const encoder = encodeEastFor(type as any);
+            const encoder = encodeEastFor(type);
             writeFileSync(filePath, encoder(value));
             break;
         }
         case '.json': {
-            const encoder = encodeJSONFor(type as any);
+            const encoder = encodeJSONFor(type);
             writeFileSync(filePath, encoder(value));
             break;
         }

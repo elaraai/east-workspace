@@ -15,7 +15,7 @@
 import { East, BlobType, ArrayType, NullType } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import { Client as FtpClient, type FileInfo } from "basic-ftp";
 import { Readable } from "node:stream";
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
@@ -349,8 +349,8 @@ export const FtpImpl: PlatformFunction[] = [
             return createHandle(client, async () => {
                 await Promise.resolve(client.close());
             });
-        } catch (err: any) {
-            throw new EastError(`FTP connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -370,8 +370,8 @@ export const FtpImpl: PlatformFunction[] = [
 
             await client.uploadFrom(stream, remotePath);
             return null;
-        } catch (err: any) {
-            throw new EastError(`FTP upload failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP upload failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_put", line: 0n, column: 0n }],
                 cause: err
             });
@@ -399,8 +399,8 @@ export const FtpImpl: PlatformFunction[] = [
             // Concatenate all chunks
             const buffer = Buffer.concat(chunks);
             return new Uint8Array(buffer);
-        } catch (err: any) {
-            throw new EastError(`FTP download failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP download failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_get", line: 0n, column: 0n }],
                 cause: err
             });
@@ -424,8 +424,8 @@ export const FtpImpl: PlatformFunction[] = [
                 isDirectory: file.isDirectory,
                 modifiedTime: file.modifiedAt?.toISOString() || new Date().toISOString(),
             }));
-        } catch (err: any) {
-            throw new EastError(`FTP list failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP list failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_list", line: 0n, column: 0n }],
                 cause: err
             });
@@ -440,8 +440,8 @@ export const FtpImpl: PlatformFunction[] = [
             const client = getConnection<FtpClient>(handle);
             await client.remove(remotePath);
             return null;
-        } catch (err: any) {
-            throw new EastError(`FTP delete failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP delete failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_delete", line: 0n, column: 0n }],
                 cause: err
             });
@@ -455,8 +455,8 @@ export const FtpImpl: PlatformFunction[] = [
             client.close();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`FTP close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`FTP close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "ftp_close", line: 0n, column: 0n }],
                 cause: err
             });

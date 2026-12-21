@@ -4,7 +4,7 @@
  */
 import { East, BlobType, RecursiveType, StructType, StringType, DictType, ArrayType, VariantType, BooleanType, OptionType, variant, type ValueTypeOf, SortedMap } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 // XML Type Definitions
 
@@ -152,9 +152,9 @@ const XmlImpl: PlatformFunction[] = [
     xml_parse.implement((blob: Uint8Array, config: ValueTypeOf<typeof XmlParseConfig>) => {
         try {
             return parseXml(blob, config);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`XML parsing failed: ${err.message}`, {
+            throw new EastError(`XML parsing failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "xml_parse", line: 0n, column: 0n }],
                 cause: err
             });
@@ -164,9 +164,9 @@ const XmlImpl: PlatformFunction[] = [
     xml_serialize.implement((node: XmlNodeValue, config: ValueTypeOf<typeof XmlSerializeConfig>) => {
         try {
             return serializeXml(node, config);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`XML serialization failed: ${err.message}`, {
+            throw new EastError(`XML serialization failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "xml_serialize", line: 0n, column: 0n }],
                 cause: err
             });
@@ -447,7 +447,7 @@ function parseXml(
         advance(); // skip '>'
 
         // Parse children
-        const children: any[] = [];
+        const children: XmlNodeValue["children"] = [];
 
         while (pos < xml.length) {
             // Check for closing tag

@@ -12,12 +12,13 @@
  * @packageDocumentation
  */
 
-import { East, DictType, StringType, IntegerType, ArrayType, OptionType, NullType, BooleanType, FloatType, DateTimeType, SortedMap, variant, some, none, match, isValueOf } from "@elaraai/east";
+import { East, DictType, StringType, IntegerType, ArrayType, OptionType, NullType, BooleanType, FloatType, DateTimeType, SortedMap, variant, some, none, match } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
-import { MongoClient, Db, ObjectId } from "mongodb";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
+import { MongoClient, Db, ObjectId, type Collection } from "mongodb";
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
+import { isNativeValueOf } from '../native.js';
 import { MongoConfigType, BsonValueType, MongoFindOptionsType, ConnectionHandleType } from "./types.js";
 
 /**
@@ -309,13 +310,43 @@ export const mongodb_close = East.asyncPlatform("mongodb_close", [ConnectionHand
 export const mongodb_close_all = East.asyncPlatform("mongodb_close_all", [], NullType);
 
 /**
+ * What a connection handle holds: the client, its database, and the
+ * collection the functions read and write.
+ *
+ * @internal
+ */
+interface MongoConnection {
+    client: MongoClient;
+    db: Db;
+    collection: Collection;
+}
+
+/**
+ * A BSON value as the MongoDB driver takes it: text, a number, a boolean,
+ * null, an array of them, or an object of them by name.
+ *
+ * @internal
+ */
+type NativeBson = string | number | boolean | null | NativeBson[] | NativeBsonDocument;
+
+/**
+ * A document as the MongoDB driver takes it: a query, an update, or a
+ * document to insert.
+ *
+ * @internal
+ */
+interface NativeBsonDocument {
+    [key: string]: NativeBson;
+}
+
+/**
  * Converts East BsonValue to native MongoDB value.
  *
  * @param value - East BsonValue variant
  * @returns JavaScript value for MongoDB
  * @internal
  */
-function bsonValueToNative(value: ValueTypeOf<typeof BsonValueType>): any {
+function bsonValueToNative(value: ValueTypeOf<typeof BsonValueType>): NativeBson {
     return match(value, {
         String: (v) => v,
         Integer: (v) => Number(v), // MongoDB uses Numbers, not BigInt
@@ -323,14 +354,23 @@ function bsonValueToNative(value: ValueTypeOf<typeof BsonValueType>): any {
         Boolean: (v) => v,
         Null: () => null,
         Array: (arr) => arr.map(bsonValueToNative),
-        Object: (obj) => {
-            const result: any = {};
-            for (const [key, val] of obj.entries()) {
-                result[key] = bsonValueToNative(val);
-            }
-            return result;
-        },
+        Object: (obj) => bsonDocumentToNative(obj),
     });
+}
+
+/**
+ * Converts an East BSON document to the object the MongoDB driver takes.
+ *
+ * @param document - East BSON document: values by name
+ * @returns JavaScript object for MongoDB
+ * @internal
+ */
+function bsonDocumentToNative(document: ValueTypeOf<typeof BsonDocumentType>): NativeBsonDocument {
+    const result: NativeBsonDocument = {};
+    for (const [key, value] of document.entries()) {
+        result[key] = bsonValueToNative(value);
+    }
+    return result;
 }
 
 /**
@@ -340,23 +380,23 @@ function bsonValueToNative(value: ValueTypeOf<typeof BsonValueType>): any {
  * @returns East BsonValue variant
  * @internal
  */
-function nativeToBsonValue(value: any): ValueTypeOf<typeof BsonValueType> {
-    if (isValueOf(value, NullType)) {
+function nativeToBsonValue(value: unknown): ValueTypeOf<typeof BsonValueType> {
+    if (isNativeValueOf(value, NullType)) {
         return variant('Null', null);
-    } else if (isValueOf(value, BooleanType)) {
+    } else if (isNativeValueOf(value, BooleanType)) {
         return variant('Boolean', value);
-    } else if (isValueOf(value, IntegerType)) {
+    } else if (isNativeValueOf(value, IntegerType)) {
         return variant('Integer', value);
-    } else if (isValueOf(value, FloatType)) {
+    } else if (isNativeValueOf(value, FloatType)) {
         // MongoDB returns numbers - check if integer or float
         if (Number.isInteger(value)) {
             return variant('Integer', BigInt(value));
         } else {
             return variant('Float', value);
         }
-    } else if (isValueOf(value, StringType)) {
+    } else if (isNativeValueOf(value, StringType)) {
         return variant('String', value);
-    } else if (isValueOf(value, DateTimeType)) {
+    } else if (isNativeValueOf(value, DateTimeType)) {
         // MongoDB may return Date objects - convert to Integer (Unix timestamp)
         return variant('Integer', BigInt(Math.floor(value.getTime() / 1000)));
     } else if (value instanceof ObjectId) {
@@ -395,8 +435,8 @@ export const MongoDBImpl: PlatformFunction[] = [
             const handle = createHandle(conn, async () => await client.close());
 
             return handle;
-        } catch (err: any) {
-            throw new EastError(`MongoDB connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -408,13 +448,10 @@ export const MongoDBImpl: PlatformFunction[] = [
         query: ValueTypeOf<typeof BsonDocumentType>
     ): Promise<ValueTypeOf<ReturnType<typeof OptionType>>> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert query SortedMap to native object
-            const nativeQuery: any = {};
-            for (const [key, value] of query.entries()) {
-                nativeQuery[key] = bsonValueToNative(value);
-            }
+            const nativeQuery = bsonDocumentToNative(query);
 
             const doc = await collection.findOne(nativeQuery);
 
@@ -429,8 +466,8 @@ export const MongoDBImpl: PlatformFunction[] = [
             }
 
             return some(bsonDict);
-        } catch (err: any) {
-            throw new EastError(`MongoDB findOne failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB findOne failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_find_one", line: 0n, column: 0n }],
                 cause: err
             });
@@ -443,13 +480,10 @@ export const MongoDBImpl: PlatformFunction[] = [
         options: ValueTypeOf<typeof MongoFindOptionsType>
     ): Promise<ValueTypeOf<ReturnType<typeof ArrayType>>> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert query SortedMap to native object
-            const nativeQuery: any = {};
-            for (const [key, value] of query.entries()) {
-                nativeQuery[key] = bsonValueToNative(value);
-            }
+            const nativeQuery = bsonDocumentToNative(query);
 
             let cursor = collection.find(nativeQuery);
 
@@ -474,8 +508,8 @@ export const MongoDBImpl: PlatformFunction[] = [
             }
 
             return result;
-        } catch (err: any) {
-            throw new EastError(`MongoDB findMany failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB findMany failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_find_many", line: 0n, column: 0n }],
                 cause: err
             });
@@ -487,19 +521,16 @@ export const MongoDBImpl: PlatformFunction[] = [
         document: ValueTypeOf<typeof BsonDocumentType>
     ): Promise<string> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert document SortedMap to native object
-            const nativeDoc: any = {};
-            for (const [key, value] of document.entries()) {
-                nativeDoc[key] = bsonValueToNative(value);
-            }
+            const nativeDoc = bsonDocumentToNative(document);
 
             const result = await collection.insertOne(nativeDoc);
 
             return result.insertedId.toString();
-        } catch (err: any) {
-            throw new EastError(`MongoDB insertOne failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB insertOne failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_insert_one", line: 0n, column: 0n }],
                 cause: err
             });
@@ -512,25 +543,19 @@ export const MongoDBImpl: PlatformFunction[] = [
         update: ValueTypeOf<typeof BsonDocumentType>
     ): Promise<bigint> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert query SortedMap to native object
-            const nativeQuery: any = {};
-            for (const [key, value] of query.entries()) {
-                nativeQuery[key] = bsonValueToNative(value);
-            }
+            const nativeQuery = bsonDocumentToNative(query);
 
             // Convert update SortedMap to native object
-            const nativeUpdate: any = {};
-            for (const [key, value] of update.entries()) {
-                nativeUpdate[key] = bsonValueToNative(value);
-            }
+            const nativeUpdate = bsonDocumentToNative(update);
 
             const result = await collection.updateOne(nativeQuery, nativeUpdate);
 
             return BigInt(result.modifiedCount);
-        } catch (err: any) {
-            throw new EastError(`MongoDB updateOne failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB updateOne failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_update_one", line: 0n, column: 0n }],
                 cause: err
             });
@@ -542,19 +567,16 @@ export const MongoDBImpl: PlatformFunction[] = [
         query: ValueTypeOf<typeof BsonDocumentType>
     ): Promise<bigint> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert query SortedMap to native object
-            const nativeQuery: any = {};
-            for (const [key, value] of query.entries()) {
-                nativeQuery[key] = bsonValueToNative(value);
-            }
+            const nativeQuery = bsonDocumentToNative(query);
 
             const result = await collection.deleteOne(nativeQuery);
 
             return BigInt(result.deletedCount);
-        } catch (err: any) {
-            throw new EastError(`MongoDB deleteOne failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB deleteOne failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_delete_one", line: 0n, column: 0n }],
                 cause: err
             });
@@ -566,19 +588,16 @@ export const MongoDBImpl: PlatformFunction[] = [
         query: ValueTypeOf<typeof BsonDocumentType>
     ): Promise<bigint> => {
         try {
-            const { collection } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { collection } = getConnection<MongoConnection>(handle);
 
             // Convert query SortedMap to native object
-            const nativeQuery: any = {};
-            for (const [key, value] of query.entries()) {
-                nativeQuery[key] = bsonValueToNative(value);
-            }
+            const nativeQuery = bsonDocumentToNative(query);
 
             const result = await collection.deleteMany(nativeQuery);
 
             return BigInt(result.deletedCount);
-        } catch (err: any) {
-            throw new EastError(`MongoDB deleteMany failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB deleteMany failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_delete_many", line: 0n, column: 0n }],
                 cause: err
             });
@@ -587,12 +606,12 @@ export const MongoDBImpl: PlatformFunction[] = [
 
     mongodb_close.implement(async (handle: ValueTypeOf<typeof ConnectionHandleType>) => {
         try {
-            const { client } = getConnection<{ client: MongoClient; db: Db; collection: any }>(handle);
+            const { client } = getConnection<MongoConnection>(handle);
             await client.close();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`MongoDB close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MongoDB close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mongodb_close", line: 0n, column: 0n }],
                 cause: err
             });

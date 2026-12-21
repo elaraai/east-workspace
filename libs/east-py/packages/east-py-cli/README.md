@@ -210,7 +210,8 @@ east-py lint --list-rules               # EAS001 body-takes-block-first … EAS0
 A walk holds a **test tree** — what sits under a directory named `tests` or
 `test` below the path given — to the rules over python's own handling of East
 values alone (`prefer-some-none`, `no-handrolled-variant`,
-`no-host-comparison-on-east-values`): a test that pins one of the build's
+`no-host-comparison-on-east-values`, `no-comparison-by-json-text`): a test
+that pins one of the build's
 refusals writes the refused body, and a variant written as a dict in a test is
 as wrong as one in the source. A path given is diagnosed as given, so
 `east-py lint tests/` and a single file run every rule; `--exclude tests`

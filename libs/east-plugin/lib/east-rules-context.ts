@@ -3,9 +3,11 @@
 // `<east-code-review>` (and the editor language server / ESLint `east/east-rules`)
 // start flagging it. One `avoid … → use …` line per rule.
 //
-// Keep in sync with libs/east-diagnostics/src/rules. The linter self-gates on
-// East-ness (an East type/block, an `e3` construct, or an `@elaraai/*` import), so
-// these only apply to actual East code.
+// One line for every rule in libs/east-diagnostics/src/rules, and none for a
+// rule there is not: scripts/test/rule-table.test.mjs holds both sheets to
+// their registries (`make check-version`). The linter self-gates on East-ness
+// (an East type/block, an `e3` construct, or an `@elaraai/*` import), so these
+// only apply to actual East code.
 export const EAST_RULES_CONTEXT: string = [
   "What the East linter checks — the editor language server, ESLint `east/east-rules`, and the preemptive `<east-code-review>` all run the SAME rule set, so author to these from the start. Inside an `East.function` / `$`-block, the code must be East all the way down:",
   "",
@@ -30,6 +32,27 @@ export const EAST_RULES_CONTEXT: string = [
   "- prefer-let-const-over-east-value — avoid `East.value(...)` inside a block; use `$.let`/`$.const`.",
   "- prefer-jsx-over-factory-call — in a `.tsx` file, avoid `Foo.Root(...)`; author the `<Foo>` tag.",
   "- no-relative-src-import — avoid importing another package via `../src` or `@elaraai/x/src`; use its published package name.",
+  "",
+  "Decoded East values in host code (a renderer, a runtime, a test) go through East's own utilities, never a JavaScript stand-in:",
+  "- no-host-comparison-on-east-values — avoid `===` / `<` on decoded values and a comparator that subtracts them; use `equalFor(T)` / `compareFor(T)` (`Object.is(a, b)` where you mean the same object).",
+  "- no-comparison-by-json-text — avoid `JSON.stringify(a) === JSON.stringify(b)` (the text depends on key order, drops `undefined`, and throws on a bigint); use `equalFor(T)(a, b)` for East values, the fields or a deep comparison for plain data.",
+  "- no-host-print-of-east-values — avoid `String(x)`, `` `${x}` ``, `x.toISOString()`, `JSON.stringify(x)` on a Float, DateTime, Blob, struct, variant or collection; use `printFor(T)`, or the locale formatters for a person.",
+  "- no-host-parse-to-east-values — avoid `BigInt(s)`, `Number(s)`, `new Date(s)`, `JSON.parse(s)` reading text into an East value; use `parseFor(T)` and act on its `success`.",
+  "- no-js-type-dispatch-on-east-values — avoid `typeof x` / `x instanceof Date` on an East value; use `isValueOf(x, T)` or the variant's tag.",
+  "- no-js-collection-for-east-collection — avoid a JS `Set` / `Map` keyed by structs, variants or DateTimes; use `SortedSet` / `SortedMap` with `compareFor(K)`.",
+  "- no-handrolled-value-type-mirror — avoid a hand-written interface, an `as { type; value }` cast or a `*Like` stand-in for a decoded value; use `ValueTypeOf<typeof FooType>` and narrow on the tag.",
+  "- no-struct-type-from-object — avoid `StructType(Object.fromEntries(…))` or an object whose field names are known only at run time; declare the fields as a list, `StructType([[name, type], …])`.",
+  "",
+  "Deploy and run-time failures that type-check clean:",
+  "- no-cross-block-builder — avoid emitting through an OUTER block's `$` inside a nested callback (`xs.map((_$, x) => { $.let(…) })`); use the callback's own block.",
+  "- require-runner-platforms — avoid an `e3.task` that calls project platform functions (`East.platform(\"proj.x\", …)`) with no `runner.platforms` `{ custom: … }` entry; declare it, or the task fails only when the dataflow runs.",
+  "- no-duplicate-definition-name — avoid two e3 definitions of one kind sharing a name in a file; they collide at deploy.",
+  "- no-build-time-clock — avoid `Date.now()` / an argless `new Date()` at module scope (the build's clock is baked into the program); author the constant, or read the clock at runtime.",
+  "- no-inline-credentials — avoid a literal password / token / secret key in East or e3 source (IR is content-addressed and replicated); read it at runtime with `Env.get(\"NAME\")`.",
+  "- require-example-returns — avoid an `example()` with no `returns` (unless it returns Null or a UI component); state what it returns, or its assertion passes whatever the function does.",
+  "- no-state-outside-reactive — avoid east-ui `State.*` outside a `<Reactive>` builder; put it inside one, or the UI function is refused at deploy.",
+  "- prefer-const-ui-callbacks — avoid an `East.function` handler written inline in a JSX prop (it is rebuilt each render); bind it once with `$.const`.",
+  "- no-dynamic-bind-path — avoid a `Data.bind` / `State.bind` key computed from an East value; a bind key is a constant known when the IR is built.",
 ].join("\n");
 
 // The python twin, covering `east.diagnostics` (`east-py lint`, the flake8
@@ -37,7 +60,8 @@ export const EAST_RULES_CONTEXT: string = [
 // bodies take the block first; the strict expression surface (#625) REFUSES
 // most of these at build time rather than merely discouraging them.
 //
-// Keep in sync with libs/east-py/packages/east-py/east/diagnostics/rules.
+// One line for every rule in libs/east-py/packages/east-py/east/diagnostics/rules,
+// held by the same test.
 export const EAST_RULES_CONTEXT_PY: string = [
   "What the East python linter checks — `east-py lint`, the flake8 `EAS` codes and the language server all run the SAME rules, so author to these from the start. Inside an `East.function` body the code must be East all the way down, and most of these are BUILD-TIME REFUSALS said early, not style notes:",
   "",
@@ -60,11 +84,13 @@ export const EAST_RULES_CONTEXT_PY: string = [
   "- no-untracked-east-data — avoid a plain python literal local reaching an expression's method; bind it with `b.const(rows, Type)`.",
   "- no-redundant-east-cast — avoid `b.let(East.value(x, T), T)`; pass the value and type to `b.let` directly.",
   "- prefer-let-const-over-east-value — inside a body declare with `b.const(value, Type)` / `b.let`, not `East.value(...)`.",
+  "- no-reinlined-east-binding — avoid reading a python local that holds an expression (`n = xs.size()`) more than once, or inside a per-element callback or a loop: each read re-evaluates it; bind it once, `n = b.const(xs.size())`.",
   "",
   "Variants & comparison:",
   "- prefer-some-none — avoid `variant(\"some\", x)` / `variant(\"none\", None)`; use `some(x)` / `none`.",
   "- no-handrolled-variant — avoid a `{\"type\": …, \"value\": …}` dict reaching East (a body, `East.value`, `coerce_to`, `array`); use `variant(\"Tag\", value, Type)` — the encoder needs what it constructs.",
   "- no-host-comparison-on-east-values — outside a body, never `<` / `>` a decoded variant or option: it raises TypeError; use `compare_for(T)` / `less_for(T)` (and `make_east_key(T)` for `sorted`). `==` is structural and fine.",
+  "- no-comparison-by-json-text — avoid `json.dumps(a) == json.dumps(b)`: `json.dumps` raises on a decoded East value, and for plain data its text depends on key order; use `equal_for(T)(a, b)` for East values and `==` for plain python data.",
   "",
   "Build time vs runtime (python computing what East should declare):",
   "- no-build-time-clock — avoid `datetime.now()` / `time.time()` at module scope; author the constant, or read the clock at runtime (a platform function, or `east_py_std`'s `time_now()` in a body).",

@@ -4,7 +4,7 @@
  */
 import { East, StringType, OptionType, some, none } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 
 /**
  * Reads an environment variable from the process environment.
@@ -48,8 +48,8 @@ const EnvImpl: PlatformFunction[] = [
         try {
             const value = process.env[name];
             return value === undefined ? none : some(value);
-        } catch (err: any) {
-            throw new EastError(`Failed to read environment variable "${name}": ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to read environment variable "${name}": ${thrownMessage(err)}`, {
                 location: [{ filename: "env_get", line: 0n, column: 0n }],
                 cause: err,
             });

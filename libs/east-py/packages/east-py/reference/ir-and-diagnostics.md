@@ -125,6 +125,7 @@ The rules — `east-py lint --list-rules` prints them:
 | `no-derived-struct-fields` (EAS024, warning) | `Derived = StructType([… for f in Other.value])` | a type declaration is a wire format — spell the fields |
 | `no-python-data-work` (EAS025, warning) | a python helper doing parse / strip / null-check / coerce work on an EXPRESSION a body hands it | express it in East, where it runs on every row |
 | `no-reinlined-east-binding` (EAS026, warning) | a python local holding an EXPRESSION (`n = xs.size()`, not a `b.let`/`b.const` binding) read more than once in one body, or read inside a per-element callback, a loop body or a nested function below the body that bound it | each read re-emits — and re-evaluates — the expression: bind it once, `n = b.const(xs.size())`, where it is needed (the TypeScript rule of the same name) |
+| `no-comparison-by-json-text` (EAS027, warning) | `json.dumps(a) == json.dumps(b)` (or `!=`), wherever it is written: two values compared by their JSON text | `json.dumps` raises on a decoded East value, and for plain data its text differs with key order: `equal_for(T)(a, b)` for East values, `==` for plain python data (the TypeScript rule of the same name) |
 
 Configure it once in the project's `pyproject.toml`; every surface reads it, and
 `east-py lint`'s own flags add to it:

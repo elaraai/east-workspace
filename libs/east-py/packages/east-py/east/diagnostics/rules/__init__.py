@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from east.diagnostics.rules.body_takes_block_first import BodyTakesBlockFirst
 from east.diagnostics.rules.no_build_time_clock import NoBuildTimeClock
+from east.diagnostics.rules.no_comparison_by_json_text import NoComparisonByJsonText
 from east.diagnostics.rules.no_compile_time_data_injection import NoCompileTimeDataInjection
 from east.diagnostics.rules.no_deprecated_alias import NoDeprecatedAlias
 from east.diagnostics.rules.no_derived_struct_fields import NoDerivedStructFields
@@ -61,13 +62,15 @@ ALL_RULES: tuple[Rule, ...] = (
     NoDerivedStructFields(),
     NoPythonDataWork(),
     NoReinlinedEastBinding(),
+    NoComparisonByJsonText(),
 )
 
 RULES_BY_NAME: dict[str, Rule] = {rule.name: rule for rule in ALL_RULES}
 
 #: The rules over python's OWN handling of East values: a variant written as a
 #: dict, an Option built the long way round, a decoded variant ordered with
-#: ``<``. They read the code around a body as much as the body, and they are
+#: ``<``, two values compared by their JSON text. They read the code around a
+#: body as much as the body, and they are
 #: the rules a TEST tree is held to (``lint_paths``): a test that pins one of
 #: the build's refusals writes the refused body, so the rules that mirror a
 #: refusal stay off it, while a value handled by hand in a test is as wrong
@@ -78,6 +81,7 @@ HOST_VALUE_RULES: tuple[str, ...] = (
     "prefer-some-none",
     "no-handrolled-variant",
     "no-host-comparison-on-east-values",
+    "no-comparison-by-json-text",
 )
 
 __all__ = ["ALL_RULES", "HOST_VALUE_RULES", "RULES_BY_NAME"]
