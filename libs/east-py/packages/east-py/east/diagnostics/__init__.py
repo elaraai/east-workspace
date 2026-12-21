@@ -31,6 +31,14 @@ One engine, several surfaces:
 A line ending in ``# noqa`` or ``# noqa: EAS001, …`` suppresses its
 diagnostics, as under flake8/ruff. A file that does not import ``east`` is
 never diagnosed.
+
+A walk (``lint_paths``, ``east-py lint <directory>``) holds a TEST tree — what
+sits under a directory named ``tests`` or ``test`` below the path given — to
+the host value rules alone (``HOST_VALUE_RULES``): a test of one of the build's
+refusals writes the refused body, and the build judges every body a test
+builds, so the rules that mirror a refusal stay off it; a value handled by
+hand there is as wrong as one in the source. A path given is diagnosed as
+given: ``east-py lint tests/`` and a single file run every rule.
 """
 
 from __future__ import annotations
@@ -42,12 +50,13 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from east.diagnostics.config import EastPyConfig, find_pyproject, load_config
-from east.diagnostics.rules import ALL_RULES, RULES_BY_NAME
+from east.diagnostics.rules import ALL_RULES, HOST_VALUE_RULES, RULES_BY_NAME
 from east.diagnostics.scope import collect_bodies, collect_module_scope, is_east_module
 from east.diagnostics.types import CODE_PREFIX, Body, Context, Diagnostic, ModuleRule, Rule
 
 __all__ = [
     "ALL_RULES",
+    "HOST_VALUE_RULES",
     "RULES_BY_NAME",
     "Diagnostic",
     "Rule",
@@ -55,6 +64,7 @@ __all__ = [
     "lint_paths",
     "python_files",
     "DEFAULT_EXCLUDES",
+    "TEST_DIRECTORIES",
     "EastPyConfig",
     "find_pyproject",
     "load_config",
@@ -62,19 +72,27 @@ __all__ = [
 
 _NOQA = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_,\s-]+))?\s*$")
 
-#: directory names never diagnosed: vendored, built, or the tests that
-#: deliberately write what the rules refuse
-DEFAULT_EXCLUDES: tuple[str, ...] = (".venv", "venv", "node_modules", "dist", "build", ".git", "__pycache__", "tests", "test")
+#: directory names never diagnosed: vendored or built
+DEFAULT_EXCLUDES: tuple[str, ...] = (".venv", "venv", "node_modules", "dist", "build", ".git", "__pycache__")
+
+#: directory names that hold tests: a walk holds what sits under one to
+#: ``HOST_VALUE_RULES`` alone (the module docstring says why). Exclude the
+#: names to skip a test tree altogether, as ``east-py check`` does — it would
+#: otherwise import every test module.
+TEST_DIRECTORIES: tuple[str, ...] = ("tests", "test")
 
 
 def run_east_rules(source: str, filename: str = "<string>", *,
-                   disabled: Iterable[str] = ()) -> list[Diagnostic]:
+                   disabled: Iterable[str] = (),
+                   only: Iterable[str] | None = None) -> list[Diagnostic]:
     """Diagnose one file's source.
 
     Args:
         source: The python source text.
         filename: Its path, for messages.
         disabled: Rule names to skip.
+        only: The rule names to run, every other one skipped; ``None`` runs
+            them all.
 
     Returns:
         The diagnostics, in source order. A syntax error is reported as one
@@ -93,7 +111,8 @@ def run_east_rules(source: str, filename: str = "<string>", *,
     collect_module_scope(ctx)
     collect_bodies(ctx)
     off = set(disabled)
-    rules = [r for r in ALL_RULES if r.name not in off]
+    kept = None if only is None else set(only)
+    rules = [r for r in ALL_RULES if r.name not in off and (kept is None or r.name in kept)]
 
     # module scope first: the build-time concerns that sit in no body
     for rule in rules:
@@ -127,21 +146,31 @@ def _suppressed(d: Diagnostic, lines: list[str]) -> bool:
 
 
 def lint_paths(paths: Iterable[str | os.PathLike[str]], *, disabled: Iterable[str] = (),
-               excludes: Iterable[str] = DEFAULT_EXCLUDES) -> dict[str, list[Diagnostic]]:
+               excludes: Iterable[str] = DEFAULT_EXCLUDES,
+               test_directories: Iterable[str] = TEST_DIRECTORIES) -> dict[str, list[Diagnostic]]:
     """Diagnose every ``.py`` file under ``paths`` (files or directories).
+
+    Args:
+        paths: The files and directories to diagnose.
+        disabled: Rule names to skip.
+        excludes: Directory names not to walk.
+        test_directories: Directory names whose trees are held to
+            ``HOST_VALUE_RULES`` alone. A path given is diagnosed as given:
+            only a directory of one of these names BELOW it counts.
 
     Returns:
         ``{path: diagnostics}`` for the files with at least one diagnostic,
         paths sorted.
     """
     out: dict[str, list[Diagnostic]] = {}
-    for file in python_files(paths, excludes):
+    for file, in_tests in _walk(paths, excludes, test_directories):
         try:
             source = Path(file).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
             out[str(file)] = [Diagnostic(rule="io", code=0, message=str(e), line=1, column=1, end_line=1, end_column=1)]
             continue
-        found = run_east_rules(source, str(file), disabled=disabled)
+        found = run_east_rules(source, str(file), disabled=disabled,
+                               only=HOST_VALUE_RULES if in_tests else None)
         if found:
             out[str(file)] = found
     return out
@@ -152,15 +181,37 @@ def python_files(paths: Iterable[str | os.PathLike[str]],
     """Every ``.py`` file under ``paths`` (files or directories), sorted — the
     walk ``east-py lint`` and ``east-py check`` share, skipping the excluded
     directory names."""
-    skip = set(excludes)
-    files: list[Path] = []
+    return [file for file, _ in _walk(paths, excludes, ())]
+
+
+def _walk(paths: Iterable[str | os.PathLike[str]], excludes: Iterable[str],
+          test_directories: Iterable[str]) -> list[tuple[Path, bool]]:
+    """Every ``.py`` file under ``paths``, sorted, each with whether it sits
+    in a test tree: under a directory of one of ``test_directories``' names
+    below the path it was reached from. A file given by its own path is in
+    none.
+
+    An entry of ``excludes`` is a directory name, skipped wherever it is
+    met, or — with a path separator in it — the path of one directory."""
+    skip = {entry for entry in excludes if not _is_path(entry)}
+    skip_paths = {Path(entry).resolve() for entry in excludes if _is_path(entry)}
+    tests = set(test_directories)
+    files: list[tuple[Path, bool]] = []
     for p in paths:
         path = Path(p)
         if path.is_file():
             if path.suffix == ".py":
-                files.append(path)
+                files.append((path, False))
             continue
         for root, dirs, names in os.walk(path):
-            dirs[:] = sorted(d for d in dirs if d not in skip)
-            files.extend(Path(root) / n for n in sorted(names) if n.endswith(".py"))
+            dirs[:] = sorted(d for d in dirs if d not in skip
+                             and not (skip_paths and (Path(root) / d).resolve() in skip_paths))
+            in_tests = not tests.isdisjoint(Path(root).relative_to(path).parts)
+            files.extend((Path(root) / n, in_tests) for n in sorted(names) if n.endswith(".py"))
     return sorted(files)
+
+
+def _is_path(entry: str) -> bool:
+    """Whether an exclude names one directory by its path, not every
+    directory of a name."""
+    return "/" in entry or os.sep in entry

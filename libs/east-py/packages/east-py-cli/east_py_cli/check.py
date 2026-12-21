@@ -106,16 +106,18 @@ def guarded() -> Iterator[None]:
 
 def expand_targets(targets: Iterable[str], *, excludes: Iterable[str] = ()) -> list[str]:
     """A directory becomes every ``.py`` file under it, walked as ``east-py
-    lint`` walks (the default excludes plus the project's own); a ``.py`` path
-    or a dotted module name stays as it is."""
-    from east.diagnostics import DEFAULT_EXCLUDES, load_config, python_files
+    lint`` walks (the default excludes plus the project's own) but for its
+    test trees, which are skipped: a check imports what it is given, and a
+    test module is pytest's to import. A ``.py`` path or a dotted module name
+    stays as it is."""
+    from east.diagnostics import DEFAULT_EXCLUDES, TEST_DIRECTORIES, load_config, python_files
 
     out: list[str] = []
     for target in targets:
         path = Path(target)
         if path.is_dir():
             config = load_config(path)
-            skip = (*DEFAULT_EXCLUDES, *config.exclude, *excludes)
+            skip = (*DEFAULT_EXCLUDES, *TEST_DIRECTORIES, *config.exclude, *excludes)
             out.extend(str(file) for file in python_files([path], excludes=skip))
         else:
             out.append(target)

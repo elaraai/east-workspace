@@ -24,11 +24,15 @@ import pytest
 from east.diagnostics import (
     ALL_RULES,
     DEFAULT_EXCLUDES,
+    HOST_VALUE_RULES,
     RULES_BY_NAME,
+    TEST_DIRECTORIES,
     Diagnostic,
     lint_paths,
+    python_files,
     run_east_rules,
 )
+from east.diagnostics.types import ModuleRule
 from east.expression.errors import ExpressionError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -359,16 +363,60 @@ def test_lint_paths_walks_a_tree_and_skips_the_excluded_directories(tmp_path):
     (tmp_path / "pkg" / "clean.py").write_text("from east import East, IntegerType\n"
                                                 "double = East.function([IntegerType], IntegerType, lambda b, x: x * 2)\n")
     (tmp_path / "pkg" / "notes.txt").write_text("x // 2")
-    for skipped in ("tests", "node_modules", ".venv"):
+    for skipped in ("node_modules", ".venv"):
         (tmp_path / skipped).mkdir()
         (tmp_path / skipped / "bad.py").write_text(FORK.format(suffix=""))
     found = lint_paths([tmp_path])
     assert list(found) == [str(tmp_path / "pkg" / "bad.py")]
     assert [d.rule for d in found[str(tmp_path / "pkg" / "bad.py")]] == ["no-operator-fork"]
-    assert {"tests", "node_modules", ".venv"} <= set(DEFAULT_EXCLUDES)
+    assert {"node_modules", ".venv"} <= set(DEFAULT_EXCLUDES)
     # a file path is linted as given; an excluded name only applies to directories walked
-    assert list(lint_paths([tmp_path / "tests" / "bad.py"])) == [str(tmp_path / "tests" / "bad.py")]
+    assert list(lint_paths([tmp_path / ".venv" / "bad.py"])) == [str(tmp_path / ".venv" / "bad.py")]
     assert lint_paths([tmp_path], excludes=(*DEFAULT_EXCLUDES, "pkg")) == {}
+
+
+# A value handled by hand outside a body, and a body the build refuses: the
+# first is a host value rule's to report, the second a rule's that mirrors a
+# refusal.
+HANDLED = ("from east import East, IntegerType, OptionType, variant\n"
+           'EMPTY = variant("none", None, OptionType(IntegerType))\n'
+           "@East.function([IntegerType], IntegerType)\n"
+           "def f(b, x):\n"
+           "    return x // 2\n")
+
+
+def test_the_host_value_rules_are_rules_that_read_outside_a_body():
+    assert set(HOST_VALUE_RULES) <= set(RULES_BY_NAME) and len(set(HOST_VALUE_RULES)) == len(HOST_VALUE_RULES)
+    assert all(isinstance(RULES_BY_NAME[name], ModuleRule) for name in HOST_VALUE_RULES)
+
+
+def test_only_runs_the_named_rules():
+    assert [d.rule for d in diagnose(HANDLED)] == ["prefer-some-none", "no-operator-fork"]
+    assert [d.rule for d in diagnose(HANDLED, only=HOST_VALUE_RULES)] == ["prefer-some-none"]
+    assert diagnose(HANDLED, only=HOST_VALUE_RULES, disabled=["prefer-some-none"]) == []
+    assert diagnose(HANDLED, only=()) == []
+
+
+@pytest.mark.parametrize("name", TEST_DIRECTORIES)
+def test_a_walk_holds_a_test_tree_to_the_host_value_rules(tmp_path, name):
+    """A test pins a refusal by writing it, so the rules that mirror one stay
+    off a test tree; a value handled by hand there is a finding all the same."""
+    nested = tmp_path / "pkg" / name / "unit"
+    nested.mkdir(parents=True)
+    (nested / "test_it.py").write_text(HANDLED)
+    (tmp_path / "pkg" / "mod.py").write_text(HANDLED)
+    found = lint_paths([tmp_path])
+    assert {path: [d.rule for d in ds] for path, ds in found.items()} == {
+        str(tmp_path / "pkg" / "mod.py"): ["prefer-some-none", "no-operator-fork"],
+        str(nested / "test_it.py"): ["prefer-some-none"],
+    }
+    # a path given is diagnosed as given: the test tree itself, and a file of it, by every rule
+    for given in (tmp_path / "pkg" / name, nested / "test_it.py"):
+        assert [d.rule for ds in lint_paths([given]).values() for d in ds] == ["prefer-some-none", "no-operator-fork"]
+    # excluding the name skips the tree, which is how `east-py check` walks
+    assert list(lint_paths([tmp_path], excludes=(*DEFAULT_EXCLUDES, name))) == [str(tmp_path / "pkg" / "mod.py")]
+    assert nested / "test_it.py" in python_files([tmp_path])
+    assert nested / "test_it.py" not in python_files([tmp_path], excludes=(*DEFAULT_EXCLUDES, name))
 
 
 # ── the fixtures are real East ───────────────────────────────────────────────

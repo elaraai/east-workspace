@@ -19,6 +19,13 @@ dev = [
     "pre-commit>=3.8.0",
 ]
 
+# East's own rules over this workspace: `make lint` walks `packages` and
+# `scripts` with `east-py lint`.
+[tool.east-py]
+# The rule corpus. Each rule's `bad.py` is written to trip it, and the corpus's
+# own test holds every file of it to its marks (tests/diagnostics/test_rules.py).
+exclude = ["packages/east-py/tests/diagnostics/fixtures"]
+
 [tool.mypy]
 python_version = "3.12"
 warn_return_any = false

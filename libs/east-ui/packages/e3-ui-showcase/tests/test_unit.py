@@ -19,9 +19,8 @@ from east.runtime.platform import PlatformFunction
 from east.serialization.json import decode_json_for
 from east.types.type_of_type import IRType
 from east.types.types import FunctionType, NullType, StringType
-
-from east_py_std import platform as std_platform
 from east_py_io import platform as io_platform
+from east_py_std import platform as std_platform
 
 # Where TypeScript exports test IR, when the run goes through make
 _IR = os.environ.get("E3_UI_SHOWCASE_TEST_IR")

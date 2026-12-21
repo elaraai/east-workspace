@@ -18,10 +18,16 @@ functions. uv workspace; self-contained under `libs/east-py/`.
 ```bash
 make install       # uv sync (run once after pulling)
 make test          # All Python tests
-make lint          # license headers, ruff, and the East rules over every East body (east-py lint)
-make typecheck     # mypy
-make check         # lint + typecheck + test
+make lint          # license headers, ruff, the East rules, mypy; then east-py-datascience's TypeScript
+make lint-ruff     # ruff over every python file in the checkout, this lib's and the rest
+make lint-east     # the East rules: east-py lint packages scripts (a test tree is held to the value rules)
+make typecheck     # mypy over each package's source; part of lint
+make check         # lint + test
 ```
+
+What each East rule holds, and what the build and the runtime hold instead:
+`../../docs/conventions/EAST_PY_INTEROP.md` §8. A finding is fixed, never
+exempted.
 
 See `../../docs/conventions/MAKEFILE_TARGETS.md` for the full target list.
 

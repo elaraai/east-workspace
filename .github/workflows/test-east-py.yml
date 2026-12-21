@@ -195,21 +195,24 @@ jobs:
           EAST_CONFORMANCE_REQUIRED: "1"
         run: uv run pytest tests -q --no-cov
 
-      # The East rules (#638) over every package's own East bodies — the
-      # build's refusals at edit time — as `make lint` runs them.
-      - name: Lint the East bodies (east-py lint)
+      # The East rules (#638) over this lib's python, `make lint-east`'s own
+      # command: every rule over the sources, bench and scripts — the build's
+      # refusals at edit time — and the rules over python's own handling of
+      # East values over each test tree.
+      - name: Lint with the East rules (east-py lint)
         if: matrix.part == 2
         working-directory: libs/east-py
-        run: uv run east-py lint packages/east-py/east packages/east-py-std packages/east-py-io packages/east-py-cli/east_py_cli packages/east-py-datascience/src
+        run: uv run east-py lint packages scripts
 
-      # The rest of `make lint`: the license headers and ruff. One OS is
-      # enough, since neither reads the platform.
-      - name: Lint (license headers + ruff)
+      # mypy over each package's source, in the environment the tests run in:
+      # no optional library installed, where `make install` has them all, and
+      # the check says the same in both. One OS is enough, since it reads no
+      # platform. The license headers and ruff are Lint Python's, which runs
+      # for a change to any python file in the repo.
+      - name: Type check (mypy)
         if: runner.os == 'Linux' && matrix.part == 2
         working-directory: libs/east-py
-        run: |
-          uv run python scripts/check_headers.py
-          uv run ruff check packages/
+        run: make typecheck
 
   # The three-way sweep (#628): IR (TS) → python → IR → TypeScript → IR over
   # the corpus and every example — the python and TypeScript printers against

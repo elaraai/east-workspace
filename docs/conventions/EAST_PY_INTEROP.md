@@ -182,3 +182,58 @@ delegate to — two semantics change, nothing else:
   encode are unchanged.
 - **Mutation raises** `cannot mutate a frozen value (task inputs are
   immutable) — copy first`. `.copy()` is the escape hatch.
+
+---
+
+## 8. What enforces this
+
+Three things hold these rules, each catching what the one before cannot see:
+
+- **east-py's own rules** (`east.diagnostics`, run by `east-py lint`, the
+  flake8 and pylsp plugins and `east-py lsp`) read a file's syntax at edit
+  time;
+- **the build** refuses a body it cannot trace, in the words the rule used;
+- **the runtime** checks a value where it crosses into East.
+
+`make lint` in `libs/east-py` runs the rules over the whole lib
+(`east-py lint packages scripts`), beside ruff over every python file in the
+repo and mypy over each package's source, and CI runs the same. A finding is
+fixed, never exempted: no `# noqa` for an East rule, no file lists. A rule
+that flags correct code gets more precise, with a fixture for the case.
+
+| § | At edit time (`east-py lint`) | At build or run time |
+|---|---|---|
+| 1 Comparisons | `no-host-comparison-on-east-values`: `<` `<=` `>` `>=` on a decoded variant or option | The same comparison raises `TypeError` |
+| 2 Variants | `no-handrolled-variant`, `prefer-some-none` | `assert_value_of` refuses a dict where a variant is declared |
+| 3 Builtins | `no-python-work` in an eager callback; `no-python-boolean` and `no-python-formatting` in a body | The build refuses python work in a callback: there is no per-element fallback behind it |
+| 4 The boundary | none | `@East.platform_function` checks what it returns against its declared output, and names the path of a mismatch |
+| 5 Scalars | `no-operator-fork` and `no-python-round` on an expression | The build refuses each |
+| 6 Vector and Matrix | none | The constructor raises for a buffer that is not storage for the element type |
+| 7 Frozen values | none | A mutation raises |
+
+`tests/test_interop_enforcement.py` (east-py) holds this table: each rule it
+names is a rule, and each refusal in its last column is raised.
+
+**The rules over python's own handling of East values** are a named set,
+`HOST_VALUE_RULES`: `prefer-some-none`, `no-handrolled-variant` and
+`no-host-comparison-on-east-values`, TypeScript's `hostValueRules` by its
+python spelling. A walk holds a **test tree** — what sits under a directory
+named `tests` or `test` — to that set alone. A test that pins one of the
+build's refusals writes the refused body, and the build judges every body a
+test builds, so the rules that mirror a refusal stay off it; a variant written
+as a dict in a test is as wrong as one in the source. A variant of your own
+with a case called `none` or `some` is written with its type,
+`variant("none", None, Dropout)`, which is how the rule tells it from an
+Option.
+
+**What nothing holds.** python source gives a rule no types: `a == b`,
+`sorted(xs)` and `math.sqrt(x)` read the same whether their operands are East
+values or not. So three things rest on this page and on review:
+
+- §1's equality and ordering of decoded **floats and collections**. `==`
+  between two decoded arrays holding a `NaN` is `False` where `equal_for(T)`
+  is `True`, `0.0 == -0.0` is `True` where East tells them apart, and
+  `sorted` leaves a `NaN` where it finds it;
+- §3 outside a callback: a builtin re-implemented in plain python over
+  decoded values;
+- §5 outside a body: `math.sqrt` or `//` on a decoded scalar.

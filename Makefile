@@ -142,8 +142,9 @@ test:
 
 ## Lint all packages — TS via pnpm (every package's lint, then every
 ## plain-JavaScript file in the repo, by the root's eslint.config.mjs), Python
-## via ruff + license headers, C via clang-format (installed automatically via
-## uv tool).
+## via east-py's lint (license headers, ruff over every python file in the
+## repo, the East rules, mypy), C via clang-format (installed automatically
+## via uv tool).
 lint: check-deps
 	@echo "=== TypeScript ==="
 	pnpm lint
