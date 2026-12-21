@@ -259,7 +259,7 @@ describeEast("GoogleOr platform functions", (test) => {
                 { name: "_unused" },
             ],
             interval_vars: [
-                { name: "_unused_iv", start: "x", size: "x", end: "x", is_present: variant('none', null) },
+                { name: "_unused_iv", start: "x", size: "x", end: "x", is_present: none },
             ],
             constraints: [
                 variant('linear', {
@@ -274,7 +274,7 @@ describeEast("GoogleOr platform functions", (test) => {
                     rhs: 10n,
                 }),
             ],
-            objective: variant('some', variant('maximize', {
+            objective: some(variant('maximize', {
                 terms: [
                     { var: "x", coeff: 2n },
                     { var: "y", coeff: 3n },
@@ -284,13 +284,13 @@ describeEast("GoogleOr platform functions", (test) => {
         }, CpSatModelType);
 
         const config = $.let({
-            max_time_seconds: variant('none', null),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('none', null),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: none,
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: none,
         }, CpSatConfigType);
 
@@ -333,7 +333,7 @@ describeEast("GoogleOr platform functions", (test) => {
                     rhs: 10n,
                 }),
             ],
-            objective: variant('some', variant('maximize', {
+            objective: some(variant('maximize', {
                 terms: [
                     { var: "x", coeff: 2n },
                     { var: "y", coeff: 3n },
@@ -380,14 +380,14 @@ describeEast("GoogleOr platform functions", (test) => {
                 { name: "_unused" },
             ],
             interval_vars: [
-                { name: "_unused_iv", start: "_d", size: "_d", end: "_d", is_present: variant('none', null) },
+                { name: "_unused_iv", start: "_d", size: "_d", end: "_d", is_present: none },
             ],
             constraints: [
                 variant('all_different', {
                     vars: ["a", "b", "c"],
                 }),
             ],
-            objective: variant('some', variant('maximize', {
+            objective: some(variant('maximize', {
                 terms: [
                     { var: "a", coeff: 1n },
                     { var: "b", coeff: 2n },
@@ -398,13 +398,13 @@ describeEast("GoogleOr platform functions", (test) => {
         }, CpSatModelType);
 
         const config = $.let({
-            max_time_seconds: variant('none', null),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('none', null),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: none,
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: none,
         }, CpSatConfigType);
 
@@ -433,29 +433,29 @@ describeEast("GoogleOr platform functions", (test) => {
             ],
             num_vehicles: 1n,
             depot: 0n,
-            demands: variant('some', [0n, 1n, 1n, 1n]),
-            vehicle_capacities: variant('some', [100n]),
-            time_matrix: variant('some', [
+            demands: some([0n, 1n, 1n, 1n]),
+            vehicle_capacities: some([100n]),
+            time_matrix: some([
                 [0n, 10n, 15n, 20n],
                 [10n, 0n, 35n, 25n],
                 [15n, 35n, 0n, 30n],
                 [20n, 25n, 30n, 0n],
             ]),
-            time_windows: variant('some', [
+            time_windows: some([
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
                 { start: 0n, end: 1000n },
             ]),
-            pickup_deliveries: variant('some', [
+            pickup_deliveries: some([
                 { pickup: 1n, delivery: 2n },
             ]),
         }, RoutingModelType);
 
         const config = $.let({
-            first_solution: variant('some', variant('path_cheapest_arc', null)),
-            metaheuristic: variant('none', null),
-            max_time_seconds: variant('some', 10.0),
+            first_solution: some(variant('path_cheapest_arc', null)),
+            metaheuristic: none,
+            max_time_seconds: some(10.0),
         }, RoutingConfigType);
 
         const result = $.let(GoogleOr.routingSolve(model, config));

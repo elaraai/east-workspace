@@ -12,7 +12,7 @@
  * Note: These tests require PyNomadBBO to be installed in the Python environment.
  * The tests define East functions that call MADS optimization and verify results.
  */
-import {ArrayType, East, FloatType, variant, VectorType} from "@elaraai/east";
+import {ArrayType, East, FloatType, variant, none, some, VectorType} from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { MADS, MADSConstraintType } from "@elaraai/east-py-datascience";
 import * as ex from "./mads.examples.js";
@@ -46,16 +46,16 @@ describeEast("MADS platform functions", (test) => {
 
         // Config
         const config = $.let({
-            max_bb_eval: variant('some', 100n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(100n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
         // Run optimization
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, none, config));
 
         // Verify tight convergence to origin (0, 0, 0)
         $(Assert.less(result.f_best, East.value(1e-3)));
@@ -95,15 +95,15 @@ describeEast("MADS platform functions", (test) => {
         const constraints = $.let([variant('eb', constraint)], ArrayType(MADSConstraintType));
 
         const config = $.let({
-            max_bb_eval: variant('some', 200n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(200n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, some(constraints), config));
 
         // The minimum of x[0] on the unit circle boundary is -1, and x[0] in [-5, 5] is actually -5!
         // Note: domain is [-5, 5]^2 and constraint is x[0]^2 + x[1]^2 >= 1, so the true global minimum
@@ -129,17 +129,17 @@ describeEast("MADS platform functions", (test) => {
         });
 
         const config = $.let({
-            max_bb_eval: variant('some', 50n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 123n),
+            max_bb_eval: some(50n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(123n),
         });
 
         // Run twice with same seed
-        const result1 = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
-        const result2 = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), config));
+        const result1 = $.let(MADS.optimize(objective, x0, bounds, none, config));
+        const result2 = $.let(MADS.optimize(objective, x0, bounds, none, config));
 
         // Results should be identical with same seed
         $(Assert.equal(result1.f_best, result2.f_best));
@@ -169,15 +169,15 @@ describeEast("MADS platform functions", (test) => {
         const constraints = $.let([variant('pb', constraint)], ArrayType(MADSConstraintType));
 
         const config = $.let({
-            max_bb_eval: variant('some', 100n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(100n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, some(constraints), config));
 
         // Should find minimum at x = 0.5, f = 0.5 within tight tolerance and feasible
         $(Assert.equal(result.success, true));
@@ -227,15 +227,15 @@ describeEast("MADS platform functions", (test) => {
         ], ArrayType(MADSConstraintType));
 
         const config = $.let({
-            max_bb_eval: variant('some', 300n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(300n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, some(constraints), config));
 
         // True optimum at (1/sqrt(2), 1/sqrt(2)) ≈ (0.7071, 0.7071) with f ≈ -1.4142
         $(Assert.equal(result.success, true));
@@ -283,15 +283,15 @@ describeEast("MADS platform functions", (test) => {
         ], ArrayType(MADSConstraintType));
 
         const config = $.let({
-            max_bb_eval: variant('some', 200n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(200n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
-        const result = $.let(MADS.optimize(objective, x0, bounds, variant('some', constraints), config));
+        const result = $.let(MADS.optimize(objective, x0, bounds, some(constraints), config));
 
         // True optimum on [-2, 2]^2 outside radius 0.5 circle with x0+x1 <= 2 is at (-2, -2) => f = -4.0!
         $(Assert.equal(result.success, true));
@@ -317,14 +317,14 @@ describeEast("MADS platform functions", (test) => {
 
         for (const dirTag of ["ortho_2n", "ortho_n_plus_1", "lt_2n", "single"] as const) {
             const cfg = $.let({
-                max_bb_eval: variant('some', 150n),
-                display_degree: variant('some', 0n),
-                direction_type: variant('some', variant(dirTag, null)),
-                initial_mesh_size: variant('some', 0.25),
-                min_mesh_size: variant('some', 1e-4),
-                seed: variant('some', 7n),
+                max_bb_eval: some(150n),
+                display_degree: some(0n),
+                direction_type: some(variant(dirTag, null)),
+                initial_mesh_size: some(0.25),
+                min_mesh_size: some(1e-4),
+                seed: some(7n),
             });
-            const res = $.let(MADS.optimize(objective, x0, bounds, variant('none', null), cfg));
+            const res = $.let(MADS.optimize(objective, x0, bounds, none, cfg));
             $(Assert.equal(res.success, true));
             $(Assert.less(res.f_best, East.value(0.02)));
         }
@@ -345,14 +345,14 @@ describeEast("MADS platform functions", (test) => {
             upper: new Float64Array([2.0, 2.0]),
         });
         const config = $.let({
-            max_bb_eval: variant('some', 400n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('some', variant('ortho_2n', null)),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 42n),
+            max_bb_eval: some(400n),
+            display_degree: some(0n),
+            direction_type: some(variant('ortho_2n', null)),
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
-        const result = $.let(MADS.optimize(rosenbrock, x0, bounds, variant('none', null), config));
+        const result = $.let(MADS.optimize(rosenbrock, x0, bounds, none, config));
         $(Assert.equal(result.success, true));
         $(Assert.less(result.f_best, East.value(0.05)));
         $(Assert.less(result.x_best.get(0n).subtract(1.0).abs(), East.value(0.25)));
@@ -370,14 +370,14 @@ describeEast("MADS platform functions", (test) => {
             upper: new Float64Array([1.0]),
         });
         const config = $.let({
-            max_bb_eval: variant('some', 20n),
-            display_degree: variant('some', 0n),
-            direction_type: variant('none', null),
-            initial_mesh_size: variant('none', null),
-            min_mesh_size: variant('none', null),
-            seed: variant('some', 1n),
+            max_bb_eval: some(20n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(1n),
         });
-        $(Assert.throws(MADS.optimize(boom, x0, bounds, variant('none', null), config), /mads_boom_error/));
+        $(Assert.throws(MADS.optimize(boom, x0, bounds, none, config), /mads_boom_error/));
     });
 
     test("hardened: PB recovers feasibility from infeasible x0 while EB fails, infeasible constraints, constraint throw, eval cap, 3D seed", $ => {
@@ -392,12 +392,12 @@ describeEast("MADS platform functions", (test) => {
         });
         const b2 = $.let({ lower: new Float64Array([0.0, 0.0]), upper: new Float64Array([4.0, 4.0]) });
         const cfg = $.let({
-            max_bb_eval: variant("some", 200n),
-            display_degree: variant("some", 0n),
-            direction_type: variant("none", null),
-            initial_mesh_size: variant("none", null),
-            min_mesh_size: variant("none", null),
-            seed: variant("some", 42n),
+            max_bb_eval: some(200n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(42n),
         });
 
         // 1. Progressive barrier recovers feasibility starting from infeasible (3, 3) for x0 + x1 <= 1
@@ -405,7 +405,7 @@ describeEast("MADS platform functions", (test) => {
             obj,
             new Float64Array([3.0, 3.0]),
             b2,
-            variant("some", $.let([variant("pb", sumLeOne)], ArrayType(MADSConstraintType))),
+            some($.let([variant("pb", sumLeOne)], ArrayType(MADSConstraintType))),
             cfg,
         ));
         $(Assert.equal(resPbRecover.success, true));
@@ -431,22 +431,22 @@ describeEast("MADS platform functions", (test) => {
         const x0Corr = $.let(new Float64Array([0.0, 0.0]));
         const bCorr = $.let({ lower: new Float64Array([0.0, -1.5]), upper: new Float64Array([2.5, 1.5]) });
         const cfgCorr = $.let({
-            max_bb_eval: variant("some", 140n),
-            display_degree: variant("some", 0n),
-            direction_type: variant("none", null),
-            initial_mesh_size: variant("some", 0.1),
-            min_mesh_size: variant("none", null),
-            seed: variant("some", 42n),
+            max_bb_eval: some(140n),
+            display_degree: some(0n),
+            direction_type: none,
+            initial_mesh_size: some(0.1),
+            min_mesh_size: none,
+            seed: some(42n),
         });
         const resPbCorr = $.let(MADS.optimize(
             objCorr, x0Corr, bCorr,
-            variant("some", $.let([variant("pb", corrHi), variant("pb", corrLo)], ArrayType(MADSConstraintType))),
-            { ...cfgCorr, seed: variant("some", 13n) },
+            some($.let([variant("pb", corrHi), variant("pb", corrLo)], ArrayType(MADSConstraintType))),
+            { ...cfgCorr, seed: some(13n) },
         ));
         const resEbCorr = $.let(MADS.optimize(
             objCorr, x0Corr, bCorr,
-            variant("some", $.let([variant("eb", corrHi), variant("eb", corrLo)], ArrayType(MADSConstraintType))),
-            { ...cfgCorr, seed: variant("some", 7n) },
+            some($.let([variant("eb", corrHi), variant("eb", corrLo)], ArrayType(MADSConstraintType))),
+            { ...cfgCorr, seed: some(7n) },
         ));
         $(Assert.equal(resPbCorr.success, true));
         $(Assert.equal(resEbCorr.success, true));
@@ -461,8 +461,8 @@ describeEast("MADS platform functions", (test) => {
             obj,
             new Float64Array([0.0, 0.0]),
             { lower: new Float64Array([-2.0, -2.0]), upper: new Float64Array([2.0, 2.0]) },
-            variant("some", $.let([variant("pb", cLeNeg1), variant("pb", cGePos1)], ArrayType(MADSConstraintType))),
-            { ...cfg, max_bb_eval: variant("some", 40n) },
+            some($.let([variant("pb", cLeNeg1), variant("pb", cGePos1)], ArrayType(MADSConstraintType))),
+            { ...cfg, max_bb_eval: some(40n) },
         ));
         $(Assert.equal(resInf.success, false));
         $(Assert.equal(resInf.x_best.length(), 2n));
@@ -476,14 +476,14 @@ describeEast("MADS platform functions", (test) => {
             obj,
             new Float64Array([0.2, 0.2]),
             b2,
-            variant("some", $.let([variant("pb", boomCon)], ArrayType(MADSConstraintType))),
-            { ...cfg, max_bb_eval: variant("some", 20n) },
+            some($.let([variant("pb", boomCon)], ArrayType(MADSConstraintType))),
+            { ...cfg, max_bb_eval: some(20n) },
         ), /mads_con_boom/));
 
         // max_bb_eval cap is honored
-        const resCap = $.let(MADS.optimize(obj, new Float64Array([2.0, 2.0]), b2, variant("none", null), {
+        const resCap = $.let(MADS.optimize(obj, new Float64Array([2.0, 2.0]), b2, none, {
             ...cfg,
-            max_bb_eval: variant("some", 12n),
+            max_bb_eval: some(12n),
         }));
         $(Assert.lessEqual(resCap.bb_eval, 12n));
 
@@ -496,15 +496,15 @@ describeEast("MADS platform functions", (test) => {
         });
         const b3 = $.let({ lower: new Float64Array([-2.0, -2.0, -2.0]), upper: new Float64Array([2.0, 2.0, 2.0]) });
         const cfg3 = $.let({
-            max_bb_eval: variant("some", 100n),
-            display_degree: variant("some", 0n),
-            direction_type: variant("some", variant("ortho_n_plus_1", null)),
-            initial_mesh_size: variant("none", null),
-            min_mesh_size: variant("none", null),
-            seed: variant("some", 123n),
+            max_bb_eval: some(100n),
+            display_degree: some(0n),
+            direction_type: some(variant("ortho_n_plus_1", null)),
+            initial_mesh_size: none,
+            min_mesh_size: none,
+            seed: some(123n),
         });
-        const r3a = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, variant("none", null), cfg3));
-        const r3b = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, variant("none", null), cfg3));
+        const r3a = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, none, cfg3));
+        const r3b = $.let(MADS.optimize(obj3, new Float64Array([-1.0, 1.0, -1.0]), b3, none, cfg3));
         $(Assert.equal(r3a.f_best, r3b.f_best));
         $(Assert.equal(r3a.bb_eval, r3b.bb_eval));
 
@@ -513,7 +513,7 @@ describeEast("MADS platform functions", (test) => {
             obj,
             new Float64Array([0.0, 0.0]),
             { lower: new Float64Array([2.0, 0.0]), upper: new Float64Array([1.0, 1.0]) },
-            variant("none", null),
+            none,
             cfg,
         ), /bound|lower|upper/i));
     });
