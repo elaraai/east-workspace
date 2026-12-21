@@ -15,6 +15,7 @@ import { ScipyModelBlobType } from "./scipy/scipy.js";
 import { XGBoostModelBlobType } from "./xgboost/xgboost.js";
 import { LightGBMModelBlobType } from "./lightgbm/lightgbm.js";
 import { GPModelBlobType } from "./gp/gp.js";
+import { LlmModelBlobType } from "./llm/llm.js";
 
 /**
  * The canonical union of every serializable model artifact across the package,
@@ -32,4 +33,5 @@ export const ModelBlobType = VariantType({
     ...XGBoostModelBlobType.cases,
     ...LightGBMModelBlobType.cases,
     ...GPModelBlobType.cases,
+    ...LlmModelBlobType.cases,
 });

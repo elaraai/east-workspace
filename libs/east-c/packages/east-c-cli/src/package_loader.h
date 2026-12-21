@@ -31,6 +31,7 @@ typedef struct {
     const char *(*lightgbm_version)(void);
     const char *(*nomad_version)(void);
     const char *(*nn_state)(void);
+    const char *(*llm_state)(void);
     /* The library's path, as it was opened. */
     const char *path;
 } EastDatasciencePackage;

@@ -53,6 +53,21 @@ set(EAST_LIBTORCH_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../../build-deps/libtorch"
     "Where libtorch is installed (scripts/fetch-libtorch.sh)")
 list(APPEND CMAKE_PREFIX_PATH "${EAST_LIBTORCH_PREFIX}")
 find_package(Torch CONFIG REQUIRED)
+
+# llama.cpp (optional companion libeast-c-llm.so): installed by scripts/fetch-llama.sh
+# with dynamic CPU/CUDA ggml backends (nothing downloads inside CMake).
+set(EAST_LLAMA_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../../build-deps/llama.cpp" CACHE PATH
+    "Where llama.cpp is installed (scripts/fetch-llama.sh)")
+set(EAST_HAVE_LLAMA OFF)
+if(EXISTS "${EAST_LLAMA_PREFIX}/include/llama.h" AND EXISTS "${EAST_LLAMA_PREFIX}/lib/libllama.so")
+    set(EAST_HAVE_LLAMA ON)
+    message(STATUS "east-c-datascience: llama.cpp found at ${EAST_LLAMA_PREFIX}")
+elseif(EXISTS "${EAST_LLAMA_PREFIX}/include/llama.h" AND EXISTS "${EAST_LLAMA_PREFIX}/lib/libllama.dylib")
+    set(EAST_HAVE_LLAMA ON)
+    message(STATUS "east-c-datascience: llama.cpp found at ${EAST_LLAMA_PREFIX}")
+else()
+    message(STATUS "east-c-datascience: llama.cpp not staged at ${EAST_LLAMA_PREFIX} (libeast-c-llm skipped; run scripts/fetch-llama.sh)")
+endif()
 message(STATUS "east-c-datascience: OR-Tools ${ORTOOLS_VERSION} (${ortools_DIR})")
 
 # ── XGBoost ───────────────────────────────────────────────────────────
@@ -259,6 +274,7 @@ add_library(east-c-datascience SHARED
     src/mads.cc
     src/optuna.cc
     src/nn/nn_stub.cc
+    src/llm/llm_stub.cc
     src/register_all.cc
 )
 add_library(east-c-nn SHARED
@@ -267,7 +283,15 @@ add_library(east-c-nn SHARED
     src/nn/torch_interp.cc
     src/nn/nn.cc
 )
-foreach(_lib east-c-datascience east-c-nn)
+set(_ds_libs east-c-datascience east-c-nn)
+if(EAST_HAVE_LLAMA)
+    add_library(east-c-llm SHARED
+        src/llm/llm_infer.cc
+        src/llm/llm_entry.cc
+    )
+    list(APPEND _ds_libs east-c-llm)
+endif()
+foreach(_lib ${_ds_libs})
     target_include_directories(${_lib} PUBLIC include)
     target_include_directories(${_lib} PRIVATE
         $<TARGET_PROPERTY:east-c,INTERFACE_INCLUDE_DIRECTORIES>)
@@ -316,11 +340,32 @@ set_target_properties(east-c-nn PROPERTIES
     BUILD_RPATH "${EAST_LIBTORCH_PREFIX}/lib"
     INSTALL_RPATH "$ORIGIN;$ORIGIN/../libtorch/lib")
 
+if(EAST_HAVE_LLAMA)
+    target_include_directories(east-c-llm SYSTEM PRIVATE
+        "${EAST_LLAMA_PREFIX}/include"
+        "${EAST_LLAMA_PREFIX}/include/llama-common")
+    target_compile_definitions(east-c-llm PRIVATE
+        EAST_LLAMA_LIB_DIR="${EAST_LLAMA_PREFIX}/lib")
+    find_library(_EAST_LLAMA_LIB llama PATHS "${EAST_LLAMA_PREFIX}/lib" NO_DEFAULT_PATH REQUIRED)
+    find_library(_EAST_LLAMA_COMMON_LIB llama-common PATHS "${EAST_LLAMA_PREFIX}/lib" NO_DEFAULT_PATH REQUIRED)
+    find_library(_EAST_GGML_LIB ggml PATHS "${EAST_LLAMA_PREFIX}/lib" NO_DEFAULT_PATH REQUIRED)
+    find_library(_EAST_GGML_BASE_LIB ggml-base PATHS "${EAST_LLAMA_PREFIX}/lib" NO_DEFAULT_PATH REQUIRED)
+    target_link_libraries(east-c-llm PRIVATE
+        "${_EAST_LLAMA_LIB}"
+        "${_EAST_LLAMA_COMMON_LIB}"
+        "${_EAST_GGML_LIB}"
+        "${_EAST_GGML_BASE_LIB}"
+        ${CMAKE_DL_LIBS})
+    set_target_properties(east-c-llm PROPERTIES
+        BUILD_RPATH "${EAST_LLAMA_PREFIX}/lib"
+        INSTALL_RPATH "$ORIGIN;$ORIGIN/../llama.cpp/lib")
+endif()
+
 # `cmake --install <build> --component east-c-datascience --prefix <dir>` puts
-# the two libraries at <dir>/lib with their installed rpaths;
+# the libraries at <dir>/lib with their installed rpaths;
 # scripts/stage-datascience.sh completes the directory with the OR-Tools
 # libraries they load.
-install(TARGETS east-c-datascience east-c-nn nomad
+install(TARGETS ${_ds_libs} nomad
         LIBRARY DESTINATION lib
         COMPONENT east-c-datascience)
 
@@ -350,7 +395,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_datascience_compliance PRIVATE
         "LINKER:--exclude-libs,libpcre2-8.a:libpcre2-posix.a:libbtreec.a:libminiz.a:libdeflate.a")
 endif()
-add_dependencies(test_datascience_compliance east-c-datascience east-c-nn)
+add_dependencies(test_datascience_compliance ${_ds_libs})
 
 # Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt): the
 # two libraries that are published above all, with the archives built into

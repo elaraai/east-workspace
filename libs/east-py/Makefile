@@ -127,7 +127,7 @@ MODEL_BLOB_SPECS = tests/test_saved_globals.py tests/test_model_blob_loader.py \
 	tests/test_torch_state_dict.py tests/test_portable_blob_readers.py
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export
-	uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
+	EAST_LLM_MODEL_DIR=$(CURDIR)/packages/east-py-datascience/test/fixtures uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
 	cd packages/east-py-datascience && uv run pytest $(MODEL_BLOB_SPECS) -q --no-cov
 
 ## Run all tests

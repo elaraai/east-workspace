@@ -852,6 +852,13 @@ jobs:
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
       - name: Fetch libtorch (the pinned CPU build)
         run: make -C libs/east-c fetch-libtorch
+      - name: Cache llama.cpp
+        uses: actions/cache@v4
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-almalinux9-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
       - name: Build east-c with east-c-datascience
         working-directory: libs/east-c
         run: |
