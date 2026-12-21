@@ -15,9 +15,10 @@
 import { East, BlobType, StringType, IntegerType, NullType, OptionType, none, some } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import {
     S3Client,
+    type S3ClientConfig,
     PutObjectCommand,
     GetObjectCommand,
     DeleteObjectCommand,
@@ -47,11 +48,15 @@ function createS3Client(config: ValueTypeOf<typeof S3ConfigType>): S3Client {
 
     const endpoint = config.endpoint?.type === 'some' ? config.endpoint.value : undefined;
 
-    // Build S3 client config conditionally to satisfy exactOptionalPropertyTypes
-    const clientConfig: any = {
+    // Each optional setting is added only when given: one that is absent is
+    // left out, never set to undefined (exactOptionalPropertyTypes)
+    const clientConfig: S3ClientConfig = {
         region: config.region,
-        credentials,
     };
+
+    if (credentials !== undefined) {
+        clientConfig.credentials = credentials;
+    }
 
     if (endpoint !== undefined) {
         clientConfig.endpoint = endpoint;
@@ -393,8 +398,8 @@ export const S3Impl: PlatformFunction[] = [
             });
             await client.send(command);
             return null;
-        } catch (err: any) {
-            throw new EastError(`S3 putObject failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`S3 putObject failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_put_object", line: 0n, column: 0n }],
                 cause: err
             });
@@ -417,24 +422,10 @@ export const S3Impl: PlatformFunction[] = [
                 throw new Error('Response body is empty');
             }
 
-            // Convert stream to Uint8Array
-            const chunks: Uint8Array[] = [];
-            for await (const chunk of response.Body as any) {
-                chunks.push(chunk);
-            }
-
-            // Concatenate all chunks
-            const totalLength = chunks.reduce((acc, chunk) => acc + chunk.length, 0);
-            const result = new Uint8Array(totalLength);
-            let offset = 0;
-            for (const chunk of chunks) {
-                result.set(chunk, offset);
-                offset += chunk.length;
-            }
-
-            return result;
-        } catch (err: any) {
-            throw new EastError(`S3 getObject failed: ${err.message}`, {
+            // The whole body, read by the SDK's own stream
+            return await response.Body.transformToByteArray();
+        } catch (err) {
+            throw new EastError(`S3 getObject failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_get_object", line: 0n, column: 0n }],
                 cause: err
             });
@@ -460,8 +451,8 @@ export const S3Impl: PlatformFunction[] = [
                 contentType: response.ContentType ? some(response.ContentType) : none,
                 etag: response.ETag ? some(response.ETag) : none,
             };
-        } catch (err: any) {
-            throw new EastError(`S3 headObject failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`S3 headObject failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_head_object", line: 0n, column: 0n }],
                 cause: err
             });
@@ -480,8 +471,8 @@ export const S3Impl: PlatformFunction[] = [
             });
             await client.send(command);
             return null;
-        } catch (err: any) {
-            throw new EastError(`S3 deleteObject failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`S3 deleteObject failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_delete_object", line: 0n, column: 0n }],
                 cause: err
             });
@@ -531,8 +522,8 @@ export const S3Impl: PlatformFunction[] = [
                     ? some(response.NextContinuationToken)
                     : none,
             };
-        } catch (err: any) {
-            throw new EastError(`S3 listObjects failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`S3 listObjects failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_list_objects", line: 0n, column: 0n }],
                 cause: err
             });
@@ -561,8 +552,8 @@ export const S3Impl: PlatformFunction[] = [
             });
 
             return url;
-        } catch (err: any) {
-            throw new EastError(`S3 presignUrl failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`S3 presignUrl failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "s3_presign_url", line: 0n, column: 0n }],
                 cause: err
             });

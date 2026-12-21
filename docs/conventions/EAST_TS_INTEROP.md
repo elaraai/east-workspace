@@ -427,7 +427,7 @@ printed.
 | e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`) |
 | east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file |
 | east-node-std, east-web-std | source and tests, with `any` refused beside the rules |
-| east-node-io | source, tests and `scripts` |
+| east-node-io | source, tests and `scripts`, with `any` refused beside the rules |
 | east-node-cli | `src`, where its specs sit beside the source, with `any` refused beside the rules |
 | east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
 | The tooling: east-diagnostics, eslint-plugin-east, east-plugin, east-claude-plugin, east-codex-plugin, create | every TypeScript file, tests among them, with `any` refused beside the rules |
@@ -448,14 +448,18 @@ packages.
 
 The rules read a value's type, so a value typed `any` is one they cannot
 see: only `no-comparison-by-json-text`, which reads none, holds it. e3, the
-tooling packages, east-node-cli, east-node-std and east-web-std refuse `any`
-(`@typescript-eslint/no-explicit-any`), in their sources and their tests; the
-other libs do not yet (#2023). What takes its place is the type East already
-declares: an expression of any type is an `Expr`, a type value an
-`EastTypeValue`, a program loaded from a file what its loader returns. A
-`catch` clause's variable is `unknown`, and `thrownMessage(err)`
+tooling packages, east-node-cli, east-node-std, east-node-io and east-web-std
+refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
+their tests; the other libs do not yet (#2023). What takes its place is the
+type East already declares: an expression of any type is an `Expr`, a type
+value an `EastTypeValue`, a program loaded from a file what its loader
+returns. A `catch` clause's variable is `unknown`, and `thrownMessage(err)`
 (`@elaraai/east`) gives what it says: an error's message, or the text of
-anything else thrown.
+anything else thrown. What a driver gives — a column of a row, a field of a
+document — is `unknown` too, typed by the driver's own types where it has
+them and by the check that is made of it where it has not: east-node-io's
+`isNativeValueOf(value, T)` asks `isValueOf` (§1) and leaves the value typed
+as what it was found to be.
 A plain-JavaScript file has no types at all: the root's `eslint.config.mjs`
 lints every one in the repo for JavaScript's own faults (`lint:js`,
 `MAKEFILE_TARGETS.md` §3), and no East rule can read it.

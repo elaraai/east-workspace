@@ -15,7 +15,7 @@
 import { East, BlobType, SortedMap } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import { pack, extract } from "tar-stream";
 import { Readable } from "node:stream";
 import { TarEntriesType, TarExtractedType } from "./types.js";
@@ -257,9 +257,9 @@ export const TarImpl: PlatformFunction[] = [
     tar_create.implement(async (entries: ValueTypeOf<typeof TarEntriesType>) => {
         try {
             return await createTar(entries);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`TAR creation failed: ${err.message}`, {
+            throw new EastError(`TAR creation failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "tar_create", line: 0n, column: 0n }],
                 cause: err
             });
@@ -269,9 +269,9 @@ export const TarImpl: PlatformFunction[] = [
     tar_extract.implement(async (tarData: ValueTypeOf<typeof BlobType>) => {
         try {
             return await extractTar(tarData);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`TAR extraction failed: ${err.message}`, {
+            throw new EastError(`TAR extraction failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "tar_extract", line: 0n, column: 0n }],
                 cause: err
             });

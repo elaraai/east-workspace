@@ -15,7 +15,7 @@
 import { East, BlobType, ArrayType, NullType } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import SftpClient from "ssh2-sftp-client";
 import type { FileInfo as SftpFileInfo } from "ssh2-sftp-client";
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
@@ -337,7 +337,7 @@ export const SftpImpl: PlatformFunction[] = [
         try {
             const client = new SftpClient();
 
-            const connectConfig: any = {
+            const connectConfig: Parameters<SftpClient["connect"]>[0] = {
                 host: config.host,
                 port: Number(config.port),
                 username: config.username,
@@ -358,8 +358,8 @@ export const SftpImpl: PlatformFunction[] = [
             return createHandle(client, async () => {
                 await client.end();
             });
-        } catch (err: any) {
-            throw new EastError(`SFTP connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -377,8 +377,8 @@ export const SftpImpl: PlatformFunction[] = [
             // Upload from buffer
             await client.put(Buffer.from(data), remotePath);
             return null;
-        } catch (err: any) {
-            throw new EastError(`SFTP upload failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP upload failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_put", line: 0n, column: 0n }],
                 cause: err
             });
@@ -400,8 +400,8 @@ export const SftpImpl: PlatformFunction[] = [
             } else {
                 throw new Error('Expected buffer, got stream or other type');
             }
-        } catch (err: any) {
-            throw new EastError(`SFTP download failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP download failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_get", line: 0n, column: 0n }],
                 cause: err
             });
@@ -425,8 +425,8 @@ export const SftpImpl: PlatformFunction[] = [
                 isDirectory: file.type === 'd',
                 modifiedTime: new Date(file.modifyTime).toISOString(),
             }));
-        } catch (err: any) {
-            throw new EastError(`SFTP list failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP list failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_list", line: 0n, column: 0n }],
                 cause: err
             });
@@ -441,8 +441,8 @@ export const SftpImpl: PlatformFunction[] = [
             const client = getConnection<SftpClient>(handle);
             await client.delete(remotePath);
             return null;
-        } catch (err: any) {
-            throw new EastError(`SFTP delete failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP delete failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_delete", line: 0n, column: 0n }],
                 cause: err
             });
@@ -455,8 +455,8 @@ export const SftpImpl: PlatformFunction[] = [
             await client.end();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`SFTP close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SFTP close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sftp_close", line: 0n, column: 0n }],
                 cause: err
             });

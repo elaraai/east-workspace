@@ -15,7 +15,7 @@
 import { East, BlobType } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import { gzip as nodeGzip, gunzip as nodeGunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { GzipOptionsType } from "./types.js";
@@ -137,9 +137,9 @@ export const GzipImpl: PlatformFunction[] = [
             // Compress using zlib
             const compressed = await gzipAsync(data, { level });
             return new Uint8Array(compressed);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`Gzip compression failed: ${err.message}`, {
+            throw new EastError(`Gzip compression failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "gzip_compress", line: 0n, column: 0n }],
                 cause: err
             });
@@ -153,9 +153,9 @@ export const GzipImpl: PlatformFunction[] = [
             // Decompress using zlib
             const decompressed = await gunzipAsync(compressed);
             return new Uint8Array(decompressed);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`Gzip decompression failed: ${err.message}`, {
+            throw new EastError(`Gzip decompression failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "gzip_decompress", line: 0n, column: 0n }],
                 cause: err
             });

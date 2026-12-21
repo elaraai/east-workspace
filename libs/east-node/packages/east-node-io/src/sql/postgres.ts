@@ -12,12 +12,13 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, some, none } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, some, none } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import pg from 'pg';
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
+import { isNativeValueOf, nativeInteger } from '../native.js';
 import {
     PostgresConfigType,
     ConnectionHandleType,
@@ -310,13 +311,28 @@ export const postgres_close = East.asyncPlatform("postgres_close", [ConnectionHa
 export const postgres_close_all = East.asyncPlatform("postgres_close_all", [], NullType);
 
 /**
+ * A value pg binds to a `$1`: text, a number, a boolean, a date, a blob, or
+ * null.
+ *
+ * @internal
+ */
+type PostgresParameter = string | number | boolean | Date | Buffer | null;
+
+/**
+ * A row as pg reads it: a column's value by its name, unknown until checked.
+ *
+ * @internal
+ */
+type PostgresRow = Record<string, unknown>;
+
+/**
  * Converts East SQL parameter to native JavaScript value.
  *
  * @param param - East SQL parameter variant
  * @returns JavaScript value for PostgreSQL binding
  * @internal
  */
-function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any {
+function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): PostgresParameter {
     return match(param, {
         String: (value) => value,
         Integer: (value) => Number(value),  // PostgreSQL client handles numbers
@@ -336,52 +352,52 @@ function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any 
  * @returns East SQL parameter variant
  * @internal
  */
-function convertNativeToParam(value: any, columnOid: PostgresOid | null): ValueTypeOf<typeof SqlParameterType> {
-    if (isValueOf(value, NullType)) {
+function convertNativeToParam(value: unknown, columnOid: PostgresOid | null): ValueTypeOf<typeof SqlParameterType> {
+    if (isNativeValueOf(value, NullType)) {
         return variant('Null', null);
     } else if (
         (
             (columnOid === null) &&
-            isValueOf(value, BooleanType)
+            isNativeValueOf(value, BooleanType)
         ) || (
             (columnOid === 16) &&  // bool
-            isValueOf(value, BooleanType)
+            isNativeValueOf(value, BooleanType)
         )
     ) {
         return variant('Boolean', value);
     } else if (
         (
             (columnOid === null) &&
-            isValueOf(value, IntegerType)
+            isNativeValueOf(value, IntegerType)
         ) || (
             (columnOid === 20 || columnOid === 21 || columnOid === 23) &&  // int8, int2, int4
-            (isValueOf(value, IntegerType) || isValueOf(value, FloatType))
+            (isNativeValueOf(value, IntegerType) || isNativeValueOf(value, FloatType))
         )
     ) {
         return variant('Integer', BigInt(value));
     } else if (
         (columnOid === 700 || columnOid === 701 || columnOid === 1700 || columnOid === null) &&  // float4, float8, numeric
-        isValueOf(value, FloatType)
+        isNativeValueOf(value, FloatType)
     ) {
         return variant('Float', value);
     } else if (
         (columnOid === 25 || columnOid === 1042 || columnOid === 1043 || columnOid === null) &&  // text, bpchar, varchar
-        isValueOf(value, EastStringType)
+        isNativeValueOf(value, EastStringType)
     ) {
         return variant('String', value);
     } else if (
         (
             (columnOid === null) &&
-            isValueOf(value, DateTimeType)
+            isNativeValueOf(value, DateTimeType)
         ) || (
             (columnOid === 1082 || columnOid === 1083 || columnOid === 1114 || columnOid === 1184) &&  // date, time, timestamp, timestamptz
-            isValueOf(value, DateTimeType)
+            isNativeValueOf(value, DateTimeType)
         )
     ) {
         return variant('DateTime', value);
     } else if (
         (columnOid === 17 || columnOid === null) &&  // bytea
-        isValueOf(value, BlobType)
+        isNativeValueOf(value, BlobType)
     ) {
         return variant('Blob', value);
     } else {
@@ -425,8 +441,8 @@ export const PostgresImpl: PlatformFunction[] = [
             return createHandle(pool, async () => {
                 await pool.end();
             });
-        } catch (err: any) {
-            throw new EastError(`PostgreSQL connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`PostgreSQL connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "postgres_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -445,7 +461,7 @@ export const PostgresImpl: PlatformFunction[] = [
             const nativeParams = params.map(convertParamToNative);
 
             // Execute the query
-            const result = await pool.query(sql, nativeParams);
+            const result = await pool.query<PostgresRow>(sql, nativeParams);
 
             // Validate result structure
             if (!result || typeof result !== 'object') {
@@ -473,8 +489,8 @@ export const PostgresImpl: PlatformFunction[] = [
                 }
 
                 // Convert rows to East format (SortedMap objects)
-                const eastRows = result.rows.map((row: any) => {
-                    const eastRow = new SortedMap<string, any>();
+                const eastRows = result.rows.map((row) => {
+                    const eastRow = new SortedMap<string, ValueTypeOf<typeof SqlParameterType>>();
                     for (const [key, value] of Object.entries(row)) {
                         const columnOid = columnOidMap.get(key) || null;
                         eastRow.set(key, convertNativeToParam(value, columnOid));
@@ -482,27 +498,27 @@ export const PostgresImpl: PlatformFunction[] = [
                     return eastRow;
                 });
 
-                return variant('select', { rows: eastRows }) as any;
+                return variant('select', { rows: eastRows });
             } else if (command === 'INSERT') {
                 return variant('insert', {
                     rowsAffected: BigInt(result.rowCount ?? 0),
                     lastInsertId: none  // PostgreSQL doesn't provide lastInsertId automatically
-                }) as any;
+                });
             } else if (command === 'UPDATE') {
                 return variant('update', {
                     rowsAffected: BigInt(result.rowCount ?? 0)
-                }) as any;
+                });
             } else if (command === 'DELETE') {
                 return variant('delete', {
                     rowsAffected: BigInt(result.rowCount ?? 0)
-                }) as any;
+                });
             } else {
                 // For other commands (CREATE, DROP, ALTER, etc.), return as select with empty rows
                 // This maintains compatibility with DDL statements
-                return variant('select', { rows: [] }) as any;
+                return variant('select', { rows: [] });
             }
-        } catch (err: any) {
-            throw new EastError(`PostgreSQL query failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`PostgreSQL query failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "postgres_query", line: 0n, column: 0n }],
                 cause: err
             });
@@ -530,7 +546,7 @@ export const PostgresImpl: PlatformFunction[] = [
             const nativeParams = params.map(convertParamToNative);
 
             // Execute the query
-            const result = await pool.query(sql, nativeParams);
+            const result = await pool.query<PostgresRow>(sql, nativeParams);
 
             // Verify this is a SELECT query
             const command = result.command?.toUpperCase();
@@ -606,8 +622,8 @@ export const PostgresImpl: PlatformFunction[] = [
             }
 
             // Convert values based on column metadata and handle nulls
-            const rows = result.rows.map((row: Record<string, any>, rowIndex: number) => {
-                const converted: Record<string, any> = {};
+            const rows = result.rows.map((row, rowIndex: number) => {
+                const converted: Record<string, unknown> = {};
                 for (const [key, value] of Object.entries(row)) {
                     const info = fieldInfo.get(key);
                     const colMeta = columnMetaMap.get(key);
@@ -624,9 +640,9 @@ export const PostgresImpl: PlatformFunction[] = [
                         }
                     } else {
                         // Convert based on column OID
-                        let convertedValue: any;
+                        let convertedValue: unknown;
                         if (oid === 20 || oid === 21 || oid === 23) { // int8, int2, int4
-                            convertedValue = BigInt(value);
+                            convertedValue = nativeInteger(value);
                         } else if (oid === 17 && Buffer.isBuffer(value)) { // bytea
                             convertedValue = new Uint8Array(value);
                         } else {
@@ -641,9 +657,9 @@ export const PostgresImpl: PlatformFunction[] = [
 
             // Type validation is already done field-by-field above during column metadata validation
             return rows;
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`PostgreSQL select failed: ${err.message}`, {
+            throw new EastError(`PostgreSQL select failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "postgres_select", line: 0n, column: 0n }],
                 cause: err
             });
@@ -656,8 +672,8 @@ export const PostgresImpl: PlatformFunction[] = [
             await pool.end();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`PostgreSQL close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`PostgreSQL close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "postgres_close", line: 0n, column: 0n }],
                 cause: err
             });

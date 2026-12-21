@@ -12,12 +12,13 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, none, some } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, none, some } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import mysql from 'mysql2/promise';
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
+import { isNativeValueOf, nativeInteger } from '../native.js';
 import {
     MySqlConfigType,
     ConnectionHandleType,
@@ -314,13 +315,21 @@ export const mysql_close = East.asyncPlatform("mysql_close", [ConnectionHandleTy
 export const mysql_close_all = East.asyncPlatform("mysql_close_all", [], NullType);
 
 /**
+ * A value mysql2 binds to a `?`: text, a number, a boolean, a date, a blob,
+ * or null.
+ *
+ * @internal
+ */
+type MySqlParameter = string | number | boolean | Date | Buffer | null;
+
+/**
  * Converts East SQL parameter to native JavaScript value.
  *
  * @param param - East SQL parameter variant
  * @returns JavaScript value for MySQL binding
  * @internal
  */
-function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any {
+function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): MySqlParameter {
     return match(param, {
         String: (value) => value,
         Integer: (value) => Number(value),  // MySQL client handles numbers
@@ -340,57 +349,57 @@ function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any 
  * @returns East SQL parameter variant
  * @internal
  */
-function convertNativeToParam(value: any, fieldType: MySqlFieldType | null): ValueTypeOf<typeof SqlParameterType> {
-    if (isValueOf(value, NullType)) {
+function convertNativeToParam(value: unknown, fieldType: MySqlFieldType | null): ValueTypeOf<typeof SqlParameterType> {
+    if (isNativeValueOf(value, NullType)) {
         return variant('Null', null);
     } else if (
         (
             (fieldType === null) &&
-            isValueOf(value, BooleanType)
+            isNativeValueOf(value, BooleanType)
         ) || (
             (fieldType === 1 || fieldType === 16) &&  // TINY (as boolean), BIT
-            (isValueOf(value, BooleanType) || isValueOf(value, FloatType))
+            (isNativeValueOf(value, BooleanType) || isNativeValueOf(value, FloatType))
         )
     ) {
         return variant('Boolean', value ? true : false);
     } else if (
         (
             (fieldType === null) &&
-            isValueOf(value, IntegerType)
+            isNativeValueOf(value, IntegerType)
         ) || (
             (fieldType === 2 || fieldType === 3 || fieldType === 8 || fieldType === 9 || fieldType === 13) &&  // SHORT, LONG, LONGLONG, INT24, YEAR (not TINY=1)
-            (isValueOf(value, IntegerType) || isValueOf(value, FloatType))
+            (isNativeValueOf(value, IntegerType) || isNativeValueOf(value, FloatType))
         )
     ) {
         return variant('Integer', BigInt(value));
     } else if (
         (fieldType === 0 || fieldType === 4 || fieldType === 5 || fieldType === 246 || fieldType === null) &&  // DECIMAL, FLOAT, DOUBLE, NEWDECIMAL
-        isValueOf(value, FloatType)
+        isNativeValueOf(value, FloatType)
     ) {
         return variant('Float', value);
     } else if (
         (fieldType === 253 || fieldType === 254 || fieldType === null) &&  // VARCHAR, STRING (CHAR)
-        isValueOf(value, EastStringType)
+        isNativeValueOf(value, EastStringType)
     ) {
         return variant('String', value);
     } else if (
         (fieldType === 252 || fieldType === null) &&  // BLOB or TEXT (252 is used for both!)
-        isValueOf(value, EastStringType)  // Check string first for TEXT columns
+        isNativeValueOf(value, EastStringType)  // Check string first for TEXT columns
     ) {
         return variant('String', value);
     } else if (
         (
             (fieldType === null) &&
-            isValueOf(value, DateTimeType)
+            isNativeValueOf(value, DateTimeType)
         ) || (
             (fieldType === 7 || fieldType === 10 || fieldType === 11 || fieldType === 12) &&  // TIMESTAMP, DATE, TIME, DATETIME
-            isValueOf(value, DateTimeType)
+            isNativeValueOf(value, DateTimeType)
         )
     ) {
         return variant('DateTime', value);
     } else if (
         (fieldType === 252 || fieldType === null) &&  // BLOB or TEXT (check Blob after String)
-        isValueOf(value, BlobType)
+        isNativeValueOf(value, BlobType)
     ) {
         return variant('Blob', value);
     } else {
@@ -434,8 +443,8 @@ export const MySqlImpl: PlatformFunction[] = [
             return createHandle(pool, async () => {
                 await pool.end();
             });
-        } catch (err: any) {
-            throw new EastError(`MySQL connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MySQL connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mysql_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -453,8 +462,8 @@ export const MySqlImpl: PlatformFunction[] = [
             // Convert East parameters to native values
             const nativeParams = params.map(convertParamToNative);
 
-            // Execute the query
-            const [rows, fields] = await pool.query(sql, nativeParams);
+            // Execute the query: rows for a SELECT, a header for anything else
+            const [rows, fields] = await pool.query<mysql.RowDataPacket[] | mysql.ResultSetHeader>(sql, nativeParams);
 
             // For SELECT queries, fields will contain column metadata and rows will be an array
             // For DML queries (INSERT/UPDATE/DELETE), result will be ResultSetHeader
@@ -467,16 +476,16 @@ export const MySqlImpl: PlatformFunction[] = [
                 }
 
                 // SELECT query - rows is array of RowDataPacket
-                const eastRows = rows.map((row: any) => {
-                    const eastRow = new SortedMap<string, any>();
-                    for (const [key, value] of Object.entries(row)) {
+                const eastRows = rows.map((row) => {
+                    const eastRow = new SortedMap<string, ValueTypeOf<typeof SqlParameterType>>();
+                    for (const [key, value] of Object.entries<unknown>(row)) {
                         const fieldType = fieldTypeMap.get(key) || null;
                         eastRow.set(key, convertNativeToParam(value, fieldType));
                     }
                     return eastRow;
                 });
 
-                return variant('select', { rows: eastRows }) as any;
+                return variant('select', { rows: eastRows });
             } else if (!Array.isArray(rows) && typeof rows === 'object' && rows !== null) {
                 // DML query - ResultSetHeader
                 const result = rows as mysql.ResultSetHeader;
@@ -497,20 +506,20 @@ export const MySqlImpl: PlatformFunction[] = [
                         lastInsertId: result.insertId && result.insertId > 0
                             ? some(BigInt(result.insertId))
                             : none
-                    }) as any;
+                    });
                 } else if (trimmedSql.startsWith('UPDATE')) {
                     return variant('update', {
                         rowsAffected: BigInt(result.affectedRows)
-                    }) as any;
+                    });
                 } else if (trimmedSql.startsWith('DELETE')) {
                     return variant('delete', {
                         rowsAffected: BigInt(result.affectedRows)
-                    }) as any;
+                    });
                 } else {
                     // Other mutating queries (CREATE, DROP, ALTER, etc.) - treat as update
                     return variant('update', {
                         rowsAffected: BigInt(result.affectedRows)
-                    }) as any;
+                    });
                 }
             } else {
                 // Unexpected result type
@@ -518,8 +527,8 @@ export const MySqlImpl: PlatformFunction[] = [
                     location: [{ filename: "mysql_query", line: 0n, column: 0n }]
                 });
             }
-        } catch (err: any) {
-            throw new EastError(`MySQL query failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MySQL query failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mysql_query", line: 0n, column: 0n }],
                 cause: err
             });
@@ -547,7 +556,7 @@ export const MySqlImpl: PlatformFunction[] = [
             const nativeParams = params.map(convertParamToNative);
 
             // Execute the query
-            const [rawRows, fields] = await pool.query(sql, nativeParams);
+            const [rawRows, fields] = await pool.query<mysql.RowDataPacket[]>(sql, nativeParams);
 
             // Verify this is a SELECT query (SELECT has fields array with entries)
             if (!Array.isArray(rawRows) || fields.length === 0) {
@@ -632,9 +641,9 @@ export const MySqlImpl: PlatformFunction[] = [
             }
 
             // Convert values based on column metadata and handle nulls
-            const rows = rawRows.map((row: Record<string, any>, rowIndex: number) => {
-                const converted: Record<string, any> = {};
-                for (const [key, value] of Object.entries(row)) {
+            const rows = rawRows.map((row, rowIndex: number) => {
+                const converted: Record<string, unknown> = {};
+                for (const [key, value] of Object.entries<unknown>(row)) {
                     const info = fieldInfo.get(key);
                     const colMeta = columnMetaMap.get(key);
                     const ft = colMeta?.fieldType;
@@ -650,9 +659,9 @@ export const MySqlImpl: PlatformFunction[] = [
                         }
                     } else {
                         // Convert based on field type
-                        let convertedValue: any;
+                        let convertedValue: unknown;
                         if (ft === 2 || ft === 3 || ft === 8 || ft === 9 || ft === 13) { // SHORT, LONG, LONGLONG, INT24, YEAR
-                            convertedValue = BigInt(value);
+                            convertedValue = nativeInteger(value);
                         } else if (ft === 252 && Buffer.isBuffer(value)) { // BLOB
                             convertedValue = new Uint8Array(value);
                         } else {
@@ -667,9 +676,9 @@ export const MySqlImpl: PlatformFunction[] = [
 
             // Type validation is already done field-by-field above during column metadata validation
             return rows;
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`MySQL select failed: ${err.message}`, {
+            throw new EastError(`MySQL select failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mysql_select", line: 0n, column: 0n }],
                 cause: err
             });
@@ -682,8 +691,8 @@ export const MySqlImpl: PlatformFunction[] = [
             await pool.end();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`MySQL close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`MySQL close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "mysql_close", line: 0n, column: 0n }],
                 cause: err
             });

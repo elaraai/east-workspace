@@ -12,12 +12,13 @@
  * @packageDocumentation
  */
 
-import { match, ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, none, some } from "@elaraai/east";
+import { match, ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, none, some } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import Database from 'better-sqlite3';
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
+import { isNativeValueOf, nativeDateTime, nativeInteger } from '../native.js';
 import {
     SqliteConfigType,
     ConnectionHandleType,
@@ -291,13 +292,20 @@ export const sqlite_close = East.asyncPlatform("sqlite_close", [ConnectionHandle
 export const sqlite_close_all = East.asyncPlatform("sqlite_close_all", [], NullType);
 
 /**
+ * A value better-sqlite3 binds to a `?`: text, a number, a blob, or null.
+ *
+ * @internal
+ */
+type SqliteParameter = string | number | Buffer | null;
+
+/**
  * Converts East SQL parameter to native JavaScript value.
  *
  * @param param - East SQL parameter variant
  * @returns JavaScript value for SQLite binding
  * @internal
  */
-function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any {
+function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): SqliteParameter {
     return match(param, {
         String: (value) => value,
         Integer: (value) => Number(value),  // Convert BigInt to Number for SQLite
@@ -317,16 +325,16 @@ function convertParamToNative(param: ValueTypeOf<typeof SqlParameterType>): any 
  * @returns East SQL parameter variant
  * @internal
  */
-function convertNativeToParam(value: any, columnType: SqliteColumnType | null): ValueTypeOf<typeof SqlParameterType> {
-    if (isValueOf(value, NullType)) {
+function convertNativeToParam(value: unknown, columnType: SqliteColumnType | null): ValueTypeOf<typeof SqlParameterType> {
+    if (isNativeValueOf(value, NullType)) {
         return variant('Null', null);
     } else if (
         (
             (columnType === null) &&
-            isValueOf(value, BooleanType)
+            isNativeValueOf(value, BooleanType)
         ) || (
             (columnType === 'BOOLEAN') &&
-            (isValueOf(value, BooleanType) || isValueOf(value, FloatType))
+            (isNativeValueOf(value, BooleanType) || isNativeValueOf(value, FloatType))
         )
 
     ) {
@@ -334,36 +342,36 @@ function convertNativeToParam(value: any, columnType: SqliteColumnType | null): 
     } else if (
         (
             (columnType === null) &&
-            isValueOf(value, IntegerType)
+            isNativeValueOf(value, IntegerType)
         ) || (
             (columnType === 'INTEGER' || columnType === 'INT' || columnType === 'TINYINT' || columnType === 'SMALLINT' || columnType === 'MEDIUMINT' || columnType === 'BIGINT' || columnType === 'UNSIGNED BIG INT' || columnType === 'INT2' || columnType === 'INT8') &&
-            (isValueOf(value, IntegerType) || isValueOf(value, FloatType))
+            (isNativeValueOf(value, IntegerType) || isNativeValueOf(value, FloatType))
         )
     ) {
         return variant('Integer', BigInt(value));
     } else if (
         (columnType === 'REAL' || columnType === 'DOUBLE' || columnType === 'DOUBLE PRECISION' || columnType === 'FLOAT' || columnType === 'NUMERIC' || columnType === 'DECIMAL' || columnType === null) &&
-        isValueOf(value, FloatType)
+        isNativeValueOf(value, FloatType)
     ) {
         return variant('Float', value);
     } else if (
         (columnType === 'TEXT' || columnType === 'CHARACTER' || columnType === 'VARCHAR' || columnType === 'VARYING CHARACTER' || columnType === 'NCHAR' || columnType === 'NATIVE CHARACTER' || columnType === 'NVARCHAR' || columnType === 'CLOB' || columnType === 'DATE' || columnType === null) &&
-        isValueOf(value, StringType)
+        isNativeValueOf(value, StringType)
     ) {
         return variant('String', value);
     } else if (
         (
             (columnType === null) &&
-            isValueOf(value, DateTimeType)
+            isNativeValueOf(value, DateTimeType)
         ) || (
             (columnType === 'DATETIME') &&
-            (isValueOf(value, DateTimeType) || isValueOf(value, StringType))
+            (isNativeValueOf(value, DateTimeType) || isNativeValueOf(value, StringType))
         )
     ) {
         return variant('DateTime', new Date(value));
     } else if (
         (columnType === 'BLOB' || columnType === null) &&
-        isValueOf(value, BlobType)
+        isNativeValueOf(value, BlobType)
     ) {
         return variant('Blob', value);
     } else {
@@ -396,8 +404,8 @@ export const SqliteImpl: PlatformFunction[] = [
             return await Promise.resolve(createHandle(db, async () => {
                 await Promise.resolve(db.close());
             }));
-        } catch (err: any) {
-            throw new EastError(`SQLite connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SQLite connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sqlite_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -439,8 +447,8 @@ export const SqliteImpl: PlatformFunction[] = [
                 }
 
                 // Convert rows to East format (SortedMap objects)
-                const eastRows = rows.map((row: any) => {
-                    const eastRow = new SortedMap<string, any>();
+                const eastRows = rows.map((row: Record<string, unknown>) => {
+                    const eastRow = new SortedMap<string, ValueTypeOf<typeof SqlParameterType>>();
                     for (const [key, value] of Object.entries(row)) {
                         const columnType = columnTypeMap.get(key) || null;
                         eastRow.set(key, convertNativeToParam(value, columnType));
@@ -448,7 +456,7 @@ export const SqliteImpl: PlatformFunction[] = [
                     return eastRow;
                 });
 
-                return variant('select', { rows: eastRows }) as any;
+                return variant('select', { rows: eastRows });
             } else {
                 // For INSERT/UPDATE/DELETE, use run() which returns RunResult
                 const info: Database.RunResult = stmt.run(...nativeParams);
@@ -468,24 +476,24 @@ export const SqliteImpl: PlatformFunction[] = [
                         lastInsertId: info.lastInsertRowid !== undefined && info.lastInsertRowid !== 0
                             ? some(BigInt(info.lastInsertRowid))
                             : none
-                    }) as any;
+                    });
                 } else if (trimmedSql.startsWith('UPDATE')) {
                     return variant('update', {
                         rowsAffected: BigInt(info.changes)
-                    }) as any;
+                    });
                 } else if (trimmedSql.startsWith('DELETE')) {
                     return variant('delete', {
                         rowsAffected: BigInt(info.changes)
-                    }) as any;
+                    });
                 } else {
                     // Other mutating queries (CREATE, DROP, ALTER, etc.) - treat as update
                     return variant('update', {
                         rowsAffected: BigInt(info.changes)
-                    }) as any;
+                    });
                 }
             }
-        } catch (err: any) {
-            throw new EastError(`SQLite query failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SQLite query failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sqlite_query", line: 0n, column: 0n }],
                 cause: err
             });
@@ -595,8 +603,8 @@ export const SqliteImpl: PlatformFunction[] = [
             }
 
             // Convert values based on column metadata and handle nulls
-            const rows = rawRows.map((row: Record<string, any>, rowIndex: number) => {
-                const converted: Record<string, any> = {};
+            const rows = rawRows.map((row: Record<string, unknown>, rowIndex: number) => {
+                const converted: Record<string, unknown> = {};
                 for (const [key, value] of Object.entries(row)) {
                     const info = fieldInfo.get(key);
                     const colMeta = columnMetaMap.get(key);
@@ -613,13 +621,13 @@ export const SqliteImpl: PlatformFunction[] = [
                         }
                     } else {
                         // Convert based on column type
-                        let convertedValue: any;
+                        let convertedValue: unknown;
                         if (colType === 'INTEGER' || colType === 'INT' || colType === 'TINYINT' ||
                             colType === 'SMALLINT' || colType === 'MEDIUMINT' || colType === 'BIGINT' ||
                             colType === 'UNSIGNED BIG INT' || colType === 'INT2' || colType === 'INT8') {
-                            convertedValue = BigInt(value);
+                            convertedValue = nativeInteger(value);
                         } else if (colType === 'DATETIME') {
-                            convertedValue = new Date(value);
+                            convertedValue = nativeDateTime(value);
                         } else if (colType === 'BLOB' && Buffer.isBuffer(value)) {
                             convertedValue = new Uint8Array(value);
                         } else {
@@ -634,9 +642,9 @@ export const SqliteImpl: PlatformFunction[] = [
 
             // Type validation is already done field-by-field above during column metadata validation
             return rows;
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`SQLite select failed: ${err.message}`, {
+            throw new EastError(`SQLite select failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sqlite_select", line: 0n, column: 0n }],
                 cause: err
             });
@@ -649,8 +657,8 @@ export const SqliteImpl: PlatformFunction[] = [
             db.close();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`SQLite close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`SQLite close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "sqlite_close", line: 0n, column: 0n }],
                 cause: err
             });
