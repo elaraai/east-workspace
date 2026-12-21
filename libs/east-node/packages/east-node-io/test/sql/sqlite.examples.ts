@@ -2,13 +2,13 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from "@elaraai/east";
+import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from "@elaraai/east";
 import { SQL } from "@elaraai/east-node-io";
 
 const memoryConfig = {
     path: ":memory:",
-    readOnly: variant('none', null),
-    memory: variant('some', true),
+    readOnly: none,
+    memory: some(true),
 };
 
 export const sqliteConnect = example({

@@ -183,6 +183,17 @@ const absent  = variant("none", null);           // WRONG — `none`, and `some(
 This rule is **absolute** — there is no scenario where a hand-built variant
 is correct, in source or in a test.
 
+One `none` is not an Option's: a case of a variant that has other cases
+beside it (a pooling mode's `none` beside `full`, a path's `some` step).
+`none` would build the same value and name it an Option it is not. Build it
+with `variant("none", null)` where its type says what it is, a typed slot or
+`ValueTypeOf<typeof PoolingType>`, so the reader and the lint can tell:
+
+```ts
+const modes: ValueTypeOf<typeof PoolingType>[] = [variant("none", null), variant("full", null)];
+const config = { pooling: some(variant("none", null)) };   // an Option, holding the mode `none`
+```
+
 ---
 
 ## 4. Use `$.let(value, Type)` / `$.const(value, Type)` — not `East.value()`
@@ -399,15 +410,12 @@ field, payload or element read out of one), never by a name list, and East's
 | e3 (`libs/e3`) | every package's `src`, and the integration tests' |
 | east-ui, east-ui-components, e3-ui, e3-ui-components | source and tests |
 | e3-ui-cli | `src`, where its specs sit beside the source |
-| east-node-std, east-web-std | source and tests |
+| east-node-std, east-node-io, east-web-std | source and tests |
 | east-node-cli | `src`, where its specs sit beside the source |
-| east-py-datascience's TypeScript | `src` |
+| east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
 
-Not yet: east-node-io, and east-py-datascience's tests and examples, where
-`prefer-some-none` alone finds some two thousand options built with
-`variant(…)` and waits for a fix it can apply itself (#2023). The rules are
-silent in `libs/east` itself: they tell East code by its import of
-`@elaraai/east`.
+The rules are silent in `libs/east` itself: they tell East code by its
+import of `@elaraai/east`.
 
 A package that runs the rules declares `@elaraai/eslint-plugin-east` as a
 `workspace:*` dev dependency (e3 declares it once, at `libs/e3`, beside the
@@ -430,6 +438,15 @@ which no job of `Test east-py` lints.
 
 A finding is fixed, never exempted: no file lists, no disable comments. A
 rule that flags correct code gets more precise, with a spec for the case.
+
+`eslint --fix` (a package's `lint:fix`) makes one of these fixes itself:
+`prefer-some-none`'s, where the type the call lands in says Option. It
+writes `some(x)` / `none`, the value East defines them as, and adds the name
+to the file's import. Where no type says (a value bound with a one-argument
+`$.let`, say) the call is a finding all the same and the edit is a
+suggestion in the editor, since the call may be the `none` of a variant that
+is not an Option (§3). Every other fix is a suggestion too: it changes what
+the code says.
 
 ---
 

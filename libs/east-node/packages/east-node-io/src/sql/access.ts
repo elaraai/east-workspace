@@ -23,7 +23,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, NullType, OptionType, StringType, toEastTypeValue, variant } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, NullType, OptionType, StringType, toEastTypeValue, some, none } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -410,7 +410,7 @@ export const AccessImpl: PlatformFunction[] = [
                     const colMeta = columnMetaMap.get(key);
                     if (value === null) {
                         // For nullable columns, wrap null in the 'none' variant
-                        converted[key] = colMeta?.nullable ? variant('none', null) : null;
+                        converted[key] = colMeta?.nullable ? none : null;
                     } else {
                         let convertedValue: any;
                         switch (colMeta?.type) {
@@ -431,7 +431,7 @@ export const AccessImpl: PlatformFunction[] = [
                                 convertedValue = value;
                         }
                         // For nullable columns, wrap value in the 'some' variant
-                        converted[key] = colMeta?.nullable ? variant('some', convertedValue) : convertedValue;
+                        converted[key] = colMeta?.nullable ? some(convertedValue) : convertedValue;
                     }
                 }
                 return converted;

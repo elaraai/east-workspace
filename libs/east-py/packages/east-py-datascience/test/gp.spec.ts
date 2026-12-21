@@ -6,7 +6,7 @@
 /**
  * Gaussian Process platform function tests
  */
-import { East, variant } from "@elaraai/east";
+import { East, variant, none, some } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { GP } from "@elaraai/east-py-datascience";
 import * as ex from "./gp.examples.js";
@@ -28,11 +28,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 4.0, 9.0, 16.0, 25.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('rbf', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('some', 0n),
-            normalize_y: variant('some', true),
-            random_state: variant('some', 42n),
+            kernel: some(variant('rbf', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -58,11 +58,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 4.0, 9.0, 16.0, 25.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('rbf', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('some', 0n),
-            normalize_y: variant('some', true),
-            random_state: variant('some', 42n),
+            kernel: some(variant('rbf', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -84,11 +84,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([3.0, 5.0, 7.0, 9.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('matern_3_2', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: some(variant('matern_3_2', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -107,11 +107,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([3.0, 5.0, 7.0, 9.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('matern_5_2', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: some(variant('matern_5_2', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -130,11 +130,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([3.0, 5.0, 7.0, 9.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('matern_1_2', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: some(variant('matern_1_2', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -153,11 +153,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([3.0, 5.0, 7.0, 9.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('rational_quadratic', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: some(variant('rational_quadratic', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -177,11 +177,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([3.0, 5.0, 7.0, 9.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('dot_product', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: some(variant('dot_product', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -213,11 +213,11 @@ describeEast("GP platform functions", (test) => {
         ]));
 
         const config = $.let({
-            kernel: variant('some', variant('rbf', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('some', 0n),
-            normalize_y: variant('some', true),
-            random_state: variant('some', 42n),
+            kernel: some(variant('rbf', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X_train, y_train, config));
@@ -237,11 +237,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 4.0, 9.0, 16.0]));
 
         const config = $.let({
-            kernel: variant('none', null),
-            alpha: variant('none', null),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('some', 42n),
+            kernel: none,
+            alpha: none,
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -261,11 +261,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 4.0, 9.0, 16.0, 25.0]));
 
         const config = $.let({
-            kernel: variant('some', variant('rbf', null)),
-            alpha: variant('some', 1e-10),
-            n_restarts_optimizer: variant('some', 5n),
-            normalize_y: variant('some', true),
-            random_state: variant('some', 42n),
+            kernel: some(variant('rbf', null)),
+            alpha: some(1e-10),
+            n_restarts_optimizer: some(5n),
+            normalize_y: some(true),
+            random_state: some(42n),
         });
 
         const model = $.let(GP.train(X, y, config));
@@ -297,11 +297,11 @@ describeEast("GP platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 4.0]));  // 2 samples
 
         const config = $.let({
-            kernel: variant('none', null),
-            alpha: variant('none', null),
-            n_restarts_optimizer: variant('none', null),
-            normalize_y: variant('none', null),
-            random_state: variant('none', null),
+            kernel: none,
+            alpha: none,
+            n_restarts_optimizer: none,
+            normalize_y: none,
+            random_state: none,
         });
 
         $(Assert.throws(GP.train(X, y, config), /gp_train.*X has 3 samples.*y has 2 samples/));
@@ -324,11 +324,11 @@ describeEast("GP platform functions", (test) => {
         ];
         for (const k of smoothKernels) {
             const m = $.let(GP.train(Xtr, ytr, {
-                kernel: variant("some", k),
-                alpha: variant("some", 1e-6),
-                n_restarts_optimizer: variant("some", 2n),
-                normalize_y: variant("some", true),
-                random_state: variant("some", 42n),
+                kernel: some(k),
+                alpha: some(1e-6),
+                n_restarts_optimizer: some(2n),
+                normalize_y: some(true),
+                random_state: some(42n),
             }));
             const trPred = $.let(GP.predictStd(m, Xtr));
             $(Assert.less(trPred.mean.get(2n).subtract(East.value(Math.sin(2))).abs(), East.value(0.05)));
@@ -347,11 +347,11 @@ describeEast("GP platform functions", (test) => {
         ]));
         const ylin = $.let(new Float64Array([3.0, 4.0, 8.0, 12.0, 13.0])); // 2*x0 + 3*x1 + 1
         const mLin = $.let(GP.train(Xlin, ylin, {
-            kernel: variant("some", variant("dot_product", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 1n),
-            normalize_y: variant("some", false),
-            random_state: variant("some", 42n),
+            kernel: some(variant("dot_product", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(1n),
+            normalize_y: some(false),
+            random_state: some(42n),
         }));
         const linPred = $.let(GP.predict(mLin, East.Matrix.fromArray([[4.0, 2.0], [2.0, 5.0]])));
         $(Assert.less(linPred.get(0n).subtract(East.value(15.0)).abs(), East.value(0.1)));
@@ -388,11 +388,11 @@ describeEast("GP platform functions", (test) => {
             East.Matrix.fromArray(pts3d),
             new Float64Array(pts3d.map(f3d)),
             {
-                kernel: variant("some", variant("matern_5_2", null)),
-                alpha: variant("some", 1e-5),
-                n_restarts_optimizer: variant("some", 2n),
-                normalize_y: variant("some", true),
-                random_state: variant("some", 42n),
+                kernel: some(variant("matern_5_2", null)),
+                alpha: some(1e-5),
+                n_restarts_optimizer: some(2n),
+                normalize_y: some(true),
+                random_state: some(42n),
             },
         ));
         const q3d: [number, number, number][] = [[1.0, 1.0, 0.5], [1.5, 1.2, 1.0]];
@@ -405,18 +405,18 @@ describeEast("GP platform functions", (test) => {
         const Xv = $.let(East.Matrix.fromArray([[0.0], [1.0], [2.0], [3.0], [4.0]]));
         const yv = $.let(new Float64Array([2.0, 1.0, 0.0, 1.0, 2.0]));
         const mRbf = $.let(GP.train(Xv, yv, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 1n),
-            normalize_y: variant("some", true),
-            random_state: variant("some", 7n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(1n),
+            normalize_y: some(true),
+            random_state: some(7n),
         }));
         const mMat12 = $.let(GP.train(Xv, yv, {
-            kernel: variant("some", variant("matern_1_2", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 1n),
-            normalize_y: variant("some", true),
-            random_state: variant("some", 7n),
+            kernel: some(variant("matern_1_2", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(1n),
+            normalize_y: some(true),
+            random_state: some(7n),
         }));
         const Xvq = $.let(East.Matrix.fromArray([[0.5], [1.5], [2.5]]));
         const pRbf = $.let(GP.predictStd(mRbf, Xvq));
@@ -432,18 +432,18 @@ describeEast("GP platform functions", (test) => {
         // and with normalize_y=false on large-scale targets produces clearly larger posterior uncertainty.
         const ySharp = $.let(new Float64Array([20.0, 2.0, 8.0, 15.0, 20.0]));
         const mNoisy = $.let(GP.train(Xv, ySharp, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1.0),
-            n_restarts_optimizer: variant("some", 0n),
-            normalize_y: variant("some", true),
-            random_state: variant("some", 7n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1.0),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(7n),
         }));
         const mSharpTight = $.let(GP.train(Xv, ySharp, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 0n),
-            normalize_y: variant("some", true),
-            random_state: variant("some", 7n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(7n),
         }));
         const pNoisy = $.let(GP.predictStd(mNoisy, Xv));
         const pTight = $.let(GP.predictStd(mSharpTight, Xv));
@@ -452,18 +452,18 @@ describeEast("GP platform functions", (test) => {
         $(Assert.greater(pNoisy.mean.get(1n).subtract(2.0).abs(), East.value(1.5)));
         // With normalize_y=false, alpha=1.0 increases posterior std at training points vs alpha=1e-6
         const mNoisyUn = $.let(GP.train(Xv, ySharp, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1.0),
-            n_restarts_optimizer: variant("some", 0n),
-            normalize_y: variant("some", false),
-            random_state: variant("some", 7n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1.0),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(false),
+            random_state: some(7n),
         }));
         const mTightUn = $.let(GP.train(Xv, ySharp, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 0n),
-            normalize_y: variant("some", false),
-            random_state: variant("some", 7n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(false),
+            random_state: some(7n),
         }));
         $(Assert.greater(GP.predictStd(mNoisyUn, Xv).std.get(2n), GP.predictStd(mTightUn, Xv).std.get(2n).add(0.5)));
 
@@ -471,11 +471,11 @@ describeEast("GP platform functions", (test) => {
         const Xoff = $.let(East.Matrix.fromArray([[1e5 + 0.0], [1e5 + 1.0], [1e5 + 2.0], [1e5 + 3.0], [1e5 + 4.0]]));
         const yoff = $.let(new Float64Array([0, 1, 2, 3, 4].map(x => 1000.0 + Math.sin(x))));
         const mOff = $.let(GP.train(Xoff, yoff, {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1e-4),
-            n_restarts_optimizer: variant("some", 1n),
-            normalize_y: variant("some", false),
-            random_state: variant("some", 42n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1e-4),
+            n_restarts_optimizer: some(1n),
+            normalize_y: some(false),
+            random_state: some(42n),
         }));
         const pOff = $.let(GP.predict(mOff, East.Matrix.fromArray([[1e5 + 1.0], [1e5 + 2.0]])));
         $(Assert.less(pOff.get(0n).subtract(1000.0 + Math.sin(1)).abs(), East.value(0.15)));
@@ -483,11 +483,11 @@ describeEast("GP platform functions", (test) => {
 
         // Constant y with normalize_y=true predicts the constant
         const mConst = $.let(GP.train(Xv, new Float64Array([7.0, 7.0, 7.0, 7.0, 7.0]), {
-            kernel: variant("some", variant("rbf", null)),
-            alpha: variant("some", 1e-6),
-            n_restarts_optimizer: variant("some", 0n),
-            normalize_y: variant("some", true),
-            random_state: variant("some", 42n),
+            kernel: some(variant("rbf", null)),
+            alpha: some(1e-6),
+            n_restarts_optimizer: some(0n),
+            normalize_y: some(true),
+            random_state: some(42n),
         }));
         const pConst = $.let(GP.predict(mConst, Xvq));
         $(Assert.less(pConst.get(0n).subtract(7.0).abs(), East.value(1e-5)));

@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { East, BlobType, StringType, IntegerType, NullType, OptionType, variant } from "@elaraai/east";
+import { East, BlobType, StringType, IntegerType, NullType, OptionType, none, some } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -457,8 +457,8 @@ export const S3Impl: PlatformFunction[] = [
                 key,
                 size: BigInt(response.ContentLength || 0),
                 lastModified: response.LastModified || new Date(),
-                contentType: response.ContentType ? variant('some', response.ContentType) : variant('none', null),
-                etag: response.ETag ? variant('some', response.ETag) : variant('none', null),
+                contentType: response.ContentType ? some(response.ContentType) : none,
+                etag: response.ETag ? some(response.ETag) : none,
             };
         } catch (err: any) {
             throw new EastError(`S3 headObject failed: ${err.message}`, {
@@ -518,18 +518,18 @@ export const S3Impl: PlatformFunction[] = [
                 key: obj.Key || '',
                 size: BigInt(obj.Size || 0),
                 lastModified: obj.LastModified || new Date(),
-                contentType: variant('none', null), // ListObjectsV2 doesn't include ContentType
+                contentType: none, // ListObjectsV2 doesn't include ContentType
                 etag: obj.ETag
-                    ? variant('some', obj.ETag)
-                    : variant('none', null),
+                    ? some(obj.ETag)
+                    : none,
             }));
 
             return {
                 objects,
                 isTruncated: response.IsTruncated || false,
                 continuationToken: response.NextContinuationToken
-                    ? variant('some', response.NextContinuationToken)
-                    : variant('none', null),
+                    ? some(response.NextContinuationToken)
+                    : none,
             };
         } catch (err: any) {
             throw new EastError(`S3 listObjects failed: ${err.message}`, {

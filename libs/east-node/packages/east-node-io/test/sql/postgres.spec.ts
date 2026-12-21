@@ -12,7 +12,7 @@
  * Requires Docker PostgreSQL service running on localhost:5432
  */
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
-import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, none, type ValueTypeOf } from "@elaraai/east";
 import { SQL } from "@elaraai/east-node-io";
 import * as ex from "./postgres.examples.js";
 
@@ -26,8 +26,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const handle = $.let(SQL.Postgres.connect(config));
@@ -46,8 +46,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -82,8 +82,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -123,8 +123,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -169,8 +169,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -215,8 +215,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -266,8 +266,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -319,8 +319,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -390,8 +390,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -424,8 +424,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -456,8 +456,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -493,8 +493,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -524,8 +524,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -556,8 +556,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -588,8 +588,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));
@@ -618,8 +618,8 @@ await describeEast("PostgreSQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.Postgres.connect(config));

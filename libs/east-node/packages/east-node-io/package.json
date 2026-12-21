@@ -68,6 +68,7 @@
   },
   "devDependencies": {
     "@elaraai/east-node-std": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.18.1",
     "@types/pg": "^8.11.10",

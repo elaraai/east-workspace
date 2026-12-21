@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { East, DictType, StringType, IntegerType, ArrayType, OptionType, NullType, BooleanType, FloatType, DateTimeType, SortedMap, variant, match, isValueOf } from "@elaraai/east";
+import { East, DictType, StringType, IntegerType, ArrayType, OptionType, NullType, BooleanType, FloatType, DateTimeType, SortedMap, variant, some, none, match, isValueOf } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -419,7 +419,7 @@ export const MongoDBImpl: PlatformFunction[] = [
             const doc = await collection.findOne(nativeQuery);
 
             if (doc === null) {
-                return variant('none', null);
+                return none;
             }
 
             // Convert MongoDB document to East BsonValue SortedMap
@@ -428,7 +428,7 @@ export const MongoDBImpl: PlatformFunction[] = [
                 bsonDict.set(key, nativeToBsonValue(val));
             }
 
-            return variant('some', bsonDict);
+            return some(bsonDict);
         } catch (err: any) {
             throw new EastError(`MongoDB findOne failed: ${err.message}`, {
                 location: [{ filename: "mongodb_find_one", line: 0n, column: 0n }],

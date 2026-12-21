@@ -93,14 +93,13 @@ export default [
     }
   },
   // East values through East (docs/conventions/EAST_TS_INTEROP.md §11): East's own
-  // rules over host code that builds or reads East values — none built or cast by
-  // hand, none printed, parsed, compared or dispatched on as plain JavaScript —
-  // as e3 and the UI libraries run them. They read types, from the project the
-  // block above parses with. The sources, for now: the tests' and examples' 1,770
-  // `variant("some", …)` and `variant("none", null)` wait for that rule's fix
-  // (east-workspace#2023, step 2), and take this block's files then.
+  // rules over host code that builds or reads East values, in the sources, the
+  // tests and the examples beside them — none built or cast by hand, none
+  // printed, parsed, compared or dispatched on as plain JavaScript — as e3 and
+  // the UI libraries run them. They read types, from the project the blocks above
+  // parse with.
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'test/**/*.ts'],
     plugins: { east },
     rules: {
       'east/east-rules': ['error', { only: hostValueRules }]

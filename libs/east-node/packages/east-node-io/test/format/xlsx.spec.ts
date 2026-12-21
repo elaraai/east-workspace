@@ -10,7 +10,7 @@
  * Tests compile East functions and run them to validate platform function behavior.
  */
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
-import { East, variant } from "@elaraai/east";
+import { East, variant, none, some } from "@elaraai/east";
 import { Format } from "@elaraai/east-node-io";
 import * as ex from "./xlsx.examples.js";
 
@@ -27,7 +27,7 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "People"),
+            sheetName: some("People"),
         });
 
         // Write to XLSX blob
@@ -38,7 +38,7 @@ await describeEast("XLSX platform functions", (test) => {
 
         // Read it back
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -55,14 +55,14 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         // Read all rows
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -81,7 +81,7 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "TestSheet"),
+            sheetName: some("TestSheet"),
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
@@ -108,13 +108,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -130,7 +130,7 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "CustomSheet"),
+            sheetName: some("CustomSheet"),
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
@@ -148,14 +148,14 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "Sheet1"),
+            sheetName: some("Sheet1"),
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         // Read by sheet name
         const readOptions = $.let({
-            sheetName: variant('some', "Sheet1"),
+            sheetName: some("Sheet1"),
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -171,13 +171,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -199,13 +199,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -227,13 +227,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -256,13 +256,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -294,13 +294,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('none', null),
+            sheetName: none,
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));
@@ -321,13 +321,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "Sheet1"),
+            sheetName: some("Sheet1"),
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('some', "NonExistent"),
+            sheetName: some("NonExistent"),
         });
 
         $(Assert.throws(Format.XLSX.read(xlsxBlob, readOptions), /Sheet "NonExistent" not found in workbook/));
@@ -364,13 +364,13 @@ await describeEast("XLSX platform functions", (test) => {
         ], Format.XLSX.Types.Sheet);
 
         const writeOptions = $.let({
-            sheetName: variant('some', "People"),
+            sheetName: some("People"),
         });
 
         const xlsxBlob = $.let(Format.XLSX.write(data, writeOptions));
 
         const readOptions = $.let({
-            sheetName: variant('some', "People"),
+            sheetName: some("People"),
         });
 
         const sheet = $.let(Format.XLSX.read(xlsxBlob, readOptions));

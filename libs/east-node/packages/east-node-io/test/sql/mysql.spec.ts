@@ -12,7 +12,7 @@
  * Requires Docker MySQL service running on localhost:3306
  */
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
-import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, none, type ValueTypeOf } from "@elaraai/east";
 import { SQL } from "@elaraai/east-node-io";
 import * as ex from "./mysql.examples.js";
 
@@ -26,8 +26,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const handle = $.let(SQL.MySQL.connect(config));
@@ -46,8 +46,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -82,8 +82,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -129,8 +129,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -175,8 +175,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -221,8 +221,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -272,8 +272,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -325,8 +325,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -396,8 +396,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -430,8 +430,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -462,8 +462,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -499,8 +499,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -530,8 +530,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -562,8 +562,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -594,8 +594,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));
@@ -624,8 +624,8 @@ await describeEast("MySQL platform functions", (test) => {
             database: "testdb",
             user: "testuser",
             password: "testpass",
-            ssl: variant('none', null),
-            maxConnections: variant('none', null),
+            ssl: none,
+            maxConnections: none,
         });
 
         const conn = $.let(SQL.MySQL.connect(config));

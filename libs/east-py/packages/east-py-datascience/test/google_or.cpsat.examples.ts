@@ -35,9 +35,9 @@ export const cpsatScheduleJobs = example({
                 { name: "_unused" },
             ],
             interval_vars: [
-                { name: "job_0", start: "start_0", size: "dur_0", end: "end_0", is_present: variant('none', null) },
-                { name: "job_1", start: "start_1", size: "dur_1", end: "end_1", is_present: variant('none', null) },
-                { name: "job_2", start: "start_2", size: "dur_2", end: "end_2", is_present: variant('none', null) },
+                { name: "job_0", start: "start_0", size: "dur_0", end: "end_0", is_present: none },
+                { name: "job_1", start: "start_1", size: "dur_1", end: "end_1", is_present: none },
+                { name: "job_2", start: "start_2", size: "dur_2", end: "end_2", is_present: none },
             ],
             constraints: [
                 // No overlap: all jobs on same machine
@@ -62,20 +62,20 @@ export const cpsatScheduleJobs = example({
                 }),
             ],
             // Minimize makespan
-            objective: variant('some', variant('minimize', {
+            objective: some(variant('minimize', {
                 terms: [{ var: "makespan", coeff: 1n }],
                 constant: 0n,
             })),
         }, GoogleOr.Types.CpSatModelType);
 
         const config = $.let({
-            max_time_seconds: variant('some', 10.0),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('none', null),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: some(10.0),
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: none,
         }, GoogleOr.Types.CpSatConfigType);
 
@@ -110,7 +110,7 @@ export const cpsatAssignShifts = example({
                 { name: "n2_s0" }, { name: "n2_s1" }, { name: "n2_s2" }, { name: "n2_s3" },
             ],
             interval_vars: [
-                { name: "_unused_iv", start: "_d", size: "_d", end: "_d", is_present: variant('none', null) },
+                { name: "_unused_iv", start: "_d", size: "_d", end: "_d", is_present: none },
             ],
             constraints: [
                 // Each nurse works at most 2 shifts
@@ -124,7 +124,7 @@ export const cpsatAssignShifts = example({
                 variant('at_least_k', { vars: ["n0_s3", "n1_s3", "n2_s3"], k: 1n }),
             ],
             // Maximize total assignments
-            objective: variant('some', variant('maximize', {
+            objective: some(variant('maximize', {
                 terms: [
                     { var: "n0_s0", coeff: 1n }, { var: "n0_s1", coeff: 1n }, { var: "n0_s2", coeff: 1n }, { var: "n0_s3", coeff: 1n },
                     { var: "n1_s0", coeff: 1n }, { var: "n1_s1", coeff: 1n }, { var: "n1_s2", coeff: 1n }, { var: "n1_s3", coeff: 1n },
@@ -135,13 +135,13 @@ export const cpsatAssignShifts = example({
         }, GoogleOr.Types.CpSatModelType);
 
         const config = $.let({
-            max_time_seconds: variant('some', 10.0),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('none', null),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: some(10.0),
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: none,
         }, GoogleOr.Types.CpSatConfigType);
 
@@ -176,7 +176,7 @@ export const cpsatSolveAll = example({
                 { name: "_unused" },
             ],
             interval_vars: [
-                { name: "_unused_iv", start: "a", size: "a", end: "a", is_present: variant('none', null) },
+                { name: "_unused_iv", start: "a", size: "a", end: "a", is_present: none },
             ],
             constraints: [
                 // Bin 0 holds at most 2: count items in bin 0 <= 2
@@ -195,17 +195,17 @@ export const cpsatSolveAll = example({
                 }),
             ],
             // No objective — just feasibility
-            objective: variant('none', null),
+            objective: none,
         }, GoogleOr.Types.CpSatModelType);
 
         const config = $.let({
-            max_time_seconds: variant('some', 10.0),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('some', 100n),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: some(10.0),
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: some(100n),
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: none,
         }, GoogleOr.Types.CpSatConfigType);
 
@@ -232,7 +232,7 @@ export const cpsatSolveWithHints = example({
                 { name: "_unused" },
             ],
             interval_vars: [
-                { name: "_unused_iv", start: "x", size: "x", end: "x", is_present: variant('none', null) },
+                { name: "_unused_iv", start: "x", size: "x", end: "x", is_present: none },
             ],
             constraints: [
                 variant('linear', {
@@ -247,7 +247,7 @@ export const cpsatSolveWithHints = example({
                     rhs: 10n,
                 }),
             ],
-            objective: variant('some', variant('maximize', {
+            objective: some(variant('maximize', {
                 terms: [
                     { var: "x", coeff: 2n },
                     { var: "y", coeff: 3n },
@@ -260,13 +260,13 @@ export const cpsatSolveWithHints = example({
         // no longer exists and "_unused_iv" is an interval variable - both are
         // ignored, not errors.
         const config = $.let({
-            max_time_seconds: variant('some', 10.0),
-            num_workers: variant('none', null),
-            log_search_progress: variant('none', null),
-            seed: variant('some', 42n),
-            max_solutions: variant('none', null),
-            relative_gap_limit: variant('none', null),
-            absolute_gap_limit: variant('none', null),
+            max_time_seconds: some(10.0),
+            num_workers: none,
+            log_search_progress: none,
+            seed: some(42n),
+            max_solutions: none,
+            relative_gap_limit: none,
+            absolute_gap_limit: none,
             hints: some([
                 { var: "x", value: 0n },
                 { var: "y", value: 10n },

@@ -12,7 +12,7 @@
  * Note: These tests require MongoDB running on localhost:27017.
  * Run `npm run dev:services` to start Docker containers.
  */
-import { East, variant } from "@elaraai/east";
+import { East, variant, some, none } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import { Console, describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { NoSQL, mongodb_delete_many, mongodb_close_all } from "@elaraai/east-node-io";
@@ -142,8 +142,8 @@ await describeEast("MongoDB platform functions", (test) => {
         ]), NoSQL.MongoDB.Types.BsonDocument);
 
         const options = $.let({
-            limit: variant('none', null),
-            skip: variant('none', null),
+            limit: none,
+            skip: none,
         });
 
         const results = $.let(NoSQL.MongoDB.findMany(conn, query, options));
@@ -185,8 +185,8 @@ await describeEast("MongoDB platform functions", (test) => {
         ]), NoSQL.MongoDB.Types.BsonDocument);
 
         const options = $.let({
-            limit: variant('some', 2n),
-            skip: variant('none', null),
+            limit: some(2n),
+            skip: none,
         });
 
         const results = $.let(NoSQL.MongoDB.findMany(conn, query, options));

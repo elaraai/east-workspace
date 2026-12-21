@@ -6,9 +6,9 @@
 /**
  * PyMC Bayesian inference platform function tests
  */
-import { East, variant, ArrayType } from "@elaraai/east";
+import { East, variant, some, none, ArrayType, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
-import { PyMC, PyMCLayerSpecType, PyMCModelBlobType } from "@elaraai/east-py-datascience";
+import { PyMC, PyMCLayerSpecType, PyMCModelBlobType, PyMCPoolingType } from "@elaraai/east-py-datascience";
 import * as ex from "./pymc.examples.js";
 import { PORTABLE_FIXTURE, decodeBase64 } from "./fixtures/portable_interchange.js";
 
@@ -38,19 +38,19 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
         const predict_config = $.let({
-            layer: variant('none', null),
-            n_samples: variant('some', 50n),
+            layer: none,
+            n_samples: some(50n),
         });
         const predictions = $.let(PyMC.predict(model, X, predict_config));
 
@@ -79,13 +79,13 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -112,13 +112,13 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -141,19 +141,19 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', false),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(false),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
         const predict_config = $.let({
-            layer: variant('none', null),
-            n_samples: variant('some', 20n),
+            layer: none,
+            n_samples: some(20n),
         });
         const dist = $.let(PyMC.predictDistribution(model, X, predict_config));
 
@@ -179,13 +179,13 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -214,13 +214,13 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('some', true),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -251,19 +251,19 @@ describeEast("PyMC platform functions", (test) => {
         const groups = $.let(new BigInt64Array([0n, 0n, 0n, 1n, 1n, 1n]));
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            pooling: variant('some', variant('partial', null)),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            pooling: some(variant('partial', null)),
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         const model = $.let(PyMC.trainHierarchical(X, Y, groups, config));
         const predict_config = $.let({
-            layer: variant('none', null),
-            n_samples: variant('some', 50n),
+            layer: none,
+            n_samples: some(50n),
         });
         const predictions = $.let(PyMC.predict(model, X, predict_config));
 
@@ -301,26 +301,26 @@ describeEast("PyMC platform functions", (test) => {
                 input: East.value("X"),
                 output: East.value("Y"),
                 parameter: East.value("beta"),
-                likelihood: variant('none' as const, null),
+                likelihood: none,
             },
         ], ArrayType(PyMCLayerSpecType));
 
         const config = $.let({
             layers,
-            priors: variant('none', null),
-            masks: variant('none', null),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
-            force_full_mcmc: variant('some', true),
-            fallback_l1_alpha: variant('none', null),
+            priors: none,
+            masks: none,
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
+            force_full_mcmc: some(true),
+            fallback_l1_alpha: none,
         });
 
         const model = $.let(PyMC.trainMultiLayer(data, config));
         const predict_config = $.let({
-            layer: variant('some', East.value("layer1")),
-            n_samples: variant('some', 50n),
+            layer: some(East.value("layer1")),
+            n_samples: some(50n),
         });
         const predictions = $.let(PyMC.predict(model, East.Matrix.fromArray([
             [1.0, 0.5],
@@ -358,22 +358,22 @@ describeEast("PyMC platform functions", (test) => {
         ]));
 
         const config = $.let({
-            prior: variant('some', {
+            prior: some({
                 distribution: variant('halfnormal', null),
                 params: {
-                    mu: variant('none', null),
-                    sigma: variant('some', East.Matrix.fromArray([[5.0]])),
-                    tau: variant('none', null),
-                    lower: variant('none', null),
-                    upper: variant('none', null),
+                    mu: none,
+                    sigma: some(East.Matrix.fromArray([[5.0]])),
+                    tau: none,
+                    lower: none,
+                    upper: none,
                 },
             }),
-            likelihood: variant('some', variant('studentt', null)),
-            include_intercept: variant('some', true),
-            samples: variant('some', 200n),
-            tune: variant('some', 150n),
-            chains: variant('some', 2n),
-            target_accept: variant('some', 0.85),
+            likelihood: some(variant('studentt', null)),
+            include_intercept: some(true),
+            samples: some(200n),
+            tune: some(150n),
+            chains: some(2n),
+            target_accept: some(0.85),
         });
 
         const model = $.let(PyMC.trainRegression(X, Y, config));
@@ -383,8 +383,8 @@ describeEast("PyMC platform functions", (test) => {
         $(Assert.greater(diag.parameters.get(0n).ess_min, East.value(20.0)));
 
         const preds = $.let(PyMC.predict(model, X, {
-            layer: variant('none', null),
-            n_samples: variant('some', 100n),
+            layer: none,
+            n_samples: some(100n),
         }));
         $(Assert.equal(preds.rows(), 8n));
         $(Assert.less(preds.get(0n, 0n).subtract(East.value(3.0)).abs(), East.value(1.5)));
@@ -400,8 +400,8 @@ describeEast("PyMC platform functions", (test) => {
         }), PyMCModelBlobType);
         const X = $.let(East.Matrix.fromArray(PORTABLE_FIXTURE.pymc.X));
         const preds = $.let(PyMC.predict(model, X, {
-            layer: variant("none", null),
-            n_samples: variant("some", 40n),
+            layer: none,
+            n_samples: some(40n),
         }));
         PORTABLE_FIXTURE.pymc.predictions.forEach((row, r) => {
             row.forEach((expected, c) => {
@@ -431,13 +431,13 @@ describeEast("PyMC platform functions", (test) => {
         const Y = $.let(East.Matrix.fromArray([[1.0], [2.0]]));  // 2 samples
 
         const config = $.let({
-            prior: variant('none', null),
-            likelihood: variant('none', null),
-            include_intercept: variant('none', null),
-            samples: variant('some', 100n),
-            tune: variant('some', 50n),
-            chains: variant('some', 1n),
-            target_accept: variant('none', null),
+            prior: none,
+            likelihood: none,
+            include_intercept: none,
+            samples: some(100n),
+            tune: some(50n),
+            chains: some(1n),
+            target_accept: none,
         });
 
         $(Assert.throws(PyMC.trainRegression(X, Y, config), /pymc_train_regression.*3 samples.*2 samples/));
@@ -451,13 +451,13 @@ describeEast("PyMC platform functions", (test) => {
             [3.05], [4.95], [7.08], [8.92], [11.04], [12.96], [15.05], [16.95], [19.03], [20.97],
         ]));
         const model = $.let(PyMC.trainRegression(X, Y, {
-            prior: variant("none", null),
-            likelihood: variant("none", null),
-            include_intercept: variant("some", true),
-            samples: variant("some", 250n),
-            tune: variant("some", 200n),
-            chains: variant("some", 2n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(250n),
+            tune: some(200n),
+            chains: some(2n),
+            target_accept: some(0.85),
         }));
         const summary = $.let(PyMC.posteriorSummary(model));
         const betaMean = $.let(summary.get(0n).estimates.get(0n).mean);
@@ -485,45 +485,45 @@ describeEast("PyMC platform functions", (test) => {
             [2.1], [3.9], [6.1], [7.9], [10.1], [11.9],
         ]));
         const noParams = {
-            mu: variant("none" as const, null),
-            sigma: variant("none" as const, null),
-            tau: variant("none" as const, null),
-            lower: variant("none" as const, null),
-            upper: variant("none" as const, null),
+            mu: none,
+            sigma: none,
+            tau: none,
+            lower: none,
+            upper: none,
         };
         const priors = [
             { distribution: variant("lognormal" as const, null), params: noParams },
             { distribution: variant("halfcauchy" as const, null), params: noParams },
-            { distribution: variant("exponential" as const, null), params: { ...noParams, tau: variant("some" as const, 0.5) } },
-            { distribution: variant("uniform" as const, null), params: { ...noParams, lower: variant("some" as const, 1.0), upper: variant("some" as const, 3.0) } },
+            { distribution: variant("exponential" as const, null), params: { ...noParams, tau: some(0.5) } },
+            { distribution: variant("uniform" as const, null), params: { ...noParams, lower: some(1.0), upper: some(3.0) } },
             { distribution: variant("horseshoe" as const, null), params: noParams },
         ];
         for (const prior of priors) {
             const m = $.let(PyMC.trainRegression(X, Y, {
-                prior: variant("some", prior),
-                likelihood: variant("none", null),
-                include_intercept: variant("some", false),
-                samples: variant("some", 120n),
-                tune: variant("some", 100n),
-                chains: variant("some", 1n),
-                target_accept: variant("some", 0.85),
+                prior: some(prior),
+                likelihood: none,
+                include_intercept: some(false),
+                samples: some(120n),
+                tune: some(100n),
+                chains: some(1n),
+                target_accept: some(0.85),
             }));
-            const pred = $.let(PyMC.predict(m, X, { layer: variant("none", null), n_samples: variant("some", 60n) }));
+            const pred = $.let(PyMC.predict(m, X, { layer: none, n_samples: some(60n) }));
             $(Assert.less(pred.get(5n, 0n).subtract(East.value(12.0)).abs(), East.value(2.0)));
         }
 
         // Poisson likelihood on integer count data y ≈ 3*x
         const Ycnt = $.let(East.Matrix.fromArray([[3.0], [6.0], [9.0], [12.0], [15.0], [18.0]]));
         const mPois = $.let(PyMC.trainRegression(X, Ycnt, {
-            prior: variant("some", { distribution: variant("halfnormal", null), params: { ...noParams, sigma: variant("some", East.Matrix.fromArray([[5.0]])) } }),
-            likelihood: variant("some", variant("poisson", null)),
-            include_intercept: variant("some", false),
-            samples: variant("some", 150n),
-            tune: variant("some", 120n),
-            chains: variant("some", 1n),
-            target_accept: variant("some", 0.85),
+            prior: some({ distribution: variant("halfnormal", null), params: { ...noParams, sigma: some(East.Matrix.fromArray([[5.0]])) } }),
+            likelihood: some(variant("poisson", null)),
+            include_intercept: some(false),
+            samples: some(150n),
+            tune: some(120n),
+            chains: some(1n),
+            target_accept: some(0.85),
         }));
-        const pPois = $.let(PyMC.predict(mPois, X, { layer: variant("none", null), n_samples: variant("some", 60n) }));
+        const pPois = $.let(PyMC.predict(mPois, X, { layer: none, n_samples: some(60n) }));
         $(Assert.less(pPois.get(5n, 0n).subtract(East.value(18.0)).abs(), East.value(3.0)));
     });
 
@@ -532,17 +532,19 @@ describeEast("PyMC platform functions", (test) => {
         const Y = $.let(East.Matrix.fromArray([[2.0], [4.0], [6.0], [3.0], [6.0], [9.0]]));
         const groups = $.let(new BigInt64Array([0n, 0n, 0n, 1n, 1n, 1n]));
 
-        for (const pooling of [variant("none" as const, null), variant("full" as const, null)]) {
+        // A pooling mode's own `none`, not an Option's: the type says which
+        const poolings: ValueTypeOf<typeof PyMCPoolingType>[] = [variant("none", null), variant("full", null)];
+        for (const pooling of poolings) {
             const mh = $.let(PyMC.trainHierarchical(X, Y, groups, {
-                prior: variant("none", null),
-                likelihood: variant("none", null),
-                pooling: variant("some", pooling),
-                samples: variant("some", 100n),
-                tune: variant("some", 80n),
-                chains: variant("some", 1n),
-                target_accept: variant("none", null),
+                prior: none,
+                likelihood: none,
+                pooling: some(pooling),
+                samples: some(100n),
+                tune: some(80n),
+                chains: some(1n),
+                target_accept: none,
             }));
-            const ph = $.let(PyMC.predict(mh, X, { layer: variant("none", null), n_samples: variant("some", 50n) }));
+            const ph = $.let(PyMC.predict(mh, X, { layer: none, n_samples: some(50n) }));
             $(Assert.equal(ph.rows(), 6n));
             // Average slope across groups is ~2.5, so x=3 predicts near 7.5
             $(Assert.less(ph.get(2n, 0n).subtract(East.value(7.5)).abs(), East.value(2.5)));
@@ -561,24 +563,24 @@ describeEast("PyMC platform functions", (test) => {
                     input: East.value("X"),
                     output: East.value("Y"),
                     parameter: East.value("W"),
-                    likelihood: variant("none" as const, null),
+                    likelihood: none,
                 }],
-                priors: variant("none", null),
-                masks: variant("some", [{
+                priors: none,
+                masks: some([{
                     name: East.value("W"),
                     mask: East.Matrix.fromArray([[true], [false]]),
                 }]),
-                samples: variant("some", 120n),
-                tune: variant("some", 100n),
-                chains: variant("some", 1n),
-                target_accept: variant("none", null),
-                force_full_mcmc: variant("some", true),
-                fallback_l1_alpha: variant("none", null),
+                samples: some(120n),
+                tune: some(100n),
+                chains: some(1n),
+                target_accept: none,
+                force_full_mcmc: some(true),
+                fallback_l1_alpha: none,
             },
         ));
         const mlPred = $.let(PyMC.predict(ml, East.Matrix.fromArray([[3.0, 999.0]]), {
-            layer: variant("some", East.value("l1")),
-            n_samples: variant("some", 60n),
+            layer: some(East.value("l1")),
+            n_samples: some(60n),
         }));
         // Feature 0 weight should be ~2.0, and feature 1=999 must be masked out!
         $(Assert.less(mlPred.get(0n, 0n).subtract(East.value(6.0)).abs(), East.value(1.5)));
@@ -594,8 +596,8 @@ describeEast("PyMC platform functions", (test) => {
             n_groups: BigInt(hFix.n_groups),
         }), PyMC.Types.ModelBlobType);
         const hPred = $.let(PyMC.predict(hBlob, East.Matrix.fromArray(hFix.X), {
-            layer: variant("none", null),
-            n_samples: variant("some", 40n),
+            layer: none,
+            n_samples: some(40n),
         }));
         hFix.predictions.forEach((row, r) => {
             row.forEach((expected, c) => {
@@ -610,8 +612,8 @@ describeEast("PyMC platform functions", (test) => {
             parameter_names: mlFix.parameter_names,
         }), PyMC.Types.ModelBlobType);
         const XmFix = $.let(East.Matrix.fromArray(mlFix.X));
-        const mlP1 = $.let(PyMC.predict(mlBlob, XmFix, { layer: variant("none", null), n_samples: variant("some", 40n) }));
-        const mlP2 = $.let(PyMC.predict(mlBlob, XmFix, { layer: variant("some", East.value("layer2")), n_samples: variant("some", 40n) }));
+        const mlP1 = $.let(PyMC.predict(mlBlob, XmFix, { layer: none, n_samples: some(40n) }));
+        const mlP2 = $.let(PyMC.predict(mlBlob, XmFix, { layer: some(East.value("layer2")), n_samples: some(40n) }));
         mlFix.pred_layer1.forEach((row, r) => row.forEach((expected, c) => {
             $(Assert.less(mlP1.get(BigInt(r), BigInt(c)).subtract(East.value(expected)).abs(), East.value(1e-6)));
         }));
@@ -627,21 +629,21 @@ describeEast("PyMC platform functions", (test) => {
         ];
         const Y32 = X32.map(([a, b, c]) => [1 + 2 * a - b + 0.5 * c, -2 + 0.5 * a + 3 * b - c]);
         const m32 = $.let(PyMC.trainRegression(East.Matrix.fromArray(X32), East.Matrix.fromArray(Y32), {
-            prior: variant("none", null),
-            likelihood: variant("none", null),
-            include_intercept: variant("some", true),
-            samples: variant("some", 120n),
-            tune: variant("some", 100n),
-            chains: variant("some", 2n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: none,
+            include_intercept: some(true),
+            samples: some(120n),
+            tune: some(100n),
+            chains: some(2n),
+            target_accept: some(0.85),
         }));
         const s32 = $.let(PyMC.posteriorSummary(m32));
         $(Assert.equal(s32.get(0n).shape_rows, 3n));
         $(Assert.equal(s32.get(0n).shape_cols, 2n));
         $(Assert.equal(s32.get(0n).estimates.length(), 6n));
         const p32 = $.let(PyMC.predict(m32, East.Matrix.fromArray([[2.0, 1.0, 2.0]]), {
-            layer: variant("none", null),
-            n_samples: variant("some", 60n),
+            layer: none,
+            n_samples: some(60n),
         }));
         // True at [2, 1, 2]: y0 = 1 + 4 - 1 + 1 = 5.0, y1 = -2 + 1 + 3 - 2 = 0.0
         $(Assert.less(p32.get(0n, 0n).subtract(East.value(5.0)).abs(), East.value(0.5)));
@@ -655,22 +657,22 @@ describeEast("PyMC platform functions", (test) => {
             [2.0], [4.0], [6.0], [8.0], [100.0], [12.0], [14.0], [16.0], [18.0], [20.0],
         ]));
         const mStud = $.let(PyMC.trainRegression(Xout, Yout, {
-            prior: variant("none", null),
-            likelihood: variant("some", variant("studentt", null)),
-            include_intercept: variant("some", false),
-            samples: variant("some", 150n),
-            tune: variant("some", 120n),
-            chains: variant("some", 2n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: some(variant("studentt", null)),
+            include_intercept: some(false),
+            samples: some(150n),
+            tune: some(120n),
+            chains: some(2n),
+            target_accept: some(0.85),
         }));
         const mNorm = $.let(PyMC.trainRegression(Xout, Yout, {
-            prior: variant("none", null),
-            likelihood: variant("some", variant("normal", null)),
-            include_intercept: variant("some", false),
-            samples: variant("some", 150n),
-            tune: variant("some", 120n),
-            chains: variant("some", 2n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: some(variant("normal", null)),
+            include_intercept: some(false),
+            samples: some(150n),
+            tune: some(120n),
+            chains: some(2n),
+            target_accept: some(0.85),
         }));
         const bStud = $.let(PyMC.posteriorSummary(mStud).get(0n).estimates.get(0n).mean);
         const bNorm = $.let(PyMC.posteriorSummary(mNorm).get(0n).estimates.get(0n).mean);
@@ -683,22 +685,22 @@ describeEast("PyMC platform functions", (test) => {
         const Ypool = $.let(East.Matrix.fromArray([[1.0], [2.0], [3.0], [20.0], [40.0], [60.0]]));
         const gPool = $.let(new BigInt64Array([0n, 0n, 0n, 1n, 1n, 1n]));
         const mNone = $.let(PyMC.trainHierarchical(Xpool, Ypool, gPool, {
-            prior: variant("none", null),
-            likelihood: variant("none", null),
-            pooling: variant("some", variant("none", null)),
-            samples: variant("some", 100n),
-            tune: variant("some", 80n),
-            chains: variant("some", 1n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: none,
+            pooling: some(variant("none", null)),
+            samples: some(100n),
+            tune: some(80n),
+            chains: some(1n),
+            target_accept: some(0.85),
         }));
         const mFull = $.let(PyMC.trainHierarchical(Xpool, Ypool, gPool, {
-            prior: variant("none", null),
-            likelihood: variant("none", null),
-            pooling: variant("some", variant("full", null)),
-            samples: variant("some", 150n),
-            tune: variant("some", 100n),
-            chains: variant("some", 1n),
-            target_accept: variant("some", 0.85),
+            prior: none,
+            likelihood: none,
+            pooling: some(variant("full", null)),
+            samples: some(150n),
+            tune: some(100n),
+            chains: some(1n),
+            target_accept: some(0.85),
         }));
         const sNone = $.let(PyMC.posteriorSummary(mNone).get(0n));
         const sFull = $.let(PyMC.posteriorSummary(mFull).get(0n));
@@ -713,22 +715,22 @@ describeEast("PyMC platform functions", (test) => {
             East.Matrix.fromArray([[1.0], [2.0], [3.0], [4.0]]),
             East.Matrix.fromArray([[-3.0], [-6.0], [-9.0], [-12.0]]),
             {
-                prior: variant("some", {
+                prior: some({
                     distribution: variant("uniform", null),
                     params: {
-                        mu: variant("none", null),
-                        sigma: variant("none", null),
-                        tau: variant("none", null),
-                        lower: variant("some", 1.0),
-                        upper: variant("some", 3.0),
+                        mu: none,
+                        sigma: none,
+                        tau: none,
+                        lower: some(1.0),
+                        upper: some(3.0),
                     },
                 }),
-                likelihood: variant("none", null),
-                include_intercept: variant("some", false),
-                samples: variant("some", 80n),
-                tune: variant("some", 60n),
-                chains: variant("some", 1n),
-                target_accept: variant("none", null),
+                likelihood: none,
+                include_intercept: some(false),
+                samples: some(80n),
+                tune: some(60n),
+                chains: some(1n),
+                target_accept: none,
             },
         ));
         const bUnif = $.let(PyMC.posteriorSummary(mUnif).get(0n).estimates.get(0n).mean);
@@ -759,31 +761,31 @@ describeEast("PyMC platform functions", (test) => {
                     input: East.value("X"),
                     output: East.value("Y"),
                     parameter: East.value("W"),
-                    likelihood: variant("none" as const, null),
+                    likelihood: none,
                 }],
-                priors: variant("none", null),
-                masks: variant("none", null),
-                samples: variant("some", 10n),
-                tune: variant("some", 10n),
-                chains: variant("some", 1n),
-                target_accept: variant("none", null),
-                force_full_mcmc: variant("some", false),
-                fallback_l1_alpha: variant("some", 0.05),
+                priors: none,
+                masks: none,
+                samples: some(10n),
+                tune: some(10n),
+                chains: some(1n),
+                target_accept: none,
+                force_full_mcmc: some(false),
+                fallback_l1_alpha: some(0.05),
             },
         ));
         const dL1 = $.let(PyMC.diagnostics(mL1));
         $(Assert.equal(dL1.converged, true));
         $(Assert.greater(dL1.warnings.length(), 0n));
-        const pL1 = $.let(PyMC.predict(mL1, East.Matrix.fromArray(Xl1), { layer: variant("none", null), n_samples: variant("some", 10n) }));
+        const pL1 = $.let(PyMC.predict(mL1, East.Matrix.fromArray(Xl1), { layer: none, n_samples: some(10n) }));
         $(Assert.equal(pL1.rows(), BigInt(nL1)));
         $(Assert.equal(pL1.cols(), BigInt(tL1)));
-        const distL1 = $.let(PyMC.predictDistribution(mL1, East.Matrix.fromArray(Xl1), { layer: variant("none", null), n_samples: variant("some", 10n) }));
+        const distL1 = $.let(PyMC.predictDistribution(mL1, East.Matrix.fromArray(Xl1), { layer: none, n_samples: some(10n) }));
         $(Assert.equal(distL1.rows(), 1n));
 
         // 7. Error contracts: predict feature mismatch, PPC shape mismatch
         $(Assert.throws(PyMC.predict(m32, East.Matrix.fromArray([[1.0, 2.0]]), {
-            layer: variant("none", null),
-            n_samples: variant("some", 10n),
+            layer: none,
+            n_samples: some(10n),
         }), /feature|shape|expected|dimension|mismatch/i));
         $(Assert.throws(PyMC.posteriorPredictiveCheck(
             m32,

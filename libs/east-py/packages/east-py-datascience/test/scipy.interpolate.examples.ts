@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, variant, example } from "@elaraai/east";
+import { East, IntegerType, variant, some, example } from "@elaraai/east";
 import { Scipy } from "@elaraai/east-py-datascience";
 
 export const scipyInterpolate = example({
@@ -14,7 +14,7 @@ export const scipyInterpolate = example({
         const measured_throughput = $.let(East.Vector.fromArray([120.0, 230.0, 310.0, 370.0, 400.0]));
 
         const config = $.let({
-            kind: variant('some', variant('linear', null)),
+            kind: some(variant('linear', null)),
         });
 
         const interp_model = $.let(Scipy.interpolate1dFit(measured_speeds, measured_throughput, config));

@@ -2,15 +2,15 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from "@elaraai/east";
 import { Storage } from "@elaraai/east-node-io";
 
 const s3Config = {
     region: "us-east-1",
     bucket: "test-bucket",
-    accessKeyId: variant('some', "minioadmin"),
-    secretAccessKey: variant('some', "minioadmin"),
-    endpoint: variant('some', "http://localhost:9000"),
+    accessKeyId: some("minioadmin"),
+    secretAccessKey: some("minioadmin"),
+    endpoint: some("http://localhost:9000"),
 };
 
 export const s3PutObject = example({

@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, none, some, example } from "@elaraai/east";
 import { Sklearn } from "@elaraai/east-py-datascience";
 
 export const sklearnSplit = example({
@@ -21,12 +21,12 @@ export const sklearnSplit = example({
 
         const config = $.let({
             split_sizes: [0.6, 0.4],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         }, Sklearn.Types.SplitConfigType);
 
         const result = $.let(Sklearn.split(X, Y, config));

@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, variant, example } from "@elaraai/east";
+import { East, IntegerType, variant, none, some, example } from "@elaraai/east";
 import { Sklearn } from "@elaraai/east-py-datascience";
 
 export const sklearnRegressorChain = example({
@@ -28,26 +28,26 @@ export const sklearnRegressorChain = example({
 
         const config = $.let({
             base_estimator: variant('xgboost', {
-                n_estimators: variant('some', 50n),
-                max_depth: variant('some', 3n),
-                learning_rate: variant('some', 0.1),
-                min_child_weight: variant('none', null),
-                subsample: variant('none', null),
-                colsample_bytree: variant('none', null),
-                reg_alpha: variant('none', null),
-                reg_lambda: variant('none', null),
-                gamma: variant('none', null),
-                random_state: variant('some', 42n),
-                n_jobs: variant('none', null),
-                sample_weight: variant('none', null),
-                categorical_features: variant('none', null),
-                categorical_n: variant('none', null),
-                max_cat_to_onehot: variant('none', null),
-                max_cat_threshold: variant('none', null),
-                scale_pos_weight: variant('none', null),
+                n_estimators: some(50n),
+                max_depth: some(3n),
+                learning_rate: some(0.1),
+                min_child_weight: none,
+                subsample: none,
+                colsample_bytree: none,
+                reg_alpha: none,
+                reg_lambda: none,
+                gamma: none,
+                random_state: some(42n),
+                n_jobs: none,
+                sample_weight: none,
+                categorical_features: none,
+                categorical_n: none,
+                max_cat_to_onehot: none,
+                max_cat_threshold: none,
+                scale_pos_weight: none,
             }),
-            order: variant('none', null),
-            random_state: variant('some', 42n),
+            order: none,
+            random_state: some(42n),
         }, Sklearn.Types.RegressorChainConfigType);
 
         const model = $.let(Sklearn.regressorChainTrain(X, Y, config));

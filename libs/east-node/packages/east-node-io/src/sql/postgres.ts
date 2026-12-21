@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, some, none } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -486,7 +486,7 @@ export const PostgresImpl: PlatformFunction[] = [
             } else if (command === 'INSERT') {
                 return variant('insert', {
                     rowsAffected: BigInt(result.rowCount ?? 0),
-                    lastInsertId: variant('none', null)  // PostgreSQL doesn't provide lastInsertId automatically
+                    lastInsertId: none  // PostgreSQL doesn't provide lastInsertId automatically
                 }) as any;
             } else if (command === 'UPDATE') {
                 return variant('update', {
@@ -615,7 +615,7 @@ export const PostgresImpl: PlatformFunction[] = [
 
                     if (value === null) {
                         if (info?.isOption) {
-                            converted[key] = variant('none', null);
+                            converted[key] = none;
                         } else {
                             throw new EastError(
                                 `null value at row[${rowIndex}] for required field '${key}' - use OptionType(${info?.expectedBaseType.type ?? 'T'}) for nullable columns`,
@@ -633,7 +633,7 @@ export const PostgresImpl: PlatformFunction[] = [
                             convertedValue = value;
                         }
 
-                        converted[key] = info?.isOption ? variant('some', convertedValue) : convertedValue;
+                        converted[key] = info?.isOption ? some(convertedValue) : convertedValue;
                     }
                 }
                 return converted;

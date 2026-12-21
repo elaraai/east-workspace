@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, none, some, example } from "@elaraai/east";
 import { Scipy } from "@elaraai/east-py-datascience";
 
 export const scipyHistogram = example({
@@ -16,12 +16,12 @@ export const scipyHistogram = example({
         ]));
 
         const config = $.let({
-            bins: variant('some', 5n),
-            bin_method: variant('none', null),
-            range_min: variant('none', null),
-            range_max: variant('none', null),
-            density: variant('none', null),
-            weights: variant('none', null),
+            bins: some(5n),
+            bin_method: none,
+            range_min: none,
+            range_max: none,
+            density: none,
+            weights: none,
         });
 
         const result = $.let(Scipy.histogram(daily_volumes, config));
@@ -44,9 +44,9 @@ export const scipyKde = example({
         ]));
 
         const config = $.let({
-            bandwidth: variant('none', null),
-            bandwidth_scalar: variant('none', null),
-            weights: variant('none', null),
+            bandwidth: none,
+            bandwidth_scalar: none,
+            weights: none,
         });
 
         const model = $.let(Scipy.kdeFit(observations, config));

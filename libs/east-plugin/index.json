@@ -24650,7 +24650,7 @@
         "spreadsheet"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, StringType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Format } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -24688,7 +24688,7 @@
         "spreadsheet"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, StringType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Format } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -24726,7 +24726,7 @@
         "sheets"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, StringType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Format } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -24764,7 +24764,7 @@
         "element"
       ],
       "imports": [
-        "import { East, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, StringType, variant, none, example } from \"@elaraai/east\";",
         "import { Format } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -24801,7 +24801,7 @@
         "output"
       ],
       "imports": [
-        "import { East, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, StringType, variant, none, example } from \"@elaraai/east\";",
         "import { Format } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -24837,7 +24837,7 @@
         "connection"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -24874,7 +24874,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -24913,7 +24913,7 @@
         "document"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -24955,7 +24955,7 @@
         "read"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -24998,7 +24998,7 @@
         "multiple"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -25039,7 +25039,7 @@
         "modify"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -25079,7 +25079,7 @@
         "remove"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, variant, none, example } from \"@elaraai/east\";",
         "import type { ValueTypeOf } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
@@ -25118,7 +25118,7 @@
         "connection"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25154,7 +25154,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25191,7 +25191,7 @@
         "write"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25229,7 +25229,7 @@
         "read"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25268,7 +25268,7 @@
         "del"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25308,7 +25308,7 @@
         "expiration"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25345,7 +25345,7 @@
         "cleanup"
       ],
       "imports": [
-        "import { East, IntegerType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, NullType, StringType, none, example } from \"@elaraai/east\";",
         "import { NoSQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25574,7 +25574,7 @@
         "connection"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25610,7 +25610,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25648,7 +25648,7 @@
         "parameterized"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25687,7 +25687,7 @@
         "struct"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25726,7 +25726,7 @@
         "cleanup"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25762,7 +25762,7 @@
         "connection"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25799,7 +25799,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25838,7 +25838,7 @@
         "parameterized"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25878,7 +25878,7 @@
         "struct"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25918,7 +25918,7 @@
         "cleanup"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25954,7 +25954,7 @@
         "open"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -25990,7 +25990,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26029,7 +26029,7 @@
         "parameterized"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26068,7 +26068,7 @@
         "struct"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26108,7 +26108,7 @@
         "connections"
       ],
       "imports": [
-        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, StringType, BooleanType, NullType, StructType, variant, some, none, example } from \"@elaraai/east\";",
         "import { SQL } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26145,7 +26145,7 @@
         "store"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26183,7 +26183,7 @@
         "retrieve"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26224,7 +26224,7 @@
         "head"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26262,7 +26262,7 @@
         "remove"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26300,7 +26300,7 @@
         "prefix"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26341,7 +26341,7 @@
         "share"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, NullType, StringType, variant, none, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, NullType, StringType, some, none, example } from \"@elaraai/east\";",
         "import { Storage } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26613,7 +26613,7 @@
         "connection"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26649,7 +26649,7 @@
         "disconnect"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26686,7 +26686,7 @@
         "write"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26725,7 +26725,7 @@
         "read"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26766,7 +26766,7 @@
         "remove"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -26805,7 +26805,7 @@
         "browse"
       ],
       "imports": [
-        "import { East, BooleanType, NullType, StringType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, NullType, StringType, none, some, example } from \"@elaraai/east\";",
         "import { Transfer } from \"@elaraai/east-node-io\";"
       ],
       "languages": [
@@ -27860,7 +27860,7 @@
         "distance"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { GoogleOr } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -27901,7 +27901,7 @@
         "service call"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { GoogleOr } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -27941,7 +27941,7 @@
         "pairing"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { GoogleOr } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -27981,7 +27981,7 @@
         "confidence band"
       ],
       "imports": [
-        "import { East, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, variant, some, example } from \"@elaraai/east\";",
         "import { GP } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28023,7 +28023,7 @@
         "manufacturing"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, none, some, example } from \"@elaraai/east\";",
         "import { LightGBM } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28065,7 +28065,7 @@
         "critical"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, none, some, example } from \"@elaraai/east\";",
         "import { LightGBM } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28110,7 +28110,7 @@
         "process tuning"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { MADS } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28157,7 +28157,7 @@
         "floor area"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { MADS } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28204,7 +28204,7 @@
         "safety"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, ArrayType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { MADS } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28785,7 +28785,7 @@
         "humidity"
       ],
       "imports": [
-        "import { East, BooleanType, ArrayType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, ArrayType, variant, some, none, example } from \"@elaraai/east\";",
         "import { PyMC } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28832,7 +28832,7 @@
         "processing rate"
       ],
       "imports": [
-        "import { East, BooleanType, ArrayType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, ArrayType, variant, some, none, example } from \"@elaraai/east\";",
         "import { PyMC } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28879,7 +28879,7 @@
         "partial pooling"
       ],
       "imports": [
-        "import { East, BooleanType, ArrayType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, ArrayType, variant, some, none, example } from \"@elaraai/east\";",
         "import { PyMC } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28923,7 +28923,7 @@
         "MAE"
       ],
       "imports": [
-        "import { East, BooleanType, ArrayType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, ArrayType, variant, some, none, example } from \"@elaraai/east\";",
         "import { PyMC } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -28966,7 +28966,7 @@
         "exponential"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29010,7 +29010,7 @@
         "volume"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29050,7 +29050,7 @@
         "distribution"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29092,7 +29092,7 @@
         "predict"
       ],
       "imports": [
-        "import { East, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, variant, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29133,7 +29133,7 @@
         "L-BFGS-B"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29178,7 +29178,7 @@
         "raw materials"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29217,7 +29217,7 @@
         "calibration"
       ],
       "imports": [
-        "import { East, FloatType, BooleanType, VectorType, variant, example } from \"@elaraai/east\";",
+        "import { East, FloatType, BooleanType, VectorType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Scipy } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29423,7 +29423,7 @@
         "sensor"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29469,7 +29469,7 @@
         "model selection"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29513,7 +29513,7 @@
         "simulation"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29554,7 +29554,7 @@
         "prediction"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29594,7 +29594,7 @@
         "test"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29634,7 +29634,7 @@
         "classifier"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29674,7 +29674,7 @@
         "equipment"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29714,7 +29714,7 @@
         "pass/fail"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -29756,7 +29756,7 @@
         "elongation"
       ],
       "imports": [
-        "import { East, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, variant, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30007,7 +30007,7 @@
         "validation"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30049,7 +30049,7 @@
         "production"
       ],
       "imports": [
-        "import { East, BooleanType, IntegerType, variant, example } from \"@elaraai/east\";",
+        "import { East, BooleanType, IntegerType, none, some, example } from \"@elaraai/east\";",
         "import { Sklearn } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30091,7 +30091,7 @@
         "equipment"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, some, none, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, some, none, example } from \"@elaraai/east\";",
         "import { XGBoost } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30133,7 +30133,7 @@
         "quality"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, some, none, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, some, none, example } from \"@elaraai/east\";",
         "import { XGBoost } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30178,7 +30178,7 @@
         "uncertainty"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, some, none, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, some, none, example } from \"@elaraai/east\";",
         "import { XGBoost } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30220,7 +30220,7 @@
         "rare positive"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, some, none, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, some, none, example } from \"@elaraai/east\";",
         "import { XGBoost } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [
@@ -30263,7 +30263,7 @@
         "convert"
       ],
       "imports": [
-        "import { East, IntegerType, BooleanType, variant, some, none, example } from \"@elaraai/east\";",
+        "import { East, IntegerType, BooleanType, some, none, example } from \"@elaraai/east\";",
         "import { XGBoost } from \"@elaraai/east-py-datascience\";"
       ],
       "languages": [

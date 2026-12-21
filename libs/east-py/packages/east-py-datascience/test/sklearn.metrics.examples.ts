@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, variant, none, some, example } from "@elaraai/east";
 import { Sklearn } from "@elaraai/east-py-datascience";
 
 export const sklearnRegressionMetrics = example({
@@ -47,7 +47,7 @@ export const sklearnMultiMetrics = example({
         ]));
 
         const config = $.let({
-            aggregation: variant('some', variant('per_target', null)),
+            aggregation: some(variant('per_target', null)),
         }, Sklearn.Types.MultiMetricsConfigType);
 
         const results = $.let(Sklearn.computeMetricsMulti(
@@ -74,7 +74,7 @@ export const sklearnClassificationMetrics = example({
         const y_pred = $.let(East.Vector.fromArray([0n, 0n, 1n, 1n, 2n, 2n]));
 
         const config = $.let({
-            average: variant('some', variant('macro', null)),
+            average: some(variant('macro', null)),
         }, Sklearn.Types.ClassificationMetricsConfigType);
 
         const results = $.let(Sklearn.computeClassificationMetrics(
@@ -123,8 +123,8 @@ export const sklearnRocAuc = example({
         ]));
 
         const config = $.let({
-            multi_class: variant('none', null),
-            average: variant('none', null),
+            multi_class: none,
+            average: none,
         }, Sklearn.Types.RocAucConfigType);
 
         const score = $.let(Sklearn.rocAucScore(y_true, y_proba, config));
