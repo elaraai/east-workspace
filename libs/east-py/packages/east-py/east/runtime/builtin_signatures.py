@@ -32,6 +32,7 @@ from __future__ import annotations
 from typing import Any
 
 from east.datetime_format import DateTimeFormatTokenType
+from east.distance import DistanceMeasureType
 from east.types.types import (
     ArrayType,
     BlobType,
@@ -84,6 +85,8 @@ _SIGNATURES: dict[str, Any] = {
     "LessEqual": lambda T: [T, T],
     "Greater": lambda T: [T, T],
     "GreaterEqual": lambda T: [T, T],
+    # How far apart two values of T are, by the measure given (#2029).
+    "Distance": lambda T: [T, T, DistanceMeasureType],
     # ── patch ──
     "Diff": lambda T, P: [T, T],
     "ApplyPatch": lambda T, P: [T, P],

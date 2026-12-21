@@ -45,6 +45,7 @@ with contextlib.suppress(ImportError):
 
 # --- public value/type surface (curated in east.types) ---
 import east.types as _types  # noqa: E402
+from east.distance import DistanceMeasureType, distance_for  # noqa: E402
 from east.expression import (  # noqa: E402
     ArrayExpression,
     AsyncFunctionExpression,
@@ -118,6 +119,9 @@ __all__ = [
     "less_equal_for",
     "greater_equal_for",
     "greater_for",
+    # distance
+    "DistanceMeasureType",
+    "distance_for",
     # scalar namespace
     "East",
     # runtime
