@@ -84,44 +84,52 @@ function typeErrorsOf(file: string, code: string): string[] {
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
 }
 
-test("eslint-plugin-east: a fix the rule set marks automatic is an eslint fix, and an edit two fixes share is carried by the first", () => {
+test("eslint-plugin-east: a fix the rule set marks automatic is an eslint fix, and one that needs an import another adds waits for the next pass", () => {
   const code = readFileSync(join(projDir, "fixable.ts"), "utf-8");
   const messages = lint("fixable.ts", ["warn", { only: ["prefer-some-none"] }]);
   // a, b and the two in c, which their types say are Options; then d's outer
   // and inner, which no type says anything of
   assert.equal(messages.length, 6);
   const typed = messages.slice(0, 4);
-  assert.ok(typed.every((m) => m.fix !== undefined && m.suggestions === undefined));
-  const fixes = typed.map((m) => ({ text: code.slice(m.fix!.range[0], m.fix!.range[1]), to: m.fix!.text }));
+  assert.ok(typed.every((m) => m.suggestions === undefined));
   // `a` is the first to need `some` and `b` the first to need `none`: each
-  // reaches back to the import. No later fix does.
-  assert.ok(fixes[0]!.text.startsWith(`, type ValueTypeOf } from "@elaraai/east";`));
-  assert.ok(fixes[0]!.to.startsWith(`, some, type ValueTypeOf } from "@elaraai/east";`));
-  assert.ok(fixes[0]!.to.endsWith(`export const a: Maybe = some(`));
-  assert.ok(fixes[1]!.to.startsWith(`, none, type ValueTypeOf } from "@elaraai/east";`));
-  assert.ok(fixes[1]!.to.endsWith(`export const b: Maybe = none`));
-  assert.deepEqual(fixes.slice(2), [
-    { text: `variant("some", `, to: `some(` },
-    { text: `variant("none", null)`, to: `none` },
-  ]);
+  // adds its name to the import, and is a fix of this pass
+  const [a, b] = typed.slice(0, 2).map((m) => ({ text: code.slice(m.fix!.range[0], m.fix!.range[1]), to: m.fix!.text }));
+  assert.ok(a!.text.startsWith(`, type ValueTypeOf } from "@elaraai/east";`));
+  assert.ok(a!.to.startsWith(`, some, type ValueTypeOf } from "@elaraai/east";`));
+  assert.ok(a!.to.endsWith(`export const a: Maybe = some(`));
+  assert.ok(b!.to.startsWith(`, none, type ValueTypeOf } from "@elaraai/east";`));
+  assert.ok(b!.to.endsWith(`export const b: Maybe = none`));
+  // The two in `c` need the same imports. Made now without them, they would
+  // leave a name nothing imports should the pass that adds it not come: they
+  // are findings of this pass, and fixes of the next
+  assert.deepEqual(typed.slice(2).map((m) => m.fix), [undefined, undefined]);
   // Untyped, the same edit is a suggestion: `--fix` leaves the call as written
   const untyped = messages.slice(4);
   assert.ok(untyped.every((m) => m.fix === undefined));
   assert.deepEqual(untyped.map((m) => m.suggestions?.map((s) => s.desc)), [["Use some(value)"], ["Use some(value)"]]);
 });
 
-test("eslint-plugin-east: eslint's own fixer makes every automatic fix, over its passes, and the file type-checks", async () => {
-  const eslint = new ESLint({
+/** eslint, fixing, over the fixture project, with the East rule alone. */
+function fixer(parserOptions: Linter.ParserOptions): ESLint {
+  return new ESLint({
     cwd: projDir,
     fix: true,
     overrideConfigFile: true,
     overrideConfig: [{
       files: ["**/*.ts"],
-      languageOptions: { parser, parserOptions: { project: "./tsconfig.json", tsconfigRootDir: projDir } },
+      languageOptions: { parser, parserOptions: { project: "./tsconfig.json", tsconfigRootDir: projDir, ...parserOptions } },
       plugins: { east: { rules: { "east-rules": rule } } },
       rules: { "east/east-rules": ["warn", { only: ["prefer-some-none"] }] },
     }],
   });
+}
+
+test("eslint-plugin-east: eslint's own fixer makes every automatic fix, over its passes, and the file type-checks", async () => {
+  // As `eslint --fix` on the command line runs: never a single run, whatever
+  // the environment says (CI=true makes eslint's API one), so every pass has
+  // the project's types
+  const eslint = fixer({ disallowAutomaticSingleRunInference: true });
   // `lintFiles` hands the fixed text back; nothing is written unless asked
   const [result] = await eslint.lintFiles(["fixable.ts"]);
   assert.ok(result !== undefined);
@@ -141,6 +149,43 @@ test("eslint-plugin-east: eslint's own fixer makes every automatic fix, over its
     ``,
   ].join("\n"));
   assert.deepEqual(typeErrorsOf(join(projDir, "fixable.ts"), result.output), []);
+});
+
+test("eslint-plugin-east: in a single run only the first pass has types: its fixes type-check as they stand, and the rule says nothing after", async () => {
+  // typescript-eslint's single run (`eslint --fix-dry-run`; eslint's API where
+  // CI=true, as this suite runs in CI): the project's program for a file's
+  // first parse, and for each after it the changed text alone, where an import
+  // names no module of East's
+  const before = process.env["TSESTREE_SINGLE_RUN"];
+  process.env["TSESTREE_SINGLE_RUN"] = "true";
+  try {
+    const [result] = await fixer({}).lintFiles(["fixable.ts"]);
+    assert.ok(result !== undefined);
+    // The first pass makes `a`'s fix, which adds `some` to the import. `b`'s
+    // reaches back to the same import, so eslint leaves it for a pass with
+    // types, which does not come; and the two in `c` waited for the names
+    // `a` and `b` add. Nothing is left calling a name the file does not import.
+    assert.equal(result.output, [
+      `import { IntegerType, OptionType, variant, some, type ValueTypeOf } from "@elaraai/east";`,
+      ``,
+      `const MaybeInt = OptionType(IntegerType);`,
+      `type Maybe = ValueTypeOf<typeof MaybeInt>;`,
+      ``,
+      `export const a: Maybe = some(1n);`,
+      `export const b: Maybe = variant("none", null);`,
+      `export const c: Maybe[] = [variant("some", 2n), variant("none", null)];`,
+      `export const d = variant("some", variant("some", 3n));`,
+      `export const kept = variant("other", 4n);`,
+      ``,
+    ].join("\n"));
+    assert.deepEqual(typeErrorsOf(join(projDir, "fixable.ts"), result.output), []);
+    // What eslint reports is its last pass's, which had no types: the next
+    // lint, over the project, reports the five calls left
+    assert.deepEqual(result.messages, []);
+  } finally {
+    if (before === undefined) delete process.env["TSESTREE_SINGLE_RUN"];
+    else process.env["TSESTREE_SINGLE_RUN"] = before;
+  }
 });
 
 test("eslint-plugin-east: passes no edit on where the program read another text than the one eslint lints", () => {

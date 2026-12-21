@@ -85,6 +85,14 @@ The rules read type information, so a file linted with none (a snippet a
 test lints with `project: false`) turns `east/east-rules` off rather than
 leaving it to throw.
 
+A program that holds the file alone (one root, no import followed) has no
+types to read either, and the rule passes it over. typescript-eslint builds
+one for each fix pass after the first of a single run: `eslint --fix-dry-run`,
+eslint's API with `fix: true` where `CI=true`, or `TSESTREE_SINGLE_RUN=true`.
+There the first pass's fixes are made, the rule says nothing after, and what
+eslint reports is that last pass's: lint again for what is left. `eslint --fix`
+is not a single run, and has types in every pass.
+
 ## Fixes
 
 A diagnostic's fix comes with it, one of two ways:
@@ -94,8 +102,10 @@ A diagnostic's fix comes with it, one of two ways:
   `prefer-some-none` is one, where the type the call lands in says Option:
   `variant("some", x)` becomes `some(x)` and `variant("none", null)` becomes
   `none`, with the name added to the import that binds `variant` where the
-  file has neither. A file's fixes are made together; where several need the
-  same import, the first carries it. An import the fixes leave unused
+  file has neither. eslint makes a file's fixes over a few passes, and each
+  pass leaves code that type-checks: where several fixes need the same
+  import, the first adds it and is made in that pass, and the others in the
+  next, where the import is there. An import the fixes leave unused
   (`variant`, once nothing else calls it) is `@typescript-eslint/no-unused-vars`'s
   to report, and to remove with its `enableAutofixRemoval: { imports: true }`.
 - **Offered as a suggestion** in the editor, never made unasked: a fix that
