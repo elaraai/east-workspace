@@ -33,7 +33,7 @@ import {
     type ValueTypeOf,
 } from "../types.js";
 import { none, some } from "../containers/variant.js";
-import { EAST_JSON_PATTERNS, jsonSchemaFor, type JsonSchema, type JsonSchemaDraft } from "./json_schema.js";
+import { EAST_JSON_PATTERNS, assertJsonForm, jsonSchemaFor, type JsonSchema, type JsonSchemaDraft } from "./json_schema.js";
 import { toJSONFor } from "./json.js";
 
 /**
@@ -436,6 +436,24 @@ describe("jsonSchemaFor", () => {
             assert.throws(
                 () => jsonSchemaFor(StructType({ f: FunctionType([], IntegerType) })),
                 /cannot describe Function/);
+        });
+
+        test("assertJsonForm catches nested Function and Never recursively", () => {
+            assert.throws(
+                () => assertJsonForm(ArrayType(FunctionType([], IntegerType)), "Json.next"),
+                /Json\.next cannot read .* it has no JSON form/);
+            assert.throws(
+                () => assertJsonForm(StructType({ x: OptionType(NeverType) }), "Json.schema"),
+                /Json\.schema cannot read .* it has no JSON form/);
+        });
+
+        test("refuses an unsupported draft and defaults empty draft to 2020-12", () => {
+            assert.throws(
+                () => jsonSchemaFor(StringType, { draft: "draft-04" as JsonSchemaDraft }),
+                /unsupported draft "draft-04"/);
+            assert.equal(
+                jsonSchemaFor(StringType, { draft: "" as JsonSchemaDraft })["$schema"],
+                "https://json-schema.org/draft/2020-12/schema");
         });
     });
 

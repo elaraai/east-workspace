@@ -20,10 +20,11 @@ from east.runtime.platform import (
     platform_functions,
 )
 
-# The reader itself is east-c's, reached through east-py's Cython bridge — the
-# same arrangement every other codec here uses. east-py-std stays pure python
-# and holds only the handle table.
+# The reader and schema emitter are east-c's, reached through east-py's Cython
+# bridge — the same arrangement every other codec here uses. east-py-std stays
+# pure python and holds only the handle table.
 from east.serialization.json_reader import JsonReader
+from east.serialization.json_schema import json_schema_text
 from east.types.types import BooleanType, EastType, NullType, StringType
 
 # Open readers, keyed by the opaque handle an East program carries.
@@ -194,6 +195,68 @@ def json_value(_platform_list: Any, T: EastType) -> Callable[[str, str], Any]:  
     return read
 
 
+@generic_platform_function(
+    type_parameters=["T"], name="json_value_text", inputs=[StringType, StringType], output="T"
+)
+def json_value_text(_platform_list: Any, T: EastType) -> Callable[[str, str], Any]:  # noqa: N803
+    """Read one whole value from an in-memory JSON string, without iterating.
+
+    Args:
+        _platform_list: The platform list being registered (unused).
+        T: ``EastType`` - the value's type.
+
+    Returns:
+        ``read(text, pointer)`` - takes two ``String`` (``str``) values and
+        returns the decoded value of type ``T``.
+
+    Raises:
+        RuntimeError: From ``read(text, pointer)`` when the pointer does not
+            resolve or the value does not satisfy ``T``.
+    """
+
+    def read(text: str, pointer: str) -> Any:
+        try:
+            reader = JsonReader.open_value_text(text, pointer)
+        except Exception as err:
+            raise RuntimeError(f"json_value_text: {err}") from err
+        try:
+            return reader.read_value(T)
+        except Exception as err:
+            raise RuntimeError(f"json_value_text: {err}") from err
+        finally:
+            reader.close()
+
+    return read
+
+
+@generic_platform_function(
+    type_parameters=["T"], name="json_schema", inputs=[StringType], output=StringType
+)
+def json_schema(_platform_list: Any, T: EastType) -> Callable[[str], str]:  # noqa: N803
+    """Emit the canonical East JSON Schema for ``T`` as a compact JSON string.
+
+    Args:
+        _platform_list: The platform list being registered (unused).
+        T: ``EastType`` - the type to describe.
+
+    Returns:
+        ``emit(draft)`` - takes a draft name (``"2020-12"``, ``"draft-07"``,
+        or ``"openapi-3.0"``) and returns the compact JSON Schema string.
+
+    Raises:
+        RuntimeError: From ``emit(draft)`` when ``draft`` is unsupported or
+            ``T`` has no JSON form.
+    """
+
+    def emit(draft: str) -> str:
+        try:
+            return json_schema_text(T, draft=draft)
+        except Exception as err:
+            raise RuntimeError(f"json_schema: {err}") from err
+
+    return emit
+
+
 @platform_function(name="json_close", inputs=[StringType], output=NullType)
 def json_close(handle: str) -> None:
     """Close a reader and release the file it holds.
@@ -227,5 +290,7 @@ __all__ = [
     "json_next",
     "json_open",
     "json_open_text",
+    "json_schema",
     "json_value",
+    "json_value_text",
 ]

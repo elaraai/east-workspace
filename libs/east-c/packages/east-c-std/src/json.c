@@ -14,6 +14,7 @@
 #include "east_std/east_std.h"
 #include <east/eval_result.h>
 #include <east/hashmap.h>
+#include <east/platform.h>
 #include <east/serialization.h>
 #include <east/types.h>
 #include <east/values.h>
@@ -344,6 +345,57 @@ static EvalResult json_value(EastValue **args, size_t num_args, EastType **input
     return eval_ok(value);
 }
 
+static EvalResult json_value_text(EastValue **args, size_t num_args, EastType **input_types,
+                                  size_t num_input_types, EastType *output_type)
+{
+    (void)num_args;
+    (void)input_types;
+    (void)num_input_types;
+    const char *text = args[0]->data.string.data;
+    size_t len = args[0]->data.string.len;
+    const char *pointer = args[1]->data.string.data;
+    if (!output_type) return json_error("json_value_text", "the value's type is unknown");
+
+    char *err = NULL;
+    EastJsonReader *reader = east_json_reader_open(text, len, pointer, false, &err);
+    EastValue *value = NULL;
+    if (reader) {
+        value = east_json_reader_read(reader, output_type, &err);
+        east_json_reader_free(reader);
+    }
+    if (!value) {
+        EvalResult r = json_error("json_value_text", err ? err : "cannot read the value");
+        free(err);
+        return r;
+    }
+    free(err);
+    return eval_ok(value);
+}
+
+static EvalResult json_schema(EastValue **args, size_t num_args, EastType **input_types,
+                              size_t num_input_types, EastType *output_type)
+{
+    (void)num_args;
+    (void)input_types;
+    (void)num_input_types;
+    (void)output_type;
+    const char *draft = args[0]->data.string.data;
+    size_t ntp = 0;
+    EastType **tp = east_platform_current_type_params(&ntp);
+    if (!tp || ntp < 1 || !tp[0]) return json_error("json_schema", "the schema type is unknown");
+
+    char *err = NULL;
+    char *schema = east_json_schema_for(tp[0], draft, &err);
+    if (!schema) {
+        EvalResult r = json_error("json_schema", err ? err : "cannot emit JSON Schema");
+        free(err);
+        return r;
+    }
+    EastValue *res = east_string(schema);
+    free(schema);
+    return eval_ok(res);
+}
+
 static EvalResult json_close(EastValue **args, size_t num_args, EastType **input_types,
                              size_t num_input_types, EastType *output_type)
 {
@@ -374,6 +426,20 @@ static PlatformFn json_value_factory(EastType **type_params, size_t num_type_par
     return json_value;
 }
 
+static PlatformFn json_value_text_factory(EastType **type_params, size_t num_type_params)
+{
+    (void)type_params;
+    (void)num_type_params;
+    return json_value_text;
+}
+
+static PlatformFn json_schema_factory(EastType **type_params, size_t num_type_params)
+{
+    (void)type_params;
+    (void)num_type_params;
+    return json_schema;
+}
+
 void east_std_register_json(PlatformRegistry *reg)
 {
     platform_registry_add(reg, "json_open", json_open, false);
@@ -382,4 +448,6 @@ void east_std_register_json(PlatformRegistry *reg)
     platform_registry_add(reg, "json_close", json_close, false);
     platform_registry_add_generic(reg, "json_next", json_next_factory, false);
     platform_registry_add_generic(reg, "json_value", json_value_factory, false);
+    platform_registry_add_generic(reg, "json_value_text", json_value_text_factory, false);
+    platform_registry_add_generic(reg, "json_schema", json_schema_factory, false);
 }
