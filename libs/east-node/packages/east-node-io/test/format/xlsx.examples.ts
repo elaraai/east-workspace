@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, StringType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, StringType, variant, none, some, example } from "@elaraai/east";
 import { Format } from "@elaraai/east-node-io";
 
 export const xlsxWrite = example({
@@ -13,7 +13,7 @@ export const xlsxWrite = example({
             [variant('String', "Name"), variant('String', "Age")],
             [variant('String', "Alice"), variant('Float', 30)],
         ], Format.XLSX.Types.Sheet);
-        const options = $.let({ sheetName: variant('some', "People") });
+        const options = $.let({ sheetName: some("People") });
         const blob = $.let(Format.XLSX.write(data, options));
         return blob.size().greater(0n);
     }),
@@ -30,9 +30,9 @@ export const xlsxRead = example({
             [variant('String', "Alice"), variant('Float', 30)],
             [variant('String', "Bob"), variant('Float', 25)],
         ], Format.XLSX.Types.Sheet);
-        const writeOptions = $.let({ sheetName: variant('none', null) });
+        const writeOptions = $.let({ sheetName: none });
         const blob = $.let(Format.XLSX.write(data, writeOptions));
-        const readOptions = $.let({ sheetName: variant('none', null) });
+        const readOptions = $.let({ sheetName: none });
         const sheet = $.let(Format.XLSX.read(blob, readOptions));
         return sheet.size();
     }),
@@ -48,7 +48,7 @@ export const xlsxInfo = example({
             [variant('String', "A"), variant('String', "B")],
             [variant('Float', 1), variant('Float', 2)],
         ], Format.XLSX.Types.Sheet);
-        const writeOptions = $.let({ sheetName: variant('some', "TestSheet") });
+        const writeOptions = $.let({ sheetName: some("TestSheet") });
         const blob = $.let(Format.XLSX.write(data, writeOptions));
         const info = $.let(Format.XLSX.info(blob));
         const firstSheet = $.let(info.sheets.get(0n));

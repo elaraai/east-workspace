@@ -781,6 +781,9 @@ importers:
       '@elaraai/east-node-std':
         specifier: workspace:*
         version: link:../east-node-std
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13

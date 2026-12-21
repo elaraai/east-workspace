@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { East, StringType, IntegerType, OptionType, NullType, variant } from "@elaraai/east";
+import { East, StringType, IntegerType, OptionType, NullType, some, none } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -321,10 +321,10 @@ export const RedisImpl: PlatformFunction[] = [
             const value = await client.get(key);
 
             if (value === null) {
-                return variant('none', null);
+                return none;
             }
 
-            return variant('some', value);
+            return some(value);
         } catch (err: any) {
             throw new EastError(`Redis get failed: ${err.message}`, {
                 location: [{ filename: "redis_get", line: 0n, column: 0n }],

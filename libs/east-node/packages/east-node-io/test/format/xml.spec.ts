@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, variant } from "@elaraai/east";
+import { East, variant, some, none } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { Format } from "@elaraai/east-node-io";
 import * as ex from "./xml.examples.js";
@@ -118,7 +118,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -137,7 +137,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -162,7 +162,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -181,7 +181,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -200,7 +200,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -223,7 +223,7 @@ await describeEast("XML Platform Functions", (test) => {
         const parsed = $.let(Format.XML.parse(blob, parseConfig));
 
         const serializeConfig = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -382,7 +382,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: false,
@@ -485,7 +485,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: true,
             encodeEntities: true,
             selfClosingTags: true,
@@ -512,7 +512,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('some', "  "),
+            indent: some("  "),
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,
@@ -598,7 +598,7 @@ await describeEast("XML Platform Functions", (test) => {
         }, Format.XML.Types.Node));
 
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,

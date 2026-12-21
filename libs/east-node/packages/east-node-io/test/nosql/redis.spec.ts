@@ -12,7 +12,7 @@
  * Note: These tests require Redis running on localhost:6379.
  * Run `npm run dev:services` to start Docker containers.
  */
-import { East, variant } from "@elaraai/east";
+import { East, none } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { NoSQL } from "@elaraai/east-node-io";
 import * as ex from "./redis.examples.js";
@@ -21,9 +21,9 @@ import * as ex from "./redis.examples.js";
 const TEST_CONFIG = {
     host: "localhost",
     port: 6379n,
-    password: variant('none', null),
-    db: variant('none', null),
-    keyPrefix: variant('none', null),
+    password: none,
+    db: none,
+    keyPrefix: none,
 };
 
 await describeEast("Redis platform functions", (test) => {

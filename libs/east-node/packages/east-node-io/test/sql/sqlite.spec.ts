@@ -9,7 +9,7 @@
  * These tests use describeEast following east-node conventions.
  * Tests compile East functions and run them to validate platform function behavior.
  */
-import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, IntegerType, StringType, FloatType, BooleanType, StructType, OptionType, variant, some, none, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { SQL } from "@elaraai/east-node-io";
 import * as ex from "./sqlite.examples.js";
@@ -20,8 +20,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("connect and close with in-memory database", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const handle = $.let(SQL.SQLite.connect(config));
@@ -38,8 +38,8 @@ await describeEast("SQLite platform functions", (test) => {
 
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -72,8 +72,8 @@ await describeEast("SQLite platform functions", (test) => {
         console.log("INSERT query returns insert variant with lastInsertId")
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -116,8 +116,8 @@ await describeEast("SQLite platform functions", (test) => {
         console.log("UPDATE query returns update variant with rowsAffected")
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -159,8 +159,8 @@ await describeEast("SQLite platform functions", (test) => {
         console.log("DELETE query returns delete variant with rowsAffected")
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -202,8 +202,8 @@ await describeEast("SQLite platform functions", (test) => {
         console.log("query with parameters handles all SQL types")
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -269,8 +269,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select with typed row returns correct structure", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -299,8 +299,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select with partial columns", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -327,8 +327,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select with parameters", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -360,8 +360,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select with LIMIT returns correct count", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -387,8 +387,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select empty result returns empty array", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -415,8 +415,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select throws error when null value encountered for non-optional field", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -443,8 +443,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select succeeds when null value encountered for optional field", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));
@@ -469,8 +469,8 @@ await describeEast("SQLite platform functions", (test) => {
     test("select throws error when field type does not match column type", $ => {
         const config = $.let({
             path: ":memory:",
-            readOnly: variant('none', null),
-            memory: variant('some', true),
+            readOnly: none,
+            memory: some(true),
         });
 
         const conn = $.let(SQL.SQLite.connect(config));

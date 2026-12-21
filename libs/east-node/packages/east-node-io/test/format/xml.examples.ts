@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, StringType, variant, example } from "@elaraai/east";
+import { East, StringType, variant, none, example } from "@elaraai/east";
 import { Format } from "@elaraai/east-node-io";
 
 export const xmlParse = example({
@@ -32,7 +32,7 @@ export const xmlSerialize = example({
             children: [variant("TEXT", "East Guide")],
         }, Format.XML.Types.Node));
         const config = $.let(East.value({
-            indent: variant('none', null),
+            indent: none,
             includeXmlDeclaration: false,
             encodeEntities: true,
             selfClosingTags: true,

@@ -12,7 +12,7 @@
  * Note: These tests require SFTP server running on localhost:2222.
  * Run `npm run dev:services` to start Docker containers.
  */
-import { East, variant } from "@elaraai/east";
+import { East, none, some } from "@elaraai/east";
 import { Console, describeEast, NodePlatform, Assert } from "@elaraai/east-node-std";
 import { Transfer, sftp_close_all } from "@elaraai/east-node-io";
 import * as ex from "./sftp.examples.js";
@@ -22,8 +22,8 @@ const TEST_CONFIG = {
     host: "localhost",
     port: 2222n,
     username: "testuser",
-    password: variant('some', "testpass"),
-    privateKey: variant('none', null),
+    password: some("testpass"),
+    privateKey: none,
 };
 
 await describeEast("SFTP platform functions", (test) => {

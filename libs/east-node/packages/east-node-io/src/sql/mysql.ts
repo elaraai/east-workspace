@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, isValueOf, match, NullType, OptionType, SortedMap, StringType as EastStringType, toEastTypeValue, variant, none, some } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
 import { EastError } from "@elaraai/east/internal";
@@ -495,8 +495,8 @@ export const MySqlImpl: PlatformFunction[] = [
                     return variant('insert', {
                         rowsAffected: BigInt(result.affectedRows),
                         lastInsertId: result.insertId && result.insertId > 0
-                            ? variant('some', BigInt(result.insertId))
-                            : variant('none', null)
+                            ? some(BigInt(result.insertId))
+                            : none
                     }) as any;
                 } else if (trimmedSql.startsWith('UPDATE')) {
                     return variant('update', {
@@ -641,7 +641,7 @@ export const MySqlImpl: PlatformFunction[] = [
 
                     if (value === null) {
                         if (info?.isOption) {
-                            converted[key] = variant('none', null);
+                            converted[key] = none;
                         } else {
                             throw new EastError(
                                 `null value at row[${rowIndex}] for required field '${key}' - use OptionType(${info?.expectedBaseType.type ?? 'T'}) for nullable columns`,
@@ -659,7 +659,7 @@ export const MySqlImpl: PlatformFunction[] = [
                             convertedValue = value;
                         }
 
-                        converted[key] = info?.isOption ? variant('some', convertedValue) : convertedValue;
+                        converted[key] = info?.isOption ? some(convertedValue) : convertedValue;
                     }
                 }
                 return converted;
