@@ -95,8 +95,11 @@ export const C_RULES = [
   },
 ];
 
-/** The extensions of a C or C++ source. */
-const SOURCE = /\.(?:c|cc|cpp|h|hh|hpp)$/;
+/** The extensions of a C or C++ source, without their dot. */
+export const C_SOURCE_EXTENSIONS = ['c', 'cc', 'cpp', 'h', 'hh', 'hpp'];
+
+/** A file's name that ends in one of them. */
+const SOURCE = new RegExp(`\\.(?:${C_SOURCE_EXTENSIONS.join('|')})$`);
 
 /** Directories whose files are not this repository's sources. */
 const skipped = (name) => name === 'node_modules' || name === '_deps' || name === 'third_party' || name.startsWith('build');
