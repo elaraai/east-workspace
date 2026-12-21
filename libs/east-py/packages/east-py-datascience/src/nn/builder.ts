@@ -42,7 +42,6 @@ import {
     type IntegerExpr,
     type SetExpr,
     type StringExpr,
-    type VariantExpr,
 } from "@elaraai/east";
 import {
     BooleanTensorType,
@@ -294,17 +293,27 @@ export type NetBuildCallback = (
 // Pure East IR conversion helpers (never coerce expressions in JS)
 // ============================================================================
 
-function exprType(e: Expr<any>): EastType {
+function exprType(e: Expr): EastType {
     return Expr.type(e);
 }
 
-function widenExpr<T extends EastType>(e: Expr<any>, target: T): ExprType<T> {
+// The type a helper is asked for is known where it is called, not inside it:
+// each of these is declared over that type and written over any East type,
+// whose expression TypeScript can follow.
+function widenExpr<T extends EastType>(e: Expr, target: T): ExprType<T>;
+function widenExpr(e: Expr, target: EastType): Expr {
     const src = exprType(e);
-    if (isTypeEqual(src, target)) return e as ExprType<T>;
+    if (isTypeEqual(src, target)) return e;
     if (!isSubtype(src, target)) {
         throw new Error(`Expected East expression of type ${printType(target)}, got ${printType(src)}`);
     }
-    return East.as(e as any, target);
+    return East.as(e, target);
+}
+
+/** `none`, as an expression of an Option type. */
+function noneOf<T extends EastType>(inner: T): ExprType<OptionType<T>>;
+function noneOf(inner: EastType): Expr {
+    return East.value(none, OptionType(inner));
 }
 
 function asInt(v: IntInput): IntegerExpr {
@@ -349,13 +358,13 @@ function refName(x: StrInput): StringExpr {
 function asIntArray(v: IntArrayInput): ArrayExpr<typeof IntegerType> {
     const target = ArrayType(IntegerType);
     if (v instanceof Expr) return widenExpr(v, target) as ArrayExpr<typeof IntegerType>;
-    return East.value(v.map(asInt) as any, target) as ArrayExpr<typeof IntegerType>;
+    return East.value(v.map(asInt), target) as ArrayExpr<typeof IntegerType>;
 }
 
 function asStrArray(v: StrArrayInput): ArrayExpr<typeof StringType> {
     const target = ArrayType(StringType);
     if (v instanceof Expr) return widenExpr(v, target) as ArrayExpr<typeof StringType>;
-    return East.value(v.map(refName) as any, target) as ArrayExpr<typeof StringType>;
+    return East.value(v.map(refName), target) as ArrayExpr<typeof StringType>;
 }
 
 function asStrSet(v: StrSetInput): SetExpr<typeof StringType> {
@@ -367,17 +376,17 @@ function asStrSet(v: StrSetInput): SetExpr<typeof StringType> {
         throw new Error(`Expected Set<String> or Array<String> expression, got ${printType(t)}`);
     }
     const items = Array.from(v, asStr);
-    return East.value(new Set(items as any) as any, setTarget) as SetExpr<typeof StringType>;
+    return East.value(new Set(items), setTarget) as SetExpr<typeof StringType>;
 }
 
 function asRefDict(v: RefDictInput): DictExpr<typeof StringType, typeof StringType> {
     const target = DictType(StringType, StringType);
     if (v instanceof Expr) return widenExpr(v, target) as DictExpr<typeof StringType, typeof StringType>;
     const entries: [StringExpr, StringExpr][] = Object.entries(v).map(([k, val]) => [East.value(k, StringType) as StringExpr, refName(val)]);
-    return East.value(new Map(entries as any) as any, target) as DictExpr<typeof StringType, typeof StringType>;
+    return East.value(new Map(entries), target) as DictExpr<typeof StringType, typeof StringType>;
 }
 
-function asEnum<T extends EastType>(v: string | Expr<any>, typ: T): ExprType<T> {
+function asEnum<T extends EastType>(v: string | Expr, typ: T): ExprType<T> {
     if (v instanceof Expr) return widenExpr(v, typ);
     return East.inCase(typ, v, null);
 }
@@ -385,15 +394,15 @@ function asEnum<T extends EastType>(v: string | Expr<any>, typ: T): ExprType<T> 
 function asOption<T extends EastType, Raw>(
     v: OptInput<T, Raw>,
     innerTyp: T,
-    convert: (raw: Raw) => Expr<any>,
-): VariantExpr<any> {
+    convert: (raw: Raw) => Expr,
+): ExprType<OptionType<T>> {
     const optTyp = OptionType(innerTyp);
-    if (v === undefined) return East.value(none as any, optTyp) as VariantExpr<any>;
+    if (v === undefined) return noneOf(innerTyp);
     if (v instanceof Expr) {
-        if (isSubtype(exprType(v), optTyp)) return widenExpr(v, optTyp) as VariantExpr<any>;
-        return East.inCase(optTyp, "some", convert(v as unknown as Raw)) as VariantExpr<any>;
+        if (isSubtype(exprType(v), optTyp)) return widenExpr(v, optTyp);
+        return East.inCase(optTyp, "some", convert(v as unknown as Raw));
     }
-    return East.inCase(optTyp, "some", convert(v as Raw)) as VariantExpr<any>;
+    return East.inCase(optTyp, "some", convert(v as Raw));
 }
 
 function asInit(init: NnInitSpec): ExprType<typeof NnInitType> {
@@ -433,13 +442,13 @@ function asValidation(spec: NnValidationSpec): ExprType<typeof NnValidationType>
         if (isSubtype(exprType(spec), NnValidationType)) return widenExpr(spec, NnValidationType);
         return East.struct(NnValidationType, {
             value: widenExpr(spec, StringType),
-            weight: East.value(none as any, OptionType(StringType)),
+            weight: East.value(none, OptionType(StringType)),
         });
     }
     if (typeof spec === "string" || spec instanceof TensorRef) {
         return East.struct(NnValidationType, {
             value: refName(spec),
-            weight: East.value(none as any, OptionType(StringType)),
+            weight: East.value(none, OptionType(StringType)),
         });
     }
     return East.struct(NnValidationType, {
@@ -502,13 +511,13 @@ function asIntPair(
     if (v instanceof Expr) {
         if (isTypeEqual(exprType(v), target)) return v as ArrayExpr<typeof IntegerType>;
         const s = $.const(widenExpr(v, IntegerType), IntegerType);
-        return East.value([s, s] as any, target) as ArrayExpr<typeof IntegerType>;
+        return East.value([s, s], target) as ArrayExpr<typeof IntegerType>;
     }
     if (Array.isArray(v)) {
-        return East.value([asInt(v[0]), asInt(v[1])] as any, target) as ArrayExpr<typeof IntegerType>;
+        return East.value([asInt(v[0]), asInt(v[1])], target) as ArrayExpr<typeof IntegerType>;
     }
     const scalar = asInt(v as IntInput);
-    return East.value([scalar, scalar] as any, target) as ArrayExpr<typeof IntegerType>;
+    return East.value([scalar, scalar], target) as ArrayExpr<typeof IntegerType>;
 }
 
 // ============================================================================
@@ -553,9 +562,9 @@ export function paramSpec(
     if (shape instanceof Expr && (opts.init === undefined || opts.decay === undefined)) {
         return _paramSpecDynamic(
             shapeExpr,
-            asOption<typeof NnInitType, NnInitSpec>(opts.init, NnInitType, asInit) as any,
+            asOption<typeof NnInitType, NnInitSpec>(opts.init, NnInitType, asInit),
             asBool(opts.trainable ?? true),
-            asOption<typeof FloatType, FloatInput>(opts.decay, FloatType, asFloat) as any,
+            asOption<typeof FloatType, FloatInput>(opts.decay, FloatType, asFloat),
             asFloat(opts.lrScale ?? 1.0),
         );
     }
@@ -607,8 +616,9 @@ export function trainConfig(opts: TrainConfigOptions): ExprType<typeof NnTrainCo
     } else if (opts.metrics instanceof Expr) {
         metricsExpr = widenExpr(opts.metrics, metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
     } else {
-        const entries = Object.entries(opts.metrics).map(([k, v]) => [East.value(k, StringType), asValidation(v)]);
-        metricsExpr = East.value(new Map(entries as any) as any, metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
+        const entries = Object.entries(opts.metrics).map(([k, v]): [ExprType<typeof StringType>, ExprType<typeof NnValidationType>] =>
+            [East.value(k, StringType), asValidation(v)]);
+        metricsExpr = East.value(new Map(entries), metricsType) as DictExpr<typeof StringType, typeof NnValidationType>;
     }
 
     const optimizer = opts.optimizer !== undefined
@@ -1201,7 +1211,7 @@ export class NetBuilder {
     private emit(hint: string, tag: string, payload: Record<string, unknown>, name?: StrInput, dtype?: NnDTypeName): TensorRef {
         const nodeName = this.freshNodeName(hint, name);
         const op = East.inCase(NnOpType, tag, payload);
-        this.$b(this.state.nodes.pushLast(East.struct(NnNodeType, { name: nodeName, op }) as any));
+        this.$b(this.state.nodes.pushLast(East.struct(NnNodeType, { name: nodeName, op })));
         return new TensorRef(this, nodeName, dtype);
     }
 
@@ -1215,10 +1225,10 @@ export class NetBuilder {
             if (!flag) return undefined;
             return this.param(paramName, shape, opts);
         }
-        const optVar = this.$b.let(East.value(none as any, OptionType(StringType)), OptionType(StringType));
+        const optVar = this.$b.let(East.value(none, OptionType(StringType)), OptionType(StringType));
         this.$b.if(asBool(flag), ($tb) => {
             const p = this.at($tb).param(paramName, shape, opts);
-            $tb.assign(optVar as any, East.inCase(OptionType(StringType), "some", p.name) as any);
+            $tb.assign(optVar, East.inCase(OptionType(StringType), "some", p.name));
         });
         return optVar as Expr<OptionType<typeof StringType>>;
     }
@@ -1231,7 +1241,7 @@ export class NetBuilder {
             ? East.value(name, StringType) as StringExpr
             : this.$b.const(asStr(name), StringType) as StringExpr;
         const spec = East.struct(NnInputSpecType, { dtype: asEnum(dtype, NnDTypeType), rank: asInt(rank) });
-        this.$b(this.state.inputs.insert(nameExpr, spec as any));
+        this.$b(this.state.inputs.insert(nameExpr, spec));
         return new TensorRef(this, nameExpr, typeof dtype === "string" ? dtype : undefined);
     }
 
@@ -1240,7 +1250,7 @@ export class NetBuilder {
         const nameExpr = typeof name === "string"
             ? East.value(name, StringType) as StringExpr
             : this.$b.const(asStr(name), StringType) as StringExpr;
-        this.$b(this.state.params.insert(nameExpr, paramSpec(shape, opts) as any));
+        this.$b(this.state.params.insert(nameExpr, paramSpec(shape, opts)));
         return new TensorRef(this, nameExpr, "float");
     }
 
@@ -1261,7 +1271,7 @@ export class NetBuilder {
         } else {
             subNet = widenExpr(netOrFn, NetType);
         }
-        this.$b(this.state.modules.insert(asStr(name), subNet as any));
+        this.$b(this.state.modules.insert(asStr(name), subNet));
         return this;
     }
 
@@ -1523,7 +1533,7 @@ export class NetBuilder {
         let kh: IntegerExpr;
         let kw: IntegerExpr;
         if (kernel instanceof Expr && isTypeEqual(exprType(kernel), ArrayType(IntegerType))) {
-            const kArr = this.$b.const(kernel as any, ArrayType(IntegerType)) as ArrayExpr<typeof IntegerType>;
+            const kArr = this.$b.const(kernel as Expr<ArrayType<typeof IntegerType>>, ArrayType(IntegerType)) as ArrayExpr<typeof IntegerType>;
             kh = kArr.get(0n);
             kw = kArr.get(1n);
         } else if (kernel instanceof Expr) {
