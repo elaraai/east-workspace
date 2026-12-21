@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { IntegerType, StringType, encodeBeast2For, printFor, variant } from '@elaraai/east';
 import {
-  LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, WorkspaceLockError,
+  LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, TASKS_LOCK, WorkspaceLockError,
   decodeMutationArgs, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
   verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport, workspaceGetDataset,
   type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
@@ -485,11 +485,20 @@ describe('a record many write at once, each write applied in its launch', { skip
         // none as old as its window: it waits until that has taken some
         if (taken === 0) return;
         taken = 0;
+        let ended = false;
         pausing++;
-        while (working > 0) await delay(2);
-        holding = repoGc(storage, repo, { minAge: 0 });
-        await delay(5);
-        pausing--;
+        try {
+          while (working > 0) await delay(2);
+          holding = repoGc(storage, repo, { minAge: 0 }).finally(() => { ended = true; });
+          // Awaited below, where its failure is this step's
+          holding.catch(() => {});
+          // The pause ends once its lock is there to see, and not by the
+          // clock: a write that began before a slow disk had written the lock
+          // took the repository first, and the gc was refused
+          while (!ended && (await storage.locks.getState(repo, TASKS_LOCK)) === null) await delay(1);
+        } finally {
+          pausing--;
+        }
         await holding;
         ran('gc alone');
       }),
