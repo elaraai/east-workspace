@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * Full-bleed single-example screenshots of the Slice.* examples, for precise
  * visual audit against `design/slice.html`. One legible PNG per example to

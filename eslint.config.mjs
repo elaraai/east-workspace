@@ -1,14 +1,21 @@
-// The lint of what no lib's own config reaches: the repo's release scripts
-// (scripts/) and the tooling packages, which are the East rules themselves
-// (east-diagnostics), their eslint and tsserver surfaces, the agent plugins
-// and the project scaffolder (create).
+// The lint of what no lib's own config reaches:
 //
-// Each tooling package's `lint` script is `eslint .`, run in its own folder:
-// eslint finds this file from there, and lints that folder alone. The root's
-// `lint:scripts` lints scripts/. `make lint` at the root runs them all.
+// - Every plain-JavaScript file in the repo, wherever it sits: the release
+//   scripts (scripts/), a package's entry, build, bench and fixture scripts,
+//   the lint configs and the rules written beside them, and the scripts of the
+//   C and Python libs and of docker/, which have no eslint of their own. No
+//   lib's config lints JavaScript, so a new script is linted from the day it
+//   is written, with nothing to add anywhere.
+// - The tooling packages' TypeScript: the East rules themselves
+//   (east-diagnostics), their eslint and tsserver surfaces, the agent plugins
+//   and the project scaffolder (create).
 //
-// A lib with a config of its own (east, e3, east-node, east-web, east-ui,
-// east-py-datascience) is linted by that one, never by this.
+// The root's `lint:js` lints the JavaScript. Each tooling package's `lint`
+// script is `eslint .`, run in its own folder: eslint finds this file from
+// there, and lints that folder alone. `make lint` at the root runs them all.
+//
+// The TypeScript of a lib with a config of its own (east, e3, east-node,
+// east-web, east-ui, east-py-datascience) is linted by that one, never by this.
 import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from '@typescript-eslint/eslint-plugin';
@@ -16,26 +23,22 @@ import tsparser from '@typescript-eslint/parser';
 import headers from 'eslint-plugin-headers';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 
-/** The packages written in TypeScript, each typed by its own `tsconfig.json`. */
-const typescript = [
-  'libs/east-diagnostics/**/*.ts',
-  'libs/eslint-plugin-east/**/*.ts',
-  'libs/east-plugin/**/*.ts',
-  'libs/east-claude-plugin/**/*.ts',
-  'libs/east-codex-plugin/**/*.ts',
-  'libs/create/packages/**/*.ts',
-];
+/** The tooling libs written in TypeScript; create's packages sit a level down. */
+const tooling = ['east-diagnostics', 'eslint-plugin-east', 'east-plugin', 'east-claude-plugin', 'east-codex-plugin'];
 
-/** Their tests, where a promise is the test runner's to wait on. */
-const tests = ['libs/*/test/**/*.ts', 'libs/create/packages/*/src/**/*.spec.ts'];
+/** Their TypeScript, each package typed by its own `tsconfig.json`. */
+const typescript = [...tooling.map((lib) => `libs/${lib}/**/*.ts`), 'libs/create/packages/**/*.ts'];
 
-/** Plain JavaScript run by Node: the release scripts, and the packages' build and entry scripts. */
-const javascript = [
-  'eslint.config.mjs',
-  'scripts/**/*.mjs',
-  'libs/tsserver-plugin-east/**/*.mjs',
-  'libs/create/packages/**/*.mjs',
-];
+/** Their tests, where a promise is the test runner's to wait on. Theirs alone:
+ * a block that names a rule of a plugin must match no file outside
+ * `typescript`, where the plugin is given. */
+const tests = [...tooling.map((lib) => `libs/${lib}/test/**/*.ts`), 'libs/create/packages/*/src/**/*.spec.ts'];
+
+/** Plain JavaScript, all of it. Node runs it, but for `browser` below. */
+const javascript = ['**/*.js', '**/*.mjs', '**/*.cjs'];
+
+/** JavaScript a page runs: the scripts of the design proposals' own pages. */
+const browser = ['libs/east-ui/docs/**/*.js'];
 
 /** The packages whose files carry the licence header. The agent plugins, the
  * scaffolder and the release scripts carry none, or another wording: what they
@@ -68,16 +71,27 @@ const sourceRules = {
 export default [
   {
     ignores: [
+      // What a build, a test run or an install leaves, none of it committed
       '**/dist/**',
       '**/node_modules/**',
-      // What the rules' own tests lint: wrong on purpose
-      '**/test-fixtures/**',
-      // A scaffolded project's sources, linted by the config each template carries
-      'libs/create/templates/**',
-      // The assembled plugins: build output, never committed
+      '**/build/**',
+      '**/.build/**',
+      '**/.package/**',
+      '**/coverage/**',
+      '**/.venv/**',
       'libs/east-plugin/marketplace/**',
+      // What the rules' own tests lint: wrong on purpose
+      'libs/east-diagnostics/test-fixtures/**',
+      'libs/eslint-plugin-east/test-fixtures/**',
+      // A scaffolded project's sources, linted by the config each template
+      // carries; and the copy of them each initializer's build takes
+      'libs/create/templates/**',
+      'libs/create/packages/*/templates/**',
       // Scripts an eval copies into the project it scaffolds, typed against that project
       'libs/east-plugin/evals/**',
+      // The design system as the design tool exports it, replaced whole when
+      // it changes and never edited here; its script is the tool's bundle
+      'libs/east-ui/app_design_system/**',
     ],
   },
   {
@@ -108,6 +122,14 @@ export default [
       ...js.configs.recommended.rules,
       'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
     },
+  },
+  {
+    files: ['**/*.cjs'],
+    languageOptions: { sourceType: 'commonjs' },
+  },
+  {
+    files: browser,
+    languageOptions: { globals: globals.browser },
   },
   {
     files: headed,

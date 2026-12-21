@@ -201,6 +201,24 @@ export default [
     }
   },
   {
+    // The package's tools — its probes and its snapshot script, and the build
+    // and test configs beside the source — hold decoded East values too. They
+    // type-check under the tests' project.
+    files: ['scripts/**/*.ts', '*.ts'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        project: './tsconfig.typecheck.json'
+      }
+    },
+    plugins: {
+      'east': east
+    },
+    rules: {
+      'east/east-rules': EAST_HOST_VALUES
+    }
+  },
+  {
     files: ['dev/**/*.ts', 'dev/**/*.tsx'],
     languageOptions: {
       parser: tsparser,

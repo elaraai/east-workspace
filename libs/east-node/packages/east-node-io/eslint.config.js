@@ -7,8 +7,9 @@ export default [
   {
     ignores: ['dist/**', '.package/**', 'node_modules/**', 'coverage/**']
   },
+  // The sources, and the scripts the tests' services are set up with.
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'scripts/**/*.ts'],
     languageOptions: {
       parser: tsparser,
       parserOptions: {
@@ -58,7 +59,6 @@ export default [
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
-      '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/require-await': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
       '@typescript-eslint/no-floating-promises': 'off', // strange interaction with node test runner
@@ -93,12 +93,12 @@ export default [
     }
   },
   // East values through East (docs/conventions/EAST_TS_INTEROP.md §11): East's own
-  // rules over host code that builds or reads East values, in the sources and the
-  // tests — none built or cast by hand, none printed, parsed, compared or
-  // dispatched on as plain JavaScript — as e3 and the UI libraries run them. They
-  // read types, from the projects the blocks above parse with.
+  // rules over host code that builds or reads East values, in the sources, the
+  // tests and the scripts — none built or cast by hand, none printed, parsed,
+  // compared or dispatched on as plain JavaScript — as e3 and the UI libraries run
+  // them. They read types, from the projects the blocks above parse with.
   {
-    files: ['src/**/*.ts', 'test/**/*.ts'],
+    files: ['src/**/*.ts', 'test/**/*.ts', 'scripts/**/*.ts'],
     plugins: { east },
     rules: {
       'east/east-rules': ['error', { only: hostValueRules }]

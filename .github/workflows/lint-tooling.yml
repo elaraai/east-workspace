@@ -1,10 +1,12 @@
 name: Lint tooling
 
-# The lint of what no lib's own config reaches: the release scripts (scripts/)
-# and the tooling packages, which are the East rules themselves
-# (east-diagnostics), their eslint and tsserver surfaces, the agent plugins
-# and the project scaffolder (create). One config holds their rules,
-# eslint.config.mjs at the root.
+# The lint of what no lib's own config reaches: every plain-JavaScript file in
+# the repo, wherever it sits (the release scripts, a package's entry, build and
+# bench scripts, the lint configs and the rules beside them, the scripts of the
+# C and Python libs and of docker/), and the tooling packages, which are the
+# East rules themselves (east-diagnostics), their eslint and tsserver surfaces,
+# the agent plugins and the project scaffolder (create). One config holds their
+# rules, eslint.config.mjs at the root.
 #
 # It runs when any of them changes, when the config or the root's dev
 # dependencies do, and when East does: the lint is typed against it.
@@ -15,7 +17,9 @@ on:
     paths:
       - "eslint.config.mjs"
       - "package.json"
-      - "scripts/**"
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.cjs"
       - "libs/east-diagnostics/**"
       - "libs/eslint-plugin-east/**"
       - "libs/tsserver-plugin-east/**"
@@ -31,7 +35,9 @@ on:
     paths:
       - "eslint.config.mjs"
       - "package.json"
-      - "scripts/**"
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.cjs"
       - "libs/east-diagnostics/**"
       - "libs/eslint-plugin-east/**"
       - "libs/tsserver-plugin-east/**"
@@ -48,7 +54,7 @@ concurrency:
 
 jobs:
   tooling:
-    name: Lint tooling and release scripts
+    name: Lint tooling and plain JavaScript
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -94,5 +100,6 @@ jobs:
           --filter @elaraai/create-east
           run lint
 
-      - name: Lint the release scripts
-        run: pnpm run lint:scripts
+      # Every .js, .mjs and .cjs file in the repo, by the root config
+      - name: Lint the plain JavaScript
+        run: pnpm run lint:js

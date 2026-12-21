@@ -25,7 +25,7 @@
 // minimised cost. The sizes are the requirements' (R6, R7): the LP at
 // 33,526 variables, an LP of 840,000 terms, and CP-SAT at 50, 300 and 600
 // decisions.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

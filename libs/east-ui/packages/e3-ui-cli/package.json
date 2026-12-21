@@ -20,7 +20,7 @@
     "CLA.md"
   ],
   "scripts": {
-    "build": "tsc && tsc -p app/tsconfig.json && node scripts/build-app.mjs",
+    "build": "tsc && tsc -p app/tsconfig.json && tsc -p test/tsconfig.json && node scripts/build-app.mjs",
     "test": "npm run build && npm run test:built",
     "test:built": "node --enable-source-maps --test-reporter=spec --test 'dist/**/*.spec.js'",
     "test:queries": "node --enable-source-maps --test-reporter=spec --test dist/query-equivalence.spec.js",
