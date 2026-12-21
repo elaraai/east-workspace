@@ -7,6 +7,7 @@ surface, and the BUILD tier is opt-in because it imports the module."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -126,6 +127,29 @@ def test_east_py_lint_applies_the_project_disable(tmp_path):
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout
     assert "All clear." in result.stdout
+
+
+def test_an_exclude_with_a_slash_is_one_directory_from_the_pyproject(tmp_path):
+    """A bare name skips every directory called that; a path skips the one
+    directory, wherever the walk starts."""
+    root = project(tmp_path, '[tool.east-py]\nexclude = ["vendor", "pkg/corpus"]\n', {})
+    for directory in ("pkg/corpus", "other/corpus", "pkg/vendor", "pkg/src"):
+        (root / directory).mkdir(parents=True)
+        (root / directory / "mod.py").write_text(BAD, encoding="utf-8")
+    assert load_config(root / "pkg").exclude == ("vendor", str((root / "pkg" / "corpus").resolve()))
+
+    def linted(*args: str) -> list[str]:
+        result = subprocess.run([sys.executable, "-m", "east_py_cli", "lint", "--format", "json", *args],
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == 1, result.stdout + result.stderr
+        return [record["path"] for record in json.loads(result.stdout)]
+
+    kept = [str(root / "other" / "corpus" / "mod.py"), str(root / "pkg" / "src" / "mod.py")]
+    assert linted(str(root)) == kept
+    assert linted(str(root / "pkg")) == kept[1:], "the same directory from a walk that starts below the pyproject"
+    # the flag takes either too, a path from where the command runs
+    assert linted(str(root), "--exclude", str(root / "other" / "corpus")) == kept[1:]
+    assert linted(str(root), "--exclude", "src") == kept[:1]
 
 
 def test_a_uv_workspace_member_inherits_the_root_policy(tmp_path):

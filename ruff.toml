@@ -1,0 +1,13 @@
+# Python outside libs/east-py: the release scripts, docker's checks, a
+# package's python tests and scripts. One rule set, east-py's. A file under
+# libs/east-py reads that lib's own configuration, and a package's where it
+# has one; `make lint` in libs/east-py runs ruff over the whole checkout, so a
+# new python file anywhere is linted with nothing added.
+extend = "libs/east-py/pyproject.toml"
+
+extend-exclude = [
+    # What the scaffolder copies into a new project: a folder is named for a
+    # placeholder the scaffolder fills in (`__PACKAGE_NAME__`), and the project
+    # made from it lints itself.
+    "libs/create/templates",
+]

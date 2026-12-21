@@ -35,7 +35,13 @@ from typing import Any
 import numpy as np
 from east import coerce_to, none, some, variant
 from east.types.types import ArrayType, StringType
-from east_py_datascience.nn.types import NetType, NnBatchType, NnRunConfigType, NnWeightsType
+from east_py_datascience.nn.types import (
+    NetType,
+    NnAttentionDropoutType,
+    NnBatchType,
+    NnRunConfigType,
+    NnWeightsType,
+)
 
 # ============================================================================
 # Builders
@@ -123,13 +129,13 @@ def transformer_block(d: int, heads: int, mask: str) -> dict[str, Any]:
             node("kr", op("rotary", x="k", positions="positions", heads=heads, base=10000.0, convention=variant("halves", None))),
             node("att", op("attention", q="qr", k="kr", v="v", heads=heads,
                            mask=variant("segments", {"ids": "groups", "causal": True}), bias=none, scale=none,
-                           dropout=variant("none", None))),
+                           dropout=variant("none", None, NnAttentionDropoutType))),
         ]
     else:
         nodes += [
             node("att", op("attention", q="q", k="k", v="v", heads=heads,
                            mask=variant("key_sets", {"ptr": "ptr", "keys": "keys"}), bias=none, scale=none,
-                           dropout=variant("none", None))),
+                           dropout=variant("none", None, NnAttentionDropoutType))),
         ]
     nodes += [
         node("o", op("linear", x="att", weight="wo", bias=some("bo"))),

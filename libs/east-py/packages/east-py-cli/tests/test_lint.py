@@ -47,8 +47,37 @@ def _tree(tmp_path: Path) -> Path:
     (tmp_path / "pkg" / "bad.py").write_text(BAD, encoding="utf-8")
     (tmp_path / "pkg" / "clean.py").write_text(CLEAN, encoding="utf-8")
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_bad.py").write_text(BAD, encoding="utf-8")  # excluded by default
+    # a test tree: a walk holds it to the host value rules, and this is none of theirs
+    (tmp_path / "tests" / "test_bad.py").write_text(BAD, encoding="utf-8")
     return tmp_path
+
+
+# A value handled by hand beside a body the build refuses.
+HANDLED = ("from east import East, IntegerType, OptionType, variant\n"
+           "\n"
+           'EMPTY = variant("none", None, OptionType(IntegerType))\n'
+           "\n"
+           "@East.function([IntegerType], IntegerType)\n"
+           "def halve(b, x):\n"
+           "    return x // 2\n")
+
+
+def test_lint_holds_a_test_tree_to_the_host_value_rules(tmp_path):
+    root = _tree(tmp_path)
+    handled = root / "tests" / "test_handled.py"
+    handled.write_text(HANDLED, encoding="utf-8")
+    walked = _run("lint", str(root), "--format", "json")
+    assert walked.returncode == 1, walked.stderr
+    assert [(r["path"], r["rule"]) for r in json.loads(walked.stdout)] == [
+        (str(root / "pkg" / "bad.py"), "no-operator-fork"),
+        (str(handled), "prefer-some-none"),
+    ]
+    # a path given is diagnosed as given, by every rule
+    given = _run("lint", str(handled), "--format", "json")
+    assert [r["rule"] for r in json.loads(given.stdout)] == ["prefer-some-none", "no-operator-fork"]
+    # and excluding its name skips the tree
+    skipped = _run("lint", str(root), "--exclude", "tests", "--format", "json")
+    assert [r["path"] for r in json.loads(skipped.stdout)] == [str(root / "pkg" / "bad.py")]
 
 
 def test_lint_reports_one_line_per_diagnostic_and_fails(tmp_path):
