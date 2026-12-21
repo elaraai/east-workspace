@@ -48,6 +48,7 @@ What does the issue ask for?
 ├─ A bug fix ............... run its reproduction first (§4); fix it in the layer that owns the rule (§2)
 ├─ A feature ............... build the issue's design as written; ask where it is ambiguous
 ├─ Tests only .............. no product code; for shared machinery, the layer's own exhaustive suite
+├─ A lint rule ............. asked of TypeScript, python and C: its row in EAST_RULES.md (§8)
 ├─ A design ("Design:") .... a design document, not code
 └─ Docs or a skill ......... docs/conventions/SKILLS_STANDARD.md; a lib's SKILL.md needs the owner's yes (§8)
 
@@ -105,12 +106,12 @@ Load the per-package skill before writing against a lib's API, and read that lib
 | Core language | `libs/east` | `east` | `BROWSER_FLOOR.md`; `EAST_CODEGEN.md` for `src/codegen/` |
 | Node platform | `libs/east-node/packages/east-node-{std,io,cli}` | `east-node-std`, `east-node-io` | the package's `STANDARDS.md` |
 | Browser platform | `libs/east-web/packages/east-web-std` | none: it is east-node-std's API | `libs/east-web/CLAUDE.md`, `BROWSER_FLOOR.md` |
-| C runtime | `libs/east-c` | none | `libs/east-c/CLAUDE.md`, `BEAST2_WIRE_VERSION.md` |
+| C runtime | `libs/east-c` | none | `libs/east-c/CLAUDE.md`, `EAST_C_INTEROP.md`, `BEAST2_WIRE_VERSION.md` |
 | Python runtime | `libs/east-py/packages/east-py{,-std,-io,-datascience,-cli}` | `east-py`, `east-py-std`, `east-py-io`, `east-py-datascience` | `EAST_PY_INTEROP.md`, `PYTHON_OPTIONAL_DEPS.md` |
 | Execution engine | `libs/e3/packages/{e3-types,e3,e3-core,e3-cli,e3-api-client,e3-api-server,e3-rack,e3-api-tests,e3-web}` | `e3` | `E3_BACKEND_SEAMS.md`, `WIRE_MIGRATION.md`, `libs/e3/design/` |
 | UI | `libs/east-ui/packages/{east-ui,east-ui-components,e3-ui,e3-ui-components,e3-ui-cli}`, the two showcases, `east-ui-e2e` | `east-ui`, `e3-ui`, `e3-ui-cli` | `EAST_UI_DESIGN_GATE.md`, `EAST_UI_PROP_PATTERNS.md`, `BROWSER_FLOOR.md`, each package's `CLAUDE.md` |
 | Scaffolder | `libs/create` | `e3-create` | its README |
-| Diagnostics | `libs/{east-diagnostics,eslint-plugin-east,tsserver-plugin-east}` | none | each README |
+| Diagnostics | `libs/{east-diagnostics,eslint-plugin-east,tsserver-plugin-east}` | none | each README, `EAST_RULES.md` |
 | Agent plugins | `libs/{east-plugin,east-claude-plugin,east-codex-plugin}` | none | `libs/east-plugin/README.md`, `SKILLS_STANDARD.md` |
 
 **What your change sets off.** A test workflow runs when a path in its `paths:` filter changes, and a lib sets off every lib built on it. The filters are the truth:
@@ -146,6 +147,8 @@ Build the union locally. Run a downstream lib's tests when the change reaches an
 4. **Work in flight**: `gh search issues --repo elaraai/east-workspace "<capability>"`, and `gh search prs` the same.
 5. **The issue's own pointer**: where it cites `file:symbol`, start there.
 
+**The second copy lint already refuses.** The commonest one is East's own utilities written again by hand: two values compared by their JSON text or with `===`, a variant built as a literal, a Float or a DateTime printed or read the host's way, a struct-keyed `Map`. Each fails `make lint` in the language it is written in, and python and C have their own (`EAST_TS_INTEROP.md` §11, `EAST_PY_INTEROP.md` §8, `EAST_C_INTEROP.md` §7). The fix is the utility, never an exemption.
+
 A near match is extended, not copied. A new capability goes in the lib that owns the concern (§1's table; dependency order `east` → `east-node`, `east-web` → `e3` → `east-ui`, with `east-c` and `east-py` running exported IR).
 
 **Inside a lib the same holds between components** (hard rule 5). A rule a component follows (a data change, an edit, a record's read or write, narrowing, search, paging, keys, a latest-wins token, a run layout) lives in a shared, exhaustively tested layer, and the component renders. The root `CLAUDE.md` names the UI packages' layers. Before the first edit:
@@ -175,13 +178,17 @@ Neither reviews `node_modules`, `dist`, `build` or `.venv`.
 1. **Before the first edit**, call `mcp__plugin_east_east__east_status` with the directory of the package you will edit. It must report the TypeScript diagnostics ready (typescript resolvable, a tsconfig found, `@elaraai/east` resolvable and built) and, for a python package, `east-py lsp ok`. "`east-py` did not answer" means python files get **no review at all**: run `make install`. Fix what it names before editing.
 2. **After every edit**, read what comes back: the server's diagnostics for the file you edited, and an `<east-code-review>` block for a file you read or wrote through the shell. Fix each finding before the next edit. They arrive in e3, east-ui, east-node, east-py and every lib's examples alike.
 3. **Before committing**, call `mcp__plugin_east_east__east_lsp_diagnostics` on each changed `.ts`, `.tsx` and `.py` file. An empty list is clean only while `east_status` reports ready: no publication means unavailable or pending, never a pass.
-4. **Never silence a finding**: no `disabled` entry, no `eslint-disable`, no cast that makes it go away. Fix the code. Where a rule is wrong, say so in the pull request.
+4. **Never silence a finding**: no `disabled` entry, no `eslint-disable`, no cast or `any` that makes it go away. Fix the code. Where a rule is wrong, say so in the pull request.
 
 **Where the servers do not reach.** Core `libs/east`'s own `src/` and `test/*.spec.ts` import East by relative path, so nothing is reported there (its `test/*.examples.ts` import `@elaraai/east` and are reviewed). There the suite and the build are the check.
 
 **What the servers do not replace:**
 
-- `make lint` runs the same East rules as CI holds them: over e3 and the four UI packages in TypeScript, and `cd libs/east-py && make lint` over every python package's East bodies (ruff and the license headers with them).
+- `make lint` runs the rules as CI holds them, in every language (`MAKEFILE_TARGETS.md` §3 says what each target runs):
+  - **TypeScript**: the East value rules over every package that handles East values. `EAST_TS_INTEROP.md` §11 lists the packages and says where `any` is refused: the rules tell an East value by its type and cannot see through one.
+  - **Python**: `cd libs/east-py && make lint` runs ruff, the license headers, the East rules over every package (`EAST_PY_INTEROP.md` §8) and mypy.
+  - **C**: `cd libs/east-c && make lint` runs clang-format, East's rules for C and clang-tidy (`EAST_C_INTEROP.md` §7), and `make build` there fails on a compiler warning.
+  - **Every code file is read by a lint.** `make lint-coverage`, the first step of the root's `make lint`, fails for a file no lint reads and for TypeScript linted without types. A new folder or package is put where a lint finds it.
 - The build's own errors, which no rule sees (a wrong declared output, a refused capture): `east-node check <built module…>` and `uv run east-py check path/mod.py` build a module's East functions and report at their lines. East's type checker is the builder, so a clean lint is necessary, not sufficient.
 
 An editor gets the same rules from `@elaraai/tsserver-plugin-east`, `east-node lsp` and `east-py lsp`.
@@ -258,13 +265,16 @@ cd libs/<lib> && make help                               # the lib's own targets
 - **east-ui's suite is large and CI runs it in groups**: `make test-group GROUP=…` and `make test-responsive SHARD=n/total` run one group or shard locally (`libs/east-ui/CLAUDE.md`).
 - **Every platform.** CI runs east, east-node, east-c, east-py, e3 and create on Linux, macOS and Windows (under Git Bash), and the runners on Linux arm64 too. Assume no Linux-only path, `/tmp`, or shell.
 
-**CI: every check a pull request gets, and what a red one means.**
+**CI: every check a pull request gets, and what a red one means.** Main requires three statuses: `all checks`, the `Design Gate`'s `gate` and `Proof (editing)`'s `editing proof`. `all checks` stands for every workflow your changes start, so no lint, test or gate is optional, and none runs for a change it is not about.
 
 | Check | Runs when | A failure means |
 |---|---|---|
+| `all checks` | every pull request | a workflow your changes start failed (red), or is running or has not started (pending). Its description names which; `node scripts/pull-request-checks.mjs <n>` says it now (`PULL_REQUEST_CHECKS.md`) |
 | `Test <lib>` | a path in its filter changed (§1) | that lib's build, tests or lint, on one of its platforms |
+| `Lint TypeScript`, `Lint tooling`, `Lint Python` | east-py-datascience's TypeScript; a tooling package or any plain-JavaScript file; any python file | a lint finding in code no lib's test workflow lints |
+| `Lint coverage` | a code file changed, or what decides which files a lint reads | a code file is read by no lint, or TypeScript is linted without types (`make lint-coverage`) |
 | `Plugin Artifacts` | a `SKILL.md`, `reference/**`, `*.examples.ts(x)`, codegen or plugin file changed | the committed example index is stale (§8), or a plugin does not assemble |
-| `Version Drift Check` | every pull request | a version, a wire-compatibility table or a native source list drifted (`make check-version`). Never fix it by editing a version |
+| `Version Drift Check` | every pull request | a version, a wire-compatibility table or a native source list drifted, or a lint rule has no row in `EAST_RULES.md` (`make check-version`). Never fix it by editing a version |
 | `Release` › `validate-release` | `libs/**` or `scripts/**` changed | the release dry-run on three platforms could not build, pack, publish to its local registry or install what you changed |
 | `Proof (editing)` › `editing proof` | every pull request | you changed a file the editing core's proof reads: label the pull request `proof:editing` and wait for the proof, which takes hours |
 | `Restricted Terms` | every pull request, issue, comment and review | a restricted term is in a title, a body, a commit message, an added line or a path. It says where, never the term |
@@ -282,6 +292,8 @@ Watch them with `gh pr checks <n> --repo elaraai/east-workspace --watch`, and fi
   make -C libs/east-plugin package    # assembles both plugins, for the plugin tests
   ```
   The index is built from east, east-node and east-py-datascience as built, with `libs/east-py` synced. Nothing else generated is committed: the plugins are assembled at build time under `libs/east-plugin/marketplace/` (ignored), and a release publishes them.
+- **A lint rule added, renamed or dropped**, in TypeScript, python or C: its row in `docs/conventions/EAST_RULES.md`, which asks the same mistake of the other two languages. Each gap is closed or written down there with its reason; `make check-version` fails until the rule has its row.
+- **A new workflow a pull request starts** is named in `.github/workflows/pull-request-checks.yml`'s list, or `all checks` never hears that it finished (`PULL_REQUEST_CHECKS.md` §2).
 - **A new plugin-native skill** is a directory: `libs/east-plugin/skills/<name>/SKILL.md`, a line in the root `CLAUDE.md`'s list and a row in each plugin README's skill table. It feeds no index.
 
 ## 9. Branch → commit → pull request
@@ -303,7 +315,7 @@ gh pr create --repo elaraai/east-workspace --title "fix(<package>): …" --body 
 ## Common traps
 
 - **A new browser-local platform function does not reach `ui()` tasks by itself.** An interactive platform function in east-ui-components registers itself when its module loads, which needs the two re-exports `east-ui-components/CLAUDE.md` › Platform function registration describes. That is enough for east-ui's own previews and specs. e3-ui-components draws a `ui()` task through two explicit lists that do not read that registry: `scopedPlatforms` in `src/components/UITaskPreview.tsx` and `defaultPlatformImplementations` in `src/hooks/useDatasetValue.ts`. Leave the impl out of either and the task throws `Platform function 'X' is not available`, only inside an e3 `ui()` task, so component tests pass and the gap ships. Add `...MyImpl` to both (a browser-local impl unscoped; a data, function or record bind through its manifest-scoped builder in `UITaskPreview.tsx`), then check that `grep -rn "MyImpl" libs/east-ui/packages/e3-ui-components/src` hits both files.
-- **"No checks reported" on a pull request means it conflicts with main.** No workflow runs until it merges cleanly. The committed example index is the usual file: merge main, regenerate the index (§8), push.
+- **"No checks reported", or `all checks` pending with nothing running, means the pull request conflicts with main.** No workflow runs until it merges cleanly. The committed example index is the usual file: merge main, regenerate the index (§8), push.
 - **An empty diagnostics list is not a pass** unless `east_status` reports the server ready for that package (§3). A python package with no `.venv` above it is reviewed by nothing.
 - **A component's test passing proves one example.** A rule that several components follow is proved in its layer, over every case, or it is not proved (hard rule 5).
 
@@ -319,4 +331,4 @@ gh pr create --repo elaraai/east-workspace --title "fix(<package>): …" --body 
 
 - **east-design**, **east-project**: building *with* East, the opposite direction from this skill.
 - **east**, **e3**, **east-node-std**, **east-node-io**, **east-py**, **east-py-std**, **east-py-io**, **east-py-datascience**, **east-ui**, **e3-ui**, **e3-ui-cli**, **e3-create**: the per-package skills. Load the one for the lib you are changing.
-- **The documents this skill routes to:** the root `CLAUDE.md`; `docs/conventions/{EAST_TS_INTEROP,EAST_PY_INTEROP,EAST_UI_PROP_PATTERNS,EAST_UI_DESIGN_GATE,EXAMPLES_AUTHORING,MAKEFILE_TARGETS,PYTHON_OPTIONAL_DEPS,SKILLS_STANDARD,BROWSER_FLOOR,BEAST2_WIRE_VERSION,WIRE_MIGRATION,E3_BACKEND_SEAMS,EAST_CODEGEN}.md`; and each lib's `STANDARDS.md` and `CLAUDE.md`.
+- **The documents this skill routes to:** the root `CLAUDE.md`; `docs/conventions/{EAST_TS_INTEROP,EAST_PY_INTEROP,EAST_C_INTEROP,EAST_RULES,EAST_UI_PROP_PATTERNS,EAST_UI_DESIGN_GATE,EXAMPLES_AUTHORING,MAKEFILE_TARGETS,PULL_REQUEST_CHECKS,PYTHON_OPTIONAL_DEPS,SKILLS_STANDARD,BROWSER_FLOOR,BEAST2_WIRE_VERSION,WIRE_MIGRATION,E3_BACKEND_SEAMS,EAST_CODEGEN}.md`; and each lib's `STANDARDS.md` and `CLAUDE.md`.
