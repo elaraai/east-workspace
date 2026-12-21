@@ -103,6 +103,14 @@ TypeScript, JavaScript, python, C and C++ files to the answers:
 - a package's `lint` script is `eslint .`; one written another way fails the
   check, which will not guess what it reads.
 
+A lint needs no setting from whoever runs it. The e3 renderers' typed lint
+takes about 7 GiB of heap, past node's default limit, so `e3-ui-components`
+writes its `eslint` with the heap: `node --max-old-space-size=8192
+node_modules/eslint/bin/eslint.js .`. `make lint` in the lib and at the root,
+and CI's, all run that script, and the check reads it as `eslint .`. A lint
+that outgrows node's default is given its heap there, never in a workflow's
+environment alone, where a developer's `make lint` would not have it.
+
 "Read" is the least a lint can do, and which rules a file is held to is its
 config's to say, but for one. The East value rules (`east/east-rules`,
 `EAST_TS_INTEROP.md` §11) know an East value by its TypeScript type, so they
