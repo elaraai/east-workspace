@@ -42,6 +42,7 @@ sorted(py_list, key=make_east_key(FloatType))   # when you must sort a plain lis
 a < b                                   # Python float compare — wrong NaN/-0.0 placement
 sorted(list(arr))                       # Python default ordering — wrong for floats/NaN/mixed
 x == y                                  # use equal_for(T) for East equality semantics
+json.dumps(a) == json.dumps(b)          # compares two texts: raises on a decoded East value, and differs with key order
 ```
 
 ---
@@ -203,7 +204,7 @@ that flags correct code gets more precise, with a fixture for the case.
 
 | § | At edit time (`east-py lint`) | At build or run time |
 |---|---|---|
-| 1 Comparisons | `no-host-comparison-on-east-values`: `<` `<=` `>` `>=` on a decoded variant or option | The same comparison raises `TypeError` |
+| 1 Comparisons | `no-host-comparison-on-east-values`: `<` `<=` `>` `>=` on a decoded variant or option. `no-comparison-by-json-text`: `==` `!=` between `json.dumps` of two values | The same comparison raises `TypeError`, and so does `json.dumps` of a decoded variant or collection |
 | 2 Variants | `no-handrolled-variant`, `prefer-some-none` | `assert_value_of` refuses a dict where a variant is declared |
 | 3 Builtins | `no-python-work` in an eager callback; `no-python-boolean` and `no-python-formatting` in a body | The build refuses python work in a callback: there is no per-element fallback behind it |
 | 4 The boundary | none | `@East.platform_function` checks what it returns against its declared output, and names the path of a mismatch |
@@ -215,9 +216,10 @@ that flags correct code gets more precise, with a fixture for the case.
 names is a rule, and each refusal in its last column is raised.
 
 **The rules over python's own handling of East values** are a named set,
-`HOST_VALUE_RULES`: `prefer-some-none`, `no-handrolled-variant` and
-`no-host-comparison-on-east-values`, TypeScript's `hostValueRules` by its
-python spelling. A walk holds a **test tree** — what sits under a directory
+`HOST_VALUE_RULES`: `prefer-some-none`, `no-handrolled-variant`,
+`no-host-comparison-on-east-values` and `no-comparison-by-json-text`,
+TypeScript's `hostValueRules` by its python spelling. A walk holds a
+**test tree** — what sits under a directory
 named `tests` or `test` — to that set alone. A test that pins one of the
 build's refusals writes the refused body, and the build judges every body a
 test builds, so the rules that mirror a refusal stay off it; a variant written

@@ -249,10 +249,44 @@ test("no-struct-type-from-object: silent on names written out or named by their 
   assert.deepEqual(hits(src, "no-struct-type-from-object").map((d) => d.messageText), []);
 });
 
+// ── no-comparison-by-json-text ───────────────────────────────────────────
+test("no-comparison-by-json-text: two values compared by their JSON text, whatever their types say they are", () => {
+  // A decoded value, one typed `any`, a mirror of a path, and plain data: the
+  // rule reads no type, so each comparison is one finding.
+  const src = `declare const loose: any;\ndeclare const path: { type: string; value: unknown }[];\ndeclare const wanted: { type: string; value: unknown }[];\ndeclare const onDisk: Record<string, string>;\ndeclare const locked: Record<string, string>;\nexport const a = JSON.stringify(row) === JSON.stringify(other);\nexport const b = JSON.stringify(loose) !== JSON.stringify(row);\nexport const c = [path].some((p) => JSON.stringify(p) === JSON.stringify(wanted));\nexport const d = JSON.stringify(onDisk ?? {}) != JSON.stringify(locked ?? {});\nexport const e = (JSON.stringify(rows, null, 2)) == (JSON.stringify([other]) as string);\n`;
+  const found = hits(src, "no-comparison-by-json-text");
+  assert.equal(found.length, 5);
+  assert.ok(found.every((d) => d.category === "warning"));
+  assert.match(found[0]!.messageText, /equalFor\(T\)\(a, b\)/);
+  // The finding is the comparison, both texts and the operator between them
+  const text = `${PRELUDE}${src}`;
+  assert.equal(text.slice(found[0]!.start, found[0]!.start + found[0]!.length), "JSON.stringify(row) === JSON.stringify(other)");
+});
+
+test("no-comparison-by-json-text: follows a const bound to a text, on either side or both", () => {
+  // The calendar's test kept a slot's text and compared each style's against it.
+  const src = `declare const styles: unknown[];\nconst shade = JSON.stringify(row);\nconst kept = shade;\nexport const a = styles.some((style) => JSON.stringify(style) === shade);\nexport const b = shade === JSON.stringify(other);\nexport const c = kept !== shade;\n`;
+  assert.equal(hits(src, "no-comparison-by-json-text").length, 3);
+});
+
+test("no-comparison-by-json-text: silent on a text held against a string written out, a string it was not read from, a let, and East's comparison", () => {
+  // A text checked against what it should say is a check of the text; a `let`
+  // is whatever it was last set to; and a parameter is whatever it was called with.
+  const src = `declare const body: unknown;\ndeclare const sent: string;\nlet last = JSON.stringify(row);\nexport const setLast = (next: string) => { last = next; };\nexport const a = JSON.stringify(body) === "[[2,3]]";\nexport const b = JSON.stringify(body) === sent;\nexport const c = JSON.stringify(row) !== last;\nexport const d = (text: string) => JSON.stringify(row) === text;\nexport const e = equalFor(RowType)(row, other);\nexport const f = JSON.stringify(body) === undefined;\nexport const g = JSON.stringify(row).length === JSON.stringify(other).length;\n`;
+  assert.equal(hits(src, "no-comparison-by-json-text").length, 0);
+});
+
+test("no-comparison-by-json-text: JSON is JavaScript's own — a local of that name is not — and a file that imports nothing of East's is left alone", () => {
+  const shadowed = `const JSON = { stringify: (x: unknown): string => typeof x };\nexport const a = JSON.stringify(row) === JSON.stringify(other);\n`;
+  assert.equal(hits(shadowed, "no-comparison-by-json-text").length, 0);
+  const host = `declare const p: object;\ndeclare const q: object;\nexport const a = JSON.stringify(p) === JSON.stringify(q);\n`;
+  assert.equal(analyze(host).filter((d) => d.ruleName === "no-comparison-by-json-text").length, 0);
+});
+
 // ── the host-value set ───────────────────────────────────────────────────
-test("hostValueRuleNames names the nine host-value rules, and `only` runs just them", () => {
+test("hostValueRuleNames names the ten host-value rules, and `only` runs just them", () => {
   assert.deepEqual([...hostValueRuleNames].sort(), [
-    "no-handrolled-value-type-mirror", "no-handrolled-variant", "no-host-comparison-on-east-values", "no-host-parse-to-east-values",
+    "no-comparison-by-json-text", "no-handrolled-value-type-mirror", "no-handrolled-variant", "no-host-comparison-on-east-values", "no-host-parse-to-east-values",
     "no-host-print-of-east-values", "no-js-collection-for-east-collection", "no-js-type-dispatch-on-east-values", "no-struct-type-from-object", "prefer-some-none",
   ]);
   // Plain names, so every one must name a rule — a rename cannot leave the set behind.

@@ -291,7 +291,7 @@ def test_recursive_lifts_into_defs_named_by_encounter_order():
     assert "Recursive1" in schema["$defs"]
     # Scope ids come from a process-global counter, so a document keyed on them
     # would differ between runs and between languages.
-    assert json.dumps(schema) == json.dumps(json_schema_for(RECURSIVE_TYPE))
+    assert schema == json_schema_for(RECURSIVE_TYPE)
 
 
 def test_recursive_uses_the_release_definitions_keyword():

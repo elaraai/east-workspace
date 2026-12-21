@@ -112,6 +112,28 @@ export function skipValueWrappers(e: ts.Expression, t: TsModule): ts.Expression 
   }
 }
 
+/**
+ * What a `const` was bound to: the initializer of the `const` declaration `id`
+ * names. A rule reads a value through the name it was given, and only through
+ * a `const`, which is that value wherever it is read.
+ *
+ * @param id - The identifier
+ * @param ctx - The rule context
+ * @returns The initializer, or undefined where `id` names no `const` with one
+ *   (a `let`, a parameter, an import)
+ */
+export function constInitializer(id: ts.Identifier, ctx: RuleContext): ts.Expression | undefined {
+  const t = ctx.ts;
+  const decl = ctx.checker.getSymbolAtLocation(id)?.valueDeclaration;
+  if (
+    decl !== undefined && t.isVariableDeclaration(decl) && decl.initializer !== undefined &&
+    t.isVariableDeclarationList(decl.parent) && (decl.parent.flags & t.NodeFlags.Const) !== 0
+  ) {
+    return decl.initializer;
+  }
+  return undefined;
+}
+
 /** Methods that read an element out of a collection. */
 const ELEMENT_READS = new Set(["get", "at"]);
 
@@ -148,13 +170,8 @@ function eastValueExpression(e: ts.Expression, ctx: RuleContext, depth: number):
   }
   // A `const` bound to one of the above.
   if (t.isIdentifier(expr) && depth < 3) {
-    const decl = ctx.checker.getSymbolAtLocation(expr)?.valueDeclaration;
-    if (
-      decl !== undefined && t.isVariableDeclaration(decl) && decl.initializer !== undefined &&
-      t.isVariableDeclarationList(decl.parent) && (decl.parent.flags & t.NodeFlags.Const) !== 0
-    ) {
-      return eastValueExpression(decl.initializer, ctx, depth + 1);
-    }
+    const bound = constInitializer(expr, ctx);
+    if (bound !== undefined) return eastValueExpression(bound, ctx, depth + 1);
   }
   return false;
 }

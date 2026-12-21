@@ -30,6 +30,16 @@ export const EAST_RULES_CONTEXT: string = [
   "- prefer-let-const-over-east-value — avoid `East.value(...)` inside a block; use `$.let`/`$.const`.",
   "- prefer-jsx-over-factory-call — in a `.tsx` file, avoid `Foo.Root(...)`; author the `<Foo>` tag.",
   "- no-relative-src-import — avoid importing another package via `../src` or `@elaraai/x/src`; use its published package name.",
+  "",
+  "Decoded East values in host code (a renderer, a runtime, a test) go through East's own utilities, never a JavaScript stand-in:",
+  "- no-host-comparison-on-east-values — avoid `===` / `<` on decoded values and a comparator that subtracts them; use `equalFor(T)` / `compareFor(T)` (`Object.is(a, b)` where you mean the same object).",
+  "- no-comparison-by-json-text — avoid `JSON.stringify(a) === JSON.stringify(b)` (the text depends on key order, drops `undefined`, and throws on a bigint); use `equalFor(T)(a, b)` for East values, the fields or a deep comparison for plain data.",
+  "- no-host-print-of-east-values — avoid `String(x)`, `` `${x}` ``, `x.toISOString()`, `JSON.stringify(x)` on a Float, DateTime, Blob, struct, variant or collection; use `printFor(T)`, or the locale formatters for a person.",
+  "- no-host-parse-to-east-values — avoid `BigInt(s)`, `Number(s)`, `new Date(s)`, `JSON.parse(s)` reading text into an East value; use `parseFor(T)` and act on its `success`.",
+  "- no-js-type-dispatch-on-east-values — avoid `typeof x` / `x instanceof Date` on an East value; use `isValueOf(x, T)` or the variant's tag.",
+  "- no-js-collection-for-east-collection — avoid a JS `Set` / `Map` keyed by structs, variants or DateTimes; use `SortedSet` / `SortedMap` with `compareFor(K)`.",
+  "- no-handrolled-value-type-mirror — avoid a hand-written interface, an `as { type; value }` cast or a `*Like` stand-in for a decoded value; use `ValueTypeOf<typeof FooType>` and narrow on the tag.",
+  "- no-struct-type-from-object — avoid `StructType(Object.fromEntries(…))` or an object whose field names are known only at run time; declare the fields as a list, `StructType([[name, type], …])`.",
 ].join("\n");
 
 // The python twin, covering `east.diagnostics` (`east-py lint`, the flake8
@@ -65,6 +75,7 @@ export const EAST_RULES_CONTEXT_PY: string = [
   "- prefer-some-none — avoid `variant(\"some\", x)` / `variant(\"none\", None)`; use `some(x)` / `none`.",
   "- no-handrolled-variant — avoid a `{\"type\": …, \"value\": …}` dict reaching East (a body, `East.value`, `coerce_to`, `array`); use `variant(\"Tag\", value, Type)` — the encoder needs what it constructs.",
   "- no-host-comparison-on-east-values — outside a body, never `<` / `>` a decoded variant or option: it raises TypeError; use `compare_for(T)` / `less_for(T)` (and `make_east_key(T)` for `sorted`). `==` is structural and fine.",
+  "- no-comparison-by-json-text — avoid `json.dumps(a) == json.dumps(b)`: `json.dumps` raises on a decoded East value, and for plain data its text depends on key order; use `equal_for(T)(a, b)` for East values and `==` for plain python data.",
   "",
   "Build time vs runtime (python computing what East should declare):",
   "- no-build-time-clock — avoid `datetime.now()` / `time.time()` at module scope; author the constant, or read the clock at runtime (a platform function, or `east_py_std`'s `time_now()` in a body).",

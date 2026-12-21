@@ -5,16 +5,20 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { DateTimeType, East, FloatType, decodeBeast2For, encodeBeast2For, none, some, type EastIR } from "@elaraai/east";
+import { DateTimeType, East, FloatType, decodeBeast2For, encodeBeast2For, equalFor, none, some, type EastIR } from "@elaraai/east";
+import { TreePathType } from "@elaraai/e3-types";
 import { Slice, UIComponentType } from "@elaraai/east-ui";
 import { Data, Plan, Record, Schedule, deriveManifest } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as ex from "./plan-number-bounds.examples.js";
 
+/** Whether two dataset paths are one, as East compares them. */
+const samePath = equalFor(TreePathType);
+
 describe("Plan.axis.number bounds examples (#1985)", () => {
     test(ex.planBoundedNumberAxis.description, () => {
         const manifest = deriveManifest(ex.planBoundedNumberAxis.fn);
-        assert.ok(manifest.paths.some((p) => JSON.stringify(p) === JSON.stringify(ex.planBoundedShiftLines.path)));
+        assert.ok(manifest.paths.some((p) => samePath(p, ex.planBoundedShiftLines.path)));
         assert.deepEqual(manifest.pages, [ex.planBoundedShiftChecks.path]);
         const component = (ex.planBoundedNumberAxis.fn.toIR() as EastIR<[], typeof UIComponentType>).compile(refusingPlatform)();
         assert.equal(decodeBeast2For(UIComponentType)(encodeBeast2For(UIComponentType)(component)).type, component.type);
@@ -22,7 +26,7 @@ describe("Plan.axis.number bounds examples (#1985)", () => {
 
     test(ex.planBoundedTimeAxis.description, () => {
         const manifest = deriveManifest(ex.planBoundedTimeAxis.fn);
-        assert.ok(manifest.paths.some((p) => JSON.stringify(p) === JSON.stringify(ex.planBoundedShiftLines.path)));
+        assert.ok(manifest.paths.some((p) => samePath(p, ex.planBoundedShiftLines.path)));
         assert.deepEqual(manifest.pages, [ex.planBoundedTimeChecks.path]);
         const component = (ex.planBoundedTimeAxis.fn.toIR() as EastIR<[], typeof UIComponentType>).compile(refusingPlatform)();
         assert.equal(decodeBeast2For(UIComponentType)(encodeBeast2For(UIComponentType)(component)).type, component.type);
@@ -30,7 +34,7 @@ describe("Plan.axis.number bounds examples (#1985)", () => {
 
     test(ex.planPeriodAxis.description, () => {
         const manifest = deriveManifest(ex.planPeriodAxis.fn);
-        assert.ok(manifest.paths.some((p) => JSON.stringify(p) === JSON.stringify(ex.planBoundedShiftLines.path)));
+        assert.ok(manifest.paths.some((p) => samePath(p, ex.planBoundedShiftLines.path)));
         assert.deepEqual(manifest.pages, [ex.planBoundedTimeChecks.path]);
         const component = (ex.planPeriodAxis.fn.toIR() as EastIR<[], typeof UIComponentType>).compile(refusingPlatform)();
         assert.equal(decodeBeast2For(UIComponentType)(encodeBeast2For(UIComponentType)(component)).type, component.type);

@@ -13,6 +13,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { StringType, compareFor } from '@elaraai/east';
 
 /** Orders the paths a lock holds through East, by code point. */
@@ -205,10 +206,12 @@ export function npmClosure(lock: NpmLock, root: string, subject: string, owner: 
     if (!entry) continue;
     included.set(memberPath, entry.name ?? path.basename(memberPath));
 
-    // N4: the locked dep sections must match the on-disk manifest.
+    // N4: the locked dep sections must match the on-disk manifest: the same
+    // names at the same ranges, in whatever order each file lists them (npm
+    // sorts the lock's; a manifest keeps the order its author wrote).
     const onDisk = JSON.parse(fs.readFileSync(path.join(root, ...memberPath.split('/'), 'package.json'), 'utf-8')) as NpmLockEntry;
     for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const) {
-      if (JSON.stringify(onDisk[section] ?? {}) !== JSON.stringify(entry[section] ?? {})) {
+      if (!isDeepStrictEqual(onDisk[section] ?? {}, entry[section] ?? {})) {
         throw new Error(`Environment for '${owner}': '${memberPath}/package.json' ${section} differ from the lockfile — run 'npm install' to refresh the lock before exporting`);
       }
     }

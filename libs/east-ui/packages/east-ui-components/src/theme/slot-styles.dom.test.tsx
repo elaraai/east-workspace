@@ -9,6 +9,7 @@
  * string for every caller, the system asked for the slot's styles once.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { describe, test, expect, afterEach, vi } from "vitest";
 import { render, cleanup } from "@testing-library/react";
 import { Box, ChakraProvider } from "@chakra-ui/react";
@@ -45,12 +46,12 @@ describe("a slot's class (#1398, CL9)", () => {
     test("is made once for the theme: every caller drawing the slot again asks the system for none of its styles", () => {
         render(<ChakraProvider value={system}><Drawn slot="eventTitle" /></ChakraProvider>);
         const styles = system.sva(structuredClone(system.getSlotRecipe("calendar")))({}) as Record<string, unknown>;
-        const title = JSON.stringify(styles["eventTitle"]);
+        const title = styles["eventTitle"];
         const css = vi.spyOn(system, "css");
         try {
             render(<ChakraProvider value={system}><Drawn slot="eventTitle" /></ChakraProvider>);
             // Chakra's styled element asks again as it draws; the slot's class, made before, asks nothing.
-            expect(css.mock.calls.filter((call) => call.some((style) => JSON.stringify(style) === title)).length).toBe(1);
+            expect(css.mock.calls.filter((call) => call.some((style) => isDeepStrictEqual(style, title))).length).toBe(1);
         } finally {
             css.mockRestore();
         }
