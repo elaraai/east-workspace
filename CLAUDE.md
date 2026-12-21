@@ -264,6 +264,13 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
   reuse map: each pattern of the design system and the shared part that
   draws it (`SliceEditPopover`, `Fields.specs` into `FieldForm`,
   `BannerView`, `BuilderFrame`, …). No dialogs and no command palette.
+- [`docs/conventions/PULL_REQUEST_CHECKS.md`](docs/conventions/PULL_REQUEST_CHECKS.md)
+  — the one status main requires, `all checks`: every workflow a pull
+  request's changed files start has run on its head commit and none failed,
+  so no lint, test or gate is optional and none runs for a change it is not
+  about; what "not started" means; and how a new check joins (a job of a
+  workflow whose `paths` name what it reads, the workflow named in
+  `pull-request-checks.yml`).
 
 ## Dependency management
 
@@ -306,5 +313,6 @@ duplicate it.
 - Per-lib CLAUDE.md has package-specific orientation; package-level
   CLAUDE.md is stub-or-detailed depending on whether unique guidance
   exists
-- GitHub Actions: per-lib test workflows with `paths` filters; single
+- GitHub Actions: per-lib test workflows with `paths` filters; one required
+  status over them all (`docs/conventions/PULL_REQUEST_CHECKS.md`); single
   publish workflow
