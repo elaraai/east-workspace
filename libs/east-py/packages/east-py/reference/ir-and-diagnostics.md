@@ -145,7 +145,20 @@ defaults — a diagnostics tool must never stop a project building.
 
 A file that does not import `east` is never diagnosed; a line ending in `# noqa`
 (or `# noqa: EAS002` / `# noqa: no-operator-fork`) is skipped; `.venv`, `venv`,
-`node_modules`, `dist`, `build`, `.git`, `__pycache__`, `tests` and `test` are not
-walked. The rules are syntactic, so a clean `lint` is necessary, not sufficient —
+`node_modules`, `dist`, `build`, `.git` and `__pycache__` are not walked.
+
+A walk holds a **test tree** — what sits under a directory named `tests` or
+`test` below the path given — to four rules alone, the ones over python's own
+handling of East values: `prefer-some-none`, `no-handrolled-variant`,
+`no-host-comparison-on-east-values` and `no-comparison-by-json-text`. A test of
+one of the build's refusals writes the refused body, so the rules that mirror a
+refusal stay off it; a value handled by hand in a test is as wrong as one in
+the source. A path given is diagnosed as given: `east-py lint tests/` and a
+single file run every rule. `--exclude tests` (or `exclude` in `pyproject.toml`)
+skips a test tree altogether, and an entry with a path separator in it names
+one directory; `east-py check` never walks a test tree, since it would import
+every test module.
+
+The rules are syntactic, so a clean `lint` is necessary, not sufficient —
 the type errors live behind `east-py check`. The rules are disjoint (each
 mistake is one rule's to report).
