@@ -17,6 +17,12 @@ import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from './eslint/no-modals.js';
 const EAST_HOST_VALUES = ['error', { only: hostValueRules }];
 const TESTS = ['**/*.test.ts', '**/*.test.tsx', '**/*.test-utils.ts', '**/*.test-utils.tsx'];
 
+// The licence header every source file opens with.
+const LICENCE_HEADER = ['error', {
+  source: 'string',
+  content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
+}];
+
 // One formatter for every component (#850): numbers and dates print through
 // src/format/ — in the app's locale, dates in UTC. These
 // selectors are its drift guard: a direct Intl formatter, a toLocale* call, a
@@ -144,10 +150,7 @@ export default [
       'no-restricted-imports': NO_MODAL_IMPORTS,
       'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
       'no-alert': 'error',
-      'headers/header-format': ['error', {
-        source: 'string',
-        content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
-      }]
+      'headers/header-format': LICENCE_HEADER
     }
   },
   {
@@ -216,6 +219,38 @@ export default [
     },
     rules: {
       'east/east-rules': EAST_HOST_VALUES
+    }
+  },
+  {
+    // The snapshot harness beside the source: a Vite entry and its config.
+    // Vite bundles it and no project type-checks it, so the rules that read
+    // types are not its yet. The rest are: the header, unused names, the
+    // hooks' rules, one icon set and no modal.
+    files: ['snapshot/**/*.ts', 'snapshot/**/*.tsx'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        ecmaFeatures: {
+          jsx: true
+        }
+      }
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+      'headers': headers,
+      'react-hooks': reactHooks
+    },
+    rules: {
+      ...tseslint.configs.recommended.rules,
+      ...reactHooks.configs.recommended.rules,
+      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+      'no-restricted-imports': ['error', { patterns: REFUSED_MODULES }],
+      'no-alert': 'error',
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
+      'headers/header-format': LICENCE_HEADER
     }
   },
   {
