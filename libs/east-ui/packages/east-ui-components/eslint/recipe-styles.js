@@ -28,11 +28,12 @@
  * styles it holds (`ceilings`, by its path from the package). At its ceiling
  * it passes. Over it, it fails, since something was added. Under it, it fails
  * too, until the ceiling is lowered to what it holds now: a ceiling only goes
- * down, and one at none is removed.
+ * down, and one at none is removed. The ceilings are East's
+ * (`libs/east/eslint/ceilings.js`), which its own `east-any/ceiling` keeps too.
  */
 
-import path from "node:path";
 import ts from "typescript";
+import { ceilingOf, ceilingVerdict } from "../../../../east/eslint/ceilings.js";
 import { chakraStyle, intrinsic, ours } from "./chakra-props.js";
 
 /** The prop that picks one of the theme's palettes for a recipe: a choice of tokens, as a variant is. */
@@ -112,34 +113,6 @@ export function inlineStyles(sourceFile, checker) {
     };
     visit(sourceFile);
     return hits;
-}
-
-/**
- * A file's ceiling, where it has one: by its path from the package, wherever lint was started from (the package, the
- * repository's root, an editor's folder).
- *
- * @param filename - The file's path, as lint gives it
- * @param ceilings - Each file's ceiling, by its path from the package
- * @returns Its ceiling, or `undefined` where it has none
- */
-export function ceilingOf(filename, ceilings) {
-    const file = filename.split(path.sep).join("/");
-    const key = Object.keys(ceilings).find((at) => file === at || file.endsWith(`/${at}`));
-    return key === undefined ? undefined : ceilings[key];
-}
-
-/**
- * What a file with a ceiling is told: nothing at its ceiling, that something was added over it, and to lower the
- * ceiling under it.
- *
- * @param found - How many styles written on their elements the file holds
- * @param ceiling - Its ceiling
- * @returns The message to report and its data, or `undefined` where it passes
- */
-export function ceilingVerdict(found, ceiling) {
-    if (found === ceiling) return undefined;
-    if (found > ceiling) return { messageId: "over", data: { found: String(found), ceiling: String(ceiling), added: String(found - ceiling) } };
-    return { messageId: found === 0 ? "cleared" : "stale", data: { found: String(found), ceiling: String(ceiling) } };
 }
 
 const WHERE = "Move it into the component's slot recipe (east-ui-components' src/theme/slot-recipes/) and read it with useSlotStyles, as `css={styles.slot}`; a place worked out as the component renders goes through `style`. See docs/conventions/EAST_UI_DESIGN_GATE.md.";

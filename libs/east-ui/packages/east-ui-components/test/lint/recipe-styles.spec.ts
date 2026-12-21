@@ -11,8 +11,10 @@
  * as an arm of a choice; a recipe's styles, an empty `css`, a recipe's
  * variant props and its palette, a component's own prop of a style's name, an
  * inline `style`, an element's own attributes and a page's own tag left
- * alone. And a file's ceiling: at it, it passes; over it, something was
- * added; under it, the ceiling is lowered, and removed at none.
+ * alone. And the rule holds a message for each thing a file's ceiling says
+ * of it. How a ceiling is found and judged is East's
+ * (`libs/east/eslint/ceilings.js`), and is tested there
+ * (`libs/east/test/lint/any-ceiling.spec.ts`).
  */
 
 import { test } from "node:test";
@@ -20,7 +22,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import rule, { ceilingOf, ceilingVerdict, inlineStyles } from "../../eslint/recipe-styles.js";
+import rule, { inlineStyles } from "../../eslint/recipe-styles.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, "fixtures", "styles.tsx");
@@ -49,23 +51,9 @@ test("east-ui/recipe-styles refuses a style written on an element, and nothing e
     ]);
 });
 
-test("a file's ceiling passes at it, fails over it, and is lowered under it", () => {
-    assert.equal(ceilingVerdict(5, 5), undefined);
-    assert.deepEqual(ceilingVerdict(7, 5), { messageId: "over", data: { found: "7", ceiling: "5", added: "2" } });
-    assert.deepEqual(ceilingVerdict(3, 5), { messageId: "stale", data: { found: "3", ceiling: "5" } });
-    assert.deepEqual(ceilingVerdict(0, 5), { messageId: "cleared", data: { found: "0", ceiling: "5" } });
-    // Each verdict names a message the rule holds, and a ceiling of none is refused by its options: it is removed.
+test("the rule holds a message for each thing a ceiling says of a file, and refuses a ceiling of none", () => {
+    // What a place is told, and what a file is told against its ceiling: over it, under it, and at none.
     for (const id of ["prop", "css", "over", "stale", "cleared"]) assert.equal(typeof rule.meta.messages[id as keyof typeof rule.meta.messages], "string");
+    // A ceiling of none is refused by the rule's options: the file's line is removed.
     assert.equal(rule.meta.schema[0]!.properties.ceilings.additionalProperties.minimum, 1);
-});
-
-test("a file's ceiling is found by its path from the package, wherever lint was started from", () => {
-    const ceilings = { "src/decision/queue.tsx": 69, "src/ontology/index.tsx": 106 };
-    assert.equal(ceilingOf("src/decision/queue.tsx", ceilings), 69);
-    assert.equal(ceilingOf(path.join(path.sep, "repo", "libs", "pkg", "src", "decision", "queue.tsx"), ceilings), 69);
-    assert.equal(ceilingOf(path.join(path.sep, "repo", "libs", "pkg", "src", "ontology", "index.tsx"), ceilings), 106);
-    // A file of another folder with the same name, and one that only ends alike, have none.
-    assert.equal(ceilingOf(path.join(path.sep, "repo", "libs", "pkg", "src", "plan", "queue.tsx"), ceilings), undefined);
-    assert.equal(ceilingOf(path.join(path.sep, "repo", "libs", "pkg", "notsrc", "decision", "queue.tsx"), ceilings), undefined);
-    assert.equal(ceilingOf(path.join(path.sep, "repo", "libs", "pkg", "src", "sheet", "Editor.tsx"), {}), undefined);
 });

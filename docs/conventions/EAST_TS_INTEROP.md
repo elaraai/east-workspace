@@ -453,8 +453,13 @@ tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std,
 east-py-datascience's TypeScript, e3-ui-cli, east-ui-components,
 e3-ui-components, the two showcases and east-ui-e2e
 refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
-their tests; east-ui, e3-ui and `libs/east` do not yet
-(#2023). What takes its place is the
+their tests; east-ui and e3-ui do not yet (#2023). `libs/east`, whose type
+machinery was written with it, holds its count instead (`east-any/ceiling`,
+`libs/east/eslint/any-ceiling.js`): each file that holds `any` is listed
+with how many in `libs/east/eslint/any-ceilings.js`, lint fails when a file
+goes over its number and, until the number is lowered, when it falls under
+it, and a file not listed holds none. So the count only falls, and new code
+there is written without it. What takes its place is the
 type East already declares: an expression of any type is an `Expr`, a type
 value an `EastTypeValue`, a program loaded from a file what its loader
 returns. A block of any function is taken at its own type
