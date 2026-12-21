@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { IntegerType, StringType, encodeBeast2For, printFor, variant } from '@elaraai/east';
 import {
-  LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, WorkspaceLockError,
+  LocalOrchestrator, LocalStorage, LocalTaskRunner, RepositoryBusyError, TASKS_LOCK, WorkspaceLockError,
   decodeMutationArgs, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit, sweepScratchDirs,
   verifyRecord, workspaceCopy, workspaceCreate, workspaceDeploy, workspaceExport, workspaceGetDataset,
   type LockHandle, type LockOperation, type MutationOutcome, type RecordMutateOptions, type StorageBackend, type TaskRunner,
@@ -486,11 +486,22 @@ describe('a record many write at once, each write applied in its launch', { skip
         if (taken === 0) return;
         taken = 0;
         pausing++;
-        while (working > 0) await delay(2);
-        holding = repoGc(storage, repo, { minAge: 0 });
-        await delay(5);
-        pausing--;
-        await holding;
+        let gc: Promise<unknown>;
+        try {
+          while (working > 0) await delay(2);
+          gc = repoGc(storage, repo, { minAge: 0 });
+          holding = gc;
+          // The pause lasts until gc holds the repository, which it does some
+          // milliseconds after it is asked, and not within any number of them:
+          // a write let in before then takes the tasks lock first, and gc is
+          // refused for a task that is running
+          let ended = false;
+          void gc.then(() => { ended = true; }, () => { ended = true; });
+          while (!ended && (await storage.locks.getState(repo, TASKS_LOCK)) === null) await delay(1);
+        } finally {
+          pausing--;
+        }
+        await gc;
         ran('gc alone');
       }),
       every(1_500, () => unlessRefused('reindex', async () => {
