@@ -29,7 +29,8 @@ Run from the workspace root:
 | `make install` | `pnpm install` + `uv sync` (east-py) + `cmake` config (east-c). One-shot setup. |
 | `make build` | Build every TS package in topological order. |
 | `make test` | Run every TS test suite. |
-| `make lint` | Lint every package, and every plain-JavaScript and python file in the repo. |
+| `make lint` | Lint every package, and every plain-JavaScript and python file in the repo, after `make lint-coverage`. |
+| `make lint-coverage` | Check that every code file is read by a lint (§3). Lints nothing; takes a second. |
 | `make services-up` | Start Docker services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin) for integration tests. |
 | `make services-down` | Stop the services. |
 | `make services-status` | Show service status. |
@@ -74,14 +75,40 @@ A new tooling package is added to that config's list.
 
 Plain JavaScript is the root's, wherever it sits: a lib's config lints its
 TypeScript and no `.js`, `.mjs` or `.cjs` file. The root's `lint:js`
-(`eslint "**/*.{js,mjs,cjs}"`, the last step of the root's `lint`) lints them
-all by the same root config — the release scripts under `scripts/`, a
-package's entry, build, bench and fixture scripts, the lint configs and the
-rules written beside them, and the scripts of the C and Python libs and of
-`docker/`, which have no eslint of their own. A new script is linted with
-nothing added anywhere; what the config passes over (build output, the design
-system's export, the scaffolder's templates) it lists, each with why. CI runs
-it in `Lint tooling`, on any change to such a file.
+(the last step of the root's `lint`) lints them all by the same root config —
+the release scripts under `scripts/`, a package's entry, build, bench and
+fixture scripts, the lint configs and the rules written beside them, and the
+scripts of the C and Python libs and of `docker/`, which have no eslint of
+their own. A new script is linted with nothing added anywhere; what the config
+passes over (build output, the design system's export, the scaffolder's
+templates) it lists, each with why. `lint:js` names one folder of TypeScript
+beside them, `libs/east-ui/scripts`: the two modules the renderer packages'
+snapshot harnesses share, which sit in no package. CI runs it in
+`Lint tooling`, on any change to such a file.
+
+**Every code file is read by a lint.** Each lint finds its own files, so a
+file in a folder no config names, in a package with no lint, or of a kind a
+config's patterns miss is read by none, and its lint passes having never run
+on it. `make lint-coverage` (`scripts/check-lint-coverage.mjs`, the first step
+of the root's `make lint`) asks each lint what it reads — eslint by the config
+each package's `lint` and the root's `lint:js` find, ruff
+(`ruff check --show-files`), East's rules for C — and holds git's list of
+TypeScript, JavaScript, python, C and C++ files to the answers:
+
+- a code file is given a rule by a lint, or sits under a folder
+  `PASSED_OVER` lists with why (`scripts/lib/lint-coverage.mjs`): another
+  project's code, a project not yet made, code wrong on purpose;
+- a listing that passes over nothing any more fails it too, so the list stays
+  what the repository is;
+- a package's `lint` script is `eslint .`; one written another way fails the
+  check, which will not guess what it reads.
+
+"Read" is the least a lint can do. Which rules a file is held to is its
+config's to say: a harness that Vite bundles and no project type-checks
+(`snapshot/`, `standalone-export/`) is held to the rules that need no types.
+Cython and shell have no lint configured: the check counts their files and
+holds them to nothing. CI runs it in `Lint coverage`, on a change to any code
+file or to what decides which files a lint reads.
 
 Python is east-py's, wherever it sits. `make lint` in `libs/east-py` runs
 four checks, each a target of its own:
