@@ -8,7 +8,7 @@ include ../../paths.mk
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
         leak-check leak-check-std leak-check-all fuzz bench-cli \
-        help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
+        help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch fetch-llama sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
 # built on request: `make build EAST_C_DATASCIENCE=ON`, after `make
@@ -49,6 +49,10 @@ fetch-ortools:
 ## Fetch the pinned libtorch release east-c-datascience's neural networks run on (build-deps/libtorch)
 fetch-libtorch:
 	@./scripts/fetch-libtorch.sh
+
+## Fetch and build the pinned llama.cpp release east-c-datascience's LLM family runs on (build-deps/llama.cpp)
+fetch-llama:
+	@./scripts/fetch-llama.sh
 
 ## Sync east-c-datascience's native dependency pins (libtorch, XGBoost, OR-Tools) to libs/east-py/uv.lock
 sync-datascience-deps:
@@ -103,7 +107,7 @@ test-east-c-std: build
 # The suites east-py-datascience exports (`make -C libs/east-py test-export`,
 # into EAST_DATASCIENCE_IR_DIR) that east-c-datascience implements: each
 # family moves whole, so a family's suite runs here unchanged.
-DATASCIENCE_SUITES := GoogleOr_platform_functions XGBoost_platform_functions LightGBM_platform_functions GP_platform_functions Scipy_platform_functions Sklearn_platform_functions PyMC_platform_functions MADS_platform_functions Optuna_platform_functions NeuralNet_platform_functions NeuralNet_training
+DATASCIENCE_SUITES := GoogleOr_platform_functions XGBoost_platform_functions LightGBM_platform_functions GP_platform_functions Scipy_platform_functions Sklearn_platform_functions PyMC_platform_functions MADS_platform_functions Optuna_platform_functions NeuralNet_platform_functions NeuralNet_training LLM_Inference_platform_functions
 
 ## Stage east-c-datascience as the npm package ships it (build/stage-datascience/lib:
 ## the two libraries and every library they load; needs a build with
@@ -133,10 +137,11 @@ test-east-c-datascience-profile:
 ## Run the data-science compliance suites (needs a build with EAST_C_DATASCIENCE=ON)
 test-east-c-datascience:
 	@test -x build/packages/east-c-datascience/test_datascience_compliance || { \
-		echo "Error: no east-c-datascience build: run make build EAST_C_DATASCIENCE=ON (after make fetch-ortools fetch-libtorch)"; exit 1; }
+		echo "Error: no east-c-datascience build: run make build EAST_C_DATASCIENCE=ON (after make fetch-ortools fetch-libtorch fetch-llama)"; exit 1; }
 	@fail=0; for suite in $(DATASCIENCE_SUITES); do \
 		echo "── $$suite ──────────────────────────────────────────"; \
-		./build/packages/east-c-datascience/test_datascience_compliance "$(EAST_DATASCIENCE_IR_DIR)/$$suite.json" || fail=1; \
+		EAST_LLM_MODEL_DIR="$(REPO_ROOT)/libs/east-py/packages/east-py-datascience/test/fixtures" \
+			./build/packages/east-c-datascience/test_datascience_compliance "$(EAST_DATASCIENCE_IR_DIR)/$$suite.json" || fail=1; \
 	done; exit $$fail
 
 ## Run native tests (gates + east-c + east-c-std)

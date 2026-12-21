@@ -22,6 +22,7 @@ STAGE="${2:?usage: stage-datascience.sh <build-dir> <stage-dir>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ORTOOLS="${EAST_ORTOOLS_PREFIX:-$HERE/../build-deps/or-tools}"
 LIBTORCH="${EAST_LIBTORCH_PREFIX:-$HERE/../build-deps/libtorch}"
+LLAMA="${EAST_LLAMA_PREFIX:-$HERE/../build-deps/llama.cpp}"
 
 rm -rf "$STAGE"
 cmake --install "$BUILD" --component east-c-datascience --prefix "$STAGE" >/dev/null
@@ -39,11 +40,11 @@ system_lib() {
 # libtorch's, fetched at install.
 torch_lib() { [ -e "$LIBTORCH/lib/$1" ]; }
 
-# A soname to the file that provides it: OR-Tools' install, then the
-# compiler's runtime (libgomp, XGBoost's OpenMP), then the system's cache.
+# A soname to the file that provides it: OR-Tools' install, llama.cpp's
+# install, then the compiler's runtime (libgomp, XGBoost's OpenMP), then cache.
 resolve() {
     local n="$1" d p
-    for d in "$ORTOOLS/lib64" "$ORTOOLS/lib"; do
+    for d in "$ORTOOLS/lib64" "$ORTOOLS/lib" "$LLAMA/lib"; do
         if [ -e "$d/$n" ]; then readlink -f "$d/$n"; return; fi
     done
     p="$(gcc -print-file-name="$n" 2>/dev/null || true)"
@@ -83,6 +84,18 @@ stage_deps() {
 
 stage_deps 0 "$LIB/libeast-c-datascience.so"
 stage_deps 1 "$LIB/libeast-c-nn.so"
+if [ -f "$LIB/libeast-c-llm.so" ]; then
+    stage_deps 1 "$LIB/libeast-c-llm.so"
+    # Stage dynamic ggml backend plugins (libggml-cpu*.so / libggml-cuda*.so) beside libeast-c-llm.so
+    for backend in "$LLAMA/lib"/libggml-*.so*; do
+        [ -e "$backend" ] || continue
+        bn="$(basename "$backend")"
+        if [ ! -e "$LIB/$bn" ]; then
+            cp -L "$backend" "$LIB/$bn"
+            chmod 755 "$LIB/$bn"
+        fi
+    done
+fi
 
 # Stage NOMAD's LGPL-3.0 license text alongside libnomad.so (in a subdirectory
 # so scripts/check-glibc-floor.mjs only scans top-level shared libraries in lib/).

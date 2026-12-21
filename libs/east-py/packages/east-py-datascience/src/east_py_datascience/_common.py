@@ -112,6 +112,27 @@ def quiet_warnings() -> Iterator[None]:
         yield
 
 
+def resolve_torch_device(
+    tag: str,
+    fn: str,
+    *,
+    error_cls: type[Exception] = RuntimeError,
+) -> tuple[Any, str]:
+    """Resolve an ``NnDeviceType`` tag (``cpu`` | ``cuda`` | ``auto``) to ``(torch.device, label)``."""
+    import torch
+
+    has_cuda = bool(torch.cuda.is_available())
+    if tag == "cuda":
+        if not has_cuda:
+            raise error_cls(f"{fn}: CUDA is not available")
+        return torch.device("cuda:0"), f"cuda:0 ({torch.cuda.get_device_name(0)})"
+    if tag == "auto" and has_cuda:
+        return torch.device("cuda:0"), f"cuda:0 ({torch.cuda.get_device_name(0)})"
+    if tag not in ("cpu", "auto"):
+        raise error_cls(f"{fn}: unsupported device '{tag}'")
+    return torch.device("cpu"), f"cpu ({torch.get_num_threads()} threads)"
+
+
 __all__ = [
     "serialize",
     "deserialize",
@@ -119,4 +140,5 @@ __all__ = [
     "option_tag",
     "expect_case",
     "quiet_warnings",
+    "resolve_torch_device",
 ]

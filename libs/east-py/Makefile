@@ -120,7 +120,7 @@ test-east-py-io:
 
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export
-	uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
+	EAST_LLM_MODEL_DIR=$(CURDIR)/packages/east-py-datascience/test/fixtures uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
 
 ## Run all tests
 test:

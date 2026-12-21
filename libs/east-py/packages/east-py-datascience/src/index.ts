@@ -365,6 +365,42 @@ export {
     MinCostAssignmentResultType,
 } from "./google_or/google_or.js";
 
+// LLM - Split into LlmInference (east-c-datascience & east-py-datascience) and LlmFinetuning (east-py-datascience)
+export {
+    LlmInference,
+    LlmFinetuning,
+    LlmInferenceTypes,
+    LlmFinetuningTypes,
+    llm_info,
+    llm_generate,
+    llm_generate_typed,
+    llm_generate_batch,
+    llm_generate_batch_typed,
+    llm_score_logprobs,
+    llm_export_gguf_lora,
+    llm_finetune_sft,
+    llm_finetune_grpo,
+    LlmChatProtocolType,
+    LlmReasoningEffortType,
+    LlmRoleType,
+    LlmMessageType,
+    LlmBaseModelRefType,
+    LlmModelBlobType,
+    LlmInferConfigType,
+    LlmUsageType,
+    LlmTextResponseType,
+    llmTypedResponseType,
+    LlmModelInfoType,
+    LlmLoraConfigType,
+    llmSftExampleType,
+    LlmSftConfigType,
+    llmTypedCandidateType,
+    llmGrpoPromptType,
+    LlmGrpoConfigType,
+    LlmTrainStepMetricType,
+    LlmTrainResultType,
+} from "./llm/llm.js";
+
 // Causal - one declarative entry point: Causal.experiment
 export {
     Causal,

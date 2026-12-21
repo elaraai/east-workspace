@@ -32,6 +32,7 @@ from east.types.types import (
 )
 from east.types.values import EastArray, EastBlob, EastDict, EastStruct, EastVariant, EastVector
 
+from east_py_datascience._common import resolve_torch_device
 from east_py_datascience.nn._plan import (
     NnError,
     ParamSpec,
@@ -177,15 +178,8 @@ def _prepared_weights(plan_key: tuple[Any, ...], plan: Plan, weights: Any, devic
 
 
 def _device(tag: str, fn: str) -> Any:
-    import torch
-
-    if tag == "cpu":
-        return torch.device("cpu")
-    if tag == "cuda":
-        if not torch.cuda.is_available():
-            raise NnError(f"{fn}: CUDA is not available")
-        return torch.device("cuda")
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dev, _label = resolve_torch_device(tag, fn, error_cls=NnError)
+    return dev
 
 
 def _to_torch(value: tuple[str, dict[str, Any]], device: Any, fn: str, name: str) -> Any:
