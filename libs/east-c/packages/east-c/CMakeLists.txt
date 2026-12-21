@@ -248,13 +248,15 @@ if(WIN32)
     target_link_libraries(test_compliance Threads::Threads)
 endif()
 
-# B-tree leverage gate: proves tidwall/btree.c integrates with east-c's
-# allocator, east_value_compare, and refcounted-value teardown before the
-# Set/Dict representation is migrated onto it. Not part of the IR compliance
-# suite — run directly (and under ASan) to validate the integration.
+# B-tree gate: tidwall/btree.c, which backs a Set or Dict past its small
+# arrays, holds east-c's refcounted values through east-c's allocator,
+# east_value_compare and a release on teardown, delete and replace. Run under
+# ASan/LSan (run_leak_check.sh's build-asan config): a missed release is a
+# leak there, and a second one a double free.
 if(TARGET btreec)
     add_executable(test_btree_gate tests/test_btree_gate.c)
     target_link_libraries(test_btree_gate east-c btreec)
+    add_test(NAME btree_gate COMMAND test_btree_gate)
 endif()
 
 # Recursive-type lifecycle gate: proves EAST_TYPE_RECURSIVE wrappers follow
@@ -636,6 +638,15 @@ add_test(NAME patch_diff COMMAND test_patch_diff)
 add_executable(test_east_text tests/test_east_text.c)
 target_link_libraries(test_east_text east-c)
 add_test(NAME east_text COMMAND test_east_text)
+
+# JSON decode-error gate: east_json_decode_with_error quotes the object it
+# refuses, and names the field, each as long as the document or the type made
+# it. Each refusal is held to its whole message at several hundred bytes: two
+# were once written into buffers sized for less. Run under ASan/LSan, which is
+# what holds each to no write out of bounds.
+add_executable(test_json_decode_error tests/test_json_decode_error.c)
+target_link_libraries(test_json_decode_error east-c)
+add_test(NAME json_decode_error COMMAND test_json_decode_error)
 
 # Profiler bridge-note gate (#1357): a host running a platform function in its
 # own runtime reports what a call spent on the bridge (converting arguments and

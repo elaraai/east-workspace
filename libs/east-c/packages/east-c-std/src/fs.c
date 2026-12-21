@@ -37,9 +37,15 @@
  */
 static EvalResult fs_error(const char *action, const char *path, const char *detail)
 {
-    char msg[1024];
-    snprintf(msg, sizeof msg, "Failed to %s %s: %s", action, path, detail);
-    return eval_error(msg);
+    /* Sized to the message. A path is as long as the OS takes one, and a
+     * fixed buffer cut a long one's detail off the end. */
+    int len = snprintf(NULL, 0, "Failed to %s %s: %s", action, path, detail);
+    char *msg = len < 0 ? NULL : malloc((size_t)len + 1);
+    if (!msg) return eval_error("Failed to report a filesystem error: out of memory");
+    snprintf(msg, (size_t)len + 1, "Failed to %s %s: %s", action, path, detail);
+    EvalResult result = eval_error(msg);
+    free(msg);
+    return result;
 }
 
 static EvalResult fs_read_file(EastValue **args, size_t num_args, EastType **input_types,
