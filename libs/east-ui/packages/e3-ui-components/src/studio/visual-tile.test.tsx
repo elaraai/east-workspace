@@ -455,12 +455,13 @@ describe("a records table's tile, and a tile's menu (#1671)", () => {
             const tree = within(popover).getByRole("tree");
             await waitFor(() => expect(within(tree).getAllByRole("treeitem").length).toBeGreaterThanOrEqual(3));
             // Newest first: a row a line that previews its values, over its fields — every field of the rows, as its source
-            // lists none — each a value of its own East type.
+            // lists none — each a value of its own East type, read as East writes it: revenue, a Float, `60.0`, beside
+            // units, an Integer, `2`.
             const said = within(tree).getAllByRole("treeitem").map((row) => row.textContent ?? "");
             expect(said.filter((line) => line.includes(" · "))).toEqual([
-                "SA2026-08-02 10:00:00 · SA · 60", "NSW2026-07-20 10:00:00 · NSW · 50", "SA2026-07-03 10:00:00 · SA · 100",
+                "SA2026-08-02 10:00:00 · SA · 60.0", "NSW2026-07-20 10:00:00 · NSW · 50.0", "SA2026-07-03 10:00:00 · SA · 100.0",
             ]);
-            expect(said.slice(1, 5)).toEqual(["Ordered at2026-08-02 10:00:00", "RegionSA", "Revenue60", "Units2"]);
+            expect(said.slice(1, 5)).toEqual(["Ordered at2026-08-02 10:00:00", "RegionSA", "Revenue60.0", "Units2"]);
             await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: "Export CSV" })); });
             await waitFor(() => expect(downloads.saved).toHaveLength(1));
             const [head, ...lines] = (await downloads.saved[0]!.blob.text()).split("\r\n").filter((line) => line !== "");

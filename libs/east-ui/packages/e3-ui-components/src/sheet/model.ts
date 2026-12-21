@@ -673,7 +673,7 @@ export function seriesText(values: readonly number[], words: Formatters): string
     return values.map((n) => formatNumberBare(n, words)).join(words.separators.decimal === "," ? "; " : ", ");
 }
 
-/** A Float as East prints it — a series' numbers where no viewer's language is to hand. */
+/** A Float as East prints it — a Float cell's number, and a series', where no viewer's language is to hand. */
 const printFloat = printFor(FloatType);
 
 /** A date's display text — the author's pattern, else `17 Nov 26`; East's own printer either way. */
@@ -738,7 +738,7 @@ export function rawCellText(cell: SheetCellValue): string {
         case "Null": return "";
         case "Boolean": return String(cell.value);
         case "Integer": return String(cell.value);
-        case "Float": return String(cell.value);
+        case "Float": return printFloat(cell.value);
         case "Invalid":
         case "String": return cell.value;
         case "DateTime": return formatDatePattern(DATE_DISPLAY_PATTERN, cell.value);
