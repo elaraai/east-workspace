@@ -6,7 +6,7 @@
 /**
  * SciPy platform function tests
  */
-import {East, FloatType, variant, VectorType} from "@elaraai/east";
+import {East, FloatType, variant, none, some, VectorType} from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { Scipy } from "@elaraai/east-py-datascience";
 import * as optEx from "./scipy.optimization.examples.js";
@@ -60,8 +60,8 @@ describeEast("Scipy platform functions", (test) => {
         const y = $.let(new Float64Array([2.0, 5.0, 8.0, 11.0, 14.0]));
 
         const config = $.let({
-            max_iter: variant('some', 5000n),
-            initial_guess: variant('none', null),
+            max_iter: some(5000n),
+            initial_guess: none,
         });
 
         const result = $.let(Scipy.curveFit(
@@ -82,8 +82,8 @@ describeEast("Scipy platform functions", (test) => {
         const y = $.let(new Float64Array([10.0, 6.065, 3.679, 2.231, 1.353]));
 
         const config = $.let({
-            max_iter: variant('some', 5000n),
-            initial_guess: variant('none', null),
+            max_iter: some(5000n),
+            initial_guess: none,
         });
 
         const result = $.let(Scipy.curveFit(
@@ -105,7 +105,7 @@ describeEast("Scipy platform functions", (test) => {
         const y = $.let(new Float64Array([0.0, 1.0, 4.0, 9.0, 16.0]));
 
         const config = $.let({
-            kind: variant('some', variant('linear', null)),
+            kind: some(variant('linear', null)),
         });
 
         // Fit interpolator
@@ -131,9 +131,9 @@ describeEast("Scipy platform functions", (test) => {
 
         const x0 = $.let(new Float64Array([1.0, 1.0]));
         const config = $.let({
-            method: variant('some', variant('l_bfgs_b', null)),
-            max_iter: variant('some', 100n),
-            tol: variant('some', 0.000001),
+            method: some(variant('l_bfgs_b', null)),
+            max_iter: some(100n),
+            tol: some(0.000001),
         });
 
         const result = $.let(Scipy.optimizeMinimize(objective, x0, config));
@@ -155,9 +155,9 @@ describeEast("Scipy platform functions", (test) => {
             c: 0.0,
         });
         const config = $.let({
-            method: variant('some', variant('l_bfgs_b', null)),
-            max_iter: variant('some', 100n),
-            tol: variant('some', 0.000001),
+            method: some(variant('l_bfgs_b', null)),
+            max_iter: some(100n),
+            tol: some(0.000001),
         });
 
         const result = $.let(Scipy.optimizeMinimizeQuadratic(x0, quadratic, config));
@@ -186,16 +186,16 @@ describeEast("Scipy platform functions", (test) => {
         );
 
         const config = $.let({
-            max_iter: variant('some', 5000n),
-            initial_guess: variant('some', new Float64Array([1.0, 1.0])),
+            max_iter: some(5000n),
+            initial_guess: some(new Float64Array([1.0, 1.0])),
         });
 
         const result = $.let(Scipy.curveFit(
             variant('custom', {
                 fn: customFn,
                 n_params: 2n,
-                param_bounds: variant('none', null),
-                fixed_params: variant('none', null),
+                param_bounds: none,
+                fixed_params: none,
             }),
             x,
             y,
@@ -228,16 +228,16 @@ describeEast("Scipy platform functions", (test) => {
         );
 
         const config = $.let({
-            max_iter: variant('some', 5000n),
-            initial_guess: variant('some', new Float64Array([1.0, 1.0])),  // Initial guess for [a, b]
+            max_iter: some(5000n),
+            initial_guess: some(new Float64Array([1.0, 1.0])),  // Initial guess for [a, b]
         });
 
         const result = $.let(Scipy.curveFit(
             variant('custom', {
                 fn: customFn,
                 n_params: 2n,  // Only fitting a and b
-                param_bounds: variant('none', null),
-                fixed_params: variant('some', new Float64Array([3.0])),  // c = 3.0 is fixed
+                param_bounds: none,
+                fixed_params: some(new Float64Array([3.0])),  // c = 3.0 is fixed
             }),
             x,
             y,
@@ -268,19 +268,19 @@ describeEast("Scipy platform functions", (test) => {
         });
 
         const config = $.let({
-            maxfun: variant('none', null),  // Use default (1e7) - algorithm needs ~2000 evals
-            maxiter: variant('some', 500n),
-            initial_temp: variant('none', null),
-            restart_temp_ratio: variant('none', null),
-            visit: variant('none', null),
-            accept: variant('none', null),
-            seed: variant('some', 42n),
-            no_local_search: variant('none', null),
+            maxfun: none,  // Use default (1e7) - algorithm needs ~2000 evals
+            maxiter: some(500n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(42n),
+            no_local_search: none,
         });
 
         const result = $.let(Scipy.optimizeDualAnnealing(
             objective,
-            variant('none', null),  // No initial guess
+            none,  // No initial guess
             bounds,
             config
         ));
@@ -304,19 +304,19 @@ describeEast("Scipy platform functions", (test) => {
         });
 
         const config = $.let({
-            maxfun: variant('none', null),  // Use default - no_local_search needs fewer evals
-            maxiter: variant('some', 200n),
-            initial_temp: variant('none', null),
-            restart_temp_ratio: variant('none', null),
-            visit: variant('none', null),
-            accept: variant('none', null),
-            seed: variant('some', 123n),
-            no_local_search: variant('some', true),  // Faster without local search
+            maxfun: none,  // Use default - no_local_search needs fewer evals
+            maxiter: some(200n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(123n),
+            no_local_search: some(true),  // Faster without local search
         });
 
         const result = $.let(Scipy.optimizeDualAnnealing(
             objective,
-            variant('some', x0),  // With initial guess
+            some(x0),  // With initial guess
             bounds,
             config
         ));
@@ -330,12 +330,12 @@ describeEast("Scipy platform functions", (test) => {
         const data = $.let(new Float64Array([1, 2, 2, 3, 3, 3, 4, 4, 5, 5]));
 
         const config = $.let({
-            bins: variant('none', null),
-            bin_method: variant('none', null),
-            range_min: variant('none', null),
-            range_max: variant('none', null),
-            density: variant('none', null),
-            weights: variant('none', null),
+            bins: none,
+            bin_method: none,
+            range_min: none,
+            range_max: none,
+            density: none,
+            weights: none,
         });
 
         const result = $.let(Scipy.histogram(data, config));
@@ -352,12 +352,12 @@ describeEast("Scipy platform functions", (test) => {
         const data = $.let(new Float64Array([1, 2, 2, 3, 3, 3, 4, 4, 5, 5]));
 
         const config = $.let({
-            bins: variant('none', null),
-            bin_method: variant('none', null),
-            range_min: variant('none', null),
-            range_max: variant('none', null),
-            density: variant('some', true),
-            weights: variant('none', null),
+            bins: none,
+            bin_method: none,
+            range_min: none,
+            range_max: none,
+            density: some(true),
+            weights: none,
         });
 
         const result = $.let(Scipy.histogram(data, config));
@@ -370,12 +370,12 @@ describeEast("Scipy platform functions", (test) => {
         const data = $.let(new Float64Array([1, 2, 2, 3, 3, 3, 4, 4, 5, 5]));
 
         const config = $.let({
-            bins: variant('some', 3n),
-            bin_method: variant('none', null),
-            range_min: variant('none', null),
-            range_max: variant('none', null),
-            density: variant('none', null),
-            weights: variant('none', null),
+            bins: some(3n),
+            bin_method: none,
+            range_min: none,
+            range_max: none,
+            density: none,
+            weights: none,
         });
 
         const result = $.let(Scipy.histogram(data, config));
@@ -387,9 +387,9 @@ describeEast("Scipy platform functions", (test) => {
         const data = $.let(new Float64Array([1, 2, 2, 3, 3, 3, 4, 4, 5]));
 
         const config = $.let({
-            bandwidth: variant('none', null),
-            bandwidth_scalar: variant('none', null),
-            weights: variant('none', null),
+            bandwidth: none,
+            bandwidth_scalar: none,
+            weights: none,
         });
 
         const model = $.let(Scipy.kdeFit(data, config));
@@ -427,9 +427,9 @@ describeEast("Scipy platform functions", (test) => {
         const data = $.let(new Float64Array([1, 2, 2, 3, 3, 3, 4, 4, 5]));
 
         const config = $.let({
-            bandwidth: variant('none', null),
-            bandwidth_scalar: variant('some', 0.5),
-            weights: variant('none', null),
+            bandwidth: none,
+            bandwidth_scalar: some(0.5),
+            weights: none,
         });
 
         const model = $.let(Scipy.kdeFit(data, config));
@@ -497,24 +497,24 @@ describeEast("Scipy platform functions", (test) => {
         ]));
         const xq = $.let(new Float64Array([0.5, 1.5, 2.5, 3.5, 4.5]));
 
-        const lin = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("linear", null)) }), xq));
+        const lin = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: some(variant("linear", null)) }), xq));
         [0.42073549, 0.87538421, 0.52520872, -0.30784124, -0.85786338].forEach((e, i) => {
             $(Assert.less(lin.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-6)));
         });
 
-        const quad = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("quadratic", null)) }), xq));
+        const quad = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: some(variant("quadratic", null)) }), xq));
         [0.51401301, 0.98237393, 0.59481704, -0.34960642, -0.95990845].forEach((e, i) => {
             $(Assert.less(quad.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-5)));
         });
 
-        const cub = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: variant("some", variant("cubic", null)) }), xq));
+        const cub = $.let(Scipy.interpolate1dPredict(Scipy.interpolate1dFit(ix, iy, { kind: some(variant("cubic", null)) }), xq));
         [0.50123033, 0.9883005, 0.59666684, -0.34443418, -0.99522063].forEach((e, i) => {
             $(Assert.less(cub.get(BigInt(i)).subtract(East.value(e)).abs(), East.value(1e-5)));
         });
     });
 
     test("hardened: curve_fit recovers exact parameters across all curve families and active bounds", $ => {
-        const cfg = $.let({ max_iter: variant("some", 5000n), initial_guess: variant("none", null) });
+        const cfg = $.let({ max_iter: some(5000n), initial_guess: none });
         const xs = [0, 1, 2, 3, 4, 5, 6];
         const x = $.let(new Float64Array(xs));
 
@@ -576,12 +576,12 @@ describeEast("Scipy platform functions", (test) => {
             variant("custom", {
                 fn: customLin,
                 n_params: 2n,
-                param_bounds: variant("some", { lower: new Float64Array([0.0, 0.0]), upper: new Float64Array([10.0, 2.0]) }),
-                fixed_params: variant("none", null),
+                param_bounds: some({ lower: new Float64Array([0.0, 0.0]), upper: new Float64Array([10.0, 2.0]) }),
+                fixed_params: none,
             }),
             x,
             new Float64Array(xs.map(v => 1.0 + 3.0 * v)),
-            { max_iter: variant("some", 5000n), initial_guess: variant("some", new Float64Array([1.0, 1.0])) },
+            { max_iter: some(5000n), initial_guess: some(new Float64Array([1.0, 1.0])) },
         ));
         $(Assert.equal(rBnd.success, true));
         $(Assert.lessEqual(rBnd.params.get(1n), East.value(2.0001)));
@@ -607,9 +607,9 @@ describeEast("Scipy platform functions", (test) => {
         ];
         for (const m of methods) {
             const res = $.let(Scipy.optimizeMinimize(rosenbrock, x0, {
-                method: variant("some", m),
-                max_iter: variant("some", 2000n),
-                tol: variant("some", 1e-4),
+                method: some(m),
+                max_iter: some(2000n),
+                tol: some(1e-4),
             }));
             $(Assert.equal(res.success, true));
             $(Assert.less(res.fun, East.value(1e-3)));
@@ -631,15 +631,15 @@ describeEast("Scipy platform functions", (test) => {
             lower: new Float64Array([-5.12, -5.12]),
             upper: new Float64Array([5.12, 5.12]),
         });
-        const res = $.let(Scipy.optimizeDualAnnealing(rastrigin, variant("none", null), bounds, {
-            maxfun: variant("none", null),
-            maxiter: variant("some", 500n),
-            initial_temp: variant("none", null),
-            restart_temp_ratio: variant("none", null),
-            visit: variant("none", null),
-            accept: variant("none", null),
-            seed: variant("some", 42n),
-            no_local_search: variant("none", null),
+        const res = $.let(Scipy.optimizeDualAnnealing(rastrigin, none, bounds, {
+            maxfun: none,
+            maxiter: some(500n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(42n),
+            no_local_search: none,
         }));
         $(Assert.equal(res.success, true));
         $(Assert.less(res.fun, East.value(1e-2)));
@@ -689,12 +689,12 @@ describeEast("Scipy platform functions", (test) => {
 
         // Density mode: sum(counts[i] * (edges[i+1] - edges[i])) == 1.0
         const hDens = $.let(Scipy.histogram(data, {
-            bins: variant("some", 5n),
-            bin_method: variant("none", null),
-            range_min: variant("some", 0.0),
-            range_max: variant("some", 10.0),
-            density: variant("some", true),
-            weights: variant("none", null),
+            bins: some(5n),
+            bin_method: none,
+            range_min: some(0.0),
+            range_max: some(10.0),
+            density: some(true),
+            weights: none,
         }));
         $(Assert.equal(hDens.counts.length(), 5n));
         $(Assert.equal(hDens.bin_edges.length(), 6n));
@@ -708,12 +708,12 @@ describeEast("Scipy platform functions", (test) => {
         // All 7 automatic bin_method variants
         for (const bm of ["auto", "fd", "sturges", "scott", "rice", "sqrt", "doane"] as const) {
             const h = $.let(Scipy.histogram(data, {
-                bins: variant("none", null),
-                bin_method: variant("some", variant(bm, null)),
-                range_min: variant("none", null),
-                range_max: variant("none", null),
-                density: variant("some", false),
-                weights: variant("none", null),
+                bins: none,
+                bin_method: some(variant(bm, null)),
+                range_min: none,
+                range_max: none,
+                density: some(false),
+                weights: none,
             }));
             $(Assert.greater(h.counts.length(), 0n));
             $(Assert.equal(h.bin_edges.length(), h.counts.length().add(1n)));
@@ -727,12 +727,12 @@ describeEast("Scipy platform functions", (test) => {
         // Weighted histogram
         const w = $.let(new Float64Array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]));
         const hW = $.let(Scipy.histogram(data, {
-            bins: variant("some", 2n),
-            bin_method: variant("none", null),
-            range_min: variant("some", 0.0),
-            range_max: variant("some", 10.0),
-            density: variant("some", false),
-            weights: variant("some", w),
+            bins: some(2n),
+            bin_method: none,
+            range_min: some(0.0),
+            range_max: some(10.0),
+            density: some(false),
+            weights: some(w),
         }));
         // Values in [0, 5): first 10 have w=1, next 6 (3.1..4.9) have w=2 => 22; [5, 10]: 4*2 = 8
         $(Assert.less(hW.counts.get(0n).subtract(22.0).abs(), East.value(1e-9)));
@@ -740,31 +740,31 @@ describeEast("Scipy platform functions", (test) => {
 
         // Automatic bin_method + weights is rejected by numpy/east-c
         $(Assert.throws(Scipy.histogram(data, {
-            bins: variant("none", null),
-            bin_method: variant("some", variant("auto", null)),
-            range_min: variant("none", null),
-            range_max: variant("none", null),
-            density: variant("some", false),
-            weights: variant("some", w),
+            bins: none,
+            bin_method: some(variant("auto", null)),
+            range_min: none,
+            range_max: none,
+            density: some(false),
+            weights: some(w),
         }), /weight|estimator|bins|method/i));
     });
 
     test("hardened: KDE bandwidth rules (scott, silverman, scalar) and weighted peak shift", $ => {
         const data = $.let(new Float64Array([0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 3.0, 3.2, 3.4, 3.6]));
         const kScott = $.let(Scipy.kdeFit(data, {
-            bandwidth: variant("some", variant("scott", null)),
-            bandwidth_scalar: variant("none", null),
-            weights: variant("none", null),
+            bandwidth: some(variant("scott", null)),
+            bandwidth_scalar: none,
+            weights: none,
         }));
         const kSilv = $.let(Scipy.kdeFit(data, {
-            bandwidth: variant("some", variant("silverman", null)),
-            bandwidth_scalar: variant("none", null),
-            weights: variant("none", null),
+            bandwidth: some(variant("silverman", null)),
+            bandwidth_scalar: none,
+            weights: none,
         }));
         const kScal = $.let(Scipy.kdeFit(data, {
-            bandwidth: variant("none", null),
-            bandwidth_scalar: variant("some", 0.5),
-            weights: variant("none", null),
+            bandwidth: none,
+            bandwidth_scalar: some(0.5),
+            weights: none,
         }));
         // Exact scott / silverman bandwidths for 1D n=10: n^(-1/5) vs (n*3/4)^(-1/5)
         const expectedScott = Math.pow(10, -0.2);
@@ -775,9 +775,9 @@ describeEast("Scipy platform functions", (test) => {
 
         // Heavy weights on the right cluster shift density peak from ~0.5 to ~3.3
         const kW = $.let(Scipy.kdeFit(data, {
-            bandwidth: variant("none", null),
-            bandwidth_scalar: variant("some", 0.4),
-            weights: variant("some", new Float64Array([1, 1, 1, 1, 1, 1, 20, 20, 20, 20])),
+            bandwidth: none,
+            bandwidth_scalar: some(0.4),
+            weights: some(new Float64Array([1, 1, 1, 1, 1, 1, 20, 20, 20, 20])),
         }));
         const ev = $.let(Scipy.kdeEvaluate(kW, new Float64Array([0.5, 3.3])));
         $(Assert.greater(ev.get(1n), ev.get(0n).multiply(3.0)));
@@ -799,7 +799,7 @@ describeEast("Scipy platform functions", (test) => {
         // Unsorted non-uniform knots for y = 2*x + 1 + extrapolation beyond [0, 5]
         const ux = $.let(new Float64Array([5.0, 0.0, 2.5, 1.0, 3.2]));
         const uy = $.let(new Float64Array([11.0, 1.0, 6.0, 3.0, 7.4]));
-        const linM = $.let(Scipy.interpolate1dFit(ux, uy, { kind: variant("some", variant("linear", null)) }));
+        const linM = $.let(Scipy.interpolate1dFit(ux, uy, { kind: some(variant("linear", null)) }));
         const ext = $.let(Scipy.interpolate1dPredict(linM, new Float64Array([-2.0, 1.5, 7.0])));
         $(Assert.less(ext.get(0n).subtract(-3.0).abs(), East.value(1e-6)));
         $(Assert.less(ext.get(1n).subtract(4.0).abs(), East.value(1e-6)));
@@ -809,7 +809,7 @@ describeEast("Scipy platform functions", (test) => {
         $(Assert.throws(Scipy.interpolate1dFit(
             new Float64Array([0.0, 1.0, 1.0, 2.0]),
             new Float64Array([0.0, 1.0, 2.0, 4.0]),
-            { kind: variant("some", variant("cubic", null)) },
+            { kind: some(variant("cubic", null)) },
         ), /duplicate|distinct|strictly|unique|singular|knot/i));
     });
 
@@ -826,7 +826,7 @@ describeEast("Scipy platform functions", (test) => {
         const res = $.let(Scipy.optimizeMinimizeQuadratic(
             x0,
             { A, b, c: 5.0 },
-            { method: variant("some", variant("l_bfgs_b", null)), max_iter: variant("some", 200n), tol: variant("some", 1e-8) },
+            { method: some(variant("l_bfgs_b", null)), max_iter: some(200n), tol: some(1e-8) },
         ));
         $(Assert.equal(res.success, true));
         $(Assert.less(res.x.get(0n).subtract(1.0).abs(), East.value(1e-5)));
@@ -846,18 +846,18 @@ describeEast("Scipy platform functions", (test) => {
         });
         for (const m of ["l_bfgs_b", "bfgs", "cg", "nelder_mead"] as const) {
             const nc = $.let(Scipy.optimizeMinimize(rosen, new Float64Array([-1.2, 1.0]), {
-                method: variant("some", variant(m, null)),
-                max_iter: variant("some", 1n),
-                tol: variant("some", 1e-10),
+                method: some(variant(m, null)),
+                max_iter: some(1n),
+                tol: some(1e-10),
             }));
             $(Assert.equal(nc.success, false));
         }
 
         // Empty x0 throws on both runners
         $(Assert.throws(Scipy.optimizeMinimize(rosen, new Float64Array([]), {
-            method: variant("some", variant("l_bfgs_b", null)),
-            max_iter: variant("some", 10n),
-            tol: variant("some", 1e-6),
+            method: some(variant("l_bfgs_b", null)),
+            max_iter: some(10n),
+            tol: some(1e-6),
         }), /x0|empty/i));
 
         // Closure failure propagates out of optimizeMinimize
@@ -866,9 +866,9 @@ describeEast("Scipy platform functions", (test) => {
             return $.return(0.0);
         });
         $(Assert.throws(Scipy.optimizeMinimize(boomObj, new Float64Array([1.0]), {
-            method: variant("some", variant("l_bfgs_b", null)),
-            max_iter: variant("some", 20n),
-            tol: variant("some", 1e-6),
+            method: some(variant("l_bfgs_b", null)),
+            max_iter: some(20n),
+            tol: some(1e-6),
         }), /scipy_min_boom/));
 
         // curve_fit with max_iter=1 on nonlinear logistic reports success=false
@@ -876,8 +876,8 @@ describeEast("Scipy platform functions", (test) => {
         const x = $.let(new Float64Array(xs));
         const yLog = $.let(new Float64Array(xs.map(v => 10.0 / (1.0 + Math.exp(-1.2 * (v - 3.0))))));
         const cfNc = $.let(Scipy.curveFit(variant("logistic", null), x, yLog, {
-            max_iter: variant("some", 1n),
-            initial_guess: variant("some", new Float64Array([1.0, 0.1, 0.0])),
+            max_iter: some(1n),
+            initial_guess: some(new Float64Array([1.0, 0.1, 0.0])),
         }));
         $(Assert.equal(cfNc.success, false));
 
@@ -896,12 +896,12 @@ describeEast("Scipy platform functions", (test) => {
             variant("custom", {
                 fn: boundedFn,
                 n_params: 2n,
-                param_bounds: variant("some", { lower: new Float64Array([0.0, 0.5]), upper: new Float64Array([5.0, 2.0]) }),
-                fixed_params: variant("some", new Float64Array([4.0])),
+                param_bounds: some({ lower: new Float64Array([0.0, 0.5]), upper: new Float64Array([5.0, 2.0]) }),
+                fixed_params: some(new Float64Array([4.0])),
             }),
             x,
             yFixed,
-            { max_iter: variant("some", 5000n), initial_guess: variant("some", new Float64Array([1.0, 1.0])) },
+            { max_iter: some(5000n), initial_guess: some(new Float64Array([1.0, 1.0])) },
         ));
         $(Assert.equal(cfFixed.success, true));
         $(Assert.less(cfFixed.params.get(0n).subtract(1.5).abs(), East.value(1e-3)));
@@ -916,12 +916,12 @@ describeEast("Scipy platform functions", (test) => {
             variant("custom", {
                 fn: boomCurve,
                 n_params: 1n,
-                param_bounds: variant("none", null),
-                fixed_params: variant("none", null),
+                param_bounds: none,
+                fixed_params: none,
             }),
             x,
             yFixed,
-            { max_iter: variant("some", 100n), initial_guess: variant("some", new Float64Array([1.0])) },
+            { max_iter: some(100n), initial_guess: some(new Float64Array([1.0])) },
         ), /scipy_curve_boom/));
     });
 
@@ -939,15 +939,15 @@ describeEast("Scipy platform functions", (test) => {
             lower: new Float64Array([-4.0, -5.0]),
             upper: new Float64Array([6.0, 3.0]),
         });
-        const r1 = $.let(Scipy.optimizeDualAnnealing(shiftedRast, variant("some", new Float64Array([-3.0, 2.0])), bounds, {
-            maxfun: variant("none", null),
-            maxiter: variant("some", 400n),
-            initial_temp: variant("none", null),
-            restart_temp_ratio: variant("none", null),
-            visit: variant("none", null),
-            accept: variant("none", null),
-            seed: variant("some", 17n),
-            no_local_search: variant("none", null),
+        const r1 = $.let(Scipy.optimizeDualAnnealing(shiftedRast, some(new Float64Array([-3.0, 2.0])), bounds, {
+            maxfun: none,
+            maxiter: some(400n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(17n),
+            no_local_search: none,
         }));
         $(Assert.equal(r1.success, true));
         $(Assert.less(r1.fun, East.value(0.1)));
@@ -955,15 +955,15 @@ describeEast("Scipy platform functions", (test) => {
         $(Assert.less(r1.x.get(1n).add(2.3).abs(), East.value(0.15)));
 
         // Same seed produces identical result
-        const r2 = $.let(Scipy.optimizeDualAnnealing(shiftedRast, variant("some", new Float64Array([-3.0, 2.0])), bounds, {
-            maxfun: variant("none", null),
-            maxiter: variant("some", 400n),
-            initial_temp: variant("none", null),
-            restart_temp_ratio: variant("none", null),
-            visit: variant("none", null),
-            accept: variant("none", null),
-            seed: variant("some", 17n),
-            no_local_search: variant("none", null),
+        const r2 = $.let(Scipy.optimizeDualAnnealing(shiftedRast, some(new Float64Array([-3.0, 2.0])), bounds, {
+            maxfun: none,
+            maxiter: some(400n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: none,
+            accept: none,
+            seed: some(17n),
+            no_local_search: none,
         }));
         $(Assert.equal(r1.fun, r2.fun));
 
@@ -975,15 +975,15 @@ describeEast("Scipy platform functions", (test) => {
             const ripple = $.let(East.value(0.3).multiply(East.value(1.0).subtract(d0.multiply(3.0).cos())));
             return $.return(bowl.add(ripple));
         });
-        const rVisit = $.let(Scipy.optimizeDualAnnealing(shiftedBowl, variant("some", new Float64Array([-2.5, 2.0])), bounds, {
-            maxfun: variant("none", null),
-            maxiter: variant("some", 200n),
-            initial_temp: variant("none", null),
-            restart_temp_ratio: variant("none", null),
-            visit: variant("some", 1.35),
-            accept: variant("none", null),
-            seed: variant("some", 19n),
-            no_local_search: variant("none", null),
+        const rVisit = $.let(Scipy.optimizeDualAnnealing(shiftedBowl, some(new Float64Array([-2.5, 2.0])), bounds, {
+            maxfun: none,
+            maxiter: some(200n),
+            initial_temp: none,
+            restart_temp_ratio: none,
+            visit: some(1.35),
+            accept: none,
+            seed: some(19n),
+            no_local_search: none,
         }));
         $(Assert.equal(rVisit.success, true));
         $(Assert.less(rVisit.fun, East.value(1e-3)));
@@ -998,17 +998,17 @@ describeEast("Scipy platform functions", (test) => {
         });
         const rCap = $.let(Scipy.optimizeDualAnnealing(
             quadFix,
-            variant("none", null),
+            none,
             { lower: new Float64Array([-3.0, -3.0]), upper: new Float64Array([3.0, 3.0]) },
             {
-                maxfun: variant("some", 50n),
-                maxiter: variant("some", 500n),
-                initial_temp: variant("none", null),
-                restart_temp_ratio: variant("none", null),
-                visit: variant("none", null),
-                accept: variant("none", null),
-                seed: variant("some", 9n),
-                no_local_search: variant("some", true),
+                maxfun: some(50n),
+                maxiter: some(500n),
+                initial_temp: none,
+                restart_temp_ratio: none,
+                visit: none,
+                accept: none,
+                seed: some(9n),
+                no_local_search: some(true),
             },
         ));
         $(Assert.lessEqual(rCap.nfev, 80n));
@@ -1016,17 +1016,17 @@ describeEast("Scipy platform functions", (test) => {
         // Degenerate bounds (lower == upper) are rejected consistently on both SciPy and east-c
         $(Assert.throws(Scipy.optimizeDualAnnealing(
             quadFix,
-            variant("none", null),
+            none,
             { lower: new Float64Array([-3.0, 1.5]), upper: new Float64Array([3.0, 1.5]) },
             {
-                maxfun: variant("some", 50n),
-                maxiter: variant("some", 50n),
-                initial_temp: variant("none", null),
-                restart_temp_ratio: variant("none", null),
-                visit: variant("none", null),
-                accept: variant("none", null),
-                seed: variant("some", 9n),
-                no_local_search: variant("some", true),
+                maxfun: some(50n),
+                maxiter: some(50n),
+                initial_temp: none,
+                restart_temp_ratio: none,
+                visit: none,
+                accept: none,
+                seed: some(9n),
+                no_local_search: some(true),
             },
         ), /bounds|min < max|lower < upper/i));
     });
