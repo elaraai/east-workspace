@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from "@elaraai/east";
+import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from "@elaraai/east";
 import { FileSystem, Json } from "@elaraai/east-node-std";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,4 +130,28 @@ export const jsonReadTimestamps = example({
         new Date("2022-06-29T13:43:00.123Z"),
         new Date("2022-06-29T13:43:00.500Z"),
     ],
+});
+
+export const jsonValueText = example({
+    keywords: ["json", "Json", "valueText", "parse", "strict", "pointer", "memory", "string", "object"],
+    description: "Read one whole typed value from an in-memory JSON string under the strict East contract",
+    fn: East.asyncFunction([], IntegerType, ($) => {
+        const MetaType = StructType({ count: IntegerType, label: OptionType(StringType) });
+        const meta = $.let(Json.valueText(MetaType, '{"data":[1,2],"meta":{"count":"42","label":"ok"}}', "/meta"));
+        return meta.count;
+    }),
+    inputs: [],
+    returns: 42n,
+});
+
+export const jsonSchema = example({
+    keywords: ["json", "Json", "schema", "JSON Schema", "contract", "draft", "2020-12"],
+    description: "Emit the canonical East JSON Schema for a type on any runtime",
+    fn: East.asyncFunction([], BooleanType, ($) => {
+        const RowType = StructType({ id: IntegerType, name: StringType });
+        const doc = $.let(Json.schema(RowType, "2020-12"));
+        return doc.contains('"x-east-type":"Integer"').and(($) => doc.contains('"additionalProperties":false'));
+    }),
+    inputs: [],
+    returns: true,
 });

@@ -1,11 +1,11 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1550,
+    "totalEntries": 1552,
     "totalFiles": 276,
     "packages": {
       "east": 609,
-      "east-node-std": 60,
+      "east-node-std": 62,
       "east-node-io": 63,
       "east-py-datascience": 79,
       "east-ui": 323,
@@ -23817,7 +23817,7 @@
         "file"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -23864,7 +23864,7 @@
         "stream"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -23910,7 +23910,7 @@
         "skip"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -23952,7 +23952,7 @@
         "string"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -23996,7 +23996,7 @@
         "stream"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -24045,7 +24045,7 @@
         "missing"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -24095,7 +24095,7 @@
         "microseconds"
       ],
       "imports": [
-        "import { East, ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
         "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
         "import { tmpdir } from \"node:os\";",
         "import { join } from \"node:path\";"
@@ -24120,6 +24120,89 @@
         "json_more",
         "json_next",
         "json_open_text"
+      ]
+    },
+    {
+      "id": "east-node-std:json.examples.ts:jsonValueText",
+      "skill": "east-node-std",
+      "package": "east-node-std",
+      "file": "east-node/packages/east-node-std/test/json.examples.ts",
+      "suite": "",
+      "test": "Read one whole typed value from an in-memory JSON string under the strict East contract",
+      "keywords": [
+        "json",
+        "Json",
+        "valueText",
+        "parse",
+        "strict",
+        "pointer",
+        "memory",
+        "string",
+        "object"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
+        "import { tmpdir } from \"node:os\";",
+        "import { join } from \"node:path\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"AsyncFunction\",\"value\":{\"type\":{\"type\":\"AsyncFunction\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Integer\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":[{\"name\":\"count\",\"type\":{\"type\":\"Integer\",\"value\":null}},{\"name\":\"label\",\"type\":{\"type\":\"Variant\",\"value\":[{\"name\":\"none\",\"type\":{\"type\":\"Null\",\"value\":null}},{\"name\":\"some\",\"type\":{\"type\":\"String\",\"value\":null}}]}}]},\"loc_id\":\"0\",\"name\":\"meta\",\"mutable\":true,\"captured\":false}},\"value\":{\"type\":\"Platform\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"4#variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"json_value_text\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":{\"$ref\":\"5#variable/Variable/type/Struct\"}}],\"arguments\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"{\\\"data\\\":[1,2],\\\"meta\\\":{\\\"count\\\":\\\"42\\\",\\\"label\\\":\\\"ok\\\"}}\"}}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"/meta\"}}}],\"async\":false,\"optional\":false}}}},{\"type\":\"GetField\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"field\":\"count\",\"struct\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Struct\",\"value\":{\"$ref\":\"6#0/Let/variable/Variable/type/Struct\"}},\"loc_id\":\"0\",\"name\":\"meta\",\"mutable\":true,\"captured\":false}}}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, IntegerType, StringType, StructType, OptionType } from \"@elaraai/east\";\nimport { json_value_text } from \"@elaraai/east-node-std\";\n\nexport const jsonValueText = East.asyncFunction([], IntegerType, ($) => {\n  const meta = $.let(\n    json_value_text(\n      [StructType({ count: IntegerType, label: OptionType(StringType) })],\n      \"{\\\"data\\\":[1,2],\\\"meta\\\":{\\\"count\\\":\\\"42\\\",\\\"label\\\":\\\"ok\\\"}}\",\n      \"/meta\",\n    ),\n  );\n  return meta.count;\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, IntegerType, StringType, StructType, OptionType\nfrom east_py_std import json_value_text\n\n@East.asyncFunction([], IntegerType)\ndef jsonValueText(b):\n    meta = b.let(\n        json_value_text(\n            StructType([('count', IntegerType), ('label', OptionType(StringType))]),\n            '{\"data\":[1,2],\"meta\":{\"count\":\"42\",\"label\":\"ok\"}}',\n            '/meta',\n        ),\n    )\n    return meta.count\n",
+      "signature": {
+        "inputs": [],
+        "output": "IntegerType",
+        "async": true
+      },
+      "inputs": "[]",
+      "returns": "\"42\"",
+      "builtins": [
+        "json_value_text"
+      ]
+    },
+    {
+      "id": "east-node-std:json.examples.ts:jsonSchema",
+      "skill": "east-node-std",
+      "package": "east-node-std",
+      "file": "east-node/packages/east-node-std/test/json.examples.ts",
+      "suite": "",
+      "test": "Emit the canonical East JSON Schema for a type on any runtime",
+      "keywords": [
+        "json",
+        "Json",
+        "schema",
+        "JSON Schema",
+        "contract",
+        "draft",
+        "2020-12"
+      ],
+      "imports": [
+        "import { East, ArrayType, BooleanType, DateTimeType, IntegerType, OptionType, StringType, StructType, example } from \"@elaraai/east\";",
+        "import { FileSystem, Json } from \"@elaraai/east-node-std\";",
+        "import { tmpdir } from \"node:os\";",
+        "import { join } from \"node:path\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"AsyncFunction\",\"value\":{\"type\":{\"type\":\"AsyncFunction\",\"value\":{\"inputs\":[],\"output\":{\"type\":\"Boolean\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[],\"body\":{\"type\":\"Block\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"statements\":[{\"type\":\"Let\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"variable\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"doc\",\"mutable\":true,\"captured\":false}},\"value\":{\"type\":\"Platform\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"json_schema\",\"type_parameters\":[{\"type\":\"Struct\",\"value\":[{\"name\":\"id\",\"type\":{\"type\":\"Integer\",\"value\":null}},{\"name\":\"name\",\"type\":{\"type\":\"String\",\"value\":null}}]}],\"arguments\":[{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"2020-12\"}}}],\"async\":false,\"optional\":false}}}},{\"type\":\"IfElse\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"ifs\":[{\"predicate\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"StringContains\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"doc\",\"mutable\":true,\"captured\":false}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"\\\"x-east-type\\\":\\\"Integer\\\"\"}}}]}},\"body\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"StringContains\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"doc\",\"mutable\":true,\"captured\":false}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"String\",\"value\":\"\\\"additionalProperties\\\":false\"}}}]}}}],\"else_body\":{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Boolean\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Boolean\",\"value\":false}}}}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, BooleanType, IntegerType, StringType, StructType } from \"@elaraai/east\";\nimport { json_schema } from \"@elaraai/east-node-std\";\n\nexport const jsonSchema = East.asyncFunction([], BooleanType, ($) => {\n  const doc = $.let(json_schema([StructType({ id: IntegerType, name: StringType })], \"2020-12\"));\n  return doc.contains(\"\\\"x-east-type\\\":\\\"Integer\\\"\").ifElse(\n    ($) => doc.contains(\"\\\"additionalProperties\\\":false\"),\n    ($) => false,\n  );\n});\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, BooleanType, IntegerType, StringType, StructType\nfrom east_py_std import json_schema\n\n@East.asyncFunction([], BooleanType)\ndef jsonSchema(b):\n    doc = b.let(json_schema(StructType([('id', IntegerType), ('name', StringType)]), '2020-12'))\n    return East.if_else(\n        East.String.contains(doc, '\"x-east-type\":\"Integer\"'),\n        East.String.contains(doc, '\"additionalProperties\":false'),\n        False,\n    )\n",
+      "signature": {
+        "inputs": [],
+        "output": "BooleanType",
+        "async": true
+      },
+      "inputs": "[]",
+      "returns": "true",
+      "builtins": [
+        "StringContains",
+        "json_schema"
       ]
     },
     {

@@ -74,7 +74,9 @@ from east_py_std.json import (
     json_next,
     json_open,
     json_open_text,
+    json_schema,
     json_value,
+    json_value_text,
 )
 from east_py_std.path import (
     path_basename,
@@ -192,6 +194,8 @@ __all__ = [
     "json_more",
     "json_next",
     "json_value",
+    "json_value_text",
+    "json_schema",
     "json_close",
     # ---------- path ----------
     "path_join",

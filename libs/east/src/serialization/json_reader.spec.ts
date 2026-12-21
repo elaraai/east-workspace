@@ -142,6 +142,13 @@ describe("JsonReader / AsyncJsonReader / decodeJsonElementsFor / decodeJsonValue
     );
   });
 
+  test("what follows a whole document is named with the byte it starts at, however the bytes arrive", async () => {
+    const doc = enc.encode(' "é"\n  true ');
+    const message = "expected end of document, got a boolean at byte 8";
+    await assert.rejects(async () => decodeJsonValueFor(StringType)([doc]), { name: "JsonReadError", message });
+    await assert.rejects(async () => decodeJsonValueFor(StringType)(asyncOneByteChunks(doc)), { name: "JsonReadError", message });
+  });
+
   test("rejects split invalid UTF-8 sequence 0xC2 'a' 0x80 (value, object key, and skipped string)", async () => {
     // ["\xc2a\x80"]
     const badVal = new Uint8Array([0x5b, 0x22, 0xc2, 0x61, 0x80, 0x22, 0x5d]);

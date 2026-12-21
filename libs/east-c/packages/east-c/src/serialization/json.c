@@ -32,6 +32,7 @@
 #include "east/types.h"
 #include "east/values.h"
 #include "hex_digit.h"
+#include "json_internal.h"
 #include "nesting.h"
 #include "value_kind.h"
 
@@ -43,151 +44,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ================================================================== */
-/*  String builder helper                                              */
-/* ================================================================== */
-
-/* Text built a piece at a time. A growth that cannot be had fails the
- * builder: from then on nothing is written, and strbuf_finish hands back
- * NULL rather than text with a piece missing. A failed builder holds no room
- * (cap and len 0), so every append finds none and writes nothing. */
-typedef struct {
-    char *data;
-    size_t len;
-    size_t cap;
-    bool failed;
-} StrBuf;
-
-static StrBuf strbuf_new(size_t initial_cap)
-{
-    StrBuf sb = {NULL, 0, 0, false};
-    size_t want = initial_cap > 0 ? initial_cap : 256;
-    sb.data = malloc(want);
-    if (!sb.data) {
-        sb.failed = true;
-        return sb;
-    }
-    sb.cap = want;
-    sb.data[0] = '\0';
-    return sb;
-}
-
-static void strbuf_fail(StrBuf *sb)
-{
-    sb->failed = true;
-    sb->len = 0;
-    sb->cap = 0;
-}
-
-/* Room for `needed` more bytes and the terminator, growing through east_grow;
- * false, the builder failed, when it cannot be had. */
-static bool strbuf_grow(StrBuf *sb, size_t needed)
-{
-    size_t required;
-    if (sb->failed || !east_size_add(sb->len, needed, &required) ||
-        !east_size_add(required, 1, &required)) {
-        strbuf_fail(sb);
-        return false;
-    }
-    void *grown = sb->data;
-    size_t cap = sb->cap;
-    if (!east_grow(&grown, &cap, required, 1)) {
-        strbuf_fail(sb);
-        return false;
-    }
-    sb->data = grown;
-    sb->cap = cap;
-    return true;
-}
-
-/* Whether `needed` more bytes fit with the terminator. len < cap whenever cap
- * is not 0, and both are 0 once failed, so the subtraction never wraps. */
-static inline bool strbuf_room(StrBuf *sb, size_t needed)
-{
-    return needed < sb->cap - sb->len || strbuf_grow(sb, needed);
-}
-
-static void strbuf_append(StrBuf *sb, const char *str, size_t len)
-{
-    if (len == 0 || !strbuf_room(sb, len)) return;
-    memcpy(sb->data + sb->len, str, len);
-    sb->len += len;
-    sb->data[sb->len] = '\0';
-}
-
-static void strbuf_append_str(StrBuf *sb, const char *str)
-{
-    strbuf_append(sb, str, strlen(str));
-}
-
-static void strbuf_append_char(StrBuf *sb, char c)
-{
-    if (!strbuf_room(sb, 1)) return;
-    sb->data[sb->len++] = c;
-    sb->data[sb->len] = '\0';
-}
-
-/* The text built, which the caller owns — or NULL, the buffer freed, when the
- * builder failed. */
-static char *strbuf_finish(StrBuf *sb)
-{
-    if (sb->failed) {
-        free(sb->data);
-        sb->data = NULL;
-        return NULL;
-    }
-    return sb->data;
-}
-
-/* ================================================================== */
-/*  JSON string escaping                                               */
-/* ================================================================== */
-
-/* `str` as a JSON string. A run of bytes that need no escape is copied in
- * one append. */
-static void strbuf_append_json_string(StrBuf *sb, const char *str, size_t len)
-{
-    strbuf_append_char(sb, '"');
-    size_t run = 0; /* where the bytes not yet written start */
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)str[i];
-        if (c >= 0x20 && c != '"' && c != '\\') continue;
-        strbuf_append(sb, str + run, i - run);
-        run = i + 1;
-        switch (c) {
-        case '"':
-            strbuf_append_str(sb, "\\\"");
-            break;
-        case '\\':
-            strbuf_append_str(sb, "\\\\");
-            break;
-        case '\b':
-            strbuf_append_str(sb, "\\b");
-            break;
-        case '\f':
-            strbuf_append_str(sb, "\\f");
-            break;
-        case '\n':
-            strbuf_append_str(sb, "\\n");
-            break;
-        case '\r':
-            strbuf_append_str(sb, "\\r");
-            break;
-        case '\t':
-            strbuf_append_str(sb, "\\t");
-            break;
-        default: {
-            char esc[8];
-            snprintf(esc, sizeof(esc), "\\u%04x", c);
-            strbuf_append_str(sb, esc);
-            break;
-        }
-        }
-    }
-    strbuf_append(sb, str + run, len - run);
-    strbuf_append_char(sb, '"');
-}
 
 /* ================================================================== */
 /*  Calendar validity                                                  */
@@ -366,47 +222,6 @@ static bool east_json_integer_form(const char *s, size_t len)
         if (s[k] < '0' || s[k] > '9') return false;
     }
     return true;
-}
-
-/* ================================================================== */
-/*  Option: the one type-directed choice of form                       */
-/* ================================================================== */
-
-/* Whether `type` is the exact Option shape — Variant { none: Null, some: T }.
- * Cases are sorted, so none is at 0 and some at 1; a `none` carrying anything
- * but Null could not be written as a bare null, so its type is checked too. */
-static bool json_is_option_type(const EastType *type)
-{
-    if (!type || type->kind != EAST_TYPE_VARIANT || type->data.variant.num_cases != 2) return false;
-    const EastTypeField *cases = type->data.variant.cases;
-    return strcmp(cases[0].name, "none") == 0 && cases[0].type &&
-           cases[0].type->kind == EAST_TYPE_NULL && strcmp(cases[1].name, "some") == 0;
-}
-
-/* The payload type of an Option that East JSON encodes flat — null for none,
- * the payload's own encoding for some — or NULL when `type` is not an Option
- * or its payload can itself encode as null: Null, or another Option, looking
- * through Recursive. The one rule every runtime applies, with no option, mode
- * or policy: the encoder, both whole-document decoders and the strict reader
- * below (python's codec and reader too), and the schema pair in TypeScript
- * and python. Only Option<Null> and Option<Option<T>> keep the tagged Variant
- * form, which is what keeps some(none) distinct from none. */
-static EastType *json_flat_option_payload(EastType *type)
-{
-    if (!json_is_option_type(type)) return NULL;
-    EastType *payload = type->data.variant.cases[1].type;
-    /* Look through Recursive to the type actually encoded there. A wrapper's
-     * back-references ARE the wrapper in this representation, so a bounded
-     * walk enters every scope once, and a type that only refers to itself —
-     * one with no values — cannot loop. */
-    EastType *inner = payload;
-    for (int hops = 0; inner && inner->kind == EAST_TYPE_RECURSIVE && hops < 64; hops++) {
-        /* A wrapper not yet closed encodes as null: nothing to be flat over. */
-        if (!inner->data.recursive.node) return NULL;
-        inner = inner->data.recursive.node;
-    }
-    if (!inner || inner->kind == EAST_TYPE_NULL || json_is_option_type(inner)) return NULL;
-    return payload;
 }
 
 /* ================================================================== */
@@ -3438,9 +3253,10 @@ struct EastJsonReader {
     JrSegment *path; /* segment stack, for RFC 6901 error pointers */
     size_t path_len;
     size_t path_cap;
-    size_t index;   /* index within the array being iterated */
-    bool started;   /* iteration has begun, so a separator is due */
-    char container; /* '[', '{', or 0 once exhausted */
+    char *failed_at; /* the pointer of the last failure; NULL when none is held */
+    size_t index;    /* index within the array being iterated */
+    bool started;    /* iteration has begun, so a separator is due */
+    char container;  /* '[', '{', or 0 once exhausted */
 };
 
 /* How many code points of an offending value a message quotes before an
@@ -3502,14 +3318,24 @@ static char *jr_pointer(EastJsonReader *r)
 
 /* ---- messages ---- */
 
-/* Sets *error_out to "<pointer>: <message>" (or just the message at the root)
- * and returns NULL, so a failing read is one line at the call site. The message
- * is sized to fit: it can quote a value, and a clipped quote would not be the
- * text east-node produces. */
+/* Forgets the last failure's pointer, as each read starts. */
+static void jr_begin(EastJsonReader *r)
+{
+    free(r->failed_at);
+    r->failed_at = NULL;
+}
+
+/* Sets *error_out to "<pointer>: <message>" (or just the message at the root),
+ * keeps the pointer for east_json_reader_error_pointer, and returns NULL, so a
+ * failing read is one line at the call site. The message is sized to fit: it
+ * can quote a value, and a clipped quote would not be the text east-node
+ * produces. */
 static void *jr_fail(EastJsonReader *r, char **error_out, const char *fmt, ...)
     EAST_PRINTF_FMT(3, 4);
 static void *jr_fail(EastJsonReader *r, char **error_out, const char *fmt, ...)
 {
+    free(r->failed_at);
+    r->failed_at = jr_pointer(r);
     if (!error_out) return NULL;
     va_list ap;
     va_start(ap, fmt);
@@ -3520,14 +3346,12 @@ static void *jr_fail(EastJsonReader *r, char **error_out, const char *fmt, ...)
         return NULL;
     }
 
-    char *ptr = jr_pointer(r);
-    if (ptr && ptr[0]) {
-        *error_out = east_strfmt("%s: %s", ptr, body);
+    if (r->failed_at && r->failed_at[0]) {
+        *error_out = east_strfmt("%s: %s", r->failed_at, body);
         free(body);
     } else {
         *error_out = body;
     }
-    free(ptr);
     return NULL;
 }
 
@@ -4822,9 +4646,22 @@ static bool jr_enter_index(EastJsonReader *r, const char *segment, char **error_
     }
 }
 
-EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *pointer, bool enter,
-                                      char **error_out)
+/* Gives up on a reader that could not be opened, handing its failure's pointer
+ * to *pointer_out when one is asked for. */
+static EastJsonReader *jr_open_fail(EastJsonReader *r, char **pointer_out)
 {
+    if (pointer_out) {
+        *pointer_out = r->failed_at;
+        r->failed_at = NULL;
+    }
+    east_json_reader_free(r);
+    return NULL;
+}
+
+EastJsonReader *east_json_reader_open_ex(const char *data, size_t len, const char *pointer,
+                                         bool enter, char **pointer_out, char **error_out)
+{
+    if (pointer_out) *pointer_out = NULL;
     if (error_out) *error_out = NULL;
     if (!data) return NULL;
     EastJsonReader *r = calloc(1, sizeof(EastJsonReader));
@@ -4840,8 +4677,7 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         jr_fail(r, error_out, "a JSON Pointer must be empty or start with \"/\", got %s",
                 jr_text(q));
         free(q);
-        east_json_reader_free(r);
-        return NULL;
+        return jr_open_fail(r, pointer_out);
     }
 
     /* Walk the pointer one segment at a time, unescaping as RFC 6901 says. */
@@ -4863,8 +4699,7 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         char *segment = strbuf_finish(&seg);
         if (!segment) {
             jr_fail(r, error_out, "out of memory");
-            east_json_reader_free(r);
-            return NULL;
+            return jr_open_fail(r, pointer_out);
         }
 
         char c = jp_peek(&r->p);
@@ -4886,8 +4721,7 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
         }
         if (!ok) {
             free(segment);
-            east_json_reader_free(r);
-            return NULL;
+            return jr_open_fail(r, pointer_out);
         }
         jr_path_push(r, segment);
         free(segment);
@@ -4898,12 +4732,17 @@ EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *
     char c = jp_peek(&r->p);
     if (c != '[' && c != '{') {
         jr_fail_expected(r, error_out, "an array or object to iterate");
-        east_json_reader_free(r);
-        return NULL;
+        return jr_open_fail(r, pointer_out);
     }
     r->p.pos++;
     r->container = c;
     return r;
+}
+
+EastJsonReader *east_json_reader_open(const char *data, size_t len, const char *pointer, bool enter,
+                                      char **error_out)
+{
+    return east_json_reader_open_ex(data, len, pointer, enter, NULL, error_out);
 }
 
 bool east_json_reader_more(EastJsonReader *r)
@@ -4928,6 +4767,7 @@ EastValue *east_json_reader_next(EastJsonReader *r, EastType *type, char **error
         if (error_out) *error_out = strdup("the reader is exhausted");
         return NULL;
     }
+    jr_begin(r);
     if (r->container == 0) return jr_fail(r, error_out, "the reader is exhausted");
 
     /* An object's members arrive as {key, value} structs, which is what a
@@ -5019,7 +4859,26 @@ EastValue *east_json_reader_read(EastJsonReader *r, EastType *type, char **error
 {
     if (error_out) *error_out = NULL;
     if (!r) return NULL;
+    jr_begin(r);
     return jr_read_value(r, type, error_out);
+}
+
+bool east_json_reader_expect_end(EastJsonReader *r, char **error_out)
+{
+    if (error_out) *error_out = NULL;
+    if (!r) return false;
+    jr_begin(r);
+    jp_skip_ws(&r->p);
+    if (r->p.pos >= r->p.len) return true;
+    char *got = jr_describe(r);
+    jr_fail(r, error_out, "expected end of document, got %s at byte %zu", jr_text(got), r->p.pos);
+    free(got);
+    return false;
+}
+
+const char *east_json_reader_error_pointer(const EastJsonReader *r)
+{
+    return r && r->failed_at ? r->failed_at : "";
 }
 
 void east_json_reader_free(EastJsonReader *r)
@@ -5028,5 +4887,6 @@ void east_json_reader_free(EastJsonReader *r)
     for (size_t i = 0; i < r->path_len; i++)
         free(r->path[i].text);
     free(r->path);
+    free(r->failed_at);
     free(r);
 }

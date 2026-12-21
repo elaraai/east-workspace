@@ -512,6 +512,44 @@ def test_a_bad_member_is_located_by_its_name():
     assert excinfo.value.pointer == "/b~0~1c"
 
 
+def test_a_pointer_is_the_readers_own_and_not_cut_from_its_message():
+    """A member's name may hold what a message puts after the pointer."""
+    typ = StructType([("a: b", IntegerType)])
+    with pytest.raises(JsonReadError) as excinfo:
+        read(typ, '{"a: b":"x"}')
+    assert excinfo.value.pointer == "/a: b"
+    # Where a document cannot be opened, the same: here the text at /a: b is no
+    # container to go into.
+    with pytest.raises(JsonReadError) as excinfo:
+        JsonReader.open_text('{"a: b":"x"}', "/a: b/c")
+    assert excinfo.value.pointer == "/a: b"
+
+
+def test_expect_end_refuses_what_follows_a_whole_document():
+    def end(text: str, pointer: str = "") -> None:
+        reader = JsonReader.open_value_text(text, pointer)
+        try:
+            assert reader.read_value(IntegerType) == 1
+            reader.expect_end()
+        finally:
+            reader.close()
+
+    end('"1"')
+    end(' "1" \n\t\r ')
+    with pytest.raises(JsonReadError) as excinfo:
+        end('"1" {}')
+    assert str(excinfo.value) == "expected end of document, got an object at byte 4"
+    assert excinfo.value.pointer == ""
+    # Asked of a value inside a document, it names where the value stands.
+    with pytest.raises(JsonReadError) as excinfo:
+        end('{"a":"1"}', "/a")
+    assert excinfo.value.pointer == "/a"
+    closed = JsonReader.open_value_text('"1"', "")
+    closed.close()
+    with pytest.raises(JsonReadError, match="the reader is closed"):
+        closed.expect_end()
+
+
 def test_a_wrong_entry_type_is_refused_at_the_container():
     reader = JsonReader.open_text('{"a":"1"}', "")
     try:

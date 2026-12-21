@@ -27,6 +27,8 @@ export { decodeBeast2For, encodeBeast2For, compileFunctionIR, compileAsyncFuncti
 export { type RuntimeContext } from './compile.js';
 export { SortedSet } from './containers/sortedset.js';
 export { SortedMap } from './containers/sortedmap.js';
+// What a platform function that reads or describes JSON asks of its type
+export { assertJsonReadable, assertJsonDescribable } from './serialization/json_form.js';
 // Patch system internals - value-level operations
 export { diffFor } from './patch/diff.js';
 export { applyFor } from './patch/apply.js';

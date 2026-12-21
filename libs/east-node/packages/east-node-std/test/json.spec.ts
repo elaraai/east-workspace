@@ -6,10 +6,10 @@ import { describe, test as unitTest } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, IntegerType,
-    MatrixType, NullType, OptionType, RecursiveType, RefType, SetType, StringType, StructType,
+    MatrixType, NeverType, NullType, OptionType, RecursiveType, RefType, SetType, StringType, StructType,
     VariantType, VectorType,
-    East, FunctionType, JsonReader, encodeJSONFor, equalFor, none, ref, some, toEastTypeValue, variant,
-    type EastType, type ValueTypeOf,
+    East, FunctionType, JsonReader, encodeJSONFor, equalFor, jsonSchemaFor, none, ref, some, toEastTypeValue, variant,
+    type EastType, type JsonSchemaDraft, type ValueTypeOf,
 } from "@elaraai/east";
 import { describeEast, Assert, FileSystem, Json, NodePlatform } from "@elaraai/east-node-std";
 import { tmpdir } from "node:os";
@@ -28,6 +28,7 @@ const INVALID_UTF8_PATH = join(tmpdir(), "json-invalid-utf8.json");
 const SPLIT_UTF8_PATH = join(tmpdir(), "json-split-utf8.json");
 const FEFF_STRING_PATH = join(tmpdir(), "json-feff-string.json");
 const CLOSED_PATH = join(tmpdir(), "json-closed.json");
+const TRAILING_PATH = join(tmpdir(), "json-trailing.json");
 const STREAM_PROBE_PATH = join(tmpdir(), "json-stream-probe.json");
 
 /**
@@ -53,6 +54,14 @@ const REFUSALS = {
     closedNext: exactly("json_next: no open JSON reader for this handle"),
     closedClose: exactly("json_close: no open JSON reader for this handle"),
     exhausted: exactly("json_next: the reader is exhausted"),
+    badValueTextInt: exactly('json_value_text: /meta/v: "not-an-integer" is not a 64-bit integer in East JSON\'s form'),
+    badValueTextMissing: exactly('json_value_text: no member "missing"'),
+    trailingProse: exactly('json_value_text: expected end of document, got "a" at byte 12'),
+    trailingValue: exactly("json_value_text: expected end of document, got an object at byte 9"),
+    trailingBracket: exactly('json_value_text: expected end of document, got "}" at byte 9'),
+    trailingInFile: exactly("json_value: expected end of document, got a number at byte 10"),
+    impossibleCase: exactly("json_value_text: /impossible: Never has no values, so no document satisfies it"),
+    badSchemaDraft: exactly('json_schema: unsupported draft "draft-04"; expected "2020-12", "draft-07", or "openapi-3.0"'),
 };
 
 /** A regex matching exactly `text`, on every runtime's regex engine. */
@@ -458,6 +467,8 @@ describeEast("Json platform functions", (test) => {
         jsonReadObjectAsEntries: ex.jsonReadObjectAsEntries,
         jsonReadOptional: ex.jsonReadOptional,
         jsonReadTimestamps: ex.jsonReadTimestamps,
+        jsonValueText: ex.jsonValueText,
+        jsonSchema: ex.jsonSchema,
     });
 
     test("open of a missing path throws", $ => {
@@ -681,6 +692,75 @@ describeEast("Json platform functions", (test) => {
         $(Assert.equal(Json.more(handle), false));
         $(Json.close(handle));
     });
+
+    test("Json.valueText reads a whole value or pointer subtree and round-trips every East type, on every runtime", $ => {
+        const sample = $.const({
+            id: -42n, name: "é中\"\\\n\t", at: new Date("2026-06-15T12:30:00.123Z"), ratio: 1.5,
+            ok: true, note: some("hello"), tags: new Set(["a", "b"]),
+            meta: new Map([["k", 9n]]), raw: new Uint8Array([0, 255]),
+            vec: new Float64Array([1.25, -0.5]), cell: ref(3n),
+            list: variant("cons", { head: 10n, tail: variant("nil", null) }),
+            grid: [[1n, 2n], []], nothing: null,
+            maybe: some(none), unit: some(null), flags: [none, some(true)],
+            chain: { head: 1n, next: some({ head: 2n, next: none }) },
+        }, RoundTripType);
+        const text = $.let(East.String.printJson(sample));
+        $(Assert.equal(Json.valueText(RoundTripType, text, ""), sample));
+        const envelope = $.let(East.str`{"skip":[1,2,3],"item":${text}}`);
+        $(Assert.equal(Json.valueText(RoundTripType, envelope, "/item"), sample));
+        $(Assert.throws(
+            Json.valueText(IntStruct, '{"meta":{"v":"not-an-integer"}}', "/meta"),
+            REFUSALS.badValueTextInt,
+        ));
+        $(Assert.throws(
+            Json.valueText(IntStruct, '{"other":{"v":"1"}}', "/missing"),
+            REFUSALS.badValueTextMissing,
+        ));
+    });
+
+    test("a whole document ends where its value does, on every runtime", $ => {
+        // Bytes, not characters: "é" is two, so the text after it starts at 12.
+        $(Assert.throws(Json.valueText(StringStruct, '{"v":"é"}  and so on', ""), REFUSALS.trailingProse));
+        $(Assert.throws(Json.valueText(IntStruct, '{"v":"1"}{"v":"2"}', ""), REFUSALS.trailingValue));
+        $(Assert.throws(Json.valueText(IntStruct, '{"v":"1"}}', ""), REFUSALS.trailingBracket));
+        const path = $.let(TRAILING_PATH);
+        $(FileSystem.writeFile(path, '{"v":"1"} 2'));
+        $(Assert.throws(Json.value(IntStruct, path, ""), REFUSALS.trailingInFile));
+        // White space is not something, and past a value inside a document nothing is examined.
+        $(Assert.equal(Json.valueText(IntStruct, ' {"v":"1"} \n\t\r ', "").v, 1n));
+        $(Assert.equal(Json.valueText(IntegerType, '{"v":"1"} and then prose', "/v"), 1n));
+        $(Assert.equal(Json.value(IntegerType, path, "/v"), 1n));
+    });
+
+    test("a Variant with a case that has no values reads as its other cases, on every runtime", $ => {
+        const Outcome = VariantType({ impossible: NeverType, ok: IntegerType });
+        $(Assert.equal(Json.valueText(Outcome, '{"type":"ok","value":"5"}', "").unwrap("ok"), 5n));
+        $(Assert.throws(Json.valueText(Outcome, '{"type":"impossible","value":null}', ""), REFUSALS.impossibleCase));
+    });
+
+    // Pin Json.schema byte-for-byte across Node, C, and Python for every draft
+    // and tricky type shape (recursive, flat/tagged Options, integer-named keys).
+    const IntegerNamedStruct = StructType([["b", IntegerType], ["10", StringType], ["2", FloatType]]);
+    const SCHEMA_PARITY_TYPES: [string, EastType][] = [
+        ["RoundTripType", RoundTripType],
+        ["OptionNull", OptionType(NullType)],
+        ["OptionOptionInt", OptionType(OptionType(IntegerType))],
+        ["ChainType", ChainType],
+        ["IntegerNamedStruct", IntegerNamedStruct],
+    ];
+    const SCHEMA_DRAFTS: JsonSchemaDraft[] = ["2020-12", "draft-07", "openapi-3.0"];
+    for (const draft of SCHEMA_DRAFTS) {
+        for (const [label, type] of SCHEMA_PARITY_TYPES) {
+            const expected = JSON.stringify(jsonSchemaFor(type, { draft }));
+            test(`Json.schema emits byte-identical ${draft} schema for ${label}, on every runtime`, $ => {
+                $(Assert.equal(Json.schema(type, draft), expected));
+            });
+        }
+    }
+
+    test("Json.schema refuses an unsupported draft with the same text on every runtime", $ => {
+        $(Assert.throws(Json.schema(StringType, "draft-04"), REFUSALS.badSchemaDraft));
+    });
 }, {
     platformFns: NodePlatform,
 });
@@ -877,5 +957,18 @@ describe("streaming and hardening", () => {
         assert.throws(
             () => East.function([StringType], IntegerType, ($, handle) => Json.next(NO_JSON_FORM, handle)),
             /cannot read .* it has no JSON form/);
+        assert.throws(
+            () => East.function([StringType], IntegerType, ($, text) => Json.valueText(NO_JSON_FORM, text, "")),
+            /cannot read .* it has no JSON form/);
+        assert.throws(
+            () => East.function([], StringType, () => Json.schema(NO_JSON_FORM, "2020-12")),
+            /Json\.schema cannot describe .* Function has no JSON form/);
+        const NestedNoJson = ArrayType(FunctionType([], IntegerType)) as unknown as typeof IntArrayStruct;
+        assert.throws(
+            () => East.function([StringType], IntArrayStruct, ($, handle) => Json.next(NestedNoJson, handle)),
+            /cannot read .* it has no JSON form/);
+        assert.throws(
+            () => East.function([], StringType, () => Json.schema(NestedNoJson, "2020-12")),
+            /Json\.schema cannot describe .* Function has no JSON form/);
     });
 });
