@@ -33,7 +33,7 @@ like any linter.
 
 - **`no-redundant-east-cast`** - Redundant TS type info on the value of `$.let`/`$.const` that the East type argument already governs — a cast (`as …`/`<…>`), `new Map<K,V>()` generics, or an `East.value(x, T)` wrapper.
 - **`prefer-explicit-east-type`** - One-arg `$.let`/`$.const` on an under-determined value (`[]`, `{}`, `new Map()`).
-- **`prefer-some-none`** - `variant("some"/"none", …)` instead of `some()` / `none`.
+- **`prefer-some-none`** - `variant("some"/"none", …)` instead of `some()` / `none`, the tag written alone or `as const`. A `none` or `some` case of a variant that is not an Option keeps its `variant(…)`: the rule reads the type the call lands in, through the object, the `variant(tag, …)` or the `some(…)` it sits in. East defines `some(x)` as `variant("some", x)` and `none` as `variant("none", null)`, so the fix writes the same value at the same type, and adds the name to the import that binds `variant` where the file has none. It is made unasked where the type says Option (it expects both cases); where no type says (a value bound without one, a generic parameter) the call is flagged and the fix offered, since it may be a case of a variant no type names. No fix where the edit would drop a comment or type arguments, or where `some` / `none` means something else at the call.
 - **`no-handrolled-variant`** - A plain object literal where an East variant/option is expected — or, in a file that imports East, a `{ type, value }` literal with a string tag in any slot but a published API's own type (a declaration file's, like East's `Resolution`). A literal lacks the brand East tells a variant by.
 - **`no-east-namespaced-type`** - `East.IntegerType` etc. instead of a bare import.
 - **`prefer-let-const-over-east-value`** - `East.value(…)` declared or returned inside an `East.function` block.
@@ -103,6 +103,24 @@ const hostValues = runEastRules(ts, program, sourceFile, checker, { only: hostVa
 const service = createDiagnosticsService();
 const text = service.diagnoseText("/path/to/file.ts"); // "" when clean
 ```
+
+### Fixes
+
+A diagnostic may carry a `fix`: text edits in the file it was found in. A fix
+marked `automatic` builds the same value at the same type, and the types
+confirm what the rule took the code for, so a tool applies it unasked
+(`eslint --fix`, through
+[`@elaraai/eslint-plugin-east`](../eslint-plugin-east)); `prefer-some-none`'s
+is one where the type says Option. Any other is offered for a person to take.
+It changes what the code says (a type no longer restated, a choice moved to
+run time, a struct's fields given as a list): `no-redundant-east-cast`,
+`no-host-in-east-block`'s `?:`, `prefer-let-const-over-east-value`'s callback
+and `no-struct-type-from-object`'s `Object.fromEntries`. Or it rests on a
+reading no type confirms: `prefer-some-none`'s on an untyped value.
+
+Each fix is whole: the edit to the code and any import it needs. Two fixes in
+one file may therefore hold the same edit; a tool applying several together
+makes it once.
 
 ## Claude Code plugin
 

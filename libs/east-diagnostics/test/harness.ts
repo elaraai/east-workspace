@@ -5,7 +5,7 @@
 import * as ts from "typescript";
 import { join } from "node:path";
 import { runEastRules } from "../src/index.js";
-import type { EastDiagnostic, EastRule, EastRulesOptions } from "../src/types.js";
+import type { EastDiagnostic, EastFix, EastRule, EastRulesOptions } from "../src/types.js";
 
 // The fixture is virtual (served from memory) but lives under the package dir
 // so `import … from "@elaraai/east"` resolves through the real workspace
@@ -77,6 +77,22 @@ export function programFor(source: string): { program: ts.Program; sourceFile: t
   const sourceFile = program.getSourceFile(FIXTURE_TS);
   if (sourceFile === undefined) throw new Error("fixture source file not found");
   return { program, sourceFile, checker: program.getTypeChecker() };
+}
+
+/** `source` with a fix's edits made, last first so each lands where the fix found it. */
+export function applyFix(source: string, fix: EastFix): string {
+  let out = source;
+  for (const change of [...fix.changes].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, change.start) + change.newText + out.slice(change.start + change.length);
+  }
+  return out;
+}
+
+/** What TypeScript itself says of a `.ts` fixture, as text: empty where it type-checks. */
+export function typeErrors(source: string): string[] {
+  const { program, sourceFile } = programFor(source);
+  return [...program.getSyntacticDiagnostics(sourceFile), ...program.getSemanticDiagnostics(sourceFile)]
+    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
 }
 
 /** Analyze a `.ts` fixture. */

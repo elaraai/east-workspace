@@ -19,6 +19,7 @@ idioms `tsc` can't see.
 - **One rule, every East check** - `east/east-rules` runs the full east-diagnostics set.
 - **Type-aware** - Bridges to the TS program via typescript-eslint `parserServices`.
 - **Editor + CI** - Shows as squiggles through the ESLint VS Code extension and fails CI through `pnpm lint`.
+- **Fixes** - `eslint --fix` makes the fixes that build the same value at the same type; the rest are editor suggestions.
 - **Configurable** - Disable individual rules by name; tune rule options.
 
 ## Installation
@@ -83,6 +84,25 @@ export default [
 The rules read type information, so a file linted with none (a snippet a
 test lints with `project: false`) turns `east/east-rules` off rather than
 leaving it to throw.
+
+## Fixes
+
+A diagnostic's fix comes with it, one of two ways:
+
+- **Made by `eslint --fix`**: a fix the rule set marks automatic, which builds
+  the same value at the same type where the types confirm the rule's reading.
+  `prefer-some-none` is one, where the type the call lands in says Option:
+  `variant("some", x)` becomes `some(x)` and `variant("none", null)` becomes
+  `none`, with the name added to the import that binds `variant` where the
+  file has neither. A file's fixes are made together; where several need the
+  same import, the first carries it. An import the fixes leave unused
+  (`variant`, once nothing else calls it) is `@typescript-eslint/no-unused-vars`'s
+  to report, and to remove with its `enableAutofixRemoval: { imports: true }`.
+- **Offered as a suggestion** in the editor, never made unasked: a fix that
+  changes what the code says, such as dropping a cast the East type already
+  governs or rewriting a host `?:` between East values as `.ifElse(…)`; and
+  `prefer-some-none`'s where no type says the value is an Option (a value
+  bound without one), since it may be a case of another variant.
 
 ## Claude Code plugin
 

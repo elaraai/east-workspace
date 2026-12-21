@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { analyze, analyzeProgram } from "./harness.js";
+import { analyze, analyzeProgram, applyFix, typeErrors } from "./harness.js";
 
 const PRELUDE = `import { East, IntegerType, FloatType, ArrayType, variant, some, none } from "@elaraai/east";\n`;
 
@@ -58,6 +58,113 @@ test("prefer-some-none: silent on an unrelated local `variant` function (non-Eas
   // A file that never imports East defining its own `variant` — not our business.
   const src = `const variant = (tag: string, v: unknown) => ({ tag, v });\nexport const _u = variant("some", 1);\n`;
   assert.equal(rule(src, "prefer-some-none").length, 0);
+});
+
+/** `source` with the rule's fixes made one at a time, each found afresh, until
+ * none is left to make. */
+function fixedSomeNone(source: string): string {
+  let out = source;
+  for (let i = 0; i < 20; i++) {
+    const fix = rule(out, "prefer-some-none").find((d) => d.fix !== undefined)?.fix;
+    if (fix === undefined) return out;
+    out = applyFix(out, fix);
+  }
+  throw new Error("the fixes never ran out");
+}
+
+const OPTION = `const MaybeInt = OptionType(IntegerType);\ntype Maybe = ValueTypeOf<typeof MaybeInt>;\n`;
+
+test("prefer-some-none: the fix writes `some(value)` and `none`, applies unasked, and the file still type-checks", () => {
+  const src = `import { OptionType, IntegerType, variant, some, none, type ValueTypeOf } from "@elaraai/east";\n${OPTION}export const a: Maybe = variant("some", 1n);\nexport const b: Maybe = variant("none", null);\nexport const c: Maybe = variant("none");\nexport const used = [some(2n), none];\n`;
+  const hits = rule(src, "prefer-some-none");
+  assert.deepEqual(hits.map((d) => d.fix?.automatic), [true, true, true]);
+  // Both names are East's here already, so the import is left alone: `some`
+  // renames the callee and takes the tag out, `none` replaces the call
+  assert.deepEqual(hits.map((d) => d.fix?.changes.length), [2, 1, 1]);
+  const fixed = fixedSomeNone(src);
+  assert.match(fixed, /a: Maybe = some\(1n\);\nexport const b: Maybe = none;\nexport const c: Maybe = none;\n/);
+  assert.equal(rule(fixed, "prefer-some-none").length, 0);
+  assert.deepEqual(typeErrors(fixed), []);
+});
+
+test("prefer-some-none: the fix applies unasked only where the type says Option — offered where no type says, or the type is any variant", () => {
+  const src = `import { East, IntegerType, OptionType, variant, some, none, type ValueTypeOf } from "@elaraai/east";\n${OPTION}declare function takeOption(v: Maybe): void;\ndeclare function takeAny(v: variant): void;\nexport const typed: Maybe = variant("none", null);\ntakeOption(variant("some", 1n));\nexport const untyped = variant("none", null);\ntakeAny(variant("none", null));\nexport const f = East.function([], IntegerType, ($) => {\n  const v = $.const(variant("some", 1n));\n  return 1n;\n});\nexport const used = [some(2n), none];\n`;
+  const hits = rule(src, "prefer-some-none");
+  assert.deepEqual(hits.map((d) => d.fix?.automatic), [true, true, undefined, undefined, undefined]);
+  // Offered all the same: the edit is the one the typed call gets
+  assert.ok(hits.every((d) => d.fix !== undefined));
+});
+
+test("prefer-some-none: reads the expected type through `some(…)` as through `variant(\"some\", …)`, so fixing the Option leaves its payload's own `none` alone", () => {
+  // A pooling mode's `none` inside an Option: the Option is built with
+  // `some(…)`, the mode keeps its `variant(…)` — before the fix and after
+  const src = `import { VariantType, StructType, NullType, OptionType, variant, some, type ValueTypeOf } from "@elaraai/east";\nconst PoolingType = VariantType({ none: NullType, full: NullType });\nconst ConfigType = StructType({ pooling: OptionType(PoolingType) });\nexport const a: ValueTypeOf<typeof ConfigType> = { pooling: some(variant("none", null)) };\nexport const b: ValueTypeOf<typeof ConfigType> = { pooling: variant("some", variant("none", null)) };\n`;
+  const hits = rule(src, "prefer-some-none");
+  assert.equal(hits.length, 1);
+  assert.equal(src.slice(hits[0]!.start, hits[0]!.start + hits[0]!.length), `variant("some", variant("none", null))`);
+  assert.equal(hits[0]!.fix?.automatic, true);
+  const fixed = fixedSomeNone(src);
+  assert.match(fixed, /a: ValueTypeOf<typeof ConfigType> = \{ pooling: some\(variant\("none", null\)\) \};\nexport const b: ValueTypeOf<typeof ConfigType> = \{ pooling: some\(variant\("none", null\)\) \};\n$/);
+  assert.equal(rule(fixed, "prefer-some-none").length, 0);
+  assert.deepEqual(typeErrors(fixed), []);
+});
+
+test("prefer-some-none: a tag written `as const` is the tag — flagged and fixed as the bare literal is", () => {
+  const src = `import { OptionType, FloatType, VariantType, NullType, variant, some, none, type ValueTypeOf } from "@elaraai/east";\nconst MaybeFloat = OptionType(FloatType);\nconst ModeType = VariantType({ none: NullType, full: NullType });\nexport const a: ValueTypeOf<typeof MaybeFloat> = variant("none" as const, null);\nexport const b: ValueTypeOf<typeof MaybeFloat> = variant("some" as const, 0.5);\nexport const mode: ValueTypeOf<typeof ModeType> = variant("none" as const, null);\nexport const used = [some(1.5), none];\n`;
+  assert.equal(rule(src, "prefer-some-none").length, 2);
+  const fixed = fixedSomeNone(src);
+  assert.match(fixed, /MaybeFloat> = none;\nexport const b: ValueTypeOf<typeof MaybeFloat> = some\(0\.5\);\nexport const mode: ValueTypeOf<typeof ModeType> = variant\("none" as const, null\);\n/);
+  assert.deepEqual(typeErrors(fixed), []);
+});
+
+test("prefer-some-none: the fix adds `some` / `none` to the import that binds `variant`, on one line or many", () => {
+  const body = `${OPTION}export const a: Maybe = variant("some", 1n);\nexport const b: Maybe = variant("none", null);\nexport const kept = variant("other", 1n);\n`;
+  const oneLine = fixedSomeNone(`import { OptionType, IntegerType, variant, type ValueTypeOf } from "@elaraai/east";\n${body}`);
+  assert.match(oneLine, /^import \{ OptionType, IntegerType, variant, none, some, type ValueTypeOf \} from "@elaraai\/east";\n/);
+  assert.match(oneLine, /= some\(1n\);\nexport const b: Maybe = none;\nexport const kept = variant\("other", 1n\);\n$/);
+  assert.deepEqual(typeErrors(oneLine), []);
+  const manyLines = fixedSomeNone(`import {\n    variant,\n    OptionType,\n    IntegerType,\n    type ValueTypeOf,\n} from "@elaraai/east";\n${body}`);
+  assert.match(manyLines, /^import \{\n {4}variant, none, some,\n {4}OptionType,/);
+  assert.deepEqual(typeErrors(manyLines), []);
+});
+
+test("prefer-some-none: the fix keeps the payload as written — over lines, with a trailing comma, one Option in another, inside an East block", () => {
+  const src = `import { variant, some, none } from "@elaraai/east";\nexport const spread = variant(\n    "some",\n    [1n, 2n],\n);\nexport const nested = variant('some', variant("some", variant("none", null)));\n`;
+  const hits = rule(src, "prefer-some-none");
+  assert.equal(hits.length, 4);
+  // No edit reaches into another, so a tool makes them all in one pass
+  const all = { description: "all", changes: hits.flatMap((d) => d.fix!.changes) };
+  const spans = [...all.changes].sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) assert.ok(spans[i - 1]!.start + spans[i - 1]!.length <= spans[i]!.start);
+  assert.equal(applyFix(src, all), `import { variant, some, none } from "@elaraai/east";\nexport const spread = some(\n    [1n, 2n],\n);\nexport const nested = some(some(none));\n`);
+  const inBlock = fixedSomeNone(wrap(`  const v = $.const(variant("some", 1n));\n  const w = $.const(variant("none", null));`));
+  assert.match(inBlock, /\$\.const\(some\(1n\)\);\n {2}const w = \$\.const\(none\);/);
+});
+
+test("prefer-some-none: flagged with no fix where the edit would drop or change something — a comment, type arguments, a `none` holding more than `null`", () => {
+  const src = `import { variant, some, none } from "@elaraai/east";\nexport const a = variant("some", /* why */ 1n);\nexport const b = variant<"some", bigint>("some", 1n);\nexport const c = variant("none", null as null);\nexport const d = variant(/* absent */ "none", null);\nexport const used = [some(2n), none];\n`;
+  const hits = rule(src, "prefer-some-none");
+  assert.equal(hits.length, 4);
+  assert.deepEqual(hits.map((d) => d.fix), [undefined, undefined, undefined, undefined]);
+});
+
+test("prefer-some-none: flagged with no fix where `some` / `none` is not East's at the call — a parameter of that name, a local type, a package that exports neither", () => {
+  // A parameter called `some` hides East's, imported or not; a type called
+  // `none` would collide with the import the fix adds
+  const shadowed = `import { variant, some } from "@elaraai/east";\nexport const f = (some: bigint) => variant("some", some);\nexport const g = (x: bigint) => variant("some", x);\nexport const used = some(1n);\n`;
+  assert.deepEqual(rule(shadowed, "prefer-some-none").map((d) => d.fix === undefined), [true, false]);
+  const unimported = `import { variant } from "@elaraai/east";\nexport const f = (some: bigint) => variant("some", some);\ntype none = null;\nexport const n: none = null;\nexport const g = variant("none", null);\n`;
+  assert.deepEqual(rule(unimported, "prefer-some-none").map((d) => d.fix), [undefined, undefined]);
+  const dir = process.cwd();
+  const entry = join(dir, "__prefer_some_none_entry__.ts");
+  const files = {
+    [join(dir, "node_modules/@elaraai/variant-fixture/index.d.ts")]:
+      `declare module "@elaraai/variant-fixture" {\n  export function variant<T extends string, V>(type: T, value: V): { type: T; value: V };\n}\n`,
+    [entry]: `import { variant } from "@elaraai/variant-fixture";\nexport const a = variant("some", 1n);\n`,
+  };
+  const hits = analyzeProgram(files, entry, {}).filter((d) => d.ruleName === "prefer-some-none");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]!.fix, undefined);
 });
 
 // ── no-handrolled-variant ───────────────────────────────────────────
