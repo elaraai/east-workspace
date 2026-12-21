@@ -283,9 +283,15 @@ export interface TrainConfigOptions {
     progress?: OptInput<typeof IntegerType, IntInput>;
 }
 
-/** Sub-network callback receiving the East block builder first, then the fresh sub-builder. */
-export type NetBuildCallback = (
-    $: BlockBuilder<any>,
+/**
+ * Sub-network callback receiving the East block builder first, then the fresh sub-builder.
+ *
+ * {@link buildNet} hands its callback the block it was given, at that block's
+ * own type (`Ret`, what its function returns). A module's or a loop's body is
+ * handed the builder's block, whose return type the builder does not keep.
+ */
+export type NetBuildCallback<Ret = EastType> = (
+    $: BlockBuilder<Ret>,
     g: NetBuilder,
 ) => RefDictInput | Expr<typeof NetType>;
 
@@ -295,6 +301,18 @@ export type NetBuildCallback = (
 
 function exprType(e: Expr): EastType {
     return Expr.type(e);
+}
+
+/**
+ * A caller's block as the builder holds it: without the type its function
+ * returns. East's `BlockBuilder<Ret>` is invariant in `Ret` (a branch's block
+ * is typed by it), so no one type takes every block. The builder declares,
+ * assigns, branches and emits into the block it is given and never returns
+ * from it, so what the function returns is nothing it reads: every entry that
+ * takes a caller's block takes it at its own type and holds it through this.
+ */
+function blockOf<Ret>($: BlockBuilder<Ret>): BlockBuilder<EastType> {
+    return $ as unknown as BlockBuilder<EastType>;
 }
 
 // The type a helper is asked for is known where it is called, not inside it:
@@ -505,7 +523,7 @@ function asSteps(spec: NnStepsSpec): ExprType<typeof NnStepsType> {
 
 function asIntPair(
     v: IntInput | readonly [IntInput, IntInput] | Expr<ArrayType<typeof IntegerType>>,
-    $: BlockBuilder<any>,
+    $: BlockBuilder<EastType>,
 ): ArrayExpr<typeof IntegerType> {
     const target = ArrayType(IntegerType);
     if (v instanceof Expr) {
@@ -657,7 +675,10 @@ export function trainConfig(opts: TrainConfigOptions): ExprType<typeof NnTrainCo
 // NnValueType pack / unwrap East functions
 // ============================================================================
 
-function makePackers<E extends typeof FloatType | typeof IntegerType | typeof BooleanType>(
+/** The East type of a tensor's elements. */
+type NnElementType = typeof FloatType | typeof IntegerType | typeof BooleanType;
+
+function makePackers<E extends NnElementType>(
     tag: NnDTypeName,
     elemType: E,
 ) {
@@ -684,11 +705,23 @@ const _packFloat64 = makePackers("float64", FloatType);
 const _packInt = makePackers("integer", IntegerType);
 const _packBool = makePackers("boolean", BooleanType);
 
-function packDispatch<E extends typeof FloatType | typeof IntegerType | typeof BooleanType>(
+// Declared over one element type, which holds a caller's packers, element
+// type and data to one another; written over the three together, as the type
+// an East function takes for an argument cannot be worked out from a type
+// parameter. Each branch calls the packer whose argument its own check of the
+// expression's East type has just established.
+function packDispatch<E extends NnElementType>(
     packers: ReturnType<typeof makePackers<E>>,
     elemType: E,
     fnName: string,
     data: Expr<MatrixType<E>> | Expr<VectorType<E>> | Expr<E> | number | bigint | boolean,
+    shape?: IntArrayInput,
+): ExprType<typeof NnValueType>;
+function packDispatch(
+    packers: ReturnType<typeof makePackers<NnElementType>>,
+    elemType: NnElementType,
+    fnName: string,
+    data: Expr | number | bigint | boolean,
     shape?: IntArrayInput,
 ): ExprType<typeof NnValueType> {
     const shapeExpr = shape !== undefined ? asIntArray(shape) : undefined;
@@ -698,19 +731,21 @@ function packDispatch<E extends typeof FloatType | typeof IntegerType | typeof B
             if (!isTypeEqual(t.element, elemType)) {
                 throw new Error(`${fnName}: expected Matrix<${printType(elemType)}>, got ${printType(t)}`);
             }
-            return shapeExpr !== undefined ? packers.packMatShape(data as any, shapeExpr) : packers.packMat(data as any);
+            return shapeExpr !== undefined ? packers.packMatShape(data, shapeExpr) : packers.packMat(data);
         }
         if (t.type === "Vector") {
             if (!isTypeEqual(t.element, elemType)) {
                 throw new Error(`${fnName}: expected Vector<${printType(elemType)}>, got ${printType(t)}`);
             }
-            return shapeExpr !== undefined ? packers.packVecShape(data as any, shapeExpr) : packers.packVec(data as any);
+            return shapeExpr !== undefined ? packers.packVecShape(data, shapeExpr) : packers.packVec(data);
         }
         if (isTypeEqual(t, elemType)) {
+            // The same expression, at the element type the check found it to be of
+            const element = widenExpr(data, elemType);
             if (shapeExpr !== undefined) {
-                return packers.packVecShape(East.Vector.fill(1n, data as any) as any, shapeExpr);
+                return packers.packVecShape(East.Vector.fill(1n, element), shapeExpr);
             }
-            return packers.packScalar(data as any);
+            return packers.packScalar(element);
         }
         throw new Error(`${fnName}: expected Vector, Matrix, or ${printType(elemType)}, got ${printType(t)}`);
     }
@@ -720,9 +755,9 @@ function packDispatch<E extends typeof FloatType | typeof IntegerType | typeof B
             ? asInt(data as bigint | number)
             : asBool(data as boolean);
     if (shapeExpr !== undefined) {
-        return packers.packVecShape(East.Vector.fill(1n, scalar as any) as any, shapeExpr);
+        return packers.packVecShape(East.Vector.fill(1n, scalar), shapeExpr);
     }
-    return packers.packScalar(scalar as any);
+    return packers.packScalar(scalar);
 }
 
 /**
@@ -917,7 +952,7 @@ export class TensorRef {
     }
 
     /** Return a handle to the same tensor that emits subsequent ops into block `$`. */
-    at($: BlockBuilder<any>): TensorRef {
+    at<Ret>($: BlockBuilder<Ret>): TensorRef {
         return new TensorRef(this.builder.at($), this.name, this.dtype);
     }
 
@@ -1098,7 +1133,7 @@ export class MultiOutputRef {
     }
 
     /** Return a view of this handle whose selected outputs emit into block `$`. */
-    at($: BlockBuilder<any>): MultiOutputRef {
+    at<Ret>($: BlockBuilder<Ret>): MultiOutputRef {
         return new MultiOutputRef(this.builder.at($), this.name);
     }
 
@@ -1139,9 +1174,14 @@ interface BuilderState {
  */
 export class NetBuilder {
     private readonly state: BuilderState;
-    private readonly $b: BlockBuilder<any>;
+    private readonly $b: BlockBuilder<EastType>;
 
-    constructor($: BlockBuilder<any>, opts?: NetBuilderOptions, existingState?: BuilderState) {
+    /**
+     * @param $ - The block to emit into, without its return type ({@link createNetBuilder} takes a block as it is)
+     * @param opts - Optional builder settings (`sep`, defaulting to `"."`)
+     * @param existingState - Another builder's graph state to share, for a view into another block
+     */
+    constructor($: BlockBuilder<EastType>, opts?: NetBuilderOptions, existingState?: BuilderState) {
         this.$b = $;
         if (existingState !== undefined) {
             this.state = existingState;
@@ -1162,8 +1202,8 @@ export class NetBuilder {
     }
 
     /** Return a lightweight view sharing this builder's state but emitting into block `$`. */
-    at($: BlockBuilder<any>): NetBuilder {
-        return new NetBuilder($, undefined, this.state);
+    at<Ret>($: BlockBuilder<Ret>): NetBuilder {
+        return new NetBuilder(blockOf($), undefined, this.state);
     }
 
     /** Bind a mutable East `String` variable holding a tensor operand name (reassign with `$.assign(h.name, nxt.name)`). */
@@ -1856,8 +1896,8 @@ export class NetBuilder {
  * @param opts - Optional builder settings (`sep`, defaulting to `"."`)
  * @returns A fresh {@link NetBuilder}
  */
-export function createNetBuilder($: BlockBuilder<any>, opts?: NetBuilderOptions): NetBuilder {
-    return new NetBuilder($, opts);
+export function createNetBuilder<Ret>($: BlockBuilder<Ret>, opts?: NetBuilderOptions): NetBuilder {
+    return new NetBuilder(blockOf($), opts);
 }
 
 /**
@@ -1869,12 +1909,12 @@ export function createNetBuilder($: BlockBuilder<any>, opts?: NetBuilderOptions)
  * @param opts - Optional builder settings (`sep`, defaulting to `"."`)
  * @returns A {@link NetType} East expression
  */
-export function buildNet(
-    $: BlockBuilder<any>,
-    fn: NetBuildCallback,
+export function buildNet<Ret>(
+    $: BlockBuilder<Ret>,
+    fn: NetBuildCallback<Ret>,
     opts?: NetBuilderOptions,
 ): ExprType<typeof NetType> {
-    const g = new NetBuilder($, opts);
+    const g = new NetBuilder(blockOf($), opts);
     const res = fn($, g);
     if (res instanceof Expr && isTypeEqual(exprType(res), NetType)) {
         return res as ExprType<typeof NetType>;
