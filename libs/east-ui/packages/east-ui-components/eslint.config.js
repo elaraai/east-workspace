@@ -139,9 +139,10 @@ export default [
     rules: {
       ...tseslint.configs.recommended.rules,
       ...reactHooks.configs.recommended.rules,
-      // `any` is refused, here and in the tools, the snapshot harness and the
-      // dev page below (docs/conventions/EAST_TS_INTEROP.md §11): the East
-      // rules read a value's type, and one typed `any` is one they cannot see.
+      // `any` is refused, here and in the tests, the tools, the snapshot
+      // harness and the dev page below (docs/conventions/EAST_TS_INTEROP.md
+      // §11): the East rules read a value's type, and one typed `any` is one
+      // they cannot see.
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
@@ -200,9 +201,11 @@ export default [
       }
     },
     plugins: {
+      '@typescript-eslint': tseslint,
       'east': east
     },
     rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
       'east/east-rules': EAST_HOST_VALUES
     }
   },
