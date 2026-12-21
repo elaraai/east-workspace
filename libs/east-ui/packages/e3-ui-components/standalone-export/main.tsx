@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
+/**
  * One page, no server: the Sheet's work orders on the in-memory record the snapshot harness stands in with — its
  * initial orders, its patch door compiled from the record's own mutation — so every action, Undo and Save works in
  * the page. A reload starts it over.

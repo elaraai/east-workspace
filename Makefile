@@ -17,7 +17,7 @@ endif
 # TypeScript leg) as much as for the libs' own Makefiles
 include paths.mk
 
-.PHONY: setup setup-browser install build link test lint clean services-up services-down services-status server-e3 server-e3-update server-e3-down server-e3-logs test-all test-export set-version check-version help check-deps
+.PHONY: setup setup-browser install build link test lint lint-coverage clean services-up services-down services-status server-e3 server-e3-update server-e3-down server-e3-logs test-all test-export set-version check-version help check-deps
 
 # ── Setup (one-time) ─────────────────────────────────────────────────
 
@@ -140,12 +140,16 @@ link:
 test:
 	pnpm test
 
-## Lint all packages — TS via pnpm (every package's lint, then every
+## Lint all packages — first that every code file is read by a lint
+## (lint-coverage), then TS via pnpm (every package's lint, then every
 ## plain-JavaScript file in the repo, by the root's eslint.config.mjs), Python
 ## via east-py's lint (license headers, ruff over every python file in the
-## repo, the East rules, mypy), C via clang-format (installed automatically
-## via uv tool).
+## repo, the East rules, mypy), C via east-c's (clang-format, East's rules for
+## C, clang-tidy; the first and last installed automatically via uv tool).
 lint: check-deps
+	@echo "=== Coverage ==="
+	@$(MAKE) --no-print-directory lint-coverage
+	@echo ""
 	@echo "=== TypeScript ==="
 	pnpm lint
 	@echo ""
@@ -154,6 +158,15 @@ lint: check-deps
 	@echo ""
 	@echo "=== C (east-c) ==="
 	$(MAKE) -C $(CURDIR)/libs/east-c lint
+
+## Check that every code file is read by a lint: each TypeScript, JavaScript,
+## python, C and C++ file git tracks is given a rule by a lint `make lint`
+## runs, or sits under a folder scripts/lib/lint-coverage.mjs lists with why.
+## It asks each lint what it reads and lints nothing, so it takes a second.
+## Needs the workspace installed and the East rules built, which the lints'
+## configs load, and uv, for ruff.
+lint-coverage:
+	node scripts/check-lint-coverage.mjs
 
 # ── Test Services (Docker) ───────────────────────────────────────────
 
@@ -345,7 +358,8 @@ help:
 	@echo "Development:"
 	@echo "  build            - Rebuild everything"
 	@echo "  test             - Run TS tests (pnpm -r)"
-	@echo "  lint             - Lint all (TS + Python + C)"
+	@echo "  lint             - Lint all (coverage + TS + Python + C)"
+	@echo "  lint-coverage    - Check that every code file is read by a lint (lints nothing; takes a second)"
 	@echo ""
 	@echo "Test services (Docker):"
 	@echo "  services-up      - Start test services (Postgres, Redis, etc.)"
