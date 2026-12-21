@@ -9,8 +9,9 @@
  *
  * Run: pnpm --filter @elaraai/east-ui-components exec tsx scripts/probe-slice.ts
  */
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { createServer } from "vite";
+import { thrownMessage } from "@elaraai/east";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +25,7 @@ const CASES: ReadonlyArray<{ label: string; example: string; triggerText?: strin
     { label: "Range · picker (editOpen)",         example: "sliceRange" },
 ];
 
-async function dumpOpenPopover(page: any, label: string): Promise<void> {
+async function dumpOpenPopover(page: Page, label: string): Promise<void> {
     const css = await page.evaluate(() => {
         const portals = Array.from(document.querySelectorAll("[data-scope='popover'][data-part='content']"));
         if (portals.length === 0) return null;
@@ -57,8 +58,8 @@ async function dumpOpenPopover(page: any, label: string): Promise<void> {
     console.log(`\n--- ${label} ---`);
     if (!css) { console.log("  (popover not open)"); return; }
     console.log("  content     :", JSON.stringify(css.content));
-    css.zones.forEach((z: any) => console.log(`  zone[${z.i}]    :`, JSON.stringify(z)));
-    (css.controls ?? []).forEach((c: any, i: number) => console.log(`  control[${i}] :`, JSON.stringify(c)));
+    css.zones.forEach((z) => console.log(`  zone[${z.i}]    :`, JSON.stringify(z)));
+    (css.controls ?? []).forEach((c, i) => console.log(`  control[${i}] :`, JSON.stringify(c)));
 }
 
 async function main() {
@@ -74,13 +75,14 @@ async function main() {
     const page = await ctx.newPage();
     page.on("pageerror", err => console.log("[pageerror]", err.message));
     // tsx/esbuild `keepNames` wraps fns with `__name` in the serialized evaluate
-    // body; shim it in the page so those calls resolve.
-    await page.addInitScript(() => { (globalThis as any).__name = (globalThis as any).__name || ((f: any) => f); });
+    // body; shim it in the page so those calls resolve. The shim is the page's
+    // own script, given as its text: it names a global this file's types do not.
+    await page.addInitScript("globalThis.__name = globalThis.__name || ((fn) => fn)");
 
     for (const c of CASES) {
         try {
             await page.goto(`${baseUrl}/?file=slice/slice&example=${c.example}`, { waitUntil: "networkidle", timeout: 30_000 });
-            await page.evaluate(() => (document as any).fonts.ready);
+            await page.evaluate(() => document.fonts.ready);
             await page.waitForTimeout(500);
             // Open the popover if not already (editOpen) — by its text trigger or the popover trigger.
             if (await page.locator("[data-scope='popover'][data-part='content']").count() === 0) {
@@ -97,8 +99,8 @@ async function main() {
                 await content.screenshot({ path: out });
                 console.log(`  shot        : ${out}`);
             }
-        } catch (e: any) {
-            console.log(`\n--- ${c.label} ---\n  ERROR: ${e.message}`);
+        } catch (e) {
+            console.log(`\n--- ${c.label} ---\n  ERROR: ${thrownMessage(e)}`);
         }
     }
 

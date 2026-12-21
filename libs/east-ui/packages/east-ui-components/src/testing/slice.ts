@@ -17,12 +17,19 @@ import type { SliceConfig } from "../platform/slice/index.js";
 export type SliceFieldSpec = SliceConfig["fields"] extends Map<string, infer F> ? F : never;
 
 /**
+ * The accessor of one kind of field, as the config's own type declares it: a
+ * function of the row the slice narrows, whose type the config leaves to the
+ * slice's rows.
+ */
+type SliceAccessor<Kind extends SliceFieldSpec["type"]> = Extract<SliceFieldSpec, { type: Kind }>["value"]["accessor"];
+
+/**
  * A String field read off the row by `get`, unlabelled and with no format.
  *
  * @param get - The accessor
  * @returns The field's spec
  */
-export const stringField = (get: (r: any) => string): SliceFieldSpec => variant("string", { label: "", accessor: get, format: none });
+export const stringField = (get: SliceAccessor<"string">): SliceFieldSpec => variant("string", { label: "", accessor: get, format: none });
 
 /**
  * An Integer field read off the row by `get`, unlabelled and with no format.
@@ -30,7 +37,7 @@ export const stringField = (get: (r: any) => string): SliceFieldSpec => variant(
  * @param get - The accessor
  * @returns The field's spec
  */
-export const integerField = (get: (r: any) => bigint): SliceFieldSpec => variant("integer", { label: "", accessor: get, format: none });
+export const integerField = (get: SliceAccessor<"integer">): SliceFieldSpec => variant("integer", { label: "", accessor: get, format: none });
 
 /**
  * A config over `fields`: no range field, nothing searched or broken down and

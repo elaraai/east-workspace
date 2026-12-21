@@ -493,14 +493,15 @@ const FIELD_HINT_CAP = 50;
  * Capped at {@link FIELD_HINT_CAP}. A value that is not a String (null or
  * undefined in an untyped row) is no hint. Pure + exported for testing.
  *
+ * @typeParam R - the rows' type, which the accessor takes
  * @param rows - the bound rows
  * @param accessor - the string field's value accessor
  * @param cap - max distinct values to collect
  * @returns the distinct String values (insertion order), capped
  */
-export function autoDeriveFieldHints(
-    rows: ReadonlyArray<unknown>,
-    accessor: (r: unknown) => unknown,
+export function autoDeriveFieldHints<R>(
+    rows: ReadonlyArray<R>,
+    accessor: (r: R) => unknown,
     cap: number = FIELD_HINT_CAP,
 ): string[] {
     const seen = new Set<string>();

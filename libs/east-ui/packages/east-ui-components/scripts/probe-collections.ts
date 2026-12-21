@@ -13,6 +13,7 @@ import { launchChromium } from "../../../scripts/snapshot-capture.mts";
 import { createServer } from "vite";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { thrownMessage } from "@elaraai/east";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_ROOT = path.resolve(__dirname, "../snapshot");
@@ -40,12 +41,15 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1120, height: 560 } });
     const page = await ctx.newPage();
     page.on("pageerror", err => console.log("[pageerror]", err.message));
-    await page.addInitScript(() => { (globalThis as any).__name = (globalThis as any).__name || ((f: any) => f); });
+    // tsx/esbuild `keepNames` wraps fns with `__name` in the serialized evaluate
+    // body; shim it in the page so those calls resolve. The shim is the page's
+    // own script, given as its text: it names a global this file's types do not.
+    await page.addInitScript("globalThis.__name = globalThis.__name || ((fn) => fn)");
 
     for (const t of TARGETS) {
         try {
             await page.goto(`${baseUrl}/?file=${encodeURIComponent(t.file)}&example=${t.example}`, { waitUntil: "networkidle", timeout: 30_000 });
-            await page.evaluate(() => (document as any).fonts.ready);
+            await page.evaluate(() => document.fonts.ready);
             // Tables lazy-load virtualized rows (skeleton → data after `loadingDelay`).
             // Wait for the first body cell to carry real content; report if it never does.
             let loaded = true;
@@ -90,8 +94,8 @@ async function main() {
             console.log("  tr  :", JSON.stringify(css.tr));
             if (css.thLabel) console.log("  thLb:", JSON.stringify(css.thLabel));
             console.log("  shot:", out);
-        } catch (e: any) {
-            console.log(`\n=== ${t.example} ===\n  ERROR: ${e.message}`);
+        } catch (e) {
+            console.log(`\n=== ${t.example} ===\n  ERROR: ${thrownMessage(e)}`);
         }
     }
 
