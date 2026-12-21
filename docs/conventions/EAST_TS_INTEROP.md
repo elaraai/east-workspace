@@ -424,7 +424,7 @@ printed.
 | e3 (`libs/e3`) | every package's `src`, and the integration tests' |
 | east-ui, e3-ui | source and tests |
 | east-ui-components, e3-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs |
-| e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`) |
+| e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`); with `any` refused in each beside the rules |
 | east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file |
 | east-node-std, east-web-std | source and tests, with `any` refused beside the rules |
 | east-node-io | source, tests and `scripts`, with `any` refused beside the rules |
@@ -448,8 +448,8 @@ packages.
 
 The rules read a value's type, so a value typed `any` is one they cannot
 see: only `no-comparison-by-json-text`, which reads none, holds it. e3, the
-tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std
-and east-py-datascience's TypeScript
+tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std,
+east-py-datascience's TypeScript and e3-ui-cli
 refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
 their tests; the other libs do not yet (#2023). What takes its place is the
 type East already declares: an expression of any type is an `Expr`, a type
