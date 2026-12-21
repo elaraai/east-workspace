@@ -149,6 +149,17 @@ if(WIN32)
     endif()
 endif()
 
+# A warning fails the build where this is ON: `make build` and CI turn it on,
+# so no warning is left to scroll past. It is OFF for anyone else building the
+# sources (east-py's wheels, a release, a packager), whose compiler may be newer
+# than any this repository has met and warn of something new. It comes after
+# the third-party sources above, so it holds this repository's own targets
+# (added below) alone. GNU and Clang; MSVC's warnings are not held yet.
+option(EAST_C_WERROR "Fail the build on a compiler warning in east-c's own sources" OFF)
+if(EAST_C_WERROR AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Werror)
+endif()
+
 # east-c-datascience: east-py-datascience's platform functions on this runtime
 # (OR-Tools, XGBoost, the neural networks on libtorch), a C++ package built on
 # request as shared libraries the CLI opens at run time for

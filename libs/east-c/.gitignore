@@ -7,3 +7,4 @@ build-release/
 build-win/
 build-deps/
 build-fuzz/
+build-tidy/

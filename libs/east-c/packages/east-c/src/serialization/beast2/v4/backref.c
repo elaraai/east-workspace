@@ -25,7 +25,7 @@ void beast2_dec_ctx_init(Beast2DecodeCtx *ctx)
 {
     ctx->dedup_mask = 4095;
     ctx->dedup_count = 0;
-    ctx->dedup_slots = calloc((size_t)(ctx->dedup_mask + 1), sizeof(Beast2DedupSlot));
+    ctx->dedup_slots = calloc((size_t)ctx->dedup_mask + 1, sizeof(Beast2DedupSlot));
     ctx->dedup_hits = 0;
     ctx->dedup_misses = 0;
     ctx->dedup_bytes_hashed = 0;

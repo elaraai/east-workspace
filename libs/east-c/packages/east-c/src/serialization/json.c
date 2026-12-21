@@ -1138,14 +1138,31 @@ static char *jp_extract_raw_value(JsonParser *p)
     return raw;
 }
 
+/* A message, allocated to the length of what it says. Every message here
+ * quotes the document or names a field, and both are as long as whoever wrote
+ * them made them: a buffer of a guessed size is one a document can write past.
+ * NULL when memory cannot be had. */
+static char *jp_fmt(const char *fmt, ...) EAST_PRINTF_FMT(1, 2);
+static char *jp_fmt(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0) return NULL;
+    char *msg = malloc((size_t)n + 1);
+    if (!msg) return NULL;
+    va_start(ap, fmt);
+    vsnprintf(msg, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    return msg;
+}
+
 /* Format: "expected X, got Y" — Y is the raw JSON at current position */
 static char *jp_fmt_error(JsonParser *p, const char *reason)
 {
     char *raw = jp_extract_raw_value(p);
-    size_t rlen = strlen(reason);
-    size_t rawlen = strlen(raw);
-    char *msg = malloc(rlen + rawlen + 8);
-    snprintf(msg, rlen + rawlen + 8, "%s, got %s", reason, raw);
+    char *msg = jp_fmt("%s, got %s", reason, raw);
     free(raw);
     return msg;
 }
@@ -1159,11 +1176,7 @@ static char *jp_fmt_error_no_got(const char *reason)
 /* Format: "reason, got RAW" where RAW is already a string */
 static char *jp_fmt_error_raw(const char *reason, const char *raw)
 {
-    size_t rlen = strlen(reason);
-    size_t rawlen = strlen(raw);
-    char *msg = malloc(rlen + rawlen + 8);
-    snprintf(msg, rlen + rawlen + 8, "%s, got %s", reason, raw);
-    return msg;
+    return jp_fmt("%s, got %s", reason, raw);
 }
 
 /* ================================================================== */
@@ -2265,9 +2278,8 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
                     char *raw = malloc(raw_len + 1);
                     memcpy(raw, p->input + obj_start, raw_len);
                     raw[raw_len] = '\0';
-                    char *reason = malloc(128 + strlen(extra_name));
-                    sprintf(reason, "unexpected field \"%s\" in Dict entry, got %s", extra_name,
-                            raw);
+                    char *reason =
+                        jp_fmt("unexpected field \"%s\" in Dict entry, got %s", extra_name, raw);
                     free(raw);
                     char pathbuf[32];
                     snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
@@ -2285,9 +2297,8 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
                     char *raw = malloc(raw_len + 1);
                     memcpy(raw, p->input + obj_start, raw_len);
                     raw[raw_len] = '\0';
-                    char *reason = malloc(128 + raw_len);
-                    sprintf(reason, "expected object with key and value for Dict entry, got %s",
-                            raw);
+                    char *reason =
+                        jp_fmt("expected object with key and value for Dict entry, got %s", raw);
                     free(raw);
                     char pathbuf[32];
                     snprintf(pathbuf, sizeof(pathbuf), "[%zu]", idx);
@@ -2415,8 +2426,7 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
             char *raw = malloc(raw_len + 1);
             memcpy(raw, p->input + obj_start, raw_len);
             raw[raw_len] = '\0';
-            char *reason = malloc(256 + raw_len);
-            sprintf(reason, "unexpected field \"%s\" in Struct, got %s", first_extra, raw);
+            char *reason = jp_fmt("unexpected field \"%s\" in Struct, got %s", first_extra, raw);
             free(raw);
             jde_set_msg(err, reason);
             free(seen);
@@ -2431,8 +2441,7 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
                 char *raw = malloc(raw_len + 1);
                 memcpy(raw, p->input + obj_start, raw_len);
                 raw[raw_len] = '\0';
-                char *reason = malloc(256 + raw_len);
-                sprintf(reason, "missing field \"%s\" in Struct, got %s", names[i], raw);
+                char *reason = jp_fmt("missing field \"%s\" in Struct, got %s", names[i], raw);
                 free(raw);
                 jde_set_msg(err, reason);
                 free(seen);
@@ -2600,8 +2609,7 @@ static EastValue *jp_decode_err_inner(JsonParser *p, EastType *type, JRefCtx *ct
                 char *raw = malloc(raw_len + 1);
                 memcpy(raw, p->input + obj_start, raw_len);
                 raw[raw_len] = '\0';
-                char *reason = malloc(256 + raw_len + strlen(case_name));
-                sprintf(reason, "unknown variant type \"%s\", got %s", case_name, raw);
+                char *reason = jp_fmt("unknown variant type \"%s\", got %s", case_name, raw);
                 free(raw);
                 jde_set_msg(err, reason);
             }

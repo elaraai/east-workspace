@@ -105,8 +105,9 @@ static bool executable_dir(char *buf, size_t len)
     if (_NSGetExecutablePath(raw, &size) != 0) return false;
     char real[PATH_MAX];
     if (!realpath(raw, real)) return false;
-    if (strlen(real) >= len) return false;
-    strcpy(buf, real);
+    size_t real_len = strlen(real);
+    if (real_len >= len) return false;
+    memcpy(buf, real, real_len + 1);
 #else
     ssize_t n = readlink("/proc/self/exe", buf, len - 1);
     if (n <= 0 || (size_t)n >= len - 1) return false;

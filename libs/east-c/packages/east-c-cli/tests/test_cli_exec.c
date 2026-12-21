@@ -312,8 +312,11 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
 {
     /* A path under `dir` has room for `dir` itself and a name after it. */
     char case_dir[4096], dir[4096], path[8192];
-    snprintf(case_dir, sizeof(case_dir), "%s/%s", corpus, name);
-    snprintf(dir, sizeof(dir), "%s/%s", scratch, name);
+    if (snprintf(case_dir, sizeof(case_dir), "%s/%s", corpus, name) >= (int)sizeof(case_dir) ||
+        snprintf(dir, sizeof(dir), "%s/%s", scratch, name) >= (int)sizeof(dir)) {
+        CHECK(false, "%s: the case's path is longer than %zu bytes", name, sizeof(dir) - 1);
+        return;
+    }
     snprintf(path, sizeof(path), "%s/case.beast2", case_dir);
     EastValue *expected = load(path, case_type());
     CHECK(expected != NULL, "%s: case.beast2 does not decode", name);

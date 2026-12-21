@@ -8,7 +8,7 @@ include ../../paths.mk
 .PHONY: build rebuild clean install-cli \
         unit test test-east-c test-east-c-std test-east-c-datascience test-east-c-datascience-profile test-all \
         leak-check leak-check-std leak-check-all fuzz bench-cli \
-        help lint format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
+        help lint lint-format lint-sources lint-tidy format ensure-clang-format fetch-ortools fetch-libtorch sync-datascience-deps stage-datascience check-datascience-floor
 
 # east-c-datascience (packages/east-c-datascience: OR-Tools and XGBoost) is
 # built on request: `make build EAST_C_DATASCIENCE=ON`, after `make
@@ -31,9 +31,15 @@ else
 CMAKE_GEN :=
 endif
 
-## Build native C libraries and tests
+# A compiler warning in east-c's own sources fails `make build`, as it fails
+# CI's builds (GNU and Clang; the option is the root CMakeLists's, where it is
+# OFF for anyone building the sources another way). `EAST_C_WERROR=OFF` builds
+# past one, on a compiler newer than any CI has, while it is being fixed.
+EAST_C_WERROR ?= ON
+
+## Build native C libraries and tests (a compiler warning fails it)
 build:
-	@mkdir -p build && cd build && cmake .. $(CMAKE_GEN) $(CMAKE_DATASCIENCE) && cmake --build . -j$$(nproc)
+	@mkdir -p build && cd build && cmake .. $(CMAKE_GEN) $(CMAKE_DATASCIENCE) -DEAST_C_WERROR=$(EAST_C_WERROR) && cmake --build . -j$$(nproc)
 
 ## Fetch the pinned prebuilt OR-Tools release east-c-datascience links
 ## (build-deps/or-tools, gitignored; the script verifies its SHA-256)
@@ -208,7 +214,12 @@ fuzz:
 
 # ── Lint / Format (C) ───────────────────────────────────────────────
 #
-# Uses the LLVM clang-format binary, installed via `uv tool install
+# Three checks, none of which builds anything: the sources' formatting, East's
+# own rules for C, and clang-tidy's bug-finding checks
+# (docs/conventions/EAST_C_INTEROP.md). The compiler holds the rest: `make
+# build` fails on a warning.
+#
+# Formatting uses the LLVM clang-format binary, installed via `uv tool install
 # clang-format` (a PyPI wrapper that ships the binary). Lives in uv's
 # tool dir (~/.local/share/uv/tools/clang-format), separate from any
 # project venv.
@@ -230,9 +241,37 @@ ensure-clang-format:
 		uv tool install clang-format==$(CLANG_FORMAT_VERSION); \
 	fi
 
-## Lint C sources (non-modifying — fails if any file would be reformatted).
-lint: ensure-clang-format
+## Lint C sources: their formatting, East's rules for C and clang-tidy's
+## checks (non-modifying).
+lint: lint-format lint-sources lint-tidy
+
+## Fail if any C source would be reformatted.
+lint-format: ensure-clang-format
 	@uv tool run clang-format --dry-run --Werror $(C_SOURCES)
+
+## Hold the C and C++ sources to East's rules for C (scripts/lib/c-sources.mjs):
+## no call the runtime has its own function for, no read of a field only a
+## value's own code may touch, no two values compared by hand. Needs node.
+lint-sources:
+	@node ../../scripts/check-c-sources.mjs
+
+# clang-tidy comes as clang-format does: a PyPI wheel of the LLVM binary, run
+# through uv. CLANG_TIDY_VERSION pins it across devs + CI — the checks are
+# named one by one in .clang-tidy, and a newer clang-tidy reads the same
+# sources differently. Bump to refresh, and fix what the new one finds.
+CLANG_TIDY_VERSION := 23.1.7
+
+# Configured for its compile commands alone, and never built: the C runtime,
+# std and the CLI, whatever the build directory beside it was configured with.
+TIDY_DIR := build-tidy
+
+## Hold east-c's own C sources to clang-tidy's bug-finding checks
+## (.clang-tidy), each as the build compiles it. Needs cmake, uv and node.
+lint-tidy:
+	@mkdir -p $(TIDY_DIR)
+	@cmake -S . -B $(TIDY_DIR) $(CMAKE_GEN) -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > $(TIDY_DIR)/configure.log 2>&1 \
+		|| { cat $(TIDY_DIR)/configure.log; exit 1; }
+	@node ../../scripts/run-clang-tidy.mjs $(TIDY_DIR) -- uv tool run --from clang-tidy==$(CLANG_TIDY_VERSION) clang-tidy
 
 ## Apply clang-format in place to all C sources.
 format: ensure-clang-format
@@ -242,7 +281,7 @@ format: ensure-clang-format
 help:
 	@echo "east-c (C runtime)"
 	@echo ""
-	@echo "  build          - Build native C libraries (cmake); EAST_C_DATASCIENCE=ON adds east-c-datascience"
+	@echo "  build          - Build native C libraries (cmake); a compiler warning fails it (EAST_C_WERROR=OFF builds past one); EAST_C_DATASCIENCE=ON adds east-c-datascience"
 	@echo "  fetch-ortools  - Fetch the pinned OR-Tools release east-c-datascience links (build-deps/or-tools)"
 	@echo "  fetch-libtorch - Fetch the pinned libtorch release its neural networks run on (build-deps/libtorch)"
 	@echo "  rebuild        - Clean and rebuild"
@@ -261,5 +300,8 @@ help:
 	@echo "  leak-check-all - Run all memory leak checks"
 	@echo "  fuzz           - Fuzz what a patch unit reads with libFuzzer under ASan (needs clang; FUZZ_SECONDS=60)"
 	@echo ""
-	@echo "  lint           - clang-format --dry-run on all .c/.h sources"
+	@echo "  lint           - lint-format, lint-sources and lint-tidy"
+	@echo "  lint-format    - clang-format --dry-run on all .c/.cc/.h sources"
+	@echo "  lint-sources   - East's rules for C over the sources (needs node; docs/conventions/EAST_C_INTEROP.md)"
+	@echo "  lint-tidy      - clang-tidy's bug-finding checks (.clang-tidy) over the C sources (needs cmake, uv, node)"
 	@echo "  format         - clang-format -i (modifies files in place)"

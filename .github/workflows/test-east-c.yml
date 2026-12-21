@@ -8,6 +8,9 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "scripts/check-c-sources.mjs"
+      - "scripts/run-clang-tidy.mjs"
+      - "scripts/lib/c-sources.mjs"
       - ".github/workflows/test-east-c.yml"
       - ".github/actions/apt-install/**"
   # Every PR, whatever its base: a PR stacked on another PR's branch is
@@ -18,6 +21,9 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "scripts/check-c-sources.mjs"
+      - "scripts/run-clang-tidy.mjs"
+      - "scripts/lib/c-sources.mjs"
       - ".github/workflows/test-east-c.yml"
       - ".github/actions/apt-install/**"
 
@@ -115,13 +121,16 @@ jobs:
         with:
           go-version: "1.22"
 
+      # A compiler warning in east-c's own sources fails the build, on GCC
+      # (both Linux legs) and Clang (macOS), as `make build` does; the option
+      # does nothing under MSVC, whose warnings are not held yet.
       - name: Build east-c
         working-directory: libs/east-c
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEAST_C_WERROR=ON
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEAST_C_WERROR=ON
           fi
           cmake --build build -j
 
@@ -600,11 +609,24 @@ jobs:
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done
 
+  # The sources' formatting (clang-format), East's own rules for C
+  # (scripts/check-c-sources.mjs, which node runs with nothing installed) and
+  # clang-tidy's bug-finding checks (libs/east-c/.clang-tidy), which read each
+  # source as the build compiles it: the build is configured, never built, so
+  # it needs what a configure looks for.
   lint-east-c:
-    name: Lint east-c (clang-format)
+    name: Lint east-c (clang-format, East's rules for C, clang-tidy)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
       - uses: astral-sh/setup-uv@v7

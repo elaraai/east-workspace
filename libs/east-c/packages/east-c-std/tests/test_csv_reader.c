@@ -236,10 +236,9 @@ int main(void)
     /* 200-codepoint error clipping matches JsonReader / TS CsvReader. */
     {
         char doc[300];
-        strcpy(doc, "v\n");
-        for (int i = 0; i < 250; i++)
-            strcat(doc, "x");
-        strcat(doc, "\n");
+        int at = snprintf(doc, sizeof doc, "v\n");
+        memset(doc + at, 'x', 250);
+        snprintf(doc + at + 250, sizeof doc - (size_t)at - 250, "\n");
         char *err = NULL;
         EastCsvReader *r = east_csv_reader_open(doc, strlen(doc), int_row, NULL, &err);
         CHECK(r != NULL, "open for clip test");
@@ -248,10 +247,10 @@ int main(void)
             EastValue *v = east_csv_reader_next(r, &err);
             CHECK(v == NULL && err != NULL, "clipped int fails");
             char want[300];
-            strcpy(want, "CSV error: expected integer, got '");
-            for (int i = 0; i < 200; i++)
-                strcat(want, "x");
-            strcat(want, "\xE2\x80\xA6' at row 1, column 0 (v)");
+            int head = snprintf(want, sizeof want, "CSV error: expected integer, got '");
+            memset(want + head, 'x', 200);
+            snprintf(want + head + 200, sizeof want - (size_t)head - 200,
+                     "\xE2\x80\xA6' at row 1, column 0 (v)");
             CHECK(err && strcmp(err, want) == 0, "clipped message matches:\nwant: %s\ngot:  %s",
                   want, err ? err : "(none)");
             free(err);
