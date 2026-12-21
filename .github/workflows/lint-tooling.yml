@@ -1,0 +1,98 @@
+name: Lint tooling
+
+# The lint of what no lib's own config reaches: the release scripts (scripts/)
+# and the tooling packages, which are the East rules themselves
+# (east-diagnostics), their eslint and tsserver surfaces, the agent plugins
+# and the project scaffolder (create). One config holds their rules,
+# eslint.config.mjs at the root.
+#
+# It runs when any of them changes, when the config or the root's dev
+# dependencies do, and when East does: the lint is typed against it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "eslint.config.mjs"
+      - "package.json"
+      - "scripts/**"
+      - "libs/east-diagnostics/**"
+      - "libs/eslint-plugin-east/**"
+      - "libs/tsserver-plugin-east/**"
+      - "libs/east-plugin/**"
+      - "libs/east-claude-plugin/**"
+      - "libs/east-codex-plugin/**"
+      - "libs/create/**"
+      - "libs/east/**"
+      - ".github/workflows/lint-tooling.yml"
+  # Every PR, whatever its base: a PR stacked on another PR's branch is
+  # checked as one into main is.
+  pull_request:
+    paths:
+      - "eslint.config.mjs"
+      - "package.json"
+      - "scripts/**"
+      - "libs/east-diagnostics/**"
+      - "libs/eslint-plugin-east/**"
+      - "libs/tsserver-plugin-east/**"
+      - "libs/east-plugin/**"
+      - "libs/east-claude-plugin/**"
+      - "libs/east-codex-plugin/**"
+      - "libs/create/**"
+      - "libs/east/**"
+      - ".github/workflows/lint-tooling.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tooling:
+    name: Lint tooling and release scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install
+
+      # The lint is typed, and runs the East rules through eslint-plugin-east:
+      # it reads the declarations of everything the packages import, and loads
+      # the rules from the plugin's dist. Each package and every workspace
+      # package it depends on is built, in dependency order.
+      - name: Build what the lint reads
+        run: >-
+          pnpm
+          --filter "@elaraai/eslint-plugin-east..."
+          --filter "@elaraai/east-claude-plugin..."
+          --filter "@elaraai/east-codex-plugin..."
+          --filter "@elaraai/create-e3..."
+          --filter "@elaraai/create-east..."
+          run build
+
+      - name: Lint the tooling packages
+        run: >-
+          pnpm
+          --filter @elaraai/east-diagnostics
+          --filter @elaraai/eslint-plugin-east
+          --filter @elaraai/tsserver-plugin-east
+          --filter @elaraai/east-plugin
+          --filter @elaraai/east-claude-plugin
+          --filter @elaraai/east-codex-plugin
+          --filter @elaraai/scaffold-core
+          --filter @elaraai/create-e3
+          --filter @elaraai/create-east
+          run lint
+
+      - name: Lint the release scripts
+        run: pnpm run lint:scripts

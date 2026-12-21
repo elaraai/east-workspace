@@ -11,8 +11,12 @@ build:
 test: build
 	pnpm -r --filter='./packages/*' run test
 
-## Run every package's linter (none defines one yet)
+## Run every package's linter: the repo's root config, eslint.config.mjs.
+## Builds first: the East rules the lint runs, east-diagnostics and then the
+## eslint plugin that loads them from its dist, and the packages.
 lint:
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
+	pnpm -r --filter='./packages/*' run build
 	pnpm -r --filter='./packages/*' run lint
 
 ## Clean build artifacts

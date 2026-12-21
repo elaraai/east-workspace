@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
 // Bundles @elaraai/east-diagnostics' tsserver plugin entry into a single
 // self-contained CommonJS file. tsserver loads plugins with require(), so the
 // published artifact must be CJS regardless of the host's Node version — no

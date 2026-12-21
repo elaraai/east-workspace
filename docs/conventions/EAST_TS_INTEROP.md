@@ -413,18 +413,25 @@ field, payload or element read out of one), never by a name list, and East's
 | east-node-std, east-node-io, east-web-std | source and tests |
 | east-node-cli | `src`, where its specs sit beside the source |
 | east-py-datascience's TypeScript | `src`, and the tests and examples under `test` |
+| The tooling: east-diagnostics, eslint-plugin-east, east-plugin, east-claude-plugin, east-codex-plugin, create | every TypeScript file, tests among them, with `any` refused beside the rules |
 
 The rules are silent in `libs/east` itself: they tell East code by its
 import of `@elaraai/east`.
 
 A package that runs the rules declares `@elaraai/eslint-plugin-east` as a
 `workspace:*` dev dependency (e3 declares it once, at `libs/e3`, beside the
-one eslint config its packages share).
+one eslint config its packages share; the tooling packages share the root's
+`eslint.config.mjs`, and the root `package.json` declares it for them).
 Each lib's `make lint` builds the rules first — east-diagnostics, then the
 plugin, which loads them from its dist — so a rule changed in the checkout is
 the rule linted with. A change to either runs every one of these lints in
-CI: each lib's own workflow, and `Lint TypeScript` for east-py-datascience's,
-which no job of `Test east-py` lints.
+CI: each lib's own workflow, `Lint TypeScript` for east-py-datascience's,
+which no job of `Test east-py` lints, and `Lint tooling` for the tooling
+packages and the release scripts.
+
+The rules read a value's type, so a value typed `any` is one no rule can
+see. e3 and the tooling packages refuse `any`
+(`@typescript-eslint/no-explicit-any`); the other libs do not yet (#2023).
 
 | Section | Rule |
 |---|---|

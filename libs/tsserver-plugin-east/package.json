@@ -25,7 +25,9 @@
   "author": "Elara AI Pty Ltd",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "npm run build && node --test-reporter=spec --test 'test/**/*.test.mjs'"
+    "test": "npm run build && node --test-reporter=spec --test 'test/**/*.test.mjs'",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
   },
   "engines": {
     "node": ">=22.0.0"

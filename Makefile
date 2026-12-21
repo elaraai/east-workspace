@@ -140,8 +140,9 @@ link:
 test:
 	pnpm test
 
-## Lint all packages — TS via pnpm, Python via ruff + license headers,
-## C via clang-format (installed automatically via uv tool).
+## Lint all packages — TS via pnpm (every package's lint, then the release
+## scripts under scripts/), Python via ruff + license headers, C via
+## clang-format (installed automatically via uv tool).
 lint: check-deps
 	@echo "=== TypeScript ==="
 	pnpm lint
