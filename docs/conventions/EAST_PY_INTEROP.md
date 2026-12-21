@@ -213,7 +213,10 @@ that flags correct code gets more precise, with a fixture for the case.
 | 7 Frozen values | none | A mutation raises |
 
 `tests/test_interop_enforcement.py` (east-py) holds this table: each rule it
-names is a rule, and each refusal in its last column is raised.
+names is a rule, and each refusal in its last column is raised. A rule added
+here is asked of TypeScript and C too: `EAST_RULES.md` has a row for every
+rule of the three languages, and a new one fails `make check-version` until
+it has its row.
 
 **The rules over python's own handling of East values** are a named set,
 `HOST_VALUE_RULES`: `prefer-some-none`, `no-handrolled-variant`,

@@ -225,6 +225,12 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
   functions, writes sized to their buffer, no `assert` — with what holds
   each: the compiler (a warning fails `make build`), East's rules for C and
   clang-tidy in `make lint`, the gates under ASan.
+- [`docs/conventions/EAST_RULES.md`](docs/conventions/EAST_RULES.md)
+  — every rule of the three, against every language: the rule is there,
+  other rules hold the same mistake there, or a written reason says why
+  none does (it cannot be made, no rule can read it, or not yet). A rule
+  added, renamed or dropped changes its row in the same change, and its
+  line in the agent plugins' cheat-sheets; a test holds both.
 - [`docs/conventions/EXAMPLES_AUTHORING.md`](docs/conventions/EXAMPLES_AUTHORING.md)
   — the `*.spec.ts` ↔ `*.examples.ts` pattern.
 - [`docs/conventions/PYTHON_OPTIONAL_DEPS.md`](docs/conventions/PYTHON_OPTIONAL_DEPS.md)

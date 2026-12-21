@@ -467,6 +467,10 @@ lints every one in the repo for JavaScript's own faults (`lint:js`,
 A finding is fixed, never exempted: no file lists, no disable comments. A
 rule that flags correct code gets more precise, with a spec for the case.
 
+A rule added here is asked of Python and C too: `EAST_RULES.md` has a row
+for every rule of the three languages, and a new one fails
+`make check-version` until it has its row.
+
 `eslint --fix` (a package's `lint:fix`) makes one of these fixes itself:
 `prefer-some-none`'s, where the type the call lands in says Option. It
 writes `some(x)` / `none`, the value East defines them as, and adds the name
