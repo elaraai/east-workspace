@@ -58,6 +58,30 @@ size_t east_diff_array_compares(void);
 // A NULL type compares by east_value_equal.
 bool east_value_equal_for(EastType *type, EastValue *a, EastValue *b);
 
+// The measure a distance between two values is taken by: the cases of
+// TypeScript's `DistanceMeasureType` (libs/east/src/distance.ts).
+typedef enum {
+    EAST_DISTANCE_NORMALIZED = 0, // from 0 to 1, each part of a value on one scale
+    EAST_DISTANCE_MAX,            // the largest difference of any one part: 0 to 2
+    EAST_DISTANCE_L1,             // the sum of the differences, as they are
+    EAST_DISTANCE_L2,             // the root of the sum of their squares
+} EastDistanceMeasure;
+
+// How far apart two values of a type are, as the `Distance` builtin computes
+// it and TypeScript's `distanceFor` does, to the same float: never negative,
+// never NaN, 0 for two values east_value_equal_for finds equal (and for 0.0
+// and -0.0), and the same from a to b as from b to a. An array is aligned by
+// the normalized measure and compared by position by the others; alignments
+// nested in one another compare at most 2^20 pairs of elements or of code
+// points, and one that would take more than its share is compared by position.
+// A pair of arrays, dicts or refs met again counts what it came to the first
+// time, and one met inside itself counts 0. A paged collection is compared as
+// the collection it pages. A NULL type has no distance: two values
+// east_value_equal finds equal are at 0, and any other two are 1 apart
+// (normalized, max) or infinitely (l1, l2).
+double east_value_distance_for(EastType *type, EastValue *a, EastValue *b,
+                               EastDistanceMeasure measure);
+
 // Applies a patch to a value of `type`, as the `ApplyPatch` builtin does for
 // that type: returns the patched value (the caller's reference), or NULL with
 // the conflict as the builtin error, in the words every runtime raises it in,

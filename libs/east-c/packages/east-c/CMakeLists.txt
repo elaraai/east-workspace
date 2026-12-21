@@ -564,6 +564,19 @@ add_executable(test_value_compare tests/test_value_compare.c)
 target_link_libraries(test_value_compare east-c)
 add_test(NAME value_compare COMMAND test_value_compare)
 
+# Distance gate (#2029): east_value_distance_for is TypeScript's distanceFor to
+# the same float. Each measure of each kind of value, the floats that are no
+# number and the largest integers among them; a string's and an array's
+# alignment within the budget and past it; a pair of containers met again and
+# one met inside itself; and the distance from a to b the one from b to a, bit
+# for bit. Run under ASan/LSan for the alignment's rows and the pairs it keeps.
+add_executable(test_distance tests/test_distance.c)
+target_link_libraries(test_distance east-c)
+if(NOT WIN32)
+    target_link_libraries(test_distance m)
+endif()
+add_test(NAME distance COMMAND test_distance)
+
 # A bound of a key range (#1616): the types that are a key's type cut short,
 # the words a bound of any other type is refused in — TypeScript's, to the
 # letter — and how a key stands to a bound, over the orders that are easy to
