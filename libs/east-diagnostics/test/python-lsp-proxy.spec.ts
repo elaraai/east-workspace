@@ -1,7 +1,12 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { valueAt, type JsonRpcMessage } from "../src/jsonrpc-stdio.js";
 import { PythonLspProxy } from "../src/python-lsp-proxy.js";
 
 // A stand-in `east-py lsp`: speaks just enough LSP to answer `initialize` and
@@ -11,7 +16,7 @@ class FakeChild extends EventEmitter {
   readonly stdin: PassThrough;
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly received: any[] = [];
+  readonly received: JsonRpcMessage[] = [];
   killed = false;
   private buffer = Buffer.alloc(0);
 
@@ -28,7 +33,7 @@ class FakeChild extends EventEmitter {
       if (end < 0) return;
       const length = Number(/Content-Length:\s*(\d+)/i.exec(this.buffer.subarray(0, end).toString())?.[1]);
       if (this.buffer.length < end + 4 + length) return;
-      const body = JSON.parse(this.buffer.subarray(end + 4, end + 4 + length).toString());
+      const body = JSON.parse(this.buffer.subarray(end + 4, end + 4 + length).toString()) as JsonRpcMessage;
       this.buffer = this.buffer.subarray(end + 4 + length);
       this.received.push(body);
       if (body.method === "initialize" && this.autoInitialize) {
@@ -172,8 +177,8 @@ test("after a failed first start, the next successful start opens the document b
     "the child that never saw the document gets a didOpen, not a didChange for an unknown uri");
   await proxy.didChange("/p/a.py", "file:///p/a.py", "import east\nx = 2\n");
   const change = live.received.at(-1);
-  assert.equal(change.method, "textDocument/didChange");
-  assert.equal(change.params.textDocument.version, 3, "versions count up per document");
+  assert.equal(change?.method, "textDocument/didChange");
+  assert.equal(valueAt(change?.params, "textDocument", "version"), 3, "versions count up per document");
   proxy.dispose();
 });
 

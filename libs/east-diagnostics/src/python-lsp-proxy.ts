@@ -5,7 +5,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname } from "node:path";
 import { findEastPy } from "./python-lint.js";
-import { frame, FrameReader, type JsonRpcMessage } from "./jsonrpc-stdio.js";
+import { frame, FrameReader, stringAt, valueAt, type JsonRpcMessage } from "./jsonrpc-stdio.js";
 
 // One persistent `east-py lsp` child, proxied (#681).
 //
@@ -263,9 +263,11 @@ export class PythonLspProxy {
       return;
     }
     if (message.method === "textDocument/publishDiagnostics") {
-      const uri = message.params?.uri;
-      if (typeof uri === "string") {
-        this.options.onDiagnostics(uri, (message.params?.diagnostics ?? []) as PythonDiagnostic[]);
+      const uri = stringAt(message.params, "uri");
+      if (uri !== undefined) {
+        // The child is `east-py lsp`, whose diagnostics have the protocol's shape
+        const diagnostics = valueAt(message.params, "diagnostics");
+        this.options.onDiagnostics(uri, Array.isArray(diagnostics) ? diagnostics as PythonDiagnostic[] : []);
       }
     }
   }

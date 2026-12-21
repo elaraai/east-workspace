@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createDiagnosticsService, type DiagnosticsService } from "./service.js";
-import { frame, FrameReader, type JsonRpcMessage } from "./jsonrpc-stdio.js";
+import { frame, FrameReader, stringAt, valueAt, type JsonRpcMessage } from "./jsonrpc-stdio.js";
 import type { EastDiagnosticCategory } from "./types.js";
 
 // Minimal LSP server over stdio for TypeScript: full-document sync in,
@@ -132,13 +132,14 @@ export function runEastLsp(options: EastLspOptions = {}): void {
     switch (method) {
       case "initialize": {
         const folders: string[] = [];
-        const root = params?.rootUri ?? params?.rootPath;
-        if (typeof root === "string") {
+        const root = stringAt(params, "rootUri") ?? stringAt(params, "rootPath");
+        if (root !== undefined) {
           const p = root.startsWith("file://") ? uriToPath(root) : root;
           if (p !== undefined) folders.push(p);
         }
-        for (const f of params?.workspaceFolders ?? []) {
-          const p = uriToPath(f?.uri ?? "");
+        const workspaceFolders = valueAt(params, "workspaceFolders");
+        for (const f of Array.isArray(workspaceFolders) ? workspaceFolders as unknown[] : []) {
+          const p = uriToPath(stringAt(f, "uri") ?? "");
           if (p !== undefined) folders.push(p);
         }
         send({
@@ -172,9 +173,9 @@ export function runEastLsp(options: EastLspOptions = {}): void {
         shutdown(shuttingDown ? 0 : 1);
         return;
       case "textDocument/didOpen": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
-        const text = params?.textDocument?.text;
-        if (path === undefined || typeof text !== "string") return;
+        const path = uriToPath(stringAt(params, "textDocument", "uri") ?? "");
+        const text = stringAt(params, "textDocument", "text");
+        if (path === undefined || text === undefined) return;
         if (notOurs(path)) return;
         open.set(path, text);
         service.setOverlay(path, text);
@@ -182,9 +183,9 @@ export function runEastLsp(options: EastLspOptions = {}): void {
         return;
       }
       case "textDocument/didChange": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
-        const text = params?.contentChanges?.at?.(-1)?.text;
-        if (path === undefined || typeof text !== "string") return;
+        const path = uriToPath(stringAt(params, "textDocument", "uri") ?? "");
+        const text = stringAt(params, "contentChanges", -1, "text");
+        if (path === undefined || text === undefined) return;
         if (notOurs(path)) return;
         open.set(path, text);
         service.setOverlay(path, text);
@@ -192,11 +193,11 @@ export function runEastLsp(options: EastLspOptions = {}): void {
         return;
       }
       case "textDocument/didSave": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
+        const path = uriToPath(stringAt(params, "textDocument", "uri") ?? "");
         if (path === undefined) return;
         if (notOurs(path)) return;
-        const text = params?.text;
-        if (typeof text === "string") {
+        const text = stringAt(params, "text");
+        if (text !== undefined) {
           open.set(path, text);
           service.setOverlay(path, text);
         } else {
@@ -207,7 +208,7 @@ export function runEastLsp(options: EastLspOptions = {}): void {
         return;
       }
       case "textDocument/didClose": {
-        const path = uriToPath(params?.textDocument?.uri ?? "");
+        const path = uriToPath(stringAt(params, "textDocument", "uri") ?? "");
         if (path === undefined) return;
         open.delete(path);
         if (!path.endsWith(".py")) service.clearOverlay(path);
