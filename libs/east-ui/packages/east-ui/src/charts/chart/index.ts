@@ -122,8 +122,39 @@ type BandAccessor<Row extends EastType> = (row: ExprType<Row>) => SubtypeExprOrV
 /** The scalar East types a chart coordinate can take. */
 type CoordScalar = StringType | IntegerType | FloatType | DateTimeType;
 
-/** Internal accessor over an untyped row; the typed accessors above narrow to this. */
-type AnyAccessor = (row: any) => SubtypeExprOrValue<CoordScalar>;
+/**
+ * An encoding's accessor as a pivot holds it, the type of its row erased: a
+ * row of any type in, a coordinate or a measure out. Each builder's signature
+ * holds its encoding's accessors to its rows; {@link erased} hands one on.
+ */
+type AnyAccessor = (row: ExprType<EastType>) => SubtypeExprOrValue<CoordScalar>;
+
+/** The rows as a pivot holds them: an array whose row type is known only as the layer is built. */
+type ErasedRows = ExprType<ArrayType<EastType>>;
+
+/** Colours by key, as a pivot looks one up. */
+type ColorDict = ExprType<DictType<StringType, StringType>>;
+
+/**
+ * An encoding's accessor with the type of its row erased.
+ *
+ * @param accessor - The accessor, over the builder's row type
+ * @returns The same accessor, over a row of any type
+ */
+function erased<Row extends EastType>(accessor: (row: ExprType<Row>) => SubtypeExprOrValue<ScalarType>): AnyAccessor {
+    return accessor as unknown as AnyAccessor;
+}
+
+/**
+ * A layer's rows as an expression, and their row type as the expression has it.
+ *
+ * @param rows - The rows a builder is given
+ * @returns The rows, their row type erased, and that row type
+ */
+function erasedRows<Row extends EastType>(rows: ChartRows<Row>): { arr: ErasedRows; rowType: EastType } {
+    const arr = East.value(rows as SubtypeExprOrValue<ArrayType<EastType>>) as ErasedRows;
+    return { arr, rowType: Expr.type(arr).value };
+}
 
 /**
  * Per-mark styling applied across a whole layer.
@@ -460,9 +491,9 @@ function xCoord(e: SubtypeExprOrValue<CoordScalar>): ExprType<ChartXType> {
     return East.value(arm, ChartXType);
 }
 
-/** Coerce a numeric accessor result to `Float` (Integer → toFloat, Float as-is). */
-function toFloatExpr(e: SubtypeExprOrValue<CoordScalar>): SubtypeExprOrValue<FloatType> {
-    return typeTag(e) === "Integer" ? (e as unknown as { toFloat(): SubtypeExprOrValue<FloatType> }).toFloat() : (e as SubtypeExprOrValue<FloatType>);
+/** Coerce a numeric accessor result — an expression, as {@link typeTag} reads it — to `Float` (Integer → toFloat, Float as-is). */
+function toFloatExpr(e: SubtypeExprOrValue<CoordScalar>): ExprType<FloatType> {
+    return typeTag(e) === "Integer" ? (e as ExprType<IntegerType>).toFloat() : (e as ExprType<FloatType>);
 }
 
 // ============================================================================
@@ -476,7 +507,7 @@ function toFloatExpr(e: SubtypeExprOrValue<CoordScalar>): SubtypeExprOrValue<Flo
  * band `yScale` tells the renderer to place it on the y axis). `size` carries a
  * per-point magnitude (scatter bubbles) when a size accessor is given;
  * otherwise it is `none`. */
-function pointOf(dom: AnyAccessor, val: AnyAccessor, row: ExprType<EastType>, onScale: (s: ScaleKind) => void, horizontal: boolean, size?: AnyAccessor, colorDict?: any) {
+function pointOf(dom: AnyAccessor, val: AnyAccessor, row: ExprType<EastType>, onScale: (s: ScaleKind) => void, horizontal: boolean, size?: AnyAccessor, colorDict?: ColorDict) {
     const de = dom(row);
     const dTag = typeTag(de);
     const ve = val(row);
@@ -514,89 +545,89 @@ function pointOf(dom: AnyAccessor, val: AnyAccessor, row: ExprType<EastType>, on
  * is `encoding.x` and its measure `encoding.y`; a horizontal bar layer swaps
  * them (`encoding.y` bands, `encoding.x` measures). */
 function buildSeries<Row extends EastType>(rows: ChartRows<Row>, encoding: MarkEncoding<Row> | BarEncoding<Row>, style: MarkStyle, horizontal: boolean): { data: ExprType<ChartSeriesArrayType>; xScale: ScaleKind } {
-    // East generics over an opaque element type fight TS here; the explicit
-    // `ChartSeriesArrayType` coercion at the boundary keeps the result sound.
-    const arr = East.value(rows) as any;
+    // The rows' type is known only as the layer is built: they are held as an
+    // array over `EastType`, and each series is held to `ChartSeriesArrayType`
+    // where it is handed back.
+    const { arr, rowType } = erasedRows(rows);
     // Reify every accessor lambda into a real East function over the row
     // element type, then CALL it inside the maps below — same eager pivot,
     // function semantics for expansion/captures (#205).
-    const rowType = (Expr.type(arr) as ArrayType<EastType>).value as EastType;
-    const reify = (acc: AnyAccessor): AnyAccessor => reifyAccessor([rowType], acc as any) as unknown as AnyAccessor;
+    const reify = (acc: AnyAccessor): AnyAccessor => reifyAccessor([rowType], acc) as unknown as AnyAccessor;
     let xScale: ScaleKind = "band";
     const setScale = (s: ScaleKind) => { xScale = s; };
     // Per-point size accessor only rides on the scatter encoding; none otherwise.
-    const rawSizeAcc = (encoding as { size?: AnyAccessor }).size;
-    const sizeAcc = rawSizeAcc !== undefined ? reify(rawSizeAcc) : undefined;
+    const rawSizeAcc = (encoding as { size?: ValueAccessor<Row> }).size;
+    const sizeAcc = rawSizeAcc !== undefined ? reify(erased(rawSizeAcc)) : undefined;
 
     if ("by" in encoding) {
         const { colors } = encoding;
-        const dom = reify((horizontal ? encoding.y : encoding.x) as AnyAccessor);
-        const val = reify((horizontal ? encoding.x : encoding.y) as AnyAccessor);
-        const by = reify(encoding.by as AnyAccessor);
-        const byKey = (row: any) => typeTag(by(row)) === "String" ? by(row) : East.print(by(row) as Expr);
-        const groups = arr.groupToArrays((_b: unknown, r: any) => byKey(r));
+        const dom = reify(erased(horizontal ? encoding.y : encoding.x));
+        const val = reify(erased(horizontal ? encoding.x : encoding.y));
+        const by = reify(erased(encoding.by));
+        // A series' key: text as it is, any other value as East prints it.
+        const byKey = (row: ExprType<EastType>) => typeTag(by(row)) === "String" ? (by(row) as ExprType<StringType>) : East.print(by(row) as Expr);
+        const groups = arr.groupToArrays((_b, r) => byKey(r));
         const keysArr = groups.keys().toArray();
         const valsArr = groups.toArray();
-        const paletteArr = East.value([...PALETTE], ArrayType(StringType)) as any;
-        const colorDict = colors !== undefined
-            ? East.value(new Map<string, string>(Object.entries(colors)), DictType(StringType, StringType)) as any
+        const paletteArr = East.value([...PALETTE], ArrayType(StringType));
+        const colorDict: ColorDict | undefined = colors !== undefined
+            ? East.value(new Map<string, string>(Object.entries(colors)), DictType(StringType, StringType))
             : undefined;
-        const data = valsArr.map((_b: unknown, catRows: any, i: any) => {
+        const data = valsArr.map((_b, catRows, i) => {
             const key = keysArr.get(i);
             const pc = paletteArr.get(i.remainder(BigInt(PALETTE.length)));
             const color = colorDict !== undefined ? colorDict.get(key, () => pc) : pc;
-            const points = catRows.map((_b2: unknown, r: any) => pointOf(dom, val, r, setScale, horizontal, sizeAcc));
+            const points = catRows.map((_b2, r) => pointOf(dom, val, r, setScale, horizontal, sizeAcc));
             return { key, color, points };
         });
-        return { data: data as ExprType<ChartSeriesArrayType>, xScale };
+        return { data, xScale };
     }
 
     if ("columns" in encoding) {
         const { columns } = encoding;
         // A horizontal columns encoding has no `x` channel — the categorical `y`
         // is the coordinate and each named column a measure series.
-        const dom = reify((horizontal ? (encoding as BarColumnsEncoding<Row>).y : (encoding as ColumnsEncoding<Row>).x) as AnyAccessor);
+        const dom = reify(erased(horizontal ? (encoding as BarColumnsEncoding<Row>).y : (encoding as ColumnsEncoding<Row>).x));
         const seriesList = Object.entries(columns).map(([label, acc], i) => {
-            const accFn = reify(acc as AnyAccessor);
+            const accFn = reify(erased(acc));
             return {
                 key: label,
                 color: style.color ?? paletteColor(i),
-                points: arr.map((_b: unknown, r: any) => pointOf(dom, accFn, r, setScale, horizontal, sizeAcc)),
+                points: arr.map((_b, r) => pointOf(dom, accFn, r, setScale, horizontal, sizeAcc)),
             };
         });
-        return { data: East.value(seriesList as any, ChartSeriesArrayType), xScale };
+        return { data: East.value(seriesList, ChartSeriesArrayType), xScale };
     }
 
-    const dom = reify((horizontal ? encoding.y : encoding.x) as AnyAccessor);
-    const val = reify((horizontal ? encoding.x : encoding.y) as AnyAccessor);
+    const dom = reify(erased(horizontal ? encoding.y : encoding.x));
+    const val = reify(erased(horizontal ? encoding.x : encoding.y));
     // Optional per-category colour map → per-point fills (one bar per category).
     const ptColors = (encoding as PointEncoding<Row> | BarPointEncoding<Row>).colors;
-    const colorDict = ptColors !== undefined
-        ? East.value(new Map<string, string>(Object.entries(ptColors)), DictType(StringType, StringType)) as any
+    const colorDict: ColorDict | undefined = ptColors !== undefined
+        ? East.value(new Map<string, string>(Object.entries(ptColors)), DictType(StringType, StringType))
         : undefined;
     const series = {
         key: style.key ?? "",
         color: style.color ?? paletteColor(0),
-        points: arr.map((_b: unknown, r: any) => pointOf(dom, val, r, setScale, horizontal, sizeAcc, colorDict)),
+        points: arr.map((_b, r) => pointOf(dom, val, r, setScale, horizontal, sizeAcc, colorDict)),
     };
-    return { data: East.value([series] as any, ChartSeriesArrayType), xScale };
+    return { data: East.value([series], ChartSeriesArrayType), xScale };
 }
 
 /** Pivot rows + a band encoding into a coloured `ChartBandSeriesArray`. */
 function buildBand<Row extends EastType>(rows: ChartRows<Row>, encoding: BandEncoding<Row>, style: MarkStyle): { data: ExprType<ChartBandSeriesArrayType>; xScale: ScaleKind } {
-    const arr = East.value(rows) as any;
-    const rowType = (Expr.type(arr) as ArrayType<EastType>).value as EastType;
-    const xFn = reifyAccessor([rowType], encoding.x as any) as unknown as AnyAccessor;
-    const lowFn = reifyAccessor([rowType], encoding.low as any) as unknown as AnyAccessor;
-    const highFn = reifyAccessor([rowType], encoding.high as any) as unknown as AnyAccessor;
+    const { arr, rowType } = erasedRows(rows);
+    const xFn = reifyAccessor([rowType], erased(encoding.x)) as unknown as AnyAccessor;
+    const lowFn = reifyAccessor([rowType], erased(encoding.low)) as unknown as AnyAccessor;
+    const highFn = reifyAccessor([rowType], erased(encoding.high)) as unknown as AnyAccessor;
     let xScale: ScaleKind = "band";
-    const points = arr.map((_b: unknown, r: any) => {
+    const points = arr.map((_b, r) => {
         const xe = xFn(r);
         xScale = scaleFor(typeTag(xe));
         return { x: xCoord(xe), low: toFloatExpr(lowFn(r)), high: toFloatExpr(highFn(r)) };
     });
     const series = { key: style.key ?? "", color: style.color ?? paletteColor(0), points };
-    return { data: East.value([series] as any, ChartBandSeriesArrayType), xScale };
+    return { data: East.value([series], ChartBandSeriesArrayType), xScale };
 }
 
 /** Translate a {@link MarkStyle} (and chart-level stack offset + scatter radius) into {@link ChartSeriesOptions}. */
@@ -658,19 +689,18 @@ function createBand<Row extends EastType>(rows: ChartRows<Row>, encoding: BandEn
 
 /** Build a pie layer: a slice per row, its label printed as the legend says it, its colour the style's for that label. */
 function createPie<Row extends EastType>(rows: ChartRows<Row>, encoding: PieEncoding<Row>, style?: PieStyle): PieLayer {
-    const arr = East.value(rows) as any;
-    const rowType = (Expr.type(arr) as ArrayType<EastType>).value as EastType;
-    const label = reifyAccessor([rowType], encoding.label as any) as unknown as AnyAccessor;
-    const value = reifyAccessor([rowType], encoding.value as any) as unknown as AnyAccessor;
-    const colorDict = style?.colors !== undefined
-        ? East.value(new Map<string, string>(Object.entries(style.colors)), DictType(StringType, StringType)) as any
+    const { arr, rowType } = erasedRows(rows);
+    const label = reifyAccessor([rowType], erased(encoding.label)) as unknown as AnyAccessor;
+    const value = reifyAccessor([rowType], erased(encoding.value)) as unknown as AnyAccessor;
+    const colorDict: ColorDict | undefined = style?.colors !== undefined
+        ? East.value(new Map<string, string>(Object.entries(style.colors)), DictType(StringType, StringType))
         : undefined;
-    const data = arr.map((_b: unknown, r: any) => {
+    const data = arr.map((_b, r) => {
         const l = label(r);
         const v = value(r);
         const vTag = typeTag(v);
         if (vTag !== "Integer" && vTag !== "Float") throw new Error(`Chart.Pie's \`value\` accessor must be numeric (Integer/Float), got ${vTag}`);
-        const key = typeTag(l) === "String" ? l : East.print(l as Expr);
+        const key = typeTag(l) === "String" ? (l as SubtypeExprOrValue<StringType>) : East.print(l as Expr);
         return {
             key,
             value: toFloatExpr(v),
