@@ -103,9 +103,17 @@ TypeScript, JavaScript, python, C and C++ files to the answers:
 - a package's `lint` script is `eslint .`; one written another way fails the
   check, which will not guess what it reads.
 
-"Read" is the least a lint can do. Which rules a file is held to is its
-config's to say: a harness that Vite bundles and no project type-checks
-(`snapshot/`, `standalone-export/`) is held to the rules that need no types.
+"Read" is the least a lint can do, and which rules a file is held to is its
+config's to say, but for one. The East value rules (`east/east-rules`,
+`EAST_TS_INTEROP.md` §11) know an East value by its TypeScript type, so they
+run only where a lint reads a file with types. The same check holds that:
+each TypeScript file a lint reads is read with types and held to them at
+`error`, or sits under a folder `WITHOUT_EAST_RULES` lists with why — East's
+own source, which the rules cannot tell a value in, and the harnesses Vite
+bundles and no project type-checks (`snapshot/`, `standalone-export/`,
+`libs/east-ui/scripts`), held to the rules that need no types. A new folder
+linted without types fails it, and so does a listing nothing needs.
+
 Cython and shell have no lint configured: the check counts their files and
 holds them to nothing. CI runs it in `Lint coverage`, on a change to any code
 file or to what decides which files a lint reads.

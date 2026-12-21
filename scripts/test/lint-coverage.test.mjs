@@ -9,7 +9,9 @@ import {
   PASSED_OVER,
   ROOT_LINT,
   UNLINTED,
+  WITHOUT_EAST_RULES,
   coverageErrors,
+  eastRuleErrors,
   eslintReach,
   eslintRunsFor,
   languageOf,
@@ -218,21 +220,87 @@ describe('where the code files part from the lints', () => {
   });
 });
 
-describe('the list of what is passed over', () => {
-  it('names each path once, in order, a folder ending in `/`', () => {
-    const paths = PASSED_OVER.map(({ path: entry }) => entry);
-    assert.deepEqual(paths, [...new Set(paths)].sort(), 'no path twice, and the list in path order');
-    for (const entry of paths) {
-      const full = path.join(repoRoot, entry);
-      assert.ok(fs.existsSync(full), `${entry} is in the repository`);
-      assert.equal(entry.endsWith('/'), fs.statSync(full).isDirectory(), `${entry} ends in / exactly when it is a folder`);
-      assert.ok(!entry.startsWith('/') && !entry.includes('..') && !entry.includes('*'), `${entry} is a plain path from the root`);
-    }
+describe('where the TypeScript a lint reads parts from the East value rules', () => {
+  const held = (file) => ({ file, readBy: "libs/thing's lint", typed: true, eastRules: true });
+  const typed = (file) => ({ file, readBy: "libs/thing's lint", typed: true, eastRules: false });
+  const untyped = (file, eastRules = false) => ({ file, readBy: "libs/thing's lint", typed: false, eastRules });
+  const list = [
+    { path: 'libs/thing/harness/', why: 'no project types it' },
+    { path: 'libs/thing/vite.config.ts', why: 'its project leaves it out' },
+  ];
+
+  it('is nowhere when every TypeScript file read is typed and held, or listed, and counts each', () => {
+    const files = [
+      held('libs/thing/src/a.ts'),
+      held('libs/thing/src/b.tsx'),
+      held('libs/thing/src/c.mts'),
+      untyped('libs/thing/harness/main.tsx'),
+      typed('libs/thing/harness/deep/shim.ts'),
+      untyped('libs/thing/vite.config.ts'),
+    ];
+    assert.deepEqual(eastRuleErrors(files, list), { errors: [], held: 3, without: 3 });
   });
 
-  it('says why for each, in a sentence', () => {
-    for (const { path: entry, why } of PASSED_OVER) {
-      assert.ok(typeof why === 'string' && why.length >= 40 && /^[A-Z]/.test(why) && !why.endsWith('.'), `${entry}: ${why}`);
+  it('names a file read with types and without the rules, and says to turn them on', () => {
+    const { errors, held: count } = eastRuleErrors([typed('libs/thing/scripts/run.ts'), held('libs/thing/src/a.ts')], []);
+    assert.equal(count, 1);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /^libs\/thing\/scripts\/run\.ts: libs\/thing's lint reads it with types and does not run the East value rules on it\. Turn on east\/east-rules, at error/);
+    assert.match(errors[0], /WITHOUT_EAST_RULES \(scripts\/lib\/lint-coverage\.mjs\) with why$/);
+  });
+
+  it('names a file read with no types, and says to give it a project', () => {
+    const { errors } = eastRuleErrors([untyped('libs/thing/tools/page.tsx'), untyped('libs/thing/tools/odd.ts', true)], []);
+    assert.equal(errors.length, 2);
+    assert.match(errors[0], /^libs\/thing\/tools\/page\.tsx: libs\/thing's lint reads it with no types, so no East value rule can run on it\. Give the block of its eslint config a project/);
+    assert.match(errors[1], /^libs\/thing\/tools\/odd\.ts: .* reads it with no types/, 'the rules named in a block with no project run on nothing');
+  });
+
+  it('holds only the TypeScript a lint reads: not JavaScript, a declaration, another language, or a file passed over', () => {
+    const files = [
+      { file: 'libs/thing/build.mjs', readBy: "the root's lint:js", typed: false, eastRules: false },
+      { file: 'libs/thing/src/types.d.ts', readBy: "libs/thing's lint", typed: true, eastRules: false },
+      { file: 'libs/thing/tool.py', readBy: 'ruff' },
+      { file: 'libs/thing/a.c', readBy: "East's rules for C" },
+      { file: 'libs/thing/contrib/try.ts', readBy: null, because: 'nothing names it' },
+    ];
+    assert.deepEqual(eastRuleErrors(files, []), { errors: [], held: 0, without: 0 });
+  });
+
+  it('fails a listing nothing needs: its folder is gone, or every file there is held', () => {
+    const { errors } = eastRuleErrors([held('libs/thing/harness/main.tsx'), untyped('libs/thing/vite.config.ts')], list);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /^scripts\/lib\/lint-coverage\.mjs: libs\/thing\/harness\/ is listed without the East value rules, and every TypeScript file there is held to them/);
+    assert.match(errors[0], /drop it from WITHOUT_EAST_RULES$/);
+  });
+});
+
+for (const [name, entries] of [['what is passed over', PASSED_OVER], ['what is read without the East value rules', WITHOUT_EAST_RULES]]) {
+  describe(`the list of ${name}`, () => {
+    it('names each path once, in order, a folder ending in `/`', () => {
+      const paths = entries.map(({ path: entry }) => entry);
+      assert.deepEqual(paths, [...new Set(paths)].sort(), 'no path twice, and the list in path order');
+      for (const entry of paths) {
+        const full = path.join(repoRoot, entry);
+        assert.ok(fs.existsSync(full), `${entry} is in the repository`);
+        assert.equal(entry.endsWith('/'), fs.statSync(full).isDirectory(), `${entry} ends in / exactly when it is a folder`);
+        assert.ok(!entry.startsWith('/') && !entry.includes('..') && !entry.includes('*'), `${entry} is a plain path from the root`);
+      }
+    });
+
+    it('says why for each, in a sentence', () => {
+      for (const { path: entry, why } of entries) {
+        assert.ok(typeof why === 'string' && why.length >= 40 && /^[A-Z]/.test(why) && !why.endsWith('.'), `${entry}: ${why}`);
+      }
+    });
+  });
+}
+
+describe('the two lists', () => {
+  it('name no path both ways: what no lint reads is held to no rule of one', () => {
+    const passed = PASSED_OVER.map(({ path: entry }) => entry);
+    for (const { path: entry } of WITHOUT_EAST_RULES) {
+      assert.ok(!passed.some((over) => entry === over || (over.endsWith('/') && entry.startsWith(over))), `${entry} is not under a folder passed over`);
     }
   });
 });
