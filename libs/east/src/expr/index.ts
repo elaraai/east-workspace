@@ -31,7 +31,7 @@ export { type CallableFunctionExpr, FunctionExpr } from './function.js';
 export { type CallableAsyncFunctionExpr, AsyncFunctionExpr } from './asyncfunction.js';
 
 // Import factory implementation
-import { from, equal, notEqual, less, lessEqual, print, is, greaterEqual, greater, func, str, platform, asyncFunction, asyncPlatform, genericPlatform, asyncGenericPlatform, compile, compileAsync, equals, eq, notEquals, ne, lessThan, lt, lessThanOrEqual, lte, le, greaterThan, gt, greaterThanOrEqual, gte, ge, diff, applyPatch, composePatch, invertPatch, builtin, as, wrapRecursive, error } from './block.js';
+import { from, equal, notEqual, less, lessEqual, print, is, greaterEqual, greater, func, str, platform, asyncFunction, asyncPlatform, genericPlatform, asyncGenericPlatform, compile, compileAsync, equals, eq, notEquals, ne, lessThan, lt, lessThanOrEqual, lte, le, greaterThan, gt, greaterThanOrEqual, gte, ge, diff, applyPatch, composePatch, invertPatch, builtin, as, wrapRecursive, error, distance } from './block.js';
 import { toSource } from '../codegen/index.js';
 import { importFunction, exportFunctions, encodeFunctionManifest, decodeFunctionManifest, linkImports, platformDependencies } from '../functions.js';
 import { jq } from './query.js';
@@ -688,6 +688,33 @@ export const East = {
    * ```
    */
   is,
+
+  /**
+   * How far apart two values of one type are, as a float that is never
+   * negative and never NaN, the same on every runtime. Two values
+   * {@link East.equal} finds equal are at 0, and the distance from `a` to `b`
+   * is the one from `b` to `a`. Python's `East.distance`; `distanceFor` is the
+   * same function over decoded values, and says what each type comes to.
+   *
+   * @param a - The first value
+   * @param b - The second, a value or expression of the first's type
+   * @param measure - A `DistanceMeasureType`: `normalized` (from 0 to 1, so
+   *   `1 - distance` is a similarity) when not given, `max` (the largest
+   *   difference of any one part, for a comparison to a tolerance), `l1` or `l2`
+   * @returns The distance, as a Float expression
+   *
+   * @example
+   * ```ts
+   * const Order = StructType({ sku: StringType, quantity: IntegerType, price: FloatType });
+   * const similarity = East.function([Order, Order], FloatType, ($, a, b) =>
+   *   East.value(1.0).subtract(East.distance(a, b)));
+   * const sameWithin = East.function([Order, Order], BooleanType, ($, a, b) =>
+   *   East.lessEqual(East.distance(a, b, variant("max", null)), 1e-9));
+   * const compiled = East.compile(similarity, []);
+   * compiled({ sku: "A-1", quantity: 2n, price: 9.5 }, { sku: "A-1", quantity: 3n, price: 9.5 });  // 0.9444…
+   * ```
+   */
+  distance,
 
   // ============================================================================
   // Patch Operations

@@ -3,6 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { equalFor, greaterEqualFor, greaterFor, isFor, lessEqualFor, lessFor, notEqualFor } from "../../comparison.js";
+import { distanceFor, type DistanceMeasure } from "../../distance.js";
 import type { BuiltinEvaluators } from "../runtime.js";
 import { EastError } from "../../error.js";
 import type { Location, SourceMap } from "../../location.js";
@@ -23,6 +24,11 @@ export const compare_builtins = {
   LessEqual: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => lessEqualFor(T),
   Greater: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => greaterFor(T),
   GreaterEqual: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => greaterEqualFor(T),
+  Distance: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => {
+    // One distance a measure, built when a call first names it
+    const by: Partial<Record<DistanceMeasure["type"], (x: any, y: any) => number>> = {};
+    return (x: any, y: any, measure: DistanceMeasure) => (by[measure.type] ??= distanceFor(T, measure))(x, y);
+  },
   Diff: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => diffFor(T),
   ApplyPatch: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], T: EastTypeValue) => {
     const apply = applyFor(T);
