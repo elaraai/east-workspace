@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, BlobType, BooleanType, DateTimeType, DictType, DistanceMeasureType, FloatType, IntegerType, OptionType, RefType, SetType, StringType, StructType, VariantType, SortedMap, SortedSet, compareFor, encodeBeast2PagedFor, variant, some, none, ref } from "../src/index.js";
+import { East, ArrayType, BlobType, BooleanType, DateTimeType, DictType, DistanceMeasureType, FloatType, IntegerType, OptionType, RecursiveType, RefType, SetType, StringType, StructType, VariantType, SortedMap, SortedSet, compareFor, encodeBeast2PagedFor, variant, some, none, ref } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import * as ex from "./distance.examples.js";
 
@@ -19,6 +19,9 @@ const ROOT_3 = Math.sqrt(3);
 const ROOT_5 = Math.sqrt(5);
 const ROOT_1_25 = Math.sqrt(1.25);
 const ROOT_4_25 = Math.sqrt(4.25);
+
+// A node that can hold itself: its next is an array of nodes
+const NodeType = RecursiveType(self => StructType({ value: IntegerType, next: ArrayType(self) }));
 
 // A table of thirty rows as the paged writer writes it: opened, it is read
 // from the blob a page at a time
@@ -213,6 +216,13 @@ await describe("Distance", (test) => {
         $(assert.equal(East.distance(before, [1.5, 2.0], l1), 1.5));
         $(assert.equal(East.distance(before, [1.5, 2.0], l2), ROOT_1_25));
         $(assert.equal(East.distance(East.value([1.5, 2.0], ArrayType(FloatType)), before, l2), ROOT_1_25));
+
+        // An order that is no part of the comparison is taken out by sorting
+        // both: by position 1 and 3 are 2 / 3 apart, and sorted nothing is
+        const shuffled = $.const([3.0, 1.0, 2.0], ArrayType(FloatType));
+        const reshuffled = $.const([2.0, 3.0, 1.0], ArrayType(FloatType));
+        $(assert.equal(East.distance(shuffled, reshuffled, max), 2 / 3));
+        $(assert.equal(East.distance(shuffled.sort(), reshuffled.sort(), max), 0.0));
     });
 
     assert.examples(test, { distanceSet: ex.distanceSet });
@@ -307,6 +317,22 @@ await describe("Distance", (test) => {
         $(assert.equal(East.distance(East.value(10n), 4n, measure), 0.4));
         $.assign(measure, variant("l1", null));
         $(assert.equal(East.distance(East.value(10n), 4n, measure), 6.0));
+    });
+
+    test("A value that holds itself", $ => {
+        // Two nodes, each the one element of its own next
+        const one = $.let(East.value({ value: 1n, next: [] }, NodeType));
+        $(one.unwrap().next.pushLast(one));
+        const two = $.let(East.value({ value: 2n, next: [] }, NodeType));
+        $(two.unwrap().next.pushLast(two));
+        // Their values are |1 - 2| / (1 + 1 + 2) apart. Each next holds the
+        // node again: its value's 0.25, and its next, met inside itself, 0
+        $(assert.equal(East.distance(one, two), (0.25 + 0.125) / 2));
+        $(assert.equal(East.distance(two, one), (0.25 + 0.125) / 2));
+        $(assert.equal(East.distance(one, two, max), 1.0));
+        $(assert.equal(East.distance(one, two, l1), 2.0));
+        $(assert.equal(East.distance(one, two, l2), ROOT_2));
+        $(assert.equal(East.distance(one, one), 0.0));
     });
 
     test("A paged collection is as far from another as the collection it pages", $ => {
