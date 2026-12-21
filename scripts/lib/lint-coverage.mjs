@@ -184,10 +184,19 @@ export function unlintedCounts(files) {
 export const ROOT_LINT = 'pnpm -r run lint && pnpm run lint:js';
 
 /**
+ * eslint run by node with a heap of its own: how a package whose typed lint
+ * outgrows node's default heap writes `eslint`, so that every way of running
+ * its lint gives it the memory.
+ */
+const ESLINT_WITH_HEAP = /^node --max-old-space-size=\d+ node_modules\/eslint\/bin\/eslint\.js(?= )/;
+
+/**
  * What a lint script hands eslint, in the forms this repository's scripts are
  * written: `eslint .` is every file under the package, and each quoted pattern
  * after `eslint` — `"**\/*.{js,mjs}"`, `"some/folder/**\/*.{tsx,mts}"` — is
- * the files of those extensions, anywhere or under that folder.
+ * the files of those extensions, anywhere or under that folder. `eslint` may
+ * be written with a heap, `node --max-old-space-size=8192
+ * node_modules/eslint/bin/eslint.js`: it is handed the same.
  *
  * @param script - A package.json script
  * @returns Each thing handed over: `under`, the folder from the package it
@@ -197,7 +206,7 @@ export const ROOT_LINT = 'pnpm -r run lint && pnpm run lint:js';
  *   read fails the check and is never taken to read what it may not
  */
 export function eslintReach(script) {
-  const [command, ...words] = script.split(' ');
+  const [command, ...words] = script.replace(ESLINT_WITH_HEAP, 'eslint').split(' ');
   if (command !== 'eslint' || words.length === 0) {
     throw new Error(`cannot read the lint script \`${script}\`: a lint is \`eslint .\`, or \`eslint\` with a quoted pattern for each set of files, as \`"**/*.{js,mjs}"\``);
   }

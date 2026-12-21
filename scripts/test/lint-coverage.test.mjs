@@ -88,8 +88,19 @@ describe('what a lint script hands eslint', () => {
     assert.deepEqual(eslintReach('eslint "src/**/*.{ts}"'), [{ under: 'src/', extensions: ['ts'] }]);
   });
 
+  it('is the same for eslint run by node with a heap of its own', () => {
+    assert.deepEqual(eslintReach('node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js .'), [{ under: '', extensions: null }]);
+    assert.deepEqual(eslintReach('node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js "src/**/*.{ts,tsx}"'), [{ under: 'src/', extensions: ['ts', 'tsx'] }]);
+  });
+
   it('refuses a script written any other way', () => {
     for (const script of [
+      'node node_modules/eslint/bin/eslint.js .',
+      'node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js',
+      'node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js . --fix',
+      'node --max-old-space-size=8192 scripts/lint.js .',
+      'node --max-old-space-size=big node_modules/eslint/bin/eslint.js .',
+      'NODE_OPTIONS=--max-old-space-size=8192 eslint .',
       'tsc --noEmit',
       'eslint',
       'eslint src',
