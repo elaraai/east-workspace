@@ -1,0 +1,134 @@
+name: Pull request checks
+
+# The one status main requires of a pull request: `all checks`.
+#
+# Every workflow says for itself which changes it is about, in its
+# `pull_request` trigger's `paths`, and so starts only for those. A check that
+# starts for some pull requests cannot be required one by one: GitHub would
+# wait for ever on the pull requests it does not start for. This sets one
+# status instead, on the pull request's head commit, from two things:
+#
+# - the workflows its changed files start, read from each workflow's own
+#   trigger as the base branch has it;
+# - the workflow runs on its head commit.
+#
+# It fails when a run failed or was cancelled, stays pending while a run is
+# under way or a workflow the change starts has not started (a pull request
+# that conflicts with its base starts none), and passes when every one has. So
+# no lint, test or gate is optional, and none runs for a change it is not
+# about. docs/conventions/PULL_REQUEST_CHECKS.md says the rest.
+#
+# The check itself is scripts/lib/pull-request-checks.mjs, with its tests
+# beside it (scripts/test/pull-request-checks.test.mjs, run by `make
+# check-version`). `node scripts/pull-request-checks.mjs <number>` says what
+# it would say of a pull request now.
+#
+# Both events run this file, and the script, as the base branch has them
+# (pull_request_target) or as main has them (workflow_run), and run none of
+# the pull request's code: its files and its runs come from the API. So a pull
+# request cannot change what it is held to.
+on:
+  # A pull request opened or pushed to: pending, until its workflows report.
+  # One edited may have a new base, and a workflow narrowed to that branch is
+  # then one its changes start: GitHub starts none at an edit, so the status
+  # says which has not started, where the old one would have stood.
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  # A workflow a pull request starts has finished, a run again included: the
+  # verdict again. Every such workflow is named here; the tests hold the list
+  # to the workflows there are.
+  workflow_run:
+    workflows:
+      - "Design Gate"
+      - "Lint tooling"
+      - "Lint TypeScript"
+      - "Plugin Artifacts"
+      - "Proof (editing)"
+      - "Release"
+      - "Restricted Terms"
+      - "Runners (nightly)"
+      - "Test create"
+      - "Test diagnostics"
+      - "Test e3"
+      - "Test east"
+      - "Test east-c"
+      - "Test east-node"
+      - "Test east-py"
+      - "Test east-ui"
+      - "Test east-web"
+      - "Version Drift Check"
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  statuses: write
+
+# One verdict on a commit at a time, in the order its workflows finished: the
+# last one to run reads what the others left.
+concurrency:
+  group: pull-request-checks-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  verdict:
+    name: verdict
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the base branch's copy of the check and of the workflows
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/lib/pull-request-checks.mjs
+            .github/workflows
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Hold the head commit to what its changes start
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { pathToFileURL } = require("node:url");
+            const script = path.join(process.env.GITHUB_WORKSPACE, "scripts/lib/pull-request-checks.mjs");
+            const { STATUS_CONTEXT, verdict, workflowsStartedBy } = await import(pathToFileURL(script).href);
+
+            // The open pull requests this event's commit is the head of
+            let pulls;
+            if (context.eventName === "pull_request_target") {
+              pulls = [context.payload.pull_request];
+            } else {
+              const sha = context.payload.workflow_run.head_sha;
+              const found = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit,
+                { ...context.repo, commit_sha: sha, per_page: 100 });
+              pulls = found.filter((pull) => pull.state === "open" && pull.head.sha === sha);
+            }
+            if (pulls.length === 0) {
+              core.notice("This run is on no open pull request's head commit: there is nothing to hold");
+              return;
+            }
+
+            const dir = path.join(process.env.GITHUB_WORKSPACE, ".github/workflows");
+            const workflows = fs.readdirSync(dir).filter((file) => /\.ya?ml$/.test(file)).sort()
+              .map((file) => ({ path: `.github/workflows/${file}`, source: fs.readFileSync(path.join(dir, file), "utf8") }));
+
+            for (const pull of pulls) {
+              const files = await github.paginate(github.rest.pulls.listFiles,
+                { ...context.repo, pull_number: pull.number, per_page: 100 });
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo,
+                { ...context.repo, head_sha: pull.head.sha, per_page: 100 });
+              const { expected } = workflowsStartedBy(workflows, { base: pull.base.ref, files });
+              const { state, description, lines } = verdict({ expected, runs });
+              await github.rest.repos.createCommitStatus({
+                ...context.repo,
+                sha: pull.head.sha,
+                state,
+                context: STATUS_CONTEXT,
+                description,
+                target_url: `${pull.html_url}/checks`,
+              });
+              core.info(`#${pull.number} at ${pull.head.sha}: ${state}: ${description}`);
+              core.summary.addHeading(`#${pull.number}: ${state}`, 3).addRaw(description, true).addList(lines);
+            }
+            await core.summary.write();
