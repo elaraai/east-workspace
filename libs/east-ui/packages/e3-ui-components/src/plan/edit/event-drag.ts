@@ -52,6 +52,7 @@
 import { useMemo, useRef } from "react";
 import { OptionType, StringType, equalFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
 import { ScheduleResourceRefType, type PlanPayloadType, type planKeys } from "@elaraai/e3-ui/internal";
+import { readLockReason } from "../../shared/lock.js";
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import { getSomeorUndefined, type DragEventValue, type Origin } from "@elaraai/east-ui-components";
 import { durationMinutes, durationUnits } from "../../shared/schedule/due.js";
@@ -565,19 +566,17 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
         };
 
         /**
-         * Why an event its kind's `locked` holds where it is takes no gesture (#1541, U9): what the ghost says of a
-         * drop that would move it, change it or take it off the canvas.
+         * Why a locked event takes no gesture (#1541, U9): what the ghost says of a drop that would move it, change it or
+         * take it off the canvas — its lock's reason, or, of a rule that gives none, that it is locked, by its title.
          *
          * @returns Its refusal's words; `undefined` for an event that is not locked
          */
-        const lockOf = (read: PlanEventReadValue): string | undefined => {
-            if (read.item.locked.type === "some") {
-                const reason = read.item.locked.value;
-                return stringEqual(reason, "") || stringEqual(reason, "Locked")
-                    ? latest.current.words.m.dropLocked({ event: read.item.title })
-                    : reason;
-            }
-            return latest.current.editing.externalLock(read.item.kind, read.item.key);
+        const lockOf = ({ item }: PlanEventReadValue): string | undefined => {
+            const a = latest.current;
+            const source = a.editing.externalLock(item.kind, item.key);
+            if (source !== undefined || item.locked.type !== "some") return source;
+            const why = readLockReason(item.locked.value);
+            return why.by === "rule" ? a.words.m.dropLocked({ event: item.title }) : a.words.m.lockReason(why);
         };
 
         /**

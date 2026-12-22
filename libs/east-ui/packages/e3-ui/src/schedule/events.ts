@@ -113,9 +113,13 @@
  * builder's to make, or the app's own rule's, `newKey`, as a Record's is — or
  * built from the event's row, `rowKey`, the event moving under the key an edit
  * of the fields it reads builds: one of the two, or neither. A builder makes
- * a String key up and counts an Integer one on; the Roster's duties and the
- * Allocation's bins keyed by any other type take `rowKey` or `newKey`, and are
- * refused where the page is built without either.
+ * a String key up and counts an Integer one on — of a composite record, under
+ * the one source of its own. Any other key only the app makes, by `rowKey` or
+ * `newKey`, and a kind without either is refused where the page is built: the
+ * Roster's duties and the Allocation's bins; and, on a Calendar or a Plan, a
+ * kind whose templates or cards make its events, or one over a composite
+ * record. A Calendar or a Plan that only moves the events of a plain record
+ * takes it keyed by any type (#1541, #1696), and copies none of them.
  *
  * @packageDocumentation
  */
@@ -667,7 +671,9 @@ export interface ScheduleEventKind<K extends EastType, R extends EastType> {
      * @param slot - The builder's slot name for it
      * @param part - Its source of the builder's `Slice.bindRecords`, the source named after its slot, when the slice has one (#1343): its typed handle, bound once in the builder's payload (`recordSources(…).bind($)`, #1356)
      * @returns The kind, closed
-     * @throws {Error} When the kind is given a source beside `window` or `backlogWindow`, or with no `entries`, or `entries` with neither
+     * @throws {Error} When the kind is given a source beside `window` or `backlogWindow`, or with no `entries`, or `entries` with neither;
+     *   and for a kind whose templates make its events, or one over a composite record, whose new keys only the app can make
+     *   (`checkMadeKeys`), given neither `rowKey` nor `newKey`
      */
     build(slot: string, part?: ScheduleKindPart): ExprType<ScheduleKindType>;
     /**
@@ -2650,6 +2656,13 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
         }
     };
 
+    /** Refuses a kind whose new events' keys its builder cannot make, where the page is built (`checkMadeKeys`). */
+    const keysMade = (rows: string, builder: string): void =>
+        checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, rows, `the ${builder} makes one`);
+    // Whether a Calendar or a Plan makes events of the kind: from its templates, or over a composite record, whose own
+    // source each new one is of. One that only moves a plain record's events needs no key of its own making.
+    const makesEvents = templates.length > 0 || boundTemplates !== undefined || sources.length > 0;
+
     return {
         [SCHEDULE_DEF]: "events",
         keyType,
@@ -2685,6 +2698,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 throw new Error(`Calendar: events.${slot}'s source lists the series index "${copy.index}", whose entries are copies of its events, what its ` +
                     "`value` gives of each row — the Calendar draws an event kind's events from their rows: list a series index declared with no `value` in its place");
             }
+            if (makesEvents) keysMade("events", "Calendar");
             // Its window counted first, and read only within the cap (#1424): past it, no page is read. The Calendar pages
             // a narrowed kind's backlog through its source itself, so its window reads the window's rows alone.
             return heldKind((once) => East.value(kindParts(once, slot, part, formSpecs, SCHEDULE_EVENT_CAP, true).fields as never, ScheduleKindType));
@@ -2700,7 +2714,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                     throw new Error(`${where}: the Roster reads a duty's \`start\` and \`end\`; this kind is one instant (\`at\`) — give \`start\` and \`end\` in its place`);
                 }
                 if (optional) throw new Error(`${where}: a duty has its times — \`start\` and \`end\` are DateTime fields, not Options`);
-                checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "duties", "the Roster makes one");
+                keysMade("duties", "Roster");
                 if (shiftField === undefined || groupField === undefined) {
                     throw new Error(`${where}: the Roster places a duty by its \`shift\` and its \`group\` — give both`);
                 }
@@ -2828,7 +2842,7 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 if (!instantKind) {
                     throw new Error(`${where}: the Allocation's bins are an instant kind: give \`at\` in place of \`start\` and \`end\``);
                 }
-                checkMadeKeys({ form: "record", keyType, sources }, keyBuilt !== undefined || newKey !== undefined, where, "bins", "the Allocation makes one");
+                keysMade("bins", "Allocation");
                 if (resource === undefined) throw new Error(`${where}: the Allocation books a bin into a lane, its \`resource\` — give it`);
                 if (resource.shape !== "key" || resource.optional || !isTypeEqual(resource.key, StringType)) {
                     throw new Error(`${where}: the Allocation books each bin into one lane — \`resource\` names a String field, a key of the lanes' kind, ` +
@@ -2924,6 +2938,8 @@ export function scheduleCaseEvents(record: unknown, input: unknown, kindCase: Sc
                 // Its roles' fields held to the copy, a kind of one case's variant field among them (#1826).
                 if (copy === undefined) checkRowTitle();
                 else checkCopyRoles(copy);
+                // A library tab's cards make its events as its own templates do (#1541, U1).
+                if (makesEvents || made !== undefined) keysMade("events", "Plan");
                 // Its window through its source counted first, and read only within the cap (#1039): past it, no page is read.
                 const parts = kindParts(once, slot, part, formSpecs, SCHEDULE_EVENT_CAP, false, made, copy);
                 const quantity = config.quantity;

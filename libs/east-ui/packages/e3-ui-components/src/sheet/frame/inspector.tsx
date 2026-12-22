@@ -86,11 +86,12 @@ import {
 } from "@elaraai/east-ui-components";
 import { DockWhole, FrameDrawer, optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
+import { lockText } from "../../shared/lock.js";
 import { useSheetInspect, type SheetCellEditorAt, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget, type SheetInspectWrite, type SheetSelected } from "../index.js";
 import { formatTime, splitTimeToken, todayUtc, withTime } from "../parse/date.js";
 import { NULL_CELL, cellText, indexRegisters, takesClear, type SheetColumnMeta } from "../model.js";
 import type { SheetCellValue } from "../values.js";
-import { issueText, type SheetWords } from "../words.js";
+import { cellRefusedText, issueText, type SheetWords } from "../words.js";
 import { actionColumnOf } from "../actions/model.js";
 import { setAt } from "../actions/form-check.js";
 import {
@@ -451,7 +452,7 @@ export function useTargetForm({ value, words, hidden, styles, inspect, target, f
     // A write, and why its cell refused it in the Sheet's words — what the field says under it.
     const write = useCallback((writes: readonly SheetInspectWrite[]): string | undefined => {
         const refused = inspect.write(writes, joins);
-        return refused === undefined ? undefined : m.cellRefused(refused);
+        return refused === undefined ? undefined : cellRefusedText(refused, m);
     }, [inspect, joins, m]);
     const struct = useMemo(() => fromEastTypeValue(form.type) as StructType, [form.type]);
     const encodePatch = useMemo(() => encodeBeast2For(Sheet.Types.Patch(struct)), [struct]);
@@ -913,7 +914,7 @@ function TargetView(props: TargetProps) {
     const subRows = target.subRows;
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked ?? m.inspectorOwned();
+    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     // A sheet that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
     const writes = !(getSomeorUndefined(value.sheet.readOnly) ?? false) && value.sheet.editing.onApply.type === "some";
     // In a phone's drawer (SH12): its head, each field a section of its own at touch size, and its gestures at 44.
@@ -1044,7 +1045,7 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     }, [specs]);
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked ?? m.inspectorOwned();
+    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-phone="">
             <DetailsHead styles={styles} phone what={eyebrow} name={title ?? id} chip={draftChip(isNew, target.presentation.pending, words)}

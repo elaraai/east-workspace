@@ -55,6 +55,8 @@ import type { DraftPresentation } from "./draft-state.js";
 import type { RefusedTurn } from "./refusal.js";
 import type { SheetMembership } from "./membership.js";
 import type { SheetCellOp, SheetRowMarks } from "./optimise.js";
+import { lockText } from "../shared/lock.js";
+import { rowLockReason } from "./lock.js";
 import { SheetInsertPoint } from "./Insertion.js";
 import type { SheetRowDrop } from "./drop.js";
 import type { SheetFillPreviewProps } from "./parts.js";
@@ -438,6 +440,8 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     };
     // What a run of the optimiser left on the row's cells (#1409, R25), while the row is still the run's draft.
     const marks = props.draft?.pending === true ? props.marks : undefined;
+    // Why it takes no edit, said as the pointer rests on it: its cells' own words, where they have any, stand over it.
+    const lockReason = rowLockReason(row);
     return (
         <div
             ref={rowRef}
@@ -455,7 +459,8 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             data-incomplete={props.draft?.incomplete ? "" : undefined}
             data-refused={props.refused}
             data-owned={row?.owned ? "" : undefined}
-            data-locked={row !== undefined && row.locked.type === "some" ? "" : undefined}
+            data-locked={lockReason !== undefined ? "" : undefined}
+            title={lockReason === undefined ? undefined : lockText(lockReason, m)}
             data-anchor={hasFills ? "" : undefined}
             data-first={first ? "" : undefined}
             data-group-id={group?.row.id}
@@ -1184,6 +1189,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
     // What a run of the optimiser left on the band's cells (#1409, R25), while the group is still the run's draft.
     const marks = props.draft?.pending === true ? props.marks : undefined;
     const titleOp = titleMeta === undefined ? undefined : marks?.cells.get(TITLE_KEY);
+    const lockReason = rowLockReason(row);
     const titleProvenance = titleOp === undefined || marks === undefined || titleMeta === undefined ? undefined : cellProvenance(titleOp, marks.previous.get(TITLE_KEY), titleMeta, marks.run, words);
     return (
         <div
@@ -1203,7 +1209,8 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
             data-row-id={row.id}
             data-folded={folded ? "" : undefined}
             data-owned={row.owned ? "" : undefined}
-            data-locked={row.locked.type === "some" ? "" : undefined}
+            data-locked={lockReason !== undefined ? "" : undefined}
+            title={lockReason === undefined ? undefined : lockText(lockReason, m)}
             data-first={first ? "" : undefined}
             data-picked={picked ? "" : undefined}
             role="row"

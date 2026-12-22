@@ -28,6 +28,9 @@ export interface ItemBox { minX: number; minY: number; maxX: number; maxY: numbe
 /** Shared empty key set (stable identity — never churns memos / paint dedup). */
 export const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
+/** No row locked against writes, by its entity's id. */
+export const NO_LOCKED_ROWS: ReadonlyMap<string, string> = new Map();
+
 /**
  * Collect the items a marquee region selects: an R-tree sweep, then a
  * CENTER-in-region test (the index boxes are padded for culling, so bare

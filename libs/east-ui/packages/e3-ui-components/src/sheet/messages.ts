@@ -32,6 +32,7 @@ import { editingMessages, getSomeorUndefined, type EditingMessages } from "@elar
 import { type EditHistoryWord } from "@elaraai/east-ui-components/internal";
 import { withArticle } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import { hiddenByText } from "../shared/schedule/hidden.js";
 import { pluralKind } from "./link/grammar.js";
 import type { SheetControlNoun, SheetKind } from "./model.js";
@@ -82,7 +83,8 @@ export type SheetDropPlaceWord =
 /**
  * Why a drop is refused where it rests (#1187): the sheet takes no edit; no
  * row (`line`: a grouped sheet's line) or group may be added; a card lands
- * only on a row or only on a band; a cell it sets is read only there; the
+ * only on a row or only on a band; a cell it sets is read only there; the row
+ * it carries or lands on, or its group, is locked (`words`, the lock's own); the
  * rows or the groups keep their place, or their key order; a line moves only
  * within its group (`what`, the group) and never out of the groups. `noun` and
  * `nouns` are the host's words for a group.
@@ -93,6 +95,7 @@ export type SheetDropRefusalWord =
     | { why: "insert" | "ontoRow" | "noMove"; line: boolean }
     | { why: "keyOrder"; group: boolean; nouns: string }
     | { why: "column"; header: string }
+    | { why: "locked"; words: string }
     | { why: "within"; what: string }
     | { why: "lineOut"; noun: string };
 
@@ -153,7 +156,7 @@ export type SheetActionCantWord =
  * number, as written. `noun` / `nouns` are the host's words for a group
  * (#844), `header` a column's header, `name` a view's name — the author's.
  */
-export interface SheetMessages extends EditingMessages, PagedLoadingMessages {
+export interface SheetMessages extends EditingMessages, PagedLoadingMessages, LockWords {
     // ── Counting ───────────────────────────────────────────────────────────
     /** A count of the host's groups — `3 plans`. */
     countNoun: (p: { n: number; count: string; noun: string; nouns: string }) => string;
@@ -859,6 +862,7 @@ const actionCantText = (p: SheetActionCantWord): string => {
 export const sheetMessages: SheetMessages = {
     ...editingMessages,
     ...pagedLoadingMessages,
+    ...lockWords,
     countNoun: ({ n, count, noun, nouns }) => `${count} ${plural(n, noun, nouns)}`,
     groupNoun: () => "group",
     groupNouns: () => "groups",
@@ -1207,6 +1211,7 @@ export const sheetMessages: SheetMessages = {
             case "noMove": return `${p.line ? "Lines" : "Rows"} keep their place here`;
             case "keyOrder": return `Key order places the ${p.group ? p.nouns : "rows"}`;
             case "column": return `${p.header} is read only here`;
+            case "locked": return p.words;
             case "within": return `Lines move only within ${p.what}`;
             case "lineOut": return `A line stays in a ${p.noun}`;
         }

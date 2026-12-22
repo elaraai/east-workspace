@@ -48,6 +48,7 @@ import { SCHEMATIC_WINDOW_ROWS } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, takeKey, typedInto, type Origin } from "@elaraai/east-ui-components";
 import { useSurfaceGestures, type PinchStep } from "@elaraai/east-ui-components/internal";
 import { keepsSpace, keyFromPage, keyInFrame } from "../../shared/frame-keys.js";
+import { lockLeftText, lockRefusedText, lockText } from "../../shared/lock.js";
 import { unjoined } from "../../shared/links/canvas.js";
 import { densityInView } from "../area.js";
 import type { SchematicValue } from "../data.js";
@@ -66,7 +67,7 @@ import { markerHit, markerHitbox } from "./markers";
 import type { LodTier } from "./model";
 import { dotDrawnRadius, planMarkers, topMarker, zoneAnchor, type MarkerPlan } from "./paint";
 import { linkRoutes, netRoutes, routeEnv, type EdgeGeometry } from "./routes";
-import { EMPTY_STRING_SET, type ItemBox, type LinkIndex, linkAt, marqueeHits } from "./selection";
+import { EMPTY_STRING_SET, NO_LOCKED_ROWS, type ItemBox, type LinkIndex, linkAt, marqueeHits } from "./selection";
 import type { Camera, CameraMoves } from "./use-camera";
 import type { CanvasSelection, SchematicStanding, SelectionSteps } from "./use-canvas-selection";
 import { THEME_COLOURS, type Paint } from "./use-paint";
@@ -136,8 +137,8 @@ export interface GestureStateProps {
     readonly selectedLink: CanvasSelection["selectedLink"];
     /** The items selected (`use-canvas-selection.ts`): what a Shift marquee unions into. */
     readonly selected: ReadonlySet<string>;
-    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked inertKeys). */
-    readonly lockedRows?: ReadonlySet<string> | undefined;
+    /** The entities whose rows are locked against writes, each with why: they stay selectable, unlike a locked layer's (`inertKeys`). */
+    readonly lockedRows?: ReadonlyMap<string, string> | undefined;
 }
 
 /**
@@ -149,7 +150,7 @@ export interface GestureStateProps {
  *   item its drag moves, where it has it — the tool in force, Connect's draft and its flash, and the box in flight and
  *   its preview
  */
-export function useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected, lockedRows = EMPTY_STRING_SET }: GestureStateProps) {
+export function useGestureState({ value, tool, narrow, retained, refById, selectedLink, selected, lockedRows = NO_LOCKED_ROWS }: GestureStateProps) {
     // Editing (#1388) follows the kinds' bindings (§1, rule 4): a kind bound with
     // its patch door writes, and none does while the Schematic is read only
     // (`edits.ts`' `editKinds`, SC14). The Connect tool draws the link kind the
@@ -254,8 +255,8 @@ export interface GesturesProps {
     readonly labelById: ReadonlyMap<string, string>;
     /** What never selects, by any path: a locked layer's entities, and what the narrowing takes out (SC27, #1392). */
     readonly inertKeys: ReadonlySet<string>;
-    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked inertKeys). */
-    readonly lockedRows?: ReadonlySet<string> | undefined;
+    /** The entities whose rows are locked against writes, each with why: they stay selectable, unlike a locked layer's (`inertKeys`). */
+    readonly lockedRows?: ReadonlyMap<string, string> | undefined;
     /** What the narrowing takes out of every list and of the selection, its context among it (#1392). */
     readonly narrowedOut: ReadonlySet<string>;
     /** The zones drawn, a hidden layer's left out: what a tap selects a zone among. */
@@ -306,7 +307,7 @@ export interface GesturesProps {
  *   net under a point, the pointer handlers the canvas's element carries (`surface`), and the double-click's
  */
 export function useGestures({
-    value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, lockedRows = EMPTY_STRING_SET, narrowedOut,
+    value, data, layers, tool, linkKind, words, editing, onRefused, onOpen, connectValues, W, H, canvasRef, refById, labelById, inertKeys, lockedRows = NO_LOCKED_ROWS, narrowedOut,
     shownZones, standing, visibleItems, tiers, lod, index, itemById, lanes, linkTree, linkById, netById, dragging, canvasSelection, selectionSteps, camera,
     cameraMoves, paint, gestureState,
 }: GesturesProps) {
@@ -637,7 +638,8 @@ export function useGestures({
     // Delete what is selected (Del / Backspace, SC5, SC10, D7): the selected link
     // or net, or a net leg's item off its side, and the selected items with every
     // link and net leg naming one — one step; refused, in its words, where a link
-    // or a net bound read only names an item it would delete.
+    // or a net bound read only names an item it would delete. What is locked stays,
+    // and the footer says how many and why.
     const deleteSelection = useCallback((): boolean => {
         if (editing === undefined) return false;
         const snap = renderSnapRef.current;
@@ -645,15 +647,20 @@ export function useGestures({
         if (selection.items.size === 0 && selection.link === null) return false;
         // The items standing off the drawing go with the rest: rows of kinds read by area off their windows (#1393).
         const off = [...standing.items.values()].flatMap((item) => (item === undefined ? [] : [item]));
-        const result = deleteEdits(kinds, off.length === 0 ? data : { ...data, items: [...data.items, ...off] }, selection, (ref) => lockedRows.has(entityId(ref)));
+        const result = deleteEdits(kinds, off.length === 0 ? data : { ...data, items: [...data.items, ...off] }, selection, (ref) => lockedRows.get(entityId(ref)));
         if ("refusal" in result) {
             onRefused(refusalWords(result.refusal));
             return true;
         }
+        if (result.edits.length === 0 && result.left.length > 0) {
+            onRefused(lockRefusedText(result.left, words.m, words.number));
+            return true;
+        }
         if (recordStep(result.edits, "remove", "delete", "", result.edits.length) === undefined) return false;
+        if (result.left.length > 0) onRefused(lockLeftText(result.left, words.m, words.number));
         endLinkSession();
         return true;
-    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, recordStep, endLinkSession, renderSnapRef]);
+    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, words, recordStep, endLinkSession, renderSnapRef]);
 
     // Keyboard traversal (#183 WS7): with the canvas focused, arrows step the
     // selection through the deterministic item order (the toolbar's steps'
@@ -689,6 +696,8 @@ export function useGestures({
     // ends at the least zoom is a full zoom out, and lands on Fit's camera as it ends (invariant 23).
     const pinchRef = useRef<{ readonly from: number; over: number } | null>(null);
     const movedRef = useRef(false);
+    // Why the item a Move press began on moves nowhere, its row locked: said once the press is a drag.
+    const lockedPressRef = useRef<string | undefined>(undefined);
     // End an in-progress canvas drag-pan (panning → idle). Returns whether a pan
     // was active; never disturbs a running fly.
     const endPan = useCallback(() => {
@@ -879,6 +888,7 @@ export function useGestures({
         // A press is a gesture: the link lit goes out until no button is held again (#1403).
         setLit(undefined);
         movedRef.current = false;
+        lockedPressRef.current = undefined;
         // Move tool (#179): a press ON AN ITEM of a kind bound with its patch door
         // starts a reposition drag; when the pressed item is part of the selection
         // the WHOLE selection's movable items move rigidly. An empty press falls
@@ -886,6 +896,9 @@ export function useGestures({
         // (#1398, CL8): no gesture edits it.
         if (renderSnapRef.current.effectiveTool === "move" && !renderSnapRef.current.retained) {
             const k = itemKeyAt(e.currentTarget as HTMLElement, e.clientX, e.clientY);
+            // A press on a locked row's item pans, as one on an item that moves nowhere does; the drag says why it moves nothing.
+            const pressed = k === undefined ? undefined : refById.get(k);
+            lockedPressRef.current = k === undefined || pressed === undefined || !movableKinds.has(pressed.kind) ? undefined : lockedRows.get(k);
             const movable = (key: string) => { const ref = refById.get(key); return ref !== undefined && movableKinds.has(ref.kind) && !lockedRows.has(key); };
             if (k !== undefined && movable(k)) {
                 transition("cancel");
@@ -1084,7 +1097,11 @@ export function useGestures({
         // A gesture Esc let go of goes on to its release with nothing to draw.
         const pan = panRef.current;
         if (pan === null) return;
-        if (Math.abs(e.clientX - pan.x) > DRAG_THRESHOLD_PX || Math.abs(e.clientY - pan.y) > DRAG_THRESHOLD_PX) movedRef.current = true;
+        if (Math.abs(e.clientX - pan.x) > DRAG_THRESHOLD_PX || Math.abs(e.clientY - pan.y) > DRAG_THRESHOLD_PX) {
+            movedRef.current = true;
+            if (lockedPressRef.current !== undefined) onRefused(lockText(lockedPressRef.current, words.m));
+            lockedPressRef.current = undefined;
+        }
         cameraRef.current = { ...cameraRef.current, tx: pan.tx + e.clientX - pan.x, ty: pan.ty + e.clientY - pan.y };
         requestRender();
     };

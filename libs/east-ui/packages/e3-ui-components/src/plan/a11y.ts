@@ -26,10 +26,9 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor, type ValueTypeOf, type option } from "@elaraai/east";
-import { Plan } from "@elaraai/e3-ui/internal";
-
-const stringEqual = equalFor(StringType);
+import type { ValueTypeOf, option } from "@elaraai/east";
+import type { Plan } from "@elaraai/e3-ui/internal";
+import { readLockReason } from "../shared/lock.js";
 import type { PlanScale, PlanBucket } from "./scale.js";
 import type { PlanEvent, PlanUiState, RowKey } from "./plan-state.js";
 import type { PlanWords } from "./words.js";
@@ -90,25 +89,32 @@ function statusWords(status: RunValue["status"]): string | undefined {
 
 /**
  * What an element's name says of one held where it is (#1541, U9), which its
- * lock says by look.
+ * lock says by look: that it is locked, or its lock's own reason in the canvas's
+ * words ({@link readLockReason}).
  *
- * @param locked - Whether the element is locked
+ * @param locked - Why the element is locked
  * @param w - The canvas's words
- * @returns `locked`, or `undefined` for one that is not
+ * @returns `locked`, or its reason; `undefined` for one that is not
  */
 function lockedWords(locked: option<string> | undefined, w: PlanWords): string | undefined {
     if (locked?.type !== "some") return undefined;
-    return stringEqual(locked.value, "") || stringEqual(locked.value, "Locked") ? w.m.lockedWord() : locked.value;
+    const why = readLockReason(locked.value);
+    return why.by === "rule" ? w.m.lockedWord() : w.m.lockReason(why);
 }
 
 /**
- * Tooltip note for a locked element (`data-plan-note`): uses the canvas's default
- * `lockedTip()` for generic `"Locked"` / empty reasons, or surfaces the specific
- * lock reason (e.g. `"Locked: from erp"`) verbatim.
+ * Tooltip note for a locked element (`data-plan-note`): the canvas's
+ * `lockedTip()` for a rule that gave no reason, else the lock's reason in the
+ * canvas's words — the author's own (`"Locked: from erp"`) as written.
+ *
+ * @param locked - Why the element is locked
+ * @param w - The canvas's words
+ * @returns The note; `undefined` for an element that is not locked
  */
 export function lockedTipFor(locked: option<string> | undefined, w: PlanWords): string | undefined {
     if (locked?.type !== "some") return undefined;
-    return stringEqual(locked.value, "") || stringEqual(locked.value, "Locked") ? w.m.lockedTip() : locked.value;
+    const why = readLockReason(locked.value);
+    return why.by === "rule" ? w.m.lockedTip() : w.m.lockReason(why);
 }
 
 /**

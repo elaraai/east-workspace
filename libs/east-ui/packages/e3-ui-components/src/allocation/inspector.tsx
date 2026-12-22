@@ -71,6 +71,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { Chooser, PinnedBar, PlaceholderShape, formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
+import { lockText } from "../shared/lock.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
@@ -382,7 +383,7 @@ function BinDetails({ id, bin, ...part }: Part & { id: string; bin: Bin }) {
     const code = binCode(context, bin, nouns);
     const arrival = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value) : undefined;
     const refused = refusalsOf(args, id);
-    const lockBanner: InspectorBanner[] = binLock === undefined ? [] : [{ status: "neutral", title: binLock, text: "It can't be moved, changed or deleted." }];
+    const lockBanner: InspectorBanner[] = binLock === undefined ? [] : [{ status: "neutral", title: lockText(binLock, args.m), text: args.m.lockStops() }];
     const banners = [...lockBanner, ...refused.banners, ...bannersOf({ issues, bin: { id, code }, resources: at, day, words })];
     // Its connector's question (A23, F1): asked as the bin was selected; its answer ranks the other gaps (A59).
     const asked = placeAsk(plan, { kind: "port", bin: id });
@@ -870,7 +871,7 @@ function ReservationDetails({ id, bin, ...part }: Part & { id: string; bin: Bin 
             title={`${words.lane(bin.lane)} · ${timeText(bin.at)}`} when={name === undefined ? `${nouns.reserved} · no ${one(nouns.arrival)} yet` : `${nouns.reserved} on ${name} · no ${one(nouns.arrival)} yet`}
             status={statusOf(status)} pending={status.pending} home />
         {/* Its lock and refusals holding Save (#1525), over what it holds. */}
-        <Banners styles={styles} banners={[...(binLock === undefined ? [] : [{ status: "neutral" as const, title: binLock, text: "It can't be moved, changed or deleted." }]), ...refused.banners]} />
+        <Banners styles={styles} banners={[...(binLock === undefined ? [] : [{ status: "neutral" as const, title: lockText(binLock, args.m), text: args.m.lockStops() }]), ...refused.banners]} />
         {/* Off while main is retained (CL8), as a bin's fields are. */}
         <chakra.fieldset css={[styles.edits, styles.fields]} disabled={args.retained} data-allocation-reservation="">
             <Box css={styles.sectionHead}>{nouns.reservation.one}</Box>

@@ -373,9 +373,10 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                 case "delete.rows": {
                     if (!canEdit) break;
                     const out = deleteRows(eff.r0, eff.r1);
-                    if (out.n === 0) break;
+                    // Nothing went, and no lock kept it.
+                    if (out.n === 0 && out.left.length === 0) break;
                     const msg: SheetNotice = {
-                        id: "deleted", n: out.n, what: out.what, noun: declaredNoun?.singular, nouns: declaredNoun?.plural,
+                        id: "deleted", n: out.n, what: out.what, noun: declaredNoun?.singular, nouns: declaredNoun?.plural, left: out.left,
                         // The group is left empty: ⌫ again removes it.
                         again: out.emptiedBandR !== undefined,
                     };

@@ -114,6 +114,7 @@ import {
 import { FrameDrawer, PinnedBar } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
+import { lockText } from "../shared/lock.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { askHiding, hiddenLine, hiddenOf, type RowHidden, type RowHiding, type SourceHiding } from "../shared/schedule/hidden.js";
 import type { HiddenPicks } from "../shared/schedule/hidden-pick.js";
@@ -818,7 +819,7 @@ function StateView(props: RowViewProps) {
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
-                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                    <BannerView status="neutral" title={lockText(side.lockedReason, words.m)} description={words.m.lockStops()} />
                 </Box>
             )}
             <FlowchartPaneReads styles={styles} kind={props.details.states} at={at} words={words} />
@@ -918,7 +919,7 @@ function LinkView(props: RowViewProps) {
                 name={`${stateName(model, roles.from)} → ${stateName(model, roles.to)}`} chips={chips} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
-                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                    <BannerView status="neutral" title={lockText(side.lockedReason, words.m)} description={words.m.lockStops()} />
                 </Box>
             )}
             <FlowchartPaneReads styles={styles} kind={props.details.transitions} at={at} words={words} />
@@ -990,7 +991,7 @@ function DecisionView(props: RowViewProps) {
                 name={trigger.label.length === 0 ? undefined : trigger.label} chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
-                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                    <BannerView status="neutral" title={lockText(side.lockedReason, words.m)} description={words.m.lockStops()} />
                 </Box>
             )}
             <Edits styles={styles} available={side.available} actions={actions}>
@@ -1047,7 +1048,7 @@ function LaneView(props: RowViewProps) {
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
-                    <BannerView status="neutral" title={side.lockedReason} description="It can't be moved, changed or deleted." />
+                    <BannerView status="neutral" title={lockText(side.lockedReason, words.m)} description={words.m.lockStops()} />
                 </Box>
             )}
             <Edits styles={styles} available={side.available} actions={actions}>
@@ -1106,7 +1107,7 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const summary = m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
     const actions = !writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
-            if (act("deleteStates", (holding) => deleteStates(holding, unlocked)) !== undefined) reveal(null);
+            if (act("deleteStates", (holding) => deleteStates(holding, picked)) !== undefined) reveal(null);
         }} />
     );
     return (
@@ -1117,7 +1118,7 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
             <PinnedBar title={summary} />
             {lockedCount > 0 && (
                 <Box css={styles.section} data-inspector-locked="">
-                    <BannerView status="neutral" title={`${words.number(lockedCount)} locked: left as they are`} />
+                    <BannerView status="neutral" title={m.lockLeft({ n: lockedCount, count: words.number(lockedCount) })} />
                 </Box>
             )}
             {(lanes !== undefined || actions !== undefined) && (

@@ -8,7 +8,7 @@ import {
     IntegerType, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
-import { expandKeyQueries, keyQueryRanges, toSeekQuery, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
+import { keyQueryRanges, seekKeyRuns, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
 import { recordSliceFieldSchema, recordSliceFieldTypes, type RecordSliceFieldSchema } from "../platform/slice/record.js";
 import {
     RECORD_SLICE_RUNS_REFUSAL, planRecordSlice, recordChoiceWhere, recordChoicesOf, recordEntriesFields, recordIndexFields, recordIndexGenerated,
@@ -896,8 +896,8 @@ export class RecordSliceController {
 
     /**
      * Where a key query over the record's primary key lands among the rows a page holds of its source (#1621): what
-     * each builder's Search Records seeks. With no scope, in the record's own order: one block, as a seek with no
-     * narrowing places it. On a scoped page, among the scope's rows ({@link basePage}): through the index on exactly
+     * each builder's Search Records seeks. With no scope, in the record's own order: a block a run the one search of a
+     * paged source finds ({@link seekKeyRuns}). On a scoped page, among the scope's rows ({@link basePage}): through the index on exactly
      * the scope's fields, the query restated as one range of the primary key's leaves ({@link keyQueryRange}) after
      * the literals of each of the scope's values — one block a value that holds a match, each placed after the rows
      * of the values before it. A scope's field is one a narrowing chooses (a primitive, a variant of unit cases, or
@@ -915,18 +915,8 @@ export class RecordSliceController {
             // A covering-only binding's defaultIndex is a secondary index ordered by `ik`,
             // not by `this.primaryKey`: primary-key queries cannot be posed against it.
             if (plan.index !== "primary") return some([]);
-            const parts = expandKeyQueries(primaryTypeValue, query);
-            if (parts.length === 0) return some([]);
-            const blocks: Range[] = [];
-            let pending = false;
-            for (const part of parts) {
-                const found = this.windows.seek(plan, toSeekQuery(part));
-                if (found.type === "none") { pending = true; continue; }
-                if (found.value.found && found.value.count > 0n) blocks.push(found.value);
-            }
-            if (pending) return none;
-            blocks.sort((a, b) => compareInteger(a.row, b.row));
-            return some(blocks);
+            const found = seekKeyRuns(primaryTypeValue, query, { seek: asked => this.windows.seek(plan, asked), revision: () => this.source.revision() });
+            return found.type === "none" ? none : some(found.value.runs.map(run => ({ found: true, ...run })));
         }
         const base = this.basePlan();
         if (base.empty === true) return some([]);

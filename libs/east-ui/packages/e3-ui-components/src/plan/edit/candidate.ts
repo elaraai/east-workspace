@@ -7,7 +7,9 @@
  * What a drop on the Plan would do, as its one `canDrop` is asked it (#1541,
  * U7): the candidate (`Plan.Types.Candidate`) of an event kind's gesture and
  * of a gesture on a data series' row, made here and nowhere else, and the
- * veto asked of it — its refusal's words, which the ghost says.
+ * veto asked of it — its refusal's words, which the ghost says. A row loads
+ * write takes no drop (east-workspace#2063): its lock is asked first, and its
+ * reason is the refusal.
  *
  * A veto that throws lets the drop land, as every target's does: a check that
  * is broken must not stop the surface. Its answers are kept while the check is
@@ -128,20 +130,25 @@ export interface PlanVeto {
 const printCandidate = printFor(PlanCandidateType);
 
 /**
- * A Plan's veto over its `canDrop`, its answers kept while the check is the
- * same function: a check is a pure East function, so its answer to a
- * candidate moves only when the function does.
+ * A Plan's veto: the lock of the row a drop on `data`'s rows lands on, then its
+ * `canDrop`, whose answers are kept while the check is the same function: a
+ * check is a pure East function, so its answer to a candidate moves only when
+ * the function does. An event kind's drop is held to its own record's lock,
+ * which its verdict asks.
  *
  * @param canDrop - The Plan's `canDrop`, decoded; `undefined` for none
- * @returns The veto; `undefined` where the Plan has no check, and every drop its rows take lands
+ * @param rowLock - Why a row of `data`'s takes no edit, in the canvas's words; `undefined` where the Plan edits none
+ * @returns The veto; `undefined` where the Plan has neither, and every drop its rows take lands
  */
-export function createPlanVeto(canDrop: PlanCanDropFn | undefined): PlanVeto | undefined {
-    if (canDrop === undefined) return undefined;
-    const ask = keptDropCheck(canDrop, printCandidate, none, "[Plan] canDrop");
+export function createPlanVeto(canDrop: PlanCanDropFn | undefined, rowLock?: (row: PlanRowId) => string | undefined): PlanVeto | undefined {
+    if (canDrop === undefined && rowLock === undefined) return undefined;
+    const ask = canDrop === undefined ? undefined : keptDropCheck(canDrop, printCandidate, none, "[Plan] canDrop");
     return {
         refusal(candidate) {
-            const answer = ask(candidate);
-            return answer.type === "some" ? answer.value : undefined;
+            const locked = candidate.into.type === "series" && candidate.row.type === "some" ? rowLock?.(candidate.row.value) : undefined;
+            if (locked !== undefined) return locked;
+            const answer = ask?.(candidate);
+            return answer?.type === "some" ? answer.value : undefined;
         },
     };
 }

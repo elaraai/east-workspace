@@ -48,6 +48,7 @@ import type { Formatters } from "@elaraai/east-ui-components";
 import type { LoadingLineText } from "@elaraai/east-ui-components/internal";
 import { articleOf as article } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import { hiddenByText, joinedWords, keyRefusedText, lowerWord, unheldByScopeText, type HiddenWords } from "../shared/schedule/words.js";
 import type { SchematicValue } from "./data.js";
 import type { SchematicIssueWord } from "./issues.js";
@@ -77,7 +78,7 @@ export interface SchematicMembers {
  * and what Find's line and an issue's line say of a row the rail's filters hide (`HiddenWords`) — and Find's of one a
  * dimmed narrowing draws as context (`dimmedByFilters`, `dimmedBy`).
  */
-export interface SchematicMessages extends PagedLoadingMessages, HiddenWords {
+export interface SchematicMessages extends PagedLoadingMessages, HiddenWords, LockWords {
     /** The frame's accessible name, and what its skeleton is the loading of. */
     frameLabel: () => string;
     /** What the footer's loading line names a read of the drawing as a whole that failed — `Couldn't read the drawing`. */
@@ -480,6 +481,7 @@ export function schematicMessagesOf(v: SchematicVocabulary): SchematicMessages {
     };
     return {
         ...pagedLoadingMessages,
+        ...lockWords,
         frameLabel: () => "Schematic",
         drawingNoun: () => "the drawing",
         lineInView: ({ noun }) => [`Loading ${noun} in view`],

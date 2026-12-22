@@ -136,6 +136,7 @@ import {
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, PinnedBar, PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
+import { lockText } from "../../shared/lock.js";
 import { heldRowOf } from "../../shared/schedule/editing.js";
 import { useFieldAsk } from "../../shared/schedule/field-ask.js";
 import { fieldChange, fieldWrite, rowCodec } from "../../shared/schedule/records.js";
@@ -634,6 +635,20 @@ const OVERLAP_ICON = { prefix: "fas", name: "triangle-exclamation" } as const;
 /** The glyph a locked event's banner leads with (#1541, U9). */
 const LOCK_ICON = { prefix: "fas", name: "lock" } as const;
 
+/**
+ * Why an event takes no gesture (#1541, U9), in the Plan's words: loads write its source, or its kind's `locked` holds it
+ * where it is.
+ *
+ * @param event - The event
+ * @param editing - The event kinds' editing; none without a window, where only its kind's rule is known
+ * @param m - The Plan's messages
+ * @returns The reason; `undefined` for an event that takes gestures
+ */
+function eventLock({ kind, item }: InspectedEvent, editing: PlanEventEditing | undefined, m: PlanWords["m"]): string | undefined {
+    if (editing !== undefined) return editing.externalLock(kind.key, item.key, item.locked);
+    return item.locked.type === "some" ? lockText(item.locked.value, m) : undefined;
+}
+
 /** One line of an overlaps banner: the events it selects, when, and what. */
 interface OverlapLine {
     /** The events a click selects, by their elements' keys. */
@@ -974,7 +989,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
     const editing = chrome?.events;
     // A locked event takes none (#1541, U9): its form is read only, and Duplicate — whose copy its kind's rule would
     // hold too — and Delete are off.
-    const lockedReason = item.locked.type === "some" ? item.locked.value : editing?.externalLock(kind.key, item.key);
+    const lockedReason = eventLock(event, editing, m);
     const isLocked = lockedReason !== undefined;
     const writable = writableFor([event], editing, chrome?.writable === true) && !isLocked;
     // What its gestures ask as they land — this render's — so the kind's own inspector, handed `update`, is not made
@@ -1125,8 +1140,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
             {isLocked && (
                 <Box css={styles.locked} data-inspector-locked="">
                     <BannerView status="neutral" icon={LOCK_ICON}
-                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
-                        description={m.inspectorLockedDetail()} />
+                        title={lockedReason} description={m.lockStops()} />
                 </Box>
             )}
             {/* Over its form, as the Calendar's inspector shows an event's: each refusal's field by its form's label. */}
@@ -1283,9 +1297,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const editing = chrome?.events;
-    const eventLocked = useCallback((event: InspectedEvent): boolean => (
-        event.item.locked.type === "some" || editing?.externalLock(event.kind.key, event.item.key) !== undefined
-    ), [editing]);
+    const eventLocked = useCallback((event: InspectedEvent): boolean => eventLock(event, editing, m) !== undefined, [editing, m]);
     // The events a gesture reaches (#1541, U9): those not locked. A locked one is listed and counted with the rest, and
     // every gesture — the bulk edit, a shift, Duplicate, Delete — leaves it as it is.
     const events = useMemo(() => selected.filter((event) => !eventLocked(event)), [selected, eventLocked]);
@@ -1475,7 +1487,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
             {/* How many are locked (#1541, U9), which no gesture below reaches. */}
             {locked > 0 && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLockedCount({ n: locked, count: words.number(locked) })} />
+                    <BannerView status="neutral" icon={LOCK_ICON} title={m.lockLeft({ n: locked, count: words.number(locked) })} />
                 </Box>
             )}
             <chakra.fieldset css={styles.edits} disabled={!writable} data-inspector-edits="">
@@ -1582,8 +1594,7 @@ function OneLink({ link, words, styles, chrome }: OneLinkProps) {
             {isLocked && (
                 <Box css={styles.locked} data-inspector-locked="">
                     <BannerView status="neutral" icon={LOCK_ICON}
-                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
-                        description={m.inspectorLockedDetail()} />
+                        title={lockedReason} description={m.lockStops()} />
                 </Box>
             )}
             {refusals.length > 0 && (
@@ -1656,7 +1667,7 @@ function SeveralLinks({ links, words, styles, chrome }: SeveralLinksProps) {
             </Box>
             {locked > 0 && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLockedCount({ n: locked, count: words.number(locked) })} />
+                    <BannerView status="neutral" icon={LOCK_ICON} title={m.lockLeft({ n: locked, count: words.number(locked) })} />
                 </Box>
             )}
             <chakra.fieldset css={styles.edits} disabled={!writable} data-inspector-edits="">

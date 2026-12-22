@@ -163,7 +163,11 @@ export type SheetNotice =
     | { id: "proposalTaken"; label: string | undefined; more: boolean }
     | { id: "proposalRejected"; to: string | undefined; from: string | undefined }
     | { id: "fillDismissed"; column: string }
-    | { id: "deleted"; n: number; what: "rows" | "lines" | "groups"; noun: string | undefined; nouns: string | undefined; again: boolean }
+    /** Rows, lines or groups deleted; `left`, the reason of each of the range's a lock left as it was — `n` none where every one was. */
+    | {
+        id: "deleted"; n: number; what: "rows" | "lines" | "groups"; noun: string | undefined; nouns: string | undefined; again: boolean;
+        left: readonly string[];
+    }
     /**
      * A paste: `controls` the cells holding a control it passed by, which take no paste — action cells (T7), button cells
      * (east-workspace#1915) — how many of each, in the order it met them; `wrote` false when no cell took it, and

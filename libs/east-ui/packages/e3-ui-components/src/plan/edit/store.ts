@@ -343,6 +343,12 @@ export interface PlanEditContextValue {
     /** Whether `data`'s rows take a move now: the root edits them, and its session takes a gesture (#880). */
     dataMoves: boolean;
     /**
+     * Why a row of `data`'s takes no edit, whatever its series edits (east-workspace#2063): loads write its entry's
+     * source. The lock's own reason, which its elements word as they do their own; `undefined` for a row that takes
+     * edits, and for one whose series edits nothing. A new function as a redeploy moves the lock.
+     */
+    rowLock: ((row: PlanRowValue) => string | undefined) | undefined;
+    /**
      * Typing a number into a table cell (#1436, #1438) — `undefined` while
      * `data`'s rows take no gesture: no session, or one that takes none now.
      */

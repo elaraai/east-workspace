@@ -28,8 +28,9 @@
 import { useMemo } from "react";
 import { formatters, useFormatters, type Formatters, sessionErrorText } from "@elaraai/east-ui-components";
 import { DRAFT_ISSUE_TEXT, SESSION_TEXT } from "@elaraai/east-ui-components/internal";
-import { sheetMessages, useSheetMessages, type SheetMessages } from "./messages.js";
+import { sheetMessages, useSheetMessages, type SheetCellRefusalWord, type SheetMessages } from "./messages.js";
 import type { SheetNotice, SheetRowRef } from "./sheet-types.js";
+import { lockLeftText, lockRefusedText, lockText } from "../shared/lock.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
 
 // The editing session's own error text and how it shows — shared by every
@@ -83,6 +84,30 @@ export function rowRefText(ref: SheetRowRef, w: SheetWords): string {
 }
 
 /**
+ * Why a gesture left a cell as it was, in the table's words — a locked row's reason read back from its canonical form
+ * (`../shared/lock.ts`); a mark's own, an author's, as written.
+ *
+ * @param word - Why
+ * @param m - The message table
+ * @returns The text
+ */
+export function cellRefusedText(word: SheetCellRefusalWord, m: SheetMessages): string {
+    return m.cellRefused(word.why === "locked" ? { why: "locked", words: lockText(word.words, m) } : word);
+}
+
+/**
+ * What a gesture did, and beside it how many rows it left for their locks and why (east-workspace#2063).
+ *
+ * @param did - What it did, in words
+ * @param left - The reason of each row it left; none, what it did alone
+ * @param w - The words
+ * @returns The text
+ */
+export function withLeft(did: string, left: readonly string[], w: SheetWords): string {
+    return left.length === 0 ? did : `${did} · ${lockLeftText(left, w.m, w.number)}`;
+}
+
+/**
  * The footer's line for the message a gesture left.
  *
  * @param notice - The message
@@ -122,27 +147,27 @@ export function noticeText(notice: SheetNotice, w: SheetWords): string {
         case "fillDismissed": return m.noticeFillDismissed({ column: notice.column });
         case "proposalDeselected": return m.noticeProposalDeselected();
         case "rowFillDismissed": return m.noticeRowFillDismissed();
-        case "deleted": return m.noticeDeleted({
+        case "deleted": return notice.n === 0 ? lockRefusedText(notice.left, m, w.number) ?? "" : withLeft(m.noticeDeleted({
             n: notice.n, count: w.number(notice.n), what: notice.what, noun: noun(notice.noun), nouns: nouns(notice.nouns), again: notice.again,
-        });
+        }), notice.left, w);
         case "pasted": return m.noticePasted({
             rows: w.number(notice.rows), cols: w.number(notice.cols), n: notice.skipped, skipped: w.number(notice.skipped),
             wrote: notice.wrote ?? true, controls: (notice.controls ?? []).map((each) => ({ noun: each.noun, n: each.n, count: w.number(each.n) })),
-            why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
+            why: notice.refused === undefined ? undefined : cellRefusedText(notice.refused, m),
         });
         case "filled": return m.noticeFilled({
             rows: w.number(notice.rows), cols: w.number(notice.cols), n: notice.skipped, skipped: w.number(notice.skipped), wrote: notice.wrote,
-            why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
+            why: notice.refused === undefined ? undefined : cellRefusedText(notice.refused, m),
         });
         case "filledRows": return m.noticeFilledRows({
             up: notice.up, rows: w.number(notice.rows), cols: w.number(notice.cols), from: rowRefText(notice.from, w),
             to: notice.to === undefined ? undefined : rowRefText(notice.to, w), n: notice.skipped, skipped: w.number(notice.skipped),
-            wrote: notice.wrote, why: notice.refused === undefined ? undefined : m.cellRefused(notice.refused),
+            wrote: notice.wrote, why: notice.refused === undefined ? undefined : cellRefusedText(notice.refused, m),
         });
         case "clearRefused": return m.noticeClearRefused({
-            n: notice.n, count: w.number(notice.n), nCleared: notice.cleared, cleared: w.number(notice.cleared), why: m.cellRefused(notice.word),
+            n: notice.n, count: w.number(notice.n), nCleared: notice.cleared, cleared: w.number(notice.cleared), why: cellRefusedText(notice.word, m),
         });
-        case "editRefused": return m.noticeEditRefused({ why: m.cellRefused(notice.word) });
+        case "editRefused": return m.noticeEditRefused({ why: cellRefusedText(notice.word, m) });
         case "copied": return m.noticeCopied({ rows: w.number(notice.rows), cols: w.number(notice.cols) });
         case "discarded": return m.noticeDiscarded();
         case "newRow": return m.noticeNewRow();

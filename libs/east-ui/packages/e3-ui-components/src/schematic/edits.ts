@@ -198,7 +198,9 @@ export function editKinds(value: Pick<SchematicValue, "items" | "links" | "nets"
  *   would leave naming an item no kind holds;
  * - `placeholder`: an item held under a placeholder, its key still to be
  *   typed (#1549), which no link's end or net's side names until it is — by its
- *   kind's name.
+ *   kind's name;
+ * - `locked`: everything a Delete was asked of is locked, by why the first is
+ *   (east-workspace#2063).
  */
 export type EditRefusal =
     | { readonly why: "end"; readonly kind: string; readonly end: "start" | "end"; readonly item: string }
@@ -718,28 +720,37 @@ export interface DeleteSelection {
     readonly link: { readonly key: string; readonly leg: NetLeg | null } | null;
 }
 
-/** What a Delete writes, or why it is refused. */
-export type DeleteResult = { readonly edits: SchematicEdit[] } | { readonly refusal: EditRefusal };
+/** What a Delete writes, and why each selected row it leaves is locked; or why it is refused. */
+export type DeleteResult = { readonly edits: SchematicEdit[]; readonly left: readonly string[] } | { readonly refusal: EditRefusal };
 
 /**
  * What a Delete writes (SC5, SC10, D7): the selected link or net deleted, or
  * a selected leg's item taken off its side; the selected items of the kinds
  * that write deleted, with every link naming one and every net leg naming
  * one — a net deleted once a side holds none. Refused when a link or a net
- * bound read only names an item it would delete.
+ * bound read only names an item it would delete. A selected row that is locked
+ * stays, the rest deleted: `left` holds each one's reason.
  *
  * @param kinds - The Schematic's kinds
  * @param drawn - What the canvas draws: the items, links and nets a Delete finds
  * @param selection - What is selected
- * @returns The edits, one step; or the refusal
+ * @param lockOf - Why a row is locked, `undefined` for one that takes edits; none is locked unless given
+ * @returns The edits, one step — none where every row selected is locked — and why each it leaves is; or the refusal
  */
 export function deleteEdits(
     kinds: EditKinds,
     drawn: Pick<SchematicDrawn, "items" | "links" | "nets">,
     selection: DeleteSelection,
-    isLocked: (ref: SchematicRef) => boolean = () => false,
+    lockOf: (ref: SchematicRef) => string | undefined = () => undefined,
 ): DeleteResult {
-    const items = drawn.items.filter((item) => selection.items.has(item.key) && kinds.items.has(item.ref.kind) && !isLocked(item.ref));
+    // Why each locked row selected is: what the Delete leaves, and says.
+    const left: string[] = [];
+    const isLocked = (ref: SchematicRef, chosen: boolean): boolean => {
+        const reason = lockOf(ref);
+        if (chosen && reason !== undefined) left.push(reason);
+        return reason !== undefined;
+    };
+    const items = drawn.items.filter((item) => selection.items.has(item.key) && kinds.items.has(item.ref.kind) && !isLocked(item.ref, true));
     const gone = new Set(items.map((item) => item.key));
     const labelOf = new Map(items.map((item) => [item.key, item.label] as const));
     const edits: SchematicEdit[] = items.map((item) => ({ op: "remove", ref: item.ref }));
@@ -749,7 +760,7 @@ export function deleteEdits(
         const chosen = picked !== null && stringEqual(picked.key, link.key);
         if (named === undefined && !chosen) continue;
         const kind = kinds.links.get(link.ref.kind);
-        if (kind?.editable !== true || isLocked(link.ref)) {
+        if (kind?.editable !== true || isLocked(link.ref, chosen)) {
             // A read-only or locked link naming an item a Delete would take: refused. One merely selected stays, as it is.
             if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? link.ref.kind, key: link.ref.key } };
             continue;
@@ -767,7 +778,7 @@ export function deleteEdits(
         const whole = chosen !== undefined && leg === null;
         if (!changed && !whole) continue;
         const kind = kinds.nets.get(net.ref.kind);
-        if (kind?.editable !== true || isLocked(net.ref)) {
+        if (kind?.editable !== true || isLocked(net.ref, chosen !== undefined)) {
             if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? net.ref.kind, key: net.ref.key } };
             continue;
         }
@@ -778,7 +789,7 @@ export function deleteEdits(
         const refs = (ids: readonly string[]) => ids.flatMap((id) => { const ref = refOfId(id); return ref === undefined ? [] : [ref]; });
         edits.push({ op: "sides", ref: net.ref, sides: { sources: refs(sources), destinations: refs(destinations) } });
     }
-    return { edits };
+    return { edits, left };
 }
 
 // ============================================================================

@@ -109,7 +109,7 @@ export function EventActions({ item, value, shown, commands, day, styles }: {
 }) {
     const kind = value.events.find(kind => kind.key === item.kind)!;
     const [error, setError] = useState<string>();
-    const lockedReason = item.locked.type === "some" ? item.locked.value : commands.editing.externalLock(kind.key, item.key);
+    const lockedReason = commands.editing.externalLock(kind.key, item.key, item.locked);
     const disabled = !commands.editing.available(kind.key) || lockedReason !== undefined;
     return <>
         <Box css={styles.actions} data-calendar-event-actions="">

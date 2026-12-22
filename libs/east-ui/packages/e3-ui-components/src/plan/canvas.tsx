@@ -113,7 +113,7 @@ import type { PlanPart } from "./messages.js";
 import {
     bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, isGroupGrainTop, linkedRowKeys, pinnedRows, pxOf,
     rowHeight, rowItemKey, rowKeyOf, rowKeyWords, spansWindows, visibleRows,
-    type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
+    type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowId, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
 import { bandElements } from "./use-plan-paging.js";
 import type { PlanStanding, RowKey } from "./plan-state.js";
@@ -206,6 +206,8 @@ import { PlanTypingStore, type PlanTyping } from "./edit/typing.js";
 import { originOf, unmoved, usePlanCarry, type PlanMoveRequest } from "./edit/use-carry.js";
 import { PlanCarryAnnouncer } from "./edit/announce.js";
 import { PlanSelectableContext, elementKeyOf, elementKeys, holdsElement, selectableOf } from "./rows/element-select.js";
+import { rowEdits } from "./rows/element-lock.js";
+import { lockText } from "../shared/lock.js";
 import { PlanBoundedContext, PlanConflictCellsContext, PlanConflictedContext, PlanDraftedContext } from "./rows/element-draft.js";
 import { PlanOptimisedContext, type PlanOptimisedMarks } from "./rows/element-optimise.js";
 import { entryRowsByKey, landingNameByKey, rowValueAt, type PlanCanvasInspect } from "./root/inspect.js";
@@ -617,6 +619,7 @@ export function usePlanCanvas({
     const following = useCallback<ScheduleFollowing>((moved) => linksFollow.current?.(moved) ?? { changes: [] }, []);
     const eventEditing = usePlanEventEditing({
         kinds, records: linkRecords, storageKey, joined, range: eventRange, recordSlices: eventSlices, held: heldCells, drawsLanded, rekeys, following, autosave,
+        words: words.m,
     });
     const history = eventEditing.history;
     historyRef.current = history;
@@ -1386,7 +1389,13 @@ export function usePlanCanvas({
     const keys = useMemo(() => planKeys(getSomeorUndefined(hostData.id)), [hostData.id]);
     // The Plan's one check of a drop (#1541, U7), over what it would do — an event kind's or one on `data`'s rows: the
     // root's `canDrop`, its answers kept while it is the same function.
-    const veto = useMemo(() => createPlanVeto(getSomeorUndefined(hostData.canDrop) as PlanCanDropFn | undefined), [hostData.canDrop]);
+    // A row loads write takes no drop (east-workspace#2063): the lock of its entry is asked first, in the canvas's words.
+    const entryLock = editing.lock;
+    const rowLockText = useMemo(() => (entryLock === undefined ? undefined : (id: PlanRowId): string | undefined => {
+        const reason = entryLock.of(id);
+        return reason === undefined ? undefined : lockText(reason, words.m);
+    }), [entryLock, words]);
+    const veto = useMemo(() => createPlanVeto(getSomeorUndefined(hostData.canDrop) as PlanCanDropFn | undefined, rowLockText), [hostData.canDrop, rowLockText]);
     // Whether the canvas takes a write now: no run's call is out, and what it shows is no window being replaced.
     const takesWrites = !locked && !retained;
     // The tools (#1541, U10): Connect is offered while a link kind is edited here and draws its links — one past the cap
@@ -2626,13 +2635,15 @@ export function usePlanCanvas({
         : undefined), [rowDrop, typingStore, narrow, zooms, draftValue, words, labelOf]);
     // The input closes once the rows take no typing: a Save under way, a run of the optimiser out.
     useEffect(() => { if (typing === undefined) typingStore.close(); }, [typing, typingStore]);
+    // What a row's elements and cells ask of its lock (east-workspace#2063): none of a row whose series edits nothing.
+    const rowLock = useMemo(() => (entryLock === undefined ? undefined : (row: PlanRowValue): string | undefined => (rowEdits(row) ? entryLock.of(row.id) : undefined)), [entryLock]);
     const editCtx = useMemo<PlanEditContextValue | null>(() => (scale !== undefined
         ? {
             store: editStore, surface: moveSurface, helpId, styles, words, scale,
-            dataMoves: rowDrop?.data === true, eventMove: rowDrop?.events?.rowMove, typing,
+            dataMoves: rowDrop?.data === true, rowLock, eventMove: rowDrop?.events?.rowMove, typing,
             connecting: rowDrop?.events?.connecting === true ? connecting?.kind.name : undefined,
         }
-        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, typing, connecting]);
+        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, rowLock, typing, connecting]);
     /** Focus an element where it is now — else its row. */
     const focusElement = useCallback((rowKey: string, key: string) => {
         const bodyEl = focusBodyRef.current;

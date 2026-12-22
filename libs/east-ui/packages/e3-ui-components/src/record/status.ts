@@ -49,7 +49,7 @@ import { DRAFT_ISSUE_TEXT, baselineOf, changeCount } from "@elaraai/east-ui-comp
 import type { SheetRangeFacts } from "../sheet/parts.js";
 import type { SheetNotice } from "../sheet/sheet-types.js";
 import type { SheetTransactions } from "../sheet/transactions.js";
-import { noticeText, type SheetWords } from "../sheet/words.js";
+import { noticeText, withLeft, type SheetWords } from "../sheet/words.js";
 import { noticeRefuses } from "../sheet/refusal.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
 import { recordMessages as m, type RecordTally } from "./messages.js";
@@ -215,8 +215,9 @@ export function recordNoticeText(notice: SheetNotice, words: SheetWords, noun: R
     switch (notice.id) {
         case "newRow": return m.added({ noun: noun.singular });
         case "deleted":
-            return notice.what !== "rows" ? noticeText(notice, words)
-                : m.deleted({ n: notice.n, count: words.number(notice.n), noun: noun.singular, nouns: noun.plural });
+            // Rows a lock left are said beside those that went, and alone where none did, as the Sheet says them.
+            return notice.what !== "rows" || notice.n === 0 ? noticeText(notice, words)
+                : withLeft(m.deleted({ n: notice.n, count: words.number(notice.n), noun: noun.singular, nouns: noun.plural }), notice.left, words);
         case "cantAdd": return notice.what === "row" ? m.cantAdd({ noun: noun.singular, label: notice.label }) : noticeText(notice, words);
         case "renumbered": return m.renumbered({ from: notice.from, to: notice.to, n: notice.n, count: words.number(notice.n), noun: noun.singular, nouns: noun.plural });
         case "keyRefused": return notice.what === "row" ? keyRefusedText(noun.singular, notice.why) : noticeText(notice, words);

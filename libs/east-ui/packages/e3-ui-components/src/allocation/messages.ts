@@ -18,10 +18,11 @@
  */
 
 import { editingMessages, type EditingMessages, type Formatters } from "@elaraai/east-ui-components";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import { hiddenByText, type HiddenWords } from "../shared/schedule/words.js";
 
 /** The Allocation's message table. */
-export interface AllocationMessages extends EditingMessages, HiddenWords {
+export interface AllocationMessages extends EditingMessages, HiddenWords, LockWords {
     /** Search Records' box's placeholder, its icon's accessible name and the head of the popover it opens: what it searches — `Search bins by key`. */
     keySearch: (p: { bins: string }) => string;
     /**
@@ -42,6 +43,7 @@ export interface AllocationMessages extends EditingMessages, HiddenWords {
 /** The English table — the default. */
 export const allocationMessages: AllocationMessages = {
     ...editingMessages,
+    ...lockWords,
     keySearch: ({ bins }) => `Search ${bins} by key`,
     keySearchNoMatches: ({ inspector, bin }) => (inspector ? `No ${bin}'s key matches. Select a ${bin} to see its key in Details.` : `No ${bin}'s key matches. Keys are case-sensitive.`),
     hiddenByFilters: () => "hidden by the filters",

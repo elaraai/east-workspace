@@ -175,7 +175,7 @@ import { kindKeys as keysOfType } from "../shared/schedule/kind-keys.js";
 import { rowCodec } from "../shared/schedule/records.js";
 import { sourceUnheld } from "../shared/schedule/unheld.js";
 import { sourcePart, type KeyVisibilityWords, type SourcesChrome } from "../shared/schedule/visibility.js";
-import { kindPlural } from "../shared/schedule/words.js";
+import { keyRefusedText, kindPlural } from "../shared/schedule/words.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
@@ -188,6 +188,7 @@ import {
 } from "./canvas/view.js";
 import { entityId, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
 import { layerState } from "./canvas/layers.js";
+import { NO_LOCKED_ROWS } from "./canvas/selection.js";
 import type { SchematicStanding } from "./canvas/use-canvas-selection.js";
 import { hostZones, zoneHolding, type WorldBox } from "./canvas/model.js";
 import { INITIAL_SCHEMATIC_DATA, SchematicDataReader, areaSlots, type SchematicData, type SchematicValue } from "./data.js";
@@ -980,7 +981,14 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         { readonly moved: readonly SchematicMove[] } | { readonly refused: string } | undefined => {
         const followed = followBuiltKeys({ kinds: editsKinds, moves, stands, edited, drawn: heldDrawing, unheld, takes }, edits);
         if ("refused" in followed) return { refused: keyRefused(followed.refused) };
-        if (!recordEdits(followed.edits, origin, label)) return undefined;
+        const recorded = recordEdits(followed.edits, origin, label);
+        if (recorded === false) return undefined;
+        if (recorded !== true) {
+            // A row the gesture changes is locked — one that names the row it moves, say — or its key refused it.
+            const said = keyRefusedText(recorded.name, recorded.why);
+            setRefusal(said);
+            return { refused: said };
+        }
         const now = selectionNow.current;
         const lone = now.size === 1 ? [...now][0]! : undefined;
         const moved = lone === undefined ? undefined : followed.moved.find((move) => stringEqual(entityId(move.ref), lone));
@@ -1021,11 +1029,12 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
             ?? (inspectedRows.ref !== undefined && stringEqual(inspectedRows.ref.kind, ref.kind) && stringEqual(inspectedRows.ref.key, ref.key) && inspectedRows.row.state === "held" ? inspectedRows.row.row : undefined);
         return editing.schedule.locked(ref.kind, ref.key, resolved);
     }, [editing.schedule, data.windows, data.held, kindRows, selectedRows.bytes, inspectedRows]);
-    const lockedRows = useMemo((): ReadonlySet<string> => {
-        if (value.readOnly) return NOTHING_SELECTED;
-        const out = new Set<string>();
+    const lockedRows = useMemo((): ReadonlyMap<string, string> => {
+        if (value.readOnly) return NO_LOCKED_ROWS;
+        const out = new Map<string, string>();
         for (const entity of [...inspectorDrawn.items, ...inspectorDrawn.zones, ...inspectorDrawn.links, ...inspectorDrawn.nets]) {
-            if (lockedOf(entity.ref) !== undefined) out.add(entity.key);
+            const reason = lockedOf(entity.ref);
+            if (reason !== undefined) out.set(entity.key, reason);
         }
         return out;
         // `editing.version` and `data.revisions` move when stored rows or drafts change.

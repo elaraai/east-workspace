@@ -205,18 +205,21 @@ export function unheldByScopeText(kinds: string): string {
 }
 
 /**
- * Why a row is not added, or not moved, for its key (east-workspace#1709), as
- * every builder says it: the key its fields build, or its kind's rule gave, is
+ * Why a row is not added, moved or changed, as every builder says it. For its
+ * key (east-workspace#1709): the key its fields build, or its kind's rule gave, is
  * another row's — `Another print job is keyed "J-2002" already`; the rows of
  * another record that name it by its key cannot follow it under another —
  * `Its flows can't follow this print job to another key`; or no key could be
- * made — `No key can be made for this print job`.
+ * made — `No key can be made for this print job`. For a lock
+ * (east-workspace#2063), its reason, which the shared editing gives in the
+ * builder's own words.
  *
  * @param kind - The row's kind's name, as a heading writes it
  * @param why - Why, as the shared editing says it
  * @returns The words
  */
 export function keyRefusedText(kind: string, why: ScheduleKeyRefusal["why"]): string {
+    if ("locked" in why) return why.locked;
     const noun = lowerWord(kind);
     if ("taken" in why) return `Another ${noun} is keyed "${why.taken}" already`;
     return "named" in why ? `Its ${kindPlural(lowerWord(why.named))} can't follow this ${noun} to another key` : `No key can be made for this ${noun}`;

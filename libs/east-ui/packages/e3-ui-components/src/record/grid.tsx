@@ -110,6 +110,8 @@ import type { ValueTypeOf } from "@elaraai/east";
 import type { DensityLiteral } from "@elaraai/east-ui";
 import type { RecordPayloadType } from "@elaraai/e3-ui/internal";
 import type { SlotStyles } from "@elaraai/east-ui-components/internal";
+import { lockText } from "../shared/lock.js";
+import { rowLockReason } from "../sheet/lock.js";
 import type { SheetFillPreviewProps, SheetHeldLayout, SheetHostEmptyProps, SheetHostHeaderProps, SheetHostRowProps } from "../sheet/index.js";
 import { cellIsBlank, cellWritable, driverKeyOf, markOf, resolveMember, unitOf, type SheetColumnIndex, type SheetColumnMeta, type SheetStandIn } from "../sheet/model.js";
 import { conflictedAt, conflictsAmongAt } from "../sheet/places.js";
@@ -316,7 +318,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const ringed = useSyncExternalStore(ticks.subscribe, () => lead && id !== undefined && ticks.rings(id));
     // An owned or locked row, and a Record no gesture may change, takes no hover and steps nothing (ST9).
     const owned = row?.owned === true;
-    const rowLocked = row !== undefined && row.locked.type === "some" ? row.locked.value : undefined;
+    const rowLocked = rowLockReason(row);
     const still = owned || rowLocked !== undefined || !writable;
     const driverKey = driverKeyOf(row, props.driverColumn);
     const last = columns.list.length - 1;
@@ -345,6 +347,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
             data-refused={refused}
             data-still={still ? "" : undefined}
             data-locked={rowLocked !== undefined ? "" : undefined}
+            title={rowLocked === undefined ? undefined : lockText(rowLocked, words.m)}
             role="row"
             aria-rowindex={props.ariaRowIndex}
             aria-selected={selC !== undefined || ticked}

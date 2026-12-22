@@ -17,12 +17,11 @@
  * one session: the history is given the record once, and each kind's drafts,
  * its rows and its keys are the record's.
  */
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
     BlobType, IntegerType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue,
     isTypeEqual, isValueOf, isVariant, none, parseFor, some, variant, type EastType, type option,
 } from "@elaraai/east";
-import { externalLockMessage } from "@elaraai/e3-ui/internal";
 import {
     EntryRefType, drawnFromKeys, fieldBreaches, historyKeyOf, madeFromKeys, nextIntegerKeys, onceKeys, pastKeys, randomKeys, useEditHistory,
     useTrackedEvaluation,
@@ -35,10 +34,10 @@ import { breachIssue, isBounded } from "../bounds.js";
 import { builtKeyOrigins, settleBuiltKeys } from "../built-keys.js";
 import { caseKeys } from "../case-keys.js";
 import { givenKeys } from "../given-keys.js";
+import { LOCK_TEXT, lockText, lockWords, rowLock, sourceLock, useRecordLocks } from "../lock.js";
 import { newsOf, useLatestOf } from "../use-latest.js";
 import { keyReaderOf } from "../../platform/key-text.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../../platform/paged-runtime.js";
-import { defaultRecordRuntime } from "../../platform/record-runtime.js";
 import {
     heldRowOf,
     type ScheduleChange, type ScheduleEditing, type ScheduleEditingArgs, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef,
@@ -175,7 +174,7 @@ function sameDrafts(a: ScheduleEventDraftsValue, b: ScheduleEventDraftsValue): b
  */
 export function useScheduleEditing<I extends Item = Item>({
     kinds, records = NO_RECORDS, reads, standing, storageKey, joined, range, recordSlices, held: cellRows, drawsLanded, rekeys, following, quantityLabel, boundsOf,
-    autosave,
+    autosave, words = lockWords,
 }: ScheduleEditingArgs<I>): ScheduleEditing<I> {
     // The history, as the kinds' checks read their originals through it.
     const historyRef = useRef<EditHistory<ScheduleEntryRef> | undefined>(undefined);
@@ -186,7 +185,7 @@ export function useScheduleEditing<I extends Item = Item>({
     // new ones make no new sessions.
     const boundsRef = useRef(boundsOf);
     boundsRef.current = boundsOf;
-    // Why the last gesture, or the last key asked for, added or moved no row for its key ({@link ScheduleEditing.keyRefusal}).
+    // Why the last gesture, or the last key asked for, was refused for a row's lock or a key ({@link ScheduleEditing.keyRefusal}).
     const keyRefusedRef = useRef<ScheduleKeyRefusal | undefined>(undefined);
     // How the rows that name a moved row follow it, as it stands when a gesture is recorded.
     const followingRef = useRef(following);
@@ -681,23 +680,21 @@ export function useScheduleEditing<I extends Item = Item>({
         const got = event.event(id, alone, at.from, at.to, heldRowOf(cellRows?.current, kind, id));
         return got.type === "some" ? got.value : undefined;
     };
-    /** Whether an entry key belongs to an external composite source (compiled or live deployed). */
-    const externalLockOf = (part: EditedPart<I>, id: string): string | undefined => {
-        if (part.editing.keyType.type !== "some") return undefined;
-        const ext = defaultRecordRuntime.externalSourceForId(
-            part.editing.sourceId,
-            part.editing.keyType.value,
-            id,
-            part.externalSources,
-        );
-        return ext === undefined ? undefined : externalLockMessage(ext);
+    /** Why a key's row is locked for its source: the one lock's rule (`../lock.ts`), of the part's record. */
+    const recordOf = (part: EditedPart<I>) => ({ sourceId: part.editing.sourceId, keyType: part.editing.keyType, externalSources: part.externalSources });
+    const sourceLockOf = (part: EditedPart<I>, id: string): string | undefined => sourceLock(recordOf(part), id);
+    /** A lock's reason in the builder's words; `undefined` for none. */
+    const worded = (reason: string | undefined): string | undefined => (reason === undefined ? undefined : lockText(reason, words));
+    /** Says a gesture was refused for a row's lock: the row, by its key — none for a row it would have added. */
+    const refuseLocked = (part: EditedPart<I>, id: string, reason: string): void => {
+        keyRefusedRef.current = { kind: part.key, name: part.name, id, why: { locked: lockText(reason, words) } };
     };
     /**
      * Whether an entry is locked (fail-closed): checks composite external source membership first, then the part's
      * `locked` batch evaluator on `{ id, entry }`. Returns the lock reason string, or `undefined` if writable.
      */
     const evalLockReason = (part: EditedPart<I>, codec: KindCodecs, id: string, rowBytes: Uint8Array | undefined): string | undefined => {
-        const ext = externalLockOf(part, id);
+        const ext = sourceLockOf(part, id);
         if (ext !== undefined) return ext;
         const lock = part.locked;
         if (lock.type !== "some") return undefined;
@@ -706,11 +703,11 @@ export function useScheduleEditing<I extends Item = Item>({
         if (codec.keyOf(id) === undefined) return undefined;
         try {
             const res = lock.value([{ id, entry: rowBytes }])[0];
-            if (res === undefined) return "Locked: lock check failed";
+            if (res === undefined) return LOCK_TEXT.check;
             return res.type === "some" ? res.value : undefined;
         } catch (err) {
             console.error(`[Schedule] ${part.name}'s lock of ${id} failed; failing closed:`, err);
-            return "Locked: lock check failed";
+            return LOCK_TEXT.check;
         }
     };
     /**
@@ -722,7 +719,7 @@ export function useScheduleEditing<I extends Item = Item>({
         readonly moves: ReadonlyMap<string, ReadonlyMap<string, string>> } | undefined => {
         const touched = new Map<string, Map<string, { before: EntryVersion<ScheduleEntryRef>; after: EntryVersion<ScheduleEntryRef> }>>();
         const lockedAt = (part: EditedPart<I>, codec: KindCodecs, id: string, found: EntryVersion<ScheduleEntryRef>): string | undefined => {
-            const ext = externalLockOf(part, id);
+            const ext = sourceLockOf(part, id);
             if (ext !== undefined) return ext;
             if (part.locked.type !== "some") return undefined;
             if (codec.keyOf(id) === undefined) return undefined;
@@ -734,7 +731,7 @@ export function useScheduleEditing<I extends Item = Item>({
                 bytes = codec.encodeRow(row);
             } catch (err) {
                 console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
-                return "Locked: lock check failed";
+                return LOCK_TEXT.check;
             }
             return evalLockReason(part, codec, id, bytes);
         };
@@ -747,8 +744,13 @@ export function useScheduleEditing<I extends Item = Item>({
                 const key = keys[i]!;
                 const codec = codecs[i]!;
                 if (!state.available(key)) return false;
+                const creates = ("gesture" in change && change.gesture.type === "create") || ("row" in change && change.created === true);
                 // External composite source keys take no creates, edits, or removals under any circumstance.
-                if (externalLockOf(part, change.id) !== undefined) return false;
+                const written = sourceLockOf(part, change.id);
+                if (written !== undefined) {
+                    refuseLocked(part, creates ? "" : change.id, written);
+                    return false;
+                }
                 let entries = touched.get(key);
                 if (entries === undefined) { entries = new Map(); touched.set(key, entries); }
                 const at = entries.get(change.id);
@@ -761,12 +763,15 @@ export function useScheduleEditing<I extends Item = Item>({
                 // A new row is begun from none. Under a key a row stands under — its session's own, one its last Save
                 // landed, its record's as last read — it would begin from that row and be saved over it: nothing of the
                 // gesture is recorded. Its session makes no such key (`EditSession.mint`); this holds whoever made it.
-                const creates = ("gesture" in change && change.gesture.type === "create") || ("row" in change && change.created === true);
                 if (creates && at === undefined && before.draft !== undefined) return false;
                 // A locked row (external composite source or kind/record `locked` rule) takes no change and is not
                 // removed (#1541, U9), whoever asks — a drag, the keyboard, an inspector, a bulk edit, a cascade, an
-                // optimiser's answer — in every builder: fail-closed, nothing of the gesture is recorded.
-                if (!creates && at === undefined && lockedAt(part, codec, change.id, before) !== undefined) return false;
+                // optimiser's answer — in every builder: fail-closed, nothing of the gesture is recorded, and why is said.
+                const lock = creates || at !== undefined ? undefined : lockedAt(part, codec, change.id, before);
+                if (lock !== undefined) {
+                    refuseLocked(part, change.id, lock);
+                    return false;
+                }
                 const now = at?.after ?? before;
                 let row: unknown;
                 if ("remove" in change) {
@@ -867,8 +872,9 @@ export function useScheduleEditing<I extends Item = Item>({
                 if (settled.all.size === 0) continue;
                 // Refuse any `rowKey` settlement that would place a row under an external composite source key.
                 for (const [, to] of settled.all) {
-                    if (externalLockOf(part, to) !== undefined) {
-                        keyRefusedRef.current = { kind: part.key, name: part.name, id: "", why: { failed: new Error(externalLockOf(part, to)!) } };
+                    const written = sourceLockOf(part, to);
+                    if (written !== undefined) {
+                        refuseLocked(part, "", written);
                         return undefined;
                     }
                 }
@@ -921,6 +927,43 @@ export function useScheduleEditing<I extends Item = Item>({
         }
         return { touched, moves };
     };
+    /**
+     * Why an entry is locked, as it stands: its session's draft of it, what its last Save left, the row its caller holds,
+     * or the row the page does — fail-closed, one the page does not hold yet locked until it is read.
+     */
+    const lockAt = (kind: string, id: string, rowBytes: Uint8Array | undefined): string | undefined => {
+        const i = indexOf(kind);
+        if (i < 0) return undefined;
+        const part = parts[i]!;
+        const codec = codecs[i]!;
+        const ext = sourceLockOf(part, id);
+        if (ext !== undefined) return ext;
+        if (part.locked.type !== "some") return undefined;
+        if (codec.keyOf(id) === undefined) return undefined;
+        // Active session drafts and landed commits take precedence over pre-draft caller-supplied bytes.
+        const session = history.session(keys[i]!);
+        const active = session?.entries.get(id) ?? session?.landed.get(id)?.after;
+        if (active !== undefined) {
+            const draftedRow = rowOf(active);
+            if (draftedRow === undefined) return undefined;
+            try {
+                return evalLockReason(part, codec, id, codec.encodeRow(draftedRow));
+            } catch (err) {
+                console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
+                return LOCK_TEXT.check;
+            }
+        }
+        if (rowBytes !== undefined) return evalLockReason(part, codec, id, rowBytes);
+        const found = api.row(kind, id);
+        if (found === undefined) return LOCK_TEXT.unread;
+        if (found.type !== "some") return undefined;
+        try {
+            return evalLockReason(part, codec, id, codec.encodeRow(found.value));
+        } catch (err) {
+            console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
+            return LOCK_TEXT.check;
+        }
+    };
     const api = {
         shown(kind: string, ids: Iterable<string>): void {
             const i = indexOf(kind);
@@ -933,42 +976,12 @@ export function useScheduleEditing<I extends Item = Item>({
             const i = indexOf(kind);
             return i >= 0 && state.available(keys[i]!);
         },
-        externalLock(kind: string, id: string): string | undefined {
+        externalLock(kind: string, id: string, said: option<string> = none): string | undefined {
             const i = indexOf(kind);
-            return i < 0 ? undefined : externalLockOf(parts[i]!, id);
+            return i < 0 ? undefined : worded(rowLock(recordOf(parts[i]!), id, said));
         },
         locked(kind: string, id: string, rowBytes?: Uint8Array): string | undefined {
-            const i = indexOf(kind);
-            if (i < 0) return undefined;
-            const part = parts[i]!;
-            const codec = codecs[i]!;
-            const ext = externalLockOf(part, id);
-            if (ext !== undefined) return ext;
-            if (part.locked.type !== "some") return undefined;
-            if (codec.keyOf(id) === undefined) return undefined;
-            // Active session drafts and landed commits take precedence over pre-draft caller-supplied bytes.
-            const session = history.session(keys[i]!);
-            const active = session?.entries.get(id) ?? session?.landed.get(id)?.after;
-            if (active !== undefined) {
-                const draftedRow = rowOf(active);
-                if (draftedRow === undefined) return undefined;
-                try {
-                    return evalLockReason(part, codec, id, codec.encodeRow(draftedRow));
-                } catch (err) {
-                    console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
-                    return "Locked: lock check failed";
-                }
-            }
-            if (rowBytes !== undefined) return evalLockReason(part, codec, id, rowBytes);
-            const found = api.row(kind, id);
-            if (found === undefined) return "Locked: row not loaded";
-            if (found.type !== "some") return undefined;
-            try {
-                return evalLockReason(part, codec, id, codec.encodeRow(found.value));
-            } catch (err) {
-                console.error(`[Schedule] ${part.name}'s row encode for lock of ${id} failed; failing closed:`, err);
-                return "Locked: lock check failed";
-            }
+            return worded(lockAt(kind, id, rowBytes));
         },
         carrying(kind: string): boolean {
             const i = indexOf(kind);
@@ -1054,7 +1067,12 @@ export function useScheduleEditing<I extends Item = Item>({
             keyRefusedRef.current = undefined;
             // Its session's to make (#1583): by the kind's rule, past every key its drafts and its record are known to
             // hold and `minted` holds — none until the history holds the session.
-            return i < 0 ? undefined : history.session(keys[i]!)?.mint(from === "" ? undefined : from, minted);
+            const made = i < 0 ? undefined : history.session(keys[i]!)?.mint(from === "" ? undefined : from, minted);
+            // The app's own rule may name a source loads write: no row is added there, and why is said.
+            const written = made === undefined ? undefined : sourceLockOf(parts[i]!, made);
+            if (written === undefined) return made;
+            refuseLocked(parts[i]!, "", written);
+            return undefined;
         },
         keyRefusal(): ScheduleKeyRefusal | undefined {
             return keyRefusedRef.current;
@@ -1121,7 +1139,7 @@ export function useScheduleEditing<I extends Item = Item>({
     const draftsOf = useCallback((kind: string) => latest.current.draftsOf(kind), []);
     const available = useCallback((kind: string) => latest.current.available(kind), []);
     const locked = useCallback((kind: string, id: string, rowBytes?: Uint8Array) => latest.current.locked(kind, id, rowBytes), []);
-    const externalLock = useCallback((kind: string, id: string) => latest.current.externalLock(kind, id), []);
+    const externalLock = useCallback((kind: string, id: string, said?: option<string>) => latest.current.externalLock(kind, id, said), []);
     const carrying = useCallback((kind: string) => latest.current.carrying(kind), []);
     const conflicted = useCallback((kind: string, id: string) => latest.current.conflicted(kind, id), []);
     const held = useCallback((kind: string, id: string) => latest.current.held(kind, id), []);
@@ -1139,23 +1157,9 @@ export function useScheduleEditing<I extends Item = Item>({
     const point = useCallback(() => latest.current.point(), []);
     const since = useCallback((at: SchedulePoint) => latest.current.since(at), []);
 
-    // Subscribe to RecordRuntime drift updates for every bound record so live redeploy
-    // external-source changes immediately trigger re-renders across all Schedule/Spatial builders.
-    const recordSourceIdsKey = parts.map((p) => p.editing.sourceId).join("\u0000");
-    const subscribeDrift = useCallback((cb: () => void) => {
-        const ids = recordSourceIdsKey === "" ? [] : [...new Set(recordSourceIdsKey.split("\u0000"))];
-        if (ids.length === 0) return () => {};
-        const unsubs = ids.map((id) => defaultRecordRuntime.subscribeRecord(id, cb));
-        return () => { for (const unsub of unsubs) unsub(); };
-    }, [recordSourceIdsKey]);
-    const getDriftVersion = useCallback(() => {
-        if (recordSourceIdsKey === "") return 0;
-        let sum = 0;
-        for (const id of new Set(recordSourceIdsKey.split("\u0000"))) sum += defaultRecordRuntime.getRecordVersion(id);
-        return sum;
-    }, [recordSourceIdsKey]);
-    const driftVersion = useSyncExternalStore(subscribeDrift, getDriftVersion, () => 0);
-    const effectiveVersion = version + driftVersion;
+    // A redeploy that makes a source a load locks its rows with no edit made: every builder draws them again.
+    const locksVersion = useRecordLocks(parts.map((part) => part.editing.sourceId));
+    const effectiveVersion = version + locksVersion;
 
     return useMemo(() => ({
         history, sessions, drafts: drafts.drafts, draftsVersion: drafts.version, landed, renumbered, version: effectiveVersion, lastKeys,

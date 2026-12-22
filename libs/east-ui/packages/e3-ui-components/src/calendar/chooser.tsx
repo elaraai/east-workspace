@@ -42,7 +42,7 @@ import { Box } from "@chakra-ui/react";
 import { StringType, equalFor, printFor, toEastTypeValue, type EastTypeValue, type ValueTypeOf } from "@elaraai/east";
 import type { FieldSpecValue } from "@elaraai/east-ui";
 import {
-    RecordSliceWhereType, recordSliceBase, recordSliceChosen, recordSliceScoped, toSeekQuery,
+    RecordSliceWhereType, recordSliceBase, recordSliceChosen, recordSliceScoped, seekKeyRuns,
     type DatasetKeyMatchRange, type DatasetKeyQuery, type RecordSliceBindType,
 } from "@elaraai/east-ui/internal";
 import { DatasetKeySearch, useSliceReactivity, useTrackedEvaluation } from "@elaraai/east-ui-components";
@@ -65,6 +65,14 @@ const KEY_TYPE: EastTypeValue = toEastTypeValue(StringType);
 /** An empty box lists the first of the kind's resources. */
 const BROWSE: DatasetKeyQuery = { prefix: "" };
 const keyEqual = equalFor(StringType);
+
+/** Where a query's matches stand among the kind's own resources, in their key order. */
+async function pagedBlocks(paged: CalendarPagedValue, query: DatasetKeyQuery): Promise<MatchBlock[]> {
+    const { seek } = paged;
+    if (seek.type !== "some") return [];
+    const { runs } = await awaitTracked(() => seekKeyRuns(KEY_TYPE, query, { seek: seek.value }));
+    return runs.map((run) => ({ start: run.row, count: Number(run.count) }));
+}
 
 /** The paged resource kind, as the Calendar's Choosers search it. */
 export interface CalendarChooser {
@@ -98,31 +106,21 @@ export function PagedChooser({ chooser, chosen, onPick, readOnly = false }: {
     const { paged, noun, nameOf, part } = chooser;
     // The source's choices, followed as they move: the box lists its lines again by them.
     const moved = useSliceReactivity(part?.key);
-    // On a scoped page (#1621), the latest find's blocks of matches among the rows the page holds: what its list reads.
+    // The latest find's blocks of matches among the rows the page holds — a scoped page's (#1621) its scope's: what its list reads.
     const scoped = part !== undefined && recordSliceScoped(part);
     // The box asks its query again as the page's scope moves — another press's page — its matches that page's rows.
     const requery = useMoves([part === undefined ? "" : printWhere(recordSliceBase(part))]);
     const blocks = useRef<readonly MatchBlock[]>([]);
     const finds = useRef(0);
     const find = useCallback(async (query: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
-        if (part !== undefined && recordSliceScoped(part)) {
-            const mine = ++finds.current;
-            const runs = await recordMatchBlocks(part, query);
-            if (mine === finds.current) blocks.current = runs;
-            return foundRange(runs);
-        }
-        if (paged.seek.type !== "some") return { found: false, row: 0, count: 0 };
-        const seek = paged.seek.value;
-        const at = await awaitTracked(() => seek(toSeekQuery(query)));
-        return { found: at.found, row: Number(at.row), count: Number(at.count) };
+        const mine = ++finds.current;
+        const runs = part !== undefined && recordSliceScoped(part) ? await recordMatchBlocks(part, query) : await pagedBlocks(paged, query);
+        if (mine === finds.current) blocks.current = runs;
+        return foundRange(runs);
     }, [paged, part]);
-    /**
-     * Where the box's lines `[row, row + limit)` are read from: on a scoped page, each block's stretch of the rows the page
-     * holds; else the kind's own resources there, in their key order.
-     */
-    const stretches = useCallback((row: number, limit: number): ListedStretch[] => (scoped
-        ? stretchesAt(blocks.current, row, limit).map(({ run, offset, n, at }) => ({ from: run.start + BigInt(offset), n, at }))
-        : [{ from: BigInt(row), n: limit, at: row }]), [scoped]);
+    /** Where the box's lines `[row, row + limit)` are read from: each block's stretch of the rows the page holds, in their key order. */
+    const stretches = useCallback((row: number, limit: number): ListedStretch[] => stretchesAt(blocks.current, row, limit)
+        .map(({ run, offset, n, at }) => ({ from: run.start + BigInt(offset), n, at })), []);
     /**
      * Which of the rows `[from, from + n)` the Chooser lists the viewer's choices hold — the kind's own resources in their key
      * order, or on a scoped page the rows it holds — asked of e3 over them in one request; `undefined` while the viewer

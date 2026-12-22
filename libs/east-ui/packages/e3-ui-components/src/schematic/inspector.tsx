@@ -148,6 +148,7 @@ import {
 import { PinnedBar, PlaceholderShape, type PlaceholderKind } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
+import { lockLeftText, lockRefusedText, lockText, type LockWords } from "../shared/lock.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { KeySetButton, useKeyDraft } from "../shared/schedule/key-draft.js";
 import { keyFieldSpecs, kindKeys } from "../shared/schedule/kind-keys.js";
@@ -523,12 +524,18 @@ function useCommit(props: SchematicInspectorProps) {
         return recorded;
     }, [editing, refuse]);
     const remove = useCallback((selection: DeleteSelection, label: string): boolean => {
-        const result = deleteEdits(editKinds(value), drawn, selection, (ref) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key)) !== undefined);
+        const result = deleteEdits(editKinds(value), drawn, selection, (ref) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key)));
         if ("refusal" in result) {
             refuse(refusalWords(result.refusal, words));
             return false;
         }
-        return commit(result.edits, "remove", label) === true;
+        if (result.edits.length === 0) {
+            refuse(lockRefusedText(result.left, words.m, words.number));
+            return false;
+        }
+        if (commit(result.edits, "remove", label) !== true) return false;
+        if (result.left.length > 0) refuse(lockLeftText(result.left, words.m, words.number));
+        return true;
     }, [value, drawn, editing, locked, words, refuse, commit]);
     return { commit, remove };
 }
@@ -629,11 +636,10 @@ function detailsView(view: ViewProps): ReactNode {
 }
 
 /** A locked row banner in Details: surfaces composite external source or author lock reason. */
-function LockedBanner({ styles, reason }: { styles: Styles; reason: string }) {
+function LockedBanner({ styles, m, reason }: { styles: Styles; m: LockWords; reason: string }) {
     return (
         <Box css={styles.section} data-inspector-locked="">
-            <BannerView status="neutral" title={stringEqual(reason, "Locked") || stringEqual(reason, "") ? "Locked" : reason}
-                description="It can't be moved, changed or deleted." />
+            <BannerView status="neutral" title={lockText(reason, m)} description={m.lockStops()} />
         </Box>
     );
 }
@@ -818,7 +824,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon }} title={item.label}
                 when={m.inspectorAt({ zone: zoneAt(item.x, item.y), x: coordinate(item.x, words), y: coordinate(item.y, words), unit })}
                 status={status} pending={self.state.chip} writes={self.writes} home />
-            {self.lockedReason !== undefined && <LockedBanner styles={styles} reason={self.lockedReason} />}
+            {self.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={self.lockedReason} />}
             <Edits styles={styles} available={self.available} actions={actions}>
                 {/* A placeholder's key holds no value: its field is Not set, with Set, until it is typed. */}
                 <Form styles={styles} head={undefined} section="key" specs={keySpecs} value={{ key: keyDraft.value }} baseline={NEW_ROW}
@@ -837,7 +843,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
             {props.narrow && <ConnectTo {...props} item={item} />}
             {details !== undefined && (
                 <>
-                    {theirs.lockedReason !== undefined && <LockedBanner styles={styles} reason={theirs.lockedReason} />}
+                    {theirs.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={theirs.lockedReason} />}
                     <Edits styles={styles} available={theirs.available} actions={undefined}>
                         <SideBody styles={styles} head={m.inspectorSection({ section: "details", name: kind.name })} section="details" side={details}
                             own={theirs.own} state={theirs.state} onField={theirs.onField} writes={theirs.writes}
@@ -953,7 +959,7 @@ function UnplacedView(props: ViewProps & { readonly item: SchematicUnplaced; rea
         <Box css={styles.root} data-schematic-inspector="unplaced">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: item.icon ?? (kind.icon === "" ? "cube" : kind.icon) }} title={item.label}
                 when={m.inspectorUnplaced()} home />
-            {lockedReason !== undefined && <LockedBanner styles={styles} reason={lockedReason} />}
+            {lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={lockedReason} />}
             <Edits styles={styles} available={writes && editing.available(kind.key)} actions={actions}>{null}</Edits>
         </Box>
     );
@@ -973,7 +979,7 @@ function ZoneView(props: ViewProps & { readonly zone: DrawnZone; readonly kind: 
         <Box css={styles.root} data-schematic-inspector="zone">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "vector-square" : kind.icon }} title={zone.label}
                 when={m.inspectorSize({ width: coordinate(zone.width, words), height: coordinate(zone.height, words), unit })} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={undefined}>
                 <SideBody styles={styles} head={m.inspectorSection({ section: "fields", name: kind.name })} section="row" side={form} own={own.own}
                     state={own.state} onField={own.onField} writes={own.writes} storageKey={`${storageKey}.inspector.${kind.key}`} empty={m.inspectorNoRow()}
@@ -1051,7 +1057,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
         <Box css={styles.root} data-schematic-inspector="link">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "link" : kind.icon }}
                 title={name} when={captionText(getSomeorUndefined(link.label), getSomeorUndefined(link.metric))} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={actions}>
                 <Form styles={styles} head={m.inspectorSection({ section: "ends", name: kind.name })} section="ends" specs={specs}
                     value={{ from: link.from, to: link.to }} baseline={baseline} options={options}
@@ -1125,7 +1131,7 @@ function NetView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
         <Box css={styles.root} data-schematic-inspector="net">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "diagram-project" : kind.icon }} title={name}
                 when={m.inspectorSides({ sources: count(net.sources.length), destinations: count(net.destinations.length) })} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={actions}>
                 <Form styles={styles} head={m.inspectorSection({ section: "sides", name: kind.name })} section="sides" specs={specs}
                     value={{ sources: keysOf(net.sources), destinations: keysOf(net.destinations) }} baseline={baseline}
@@ -1159,7 +1165,7 @@ function LegView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
         <Box css={styles.root} data-schematic-inspector="leg">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "diagram-project" : kind.icon }} title={name}
                 when={m.inspectorLeg({ end: leg.end })} home />
-            {lockedReason !== undefined && <LockedBanner styles={styles} reason={lockedReason} />}
+            {lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={lockedReason} />}
             <Box css={styles.section} data-inspector-member="">
                 <Box css={styles.sectionHead}>{m.inspectorSection({ section: "member", name: kind.name })}</Box>
                 <chakra.button type="button" css={styles.link} data-inspector-join={leg.item} onClick={() => reveal(leg.item)}>
@@ -1202,8 +1208,7 @@ function SeveralView(props: ViewProps & { readonly entities: readonly (Schematic
             {lockedCount > 0 && (
                 <Box css={styles.section} data-inspector-locked="">
                     <BannerView status="neutral"
-                        title={lockedCount === n ? (n === 1 ? "Locked" : "All selected are locked") : `${words.number(lockedCount)} locked`}
-                        description={lockedCount === n ? "Selected items can't be changed or deleted." : "Locked items stay unchanged when you delete."} />
+                        title={m.lockLeft({ n: lockedCount, count: words.number(lockedCount) })} />
                 </Box>
             )}
             <Box css={styles.section}>

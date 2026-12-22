@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlanPayloadType } from "@elaraai/e3-ui/internal";
+import { LOCK_TEXT } from "../../shared/lock.js";
 import { parseEventRef } from "../../shared/schedule/event-ref.js";
 import { useScheduleEditing, type ScheduleChange, type ScheduleEditing, type ScheduleEditingArgs, type ScheduleRead } from "../../shared/schedule/editing.js";
 export type {
@@ -45,7 +46,7 @@ export function planEventLocked(editing: PlanEventEditing | undefined, kind: str
         }
     } catch (err) {
         console.error(`[Plan] ${kind}'s read of ${id} failed; failing closed:`, err);
-        return "Locked: lock check failed";
+        return LOCK_TEXT.check;
     }
     return editing.locked(kind, id);
 }
