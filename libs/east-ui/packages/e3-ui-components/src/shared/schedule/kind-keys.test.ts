@@ -14,7 +14,7 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
 import { STRING_KEYS, editedKeysOf, keyEdited, kindKeys, kindKeysOf } from "./kind-keys.js";
 
 const SpotKey = StructType({ row: IntegerType, col: IntegerType });
@@ -141,7 +141,7 @@ describe("kindKeys", () => {
     });
 
     test("a row draws a String key as it is, any other's label — and of a composite record the key inside its source, which the row's tag names, its label and its text naming it still (east-workspace#2079)", () => {
-        const drawn = (keyType: Parameters<typeof toEastTypeValue>[0], text: string) => kindKeys(toEastTypeValue(keyType)).drawnOfText(text);
+        const drawn = (keyType: EastType, text: string) => kindKeys(toEastTypeValue(keyType)).drawnOfText(text);
         const long = "A".repeat(400);
         expect([drawn(StringType, "H100"), drawn(StringType, long), drawn(IntegerType, "42"), drawn(SpotKey, "(row=1, col=2)"), drawn(RackKey, ".wall 3")])
             .toEqual(["H100", long, "42", "1, 2", "Wall: 3"]);
