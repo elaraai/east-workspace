@@ -116,6 +116,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             if (hostGrid !== undefined && (stepsInPlace(meta) || composesItself(meta)) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
             return true;
         },
+        // What a lock alone keeps from an edit (east-workspace#2079): never a read-only sheet's cell, one while a run of the
+        // optimiser is out, nor one of a column that takes no edit on any row, where no lock is why. An action cell of a
+        // locked row is one: its row takes no action.
+        lockedAt: (r, c) => {
+            if (!canEdit || !editingState.available) return false;
+            const it = rowAt(r);
+            if (it === undefined || !isRowSpace(it) || (it.kind === "blank" && !canInsertRows)) return false;
+            const meta = metaAt(r, c);
+            return meta !== undefined && meta.fold === undefined && meta.kind !== "stamped" && meta.editable && !writableAt(r, c);
+        },
         kindAt: (r, c) => metaAt(r, c)?.kind ?? "text",
         // A host's grid (#1531): its cycles, toggles and booleans step in place, its titles open where the host edits
         // them — in their cells, for a host that opens them nowhere — and its strip shows the cell under the pointer.

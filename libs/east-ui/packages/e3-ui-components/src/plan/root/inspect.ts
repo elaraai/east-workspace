@@ -7,8 +7,8 @@
  * words — the values the canvas draws there, folded to the period as the row
  * draws them (#824), each said as its own cell says it to a reader (#819) —
  * a resource's name where the canvas does not hold its landing row, its
- * row read by its key (#1199, #1541), and a row's refusals holding Save
- * (#1541, U5).
+ * row read by its key (#1199, #1541), where a load wrote a row from
+ * (east-workspace#2079), and a row's refusals holding Save (#1541, U5).
  *
  * @packageDocumentation
  */
@@ -16,6 +16,7 @@
 import { StringType, equalFor, none, printFor, some, type option } from "@elaraai/east";
 import { getSomeorUndefined, type EditIssue } from "@elaraai/east-ui-components";
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
+import type { RowOrigin } from "../../shared/lock.js";
 import { readKeyedEntry } from "../../shared/schedule/keyed-read.js";
 import type { KindKeys } from "../../shared/schedule/kind-keys.js";
 import { barsText, heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
@@ -103,6 +104,13 @@ export interface PlanCanvasInspect {
      *   canvas does not hold, or a Plan whose rows save through no session
      */
     refusals(key: RowKey): readonly EditIssue[];
+    /**
+     * Where the entry a row came from was loaded from (east-workspace#2079).
+     *
+     * @param key - The row's key
+     * @returns Its record and source; `undefined` for a row no load wrote, one of no entry, or one the canvas does not hold
+     */
+    origin(key: RowKey): RowOrigin | undefined;
 }
 
 /** A String key as the rows' key search takes it: its `.east` literal. */

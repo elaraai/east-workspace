@@ -27,7 +27,8 @@
  * - The Timeline (A14–A21): `timeline`; the panes' one head row, `head`, `headCaption`; the lane pane, `lanePane`,
  *   `laneContent`, `laneHead`, `laneHeadCell`, `laneName`, `laneOffset`, `laneMeta`, `laneGrid`, `laneBand`, `laneHour`,
  *   `laneCell`; a bin's card, `card`, `cardTop`, `cardCode`, `cardQty`, `cardLine`, `cardTo` with what a split bin's parts
- *   leave, `cardLeft` (A70), `cardMark`, and its connector, `connector`, `connectorMark`; the link channel, `channel`, `channelHead`; the resource pane,
+ *   leave, `cardLeft` (A70), `cardMark`, the source a loaded one came from at its second line's end, `cardSource`
+ *   (east-workspace#2079), and its connector, `connector`, `connectorMark`; the link channel, `channel`, `channelHead`; the resource pane,
  *   `resourcePane`, `resourceHead`, `resourceCaption`, `ruler` and the shared ruler's `rulerRow`, `rulerTick`,
  *   `rulerLabel`; a resource row, `resourceRow`, `resourceLabel`, `resourceText`, `resourceName`, `resourceLine`, and
  *   its plot, `plot`, `shade`, `weekRule`, `span`, `bar`, `barLabel`, `overlap`; the now line's `nowLine`, `nowDot`,
@@ -45,7 +46,8 @@
  *   group band's `group`, `groupContent`, `groupLabel`, `groupMeta`, with its row count `bandCount`; a row,
  *   `tableRow`, its `tableTime`, `tableLane`, `tableCell` (a placeholder spanning the arrival's columns `tableSpan`, or
  *   the resource's and its load's `tableResourceSpan`), `tableUnits`, `tableValue`, `tableLoad`, `tableStatus` and its
- *   `tableStatusDot`; a chip, `tableChip`, `tableChipIcon`, `tableChipCode`, `tableChipMeta`, `tableChipButton`; and a
+ *   `tableStatusDot`; a chip, `tableChip`, `tableChipIcon`, `tableChipCode`, `tableChipMeta`, `tableChipButton`, and in the
+ *   place of a loaded bin's buttons, or at the end of a loaded reservation's placeholder, its source, `tableSource`; and a
  *   dashed placeholder, `tablePlaceholder`, `tablePlaceholderText`; during a drag or a pick a cell says what a drop does
  *   (`data-verdict`: `fits`, `refused`, `pick`, A45), a resource card's drag on its resource cells too (A32). A split or
  *   partly allocated bin's resource cell, `tableParts`, lists its parts as chips, `tablePart`, each its face — its
@@ -75,7 +77,9 @@ import { CONFLICT_RING, conflictRing } from "../conflict-ring.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { heldToolbarSlot, retainedColumn, retainedRow, widestToolbarSlot } from "./loading.js";
 import { linkRibbons, linkSelectedInk } from "./links/ribbons.js";
+import { refusedEdit } from "../refused-mark.js";
 import { planElementConflict, planElementFocus, planRowFocus } from "./plan/focus.js";
+import { sourceTagBox } from "./rosterBuilder.js";
 import { moveGhostBase, moveGhostSlots } from "./time/move-ghost.js";
 import { nowBase, nowSlots } from "./time/now.js";
 import { scheduleAgenda, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle } from "./schedule-agenda.js";
@@ -140,14 +144,14 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "main", "status", ...schedulePickerSlots, "controls", "legendSwatch", "error", "empty", "narrowedEmpty",
         "timeline", "head", "headCaption", "lanePane", "laneContent", "laneHead", "laneHeadCell", "laneName", "laneOffset", "laneMeta",
-        "laneGrid", "laneBand", "laneHour", "laneCell", "card", "cardTop", "cardCode", "cardQty", "cardLine", "cardTo", "cardLeft", "cardMark",
+        "laneGrid", "laneBand", "laneHour", "laneCell", "card", "cardTop", "cardCode", "cardQty", "cardLine", "cardTo", "cardLeft", "cardMark", "cardSource",
         "connector", "connectorMark", "channel", "channelHead", "resourcePane", "resourceHead", "resourceCaption", "ruler",
         "rulerRow", "rulerTick", "rulerLabel", "resourceRow", "resourceLabel", "resourceText", "resourceName", "resourceLine",
         "plot", "shade", "weekRule", "span", "bar", "barLabel", "overlap", "focusClear", "links", "linkLines", ...nowSlots,
         "lanePlaceholder", "rank", "reason", "runLabel", "runMeta", "fitsMarker", ...moveGhostSlots,
         ...scheduleGroupSlots, ...schedulePaneSlots, "bandCount", "table", "tablePane", "tableHead", "tableRow", "tableTime", "tableLane", "tableCell", "tableSpan",
         "tableResourceSpan", "tableUnits", "tableValue", "tableLoad", "tableStatus", "tableStatusDot", "tableChip", "tableChipIcon", "tableChipCode",
-        "tableChipMeta", "tableChipButton", "tablePlaceholder", "tablePlaceholderText", "tableParts", "tablePart", "tablePartFace", "tableChipQty",
+        "tableChipMeta", "tableChipButton", "tableSource", "tablePlaceholder", "tablePlaceholderText", "tableParts", "tablePart", "tablePartFace", "tableChipQty",
         "cards", "agenda", "agendaItem", "agendaCard", "agendaCardHead", "agendaCardTitle", "agendaLine", "agendaActions", "agendaBin", "agendaBinHead", "agendaStatus",
         "heldSlot", "widestSlot", "readLine", "tableReadLine", "tableUnreadCell",
     ],
@@ -285,6 +289,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // A resource card's drag: every bin that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
             "&[data-refuses]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
             "&[data-dim][data-refuses]": { borderColor: "status.warn", background: warnWash },
+            // Refused an edit, while its reason stands beside it (east-workspace#2079).
+            ...refusedEdit,
             // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
             "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
         },
@@ -300,7 +306,13 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             flex: "none", whiteSpace: "nowrap", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", fontVariantNumeric: "tabular-nums",
             color: "fg.strong", "[data-dim]:not(:hover) &": { color: "fg.subtle" },
         },
-        cardLine: { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, lineHeight: "12px" },
+        // A loaded bin's ends in its source: where it is starts from its own width, so the tag gives way before it does.
+        cardLine: { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, lineHeight: "12px",
+            "&:has(> [data-allocation-source]) > [data-allocation-to]": { flexBasis: "auto" } },
+        // A card 88 wide has 26px left beside a five-letter resource. A `bare` tag has 4px less edge and padding than the
+        // others, so its first letters and an ellipsis take 24px, not 28; and it stands 2px off the words, its own fill round it.
+        cardSource: { ...sourceTagBox("11px", "4px", "50%"),
+            "& > [data-slot=sourceTag]": { maxWidth: "calc(100% - 2px)", marginInlineStart: "2px", "&:not([data-icon])": { minWidth: "24px" } } },
         cardTo: {
             flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             fontFamily: "mono", fontSize: "label.xs", fontVariantNumeric: "tabular-nums", color: "fg.subtle",
@@ -584,6 +596,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // A conflict not yet chosen, or a number outside its bounds: the warn ring, inside the row's edge — it runs the
             // table's width.
             "&:is([data-conflict], [data-bounds])": { outline: "1px solid {colors.status.warn}", outlineOffset: "-1px" },
+            // Refused an edit, while its reason stands beside it (east-workspace#2079).
+            ...refusedEdit,
             // Retained while a narrowing is read (#1398, CL5): the shared retained row.
             "[data-allocation-stale] &": retainedRow,
         },
@@ -624,8 +638,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-verdict=fits]": { borderStyle: "dashed", borderColor: "brand.solid" },
             "&[data-verdict=refused]": { borderColor: "status.warn", background: warnWash },
             "[data-drop-active] > &": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+            // A loaded bin's ends in its source, in the place of its buttons: the words before it start from their own width.
+            "& > :has(+ [data-allocation-source])": { flex: "1 1 auto", marginInlineEnd: "auto" },
             ...planElementFocus,
         },
+        tableSource: sourceTagBox("15px", "8px", "50%"),
         tableChipIcon: {
             ...fontAwesomeSize("9.5px"), flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", color: "fg.subtle",
             "&[data-icon-role=chevron]": { ...fontAwesomeSize("10px"), width: "20px", color: "fg.muted" },
@@ -671,6 +688,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             fontFamily: "mono", fontSize: "label.md", fontWeight: "normal", fontStyle: "italic", color: "fg.subtle",
             "&:is(button)": { cursor: "pointer" },
             "&[data-open]": { borderColor: "brand.solid" },
+            // A loaded reservation's ends in its source, as a loaded bin's chip does.
+            "&:has(> [data-allocation-source]) > [data-say]": { flexBasis: "auto" },
             ...planElementFocus,
             // During a drag or a pick (A45): the brand where a drop or a click takes it, warn where it refuses; under the pointer, its words.
             "&[data-verdict=fits], &[data-verdict=pick]": { borderColor: "brand.solid" },
@@ -702,7 +721,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // Each of the list's rows: a card, or a band's head, 8px over the next, as the shared agenda's groups are.
         agendaItem: { paddingBottom: "8px" },
         // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
-        agendaCard: { ...scheduleCard, "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
+        agendaCard: { ...scheduleCard, ...refusedEdit, "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         agendaCardHead: scheduleCardHead,
         agendaCardTitle: scheduleCardTitle,
         agendaActions: scheduleCardActions,
@@ -717,11 +736,16 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         agendaBin: {
             display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, paddingTop: "8px", borderTopWidth: "1px", borderColor: "border.subtle",
             ...conflictRing,
+            // Refused an edit, while its reason stands beside it (east-workspace#2079): its words start at its edge, so the
+            // ring stands 2px outside it, in the card's own padding.
+            ...refusedEdit, "&&[data-edit-refused][data-edit-refused]": { outlineOffset: "2px" },
         },
         agendaBinHead: {
             "[data-phone] &": { _coarse: { minHeight: "44px", alignContent: "center" } },
             display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: "8px", minWidth: 0, textAlign: "left", textStyle: "mono.sm", color: "fg.strong",
             "[data-draft] > &": { color: "brandPressed" }, "[data-selected] > &": { color: "fg", fontWeight: "semibold" }, ...planElementFocus,
+            // A loaded bin's source, after its words, or under them where they leave the line no room.
+            "& > [data-slot=sourceTag]": { alignSelf: "center" },
         },
         // A row's card's status: the Status cell's word and dot (A43).
         agendaStatus: { ...tableText, display: "inline-flex", alignItems: "center", gap: "8px", ...statusWord },

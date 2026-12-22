@@ -9,17 +9,21 @@
  * page at a time. Their runs, chips, tiles and typed cells are marked locked and say
  * why, a drag of one is never picked up, and one of a press of one's own is
  * refused over a press loads write with the reason in its caption. A redeploy
- * under the open page moves the lock with it.
+ * under the open page moves the lock with it. Every row of a press loads write
+ * says which source it came from (east-workspace#2079): its head by the
+ * source's tag, on the canvas and on a phone's card, and what it draws by its
+ * own.
  */
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { DateTimeType, DictType, East, IntegerType, SortedMap, StringType, StructType, compareFor, variant, type ValueTypeOf } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record } from "@elaraai/e3-ui/internal";
 import { announced, layOut } from "@elaraai/east-ui-components/testing";
-import { e3Harness, settle, type Example } from "../e3-web-mount.test-utils.js";
-import { LOADED_REASON, dragCaption, heldLocked, type Whose } from "../shared/lock.test-utils.js";
+import { fireEvent } from "@testing-library/react";
+import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
+import { LOADED, LOADED_REASON, dragCaption, heldLocked, pressAndCarry, refusedAt, type Whose } from "../shared/lock.test-utils.js";
 import { PLOT_LEFT, W, WEEK_PX, carry, carrySaid, keyOn, xAt } from "./plan-move.test-utils.js";
 import "./index.js";
 
@@ -75,18 +79,31 @@ const SERIES = [
         key: "seen", title: "Seen", label: (press) => press.label,
         runs: Plan.items("jobs", { from: "start", to: "end" }, (job) => ({ label: job.label, state: "confirmed" })),
     }),
+    Plan.series.events(Press, {
+        key: "stops", title: "Stops", label: (press) => press.label,
+        marks: Plan.items("slots", { at: "at" }, (slot) => ({ kind: "milestone", label: slot.label })), edit: true,
+    }),
 ];
 
-/** The presses' Plan, its rows read whole or a page at a time. */
-const surface = (paged: boolean): Example => ({
+/** The presses' Plan, its rows read whole or a page at a time, with an inspector where a test asks one. */
+const surface = (paged: boolean, inspector = false): Example => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const record = $.let(Record.bind(presses));
         const axis = Plan.axis({ window: { min: W(27), max: W(39) }, resolution: "week" });
-        if (!paged) return Plan({ id: "presses", axis, data: record, record, series: SERIES });
+        if (!paged) return Plan({ id: "presses", axis, data: record, record, series: SERIES, inspector });
         const window = $.let(Data.bindPaged(presses));
-        return Plan({ id: "presses", axis, data: window, record, series: SERIES });
+        return Plan({ id: "presses", axis, data: window, record, series: SERIES, inspector });
     }))),
 });
+
+/** The presses' Plan of the record's pages, bound on the page and given to the Plan to read alone: nothing saves its rows. */
+const readOnly: Example = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        $.let(Record.bind(presses));
+        const window = $.let(Data.bindPaged(presses));
+        return Plan({ id: "presses", axis: Plan.axis({ window: { min: W(27), max: W(39) }, resolution: "week" }), data: window, series: [SERIES[4]!] });
+    }))),
+};
 
 const NAMES: { readonly [W in Whose]: string } = { loaded: "Loaded", own: "Own" };
 /** Each kind of element a series that takes edits draws, by its attribute, and what its item is. */
@@ -98,6 +115,13 @@ const cellOf = (c: HTMLElement, whose: Whose) => [...c.querySelectorAll<HTMLElem
     .filter((cell) => cell.textContent?.includes("12"))
     .find((cell) => rowWhose(c, cell) === whose)!;
 const rowWhose = (_c: HTMLElement, el: Element): Whose => (el.closest("[data-plan-row]")!.getAttribute("data-plan-row")!.includes("E1") ? "loaded" : "own");
+
+/** The source's tags inside some elements, each what it reads and what hovering it says. */
+const tagsIn = (els: Iterable<Element>) => [...els].map((el) => [...el.querySelectorAll('[data-slot="sourceTag"]')].map((tag) => [tag.textContent, tag.getAttribute("title")]));
+/** One tag, the loaded source's. */
+const TAGGED = [[LOADED, LOADED_REASON]];
+/** The heads of a press's rows, one for each series. */
+const headsOf = (c: HTMLElement, whose: Whose) => [...c.querySelectorAll<HTMLElement>('[data-plan-row] [role="rowheader"]')].filter((head) => rowWhose(c, head) === whose);
 
 /** Stacks the plots 40px apart, and gives an element's row's middle. */
 function plotsLaidOut(c: HTMLElement): (el: Element) => number {
@@ -117,7 +141,7 @@ for (const paged of [false, true]) {
                 expect([el("loaded").hasAttribute("data-draggable"), el("own").hasAttribute("data-draggable")]).toEqual([false, true]);
                 expect(el("loaded").getAttribute("aria-label")).toContain(LOADED_REASON);
                 await heldLocked({
-                    container: c, mark: el,
+                    container: c, mark: el, drags: el,
                     gestures: {
                         drag: async (whose) => {
                             const y = yOf(el(whose));
@@ -157,6 +181,22 @@ for (const paged of [false, true]) {
             expect(loaded.getAttribute("aria-label")).toContain(LOADED_REASON);
         });
 
+        test("every row of it says its source at the end of its head, a table's and one that takes no edit among them; one's own say none", async () => {
+            const { container: c } = await h.mount(surface(paged), { storageKey: `plan-lock-heads-${paged}` });
+            await settle();
+            expect(tagsIn(headsOf(c, "loaded"))).toEqual(SERIES.map(() => TAGGED));
+            expect(tagsIn(headsOf(c, "own"))).toEqual(SERIES.map(() => []));
+        });
+
+        test("a mark of it says its source beside its glyph, and a drag of it is refused at the glyph; one's own says none", async () => {
+            const { container: c } = await h.mount(surface(paged), { storageKey: `plan-lock-marks-${paged}` });
+            await settle();
+            const glyph = (whose: Whose) => elementOf(c, "data-mark", "slot", whose);
+            expect(tagsIn([glyph("loaded").parentElement!, glyph("own").parentElement!])).toEqual([TAGGED, []]);
+            await pressAndCarry(glyph("loaded"));
+            expect(refusedAt(glyph("loaded"))).toBe(LOADED_REASON);
+        });
+
         test("a series that takes no edit says nothing of a lock", async () => {
             const { container: c } = await h.mount(surface(paged), { storageKey: `plan-lock-seen-${paged}` });
             await settle();
@@ -165,3 +205,49 @@ for (const paged of [false, true]) {
         });
     });
 }
+
+describe("beside the canvas's rows", () => {
+    test("read only, given nothing to save through, each row of it and what it draws still say its source, and a drag refuses nothing", async () => {
+        const { container: c } = await h.mount(readOnly, { storageKey: "plan-lock-read-only" });
+        await settle();
+        expect([tagsIn(headsOf(c, "loaded")), tagsIn(headsOf(c, "own"))]).toEqual([[TAGGED], [[]]]);
+        const run = elementOf(c, "data-run", "job", "loaded");
+        expect([tagsIn([run]), tagsIn([elementOf(c, "data-run", "job", "own")])]).toEqual([[TAGGED], [[]]]);
+        await pressAndCarry(run);
+        expect(refusedAt(run)).toBeUndefined();
+    });
+
+    test("a row of it selected, the inspector says why it takes no edit, in its neutral notice with no padlock; one's own says nothing", async () => {
+        const { container: c } = await h.mount(surface(false, true), { storageKey: "plan-lock-inspector" });
+        await settle();
+        const notice = async (whose: Whose) => {
+            await act(async () => { fireEvent.click(headsOf(c, whose)[0]!); });
+            await settle();
+            return slot(c, "end").querySelector("[data-inspector-locked]");
+        };
+        const loaded = await notice("loaded");
+        expect([loaded?.textContent, loaded?.querySelector("svg")]).toEqual([`${LOADED_REASON}It can't be moved, changed or deleted.`, null]);
+        expect(await notice("own")).toBeNull();
+    });
+
+    describe("on a phone", () => {
+        const realRect = Element.prototype.getBoundingClientRect;
+        afterEach(() => { Element.prototype.getBoundingClientRect = realRect; });
+
+        test("each card of it says its source beside its title, and what the card draws says its own; one's own say none", async () => {
+            Element.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 360, 600);
+            const { container: c } = await h.mount(surface(false), { storageKey: "plan-lock-phone" });
+            await settle();
+            const tab = c.querySelector<HTMLElement>('[data-plan-tab="rows"]')!;
+            await act(async () => { fireEvent.click(tab); });
+            await settle();
+            const cards = (key: string) => [...c.querySelectorAll<HTMLElement>("[data-plan-card]")].filter((card) => card.getAttribute("data-plan-card")!.includes(key));
+            expect(cards("E1").length).toBeGreaterThan(0);
+            expect(cards("O1").length).toBeGreaterThan(0);
+            const heads = (key: string) => cards(key).map((card) => card.firstElementChild!);
+            expect(tagsIn(heads("E1"))).toEqual(heads("E1").map(() => TAGGED));
+            expect(tagsIn(cards("O1"))).toEqual(cards("O1").map(() => []));
+            expect(tagsIn(c.querySelectorAll('[data-run="Loaded-job"]'))[0]).toEqual(TAGGED);
+        });
+    });
+});

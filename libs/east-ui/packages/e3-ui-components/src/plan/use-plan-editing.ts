@@ -54,9 +54,10 @@ import { rowIdOfKey, rowKeyOf, type PlanRootValue, type PlanRowId, type PlanRowV
 import type { RowKey } from "./plan-state.js";
 import { planPart, planSlices, ROWS_SOURCE } from "./root/sources.js";
 import { ownRefresh, usePagedWrapper, wrappedRows } from "./root/wrapped-source.js";
-import { sourceLock, useRecordLocks, type LockedRecord } from "../shared/lock.js";
+import { rowOrigin, sourceLock, useRecordLocks, type LockedRecord, type RowOrigin } from "../shared/lock.js";
 import { mintKey } from "../shared/schedule/records.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js";
+import { normalizeRecordName } from "../platform/record-runtime.js";
 import type { PlanWholeRows } from "./root/nested.js";
 import type { PlanTypedValue } from "./edit/typing.js";
 
@@ -99,6 +100,14 @@ export interface PlanEditing {
     available: boolean;
     /** The lock of its rows; `undefined` where the root declares no editing. */
     lock: PlanEntryLock | undefined;
+    /**
+     * Where a row's entry came from (east-workspace#2079), on a Plan read only too: what the row's tag names. A new
+     * function as a redeploy moves the sources loads write.
+     *
+     * @returns Its record and source; `undefined` for a row whose entry no load wrote, for a row of no entry, and on a Plan
+     *   read only whose rows name no record — inline ones — or one no `Record.bind` of the page says the sources of
+     */
+    origin: (id: PlanRowId) => RowOrigin | undefined;
     /** The session's version — moves with every change to it. */
     version: number;
     /** The root with the drafted entries in place — what the canvas draws. */
@@ -610,7 +619,13 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
     // record the session edits.
     const lockedRecord = useMemo((): LockedRecord | undefined => (editing === undefined ? undefined
         : { sourceId: editing.sourceId, keyType: editing.keyType, externalSources: editing.externalSources }), [editing]);
-    const lockVersion = useRecordLocks(lockedRecord === undefined ? NO_IDS : [lockedRecord.sourceId]);
+    // The record a Plan read only pages its rows from, by its name: its payload names no key type.
+    const readRecord = useMemo(() => {
+        const read = lockedRecord !== undefined ? undefined : recordSlice?.sourceId ?? windowedSourceOf(value.rows)?.id;
+        return read === undefined ? undefined : normalizeRecordName(read);
+    }, [lockedRecord, recordSlice, value.rows]);
+    const readFrom = lockedRecord?.sourceId ?? readRecord;
+    const lockVersion = useRecordLocks(readFrom === undefined ? NO_IDS : [readFrom]);
     const lock = useMemo((): PlanEntryLock | undefined => (lockedRecord === undefined ? undefined : {
         version: lockVersion,
         of: (id) => {
@@ -618,6 +633,17 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
             return entry === undefined ? undefined : sourceLock(lockedRecord, entry);
         },
     }), [lockedRecord, lockVersion]);
+    // Where a row came from, asked the same rule read only too: of an entry whose key's type is not named, as of a
+    // collection inside it (`LockedRecord`), which is of the entry's own source.
+    const origins = useMemo(() => ({
+        version: lockVersion,
+        of: (id: PlanRowId): RowOrigin | undefined => {
+            const entry = entryOf(id);
+            if (entry === undefined) return undefined;
+            if (lockedRecord !== undefined) return rowOrigin(lockedRecord, entry);
+            return readRecord === undefined ? undefined : rowOrigin({ sourceId: `${readRecord}#${entry}`, keyType: none, externalSources: NO_IDS }, entry);
+        },
+    }), [lockedRecord, readRecord, lockVersion]);
 
     // ── The gestures ─────────────────────────────────────────────────────
     // Over rows read lean (#1438), a gesture on a row the session does not hold waits for the row read whole — every row
@@ -759,6 +785,7 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
         historyKey,
         available: editing !== undefined && available,
         lock,
+        origin: origins.of,
         version,
         value: shownValue,
         data: shownData,

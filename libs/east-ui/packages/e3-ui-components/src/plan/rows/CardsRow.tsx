@@ -15,7 +15,9 @@
  * itself or by an end, its ends drawn while it is in hand (#1780) — as a run
  * bar does; an event kind's chip moves its
  * event (#1196), and wears the drafted look while its drafts change it. A
- * locked chip (#1541, U9) takes no move.
+ * locked chip (#1541, U9) takes no move, and a drag of it is refused at it. A
+ * chip a load wrote names its source at its end (`element-source.tsx`,
+ * east-workspace#2079).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a chip mounting works no style out.
@@ -34,6 +36,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
+import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 import { chipName, lockedTipFor } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
@@ -77,7 +80,9 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
     // An event's chip selects its event (#1197); any other chip, its row.
     const select = usePlanElementSelect(rowKey, chip.key, ref);
     // Its end handles while it is in hand — selected, a touch screen's way to them, among the rest.
-    const { handle, ends, carried } = usePlanMovable(movable, select.selected);
+    const locked = lockedTipFor(chip.locked, words);
+    const { handle, ends, refused, carried } = usePlanMovable(movable, select.selected, move !== undefined ? locked : undefined);
+    const origin = usePlanElementOrigin(chip.key, ctx);
     // Their class, made as the chip is drawn: never as a hover first draws them (#1594).
     const edgeClass = slot(styles.moveEdge);
     // An event in an overlap pair wears the warn ring (#1198).
@@ -97,7 +102,7 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             // Its label hides sooner beside an icon (#1264).
             data-icon={icon !== undefined ? "" : undefined}
             data-locked={isLocked ? "" : undefined}
-            data-plan-note={lockedTipFor(chip.locked, words)}
+            data-plan-note={locked}
             data-overlap={overlap ? "" : undefined}
             data-draft={drafted ? "" : undefined}
             data-conflict={conflict ? "" : undefined}
@@ -117,6 +122,7 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
             // In from its ends — the inset a link meets it by (#1258).
             style={{ left: `calc(${left * 100}% + ${PLAN_CELL_INSET}px)`, width: `calc(${width * 100}% - ${2 * PLAN_CELL_INSET}px)` }}
             {...handle}
+            {...refused}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
@@ -131,6 +137,7 @@ function CardChip({ chip, left, width, rowKey, rowId, styles, ctx, move }: {
                 </span>
             )}
             <span className={slot(styles.cardChipLabel)} data-plan-label="">{chip.label}</span>
+            <PlanSourceTag origin={origin} styles={styles} />
             {ends !== undefined && <PlanMoveEdges ends={ends} className={edgeClass} />}
         </div>
     );

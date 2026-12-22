@@ -13,7 +13,8 @@
  * pointer is over it (invariant 16), each it acts on going no further than the
  * Schematic (#1398); and the link or the net lit under the pointer (#1403,
  * invariant 12). Every gesture that writes is one step of the editing's
- * history (`../edits.ts`, #1388).
+ * history (`../edits.ts`, #1388). A Move or a Delete an item's lock refuses
+ * says why in the footer, and at the item's card (east-workspace#2079).
  *
  * Which pointer a gesture is, the fingers the canvas holds and each way a
  * gesture ends are not this hook's: the canvas is a surface of the shared
@@ -49,6 +50,7 @@ import { getSomeorUndefined, takeKey, typedInto, type Origin } from "@elaraai/ea
 import { useSurfaceGestures, type PinchStep } from "@elaraai/east-ui-components/internal";
 import { keepsSpace, keyFromPage, keyInFrame } from "../../shared/frame-keys.js";
 import { lockLeftText, lockRefusedText, lockText } from "../../shared/lock.js";
+import { refuseRow } from "../../shared/refuse-row.js";
 import { unjoined } from "../../shared/links/canvas.js";
 import { densityInView } from "../area.js";
 import type { SchematicValue } from "../data.js";
@@ -86,6 +88,9 @@ type Pt = { x: number; y: number };
 
 /** No drag moves anything. */
 const NO_MOVES: ReadonlyMap<string, Pt> = new Map();
+
+/** What an item's card names itself by: where a refusal is said at it. One drawn as a pin or a dot has no element, and the footer says it alone. */
+const CARD_KEY = ["data-card-key"] as const;
 
 /** How far a press moves, each way, before it is a drag: within it, its release is a tap (px). */
 const DRAG_THRESHOLD_PX = 4;
@@ -639,7 +644,8 @@ export function useGestures({
     // or net, or a net leg's item off its side, and the selected items with every
     // link and net leg naming one — one step; refused, in its words, where a link
     // or a net bound read only names an item it would delete. What is locked stays,
-    // and the footer says how many and why.
+    // and the footer says how many and why; with nothing else selected, the first
+    // locked item says why at its card too (east-workspace#2079).
     const deleteSelection = useCallback((): boolean => {
         if (editing === undefined) return false;
         const snap = renderSnapRef.current;
@@ -654,13 +660,15 @@ export function useGestures({
         }
         if (result.edits.length === 0 && result.left.length > 0) {
             onRefused(lockRefusedText(result.left, words.m, words.number));
+            const at = [...selection.items].find((id) => lockedRows.has(id));
+            if (at !== undefined) refuseRow(canvasRef.current, CARD_KEY, at, lockText(lockedRows.get(at)!, words.m));
             return true;
         }
         if (recordStep(result.edits, "remove", "delete", "", result.edits.length) === undefined) return false;
         if (result.left.length > 0) onRefused(lockLeftText(result.left, words.m, words.number));
         endLinkSession();
         return true;
-    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, words, recordStep, endLinkSession, renderSnapRef]);
+    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, words, recordStep, endLinkSession, renderSnapRef, canvasRef]);
 
     // Keyboard traversal (#183 WS7): with the canvas focused, arrows step the
     // selection through the deterministic item order (the toolbar's steps'
@@ -696,8 +704,9 @@ export function useGestures({
     // ends at the least zoom is a full zoom out, and lands on Fit's camera as it ends (invariant 23).
     const pinchRef = useRef<{ readonly from: number; over: number } | null>(null);
     const movedRef = useRef(false);
-    // Why the item a Move press began on moves nowhere, its row locked: said once the press is a drag.
-    const lockedPressRef = useRef<string | undefined>(undefined);
+    // The item a Move press began on that its row's lock keeps where it is, why, and where the press landed: said once the
+    // press is a drag, the view held still so the words stand by the card; let go where it began, it is a tap.
+    const lockedPressRef = useRef<{ readonly key: string; readonly reason: string; readonly x: number; readonly y: number } | null>(null);
     // End an in-progress canvas drag-pan (panning → idle). Returns whether a pan
     // was active; never disturbs a running fly.
     const endPan = useCallback(() => {
@@ -888,7 +897,6 @@ export function useGestures({
         // A press is a gesture: the link lit goes out until no button is held again (#1403).
         setLit(undefined);
         movedRef.current = false;
-        lockedPressRef.current = undefined;
         // Move tool (#179): a press ON AN ITEM of a kind bound with its patch door
         // starts a reposition drag; when the pressed item is part of the selection
         // the WHOLE selection's movable items move rigidly. An empty press falls
@@ -896,9 +904,13 @@ export function useGestures({
         // (#1398, CL8): no gesture edits it.
         if (renderSnapRef.current.effectiveTool === "move" && !renderSnapRef.current.retained) {
             const k = itemKeyAt(e.currentTarget as HTMLElement, e.clientX, e.clientY);
-            // A press on a locked row's item pans, as one on an item that moves nowhere does; the drag says why it moves nothing.
             const pressed = k === undefined ? undefined : refById.get(k);
-            lockedPressRef.current = k === undefined || pressed === undefined || !movableKinds.has(pressed.kind) ? undefined : lockedRows.get(k);
+            const reason = k === undefined || pressed === undefined || !movableKinds.has(pressed.kind) ? undefined : lockedRows.get(k);
+            if (k !== undefined && reason !== undefined) {
+                transition("cancel");
+                lockedPressRef.current = { key: k, reason, x: e.clientX, y: e.clientY };
+                return;
+            }
             const movable = (key: string) => { const ref = refById.get(key); return ref !== undefined && movableKinds.has(ref.kind) && !lockedRows.has(key); };
             if (k !== undefined && movable(k)) {
                 transition("cancel");
@@ -1023,6 +1035,17 @@ export function useGestures({
             }
             return;
         }
+        // A Move press on a locked item: past the drag threshold, the footer and the item's card say why it moves nothing,
+        // once.
+        const lp = lockedPressRef.current;
+        if (lp !== null) {
+            if (movedRef.current || (Math.abs(e.clientX - lp.x) <= DRAG_THRESHOLD_PX && Math.abs(e.clientY - lp.y) <= DRAG_THRESHOLD_PX)) return;
+            movedRef.current = true;
+            const why = lockText(lp.reason, words.m);
+            onRefused(why);
+            refuseRow(canvasRef.current, CARD_KEY, lp.key, why);
+            return;
+        }
         // A press on a handle that moves past the drag threshold is the re-target drag (SC10), its draft following the
         // pointer from this move on.
         const hp = handlePressRef.current;
@@ -1099,8 +1122,6 @@ export function useGestures({
         if (pan === null) return;
         if (Math.abs(e.clientX - pan.x) > DRAG_THRESHOLD_PX || Math.abs(e.clientY - pan.y) > DRAG_THRESHOLD_PX) {
             movedRef.current = true;
-            if (lockedPressRef.current !== undefined) onRefused(lockText(lockedPressRef.current, words.m));
-            lockedPressRef.current = undefined;
         }
         cameraRef.current = { ...cameraRef.current, tx: pan.tx + e.clientX - pan.x, ty: pan.ty + e.clientY - pan.y };
         requestRender();
@@ -1118,6 +1139,12 @@ export function useGestures({
     };
     /** The pressing pointer's release: the gesture lands where it stands. */
     const release = (e: React.PointerEvent): void => {
+        // A Move press on a locked item, let go: a tap where it never became a drag.
+        if (lockedPressRef.current !== null) {
+            lockedPressRef.current = null;
+            if (!movedRef.current) tapAt(e.currentTarget as HTMLElement, e.clientX, e.clientY, e.shiftKey);
+            return;
+        }
         // A press on a handle let go where it began (SC10): a tap, which selects what is under it.
         if (handlePressRef.current !== null) {
             handlePressRef.current = null;
@@ -1194,8 +1221,8 @@ export function useGestures({
         tapAt(e.currentTarget as HTMLElement, e.clientX, e.clientY, e.shiftKey);
     };
     /**
-     * The gesture in flight is let go of, recording nothing (invariants 4, 34): a Move's preview, Connect's draft and
-     * a handle's press, the box, and the pan. What a second finger, a new press, a lost pointer, a mouse moved with its
+     * The gesture in flight is let go of, recording nothing (invariants 4, 34): a Move's preview, a press on a locked
+     * item, Connect's draft and a handle's press, the box, and the pan. What a second finger, a new press, a lost pointer, a mouse moved with its
      * button no longer held and the window losing the page each do, in this one place: a new state a press begins is
      * put back here.
      */
@@ -1206,6 +1233,7 @@ export function useGestures({
             moveDragRef.current = null;
             setDragMoves(NO_MOVES);
         }
+        lockedPressRef.current = null;
         connectDragRef.current = null;
         handlePressRef.current = null;
         setConnectDraft(null);

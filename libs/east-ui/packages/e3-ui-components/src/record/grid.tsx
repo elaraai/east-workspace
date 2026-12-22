@@ -25,6 +25,9 @@
  *   hover. A cell's mark (#1560) draws its words: a note after the value, or
  *   in an empty cell in its place; a lock the design system's Tag, after the
  *   value or alone, and the cell it locks takes no hover and no gesture. A
+ *   row a load wrote names its source (east-workspace#2079): its tag at the
+ *   end of the row's first cell that holds data, after a mark's words, and
+ *   not where that cell has no room for both. A
  *   conflict not yet chosen rings its cell in the warn colour — a column from
  *   data's where the conflict changes what the cell reads at the day shown
  *   (east-workspace#1915, B3), or, where the Sheet's reads cannot say, where it
@@ -121,6 +124,7 @@ import { calculatedKindOf, isCalculatedNumeric } from "../sheet/calculated.js";
 import { variantInvalidText, variantKindOf, variantSubcellIsBlank } from "../sheet/variant.js";
 import { cellDetail } from "../sheet/detail.js";
 import { namesMember } from "../sheet/Rows.js";
+import { RowSource, tagColumnOf } from "../sheet/RowSource.js";
 import { stepsInPlace } from "../sheet/steps.js";
 import { ActionCellSlot } from "../sheet/actions/ActionCell.js";
 import { actionColumnOf } from "../sheet/actions/model.js";
@@ -320,6 +324,9 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const owned = row?.owned === true;
     const rowLocked = rowLockReason(row);
     const still = owned || rowLocked !== undefined || !writable;
+    const lockSays = rowLocked === undefined ? undefined : lockText(rowLocked, words.m);
+    // The cell its source's tag stands in, for a row a load wrote (east-workspace#2079).
+    const tagC = rowLocked === undefined ? -1 : tagColumnOf(columns);
     const driverKey = driverKeyOf(row, props.driverColumn);
     const last = columns.list.length - 1;
     // The columns the grid holds at its ends (east-workspace#1915): each one's cell says where it sticks.
@@ -347,7 +354,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
             data-refused={refused}
             data-still={still ? "" : undefined}
             data-locked={rowLocked !== undefined ? "" : undefined}
-            title={rowLocked === undefined ? undefined : lockText(rowLocked, words.m)}
+            title={lockSays}
             role="row"
             aria-rowindex={props.ariaRowIndex}
             aria-selected={selC !== undefined || ticked}
@@ -535,6 +542,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                             />
                         )}
                         {marked}
+                        {c === tagC && <RowSource room={styles["tagRoom"]} sourceId={props.sourceId} reason={rowLocked} says={lockSays} />}
                         {editing && editor.node}
                     </Box>
                 );

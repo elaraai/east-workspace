@@ -20,17 +20,20 @@
  * once every record reads back as saved (B7, `publishPeriod`). A gesture a
  * bin's key refuses (east-workspace#1709) — the key its fields build is
  * another bin's, or its kind's rule makes none — records nothing, and says why;
- * and so does one on a locked bin (east-workspace#2063).
+ * and so does one on a locked bin (east-workspace#2063), naming the bin, so the
+ * board says it there too (east-workspace#2079).
  *
  * @packageDocumentation
  */
 
 import { SortedMap, StringType, equalFor, none, some, variant, type option } from "@elaraai/east";
 import type { Origin } from "@elaraai/east-ui-components";
+import { lockText, rowOrigin, sourceLock, type LockedRecord, type RowOrigin } from "../shared/lock.js";
 import type { ScheduleChange } from "../shared/schedule/editing.js";
 import { fieldChange, madeFromValues, periodPublishChange } from "../shared/schedule/records.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
 import { PERIODS, type AllocationEditing } from "./editing.js";
+import { allocationMessages } from "./messages.js";
 import { one } from "./nouns.js";
 import {
     compareFloat, compareString, dayKey, editableStatus, partsOf, rolesOf, sameRowBytes, type AllocationDomain, type AllocationValue, type Bin, type Day,
@@ -138,6 +141,13 @@ export interface AllocationCommands {
     canEdit: () => boolean;
     /** Whether a bin row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
     binLocked: (id: string) => string | undefined;
+    /**
+     * Where a bin came from, if a load wrote it (east-workspace#2079), read only or not: what its tag says. The same
+     * object for the same record and source; `undefined` for a bin of one's own, whatever the app's rule locks.
+     */
+    binOrigin: (id: string) => RowOrigin | undefined;
+    /** Why a bin takes no edit, as its tag and its notice say it: its lock's reason, and a loaded bin's read only too. */
+    binSays: (id: string) => string | undefined;
     /** Removes a bin (A76): a committed one stays under Removed from plan until Save; a new one is gone. */
     remove(id: string): void;
     /** Reverts a bin (A76): a committed one back as the day holds it, its row whole; a new one's arrival back to Arrivals. */
@@ -203,11 +213,11 @@ export interface AllocationCommands {
  * @param state - The day, its rows and the editing
  * @param select - Sets what is selected, keeping the panes as they are
  * @param publish - Publishes the period holding the day: Save, then its status
- * @param refused - Told why a gesture a bin's key or its lock refuses recorded nothing; nothing unless given
+ * @param refused - Told why a gesture a bin's key or its lock refuses recorded nothing, and of a lock's the bin; nothing unless given
  * @returns The commands
  */
 export function allocationCommands(state: AllocationState, select: (next: Selection | undefined, soft?: boolean) => void, publish: () => void,
-    refused: (why: string) => void = () => undefined): AllocationCommands {
+    refused: (why: string, bin?: string) => void = () => undefined): AllocationCommands {
     const { value, domain, day, plan, held, editing } = state;
     const schedule = editing?.schedule;
     const bins = value.bin.kind.key;
@@ -281,11 +291,18 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     /** Whether a bin is locked, saying why: nothing of a gesture on it is made (east-workspace#2063). */
     const heldLocked = (id: string): boolean => {
         const why = binLockReason(id);
-        if (why !== undefined) refused(why);
+        if (why !== undefined) refused(why, id);
         return why !== undefined;
+    };
+    // The bins' record, as the lock reads it: what a read-only board, which holds no session, tells a loaded bin by.
+    const binRecord: LockedRecord = { sourceId: value.bin.kind.editing.sourceId, keyType: value.bin.kind.editing.keyType, externalSources: value.bin.kind.externalSources };
+    const binSourceReason = (id: string): string | undefined => {
+        const reason = sourceLock(binRecord, id);
+        return reason === undefined ? undefined : lockText(reason, allocationMessages);
     };
     return {
         available, canEdit: () => available, binLocked: binLockReason,
+        binOrigin: id => rowOrigin(binRecord, id), binSays: id => binLockReason(id) ?? binSourceReason(id),
         remove(id) {
             if (!plan.bins.has(id) || heldLocked(id)) return;
             const committed = held.bins.has(id);

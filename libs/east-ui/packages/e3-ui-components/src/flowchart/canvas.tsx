@@ -79,6 +79,13 @@
  *   the cards and labels draw, and beside them, one over another, a group for
  *   each tag list it lists (`details-draw.ts`), the layout keeping its height
  *   under the drawing.
+ * - **A row a load wrote** (east-workspace#2079) says which source it came
+ *   from, by its tag, at rest: a state in its card's top right corner, after its
+ *   key or its name, a lane after its header, where one of its own has its × —
+ *   each only where its own words leave the tag room (`tag-fit.ts`). A drag of a
+ *   state only its lock keeps from one says why at its card. A transition's
+ *   caption is as wide as its words, so a loaded one has no tag, nor has a
+ *   decision's diamond: each says it in its Details.
  *
  * A read that failed is said once on the canvas (R5): the shared failure box
  * (`LoadingFailedBox`) at its box's top-left, in view however the drawing
@@ -113,7 +120,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Box, Portal, Tooltip, chakra, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faBan, faPlus, faRotateRight, faXmark } from "@fortawesome/free-solid-svg-icons";
@@ -121,8 +128,10 @@ import { StringType, equalFor } from "@elaraai/east";
 import {
     getSomeorUndefined, takeKey, typedInto, useDragLayerOptional, useDropCell, type CellCoord, type DragPayload,
 } from "@elaraai/east-ui-components";
-import { LoadingFailedBox, followPointer, type PointerFollow } from "@elaraai/east-ui-components/internal";
+import { LoadingFailedBox, clearRefusedEdit, followPointer, useRefusedDrag, type PointerFollow } from "@elaraai/east-ui-components/internal";
 import { keyFromPage, keyInFrame } from "../shared/frame-keys.js";
+import type { RowOrigin } from "../shared/lock.js";
+import { SourceTag } from "../shared/source-tag.js";
 import type { FlowchartWords } from "./messages.js";
 import type { FlowchartCanvasValue, FlowchartModel, ModelBand, ModelLink, ModelNode } from "./model.js";
 import {
@@ -143,6 +152,7 @@ import {
     type FlowchartCanvasDrop, type FlowchartDropMark,
 } from "./drop.js";
 import { selectedStates, toggleState, type FlowchartSelection } from "./selection.js";
+import { laneTagRoom, tagLineOf, titleHoldsTag, type TaggedCard } from "./tag-fit.js";
 import type { FlowchartOrientation } from "./toolbar.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 
@@ -242,6 +252,16 @@ export interface FlowchartCanvasHandle {
     fit(): void;
 }
 
+/** A locked state or lane, as the canvas draws it. */
+export interface FlowchartLockedRow {
+    /** Why it is locked, in the Flowchart's words: what resting the pointer on it says. */
+    readonly why: string;
+    /** Where it came from, if a load wrote it (`../shared/lock.ts`): what its tag says; none, for one only the app's own rule locks. */
+    readonly origin: RowOrigin | undefined;
+    /** Why it takes no drag, where only its lock stops one: what a drag of it says. */
+    readonly refuses: string | undefined;
+}
+
 /** Props of {@link FlowchartCanvasView}. */
 export interface FlowchartCanvasViewProps {
     /** What the canvas draws the records with. */
@@ -255,10 +275,10 @@ export interface FlowchartCanvasViewProps {
     readonly bounded?: ReadonlySet<string> | undefined;
     /**
      * The locked states and lanes, each with why (`../shared/lock.ts`): marked `data-locked`, saying why as the pointer
-     * rests on them, and neither dragged nor renamed. What a key would delete of a locked row, the gesture refuses, the
-     * frame saying why. None by default.
+     * rests on them, and neither dragged nor renamed; one a load wrote says which source it came from, by its tag. What a
+     * key would delete of a locked row, the gesture refuses, the frame saying why. None by default.
      */
-    readonly locked?: { readonly states: ReadonlyMap<string, string>; readonly lanes: ReadonlyMap<string, string> } | undefined;
+    readonly locked?: { readonly states: ReadonlyMap<string, FlowchartLockedRow>; readonly lanes: ReadonlyMap<string, FlowchartLockedRow> } | undefined;
     /** The view model: the records, the drafts in place. */
     readonly model: FlowchartModel;
     /** The details model: each card's size where the details draw on the cards, and each label's lines (R22, R32). */
@@ -411,6 +431,8 @@ const LABEL_BASELINE = BADGE_H / 2 + 3.5;
 
 /** A lane's ×: its box's side, centred on its glyph. */
 const CLOSE_BOX = 14;
+/** A lane's tag's height: the `sourceTag` recipe's, an item's. */
+const LANE_TAG_H = 15;
 /** A lane header's middle above its baseline: half the height of its caps, mono 12px. */
 const HEAD_MIDDLE = 4.5;
 
@@ -523,6 +545,11 @@ interface MoveDrag {
     readonly overLane: string | null;
     /** The row of that band it lands at, among the band's states as drawn — the line's place; `null` where the band's order is not the states'. */
     readonly row: number | null;
+}
+
+/** A state's card: a component of its own, as what refuses its drag is a hook of each card's. */
+function StateCard({ refuses, ...card }: ComponentProps<typeof Box> & { readonly refuses: string | undefined }) {
+    return <Box {...card} {...useRefusedDrag(refuses)} />;
 }
 
 /**
@@ -849,6 +876,8 @@ export function FlowchartCanvasView({
     // the middle once the canvas is drawn there.
     const middle = useRef<{ x: number; y: number; towards: Selection } | undefined>(undefined);
     const zoomTo = useCallback((next: number | "fit", towards: Selection) => {
+        // The zoom moves the cards by its own transform, which no scroll tells: a refusal beside one goes.
+        clearRefusedEdit();
         const box = scrollRef.current;
         const drawn = layoutRef.current;
         const was = zoomRef.current;
@@ -1211,7 +1240,7 @@ export function FlowchartCanvasView({
                                     );
                                     if (!isLane(lane.key)) return <g key={lane.key} data-flowchart-band-kind={bands.get(lane.key)}>{text}</g>;
                                     const box = laneHeadBox(layout, lane);
-                                    const lockReason = locked?.lanes.get(lane.key);
+                                    const lockReason = locked?.lanes.get(lane.key)?.why;
                                     const laneLocked = lockReason !== undefined;
                                     return (
                                         <g key={lane.key} data-flowchart-lane-head={lane.key} data-locked={laneLocked ? "" : undefined} style={{ cursor: "pointer" }}
@@ -1368,11 +1397,20 @@ export function FlowchartCanvasView({
                                 const isSel = pickedStates.some((key) => keyEqual(key, rect.key));
                                 const live = !nm.dimmed;
                                 // A ghost is an end no state is keyed by: selected, never moved or renamed.
-                                const lockReason = locked?.states.get(rect.key);
-                                const stateLocked = lockReason !== undefined;
-                                const movable = live && !nm.ghost && !stateLocked && moveEdit !== undefined;
+                                const lockedRow = locked?.states.get(rect.key);
+                                const stateLocked = lockedRow !== undefined;
+                                const drags = live && !nm.ghost && moveEdit !== undefined;
+                                const movable = drags && !stateLocked;
                                 // Where the details draw on the cards: its head over its reads (R22).
                                 const card = cardsByKey?.get(rect.key);
+                                // Its source's tag, if a load wrote it, on the line whose words leave it room (`tag-fit.ts`).
+                                const says: TaggedCard = {
+                                    key: rect.key, label: nm.label, members: nm.members === undefined ? undefined : words.number(nm.members),
+                                    inPlace: live && nm.inPlaceKeys.length > 0 ? words.number(nm.inPlaceKeys.length) : undefined,
+                                };
+                                const tagLine = lockedRow?.origin === undefined ? undefined : card === undefined ? tagLineOf(says) : titleHoldsTag(says) ? "key" as const : undefined;
+                                const tag = tagLine === undefined ? null
+                                    : <SourceTag origin={lockedRow?.origin} says={lockedRow?.why} size={tagLine === "label" ? "bare" : "item"} />;
                                 const members = nm.members === undefined ? null : (
                                     <Box as="span" css={card === undefined ? styles.nodeBadge : styles.cardChip} data-flowchart-members="">×{words.number(nm.members)}</Box>
                                 );
@@ -1399,14 +1437,15 @@ export function FlowchartCanvasView({
                                     );
                                 })() : null;
                                 return (
-                                    <Box
+                                    <StateCard
                                         key={rect.key}
+                                        refuses={drags ? lockedRow?.refuses : undefined}
                                         data-flowchart-node={rect.key}
                                         css={nm.ghost ? styles.ghostNode : styles.node}
                                         data-details={card === undefined ? undefined : ""}
                                         data-selected={isSel || undefined}
                                         data-locked={stateLocked ? "" : undefined}
-                                        title={lockReason}
+                                        title={lockedRow?.why}
                                         data-context={live ? undefined : ""}
                                         data-conflict={conflicted?.has(rect.key) === true ? "" : undefined}
                                         data-bounds={bounded?.has(rect.key) === true ? "" : undefined}
@@ -1432,18 +1471,21 @@ export function FlowchartCanvasView({
                                         {card !== undefined && details.states !== undefined ? (
                                             <FlowchartCardContent styles={styles} kind={details.states} card={card} words={words}
                                                 name={nm.label ?? rect.key} code={nm.label === undefined ? undefined : rect.key}
-                                                badges={<>{members}{inPlace}</>} />
+                                                badges={<>{members}{inPlace}{tag}</>} />
                                         ) : (
                                             <>
                                                 <Box css={styles.nodeCode}>
                                                     {rect.key}
                                                     {members}
                                                     {inPlace}
+                                                    {tagLine === "key" && tag}
                                                 </Box>
-                                                {nm.label !== undefined && <Box css={styles.nodeLabel}>{nm.label}</Box>}
+                                                {nm.label !== undefined && (tagLine === "label"
+                                                    ? <Box css={styles.nodeLine}><Box css={styles.nodeLabel}>{nm.label}</Box>{tag}</Box>
+                                                    : <Box css={styles.nodeLabel}>{nm.label}</Box>)}
                                             </>
                                         )}
-                                    </Box>
+                                    </StateCard>
                                 );
                             })}
 
@@ -1635,6 +1677,23 @@ export function FlowchartCanvasView({
                                             </Tooltip.Positioner>
                                         </Portal>
                                     </Tooltip.Root>
+                                );
+                            })}
+
+                            {/* a lane a load wrote: its source's tag where one of its own has its ×, as far as its band
+                                reaches; a click on it is one on the header */}
+                            {locked !== undefined && layout.lanes.map(lane => {
+                                const lockedRow = isLane(lane.key) ? locked.lanes.get(lane.key) : undefined;
+                                if (lockedRow?.origin === undefined) return null;
+                                const head = laneHead(layout, lane);
+                                const from = head.close - CLOSE_BOX / 2;
+                                const room = laneTagRoom(from, lane.x + lane.w);
+                                return room === undefined ? null : (
+                                    <Box key={`lanetag-${lane.key}`} css={styles.laneTag} data-flowchart-lane-tag={lane.key}
+                                        style={{ left: from, top: head.y - HEAD_MIDDLE - LANE_TAG_H / 2, width: room }}
+                                        onClick={() => select({ kind: "lane", key: lane.key })}>
+                                        <SourceTag origin={lockedRow.origin} says={lockedRow.why} size="item" />
+                                    </Box>
                                 );
                             })}
 

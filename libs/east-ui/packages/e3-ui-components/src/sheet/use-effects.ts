@@ -8,12 +8,17 @@
  * copy, a removal, a focus, a scroll, a jump past the rows read — run once the store has its batch, each gesture one step
  * of the history.
  *
+ * An edit a lock refuses is said twice (east-workspace#2079): in the footer, and where it was tried (`refuseEdit`) — at the
+ * cell typed into or cleared, or at the first of the rows a delete left where it took none.
+ *
  * @packageDocumentation
  */
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { none, some, variant } from "@elaraai/east";
 import { focusKeySearch, getSomeorUndefined } from "@elaraai/east-ui-components";
+import { refuseEdit } from "@elaraai/east-ui-components/internal";
+import { lockText } from "../shared/lock.js";
 import { NULL_CELL, cellIsBlank, controlCellOf, latencyOf, markOf, resolveMember, takesClear, type SheetBodyItem, type SheetColumnMeta, type SheetControlNoun } from "./model.js";
 import type { SheetCellRefusalWord } from "./messages.js";
 import { SHEET_PAGE_SIZE } from "./paging.js";
@@ -33,7 +38,6 @@ import type { SheetBody } from "./use-body.js";
 import type { SheetMachine } from "./use-machine.js";
 import type { CellWrite, SheetWrites } from "./use-writes.js";
 import type { SheetCopilot } from "./use-copilot.js";
-import { rowLockReason } from "./lock.js";
 
 /**
  * Whether ⌘F and ⌘/ in the grid have somewhere to go in its toolbar as it is laid out now — where the `focus.search`
@@ -61,13 +65,13 @@ export function searchesIn(toolbar: HTMLElement | null): boolean {
 export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSession, sheetBody: SheetBody,
     sheetMachine: SheetMachine, sheetWrites: SheetWrites, sheetCopilot: SheetCopilot) {
     const {
-        chrome, columns, copilotOn, declaredNoun, declaredViews, group, hostGrid, onRowClickFn, onSelectFn, onViewsChangeFn,
+        chrome, columns, copilotOn, declaredNoun, declaredViews, gridId, group, hostGrid, onRowClickFn, onSelectFn, onViewsChangeFn,
         registers, setViewsState, showColumns, triggers, viewsRef, words,
     } = sheetDecode;
     const { canEdit, dispatchStore, editingState, paging, recordGesture, store } = sheetSession;
     // The key a row stands under now: the one a gesture moved it to (`rowKey`) where it moved.
     const { under } = editingState;
-    const { allowedFor, blankLineRowOf, cellAt, colCount, idAt, lensEnds, memberAt, metaAt, parseCtxFor, rowAt, rowOf, rowSpace, writableAt } = sheetBody;
+    const { allowedFor, blankLineRowOf, cellAt, colCount, idAt, lensEnds, memberAt, metaAt, parseCtxFor, rowAt, rowLockAt, rowOf, rowSpace, writableAt } = sheetBody;
     const { dispatch, drainedFx, expectedNarrowing, followRing, jumpToElement, lensJumpTo } = sheetMachine;
     const { deleteRows, failed, gestureEvents, insertLooseProposals, insertProposal, writeCells } = sheetWrites;
     const { requestReady, requestRun } = sheetCopilot;
@@ -116,14 +120,21 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
      */
     const lockedAt = useCallback((r: number, meta: SheetColumnMeta): SheetCellRefusalWord => {
         if (meta.fold !== undefined) return { why: "folded", header: meta.header };
-        const it = rowAt(r);
-        const rowLocked = it !== undefined && (it.kind === "real" || it.kind === "group")
-            ? rowLockReason(it.row) ?? (it.kind === "real" ? rowLockReason(it.group?.row) : undefined)
-            : it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined;
+        const rowLocked = rowLockAt(r);
         if (rowLocked !== undefined) return { why: "locked", words: rowLocked };
+        const it = rowAt(r);
         const mark = markOf(meta, it?.kind === "real" || it?.kind === "group" ? it.row.cells : undefined);
         return mark?.lock === true ? { why: "locked", words: mark.words } : { why: "readOnly", header: meta.header };
-    }, [rowAt]);
+    }, [rowAt, rowLockAt]);
+    /**
+     * Says at a cell why its lock keeps it from an edit (east-workspace#2079), in the lock's words; any other reason is
+     * the footer's alone. A band's title is one cell over the group's first columns, and says it for each of them.
+     */
+    const refuseCell = useCallback((r: number, c: number, word: SheetCellRefusalWord) => {
+        if (word.why !== "locked") return;
+        const title = group !== undefined && c < group.titleSpan && rowAt(r)?.kind === "group";
+        refuseEdit(document.getElementById(`${gridId}-${r}-${title ? 0 : c}`), lockText(word.words, words.m));
+    }, [group, gridId, rowAt, words]);
     /**
      * Why a cell takes no edit in the grid, where it takes none: an action cell, which only its actions change; a locked
      * one, and one read only — a stamped one's among them; one that steps in place on an owned row, which takes no step
@@ -288,10 +299,20 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                                 : undefined;
                     if (refused !== undefined) {
                         dispatchStore({ t: "patch", patch: { msg: { id: "editRefused", word: refused } } });
+                        refuseCell(eff.r, eff.c, refused);
                         break;
                     }
                     const res = writeCells([{ r: eff.r, c: eff.c, cell }], "typed");
                     afterWrite(eff.r, res, triggers.size === 0 || triggers.has(meta.key), eff.follow === true);
+                    break;
+                }
+                case "refuse": {
+                    // An edit tried on a cell its lock keeps from one (east-workspace#2079).
+                    const meta = metaAt(eff.r, eff.c);
+                    if (meta === undefined) break;
+                    const word = lockedAt(eff.r, meta);
+                    dispatchStore({ t: "patch", patch: { msg: { id: "editRefused", word } } });
+                    refuseCell(eff.r, eff.c, word);
                     break;
                 }
                 case "write.many": {
@@ -367,7 +388,10 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                         }
                     }
                     if (writes.length > 0) writeCells(writes, "typed");
-                    if (refused !== undefined) dispatchStore({ t: "patch", patch: { msg: { id: "clearRefused", n: kept, cleared: writes.length, word: refused } } });
+                    if (refused !== undefined) {
+                        dispatchStore({ t: "patch", patch: { msg: { id: "clearRefused", n: kept, cleared: writes.length, word: refused } } });
+                        if (one) refuseCell(eff.r0, eff.c0, refused);
+                    }
                     break;
                 }
                 case "delete.rows": {
@@ -375,6 +399,16 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
                     const out = deleteRows(eff.r0, eff.r1);
                     // Nothing went, and no lock kept it.
                     if (out.n === 0 && out.left.length === 0) break;
+                    if (out.n === 0) {
+                        // Every one a lock kept: the first of them drawn says why (east-workspace#2079).
+                        for (let r = eff.r0; r <= eff.r1; r++) {
+                            const why = rowLockAt(r);
+                            const row = why === undefined ? null : cardRef.current?.querySelector(`[data-slot="row"][data-row="${r}"]`) ?? null;
+                            if (why === undefined || row === null) continue;
+                            refuseEdit(row, lockText(why, words.m));
+                            break;
+                        }
+                    }
                     const msg: SheetNotice = {
                         id: "deleted", n: out.n, what: out.what, noun: declaredNoun?.singular, nouns: declaredNoun?.plural, left: out.left,
                         // The group is left empty: ⌫ again removes it.
@@ -694,7 +728,7 @@ export function useSheetEffects(sheetDecode: SheetDecode, sheetSession: SheetSes
             }
         }
         recordSoFar();
-    }, [recordGesture, failed, writeCells, deleteRows, insertProposal, insertLooseProposals, columns, group, declaredNoun, words, metaAt, lockedAt, takesNoEdit, blankAt, fillCellAt, blankLineRowOf, canEdit, cellAt, colCount, parseCtxFor, onRowClickFn, onSelectFn, rowAt, rowOf, rowSpace, store.ui.sel, store.ui.edit, writableAt, idAt, copilotOn, triggers, requestRun, requestReady, dispatch, followRing, under, declaredViews, onViewsChangeFn, chrome, paging.head, paging.tail, paging.total, jumpToElement, lensEnds, lensJumpTo, hostGrid, dispatchStore, expectedNarrowing, gestureEvents, setViewsState, viewsRef, setScrollTarget, showColumns]);
+    }, [recordGesture, failed, writeCells, deleteRows, insertProposal, insertLooseProposals, columns, group, declaredNoun, words, metaAt, lockedAt, refuseCell, rowLockAt, takesNoEdit, blankAt, fillCellAt, blankLineRowOf, canEdit, cellAt, colCount, parseCtxFor, onRowClickFn, onSelectFn, rowAt, rowOf, rowSpace, store.ui.sel, store.ui.edit, writableAt, idAt, copilotOn, triggers, requestRun, requestReady, dispatch, followRing, under, declaredViews, onViewsChangeFn, chrome, paging.head, paging.tail, paging.total, jumpToElement, lensEnds, lensJumpTo, hostGrid, dispatchStore, expectedNarrowing, gestureEvents, setViewsState, viewsRef, setScrollTarget, showColumns]);
     // Each effectful event's batch, once and in order, each one gesture: every batch since the last drain — a press and
     // its release dispatched in one task among them — never the last alone.
     useLayoutEffect(() => {

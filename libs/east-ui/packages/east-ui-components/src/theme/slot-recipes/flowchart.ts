@@ -60,12 +60,21 @@
  * neutral look; any other variant, the Tag recipe's in its palette, at the card's size. A
  * hidden probe measures a label and a tag as the card draws them, so a card
  * is measured before the layout places it.
+ *
+ * A row a load wrote says which source it came from (east-workspace#2079) by
+ * the shared tag (`sourceTag`), which this recipe only places: in a card's top
+ * right corner, on its key's line (`nodeCode`), its label's (`nodeLine`) or its
+ * name's (`cardTitle`), and after a lane's header (`laneTag`). Where a gesture
+ * its lock refuses was made on it, it wears the shared refusal's edge and wash
+ * (`refusedEdit`); on the canvas's own drawing, a lane's header's strip and a
+ * diamond are ringed so, and a line takes the danger ink.
  */
 
 import { defineSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { conflictRing } from "../conflict-ring.js";
 import { coarseHitArea } from "../../style/hit-area.js";
 import { oneLineBox } from "../one-line-box.js";
+import { refusedEdit } from "../refused-mark.js";
 import { schedulePaneBase } from "./schedule-pane.js";
 
 /** Where a drop is taken, and not refused (#1249): the stage the canvas's marks show on. */
@@ -95,6 +104,13 @@ export const tagLooks = {
         color: "fg.muted",
     },
     [`${SELECTED_CARD} &`]: { "&[data-look=neutral]": { background: "bg.surface" } },
+} as const satisfies SystemStyleObject;
+
+/** A part the canvas draws itself that an edit was refused on, a lane's header's strip or a diamond: the refusal's 2px edge and its 6% wash, in the drawing's own paints. */
+const REFUSED_SHAPE = {
+    fill: "color-mix(in oklch, {colors.status.neg} 6%, {colors.bg.surface})",
+    stroke: "status.neg",
+    strokeWidth: "2px",
 } as const satisfies SystemStyleObject;
 
 /** A read's label, as a card draws it: mono 9.5/600, 0.14em apart, in capitals, `--ink-4` (the visual spec's). */
@@ -140,14 +156,14 @@ export const flowchartSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "freshnessDot", "toolbarControls",
         "body", "scroll", "canvasZoom", "canvasWrap",
-        "node", "ghostNode", "nodeCode", "nodeLabel", "nodeBadge",
+        "node", "ghostNode", "nodeCode", "nodeLine", "nodeLabel", "nodeBadge",
         "cardHead", "cardTitle", "cardName", "cardChip", "cardKey", "cardBody",
         "readLabel", "figure", "figureValue", "figureNumber", "figureUnit", "noData",
         "tags", "tagLines", "tagLine", "tag",
         "histogram", "bars", "bar", "axis", "tick",
         "list", "listRow", "listName", "listTrack", "listFill", "listShare",
         "placeholder", "measure",
-        "laneDelete", "addLane", "laneSelected",
+        "laneDelete", "laneTag", "addLane", "laneSelected",
         "stateGhost", "stateEditor", "moveClone",
         "dropLane", "dropSeam",
         "legend", "legendRows", "legendTitle", "legendRow", "legendMark", "legendFigure", "legendGroups", "legendTags", "legendTagList",
@@ -258,6 +274,10 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             [`&${TAKEN} [data-flowchart-trigger][data-drop-target] > rect`]: { fill: "brandTint", strokeWidth: "2px" },
             /* The decision selected (#1250): its diamond's fill tinted, its rule heavier — the inspector shows it. */
             "& [data-flowchart-trigger][data-selected] > rect": { fill: "brandTint", strokeWidth: "2.4px" },
+            /* What a gesture its lock refuses was made on (east-workspace#2079), after its selection's look: a lane's
+             * header's strip, a decision's diamond, and a transition's line, over the selected one's 3px. */
+            "& [data-flowchart-lane-head][data-edit-refused] > rect, & [data-flowchart-trigger][data-edit-refused] > rect": REFUSED_SHAPE,
+            "& [data-flowchart-link][data-edit-refused]": { stroke: "status.neg", strokeWidth: "3px" },
             /* A transition, or its diamond, the narrowing leaves out (#1502, R6): drawn as context, selected by no path. */
             "& g[data-context]": { pointerEvents: "none" },
             /* A lane's name over its band (#1520): mono 12/600 in `--ink-4`, its caps spaced 2.6px. */
@@ -316,6 +336,7 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             },
             "&[data-details]:not([data-selected]):hover": { background: "bg.canvas" },
             [`&${SELECTED_CARD}`]: { background: "bg.subtle", borderWidth: "1px", borderColor: "fg" },
+            ...refusedEdit,
         },
         /* ── a card with details (#1510, R22–R34): the visual spec's ─────── */
         /* The head, 54 inside the card's edge: its label line over its key, 4 apart, 12 in, centred down. */
@@ -553,8 +574,19 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             display: "flex",
             alignItems: "center",
             gap: "6px",
+            /* The source's tag, in the corner: after the ×n and the ↻ n, or — its line's one element — pushed there itself. */
+            "& > [data-slot=sourceTag]:only-child": { marginInlineStart: "auto" },
+        },
+        /* A loaded state's label with its source's tag at the end of its line, where its key fills its own. */
+        nodeLine: {
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            minWidth: 0,
+            "& > [data-slot=sourceTag]": { marginInlineStart: "auto" },
         },
         nodeLabel: {
+            minWidth: 0,
             fontSize: "10.5px",
             color: "fg.muted",
             lineHeight: "1.1",
@@ -585,6 +617,8 @@ export const flowchartSlotRecipe = defineSlotRecipe({
                 borderColor: "brand.solid",
                 borderWidth: "1.5px",
             },
+            /* Its transition's Delete refused (east-workspace#2079). */
+            ...refusedEdit,
         },
 
         /* ── a lane's × and "+ LANE" (#1247) ─────────────────────────── */
@@ -609,6 +643,16 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             _hover: { color: "fg.muted" },
             "&[data-disabled]": { opacity: 0.4, cursor: "not-allowed", _hover: { color: "fg.subtle" } },
             ...coarseHitArea(),
+        },
+        /* A loaded lane's source tag (east-workspace#2079), where a lane of one's own has its ×: its place and the room its
+         * band leaves it the canvas's. A click on it is the header's. */
+        laneTag: {
+            position: "absolute",
+            zIndex: 1,
+            display: "flex",
+            alignItems: "center",
+            cursor: "pointer",
+            "& > [data-slot=sourceTag]": { maxWidth: "100%" },
         },
         /* "+ LANE": the band row's tail, full lane height, dashed rule-strong
          * r6 — Font Awesome's plus over the word in LR's tall column, beside

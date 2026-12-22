@@ -21,6 +21,7 @@ import { wholeOrNone } from "../../style/whole-or-none.js";
 import { CONFLICT_RING } from "../conflict-ring.js";
 import { fontAwesomeSize } from "../icon-size.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
+import { refusedEdit } from "../refused-mark.js";
 import { TOOLBAR_TEXT } from "../toolbar-row.js";
 import { planElementConflict, planElementDrafted, planElementFocus, planElementSelected, planRowFocus } from "./plan/focus.js";
 import { INSPECTOR_SECTION, INSPECTOR_STATUS } from "./inspector.js";
@@ -85,11 +86,30 @@ const ASSIGN_WORDS = { textStyle: "mono.sm", lineHeight: "19px", paddingTop: "1p
  */
 const NEUTRAL_MARK = { background: "var(--roster-fill, {colors.neutral.solid})", color: "var(--roster-ink, {colors.neutral.contrast})" } as const;
 
+/**
+ * Where a loaded item's source's tag stands on its item's line, after its own words (east-workspace#2079): a duty's
+ * chip and tile here, a booking's card and chip in the Allocation. The tag shows whole or not at all, and never at the
+ * words' cost: its box takes what they leave, up to a share of the line, and gives way before any of them does — the
+ * tag cut in it down to its least, its first letters and an ellipsis, and not shown where even that has no room. The gap
+ * before the tag is its own (`--source-gap`, the line's own gap), so one not shown takes nothing. Its line's words start
+ * from their own width, not from none, so what is left is what they leave.
+ *
+ * @param height - The tag's height
+ * @param gap - The gap between the line's items
+ * @param most - The most of the line it takes
+ * @returns The box's look, for the `sourceTag` inside it
+ */
+export const sourceTagBox = (height: string, gap: string, most: string) => ({
+    ...wholeOrNone(height), flex: "0 1000000 auto", minWidth: 0, fontStyle: "normal", "--source-gap": gap,
+    maxWidth: `calc(${most} + var(--source-gap))`, marginInlineStart: "calc(-1 * var(--source-gap))",
+    "& > [data-slot=sourceTag]": { maxWidth: "calc(100% - var(--source-gap))", marginInlineStart: "var(--source-gap)" },
+} as const);
+
 export const rosterBuilderSlotRecipe = defineSlotRecipe({
     className: "east-roster-builder",
     slots: [...moveGhostSlots, "root", "main", "scroll", "grid", "row", "gutter", "headerGutter", "head", "shiftHead", "shiftHeading", "shiftLabel", "shiftMeta", "time", ...scheduleGroupSlots,
         "rowHead", "eyebrow", "title", "detail", "requirement", "coverageHead", "metric", "coverageBar", "coverageSegment", "coverageTick", "coverageLine", "coverageName", "coverageFigures", "skillLine", "skillCode",
-        "cell", "cellHead", "chips", "assignment", "assignmentName", "badge", "flag", "activity", "fit", "grip", "chipAction", "dropStrip", "landing", "openPosition", "proposal", "proposalMark", "proposalName", "proposalReason", "proposalAction",
+        "cell", "cellHead", "chips", "assignment", "assignmentName", "badge", "flag", "activity", "fit", "grip", "chipAction", "source", "dropStrip", "landing", "openPosition", "proposal", "proposalMark", "proposalName", "proposalReason", "proposalAction",
         "weekCell", "weekValue", "weekFill", "weekFillValue", "issueDot", "delta", "peopleHead", "peopleCell", "agenda", "agendaGroup", "agendaHead", "card", "cardHead", "cardTitle", "actions", ...schedulePaneSlots, "section", "status",
         "legendSwatch", "toolbarRange", "rangeTitle", "toolbarText", "error", "empty", ...schedulePickerSlots, "summary", "stat", "statValue", "statLabel", "issue", "issueTitle", "issueDetail", "issueActions",
         "readLine", "heldSlot", "widestSlot", "unreadValue",
@@ -158,6 +178,10 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             "&[data-tone=warning]": { borderColor: "fg.warning" }, "&[data-tone=danger]": { borderColor: "fg.danger", background: "bg.danger.subtle" },
             "&[data-removed]": { textDecoration: "line-through", background: "bg.warning.subtle", color: "fg.subtle" }, "&[data-dragging]": { opacity: 0.4 },
             "&:hover [data-roster-grip], &:focus-within [data-roster-grip]": { opacity: 0.45 }, "&:hover [data-roster-chip-action], &:focus-within [data-roster-chip-action]": { opacity: 1 },
+            // Refused an edit, while its reason stands beside it (east-workspace#2079).
+            ...refusedEdit,
+            // Beside its source's tag its name starts from its own width, so the tag gives way before the name does.
+            "&:has(> [data-roster-source]) > [data-roster-assignment-name]": { flexBasis: "auto" },
             // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
             "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         assignmentName: { textStyle: "body.sm", lineHeight: CARD_NAME_LINE, fontWeight: "medium", flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
@@ -170,6 +194,8 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         fit: { textStyle: "mono.xs", fontSize: "label.xs", color: "fg.subtle", whiteSpace: "nowrap" },
         grip: { display: "inline-flex", opacity: 0, flexShrink: 0, cursor: "grab", ...fontAwesomeSize("8px"), width: "7px" },
         chipAction: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: 0, color: "fg.subtle", ...fontAwesomeSize("9px"), width: "16px", height: "20px", _hover: { color: "fg" }, _focusVisible: { opacity: 1 }, _hoverNone: { opacity: 1 } },
+        // A loaded duty's source's tag, in the place of its remove button: up to 45% of its chip or its tile.
+        source: { ...sourceTagBox("15px", "5px", "45%"), "[data-roster-tile] &": { "--source-gap": "6px" }, "[data-density=compact] [data-roster-tile] &": { "--source-gap": "4px" } },
         dropStrip: { textStyle: "mono.xs", minHeight: "28px", color: "fg.subtle", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "4px 2px", marginTop: "4px", borderTop: "1px dashed", borderColor: "border.subtle" },
         landing: { textStyle: "mono.xs", minHeight: "26px", padding: "4px 8px", border: "1px dashed", borderColor: "brand.solid", borderRadius: "3px", color: "brand.fg", overflowWrap: "anywhere", "&[data-tone=warning]": { color: "fg.warning", borderColor: "fg.warning", background: "bg.warning.subtle" }, "&[data-tone=danger]": { color: "fg.danger", borderColor: "fg.danger", background: "bg.danger.subtle" } },
         openPosition: { textStyle: "mono.xs", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", border: "1px dashed", borderColor: "fg.warning", padding: "4px 6px", borderRadius: "3px", color: "fg.warning" },
@@ -194,7 +220,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         // The phone's cards: the shared part the Calendar and the Allocation take too, a day's heading the Calendar's.
         agenda: scheduleAgenda, agendaGroup: scheduleAgendaGroup, agendaHead: scheduleAgendaHead, cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, actions: scheduleCardActions,
         // Retained while a narrowing is read (#1398, CL5): a card's words in the third ink, its own edge kept.
-        card: { ...scheduleCard, "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
+        card: { ...scheduleCard, ...refusedEdit, "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         section: { ...INSPECTOR_SECTION, gap: "12px" },
         status: INSPECTOR_STATUS,
         // A coverage mark in the footer's legend, before its words on every builder's rail (`builderFooter`).
@@ -251,9 +277,9 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             "[data-roster-stale] &": retainedColumn },
         // A tile a duty: its fill the shift's token, its words in the ink the shade takes; neutral on the panel without one. It
         // fills its day, a removed one too, and its action — remove, or a removed one's restore — stands at its end, never
-        // beside its words (ruled 11 Nov 2026).
+        // beside its words (ruled 11 Nov 2026), as a loaded one's source's tag does in its place.
         tile: { display: "flex", alignItems: "center", gap: "6px", flex: "1 1 0", minWidth: 0, height: "24px", padding: "0 6px", borderRadius: "3px", cursor: "pointer",
-            "& > [data-roster-chip-action]": { marginInlineStart: "auto" },
+            "& > [data-roster-chip-action]": { marginInlineStart: "auto" }, "& > :has(+ [data-roster-source])": { marginInlineEnd: "auto" },
             borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", background: "var(--roster-fill, {colors.bg.panel})", color: "var(--roster-ink, {colors.fg})",
             "[data-density=compact] &": { height: "20px", padding: "0 4px", gap: "4px" },
             "&[data-added], &[data-moved]": { borderStyle: "dashed", borderColor: "brand.solid" },
@@ -269,6 +295,9 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
             "&[data-drafted]:is([data-conflict], [data-bounds]):not([data-added]):not([data-moved])": { boxShadow: `inset 0 0 0 1.5px {colors.brand.solid}, ${CONFLICT_RING}` },
             "&[data-selected]:is([data-conflict], [data-bounds])": { outlineOffset: "1px" },
             "&:hover [data-roster-chip-action], &:focus-within [data-roster-chip-action]": { opacity: 1 },
+            // Refused an edit, while its reason stands beside it (east-workspace#2079): over every ring of its own, a drafted
+            // tile's too, whose rule names five states.
+            ...refusedEdit, "&&&[data-edit-refused][data-edit-refused]": { boxShadow: refusedEdit["&[data-edit-refused][data-edit-refused]"].boxShadow },
             "[data-roster-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         tileLabel: { textStyle: "body.sm", lineHeight: DAY_WORDS_LINE, fontWeight: "medium", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         tileMeta: { textStyle: "mono.xs", lineHeight: DAY_WORDS_LINE, whiteSpace: "nowrap", flexShrink: 0, opacity: 0.85, "&[data-own]": { fontWeight: "semibold", opacity: 1 },

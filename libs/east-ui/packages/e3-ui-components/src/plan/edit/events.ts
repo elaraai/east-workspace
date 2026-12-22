@@ -3,9 +3,11 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { useMemo } from "react";
-import type { ValueTypeOf } from "@elaraai/east";
+import { StringType, equalFor, type ValueTypeOf } from "@elaraai/east";
+import { refuseEdit } from "@elaraai/east-ui-components/internal";
 import type { PlanPayloadType } from "@elaraai/e3-ui/internal";
 import { LOCK_TEXT } from "../../shared/lock.js";
+import { refuseRow } from "../../shared/refuse-row.js";
 import { parseEventRef } from "../../shared/schedule/event-ref.js";
 import { useScheduleEditing, type ScheduleChange, type ScheduleEditing, type ScheduleEditingArgs, type ScheduleRead } from "../../shared/schedule/editing.js";
 export type {
@@ -15,6 +17,7 @@ export type {
 } from "../../shared/schedule/editing.js";
 type Kind = ValueTypeOf<typeof PlanPayloadType>["events"][number];
 type Item = Extract<ReturnType<Kind["planEvent"]>, { type: "some" }>["value"]["item"];
+const stringEqual = equalFor(StringType);
 /** The Plan's projected event and its full record row. */
 export type PlanEventReadValue = ScheduleRead<Item>;
 /** Shared editing, with the Plan's richer event projection. */
@@ -87,4 +90,32 @@ export function removePlanEvents(keys: readonly string[], editing: PlanEventEdit
     }
     if (changes.length === 0) return undefined;
     return editing.record(changes, "remove", label ?? `Delete ${changes.length} ${changes.length === 1 ? "event" : "events"}`) ? stayed : undefined;
+}
+
+/** The attributes an element names its event by. */
+const ELEMENT_ATTRIBUTES = ["data-run", "data-chip", "data-event", "data-mark"] as const;
+
+/**
+ * Refuses a removal at the event, where every event it was asked of is locked (east-workspace#2079): at the first of
+ * them, which says why — a tile its cell folds, at the `+n` that holds it. A selection only some of which is locked
+ * loses the others ({@link removePlanEvents}), and is refused at none.
+ *
+ * @param root - What the canvas is drawn in
+ * @param keys - The selected elements' printed event references
+ * @param editing - The shared event sessions, when the canvas is ready
+ * @param worded - Says a lock's reason in the canvas's words
+ * @returns Whether it was refused: every event of it locked
+ */
+export function refusePlanRemoval(root: Element, keys: readonly string[], editing: PlanEventEditing | undefined, worded: (reason: string) => string): boolean {
+    const locks = keys.map((key) => {
+        const ref = parseEventRef(key);
+        return ref.success ? planEventLocked(editing, ref.value.kind, ref.value.key) : undefined;
+    });
+    const [key, lock] = [keys[0], locks[0]];
+    if (key === undefined || lock === undefined || locks.includes(undefined)) return false;
+    const folded = [...root.querySelectorAll("[data-event][data-folded]")].find((tile) => stringEqual(tile.getAttribute("data-event") ?? "", key));
+    const holds = folded?.parentElement?.querySelector("[data-tile-more]");
+    if (holds !== null && holds !== undefined) refuseEdit(holds, worded(lock));
+    else refuseRow(root, ELEMENT_ATTRIBUTES, key, worded(lock));
+    return true;
 }

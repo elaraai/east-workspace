@@ -7,17 +7,22 @@
  * The lock on a Schematic's items (east-workspace#2063), over a composite
  * record of racks on e3 itself: a rack loads write says why it is locked as
  * the pointer rests on it, stays selectable, and takes no gesture — its form,
- * a Move, a Delete — each saying why.
+ * a Move, a Delete — each saying why. At rest its card says which source it
+ * came from, by its tag, and a Move or a Delete of it says why at the card
+ * (east-workspace#2079), the keyboard left where it was; one only the app's
+ * own rule locks has no tag. Read only, a loaded item says which source it came
+ * from still, and refuses nothing.
  */
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { DictType, East, FloatType, StringType, StructType, variant, type ValueTypeOf } from "@elaraai/east";
+import { DictType, East, FloatType, StringType, StructType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { clearRefusedEdit } from "@elaraai/east-ui-components/internal";
 import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Record, Schematic } from "@elaraai/e3-ui/internal";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
-import { LEFT_ONE, LOADED_REASON, heldLocked, type Whose } from "../shared/lock.test-utils.js";
+import { LEFT_ONE, LOADED, LOADED_REASON, heldLocked, refusedAt, type Whose } from "../shared/lock.test-utils.js";
 import { at, cameraOf, layOutCanvas } from "./schematic.test-utils.js";
 import "./index.js";
 
@@ -34,11 +39,24 @@ const racks = e3.recordComposite("schematic_lock_racks", Rack, {
 const h = e3Harness({ "schematic/lock": { feed, racks } }, { main: "data-schematic-canvas" });
 const canvasLayout = layOutCanvas();
 
-const surface: Example = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+const surfaceOf = (readOnly: boolean): Example => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const rows = $.let(Record.bind(racks));
     return Schematic({
-        id: "lock", extent: { width: 16, height: 8 }, inspector: true,
+        id: "lock", extent: { width: 16, height: 8 }, inspector: true, readOnly,
         items: { racks: Schematic.items(rows, { name: "Rack", icon: "server", x: "x", y: "y", label: "name" }) },
+    });
+}))) });
+const surface = surfaceOf(false);
+
+/** Its own rack locked by the app's own rule. */
+const ruled: Example = { fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+    const rows = $.let(Record.bind(racks));
+    return Schematic({
+        id: "lock-ruled", extent: { width: 16, height: 8 }, inspector: true,
+        items: { racks: Schematic.items(rows, {
+            name: "Rack", icon: "server", x: "x", y: "y", label: "name",
+            locked: (row) => East.equal(row.note, PLACE.own.note).ifElse((_$2) => some("Being checked"), (_$2) => none),
+        }) },
     });
 }))) };
 
@@ -59,6 +77,9 @@ async function carry(c: HTMLElement, whose: Whose, by: number, shiftKey = false)
     await settle();
 }
 
+// A refusal stands over the page: none is left for the next test.
+afterEach(() => { clearRefusedEdit(); });
+
 describe("a Schematic's items of a source loads write", () => {
     test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
         const { container: c } = await h.mount(surface, { storageKey: "schematic-lock" });
@@ -69,7 +90,7 @@ describe("a Schematic's items of a source loads write", () => {
         const select = async (whose: Whose) => { await tool(c, "Select"); await carry(c, whose, 0); };
         const said = () => slot(c, "footer").textContent ?? "";
         await heldLocked({
-            container: c, mark: (whose) => rack(c, whose), attribute: "data-row-locked",
+            container: c, mark: (whose) => rack(c, whose), attribute: "data-row-locked", atRow: ["move", "delete"],
             gestures: {
                 edit: async (whose) => {
                     await select(whose);
@@ -91,6 +112,53 @@ describe("a Schematic's items of a source loads write", () => {
                 },
             },
         });
+    });
+
+    test("a Move of one holds the view as it holds the rack, so its reason stands beside it", async () => {
+        const { container: c } = await h.mount(surface, { storageKey: "schematic-lock-held" });
+        await settle();
+        await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
+        await tool(c, "Move");
+        const was = cameraOf(c);
+        await carry(c, "loaded", 1);
+        expect([refusedAt(rack(c, "loaded")), cameraOf(c)]).toEqual([LOADED_REASON, was]);
+        // A zoom moves the rack from under its reason, which goes; the rack keeps its mark at rest.
+        await act(async () => { fireEvent.wheel(canvasOf(c), { deltaY: -100, clientX: 10, clientY: 10 }); });
+        expect([refusedAt(rack(c, "loaded")), rack(c, "loaded").hasAttribute("data-edit-refused")]).toEqual([undefined, false]);
+    });
+
+    test("a refused Delete of one leaves it selected, and the keyboard where it was", async () => {
+        const { container: c } = await h.mount(surface, { storageKey: "schematic-lock-keyboard" });
+        await settle();
+        await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
+        await tool(c, "Select");
+        await carry(c, "loaded", 0);
+        await act(async () => { canvasOf(c).focus(); fireEvent.keyDown(canvasOf(c), { key: "Delete" }); });
+        await settle();
+        expect([refusedAt(rack(c, "loaded")), rack(c, "loaded").hasAttribute("data-selected"), document.activeElement === canvasOf(c)]).toEqual([LOADED_REASON, true, true]);
+    });
+
+    test("read only, one says which source it came from still, on its card and in its Details, and refuses nothing at it: no edit is made there", async () => {
+        const { container: c } = await h.mount(surfaceOf(true), { storageKey: "schematic-lock-read-only" });
+        await settle();
+        await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
+        const tag = (whose: Whose) => rack(c, whose).querySelector('[data-slot="sourceTag"]')?.textContent;
+        expect([tag("loaded"), rack(c, "loaded").title, tag("own"), rack(c, "own").title]).toEqual([LOADED, LOADED_REASON, undefined, ""]);
+        await carry(c, "loaded", 0);
+        expect(slot(c, "end").querySelector("[data-inspector-locked]")?.textContent).toContain(LOADED_REASON);
+        await act(async () => { canvasOf(c).focus(); fireEvent.keyDown(canvasOf(c), { key: "Delete" }); });
+        await carry(c, "loaded", 1);
+        expect(document.querySelector("[data-edit-refusal]")).toBeNull();
+        await carry(c, "own", 0);
+        expect(slot(c, "end").querySelector("[data-inspector-locked]")).toBeNull();
+    });
+
+    test("one only the app's own rule locks draws no tag", async () => {
+        const { container: c } = await h.mount(ruled, { storageKey: "schematic-lock-ruled" });
+        await settle();
+        await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
+        const tag = (whose: Whose) => rack(c, whose).querySelector('[data-slot="sourceTag"]')?.textContent;
+        expect([rack(c, "own").title, tag("own"), tag("loaded")]).toEqual(["Being checked", undefined, LOADED]);
     });
 
     test("a Delete of several says how many it left and why", async () => {

@@ -207,7 +207,7 @@ import { originOf, unmoved, usePlanCarry, type PlanMoveRequest } from "./edit/us
 import { PlanCarryAnnouncer } from "./edit/announce.js";
 import { PlanSelectableContext, elementKeyOf, elementKeys, holdsElement, selectableOf } from "./rows/element-select.js";
 import { rowEdits } from "./rows/element-lock.js";
-import { lockText } from "../shared/lock.js";
+import { lockText, useRecordLocks, type RowOrigin } from "../shared/lock.js";
 import { PlanBoundedContext, PlanConflictCellsContext, PlanConflictedContext, PlanDraftedContext } from "./rows/element-draft.js";
 import { PlanOptimisedContext, type PlanOptimisedMarks } from "./rows/element-optimise.js";
 import { entryRowsByKey, landingNameByKey, rowValueAt, type PlanCanvasInspect } from "./root/inspect.js";
@@ -1391,6 +1391,8 @@ export function usePlanCanvas({
     // root's `canDrop`, its answers kept while it is the same function.
     // A row loads write takes no drop (east-workspace#2063): the lock of its entry is asked first, in the canvas's words.
     const entryLock = editing.lock;
+    // Where a load wrote a row's entry from (east-workspace#2079), on a Plan read only too.
+    const entryOrigin = editing.origin;
     const rowLockText = useMemo(() => (entryLock === undefined ? undefined : (id: PlanRowId): string | undefined => {
         const reason = entryLock.of(id);
         return reason === undefined ? undefined : lockText(reason, words.m);
@@ -1967,7 +1969,11 @@ export function usePlanCanvas({
             const at = sourceEntries.get(key);
             return at === undefined || !editing.enabled ? NO_REFUSALS : sessionEntryRefusals(editing.session, at);
         },
-    }), [index, derived, scale, words, resource, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session]);
+        origin: (key) => {
+            const row = index.byKey.get(key);
+            return row === undefined ? undefined : entryOrigin(row.id);
+        },
+    }), [index, derived, scale, words, resource, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session, entryOrigin]);
     // Events selected from the frame (#1198) — the overlaps chip's pair, the
     // inspector's banner, a duplicate the inspector made (#1194): on the row
     // given, else the row that draws the first, which the controller brings
@@ -2637,13 +2643,31 @@ export function usePlanCanvas({
     useEffect(() => { if (typing === undefined) typingStore.close(); }, [typing, typingStore]);
     // What a row's elements and cells ask of its lock (east-workspace#2063): none of a row whose series edits nothing.
     const rowLock = useMemo(() => (entryLock === undefined ? undefined : (row: PlanRowValue): string | undefined => (rowEdits(row) ? entryLock.of(row.id) : undefined)), [entryLock]);
+    // Where a row's entry, and an event, came from, where a load wrote it (east-workspace#2079): what each is tagged with.
+    // An event's is read once, until a redeploy moves the sources loads write.
+    const rowOrigin = useCallback((row: PlanRowValue): RowOrigin | undefined => entryOrigin(row.id), [entryOrigin]);
+    const eventLocks = useRecordLocks(useMemo(() => kinds.map((kind) => kind.editing.sourceId), [kinds]));
+    const { origin: eventOriginOf } = eventEditing;
+    const eventOrigins = useMemo(() => {
+        const read = new Map<string, RowOrigin | undefined>();
+        return {
+            version: eventLocks,
+            of: (key: string): RowOrigin | undefined => {
+                if (!read.has(key)) {
+                    const ref = parseEventRef(key);
+                    read.set(key, ref.success ? eventOriginOf(ref.value.kind, ref.value.key) : undefined);
+                }
+                return read.get(key);
+            },
+        };
+    }, [eventOriginOf, eventLocks]);
     const editCtx = useMemo<PlanEditContextValue | null>(() => (scale !== undefined
         ? {
             store: editStore, surface: moveSurface, helpId, styles, words, scale,
-            dataMoves: rowDrop?.data === true, rowLock, eventMove: rowDrop?.events?.rowMove, typing,
+            dataMoves: rowDrop?.data === true, rowLock, rowOrigin, eventOrigin: eventOrigins.of, eventMove: rowDrop?.events?.rowMove, typing,
             connecting: rowDrop?.events?.connecting === true ? connecting?.kind.name : undefined,
         }
-        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, rowLock, typing, connecting]);
+        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, rowLock, rowOrigin, eventOrigins, typing, connecting]);
     /** Focus an element where it is now — else its row. */
     const focusElement = useCallback((rowKey: string, key: string) => {
         const bodyEl = focusBodyRef.current;

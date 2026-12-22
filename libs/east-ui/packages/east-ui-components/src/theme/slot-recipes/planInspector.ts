@@ -21,7 +21,7 @@
  * event overlaps — or per pair on the row — each a button that selects it.
  * Under it, an event's refusals holding Save (#1525): the `Banner` in its
  * warning tone; and that it is locked (#1541, U9): the `Banner` in its neutral
- * tone, under a lock.
+ * tone, a row a load wrote saying so too (east-workspace#2079).
  *
  * The parts it lays out as the Sheet's inspector does are the inspector's
  * shared parts (`inspector.ts`); this adds the Plan's own. Its words take the
@@ -85,9 +85,11 @@ export const planInspectorSlotRecipe = defineSlotRecipe({
             textStyle: "body.sm", color: "fg", margin: "0", minWidth: 0, overflowWrap: "anywhere",
             _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "2px" },
         },
-        /* Several events: each its kind's icon, its title and when it runs. */
+        /* Several events: each its kind's icon, its title and when it runs, and a loaded one's source's tag at its end
+         * (east-workspace#2079). */
         list: { ...INSPECTOR_SECTION, gap: "{spacing.2}", margin: "0", listStyle: "none" },
-        listItem: { display: "flex", alignItems: "flex-start", gap: "{spacing.2}", minWidth: 0, "& > svg": { marginTop: "3px", fontSize: "11px", color: "fg.muted" } },
+        listItem: { display: "flex", alignItems: "flex-start", gap: "{spacing.2}", minWidth: 0, "& > svg": { marginTop: "3px", fontSize: "11px", color: "fg.muted" },
+            "& > [data-slot=sourceTag]": { marginTop: "2px", maxWidth: "40%" } },
         listText: { flex: "1", minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" },
         listTitle: { textStyle: "body.sm", color: "fg", overflowWrap: "anywhere" },
         listWhen: { textStyle: "mono.xs", color: "fg.muted", textWrap: "balance" },
@@ -136,7 +138,7 @@ export const planInspectorSlotRecipe = defineSlotRecipe({
         },
         /* An event's refusals holding Save (#1525): their banner's section, padded as the overlaps banner's. */
         refusals: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}" },
-        /* That an event is locked (#1541, U9), or how many of several are: its banner's section, padded the same. */
+        /* That an event or a row is locked (#1541, U9), or how many of several are: its banner's section, padded the same. */
         locked: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}" },
         /* The inspector's "not counted" notice (#1039, #1818): its section padded 12px 16px, ruled off from the next. */
         notice: { ...INSPECTOR_SECTION, paddingY: "{spacing.3}", textStyle: "body.sm", color: "fg.muted", textWrap: "pretty" },

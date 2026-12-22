@@ -54,6 +54,7 @@ import { scheduleOptimiseSessions } from "../shared/func/optimise-sessions.js";
 import { optimiseSlice } from "../shared/func/optimise-slice.js";
 import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { periodLoading, periodLoadingLine, periodRead, retryPeriod } from "../shared/loading.js";
+import { refuseRow } from "../shared/refuse-row.js";
 import type { SchedulePoint } from "../shared/schedule/editing.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { useSourceHidden } from "../shared/schedule/hidden.js";
@@ -249,6 +250,12 @@ function RosterFrame(props: FrameProps) {
     const [find, setFind] = useState<RosterFind>();
     const [error, setError] = useState<string>();
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
+    // The duty a Delete was refused on, and why (east-workspace#2079): said at its chip, its tile or its card once the
+    // line that says it too is drawn, which moves the board down.
+    const [refusedAt, setRefusedAt] = useState<{ readonly id: string; readonly why: string }>();
+    useLayoutEffect(() => {
+        if (refusedAt !== undefined) refuseRow(main.current, ["data-roster-assignment", "data-roster-card"], refusedAt.id, refusedAt.why);
+    }, [refusedAt]);
     // The frame's panes, as the Roster's own controls open them: a selection's Details, the issues chip's Issues, a Find fix's People.
     const panes = useRef<BuilderFramePanes>(null);
     const narrow = useContainerBelow(main, NARROW_WIDTH);
@@ -761,11 +768,11 @@ function RosterFrame(props: FrameProps) {
             else if (event.key === "Escape" && (selection !== undefined || error !== undefined)) { takeKey(event); setSelection(undefined); setError(undefined); }
             else if ((event.key === "Delete" || event.key === "Backspace") && (selection?.type === "assignment" || selection?.type === "proposal") && commands.available) {
                 takeKey(event);
-                keepOnBoard(selection.type === "assignment" ? "assignment" : "proposal", selection.key);
-                // A locked duty stays, saying why.
+                // A locked duty stays, the keyboard on it, saying why over the board and at the duty.
                 const kept = selection.type === "assignment" ? commands.dutyLocked(selection.key) : undefined;
+                if (kept !== undefined) { setError(kept); setRefusedAt({ id: selection.key, why: kept }); return; }
+                keepOnBoard(selection.type === "assignment" ? "assignment" : "proposal", selection.key);
                 if (selection.type === "assignment") commands.remove(selection.key); else commands.reject(selection.key);
-                if (kept !== undefined) setError(kept);
             }
         }} rootProps={CLICK_FOCUS} banners={<>
             {optimiseParts.banner}

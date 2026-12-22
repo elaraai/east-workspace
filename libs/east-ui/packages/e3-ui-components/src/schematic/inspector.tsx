@@ -282,6 +282,8 @@ export interface SchematicInspectorProps {
     readonly reveal: (id: string | undefined, leg?: NetLeg) => void;
     /** Says why an edit was refused, in the footer; `undefined` clears it. */
     readonly refuse: (words: string | undefined) => void;
+    /** Says at an item's card, by its id, why its lock refused an edit made on it, in the Schematic's words (east-workspace#2079). */
+    readonly refuseAt: (id: string, words: string) => void;
     /** Says why an edit records nothing, its new row's key refused (#1549), in the footer, and hands back the words. */
     readonly keyRefused: (refusal: SchematicKeyRefusal) => string;
     /** Selects an entity alone, by its id, once the drawing draws it, the camera where it is: an item under the key typed for it (#1549). */
@@ -308,6 +310,8 @@ export interface SchematicInspectorProps {
     readonly place: (id: string) => void;
     /** Whether an entity row is locked against writes, resolving bytes across windows, held rows, backlog, and selection. */
     readonly locked?: ((ref: SchematicRef, bytes?: Uint8Array) => string | undefined) | undefined;
+    /** Why a row of a kind's record, or its details', is locked for its source, read only too (`../shared/lock.ts`); `undefined` for one no load wrote. */
+    readonly sourceLocked: (record: string, key: string) => string | undefined;
 }
 
 /** Each view's props: the inspector's, and the recipe's styles. */
@@ -513,10 +517,11 @@ function refusalWords(refusal: EditRefusal, words: SchematicWords): string {
 /**
  * The edits a view records: each one step, a recorded one clearing the
  * footer's refusal — refused, why, where the Schematic says (`false` where
- * nothing does) — and Delete, as the canvas's Del, refused in its words.
+ * nothing does) — and Delete, as the canvas's Del, refused in its words, at
+ * the locked item's card too with nothing else to delete.
  */
 function useCommit(props: SchematicInspectorProps) {
-    const { editing, refuse, value, drawn, words, locked } = props;
+    const { editing, refuse, refuseAt, value, drawn, words, locked } = props;
     const commit = useCallback((edits: readonly SchematicEdit[], origin: Origin, label: string): boolean | string => {
         if (edits.length === 0) return false;
         const recorded = editing.record(edits, origin, label);
@@ -524,19 +529,27 @@ function useCommit(props: SchematicInspectorProps) {
         return recorded;
     }, [editing, refuse]);
     const remove = useCallback((selection: DeleteSelection, label: string): boolean => {
-        const result = deleteEdits(editKinds(value), drawn, selection, (ref) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key)));
+        const lockOf = (ref: SchematicRef) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key));
+        const result = deleteEdits(editKinds(value), drawn, selection, lockOf);
         if ("refusal" in result) {
             refuse(refusalWords(result.refusal, words));
             return false;
         }
         if (result.edits.length === 0) {
             refuse(lockRefusedText(result.left, words.m, words.number));
+            for (const id of selection.items) {
+                const ref = refOfId(id);
+                const reason = ref === undefined ? undefined : lockOf(ref);
+                if (reason === undefined) continue;
+                refuseAt(id, lockText(reason, words.m));
+                break;
+            }
             return false;
         }
         if (commit(result.edits, "remove", label) !== true) return false;
         if (result.left.length > 0) refuse(lockLeftText(result.left, words.m, words.number));
         return true;
-    }, [value, drawn, editing, locked, words, refuse, commit]);
+    }, [value, drawn, editing, locked, words, refuse, refuseAt, commit]);
     return { commit, remove };
 }
 
@@ -664,7 +677,8 @@ function useSide(props: ViewProps, ref: SchematicRef, name: string, side: Record
         : state.bytes === undefined
             ? editing.schedule.externalLock(record, ref.key)
             : editing.schedule.locked(record, ref.key, state.bytes);
-    const shownLockedReason = state.reading ? editing.schedule.externalLock(record, ref.key) : lockedReason;
+    // Read only, no session holds the row: its source says it still.
+    const shownLockedReason = (state.reading ? undefined : lockedReason) ?? props.sourceLocked(record, ref.key);
     const writes = side !== undefined && side.editable && !value.readOnly && lockedReason === undefined;
     const available = writes && editing.available(record);
     const { commit } = useCommit(props);
@@ -952,7 +966,7 @@ function ConnectTo(props: ViewProps & { readonly item: DrawnItem }) {
 function UnplacedView(props: ViewProps & { readonly item: SchematicUnplaced; readonly kind: SchematicValue["items"][number] }) {
     const { item, kind, styles, words, value, editing, place } = props;
     const m = words.m;
-    const lockedReason = props.locked !== undefined ? props.locked(item.ref) : editing.schedule.locked(kind.key, item.ref.key);
+    const lockedReason = (props.locked !== undefined ? props.locked(item.ref) : editing.schedule.locked(kind.key, item.ref.key)) ?? props.sourceLocked(kind.key, item.ref.key);
     const writes = kind.editable && !value.readOnly && lockedReason === undefined;
     const actions = !writes ? undefined : <Action action="place" words={words} onClick={() => place(item.id)} />;
     return (
@@ -1153,7 +1167,8 @@ function LegView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
     const { remove } = useCommit(props);
     const netRow = rowsOf(props.rows, net.ref).row;
     const netBytes = netRow.state === "held" ? netRow.row : undefined;
-    const lockedReason = props.locked !== undefined ? props.locked(net.ref, netBytes) : props.editing.schedule.locked(kind.key, net.ref.key, netBytes);
+    const lockedReason = (props.locked !== undefined ? props.locked(net.ref, netBytes) : props.editing.schedule.locked(kind.key, net.ref.key, netBytes))
+        ?? props.sourceLocked(kind.key, net.ref.key);
     const writes = kind.editable && !value.readOnly && lockedReason === undefined;
     const available = writes && props.editing.available(kind.key);
     const actions = !writes ? undefined : (

@@ -4,8 +4,9 @@
  */
 
 /**
- * An item's card on the Schematic's canvas (#1387): its icon, its label and
- * its status's dot, its second line, its bar and its figure — while its
+ * An item's card on the Schematic's canvas (#1387): its icon, its label, its
+ * source's tag — an item's a load wrote, where the card has room for it
+ * (east-workspace#2079) — and its status's dot, its second line, its bar and its figure — while its
  * details row is read, a placeholder in each of their places (#1398) — placed
  * through the card layer's camera properties, so a camera move moves it with
  * no render. It renders again only as its item or how it stands moves —
@@ -27,6 +28,8 @@ import { PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { cardTranslateCss, cardWidthCss } from "./camera";
 import { statusUnread, type DrawnItem } from "./drawn";
 import { itemTint, tintAttributes } from "./tints";
+import type { RowOrigin } from "../../shared/lock.js";
+import { SourceTag } from "../../shared/source-tag.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 
 library.add(fas);
@@ -69,6 +72,11 @@ export interface SchematicCardProps {
     readonly locked: boolean;
     /** Why its row is locked against writes, as its hover says it: selected and opened as any, and moved by none; `undefined` where it takes edits. */
     readonly rowLock: string | undefined;
+    /**
+     * Where its row came from, if a load wrote it (`../../shared/lock.ts`: one object a source), while its card has room
+     * for its tag (`model.ts`' `taggedCards`): what the tag says; `undefined` draws none.
+     */
+    readonly origin: RowOrigin | undefined;
     /** Its layer's opacity, where its layer dims it. */
     readonly layerOpacity: number | undefined;
     /** Its opacity while it draws as the narrowing's context (#1392); `undefined` while it draws as itself. */
@@ -88,7 +96,7 @@ export interface SchematicCardProps {
  * the canvas resolves a tap on it as it lets go.
  */
 export const SchematicCard = memo(function SchematicCard({
-    item, styles, observe, selected, conflict, bounds, locked, rowLock, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
+    item, styles, observe, selected, conflict, bounds, locked, rowLock, origin, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
 }: SchematicCardProps) {
     const sublabel = getSomeorUndefined(item.sublabel);
     const icon = getSomeorUndefined(item.icon);
@@ -129,6 +137,7 @@ export const SchematicCard = memo(function SchematicCard({
                     <Box as="span" css={styles.itemIcon}><FontAwesomeIcon icon={iconDef} /></Box>
                 )}
                 <Box as="span" css={styles.itemLabel} data-card-label="">{item.label}</Box>
+                <SourceTag origin={origin} says={rowLock} size="item" />
                 {/* Its colour: its colour token, else its tone, else its status's — its markers' on the canvas (D14, SC26);
                     its status unread, the dot's place a placeholder. */}
                 {statusUnread(item)

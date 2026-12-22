@@ -12,7 +12,8 @@
  * Details shows what the ring and the range select:
  *
  * - **one row or line** (SB47): its number and id, a Pending or New chip,
- *   the lock of a row owned upstream, its issues, every field of its type
+ *   the lock of a row owned upstream, why a locked one takes no edit
+ *   (east-workspace#2079), its issues, every field of its type
  *   through `FieldForm` (the payload's form: a column's kind its field's
  *   editor, a field with no column by its type — and each member of a column
  *   from data a line of its own, its cell, #1561), its sub rows read only, then
@@ -86,7 +87,6 @@ import {
 } from "@elaraai/east-ui-components";
 import { DockWhole, FrameDrawer, optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
-import { lockText } from "../../shared/lock.js";
 import { useSheetInspect, type SheetCellEditorAt, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget, type SheetInspectWrite, type SheetSelected } from "../index.js";
 import { formatTime, splitTimeToken, todayUtc, withTime } from "../parse/date.js";
 import { NULL_CELL, cellText, indexRegisters, takesClear, type SheetColumnMeta } from "../model.js";
@@ -103,7 +103,7 @@ import { namesMember } from "../Rows.js";
 import { SetTagsEditor } from "./set-tags.js";
 import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
 import type { LinkEditCtx } from "../sheet-types.js";
-import { DetailsHead, DetailsIssues, draftChip } from "./details-head.js";
+import { DetailsHead, DetailsIssues, DetailsLock, draftChip } from "./details-head.js";
 import type { SheetValue } from "./index.js";
 
 /**
@@ -914,7 +914,6 @@ function TargetView(props: TargetProps) {
     const subRows = target.subRows;
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     // A sheet that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
     const writes = !(getSomeorUndefined(value.sheet.readOnly) ?? false) && value.sheet.editing.onApply.type === "some";
     // In a phone's drawer (SH12): its head, each field a section of its own at touch size, and its gestures at 44.
@@ -925,12 +924,13 @@ function TargetView(props: TargetProps) {
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind}>
             <DetailsHead styles={styles} phone={false} what={whatOf(target, words, noun)} name={ownId !== undefined ? ownId as string : target.entry}
-                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes}
+                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes}
                 marks={band && target.group !== undefined && (
                     <Box as="span" css={styles.lock} data-inspector-lines="">
                         {m.inspectorSection({ section: "lines", n: target.group.lines, count: words.number(target.group.lines) })}
                     </Box>
                 )} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
@@ -992,7 +992,7 @@ interface PhoneTargetProps extends TargetProps {
  * One row, line or band in a phone's drawer (`Mobile Sheet Spec.md` SH12, the
  * designer's `WorkOrdersPhone`): its head — the eyebrow naming its line, its
  * action's name and its entry, then its title (the action column's, else its
- * id) and a draft's chip — its issues, each field it edits a section of its
+ * id) and a draft's chip — why it takes no edit, where it is locked, its issues, each field it edits a section of its
  * own (its label over its name, then its control: a number's stepper and a
  * time's field as the cell editor draws them, an action's state and cases, and
  * every other kind its form's own input at touch size), its sub rows, and its
@@ -1045,11 +1045,11 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     }, [specs]);
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-phone="">
             <DetailsHead styles={styles} phone what={eyebrow} name={title ?? id} chip={draftChip(isNew, target.presentation.pending, words)}
-                owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes} />
+                owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box data-inspector-fields="phone">
                 {sections.map((section) => {

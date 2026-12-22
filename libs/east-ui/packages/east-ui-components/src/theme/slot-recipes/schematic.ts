@@ -8,7 +8,7 @@
  * `Schematic Builder Spec.md` §6, "The canvas's theme and styles"): the root
  * the frame fills; the canvas filling main, the layer of the area its reads
  * have not drawn yet (#1398) under its metric grid, its paint layer and its
- * card layer; the item cards (icon · label · status dot · meter · metric),
+ * card layer; the item cards (icon · label · source tag · status dot · meter · metric),
  * each role its details give a placeholder's host while they are read
  * (`data-pending`), and the card a drop lands on (#1390); the zoom and marquee boxes; a refused connection's caption, the
  * shared drag caption placed on the canvas (#1388); the scale bar and the minimap, which
@@ -38,6 +38,7 @@ import { defineSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { coarseHitArea } from "../../style/hit-area.js";
 import { CONFLICT_RING, conflictRing } from "../conflict-ring.js";
 import { fontAwesomeSize } from "../icon-size.js";
+import { refusedEdit } from "../refused-mark.js";
 import { semanticTokens } from "../semantic-tokens.js";
 import { linkRibbons } from "./links/ribbons.js";
 import { schedulePaneBase } from "./schedule-pane.js";
@@ -349,11 +350,16 @@ export const schematicSlotRecipe = defineSlotRecipe({
             /* Kept while what the canvas draws stands in for a new narrowing (#1398): its words in the third ink, as a
              * kept row's are — its edge, its dot and its bar its own. */
             "[data-schematic-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
+            /* A Move or a Delete its lock refused was made on it (east-workspace#2079): the shared refusal's edge and wash,
+             * last, over every other edge and ring. */
+            ...refusedEdit,
         },
         itemHead: {
             display: "flex",
             alignItems: "center",
             gap: "{spacing.1}",
+            /* A loaded item's source tag (east-workspace#2079): no wider than the canvas reckons its room by. */
+            "& > [data-slot=sourceTag]": { maxWidth: "var(--schematic-tag-max)" },
         },
         itemIcon: {
             color: "fg.muted",

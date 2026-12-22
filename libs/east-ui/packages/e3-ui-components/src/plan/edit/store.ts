@@ -24,6 +24,7 @@
 
 import { createContext, useContext } from "react";
 import { StringType, equalFor } from "@elaraai/east";
+import type { RowOrigin } from "../../shared/lock.js";
 import type { CarrySteps, MoveMode, Span } from "../../shared/time/drag.js";
 import { equalInstants, type PlanInstantValue } from "../instant.js";
 import type { PlanRowValue } from "../model.js";
@@ -348,6 +349,14 @@ export interface PlanEditContextValue {
      * edits, and for one whose series edits nothing. A new function as a redeploy moves the lock.
      */
     rowLock: ((row: PlanRowValue) => string | undefined) | undefined;
+    /**
+     * Where a row of `data`'s came from, where a load wrote its entry (east-workspace#2079): what its tag names, whether
+     * or not its series edits anything, and on a Plan read only too. A new function as a redeploy moves the sources loads
+     * write.
+     */
+    rowOrigin: (row: PlanRowValue) => RowOrigin | undefined;
+    /** Where an event came from, where a load wrote it, by its element's key: an event kind's, which its own record locks. */
+    eventOrigin: (key: string) => RowOrigin | undefined;
     /**
      * Typing a number into a table cell (#1436, #1438) — `undefined` while
      * `data`'s rows take no gesture: no session, or one that takes none now.

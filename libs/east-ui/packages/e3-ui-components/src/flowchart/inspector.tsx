@@ -227,6 +227,8 @@ export interface FlowchartInspectorProps {
      * @param field - The field the issue names, by its form's key; none for an issue naming none
      */
     readonly ask: (sort: FlowchartSort, key: string, field: option<string>) => void;
+    /** Why a row the Flowchart draws is locked, read only too (`../shared/lock.ts`); `undefined` for one that is not. */
+    readonly locked: (sort: FlowchartSort, key: string) => string | undefined;
     /** Each record's last save, and who made it. */
     readonly saves: FlowchartLastSaves;
     /** The details: the reads a state's or a transition's Details shows after its head. */
@@ -531,7 +533,8 @@ function useSide(props: ViewProps, sort: FlowchartSort, key: string, what: strin
     const kind = kindOf(value, sort);
     const rows: ReadonlyMap<string, { readonly row: Uint8Array }> | undefined = held[sort];
     const state = useRowState(editing, sort, kind, key, rows?.get(key)?.row);
-    const lockedReason = editing.schedule.locked(sort, key, state.bytes);
+    // A kind the Flowchart edits asks its session, whose drafts it reads; one it doesn't has none, and says it still.
+    const lockedReason = editing.editable(sort) ? editing.schedule.locked(sort, key, state.bytes) : props.locked(sort, key);
     const writes = kind !== undefined && editing.editable(sort) && lockedReason === undefined;
     const available = writes && editing.available(sort);
     const [refused, bump] = useRefused();

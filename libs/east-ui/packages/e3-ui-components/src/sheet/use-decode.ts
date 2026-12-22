@@ -322,6 +322,8 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     const solutionSource = getSomeorUndefined(value.editing.solutionSource);
     const editingKeyType = getSomeorUndefined(value.editing.keyType);
     const hasRowKey = value.editing.rowKey.type === "some";
+    // The record the rows are of, as the editing names it: what a loaded row's tag is read by (east-workspace#2079).
+    const sourceId = value.editing.sourceId;
     const defaultKeys = useMemo(() => {
         if (hasRowKey || solutionSource === undefined || editingKeyType === undefined || editingKeyType.type !== "Variant") {
             return MADE_UP;
@@ -413,7 +415,7 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
         driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, holds, hostGrid, hostLayout,
         inflight, keyOrder, keyed, lensWanted, loose, makeKey, minWidth, noun, numberPx, pagedColumns,
         pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, recordRows, registers, rowNumbers,
-        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setSeenPx, setViewPx, setViewport, setViewsState, showColumns, showDay, size, slotPx, subRowPx,
+        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setSeenPx, setViewPx, setViewport, setViewsState, showColumns, showDay, size, slotPx, sourceId, subRowPx,
         suggestMemo, titleMeta, today, triggers, viewPx, viewport, words, ...named,
     };
 }

@@ -138,16 +138,18 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
     }, [rowAt]);
     /** A date column's level for a row (#844). */
     const levelAt = useCallback((r: number, meta: SheetColumnMeta) => (meta.kind === "date" && meta.level !== undefined ? meta.level(cellsAt(r)) : undefined), [cellsAt]);
+    /** Why the row at a place is locked — by its own lock, else its group's, a blank line's too; `undefined` where neither is. */
+    const rowLockAt = useCallback((r: number): string | undefined => {
+        const it = rowAt(r);
+        const own = it?.kind === "real" || it?.kind === "group" ? rowLockReason(it.row) : undefined;
+        return own ?? (it?.kind === "real" || it?.kind === "blank" ? rowLockReason(it.group?.row) : undefined);
+    }, [rowAt]);
     /** Whether the cell at a row and column takes an edit (#1560): the one check every gesture asks, so none misses a lock. */
     const writableAt = useCallback((r: number, c: number): boolean => {
-        const it = rowAt(r);
-        if (it !== undefined) {
-            if ((it.kind === "real" || it.kind === "group") && rowLockReason(it.row) !== undefined) return false;
-            if ((it.kind === "real" || it.kind === "blank") && it.group !== undefined && rowLockReason(it.group.row) !== undefined) return false;
-        }
+        if (rowLockAt(r) !== undefined) return false;
         const meta = metaAt(r, c);
         return meta !== undefined && cellWritable(meta, cellsAt(r));
-    }, [rowAt, metaAt, cellsAt]);
+    }, [rowLockAt, metaAt, cellsAt]);
     /** The register member a cell holds the key of (#1536) — the one its label shows for, as the cell draws it. */
     const memberAt = useCallback((r: number, c: number): SheetRegisterMemberValue | undefined => {
         const meta = metaAt(r, c);
@@ -438,7 +440,7 @@ export function useSheetBody(sheetDecode: SheetDecode, sheetSession: SheetSessio
     return {
         allowedFor, blankLineRowOf, body, candidateCtxFor, cellAt, colCount, endPosition, entryTokenOf, heldBatchOf, heldContextOf, idAt, lensEnds,
         lensLayout, levelAt, linkCellCtx, linkColumns, linkCtxFor, linkVocabularies, memberAt, memberships, metaAt, parseCtxFor,
-        rowAt, rowCount, rowOf, rowSpace, wireBatchesFor, wireContextAt, wireContextFor, wireContextOf, writableAt,
+        rowAt, rowCount, rowLockAt, rowOf, rowSpace, wireBatchesFor, wireContextAt, wireContextFor, wireContextOf, writableAt,
     };
 }
 

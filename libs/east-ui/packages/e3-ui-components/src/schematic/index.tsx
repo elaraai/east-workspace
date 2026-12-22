@@ -175,6 +175,8 @@ import { kindKeys as keysOfType } from "../shared/schedule/kind-keys.js";
 import { rowCodec } from "../shared/schedule/records.js";
 import { sourceUnheld } from "../shared/schedule/unheld.js";
 import { sourcePart, type KeyVisibilityWords, type SourcesChrome } from "../shared/schedule/visibility.js";
+import { rowOrigin, sourceLock, useRecordLocks, type LockedRecord, type RowOrigin } from "../shared/lock.js";
+import { refuseRow } from "../shared/refuse-row.js";
 import { keyRefusedText, kindPlural } from "../shared/schedule/words.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
@@ -188,7 +190,7 @@ import {
 } from "./canvas/view.js";
 import { entityId, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
 import { layerState } from "./canvas/layers.js";
-import { NO_LOCKED_ROWS } from "./canvas/selection.js";
+import { NO_LOADED_ROWS, NO_LOCKED_ROWS } from "./canvas/selection.js";
 import type { SchematicStanding } from "./canvas/use-canvas-selection.js";
 import { hostZones, zoneHolding, type WorldBox } from "./canvas/model.js";
 import { INITIAL_SCHEMATIC_DATA, SchematicDataReader, areaSlots, type SchematicData, type SchematicValue } from "./data.js";
@@ -198,7 +200,7 @@ import { draftedDrawing, landedDrafts, landedRead, landedWindows, waitingDrafts,
 import { NO_DRAFTS_NARROWING, SchematicDraftsReader, draftHeld, type SchematicDraftsNarrowing } from "./drafts-narrowing.js";
 import type { SchematicDropContext, SchematicDropKind } from "./drop.js";
 import { connectVeto, editKinds, followBuiltKeys, type NetLeg, type SchematicEdit, type SchematicKeyRefusal, type SchematicUnheld } from "./edits.js";
-import { recordSlot, useSchematicEditing, type SchematicKeyWords, type SchematicMove } from "./editing.js";
+import { detailsKey, recordSlot, useSchematicEditing, type SchematicKeyWords, type SchematicMove } from "./editing.js";
 import { foundMark, useSchematicFind, type FindKind, type FoundItem } from "./find.js";
 import { SchematicFooter, type SchematicNotice } from "./footer.js";
 import { drawnEntities, entityNames, inspectedEqual, inspectedOf, nameOfEntity, type SchematicInspected, type SchematicUnplaced } from "./inspect.js";
@@ -1018,6 +1020,27 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     const untyped = editing.untyped;
     // The inspected entity's stored rows (declared here so `lockedOf` can also use them synchronously).
     const [inspectedRows, setInspectedRows] = useState<SchematicInspectedRows>(NO_INSPECTED_ROWS);
+    // The record each kind's rows, and its details', are of, by its key in the history, as its binding names it — read only
+    // too, where the editing holds none of them (east-workspace#2079): what tells the source a load wrote a row from. A kind
+    // bound with `Data.bind` names none.
+    const lockedRecords = useMemo(() => {
+        const out = new Map<string, LockedRecord>();
+        for (const kind of [...value.items, ...value.zones, ...value.links, ...value.nets]) {
+            for (const [record, side] of [[kind.key, kind], [detailsKey(kind.key), getSomeorUndefined(kind.details)]] as const) {
+                if (side === undefined || side.editing.type === "none") continue;
+                const { sourceId, keyType } = side.editing.value;
+                out.set(record, { sourceId, keyType, externalSources: side.externalSources });
+            }
+        }
+        return out;
+    }, [value.items, value.zones, value.links, value.nets]);
+    const locksVersion = useRecordLocks([...lockedRecords.values()].map((record) => record.sourceId));
+    const sourceLocked = useCallback((record: string, key: string): string | undefined => {
+        const its = lockedRecords.get(record);
+        return its === undefined ? undefined : sourceLock(its, key);
+        // `locksVersion` moves as a redeploy moves the sources loads write.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [lockedRecords, locksVersion]);
     // Whether a row is locked against writes (composite external source or author `locked` predicate).
     // Resolves encoded row bytes across window, whole-read held rows, paged backlog/index, off-window selection, and inspected rows.
     const lockedOf = useCallback((ref: SchematicRef, bytes?: Uint8Array): string | undefined => {
@@ -1029,17 +1052,23 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
             ?? (inspectedRows.ref !== undefined && stringEqual(inspectedRows.ref.kind, ref.kind) && stringEqual(inspectedRows.ref.key, ref.key) && inspectedRows.row.state === "held" ? inspectedRows.row.row : undefined);
         return editing.schedule.locked(ref.kind, ref.key, resolved);
     }, [editing.schedule, data.windows, data.held, kindRows, selectedRows.bytes, inspectedRows]);
-    const lockedRows = useMemo((): ReadonlyMap<string, string> => {
-        if (value.readOnly) return NO_LOCKED_ROWS;
-        const out = new Map<string, string>();
+    // And where each one a load wrote came from (east-workspace#2079): what its card's tag says.
+    const { lockedRows, loadedRows } = useMemo((): { readonly lockedRows: ReadonlyMap<string, string>; readonly loadedRows: ReadonlyMap<string, RowOrigin> } => {
+        const reasons = new Map<string, string>();
+        const origins = new Map<string, RowOrigin>();
         for (const entity of [...inspectorDrawn.items, ...inspectorDrawn.zones, ...inspectorDrawn.links, ...inspectorDrawn.nets]) {
-            const reason = lockedOf(entity.ref);
-            if (reason !== undefined) out.set(entity.key, reason);
+            // Read only, no session holds the row: its source says why still.
+            const reason = lockedOf(entity.ref) ?? sourceLocked(entity.ref.kind, entity.ref.key);
+            if (reason === undefined) continue;
+            reasons.set(entity.key, reason);
+            const record = lockedRecords.get(entity.ref.kind);
+            const origin = record === undefined ? undefined : rowOrigin(record, entity.ref.key);
+            if (origin !== undefined) origins.set(entity.key, origin);
         }
-        return out;
+        return { lockedRows: reasons.size === 0 ? NO_LOCKED_ROWS : reasons, loadedRows: origins.size === 0 ? NO_LOADED_ROWS : origins };
         // `editing.version` and `data.revisions` move when stored rows or drafts change.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [value.readOnly, inspectorDrawn, lockedOf, editing.version, data.revisions]);
+    }, [inspectorDrawn, lockedOf, sourceLocked, lockedRecords, editing.version, data.revisions]);
     const dropContext = useCallback((): SchematicDropContext => ({
         extent: value.extent,
         kinds: dropKinds,
@@ -1278,11 +1307,12 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     const enterCard = drop.enter;
     const place = useCallback((id: string) => enterCard(schematicLibraryId(keys, "backlog"), id), [enterCard, keys]);
     const selectEntity = useCallback((entity: string) => canvasRef.current?.select(entity), []);
+    const refuseAt = useCallback((entity: string, said: string) => refuseRow(mainRef.current, ["data-card-key"], entity, said), []);
     const end = schematicInspectorPane({
         value, inspected, rows: inspectedRows, drawn: inspectorDrawn, names, listed, editing: inspectorEditing, counts, records, issues, unchecked,
-        waiting: waitingRefs, picks, goToWaiting, ask: askField, zoneAt, reveal: revealEntity, refuse: setRefusal, keyRefused, select: selectEntity,
+        waiting: waitingRefs, picks, goToWaiting, ask: askField, zoneAt, reveal: revealEntity, refuse: setRefusal, refuseAt, keyRefused, select: selectEntity,
         tab: inspectorTab.tab, onTab: onInspectorTab, storageKey: keys.frame, words,
-        narrow, veto, linkKind: connectKind, onLinkKind: pickConnectKind, connectValues, place, locked: lockedOf,
+        narrow, veto, linkKind: connectKind, onLinkKind: pickConnectKind, connectValues, place, locked: lockedOf, sourceLocked,
     });
 
     return (
@@ -1315,7 +1345,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
                     liveFooter
                     onKeyDown={onKeyDown}
                 >
-                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} lockedRows={lockedRows} tool={held.tool} linkKind={held.link}
+                    <SchematicCanvas ref={canvasRef} value={value} data={drawing} layers={layers} narrowing={canvasNarrowing} conflicted={conflicted} bounded={bounded} lockedRows={lockedRows} loadedRows={loadedRows} tool={held.tool} linkKind={held.link}
                         words={words} editing={canvasEditing} onRefused={setRefusal} onAction={refusal === undefined ? undefined : dropRefusal}
                         onSelection={onSelection} onOpen={value.inspector ? openDetails : undefined}
                         onZoneInView={listsIndex ? setInView : undefined} drop={drop.canvas} connectValues={connectValues}

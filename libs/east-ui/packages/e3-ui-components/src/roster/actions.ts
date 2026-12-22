@@ -38,11 +38,13 @@
 import { BlobType, OptionType, StringType, equalFor, none, some, variant, type option } from "@elaraai/east";
 import { ScheduleResourceRefType } from "@elaraai/e3-ui/internal";
 import type { Origin } from "@elaraai/east-ui-components";
+import { lockText, rowOrigin, sourceLock, type LockedRecord, type RowOrigin } from "../shared/lock.js";
 import type { ScheduleChange } from "../shared/schedule/editing.js";
 import { fieldChange, madeFromValues, periodPublishChange } from "../shared/schedule/records.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
 import { PERIODS, TARGETS, type RosterEditing } from "./editing.js";
 import type { RosterFind } from "./fit.js";
+import { rosterMessages } from "./messages.js";
 import {
     activityOf, availableProposals, compareDate, dayOfSlot, patternOf, patternProblem, periodOn, placeOf, positionFor, rosterDomain, rosterTimes, sameGroup,
     samePlace, shiftTimes, slotOfPlace, startReach, startingAt, takesEdits, weekKey, type Assignment, type Context, type Issue, type Pattern, type Person, type Place,
@@ -117,6 +119,13 @@ export interface RosterCommands {
     readonly locked: string | undefined;
     /** Whether a duty row is locked (by composite external source or `locked` rule): reason string, or `undefined`. */
     dutyLocked(id: string): string | undefined;
+    /**
+     * Where a duty came from, if a load wrote it (east-workspace#2079), read only or not: what its tag says. The same
+     * object for the same record and source; `undefined` for a duty of one's own, whatever the app's rule locks.
+     */
+    dutyOrigin(id: string): RowOrigin | undefined;
+    /** Why a duty takes no edit, as its tag and its notice say it: its lock's reason, and a loaded duty's read only too. */
+    dutySays(id: string): string | undefined;
     /** Whether a slot's target row is locked (by composite external source or `locked` rule): reason string, or `undefined`. */
     targetLocked(slot: Slot): string | undefined;
     /**
@@ -315,6 +324,12 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
     const dutyLockReason = (id: string, bytes?: Uint8Array): string | undefined => (
         schedule?.locked(duty, id, bytes ?? rowOf(id)?.bytes ?? state.heldDuties.rows.get(id)?.bytes)
     );
+    // The duties' record, as the lock reads it: what a read-only Roster, which holds no session, tells a loaded duty by.
+    const dutyRecord: LockedRecord = { sourceId: value.duty.kind.editing.sourceId, keyType: value.duty.kind.editing.keyType, externalSources: value.duty.kind.externalSources };
+    const dutySourceReason = (id: string): string | undefined => {
+        const reason = sourceLock(dutyRecord, id);
+        return reason === undefined ? undefined : lockText(reason, rosterMessages);
+    };
     const targetLockReason = (slot: Slot): string | undefined => {
         const row = state.targets.rows.get(slot);
         return row === undefined ? undefined : schedule?.locked(TARGETS, row.key, row.bytes);
@@ -327,6 +342,8 @@ export function rosterCommands(state: RosterState, select: (selection: Selection
         editable: available || (state.weeks ?? []).some(held => availableIn(held)),
         locked: undefined,
         dutyLocked: id => dutyLockReason(id),
+        dutyOrigin: id => rowOrigin(dutyRecord, id),
+        dutySays: id => dutyLockReason(id) ?? dutySourceReason(id),
         targetLocked: slot => targetLockReason(slot),
         place(source, place, checkOnly = false) {
             const refused = blocked(); if (refused !== undefined) return refused;

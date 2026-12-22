@@ -4,15 +4,17 @@
  *
  * Pure derived-model tests (#183 WS3/WS5): the navigator tree's
  * containment nesting + item hosting rules, the symmetric
- * neighbour-fit declutter that drives semantic zoom, and the box the
- * narrowing's matches span (#1392).
+ * neighbour-fit declutter that drives semantic zoom, which cards have room for
+ * their source's tag (east-workspace#2079), and the box the narrowing's matches
+ * span (#1392).
  */
 
 import { describe, test, expect } from "vitest";
 import { defaultValue, variant, some, none } from "@elaraai/east";
 import { SchematicDrawnItemType, SchematicDrawnLinkType, SchematicDrawnZoneType, type DrawnItem, type DrawnZone } from "./drawn";
 import {
-    PIN_DOT_W, PIN_GAP, PIN_PAD_X, SCHEMATIC_CARD_MAX_PX, buildCenterTree, buildNavTree, cardContentWidth, cardWhole, declutterTiers, matchesExtent, tierSize,
+    PIN_DOT_W, PIN_GAP, PIN_PAD_X, SCHEMATIC_CARD_MAX_PX, buildCenterTree, buildNavTree, cardContentWidth, cardWhole, declutterTiers, matchesExtent, taggedCards,
+    tierSize,
 } from "./model";
 
 type ItemValue = DrawnItem;
@@ -130,6 +132,44 @@ describe("declutterTiers", () => {
         expect([...declutterTiers(row, tree, "card", needed, new Set()).values()]).toEqual(Array(8).fill("card"));
         // Selected, too narrow for its words: its pin, never a card that cuts its name.
         expect(declutterTiers(row, tree, "card", needed - 1, new Set(["K3"])).get("K3")).toBe("label");
+    });
+});
+
+describe("taggedCards (east-workspace#2079)", () => {
+    const every = () => true;
+    /** The cards that draw their tag, of some items at a zoom. */
+    const tagged = (items: readonly ItemValue[], ppu: number, loaded: (key: string) => boolean = every, selected: ReadonlySet<string> = new Set()): string[] => {
+        const tree = buildCenterTree(items);
+        return [...taggedCards(items, tree, declutterTiers(items, tree, "card", ppu, selected), ppu, selected, loaded)].sort();
+    };
+
+    test("a card at its item's own width draws its tag once that width holds it after the label, and never a card that draws whole the less", () => {
+        const rack: ItemValue = { ...item("K", 0, 0, "R109432"), width: some(1) };
+        const whole = Math.ceil(cardContentWidth(rack));
+        expect([cardWhole(rack, whole), tagged([rack], whole)]).toEqual([true, []]);
+        expect(tagged([rack], whole + 40)).toEqual(["K"]);
+        // A wider second line leaves the label's its room: the tag stands from the zoom the card does.
+        const two: ItemValue = { ...rack, sublabel: some("48U · 12 kW · 3 phase") };
+        expect(tagged([two], Math.ceil(cardContentWidth(two)))).toEqual(["K"]);
+    });
+
+    test("a card as wide as its words grows by its tag only where that keeps it clear of the items about it, and all of a row or none", () => {
+        const row = (apart: number) => Array.from({ length: 5 }, (_, i) => item(`K${i}`, i * apart, 0, "R109432"));
+        // Room for the cards and not their tags; room for both.
+        const close = row(1);
+        expect([...declutterTiers(close, buildCenterTree(close), "card", 100, new Set()).values()]).toEqual(Array(5).fill("card"));
+        expect(tagged(close, 100)).toEqual([]);
+        expect(tagged(row(2), 100)).toEqual(["K0", "K1", "K2", "K3", "K4"]);
+        // Selected, it takes its richest form whatever it covers, as its card does.
+        expect(tagged(close, 100, every, new Set(["K2"]))).toEqual(["K2"]);
+    });
+
+    test("only a loaded item's card has one: never a pin, a dot, nor a card whose label fills the widest a card draws", () => {
+        const far = [item("A", 0, 0), item("B", 50, 0)];
+        expect(tagged(far, 100, (key) => key === "A")).toEqual(["A"]);
+        const tree = buildCenterTree(far);
+        expect([...taggedCards(far, tree, declutterTiers(far, tree, "label", 30, new Set()), 30, new Set(), every)]).toEqual([]);
+        expect(tagged([item("L", 0, 0, "A".repeat(40))], 100)).toEqual([]);
     });
 });
 

@@ -18,6 +18,10 @@
  * actions column: the row's grip, and a tap's menu of its decisions and its
  * inserts.
  *
+ * A row a load wrote names its source (east-workspace#2079): its tag at the
+ * end of its first cell that holds data, a line's as a row's, and after its
+ * title on a group's band — the band's copy under the header among them.
+ *
  * Each row and band lays its share of the grid's selection over its cells as
  * its last child (east-workspace#1915, the shared `SelectionLayer`): a range's
  * edge, the fill handle, a drag's dashed extent and, from
@@ -58,6 +62,7 @@ import type { SheetCellOp, SheetRowMarks } from "./optimise.js";
 import { lockText } from "../shared/lock.js";
 import { rowLockReason } from "./lock.js";
 import { SheetInsertPoint } from "./Insertion.js";
+import { RowSource, tagColumnOf } from "./RowSource.js";
 import type { SheetRowDrop } from "./drop.js";
 import type { SheetFillPreviewProps } from "./parts.js";
 import { useSheetWords } from "./words.js";
@@ -330,6 +335,8 @@ export interface SheetRowProps {
     first?: boolean | undefined;
     /** The real row, or `undefined` for a blank padding row. */
     row: SheetRowValue | undefined;
+    /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). */
+    sourceId: string;
     /** A line's group: its number resets within the group; membership stays in the gutter. */
     group?: LineGroup | undefined;
     membership?: SheetMembership | undefined;
@@ -442,6 +449,9 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     const marks = props.draft?.pending === true ? props.marks : undefined;
     // Why it takes no edit, said as the pointer rests on it: its cells' own words, where they have any, stand over it.
     const lockReason = rowLockReason(row);
+    const lockSays = lockReason === undefined ? undefined : lockText(lockReason, m);
+    // The cell its source's tag stands in, for a row a load wrote (east-workspace#2079).
+    const tagC = lockReason === undefined ? -1 : tagColumnOf(columns);
     return (
         <div
             ref={rowRef}
@@ -460,7 +470,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
             data-refused={props.refused}
             data-owned={row?.owned ? "" : undefined}
             data-locked={lockReason !== undefined ? "" : undefined}
-            title={lockReason === undefined ? undefined : lockText(lockReason, m)}
+            title={lockSays}
             data-anchor={hasFills ? "" : undefined}
             data-first={first ? "" : undefined}
             data-group-id={group?.row.id}
@@ -622,6 +632,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
                             marked={op !== undefined}
                             editable={cellWritable(meta, row?.cells)}
                         />}
+                        {c === tagC && <RowSource room={styles.tagRoom} sourceId={props.sourceId} reason={lockReason} says={lockSays} />}
                         {isTarget && <div className={classOf(styles.nextTarget)} data-slot="nextTarget" aria-hidden="true" />}
                         {fill !== undefined && hoverC === c && (
                             <span
@@ -1108,6 +1119,8 @@ export interface SheetGroupRowProps {
     membership?: SheetMembership | undefined;
     /** The group's wire row — its band cells under {@link TITLE_KEY} and the line columns. */
     row: SheetRowValue;
+    /** The record the groups are of, as the sheet's editing names it: what a loaded group's tag is read by (east-workspace#2079). */
+    sourceId: string;
     /** The band's cells and the title span. */
     group: SheetGroupIndex;
     folded: boolean;
@@ -1190,6 +1203,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
     const marks = props.draft?.pending === true ? props.marks : undefined;
     const titleOp = titleMeta === undefined ? undefined : marks?.cells.get(TITLE_KEY);
     const lockReason = rowLockReason(row);
+    const lockSays = lockReason === undefined ? undefined : lockText(lockReason, m);
     const titleProvenance = titleOp === undefined || marks === undefined || titleMeta === undefined ? undefined : cellProvenance(titleOp, marks.previous.get(TITLE_KEY), titleMeta, marks.run, words);
     return (
         <div
@@ -1210,7 +1224,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
             data-folded={folded ? "" : undefined}
             data-owned={row.owned ? "" : undefined}
             data-locked={lockReason !== undefined ? "" : undefined}
-            title={lockReason === undefined ? undefined : lockText(lockReason, m)}
+            title={lockSays}
             data-first={first ? "" : undefined}
             data-picked={picked ? "" : undefined}
             role="row"
@@ -1275,6 +1289,7 @@ export const SheetGroupRow = memo(function SheetGroupRow(props: SheetGroupRowPro
                     {titleSelected && <div className={classOf(styles.ring)} data-slot="ring" />}
                     {titleEditing && editor.node}
                 </div>
+                <RowSource room={styles.tagRoom} sourceId={props.sourceId} reason={lockReason} says={lockSays} />
                 {sub !== "" && <span className={classOf(styles.groupSub)} data-slot="groupSub" id={subId} aria-hidden="true">{sub}</span>}
                 <span className={classOf(styles.groupCount)} data-slot="groupCount" aria-hidden="true">{words.number(count)}</span>
                 {columns.list.map((colMeta, c) => {

@@ -287,7 +287,7 @@ function Items({ parts, overlaps }: { parts: ChromeParts; overlaps?: PlanOverlap
         // Whether a command writes now: the toolbar's items write nothing of their own.
         writable: true,
         // The inspector's reads: the toolbar takes none.
-        inspect: { row: () => undefined, valueAt: () => undefined, resource: () => undefined, resourceByKey: () => some(none), entryRows: () => new Map(), resources: () => undefined, events: () => [], refusals: () => [] },
+        inspect: { row: () => undefined, valueAt: () => undefined, resource: () => undefined, resourceByKey: () => some(none), entryRows: () => new Map(), resources: () => undefined, events: () => [], refusals: () => [], origin: () => undefined },
         // The overlaps chip's selection (#1198): its own test hears it.
         selectEvents: () => {},
         // Whether the panel's cards drag (#1259, #1196): the toolbar never reads it.
