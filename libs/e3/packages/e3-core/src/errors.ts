@@ -632,6 +632,61 @@ export class RecordLoadExistsError extends E3Error {
   }
 }
 
+/**
+ * Thrown when a load is sent under the id of another the workspace keeps: of
+ * another delivery, to another source, or with other options.
+ */
+export class RecordLoadIdUsedError extends E3Error {
+  constructor(
+    public readonly workspace: string,
+    public readonly id: string,
+  ) {
+    super(`workspace '${workspace}' keeps a load ${id} for a different target already`);
+  }
+}
+
+/**
+ * Thrown by every read of a workspace's queued loads that meets one the store
+ * holds and cannot decode, as a failing disk or a hand edit leaves it: one
+ * passed over may be the one a worker holds, and names a delivery gc would
+ * sweep.
+ */
+export class RecordLoadCorruptError extends E3Error {
+  constructor(
+    public readonly workspace: string,
+    public readonly id: string,
+    public readonly cause: Error,
+    /** Where the store keeps it, when that is somewhere a person can go. */
+    public readonly at?: string,
+  ) {
+    super(`the load ${id} that workspace '${workspace}' keeps does not read, and no load of the workspace runs until it is removed`
+      + `${at === undefined ? '' : ` (${at})`}: ${cause.message}`);
+  }
+}
+
+/** Thrown when a load names a source its record does not declare. */
+export class RecordSourceNotFoundError extends E3Error {
+  constructor(
+    public readonly record: string,
+    public readonly source: string,
+  ) {
+    super(`record '${record}' does not declare source '${source}'`);
+  }
+}
+
+/** Thrown when a load names a source nothing is loaded into by hand: one people
+ *  write, or one the dataflow feeds. */
+export class RecordSourceNotLoadedError extends E3Error {
+  constructor(
+    public readonly record: string,
+    public readonly source: string,
+    /** What writes the source instead, and what to do. */
+    public readonly why: string,
+  ) {
+    super(`source '${source}' of record '${record}' ${why}`);
+  }
+}
+
 // =============================================================================
 // Helper Functions
 // =============================================================================

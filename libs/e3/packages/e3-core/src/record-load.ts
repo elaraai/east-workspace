@@ -89,6 +89,9 @@ import {
   ObjectCorruptError,
   ObjectNotFoundError,
   RecordLoadExistsError,
+  RecordLoadIdUsedError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   checkHash,
   checkId,
   checkName,
@@ -321,7 +324,7 @@ export interface RecordLoadOptions {
   readonly tasksLock?: LockHandle;
   /** Whether to call `wakeWorkspace` on commit (default `true`; dataflow orchestrator passes `false`). */
   readonly wake?: boolean;
-  /** Wall-clock budget for Commit CAS retries (default 30s). */
+  /** How long, in ms, the commit is retried while other writers beat it, from the first that does (default 30s). */
   readonly maxRetryMs?: number;
   /** Optional hard wall-clock budget for the entire load call. */
   readonly budgetMs?: number;
@@ -622,9 +625,9 @@ async function commitNoopSlots(
   deliveryHash: string,
   executionId: string,
   opts: RecordLoadOptions,
-  deadline: number,
+  beaten: (attempt: number) => Promise<RecordLoadOutcome | null>,
   hardDeadline: number | undefined,
-  attempts: { count: number },
+  attempts: { readonly count: number },
 ): Promise<
   | { readonly ok: true; readonly commitHash: string | undefined; readonly stateHash: string }
   | { readonly retryOuter: true }
@@ -703,13 +706,8 @@ async function commitNoopSlots(
       return { ok: true, commitHash: headCommit, stateHash: latest.ref.value.hash };
     } catch (err) {
       if (!(err instanceof DatasetRefConflictError)) throw err;
-      attempts.count++;
-      if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
-      const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-      if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-        return { outcome: { kind: 'conflict', attempts: attempts.count } };
-      }
-      await sleepBounded(casBackoffMs(cas + 1), hardDeadline, opts.signal);
+      const end = await beaten(cas + 1);
+      if (end !== null) return { outcome: end };
     }
   }
 }
@@ -810,7 +808,6 @@ export async function recordLoad(
     });
 
     const maxLogBytes = opts.maxLogBytes ?? DEFAULT_LOAD_LOG_BYTES;
-    const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
     const hardDeadline = opts.budgetMs !== undefined ? Date.now() + opts.budgetMs : undefined;
     let emptyPrimaryHash: string | undefined;
     let stage1TaskHash: string | undefined;
@@ -822,11 +819,14 @@ export async function recordLoad(
     };
 
     const attempts = { count: 0 };
+    let deadline: number | undefined;
     let forceRetry = false;
     /** Counts an attempt another writer beat, and waits before the next: how
-     *  the load ends when there is none, or `null`. */
+     *  the load ends when there is none, or `null`. The time it may retry for
+     *  counts from the first, whatever the build before it took. */
     const beaten = async (attempt: number): Promise<RecordLoadOutcome | null> => {
       attempts.count++;
+      deadline ??= Date.now() + (opts.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
       if (opts.signal?.aborted) return { kind: 'cancelled' };
       const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
       if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
@@ -1067,7 +1067,7 @@ export async function recordLoad(
           storage, repo, ws, recordName, resolved, sourceName,
           baseSourcePrimary, held.versions,
           deliveryHash, primaryExecutionId!,
-          opts, deadline, hardDeadline, attempts,
+          opts, beaten, hardDeadline, attempts,
         );
         if ('retryOuter' in noop) {
           const end = await beaten(outerAttempt);
@@ -1523,6 +1523,11 @@ function sameSubmitParams(
 /**
  * Resolves a manual external source on a deployed composite record and returns
  * its declared delivery type, refusing solution sources and fed sources.
+ *
+ * @throws {DatasetNotFoundError} When the package declares no record of the name
+ * @throws {RecordSourceNotFoundError} When the record declares no such source
+ * @throws {RecordSourceNotLoadedError} When people write the source, or the
+ *   dataflow feeds it
  */
 export async function resolveManualSourceDeliveryType(
   storage: StorageBackend,
@@ -1542,13 +1547,13 @@ export async function resolveManualSourceDeliveryType(
   }
   const src = resolved.sources.get(sourceName);
   if (src === undefined) {
-    throw new Error(`record '${recordName}' does not declare source '${sourceName}'`);
+    throw new RecordSourceNotFoundError(recordName, sourceName);
   }
   if (src.kind.type !== 'load') {
-    throw new Error(`source '${sourceName}' of record '${recordName}' is a solution mutation source, not an external load source`);
+    throw new RecordSourceNotLoadedError(recordName, sourceName, 'is a solution mutation source, not an external load source');
   }
   if (src.kind.value.feed.type === 'some') {
-    throw new Error(`source '${sourceName}' of record '${recordName}' is fed by the dataflow — run 'e3 dataflow run' instead of manual 'e3 load'`);
+    throw new RecordSourceNotLoadedError(recordName, sourceName, `is fed by the dataflow — run 'e3 dataflow run' instead of manual 'e3 load'`);
   }
   return {
     deliveryType: src.kind.value.deliveryType,
@@ -1583,6 +1588,10 @@ export interface RecordLoadSubmitOptions {
  * Idempotent on `options.id`, which is all the id is for: sent again with the
  * same target and options, it answers the load the store keeps, at the place it
  * has.
+ *
+ * @throws {RecordLoadIdUsedError} When the workspace keeps another load under
+ *   the id
+ * @throws As {@link resolveManualSourceDeliveryType} does
  */
 export async function recordLoadSubmit(
   storage: StorageBackend,
@@ -1625,7 +1634,7 @@ export async function recordLoadSubmit(
       if (sameSubmitParams(existing, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
         return existing;
       }
-      throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
+      throw new RecordLoadIdUsedError(ws, id);
     }
 
     const { deliveryType, address } = await resolveManualSourceDeliveryType(storage, repo, ws, recordName, sourceName);
@@ -1686,7 +1695,7 @@ export async function recordLoadSubmit(
         if (raced !== null && sameSubmitParams(raced, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
           return raced;
         }
-        throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
+        throw new RecordLoadIdUsedError(ws, id);
       }
       throw err;
     }

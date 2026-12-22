@@ -599,7 +599,7 @@ describe('recordLoad 3-stage composite load engine', () => {
       await dispatch.execute(repo, 'ws-spin', 'jobs_spin', 'erp', job2.id, { waitMs: 300 });
       assert.ok(claimCalls <= 5, `expected bounded backoff without busy-spin, got ${claimCalls} claimNext calls in 300ms`);
     } finally {
-      dispatch.close();
+      await dispatch.close();
       storage.loads.claimNext = origClaim;
     }
   });
@@ -648,7 +648,7 @@ describe('recordLoad 3-stage composite load engine', () => {
       const stillThere = await storage.refs.executionGet(repo, execRef.taskHash, execRef.inputsHash, execRef.executionId);
       assert.notEqual(stillThere, null, 'repoGc/pruneHistory must keep unexpired manual load execution metadata');
     } finally {
-      dispatch.close();
+      await dispatch.close();
     }
   });
 

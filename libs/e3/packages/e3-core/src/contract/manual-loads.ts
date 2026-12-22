@@ -12,7 +12,10 @@
  *   stopped, stalled or lost an answer: one whose commit landed is never
  *   reported lost, and one reported lost never lands;
  * - a load asked again under the id the record names gives its delivery to
- *   nothing again.
+ *   nothing again;
+ * - loads an earlier process left go on once a repository is opened again, a
+ *   process that stops leaves the rest queued, and one whose queue does not
+ *   read says so.
  *
  * The load under test adds each delivery to what its source holds, so one given
  * twice shows.
@@ -26,7 +29,7 @@ import { join } from 'node:path';
 import { DictType, IntegerType, StringType, StructType, none, variant, type SortedMap } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import type { RecordLoadJob } from '@elaraai/e3-types';
-import { DatasetRefConflictError } from '../errors.js';
+import { DatasetRefConflictError, RecordLoadCorruptError } from '../errors.js';
 import type { TaskResult } from '../execution/interfaces.js';
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { packageImport } from '../package-files.js';
@@ -77,8 +80,12 @@ class Adding extends MockTaskRunner {
     const qty = (this.quantities.get(held!) ?? 0n) + this.quantities.get(delivery!)!;
     const outputHash = await storeCollection(storage, this.repo, orders.type, [{ elements: [[variant('erp', 'a'), { qty }]] }]);
     this.quantities.set(outputHash, qty);
+    await this.building?.();
     return { state: 'success', cached: false, outputHash, executionId: uuidv7() };
   }
+
+  /** What a case does while a load builds, before it reads the ref to commit. */
+  building: (() => Promise<void>) | undefined;
 
   constructor(private readonly repo: string) {
     super();
@@ -116,8 +123,17 @@ async function lab(t: TestContext, setup: BackendSetup) {
     /** A worker over a backend, whose clock is `ahead` of this one's. */
     worker(over: StorageBackend, ahead = 0): InProcessRecordLoadDispatch {
       const worker = new InProcessRecordLoadDispatch({ storage: over, getRunner: () => runner, now: () => Date.now() + ahead });
-      t.after(() => worker.close());
+      t.after(() => worker.close({ abort: true }));
       return worker;
+    },
+    /** A load once it has ended, whoever runs it. */
+    async left(job: RecordLoadJob): Promise<RecordLoadJob> {
+      for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
+        const now = await storage.loads.get(repo, job.workspace, job.id);
+        if (now !== null && loadIsTerminal(now.state)) return now;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`the load ${job.id} did not end`);
     },
     /** A load as `worker` leaves it once it has ended. */
     async ended(worker: InProcessRecordLoadDispatch, job: RecordLoadJob): Promise<RecordLoadJob> {
@@ -182,11 +198,13 @@ export function manualLoadTests(setup: BackendSetup): void {
         const job = await l.send(ws, 5n);
         const first = l.worker(stopsAfter(l.storage, writes));
         const left = await first.execute(l.repo, ws, 'orders', 'erp', job.id, { waitMs: 450 });
-        first.close();
+        void first.close();
         stopped = left === null || !loadIsTerminal(left.state);
 
+        // The next process opens the repository, and nobody asks it for the load
         const second = l.worker(l.storage, LEASE_PASSED_MS);
-        const { state } = await l.ended(second, job);
+        second.resume(l.repo);
+        const { state } = await l.left(job);
         const held = await l.held(ws);
         assert.equal(state.type, held === 0n ? 'lost' : 'committed', `${at}, the record holds ${held}`);
         ends.add(state.type);
@@ -199,7 +217,7 @@ export function manualLoadTests(setup: BackendSetup): void {
 
         assert.equal((await l.ended(second, await l.send(ws, 2n))).state.type, 'committed', `${at}, the next load runs`);
         assert.equal(await l.held(ws), held + 2n, `${at}, and each delivery is added once`);
-        second.close();
+        void second.close();
         assert.ok(writes < 20, 'the worker gets through its writes');
       }
       assert.deepEqual([...ends].sort(), ['committed', 'lost'], 'a worker stops both before its commit lands and after');
@@ -232,7 +250,7 @@ export function manualLoadTests(setup: BackendSetup): void {
 
       const second = l.worker(l.storage, LEASE_PASSED_MS);
       assert.equal((await l.ended(second, job)).state.type, 'lost');
-      second.close();
+      void second.close();
       resume();
       // The stalled worker runs the next load once it is done with this one
       assert.equal((await l.ended(first, await l.send(ws, 2n))).state.type, 'committed');
@@ -278,6 +296,131 @@ export function manualLoadTests(setup: BackendSetup): void {
       assert.equal(state.type, 'committed');
     });
 
+    it('commits whatever time its build takes, when another write beats it once', async (t) => {
+      const l = await lab(t, setup);
+      const ws = await l.workspace();
+      // Its build takes longer than it may go on retrying for, and a write
+      // lands just before its own
+      l.runner.building = () => new Promise((resolve) => setTimeout(resolve, 60));
+      let writes = 0;
+      const storage = writingRefs(l.storage, async (repo, workspace, path, ref, revision) => {
+        if (++writes === 1) {
+          const held = (await l.storage.datasets.readVersioned(repo, workspace, path))!;
+          await l.storage.datasets.writeIf(repo, workspace, path, held.ref, held.revision);
+        }
+        return l.storage.datasets.writeIf(repo, workspace, path, ref, revision);
+      });
+      const load = await recordLoad(storage, l.runner, l.repo, ws, 'orders', 'erp', await l.deliver(5n), { actor: 'contract', manual: true, maxRetryMs: 50 });
+      assert.equal(load.kind, 'committed');
+      assert.equal(writes, 2);
+      assert.equal(await l.held(ws), 5n);
+    });
+
+    it('goes on once its repository is opened, its source\'s every load in order and every workspace\'s, though no one waits for one', async (t) => {
+      const l = await lab(t, setup);
+      const [one, other] = [await l.workspace(), await l.workspace()];
+      const sent = [await l.send(one, 1n), await l.send(other, 10n), await l.send(one, 2n), await l.send(one, 4n)];
+      const worker = l.worker(l.storage);
+      worker.resume(l.repo);
+      worker.resume(l.repo);
+      for (const job of sent) assert.equal((await l.left(job)).state.type, 'committed');
+      assert.deepEqual([await l.held(one), await l.held(other)], [7n, 10n]);
+      const ofOne = sent.filter(({ workspace }) => workspace === one).map(({ deliveryHash }) => deliveryHash);
+      assert.deepEqual(l.runner.given.filter((delivery) => ofOne.includes(delivery)), ofOne);
+    });
+
+    it('is settled by the next process though its lease has time left and nothing is queued behind it', async (t) => {
+      const l = await lab(t, setup);
+      const ws = await l.workspace();
+      const job = await l.send(ws, 5n);
+      // A process claimed it and was killed
+      await l.storage.loads.claimNext(l.repo, ws, 'orders', 'erp', { owner: 'killed', now: new Date(), leaseMs: 1_000 });
+      const next = l.worker(l.storage);
+      next.resume(l.repo);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal((await l.storage.loads.get(l.repo, ws, job.id))?.state.type, 'running', 'it is its worker\'s until the lease runs out');
+      assert.equal((await l.left(job)).state.type, 'lost');
+      assert.equal(await l.held(ws), 0n);
+    });
+
+    it('ends as it would have when its process stops, which starts no other, and the rest go on when it starts again', async (t) => {
+      const l = await lab(t, setup);
+      const ws = await l.workspace();
+      const sent = [await l.send(ws, 1n), await l.send(ws, 2n), await l.send(ws, 4n)];
+      let building = (): void => {};
+      const begun = new Promise<void>((resolve) => { building = resolve; });
+      let build = (): void => {};
+      const built = new Promise<void>((resolve) => { build = resolve; });
+      l.runner.building = async () => {
+        building();
+        await built;
+      };
+      const worker = l.worker(l.storage);
+      worker.resume(l.repo);
+      await begun;
+      let closed = false;
+      const closing = worker.close().then(() => { closed = true; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(closed, false, 'it waits for the load it runs');
+      build();
+      await closing;
+      const states = async () => (await Promise.all(sent.map(({ id }) => l.storage.loads.get(l.repo, ws, id)))).map((job) => job?.state.type);
+      assert.deepEqual(await states(), ['committed', 'queued', 'queued']);
+      worker.resume(l.repo);
+      assert.equal((await worker.execute(l.repo, ws, 'orders', 'erp', sent[1]!.id, { waitMs: 50 }))?.state.type, 'queued', 'a stopped process runs none it is asked for');
+      assert.equal(await l.held(ws), 1n);
+
+      worker.open();
+      worker.resume(l.repo);
+      for (const job of sent) await l.left(job);
+      assert.deepEqual(await states(), ['committed', 'committed', 'committed']);
+      assert.equal(await l.held(ws), 7n);
+    });
+
+    it('is reported lost when its process is stopped at once, and lands nothing', async (t) => {
+      const l = await lab(t, setup);
+      const ws = await l.workspace();
+      const job = await l.send(ws, 5n);
+      let building = (): void => {};
+      const begun = new Promise<void>((resolve) => { building = resolve; });
+      const worker = l.worker(l.storage);
+      l.runner.building = async () => {
+        building();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      };
+      worker.resume(l.repo);
+      await begun;
+      await worker.close({ abort: true });
+      assert.equal((await l.storage.loads.get(l.repo, ws, job.id))?.state.type, 'lost');
+      assert.equal(await l.held(ws), 0n);
+    });
+
+    it('tells whoever waits on it that its queue does not read, naming the load at fault, and goes on once it does', async (t) => {
+      const l = await lab(t, setup);
+      const [ws, other] = [await l.workspace(), await l.workspace()];
+      const broken = await l.send(ws, 1n);
+      const job = await l.send(ws, 5n);
+      const elsewhere = await l.send(other, 5n);
+      const stored = (await l.storage.loads.readStored(l.repo)).find(({ id }) => id === broken.id)!;
+      const bytes = (await stored.read())!;
+      await stored.replace(new TextEncoder().encode('not a load'));
+
+      const worker = l.worker(l.storage);
+      worker.resume(l.repo);
+      assert.equal((await l.left(elsewhere)).state.type, 'committed', 'another workspace\'s goes on');
+      const names = (err: unknown) => err instanceof RecordLoadCorruptError && err.id === broken.id;
+      const asked = Date.now();
+      await assert.rejects(worker.execute(l.repo, ws, 'orders', 'erp', job.id, { waitMs: 20_000 }), names);
+      assert.ok(Date.now() - asked < 10_000, 'after a few tries, not once the wait is up');
+      await assert.rejects(worker.wait(l.repo, ws, job.id, { waitMs: 20_000 }), names, 'and to whoever asks next');
+      assert.equal((await l.storage.loads.get(l.repo, ws, job.id))?.state.type, 'queued');
+
+      await stored.replace(bytes);
+      assert.equal((await l.left(broken)).state.type, 'committed');
+      assert.equal((await l.left(job)).state.type, 'committed');
+      assert.equal(await l.held(ws), 6n);
+    });
+
     it('answers the commit it made when it is asked again under its id, and adds nothing', async (t) => {
       const l = await lab(t, setup);
       const ws = await l.workspace();
@@ -307,7 +450,7 @@ export function manualLoadTests(setup: BackendSetup): void {
         const job = await l.send(ws, 0n);
         const first = l.worker(stopsAfter(l.storage, writes));
         const left = await first.execute(l.repo, ws, 'orders', 'erp', job.id, { waitMs: 450 });
-        first.close();
+        void first.close();
         stopped = left === null || !loadIsTerminal(left.state);
         const { state } = await l.ended(second, job);
         const named = (await l.storage.datasets.read(l.repo, ws, 'records/orders'))!;
@@ -317,7 +460,7 @@ export function manualLoadTests(setup: BackendSetup): void {
         ends.add(state.type);
         assert.equal((await l.commits(ws)).length, 1);
         assert.equal(await l.held(ws), 5n);
-        second.close();
+        void second.close();
         assert.ok(writes < 20, 'the worker gets through its writes');
       }
       assert.deepEqual([...ends].sort(), ['lost', 'noop']);

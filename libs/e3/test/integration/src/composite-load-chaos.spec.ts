@@ -258,7 +258,7 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
           }
           assert.equal(done.state.type, 'committed', `expected tail committed, got ${done.state.type}`);
         } finally {
-          dispatch.close();
+          await dispatch.close();
         }
 
         // Verify the killed head job was marked `lost`!
@@ -422,7 +422,7 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
       for (const m of ownDone) assert.equal(m.kind, 'committed', `own mutation ended ${m.kind}`);
       assert.equal(flowDone.success, true, `fed dataflow failed (failed=${flowDone.failed})`);
     } finally {
-      dispatch.close();
+      await dispatch.close();
     }
 
     // Verify final composite record contents:

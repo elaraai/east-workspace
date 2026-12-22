@@ -151,9 +151,13 @@ program
       }
     }
 
-    // Handle shutdown signals
+    // Handle shutdown signals: the first stops the server once the record
+    // loads it runs have ended, and another does not wait for them
+    let stopping = false;
     const shutdown = async () => {
-      console.log('\nShutting down...');
+      if (stopping) process.exit(1);
+      stopping = true;
+      console.log('\nShutting down once the record loads it runs have ended (again to stop now)...');
       await server.stop();
       process.exit(0);
     };

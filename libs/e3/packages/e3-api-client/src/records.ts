@@ -392,7 +392,14 @@ export async function recordLoadUpload(
   );
 }
 
-/** Enqueue a manual composite-record load and optionally wait up to `waitMs`. */
+/**
+ * Enqueue a manual composite-record load and optionally wait up to `waitMs`.
+ *
+ * @throws {ApiError} `record_source_not_found` when the record declares no such
+ *   source; `record_source_not_loaded` when people write it or the dataflow
+ *   feeds it; `record_load_id_used` when the workspace keeps another load under
+ *   the id given
+ */
 export async function workspaceRecordLoadStart(
   url: string,
   repo: string,
@@ -503,6 +510,7 @@ export async function workspaceRecordLoadList(
  * @param options - Request options including auth token and optional `signal`
  * @param loadOptions - Optional pre-minted UUIDv7 `id` and `pollWaitMs`
  * @returns The load's terminal answer
+ * @throws {ApiError} As {@link workspaceRecordLoadStart} does
  */
 export async function workspaceRecordLoad(
   url: string,

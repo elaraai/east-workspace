@@ -17,7 +17,8 @@
  */
 
 import { DateTimeType, IntegerType, StringType, compareFor, equalFor, none, some, variant } from '@elaraai/east';
-import type { RecordLoadCancel, RecordLoadExecutionRef, RecordLoadJob, RecordLoadState } from '@elaraai/e3-types';
+import { decodeRecordLoadJob, type RecordLoadCancel, type RecordLoadExecutionRef, type RecordLoadJob, type RecordLoadState } from '@elaraai/e3-types';
+import { RecordLoadCorruptError } from '../errors.js';
 import type {
   RecordLoadClaim, RecordLoadClaimOptions, RecordLoadEnd, RecordLoadListOptions, RecordLoadListPage, RecordLoadSent,
 } from './interfaces.js';
@@ -25,6 +26,25 @@ import type {
 const compareInteger = compareFor(IntegerType);
 const sameString = equalFor(StringType);
 const compareDate = compareFor(DateTimeType);
+
+/**
+ * A load from the bytes a store keeps it in: how every store reads one.
+ *
+ * @param workspace - The workspace that keeps the load
+ * @param id - The load's id
+ * @param bytes - The stored bytes
+ * @param at - Where the store keeps it, when that is somewhere a person can go
+ * @returns The load
+ * @throws {RecordLoadCorruptError} When the bytes are no load, naming it. A
+ *   store passes over none: it fails what it was asked
+ */
+export function loadRead(workspace: string, id: string, bytes: Uint8Array, at?: string): RecordLoadJob {
+  try {
+    return decodeRecordLoadJob(bytes);
+  } catch (err) {
+    throw new RecordLoadCorruptError(workspace, id, err instanceof Error ? err : new Error(String(err)), at);
+  }
+}
 
 /** Compares two loads of a workspace in the order they were sent. */
 export function compareLoads(a: RecordLoadJob, b: RecordLoadJob): number {

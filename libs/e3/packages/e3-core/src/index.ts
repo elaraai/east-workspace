@@ -779,6 +779,10 @@ export {
   // Generic
   PermissionDeniedError,
   RecordLoadExistsError,
+  RecordLoadIdUsedError,
+  RecordLoadCorruptError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   // Helpers
   isNotFoundError,
   isPermissionError,

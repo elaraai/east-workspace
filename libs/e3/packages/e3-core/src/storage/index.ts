@@ -77,6 +77,7 @@ export {
 // Pure FIFO queue & state transitions shared by every RecordLoadStore backend
 export {
   compareLoads,
+  loadRead,
   loadIsTerminal,
   loadSucceeded,
   loadMatchesSource,

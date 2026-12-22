@@ -202,7 +202,7 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       await assert.rejects(
         workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
           { deliveryHash: u2.hash, actor: none, force: false, verbose: false }, opts, { waitMs: 0, id: id1 }),
-        (err: unknown) => err instanceof ApiError && /different/i.test(apiErrorText(err)),
+        (err: unknown) => err instanceof ApiError && err.code === 'record_load_id_used' && /different/i.test(apiErrorText(err)),
       );
 
       const s2 = await workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
@@ -396,11 +396,11 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       // Fed source and solution source refused with explicit reasons
       await assert.rejects(
         recordLoadUpload(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'fed_src', validBytes, opts),
-        (err: unknown) => err instanceof ApiError && /fed by the dataflow/i.test(apiErrorText(err)),
+        (err: unknown) => err instanceof ApiError && err.code === 'record_source_not_loaded' && /fed by the dataflow/i.test(apiErrorText(err)),
       );
       await assert.rejects(
         recordLoadUpload(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'own', validBytes, opts),
-        (err: unknown) => err instanceof ApiError && /solution mutation source/i.test(apiErrorText(err)),
+        (err: unknown) => err instanceof ApiError && err.code === 'record_source_not_loaded' && /solution mutation source/i.test(apiErrorText(err)),
       );
 
       // Missing record / missing source / missing valid-UUIDv7 loadId / cross-record loadId isolation
@@ -415,12 +415,12 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       await assert.rejects(
         workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'no_such_record', 'erp',
           { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts),
-        ApiError,
+        (err: unknown) => err instanceof ApiError && err.code === 'dataset_not_found',
       );
       await assert.rejects(
         workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'no_such_source',
           { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts),
-        ApiError,
+        (err: unknown) => err instanceof ApiError && err.code === 'record_source_not_found',
       );
 
       // Malformed source name, malformed delivery hash, missing/wrong-type deliveryHash on submit

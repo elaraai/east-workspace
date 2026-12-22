@@ -22,6 +22,8 @@
  * - GC reachability rooting (`collectAllRoots` / `gcScanLoadRoots`)
  * - `readStored` raw read/replace and `workspaceRemove` cleanup
  * - malformed workspace/record/source/id/hash refusal (`InvalidNameError`)
+ * - a stored load that does not read, which fails every read of the queue and
+ *   names it, and is passed over by none
  */
 
 import { describe, it } from 'node:test';
@@ -36,7 +38,7 @@ import {
 } from '@elaraai/e3-types';
 import { collectAllRoots } from '../gc.js';
 import type { RecordLoadEnd, RecordLoadListOptions, RecordLoadSent, StorageBackend } from '../storage/interfaces.js';
-import { RecordLoadExistsError } from '../errors.js';
+import { RecordLoadCorruptError, RecordLoadExistsError } from '../errors.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceCreate } from '../workspaces.js';
 import { MALFORMED_HASHES, MALFORMED_IDS, MALFORMED_NAMES, hashRefusal, idRefusal, nameRefusal } from './malformed.js';
@@ -356,6 +358,39 @@ export function recordLoadStoreTests(setup: BackendSetup): void {
       assert.equal(await storage.loads.get(repo, WS, job.id), null);
       assert.deepEqual(await listAll(storage, repo, WS, { limit: 10 }), []);
       assert.equal((await listAll(storage, repo, 'kept-ws', { limit: 10 })).length, 1);
+    });
+
+    it('fails every read that meets a stored load it cannot decode, naming it, and removes it for no reason of its own', async (t) => {
+      const { storage, repo } = await setup(t);
+      await workspaceCreate(storage, repo, WS);
+      await workspaceCreate(storage, repo, 'other-ws');
+      const broken = queued(WS, { source: 'wms' });
+      const behind = queued(WS, { deliveryHash: '1'.repeat(64) });
+      const elsewhere = queued('other-ws');
+      for (const job of [broken, behind, elsewhere]) await storage.loads.enqueue(repo, job);
+      const bytes = new TextEncoder().encode('not a load');
+      const stored = async () => {
+        const found = (await storage.loads.readStored(repo)).find(({ id }) => id === broken.id);
+        assert.ok(found !== undefined, 'the store holds it still');
+        return found;
+      };
+      await (await stored()).replace(bytes);
+
+      const named = (err: unknown): boolean => err instanceof RecordLoadCorruptError && err.workspace === WS && err.id === broken.id
+        && err.message.includes(broken.id) && err.message.includes(WS);
+      const claim = (workspace: string) => storage.loads.claimNext(repo, workspace, 'orders', 'erp', { owner: 'w', now: new Date(), leaseMs: 30_000 });
+      await assert.rejects(storage.loads.get(repo, WS, broken.id), named);
+      await assert.rejects(claim(WS), named, 'a claim runs no load past it, though it is another source\'s: only its bytes say whose it is');
+      await assert.rejects(storage.loads.list(repo, WS, { limit: 10 }), named);
+      await assert.rejects(storage.loads.enqueue(repo, queued(WS)), named);
+      await assert.rejects(collectAllRoots(storage.repos, repo), named, 'gc sweeps nothing while it cannot tell what the load names');
+      await storage.repos.gcSweepBackend(repo, new Set(), { minAge: 0, dryRun: false, held: true });
+      const kept = await (await stored()).read();
+      assert.deepEqual(kept === null ? null : Uint8Array.from(kept), bytes);
+
+      // It holds up its own workspace alone, and its load reads by its id
+      assert.equal((await storage.loads.get(repo, WS, behind.id))?.state.type, 'queued');
+      assert.equal((await claim('other-ws'))?.job.id, elsewhere.id);
     });
 
     it('refuses malformed workspace names and load ids before reading or writing', async (t) => {

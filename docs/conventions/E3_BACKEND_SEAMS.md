@@ -340,6 +340,17 @@ finds it no longer holds the load. A worker whose own run throws settles its loa
 the same way, and one whose run ends any other way than landing asks the record
 first (`recordLoadLanded`). `recordLoadQueueModel` proves the protocol, and
 `manualLoadTests` holds each backend to it with a worker stopped at every write.
+
+A stored load that does not decode fails every read of its workspace's queue
+(`loadRead`), naming it: one passed over could be the one a worker holds, and
+names a delivery GC would sweep. A dispatch retries an error of the queue, and
+raises it to whoever waits on a load of it once a few tries in a row have failed.
+A process that opens a repository goes on with what an earlier one left queued
+(`RecordLoadDispatch.resume`, which the repository gate's `onOpened` calls), and
+one that stops ends the load it runs and starts no other (`close`). The time a
+commit is retried for counts from the first write that beats it, so what the
+build took costs it none.
+
 Sibling sources and solution mutations run concurrently; only the same
 `(record, source)` queue serializes (locally under L4 lock
 `${ws}~load~${record}~${source}`, strictly below L3 dataflow in the 4-level lock

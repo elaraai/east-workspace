@@ -5,7 +5,6 @@
 
 import {
   COMPOSITE_SOURCE_NAME,
-  decodeRecordLoadJob,
   encodeRecordLoadJob,
   type RecordLoadCancel,
   type RecordLoadExecutionRef,
@@ -31,6 +30,7 @@ import {
   loadOwnedBy,
   loadPage,
   loadPlaced,
+  loadRead,
   planFifoClaim,
 } from '../record-load-transitions.js';
 import { InvalidNameError, RecordLoadExistsError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
@@ -38,8 +38,10 @@ import type { InMemoryRepositoryRecords } from './InMemoryRepoStore.js';
 
 type HeldLoad = { readonly job: RecordLoadJob } | { readonly bytes: Uint8Array };
 
-function jobOf(held: HeldLoad): RecordLoadJob {
-  return 'job' in held ? held.job : decodeRecordLoadJob(held.bytes);
+function jobOf(key: string, held: HeldLoad): RecordLoadJob {
+  if ('job' in held) return held.job;
+  const [, workspace, id] = key.split('\0');
+  return loadRead(workspace!, id!, held.bytes);
 }
 
 function checkRecordName(name: string): void {
@@ -234,7 +236,7 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
       if (!key.startsWith(repoPrefix)) continue;
       let job: RecordLoadJob;
       try {
-        job = jobOf(held);
+        job = jobOf(key, held);
       } catch {
         continue;
       }
@@ -282,14 +284,14 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
   /** Every load a workspace keeps, those past their retention among them. */
   private kept(repo: string, workspace: string): RecordLoadJob[] {
     const prefix = this.prefix(repo, workspace);
-    return [...this.loads].filter(([key]) => key.startsWith(prefix)).map(([, held]) => jobOf(held));
+    return [...this.loads].filter(([key]) => key.startsWith(prefix)).map(([key, held]) => jobOf(key, held));
   }
 
   /** Read-only: returns `null` for expired jobs without mutating the map. */
   private live(key: string, nowMs: number): RecordLoadJob | null {
     const held = this.loads.get(key);
     if (held === undefined) return null;
-    const job = jobOf(held);
+    const job = jobOf(key, held);
     if (loadExpired(job, nowMs)) return null;
     return job;
   }

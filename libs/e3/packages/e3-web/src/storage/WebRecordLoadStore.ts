@@ -16,7 +16,6 @@
 
 import {
   COMPOSITE_SOURCE_NAME,
-  decodeRecordLoadJob,
   encodeRecordLoadJob,
   type RecordLoadCancel,
   type RecordLoadExecutionRef,
@@ -38,6 +37,7 @@ import {
   loadOwnedBy,
   loadPage,
   loadPlaced,
+  loadRead,
   planFifoClaim,
   type RecordLoadClaim,
   type RecordLoadClaimOptions,
@@ -48,23 +48,24 @@ import {
   type RecordLoadStore,
   type StoredRecordLoad,
 } from '@elaraai/e3-core/portable';
-import type { RecordKey, RecordsAdapter, RecordsTransaction } from './adapters.js';
+import type { RecordEntry, RecordKey, RecordsAdapter, RecordsTransaction } from './adapters.js';
 import { recordKeys } from './record-keys.js';
 
 const SWEEP_PAGE = 500;
 
-function decoded(data: Uint8Array): RecordLoadJob | null {
-  try {
-    return decodeRecordLoadJob(data);
-  } catch {
-    return null;
-  }
+/** The load a stored entry holds, whose key ends in its workspace and its id. */
+function loadOf({ key, value }: RecordEntry): RecordLoadJob {
+  return loadRead(key[key.length - 2]!, key[key.length - 1]!, value);
 }
 
-/** The loads of a workspace's stored entries, those past their retention among
- *  them. */
-function kept(entries: readonly { readonly value: Uint8Array }[]): RecordLoadJob[] {
-  return entries.map(({ value }) => decoded(value)).filter((job) => job !== null);
+/** Whether an entry holds a load whose retention has ended: one that does not
+ *  read says nothing of when it does, and stays. */
+function entryExpired(entry: RecordEntry, now: number): boolean {
+  try {
+    return loadExpired(loadOf(entry), now);
+  } catch {
+    return false;
+  }
 }
 
 function checkRecordName(record: string): void {
@@ -120,7 +121,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
       if ((await this.live(tx, key)) !== null) {
         throw new RecordLoadExistsError(job.workspace, job.id);
       }
-      const placed = loadPlaced(job, kept(await tx.scan(prefix)));
+      const placed = loadPlaced(job, (await tx.scan(prefix)).map(loadOf));
       tx.put(key, encodeRecordLoadJob(placed));
       return placed;
     });
@@ -130,7 +131,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
     const key = this.key(repo, workspace, id);
     const data = await this.records.get(key);
     if (data === null) return null;
-    const job = decodeRecordLoadJob(data);
+    const job = loadOf({ key, value: data });
     return loadExpired(job, this.now()) ? null : job;
   }
 
@@ -152,11 +153,10 @@ export class WebRecordLoadStore implements RecordLoadStore {
     return this.records.transact(async (tx) => {
       const entries = await tx.scan(prefix);
       const queue: RecordLoadJob[] = [];
-      for (const { key, value } of entries) {
-        const job = decoded(value);
-        if (job === null) continue;
+      for (const entry of entries) {
+        const job = loadOf(entry);
         if (loadExpired(job, nowMs)) {
-          tx.delete(key);
+          tx.delete(entry.key);
           continue;
         }
         if (loadMatchesSource(job, record, source)) {
@@ -226,7 +226,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
     if (options.record !== undefined) checkRecordName(options.record);
     if (options.source !== undefined) checkSourceName(options.source);
     const prefix = this.prefix(repo, workspace);
-    return loadPage(kept(await this.records.scan(prefix)), options, this.now());
+    return loadPage((await this.records.scan(prefix)).map(loadOf), options, this.now());
   }
 
   async readStored(repo: string): Promise<StoredRecordLoad[]> {
@@ -257,10 +257,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
     let after: RecordKey | undefined;
     for (;;) {
       const entries = await this.records.scan(prefix, { limit: SWEEP_PAGE, ...(after !== undefined && { after }) });
-      const expired = entries.filter(({ value }) => {
-        const job = decoded(value);
-        return job !== null && loadExpired(job, this.now());
-      }).map(({ key }) => key);
+      const expired = entries.filter((entry) => entryExpired(entry, this.now())).map(({ key }) => key);
       count += expired.length;
       if (!dryRun && expired.length > 0) await this.forget(expired);
       if (entries.length < SWEEP_PAGE) return count;
@@ -297,7 +294,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
   private async live(tx: RecordsTransaction, key: RecordKey): Promise<RecordLoadJob | null> {
     const data = await tx.get(key);
     if (data === null) return null;
-    const job = decodeRecordLoadJob(data);
+    const job = loadOf({ key, value: data });
     if (!loadExpired(job, this.now())) return job;
     tx.delete(key);
     return null;
@@ -306,9 +303,8 @@ export class WebRecordLoadStore implements RecordLoadStore {
   private async forget(keys: readonly RecordKey[]): Promise<void> {
     await this.records.transact(async (tx) => {
       for (const key of keys) {
-        const data = await tx.get(key);
-        const job = data === null ? null : decoded(data);
-        if (job !== null && loadExpired(job, this.now())) tx.delete(key);
+        const value = await tx.get(key);
+        if (value !== null && entryExpired({ key, value }, this.now())) tx.delete(key);
       }
     });
   }

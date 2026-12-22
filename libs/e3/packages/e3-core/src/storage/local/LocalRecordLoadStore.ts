@@ -8,7 +8,6 @@ import * as path from 'path';
 import { variant } from '@elaraai/east';
 import {
   COMPOSITE_SOURCE_NAME,
-  decodeRecordLoadJob,
   encodeRecordLoadJob,
   type RecordLoadCancel,
   type RecordLoadExecutionRef,
@@ -35,6 +34,7 @@ import {
   loadOwnedBy,
   loadPage,
   loadPlaced,
+  loadRead,
   planFifoClaim,
 } from '../record-load-transitions.js';
 import {
@@ -359,9 +359,8 @@ export class LocalRecordLoadStore implements RecordLoadStore {
 
   /**
    * Every load a workspace keeps, those past their retention among them. One
-   * whose file does not read fails the read, whatever reads the queue: a claim
-   * that passed over it could run two of a source's loads at once, and gc
-   * would sweep what it names.
+   * whose file does not read fails the read, whatever reads the queue
+   * ({@link loadRead}).
    */
   private async kept(dir: string): Promise<RecordLoadJob[]> {
     const jobs: RecordLoadJob[] = [];
@@ -380,7 +379,8 @@ export class LocalRecordLoadStore implements RecordLoadStore {
       if (isNotFoundError(err)) return null;
       throw err;
     }
-    return decodeRecordLoadJob(bytes);
+    const workspace = path.basename(path.dirname(path.dirname(file)));
+    return loadRead(workspace, path.basename(file, LOAD_EXTENSION), bytes, file);
   }
 
   /** Strictly read-only: returns `null` for expired jobs without unlinking on disk. */

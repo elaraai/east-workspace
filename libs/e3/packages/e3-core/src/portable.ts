@@ -97,6 +97,7 @@ export {
 // Pure FIFO queue & state transitions shared by every RecordLoadStore backend
 export {
   compareLoads,
+  loadRead,
   loadIsTerminal,
   loadSucceeded,
   loadMatchesSource,
@@ -986,6 +987,10 @@ export {
   // Generic
   PermissionDeniedError,
   RecordLoadExistsError,
+  RecordLoadIdUsedError,
+  RecordLoadCorruptError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   // Helpers
   isNotFoundError,
   isPermissionError,

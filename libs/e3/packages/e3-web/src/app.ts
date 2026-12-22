@@ -164,7 +164,9 @@ export function createWebApp(seams: WebAppSeams): WebApp {
   }
 
   // The repositories, and the gate every request to one passes.
-  app.use('/api/repos/:repo/*', createRepositoryGate(storage, repositoryOf));
+  app.use('/api/repos/:repo/*', createRepositoryGate(storage, repositoryOf, {
+    onOpened: (repo) => transfer.recordLoads.resume?.(repo),
+  }));
   app.route('/api/repos', createRepositoriesRoutes(storage));
 
   // A repository's status, record and gc.
