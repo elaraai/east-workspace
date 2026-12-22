@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
@@ -78,41 +78,55 @@ function lines(page: string, from: RegExp, until: RegExp): string {
 export function gateText(page: string): string | undefined {
   const steps = lines(page, /^### 1\. /, /^### (?!\d)|^## /);
   if (steps === "") return undefined;
-  const map = lines(page, /^## The renderer reuse map/, /^### /);
+  const map = lines(page, /^## .*\breuse map\b/, /^### |^## /);
   return [
     "<east-design-gate>",
-    `This file draws East UI. Before you design, mock or write any UI in this repository, make these lookups, in order. They are ${GATE_PAGE}'s, which is right wherever it says more.`,
+    `This file draws UI. Before you design, mock or write any UI in this repository, make these lookups, in order. They are ${GATE_PAGE}'s, which is right wherever it says more.`,
     steps,
     ...(map === "" ? [] : [map]),
     "</east-design-gate>",
   ].join("\n\n");
 }
 
-/** The file that records that a reader was given a repository's gate. */
+/** A text's digest, short enough for a file's name. */
+function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 24);
+}
+
+/** The file that records the gates a reader was given, a line to each. */
 function markerOf(reader: string): string {
-  return join(tmpdir(), `east-design-gate-${createHash("sha256").update(reader).digest("hex").slice(0, 24)}`);
+  return join(tmpdir(), `east-design-gate-${digest(reader)}`);
+}
+
+/** The digests of the gates a reader was given. */
+function given(reader: string): string[] {
+  try {
+    return readFileSync(markerOf(reader), "utf8").split("\n");
+  } catch {
+    return []; // it was given none
+  }
 }
 
 /**
  * The gate for the files a call touches, the first time its reader touches one
- * that draws UI; after that, nothing.
+ * that draws UI; after that, nothing. A session that works in two repositories
+ * is given each one's, and one that works in two checkouts of a repository is
+ * given their gate once: what is remembered is the text.
  *
  * @param reader - Who is told (`readerOf(event)`)
  * @param paths - The files the call reads or writes, absolute
  * @returns The gate's text, or `null`
  */
 export function designGate(reader: string, paths: readonly string[]): string | null {
-  const marker = markerOf(reader);
-  if (paths.length === 0 || existsSync(marker)) return null;
   for (const path of paths) {
     const root = gateRoot(path);
     if (root === undefined) continue;
     const page = readFileSync(join(root, GATE_PAGE), "utf8");
     if (!drawsUi(page, relative(root, resolve(path)).split(sep).join("/"))) continue;
     const text = gateText(page);
-    if (text === undefined) return null;
+    if (text === undefined || given(reader).includes(digest(text))) continue;
     try {
-      writeFileSync(marker, "");
+      appendFileSync(markerOf(reader), `${digest(text)}\n`);
     } catch {
       /* unrecorded, it is shown again */
     }
@@ -129,11 +143,11 @@ export function designGate(reader: string, paths: readonly string[]): string | n
  * @returns The reason the agent is given
  */
 export function gateRefusal(gate: string): string {
-  return `Not written, this once: this file draws UI, and no file that does had been opened yet, so the design gate had not been shown. Make its lookups first: the usual failure is a part built beside the one that already draws it. Then send the write again, changed by what you found; it will go through.\n\n${gate}`;
+  return `Not written, this once: this file draws UI, and no file of its repository that does had been opened yet, so the design gate had not been shown. Make its lookups first: the usual failure is a part built beside the one that already draws it. Then send the write again, changed by what you found; it will go through.\n\n${gate}`;
 }
 
 /**
- * Forgets that a reader was given the gate, so it is given again: what a
+ * Forgets that a reader was given any gate, so each is given again: what a
  * compacted or cleared conversation was told is gone from it.
  *
  * @param reader - Who was told

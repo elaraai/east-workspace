@@ -43,6 +43,9 @@ test("the agent is given the four steps and the whole map, in what one hook may 
   // A gate with no map of its own says its steps, and a page with no steps says nothing.
   assert.match(gateText("# Gate\n\n### 1. Look it up\n\nRead the cards.\n\n## Other\n") ?? "", /### 1\. Look it up\n\nRead the cards\.\n\n<\/east-design-gate>$/);
   assert.equal(gateText("# Gate\n"), undefined);
+  // Another repository's map goes by its own name, and ends where the page's next part starts.
+  const own = gateText("# Gate and reuse map\n\n### 1. Look it up\n\n## The console's reuse map\n\n| A form | `FormPopover` |\n\n## Keeping it true\n\nA row names a part.\n") ?? "";
+  assert.match(own, /## The console's reuse map\n\n\| A form \| `FormPopover` \|\n\n<\/east-design-gate>$/);
 });
 
 test("it is given with the first file that draws UI, once to each reader, and again once forgotten", () => {
@@ -72,6 +75,29 @@ test("it is given with the first file that draws UI, once to each reader, and ag
   } finally {
     rmSync(dir, { recursive: true, force: true });
     for (const each of readers) forgetDesignGate(each);
+  }
+});
+
+test("a session in two repositories is given each one's gate, and in two checkouts of one, that one's once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "east-gate-two-"));
+  const reader = `gate-two-${process.pid}-${Date.now()}`;
+  try {
+    const repository = (name: string, step: string): string => {
+      mkdirSync(dirname(join(dir, name, GATE_PAGE)), { recursive: true });
+      writeFileSync(join(dir, name, GATE_PAGE), `# Gate\n\n<!-- design-gate-files: src/**/*.tsx -->\n\n### 1. Look it up\n\n${step}\n\n## Other\n\n${name}\n`);
+      return join(dir, name, "src", "View.tsx");
+    };
+    const [east, checkout, cloud] = [repository("east", "Read the cards."), repository("checkout", "Read the cards."), repository("cloud", "Read the console's parts.")];
+    assert.match(designGate(reader, [east]) ?? "", /Read the cards/);
+    assert.equal(designGate(reader, [checkout]), null, "the same gate, in another folder");
+    assert.match(designGate(reader, [east, cloud]) ?? "", /Read the console's parts/, "another repository's, though the call's first file is the first's");
+    assert.equal(designGate(reader, [east, checkout, cloud]), null, "each said once");
+    forgetDesignGate(reader);
+    assert.match(designGate(reader, [cloud]) ?? "", /Read the console's parts/);
+    assert.match(designGate(reader, [checkout]) ?? "", /Read the cards/, "all are forgotten");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    forgetDesignGate(reader);
   }
 });
 

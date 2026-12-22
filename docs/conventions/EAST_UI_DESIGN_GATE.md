@@ -81,9 +81,9 @@ The plugin reads this page, so what it shows is what is written here, and the
 files it is for are the globs in this page's first comment
 (`design-gate-files`), from the repository's root. A test holds them to the
 files the `Design Gate` check asks about (`libs/east-plugin/test/design-gate.spec.ts`).
-Another repository that draws East's UI has a gate of its own by keeping a
-page of this name: that comment, a heading for each numbered step, and a map
-under this page's heading for it, if it has one.
+Another repository has a gate of its own by keeping a page of this name: that
+comment, a `###` heading for each numbered step and, if it has a map, a `##`
+heading that calls it a reuse map. An agent that works in both is given each.
 
 ### What the pull request says
 
