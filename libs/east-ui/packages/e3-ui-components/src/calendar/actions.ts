@@ -71,14 +71,14 @@ const NO_PAGED_ROWS: CalendarPagedRows = { rows: [], known: undefined };
  * Commands write through the shared Schedule seams and one EditHistory. Their checks read every resource, whatever
  * the rail hides; a creation with no resource lands on one the rail shows (`shown`, #1343) — of a paged kind, one of the
  * windows the frame holds (`paged`, #1424). A gesture whose event's key is refused — the key its fields build is another
- * event's, or its kind's rule makes none — records nothing, and says why (`refused`); asked of a gesture not made yet
- * (`checkOnly`), a command answers with those words, as it does with any other refusal.
+ * event's, or its kind's rule makes none — records nothing, and says why (`refused`), as one on a locked event does; asked
+ * of a gesture not made yet (`checkOnly`), a command answers with those words, as it does with any other refusal.
  */
 export function calendarCommands(value: CalendarValue, editing: ScheduleEditing, select: (refs: CalendarRef[]) => void, scheduled: readonly CalendarItem[] = [],
     shown: CalendarValue["resources"] = value.resources, paged: CalendarPagedRows = NO_PAGED_ROWS, refused: (why: string) => void = () => undefined): CalendarCommands {
     const kindOf = (item: CalendarItem) => value.events.find(kind => kind.key === item.kind);
     const lockReasonOf = (item: CalendarItem): string | undefined => (
-        item.locked.type === "some" ? item.locked.value : editing.externalLock(item.kind, item.key)
+        editing.externalLock(item.kind, item.key, item.locked)
     );
     /**
      * Why a gesture's keys refuse it, in the shared words: the gesture just made, or — given its changes — one not made
@@ -182,8 +182,13 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
         },
         remove(items) {
             const unlocked = items.filter((item) => lockReasonOf(item) === undefined);
-            if (unlocked.length === 0) return;
-            const kept = items.filter((item) => lockReasonOf(item) !== undefined).map((item) => ({ kind: item.kind, key: item.key }));
+            const left = items.filter((item) => lockReasonOf(item) !== undefined);
+            // Every one of them locked: nothing goes, and it says why.
+            if (unlocked.length === 0) {
+                if (left[0] !== undefined) refused(lockReasonOf(left[0])!);
+                return;
+            }
+            const kept = left.map((item) => ({ kind: item.kind, key: item.key }));
             if (record(unlocked.map(item => ({ kind: item.kind, id: item.key, remove: true })), "remove", `Delete ${unlocked.length} events`)) select(kept);
         },
         unschedule(items, checkOnly = false) {
@@ -258,7 +263,9 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             return undefined;
         },
         field(item, path, next) {
-            const kind = kindOf(item); if (kind === undefined || lockReasonOf(item) !== undefined) return;
+            const kind = kindOf(item); if (kind === undefined) return;
+            const locked = lockReasonOf(item);
+            if (locked !== undefined) { refused(locked); return; }
             // The form's edit as its kind writes it: the one rule every builder's inspector shares (`fieldChange`).
             const change = fieldChange(kind, item.key, path, next);
             if (change !== undefined) record([change], "typed", `Edit ${item.title}`);

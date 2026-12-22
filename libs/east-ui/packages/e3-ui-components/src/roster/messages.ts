@@ -16,6 +16,7 @@
  */
 
 import { editingMessages, type EditingMessages, type Formatters } from "@elaraai/east-ui-components";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import { hiddenByText, type HiddenWords } from "../shared/schedule/words.js";
 
 /**
@@ -33,7 +34,7 @@ export interface RosterOptimiseWords {
 }
 
 /** The Roster's message table. */
-export interface RosterMessages extends EditingMessages, HiddenWords, RosterOptimiseWords {}
+export interface RosterMessages extends EditingMessages, HiddenWords, LockWords, RosterOptimiseWords {}
 
 /** Where a period that takes no edit stands, as a refusal says it. */
 const closedPeriod = (unit: "week" | "day") => unit === "day" ? "on a day not available to edit" : "in a week not available to edit";
@@ -41,6 +42,7 @@ const closedPeriod = (unit: "week" | "day") => unit === "day" ? "on a day not av
 /** The English table — the default. */
 export const rosterMessages: RosterMessages = {
     ...editingMessages,
+    ...lockWords,
     hiddenByFilters: () => "hidden by the filters",
     hiddenBy: ({ filters, also }) => hiddenByText(filters, also),
     optimiseFixed: ({ duty, removes, unit }) => `Elara's answer ${removes ? "removes" : "changes"} ${duty}, ${closedPeriod(unit)}.`,

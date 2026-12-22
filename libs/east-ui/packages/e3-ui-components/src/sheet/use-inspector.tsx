@@ -48,7 +48,8 @@ import type { SheetActions } from "./use-actions.js";
 import type { SheetDuplicateOptions, SheetInspect, SheetInspectPlace, SheetInspectTarget, SheetInspectWrite, SheetRowChanges, SheetSelected } from "./parts.js";
 import { mintLineKey, rowNameOf } from "./local-rows.js";
 import { conflictHeldOf } from "./places.js";
-import { externalLockForSheetId, rowLockReason } from "./lock.js";
+import { sourceLock } from "../shared/lock.js";
+import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -477,7 +478,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
             const offPage = held?.get(id);
             if (visible === undefined && offPage === undefined) return false;
             if (rowLockReason(visible) !== undefined || rowLockReason(offPage?.wire) !== undefined) return false;
-            return externalLockForSheetId(value.editing, id) === undefined;
+            return sourceLock(value.editing, id) === undefined;
         });
         if (gone.length === 0) return;
         gestureEvents.current = [];

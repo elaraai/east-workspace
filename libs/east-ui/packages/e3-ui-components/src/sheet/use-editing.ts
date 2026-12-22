@@ -39,7 +39,7 @@ import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js"
 import { builtKeyOrigins, settleBuiltKeys, type TouchedEntry } from "../shared/built-keys.js";
 import { newsOf, useLatestOf } from "../shared/use-latest.js";
 import { SheetRefused, prepareCreation, unsetField } from "./creation.js";
-import { entryExternalLockForSheet, externalLockForSheetId, rowLockReason } from "./lock.js";
+import { rowLock } from "../shared/lock.js";
 import { closedOver } from "./standing-rows.js";
 import type { EntryVersion, EntryUpdate, Origin, Placement, SheetTransactions } from "./transactions.js";
 import type { SheetEditValue, SheetPagedSourceValue, SheetRowValue } from "./values.js";
@@ -450,9 +450,8 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         }
         // Fail-closed unified per-row lock check: block edits/deletes of already-locked rows and any write to an external source
         // (including inserts and post-rekey moves), while allowing unlocked→locked transitions and writable solution-source inserts.
-        const entryExtLock = entryExternalLockForSheet(editing);
         for (const [id, { before }] of updates) {
-            const lockedReason = entryExtLock ?? externalLockForSheetId(editing, id) ?? rowLockReason(before.wire);
+            const lockedReason = rowLock(editing, id, before.wire?.locked ?? none);
             if (lockedReason !== undefined) {
                 throw new SheetRefused({ id: "editRefused", word: { why: "locked", words: lockedReason } });
             }
@@ -492,9 +491,8 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         }
         // Fail-closed unified per-row lock check for optimiser / version updates: unconditionally blocks external sources
         // on add/chg/del and blocks chg/del on already-locked rows, while allowing brand-new writable solution-source adds.
-        const entryExtLock = entryExternalLockForSheet(editing);
         for (const [id, { before }] of touched) {
-            const lockedReason = entryExtLock ?? externalLockForSheetId(editing, id) ?? rowLockReason(before.wire);
+            const lockedReason = rowLock(editing, id, before.wire?.locked ?? none);
             if (lockedReason !== undefined) {
                 throw new SheetRefused({ id: "editRefused", word: { why: "locked", words: lockedReason } });
             }

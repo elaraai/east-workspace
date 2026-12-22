@@ -9,8 +9,9 @@
  * and the Calendar's own that are no noun of the app's: what Search Records
  * searches, the event kinds' keys (#1398) — its views name an event by its
  * title, which the box never finds it by — what it says where no key
- * matches, and what its line says of an event the rail's narrowing hides (the
- * shared hidden pick's words, `HiddenWords`). The app's nouns — a kind's
+ * matches, what its line says of an event the rail's narrowing hides (the
+ * shared hidden pick's words, `HiddenWords`), and why an event is locked (the
+ * lock's words, `LockWords`). The app's nouns — a kind's
  * name, a resource kind's — are the payload's. English is the default; the
  * frame hands it to its parts as its words' `m`, as the Allocation's does.
  *
@@ -18,10 +19,11 @@
  */
 
 import { editingMessages, type EditingMessages, type Formatters } from "@elaraai/east-ui-components";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import { hiddenByText, type HiddenWords } from "../shared/schedule/words.js";
 
 /** The Calendar's message table. */
-export interface CalendarMessages extends EditingMessages, HiddenWords {
+export interface CalendarMessages extends EditingMessages, HiddenWords, LockWords {
     /**
      * Search Records' box's placeholder, its icon's accessible name and the head of the popover it opens: what it searches
      * — `Search events by key`.
@@ -34,6 +36,7 @@ export interface CalendarMessages extends EditingMessages, HiddenWords {
 /** The English table — the default. */
 export const calendarMessages: CalendarMessages = {
     ...editingMessages,
+    ...lockWords,
     keySearch: () => "Search events by key",
     keySearchNoMatches: () => "No matching events. Search by an event's key.",
     hiddenByFilters: () => "hidden by the filters",

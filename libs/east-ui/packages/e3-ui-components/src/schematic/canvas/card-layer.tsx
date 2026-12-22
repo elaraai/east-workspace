@@ -64,6 +64,8 @@ export interface SchematicCardLayerProps {
     readonly renderSelected: ReadonlySet<string>;
     /** What a locked layer holds, by id. */
     readonly lockedKeys: ReadonlySet<string>;
+    /** The items whose rows are locked against writes, by key, each with why; none unless given. */
+    readonly lockedRows?: ReadonlyMap<string, string> | undefined;
     /** Each dimmed entity's opacity, by id. */
     readonly layerAlpha: ReadonlyMap<string, number>;
     /** Connect's draft: the item it would end at, refused, and why (SC9). */
@@ -86,7 +88,7 @@ export interface SchematicCardLayerProps {
  * @returns The layer
  */
 export function SchematicCardLayer({
-    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, layerAlpha, connectDraft,
+    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, layerAlpha, connectDraft,
     dropMark, centers, cardSizesRef, applyCamera,
 }: SchematicCardLayerProps) {
     // Each card's size as the page lays it out (#1403): a ResizeObserver hears each card as it is laid out and as its box
@@ -143,6 +145,7 @@ export function SchematicCardLayer({
                         // Layer treatment: dim + lock (non-selectable — clicks fall
                         // through to entities beneath, matching the pickAt lock skip).
                         locked={lockedKeys.has(item.key)}
+                        rowLock={lockedRows?.get(item.key)}
                         layerOpacity={layerAlpha.get(item.key)}
                         contextOpacity={isContextCard ? look.opacity : undefined}
                         desaturate={isContextCard && look.desaturate}

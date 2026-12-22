@@ -36,14 +36,15 @@
  * period, focus landing on the row's cell at its middle. A parent's position
  * drawing its children's subtotals takes none, and a bucket folding several
  * values says, as its tooltip, the resolution they are at and the Plan's zoom
- * showing them apart, where it has one.
+ * showing them apart, where it has one. In a row loads write no position takes
+ * one (east-workspace#2063): each cell says why, as its tooltip and in its name.
  *
  * Every part of a cell is a plain element of its slot's class, made once a
  * theme (`useSlotClass`, #1780): a cell mounting works no style out.
  */
 
 import { useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
-import { FloatType, equalFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { FloatType, equalFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Popover, Portal } from "@chakra-ui/react";
 import { frameBounds, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { Plan } from "@elaraai/e3-ui/internal";
@@ -57,7 +58,7 @@ import { usePlanEdit } from "../edit/store.js";
 import { readTyped, resolutionOfValues, typedText, typesAt, usePlanTypingFocus, usePlanTypingOpen, zoomApart } from "../edit/typing.js";
 import type { TimeResolution } from "../../shared/time/calendar-math.js";
 import { PlanCellInput, type PlanCellInputMove } from "./CellInput.js";
-import { cellName, tablePartsText } from "../a11y.js";
+import { cellName, lockedTipFor, tablePartsText } from "../a11y.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
 import { usePlanPlotWidth } from "../root/plot-width.js";
@@ -87,6 +88,8 @@ export interface TableRowCellsProps {
     own?: readonly TableSeriesValue[] | undefined;
     /** Whether the row has children: a position drawing their subtotals takes no typing. */
     parent?: boolean | undefined;
+    /** Why the row's entry takes no edit (east-workspace#2063): none of its cells takes typing, and each says why. */
+    locked?: string | undefined;
 }
 
 /** A position that takes typing on a row: whether its values are whole, how many of its own each bucket holds, and the resolution they are at. */
@@ -147,7 +150,7 @@ function numeralsPx(texts: readonly string[], split: "horizontal" | "vertical"):
     return inner + 2 * CELL_INSET_PX;
 }
 
-export function TableRowCells({ rowKey, rowId, series, split, format, styles, ctx, typed, own, parent }: TableRowCellsProps) {
+export function TableRowCells({ rowKey, rowId, series, split, format, styles, ctx, typed, own, parent, locked }: TableRowCellsProps) {
     const scale = usePlanScale();
     const dispatch = usePlanDispatch();
     const words = usePlanWords();
@@ -155,7 +158,9 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
     const { onElementClick } = usePlanResolvers();
     // Typing (#1436, #1438): never inside a context strip, and only while the canvas takes it.
     const edit = usePlanEdit();
-    const typing = ctx === true ? undefined : edit?.typing;
+    const typing = ctx === true || locked !== undefined ? undefined : edit?.typing;
+    // Why no cell of it takes a number, where its series takes one.
+    const lockTip = locked !== undefined && typed !== undefined && typed.length > 0 ? lockedTipFor(some(locked), words) : undefined;
     const open = usePlanTypingOpen(typing?.store, rowKey);
     // A focus asked of the row draws it again, to take it as it draws.
     usePlanTypingFocus(typing?.store, rowKey);
@@ -349,12 +354,15 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
                         data-cell={cell}
                         // The positions typing takes here (#1438); a bucket folding several values says where they take one.
                         data-typed={takes ? typedHere.map((t) => t.position).join(" ") : undefined}
-                        data-plan-note={folded !== undefined ? words.m.typedFolded({ resolution: folded.resolution, zoom: zoomApart(folded.resolution, zooms) })
-                            : coarse !== undefined ? words.m.typedZoomTo({ zoom: coarse }) : undefined}
+                        data-locked={lockTip !== undefined ? "" : undefined}
+                        data-plan-note={lockTip ?? (folded !== undefined ? words.m.typedFolded({ resolution: folded.resolution, zoom: zoomApart(folded.resolution, zooms) })
+                            : coarse !== undefined ? words.m.typedZoomTo({ zoom: coarse }) : undefined)}
                         data-plan-frac={b.x0.toFixed(4)}
                         tabIndex={-1}
                         role="button"
-                        aria-label={cellName(scale, b, printed.length > 0 ? tablePartsText(printed.map((p) => p.text), words) : words.m.noValue(), words)}
+                        aria-label={cellName(scale, b, words.m.list({
+                            parts: [printed.length > 0 ? tablePartsText(printed.map((p) => p.text), words) : words.m.noValue(), ...(lockTip !== undefined ? [lockTip] : [])],
+                        }), words)}
                         data-split={multi ? split : undefined}
                         data-plan-dotted={dot !== undefined ? "" : undefined}
                         style={{ left: `${b.x0 * 100}%`, width: `${(b.x1 - b.x0) * 100}%` }}

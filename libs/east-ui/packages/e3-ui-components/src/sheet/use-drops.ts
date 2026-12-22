@@ -85,14 +85,10 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
         writable: canEdit && editingState.available,
         can: { insertRows: canInsertRows, insertGroups: canInsertGroups, moveRows: capabilities.moveRows.type, moveGroups: capabilities.moveGroups },
         columnAt: (band, key) => (band ? group?.cells.get(key) : allColumns.byKey.get(key)),
-        // A card's cell on the row it lands on: its row is not locked, its column writes, and no mark there locks it (#1560).
+        // A card's cell on the row it lands on: its column writes, and no mark there locks it (#1560).
         writableAt: (r, band, key) => {
             const meta = band ? group?.cells.get(key) : allColumns.byKey.get(key);
             const it = rowAt(r);
-            if (it !== undefined) {
-                if ((it.kind === "real" || it.kind === "group") && rowLockReason(it.row) !== undefined) return false;
-                if ((it.kind === "real" || it.kind === "blank") && it.group !== undefined && rowLockReason(it.group.row) !== undefined) return false;
-            }
             return meta !== undefined && cellWritable(meta, it !== undefined && (it.kind === "real" || it.kind === "group") ? it.row.cells : undefined);
         },
         anchorFor,

@@ -11,6 +11,8 @@ import { BannerView, EastChakraComponent, FieldForm, useTrackedEvaluation, type 
 import { PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome } from "../shared/focus-home.js";
+import { lockText } from "../shared/lock.js";
+import { rosterMessages } from "./messages.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
 import { madeFromValues } from "../shared/schedule/records.js";
@@ -188,7 +190,7 @@ function OneAssignment({ props, id, assignment: a }: { props: Args; id: string; 
     const dutyReadOnly = !props.commands.availableOn(a.place.day) || dutyLock !== undefined;
     return <><ScheduleInspectorHead styles={props.styles} kind={{ name: `Duty · ${groupName(props.value, a.place.group)} · ${props.value.shifts.find(s => s.key === a.place.shift)?.label}`, icon: a.who.type === "request" ? "building" : "user" }} title={assignmentName(props.value, a)}
         when={`${position === undefined ? "" : `${position.label} · `}${props.format.weekdayDate(dayOfSlot(props.start, a.place))}${person?.trainer ? " · trainer" : person?.trainee ? " · trainee" : ""}`} status={drawnStatus(state, removed ? "warning" : "neutral", changed)} pending={changed ? baseline === undefined ? "new" : "pending" : undefined} home />
-        {!removed && dutyLock !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={dutyLock} description="It can't be moved, changed or deleted." /></Box>}
+        {!removed && dutyLock !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={lockText(dutyLock, rosterMessages)} description={rosterMessages.lockStops()} /></Box>}
         {!removed && refusals.length > 0 && <Box css={props.styles.section} data-roster-refusals=""><BannerView status="warning" title="Not saved yet" description={refusalsText(refusals.map(r => r.issue), props.value.duty.kind.fields)} /></Box>}
         {!removed && <RosterIssues props={props} issues={props.issues.filter(issue => issue.assignment.type === "some" && issue.assignment.value === id)} />}
         {!removed && <Box css={props.styles.fields}>

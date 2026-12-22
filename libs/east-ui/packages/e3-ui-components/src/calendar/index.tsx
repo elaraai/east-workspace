@@ -400,7 +400,7 @@ function EditableCalendar(props: Omit<HostProps, "editing" | "onHeld" | "onBackl
     const rekeys = useMemo(() => new Set(value.events.map(kind => kind.key)), [value.events]);
     const scheduleRange = useMemo(() => timeRange(props.dates.range.from, props.dates.range.to), [props.dates.range.from, props.dates.range.to]);
     const editing = useScheduleEditing({ kinds: value.events, storageKey: props.storageKey, joined: NO_JOINED, range: scheduleRange,
-        recordSlices, held, reads, drawsLanded, rekeys, autosave: value.settings.autosave });
+        recordSlices, held, reads, drawsLanded, rekeys, autosave: value.settings.autosave, words: calendarMessages });
     return <CalendarFrame {...props} editing={editing} onHeld={onHeld} onBacklog={onBacklog} />;
 }
 /**

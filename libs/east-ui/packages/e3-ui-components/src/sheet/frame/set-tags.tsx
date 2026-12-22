@@ -21,7 +21,7 @@ import { FieldForm } from "@elaraai/east-ui-components";
 import { NULL_CELL } from "../model.js";
 import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
 import type { SheetInspect } from "../parts.js";
-import type { SheetWords } from "../words.js";
+import { cellRefusedText, type SheetWords } from "../words.js";
 
 type Styles = Record<string, SystemStyleObject>;
 
@@ -68,7 +68,7 @@ export const SetTagsEditor = memo(function SetTagsEditor({ inspect, words, bar, 
         if (ctx === undefined) return undefined;
         const written = setCellOf(next as readonly string[], cell, ctx);
         const refused = inspect.write([{ r, cells: new Map([[columnKey, written ?? NULL_CELL]]) }], joins);
-        return refused === undefined ? undefined : m.cellRefused(refused);
+        return refused === undefined ? undefined : cellRefusedText(refused, m);
     }, [ctx, cell, inspect, r, columnKey, joins, m]);
     return (
         <chakra.div css={bar.cellForm} data-cell-form="" data-cell-tags="">

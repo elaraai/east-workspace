@@ -67,6 +67,8 @@ export interface SchematicCardProps {
     readonly bounds: boolean;
     /** Whether its layer is locked: it takes no pointer, and selects by no path (SC27). */
     readonly locked: boolean;
+    /** Why its row is locked against writes, as its hover says it: selected and opened as any, and moved by none; `undefined` where it takes edits. */
+    readonly rowLock: string | undefined;
     /** Its layer's opacity, where its layer dims it. */
     readonly layerOpacity: number | undefined;
     /** Its opacity while it draws as the narrowing's context (#1392); `undefined` while it draws as itself. */
@@ -86,7 +88,7 @@ export interface SchematicCardProps {
  * the canvas resolves a tap on it as it lets go.
  */
 export const SchematicCard = memo(function SchematicCard({
-    item, styles, observe, selected, conflict, bounds, locked, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
+    item, styles, observe, selected, conflict, bounds, locked, rowLock, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
 }: SchematicCardProps) {
     const sublabel = getSomeorUndefined(item.sublabel);
     const icon = getSomeorUndefined(item.icon);
@@ -109,6 +111,7 @@ export const SchematicCard = memo(function SchematicCard({
             {...(conflict ? { "data-conflict": "" } : {})}
             {...(bounds ? { "data-bounds": "" } : {})}
             {...(locked ? { "data-locked": "" } : {})}
+            {...(rowLock !== undefined ? { "data-row-locked": "", title: rowLock } : {})}
             {...(context ? { "data-context": "", ...(desaturate ? { "data-desaturate": "" } : {}) } : {})}
             {...(emphasis !== undefined ? { "data-emphasis": emphasis } : {})}
             {...(forbidden ? { "data-forbidden": "" } : {})}

@@ -219,17 +219,20 @@ describe("Schematic deleteEdits & drop plans: per-row lock gating", () => {
     };
     const isErp = (ref: { kind: string; key: string }) => ref.key.startsWith(".erp ");
 
-    test("deleteEdits skips locked items and refuses deleting an unlocked item referenced by a locked link", () => {
-        // Selecting only the locked item produces zero edits.
-        const lockedOnly = deleteEdits(kinds, drawn, { items: new Set([entityId(rackB)]), link: null }, isErp);
-        expect("edits" in lockedOnly && lockedOnly.edits.length === 0).toBe(true);
+    test("deleteEdits skips locked items, says why where every one selected is locked, and refuses deleting an unlocked item referenced by a locked link", () => {
+        const lockOf = (ref: { kind: string; key: string }) => (isErp(ref) ? "Locked: from erp" : undefined);
+        // Selecting only the locked item, or only the locked link, deletes nothing and says why.
+        expect(deleteEdits(kinds, drawn, { items: new Set([entityId(rackB)]), link: null }, lockOf)).toEqual({ refusal: { why: "locked", reason: "Locked: from erp" } });
+        expect(deleteEdits(kinds, drawn, { items: new Set(), link: { key: entityId(linkAB), leg: null } }, lockOf)).toEqual({ refusal: { why: "locked", reason: "Locked: from erp" } });
+        // With no lock at all, nothing selected says nothing.
+        expect(deleteEdits(kinds, drawn, { items: new Set(), link: null }, lockOf)).toEqual({ edits: [] });
 
         // Selecting unlocked Rack A which is referenced by locked Link L1 refuses with `named`!
-        const cascadeLocked = deleteEdits(kinds, drawn, { items: new Set([entityId(rackA)]), link: null }, isErp);
+        const cascadeLocked = deleteEdits(kinds, drawn, { items: new Set([entityId(rackA)]), link: null }, lockOf);
         expect("refusal" in cascadeLocked && cascadeLocked.refusal.why === "named").toBe(true);
 
         // Without the locked link, selecting both unlocked A and locked B deletes ONLY A.
-        const mixed = deleteEdits(kinds, { ...drawn, links: [] }, { items: new Set([entityId(rackA), entityId(rackB)]), link: null }, isErp);
+        const mixed = deleteEdits(kinds, { ...drawn, links: [] }, { items: new Set([entityId(rackA), entityId(rackB)]), link: null }, lockOf);
         expect("edits" in mixed && mixed.edits.length === 1 && mixed.edits[0]!.ref.key === rackA.key).toBe(true);
     });
 

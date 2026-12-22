@@ -648,6 +648,20 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         return sig.sources.filter((s) => s.external).map((s) => s.name);
     }
 
+    /**
+     * The sources of a record that loads write, as the page knows them now: those its declaration bound last says, and
+     * those the record as it is deployed says (reactive). The page's own are known as soon as the record is bound,
+     * before the deployed record has been described.
+     *
+     * @param record - The record, by any name of it ({@link normalizeRecordName})
+     * @returns Their names, each once
+     */
+    externalSourcesOf(record: string): readonly string[] {
+        const deployed = this.deployedExternalSourcesOf(record);
+        const declared = (this.boundSources.get(normalizeRecordName(record)) ?? EMPTY_SOURCES).filter((s) => s.external).map((s) => s.name);
+        return declared.length === 0 ? deployed : [...new Set([...declared, ...deployed])];
+    }
+
     /** Source-drift state for `record` detected against its deployed signature (reactive). */
     sourceDriftOf(record: string): RecordSourceDrift | null {
         const workspace = this.workspace;
@@ -658,9 +672,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     }
 
     /**
-     * Checks whether a key id belongs to an external source — consulting both
-     * compiled external sources and any newly-external sources learned from a
-     * refreshed deployed signature. Returns the external source name or `undefined`.
+     * Checks whether a key id belongs to an external source — consulting the
+     * compiled external sources, those the page declares, and any newly-external
+     * sources learned from a refreshed deployed signature. Returns the external
+     * source name or `undefined`.
      */
     externalSourceForId(
         record: string,
@@ -668,7 +683,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         id: string,
         compiledExternal: readonly string[] = [],
     ): string | undefined {
-        const live = this.deployedExternalSourcesOf(record);
+        const live = this.externalSourcesOf(record);
         if (compiledExternal.length === 0 && live.length === 0) return undefined;
         if (keyType.type !== "Variant") return undefined;
         const parsed = parseFor(keyType as EastType)(id);

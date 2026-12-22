@@ -19,7 +19,8 @@
  * status of the period holding the day — the day's, or its week's (#1550) —
  * once every record reads back as saved (B7, `publishPeriod`). A gesture a
  * bin's key refuses (east-workspace#1709) — the key its fields build is
- * another bin's, or its kind's rule makes none — records nothing, and says why.
+ * another bin's, or its kind's rule makes none — records nothing, and says why;
+ * and so does one on a locked bin (east-workspace#2063).
  *
  * @packageDocumentation
  */
@@ -202,7 +203,7 @@ export interface AllocationCommands {
  * @param state - The day, its rows and the editing
  * @param select - Sets what is selected, keeping the panes as they are
  * @param publish - Publishes the period holding the day: Save, then its status
- * @param refused - Told why a gesture a bin's key refuses recorded nothing; nothing unless given
+ * @param refused - Told why a gesture a bin's key or its lock refuses recorded nothing; nothing unless given
  * @returns The commands
  */
 export function allocationCommands(state: AllocationState, select: (next: Selection | undefined, soft?: boolean) => void, publish: () => void,
@@ -277,17 +278,23 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         const bytes = bin !== undefined ? domain.encodeRow(bin.row) : state.read.get(id)?.bytes;
         return schedule?.locked(bins, id, bytes);
     };
+    /** Whether a bin is locked, saying why: nothing of a gesture on it is made (east-workspace#2063). */
+    const heldLocked = (id: string): boolean => {
+        const why = binLockReason(id);
+        if (why !== undefined) refused(why);
+        return why !== undefined;
+    };
     return {
         available, canEdit: () => available, binLocked: binLockReason,
         remove(id) {
-            if (!plan.bins.has(id) || binLockReason(id) !== undefined) return;
+            if (!plan.bins.has(id) || heldLocked(id)) return;
             const committed = held.bins.has(id);
             // One an edit moved under the key its fields build stays under Removed from plan by the key it had (east-workspace#1709).
             const kept = schedule?.movedFrom(bins).get(id) ?? id;
             if (write(`Back to ${value.labels.arrival.other}`, "remove", next => { next.bins.delete(id); })) select(committed ? { type: "bin", id: kept } : undefined);
         },
         revert(id) {
-            if (binLockReason(id) !== undefined) return;
+            if (heldLocked(id)) return;
             if (!held.bins.has(id)) {
                 if (plan.bins.has(id) && write(`Return to ${value.labels.arrival.other}`, "remove", next => { next.bins.delete(id); })) select(undefined);
                 return;
@@ -305,7 +312,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             if (write("Revert", "typed", next => { next.bins.set(id, domain.copyDay(held).bins.get(id)!); })) select({ type: "bin", id });
         },
         move(id, lane, at) {
-            if (!plan.bins.has(id) || binLockReason(id) !== undefined) return false;
+            if (!plan.bins.has(id) || heldLocked(id)) return false;
             const done = write("Move", "move", next => { const bin = next.bins.get(id)!; bin.lane = lane; bin.at = at; });
             // A selection a command makes follows softly: the row stays where it is when it is in view (A12).
             if (done) select({ type: "bin", id }, true);
@@ -313,7 +320,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         link(id, resource, from) {
             const bin = plan.bins.get(id);
-            if (bin === undefined || binLockReason(id) !== undefined) return false;
+            if (bin === undefined || heldLocked(id)) return false;
             const moved = linkedQuantity(bin, from);
             if (moved === undefined || moved.from === resource) return false;
             const done = write("Link", "drop", next => {
@@ -327,7 +334,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         fill(id, reservation) {
             const bin = plan.bins.get(id), into = plan.bins.get(reservation);
             if (bin === undefined || into === undefined || into.arrival.type !== "none"
-                || binLockReason(id) !== undefined || binLockReason(reservation) !== undefined) return false;
+                || heldLocked(id) || heldLocked(reservation)) return false;
             const resource = [...into.parts.keys()][0];
             const done = write(`Fill the ${one(value.labels.reservation)}`, "drop", next => {
                 const moved = next.bins.get(id)!;
@@ -348,7 +355,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         replace(id, arrival) {
             const was = plan.bins.get(id);
-            if (was === undefined || was.arrival.type === "none" || binLockReason(id) !== undefined) return false;
+            if (was === undefined || was.arrival.type === "none" || heldLocked(id)) return false;
             const made = booking(arrival, was.lane, was.at, partsOf(was)[0]?.key);
             if (made === undefined) return false;
             const done = write("Replace", "typed", next => { next.bins.delete(id); next.bins.set(made.id, made.bin); });
@@ -357,7 +364,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         fillWith(reservation, arrival) {
             const into = plan.bins.get(reservation);
-            if (into === undefined || into.arrival.type !== "none" || binLockReason(reservation) !== undefined) return false;
+            if (into === undefined || into.arrival.type !== "none" || heldLocked(reservation)) return false;
             const made = booking(arrival, into.lane, into.at, [...into.parts.keys()][0]);
             if (made === undefined) return false;
             const done = write(`Book into the ${one(value.labels.reservation)}`, "drop", next => { next.bins.delete(reservation); next.bins.set(made.id, made.bin); });
@@ -375,7 +382,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         unlink(id, resource) {
             const bin = plan.bins.get(id);
-            if (bin === undefined || binLockReason(id) !== undefined || (resource === undefined ? bin.parts.size === 0 : !bin.parts.has(resource))) return;
+            if (bin === undefined || heldLocked(id) || (resource === undefined ? bin.parts.size === 0 : !bin.parts.has(resource))) return;
             if (write("Unlink", "remove", next => {
                 const parts = next.bins.get(id)!.parts;
                 if (resource === undefined) parts.clear(); else parts.delete(resource);
@@ -383,7 +390,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         setQuantity(id, quantity) {
             const bin = plan.bins.get(id);
-            if (bin === undefined || binLockReason(id) !== undefined || bin.arrival.type === "none" || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0 || compareFloat(quantity, bin.quantity) === 0) return false;
+            if (bin === undefined || heldLocked(id) || bin.arrival.type === "none" || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0 || compareFloat(quantity, bin.quantity) === 0) return false;
             const parts = partsOf(bin);
             const whole = parts.length === 1 && compareFloat(parts[0]!.quantity, bin.quantity) === 0;
             if (!whole && compareFloat(quantity, parts.reduce((n, p) => n + p.quantity, 0)) < 0) return false;
@@ -395,18 +402,18 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         row(id, bytes) {
             const was = plan.bins.get(id);
-            if (!takes || was === undefined || binLockReason(id) !== undefined || sameRowBytes(bytes, domain.encodeRow(was.row))) return false;
+            if (!takes || was === undefined || heldLocked(id) || sameRowBytes(bytes, domain.encodeRow(was.row))) return false;
             return record([{ kind: bins, id, row: bytes }], "typed", `Edit ${one(value.labels.bin)}`);
         },
         field(id, path, next) {
-            if (!takes || !plan.bins.has(id) || binLockReason(id) !== undefined) return false;
+            if (!takes || !plan.bins.has(id) || heldLocked(id)) return false;
             const change = fieldChange(value.bin.kind, id, path, next);
             return change !== undefined && record([change], "typed", `Edit ${one(value.labels.bin)}`);
         },
         split(id, resource, quantity, from) {
             const bin = plan.bins.get(id);
             const take = bin === undefined ? undefined : splitOf(bin, from);
-            if (bin === undefined || binLockReason(id) !== undefined || take === undefined || bin.parts.has(resource) || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0
+            if (bin === undefined || heldLocked(id) || take === undefined || bin.parts.has(resource) || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0
                 || (take.from === undefined ? compareFloat(quantity, take.held) > 0 : compareFloat(quantity, take.held) >= 0)) return false;
             const done = write("Split", "typed", next => {
                 const parts = next.bins.get(id)!.parts;
@@ -419,14 +426,14 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         setPart(id, resource, quantity) {
             const bin = plan.bins.get(id);
             const part = bin?.parts.get(resource);
-            if (bin === undefined || binLockReason(id) !== undefined || part === undefined || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0
+            if (bin === undefined || heldLocked(id) || part === undefined || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0
                 || compareFloat(quantity, part) === 0 || compareFloat(quantity, part + remainderOf(bin)) > 0) return false;
             // Nothing on it unlinks it (A71): what it held is unallocated again.
             if (compareFloat(quantity, 0) === 0) return write("Unlink", "remove", next => { next.bins.get(id)!.parts.delete(resource); });
             return write(`Edit ${one(value.labels.bin)}`, "typed", next => { next.bins.get(id)!.parts.set(resource, quantity); });
         },
         restore(id, lane, at, resource) {
-            if (!held.bins.has(id) || plan.bins.has(id) || binLockReason(id) !== undefined) return false;
+            if (!held.bins.has(id) || plan.bins.has(id) || heldLocked(id)) return false;
             const done = write("Book", "drop", next => {
                 const bin = domain.copyDay(held).bins.get(id)!;
                 bin.lane = lane; bin.at = at;
@@ -440,7 +447,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         restoreInto(id, reservation) {
             const into = plan.bins.get(reservation);
             if (!held.bins.has(id) || plan.bins.has(id) || into === undefined || into.arrival.type !== "none"
-                || binLockReason(id) !== undefined || binLockReason(reservation) !== undefined) return false;
+                || heldLocked(id) || heldLocked(reservation)) return false;
             const resource = [...into.parts.keys()][0];
             const done = write(`Book into the ${one(value.labels.reservation)}`, "drop", next => {
                 const bin = domain.copyDay(held).bins.get(id)!;

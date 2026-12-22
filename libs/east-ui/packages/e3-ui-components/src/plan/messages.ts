@@ -29,6 +29,7 @@ import type { PlanPayloadType } from "@elaraai/e3-ui/internal";
 import { editingMessages, getSomeorUndefined, type EditingMessages } from "@elaraai/east-ui-components";
 import { withArticle } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
+import { lockWords, type LockWords } from "../shared/lock.js";
 import type { ScheduleKeyRefusal } from "../shared/schedule/editing.js";
 import { eventsNotCounted, hiddenByText, joinedWords as joined, keyRefusedText, kindPlural as pluralName, lowerWord, type HiddenWords } from "../shared/schedule/words.js";
 import { timeMessages, type TimeMessages } from "../shared/time/scale.js";
@@ -106,9 +107,10 @@ export type PlanInspectorStat = "events" | "hours" | "hoursInView" | "backlog";
  * words), which the scale the Plan shares with the Calendar speaks; and the
  * footer's loading line over a paged source ({@link PagedLoadingMessages},
  * #1398: `lineLoading`, `lineFiltering`, `lineFailed`, `lineShort`), in what
- * the rail counts the rows in.
+ * the rail counts the rows in; and the lock's ({@link LockWords},
+ * east-workspace#2063): why an event or a row takes no edit, wherever it is said.
  */
-export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadingMessages, HiddenWords {
+export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadingMessages, HiddenWords, LockWords {
     // ── The frame ──────────────────────────────────────────────────────────
     /** The treegrid's accessible name. */
     gridLabel: () => string;
@@ -364,12 +366,6 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     inspectorOverlapPair: (p: { first: string; second: string }) => string;
     /** The banner over one event's form while the app's `ready` refuses it, which holds Save (#1525). */
     inspectorRefusals: () => string;
-    /** The banner over one event its kind's `locked` holds where it is (#1541, U9): its form is read only, and it has no gestures. */
-    inspectorLocked: () => string;
-    /** The line under it. */
-    inspectorLockedDetail: () => string;
-    /** How many of several events selected are locked, which the bulk edit and Delete leave as they are — `2 locked: left as they are`. */
-    inspectorLockedCount: (p: { n: number; count: string }) => string;
     /** The words of a selected link's × (#1541, U10) — `Remove flow`: its link kind's name. */
     linkRemove: (p: { name: string }) => string;
     /** A link kind's link, as the inspector names it — its head and its rail — by the two events it joins: `Event posters → Fold and trim`. */
@@ -722,6 +718,7 @@ export const planMessages: PlanMessages = {
     ...editingMessages,
     ...timeMessages,
     ...pagedLoadingMessages,
+    ...lockWords,
     gridLabel: () => "Plan",
     noWindow: () => "NO WINDOW — declare an axis window, or bind a slice whose range supplies it",
     noWindowOrdinal: () => "NO WINDOW — an ordinal axis needs at least one declared value",
@@ -866,9 +863,6 @@ export const planMessages: PlanMessages = {
     inspectorRowOverlaps: ({ n, count }) => `${count} ${plural(n, "overlap", "overlaps")}`,
     inspectorOverlapPair: ({ first, second }) => `${first} · ${second}`,
     inspectorRefusals: () => "Not saved yet",
-    inspectorLocked: () => "Locked",
-    inspectorLockedDetail: () => "It can't be moved, changed or deleted.",
-    inspectorLockedCount: ({ count }) => `${count} locked: left as they are`,
     linkRemove: ({ name }) => `Remove ${name}`,
     linkEnds: ({ from, to }) => `${from} → ${to}`,
     inspectorLinks: ({ n, count }) => `${count} ${plural(n, "link", "links")}`,

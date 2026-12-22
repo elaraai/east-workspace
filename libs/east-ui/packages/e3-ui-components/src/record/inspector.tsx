@@ -63,6 +63,7 @@ import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, formatDatePattern } from "@elaraai/east-ui-components/internal";
+import { lockText } from "../shared/lock.js";
 import { useSheetEntries, useSheetInspect, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget } from "../sheet/index.js";
 import { issuesByField, targetBreachTone, targetIssues, useAuthorDetails, useTargetForm, whatOf, type FormValue, type SheetInspectorDetailsProps } from "../sheet/frame/inspector.js";
 import { DetailsHead, DetailsIssues, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
@@ -407,7 +408,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     }), [step, stepsTo, stepFocus]);
     // A locked row says so where an owned one does, in its lock's own words (#1560).
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked ?? m.inspectorOwned();
+    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
             {/* A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing. */}

@@ -762,7 +762,10 @@ function RosterFrame(props: FrameProps) {
             else if ((event.key === "Delete" || event.key === "Backspace") && (selection?.type === "assignment" || selection?.type === "proposal") && commands.available) {
                 takeKey(event);
                 keepOnBoard(selection.type === "assignment" ? "assignment" : "proposal", selection.key);
+                // A locked duty stays, saying why.
+                const kept = selection.type === "assignment" ? commands.dutyLocked(selection.key) : undefined;
                 if (selection.type === "assignment") commands.remove(selection.key); else commands.reject(selection.key);
+                if (kept !== undefined) setError(kept);
             }
         }} rootProps={CLICK_FOCUS} banners={<>
             {optimiseParts.banner}

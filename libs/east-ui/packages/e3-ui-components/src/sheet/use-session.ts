@@ -29,6 +29,7 @@ import {
     useOptimise, type OptimiseCounts, type OptimiseMissing, type OptimiseRefused, type OptimiseRowRead, type OptimiseWaiting,
 } from "../shared/func/use-optimise.js";
 import { useOptimiseMarks, type OptimiseFollowing } from "../shared/func/use-optimise-marks.js";
+import { useRecordLocks } from "../shared/lock.js";
 import { sheetMarksUnder, sheetOptimiseTypes, type SheetOptimiseRequest, type SheetOptimiseResult, type SheetOptimised } from "./optimise.js";
 import type { LensGeometry, LensWords } from "./lens-layout.js";
 import { useRecordLens } from "./use-lens.js";
@@ -41,7 +42,7 @@ import { draftDaysOf, useDraftsElsewhere } from "./draft-days.js";
 import { draftChanges, draftPresentation, type DraftPresentation } from "./draft-state.js";
 import { normalizeDraft } from "./draft-values.js";
 import { entryBreaches, sheetBoundsOf, type SheetBreach } from "./bounds.js";
-import { stampLiveExternalLocks, useSheetRecordDriftVersion } from "./lock.js";
+import { lockedRows } from "./lock.js";
 import type { EntryVersion } from "./transactions.js";
 import type { SheetRowValue, SheetRootValue } from "./values.js";
 import type { SheetHost, SheetRowChanges } from "./parts.js";
@@ -493,11 +494,12 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     const layerRef = useRef(layer);
     layerRef.current = layer;
     const setLayer = useCallback((fn: (prev: LocalLayer) => LocalLayer) => { layerRef.current = fn(layerRef.current); }, []);
-    const recordDriftVersion = useSheetRecordDriftVersion(value.editing.sourceId);
+    // A redeploy moves the sources loads write, and the locks with them, though no row is read again.
+    const locks = useRecordLocks([value.editing.sourceId]);
     const rows = useMemo(() => {
-        void recordDriftVersion;
-        return stampLiveExternalLocks(value.editing, applyLayer(sourceRows, layer, keyOrder));
-    }, [sourceRows, layer, keyOrder, value.editing, recordDriftVersion]);
+        void locks;
+        return lockedRows(value.editing, applyLayer(sourceRows, layer, keyOrder));
+    }, [sourceRows, layer, keyOrder, value.editing, locks]);
     // The rows' numbers outside their bounds that hold no Save (#1585): each of a row nobody changed — whose readiness
     // raises none — an issue the Issues tab lists amber beside its cell's wash, naming the row and the field in the
     // hint's own words. A changed row's are its readiness's, which hold Save.

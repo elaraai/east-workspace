@@ -44,6 +44,7 @@
 import { FloatType, IntegerType, NullType, StringType, StructType, VariantType, equalFor, none, parseFor, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Schematic } from "@elaraai/e3-ui/internal";
 import type { DragPayload, DropCellOptions, DropVeto } from "@elaraai/east-ui-components";
+import { LOCK_TEXT, lockText } from "../shared/lock.js";
 import type { BacklogEntry } from "./backlog.js";
 import { entityId, type SchematicRef } from "./canvas/drawn.js";
 import type { SchematicValue } from "./data.js";
@@ -401,8 +402,7 @@ export function planEnter(card: SchematicDropCard, selection: readonly Schematic
     if (drawnRefs.length === 0) return GONE;
     const refs = drawnRefs.filter((ref) => ctx.locked?.(ref) === undefined);
     if (refs.length === 0) {
-        const reason = ctx.locked?.(drawnRefs[0]!) ?? "Locked";
-        return refused({ why: "locked", reason });
+        return refused({ why: "locked", reason: ctx.locked?.(drawnRefs[0]!) ?? LOCK_TEXT.rule });
     }
     return { kind: "set", refs, name: refs.length === 1 ? ctx.nameOf(refs[0]!) : undefined, kindName: gate.kind.name, sets: card.sets };
 }
@@ -514,7 +514,7 @@ function whereWords(plan: Exclude<SchematicDropPlan, { kind: "refused" }>, words
  */
 function refusalWords(why: SchematicDropRefusal, words: SchematicWords): string | undefined {
     if (why.why === "gone") return undefined;
-    if (why.why === "locked") return why.reason;
+    if (why.why === "locked") return lockText(why.reason, words.m);
     return words.m.dropRefused(why.why === "outside" || why.why === "offView" ? why : { ...why, kind: why.kind.toLocaleLowerCase(words.locale) });
 }
 

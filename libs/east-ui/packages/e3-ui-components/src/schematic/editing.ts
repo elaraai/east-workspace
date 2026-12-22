@@ -84,7 +84,7 @@ import { draftedOf, type DraftedRows, type DraftedRowsKind } from "../shared/sch
 import {
     useScheduleEditing,
     type ScheduleChange, type ScheduleDrawnRows, type ScheduleEditing, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef,
-    type ScheduleRowRead, type ScheduleStandingRows,
+    type ScheduleKeyRefusal, type ScheduleRowRead, type ScheduleStandingRows,
 } from "../shared/schedule/editing.js";
 import { kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
 import { newRowKey, newRowKeyRule, type NewRowKey } from "../shared/schedule/new-row-key.js";
@@ -183,9 +183,9 @@ export interface SchematicEditing {
      * @param origin - The gesture
      * @param label - Its label in the history
      * @returns Whether anything was recorded: nothing is when a kind refuses a row, a row's read is in flight, or what the
-     *   canvas draws is retained
+     *   canvas draws is retained; why, where a row it changes is locked or its key refuses it
      */
-    record(edits: readonly SchematicEdit[], origin: Origin, label: string): boolean;
+    record(edits: readonly SchematicEdit[], origin: Origin, label: string): boolean | ScheduleKeyRefusal;
     /**
      * Whether a record is edited at all: a kind or a details record bound with its patch door, and the Schematic not read
      * only (SC14).
@@ -659,11 +659,12 @@ export function useSchematicEditing(value: SchematicValue, storageKey: string, r
         }
         return changes;
     }, [rowNow]);
-    const record = useCallback((edits: readonly SchematicEdit[], origin: Origin, label: string): boolean => {
+    const record = useCallback((edits: readonly SchematicEdit[], origin: Origin, label: string): boolean | ScheduleKeyRefusal => {
         const { schedule: editing, retained: standingIn } = latest.current;
         if (standingIn) return false;
         const changes = changesOf(edits);
-        return changes !== undefined && changes.length > 0 && editing.record(changes, origin, label);
+        if (changes === undefined || changes.length === 0) return false;
+        return editing.record(changes, origin, label) || (editing.keyRefusal() ?? false);
     }, [changesOf]);
     const taken = useCallback((slot: string, key: string): boolean => {
         const { schedule: editing, held: read } = latest.current;

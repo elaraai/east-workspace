@@ -17,7 +17,8 @@
  *   as the seam's own chips insert, seeded by the template (SB39, SB40); a
  *   card's cells set on the row, or on the band (SB61); a row, a line or a
  *   group moved to the seam (SB44); nothing, where the row already stands; or
- *   refused, with the reason the ghost says in red.
+ *   refused, with the reason the ghost says in red — a locked row's, or a locked
+ *   group's lines', the lock's own (east-workspace#2063).
  * - **Its words** ({@link dropCaption}, {@link dropName}): the place it lands
  *   — `after row 3`, `→ row 3` — or why it can't, in the sheet's words.
  *
@@ -30,7 +31,9 @@
 import { NullType, StringType, StructType, VariantType, parseFor, printFor, variant, type ValueTypeOf } from "@elaraai/east";
 import type { CellCoord, DragPayload, DropCellOptions, DropVeto } from "@elaraai/east-ui-components";
 import { TITLE_KEY, lineId, type SheetBodyItem, type SheetColumnMeta } from "./model.js";
+import { lockText } from "../shared/lock.js";
 import { groupInsertionSide, insertsLoose, type InsertRequest, type InsertionAnchor } from "./insertion-gesture.js";
+import { rowLockReason } from "./lock.js";
 import type { SheetDropPlaceWord, SheetDropRefusalWord } from "./messages.js";
 import type { SheetSeeds } from "./use-editing.js";
 import type { SheetCellValue, SheetNounValue, SheetRowValue } from "./values.js";
@@ -185,7 +188,7 @@ export interface SheetDropContext {
     can: { insertRows: boolean; insertGroups: boolean; moveRows: "none" | "within" | "between"; moveGroups: boolean };
     /** The column a card's cell lands under — on a band, its band cell — by key: whether the sheet writes it, and its header. */
     columnAt: (band: boolean, key: string) => Pick<SheetColumnMeta, "editable" | "kind" | "header"> | undefined;
-    /** Whether a card's cell takes an edit on a row — its column writes, and no mark locks it (#1560); the column's `editable` alone when absent. */
+    /** Whether a card's cell takes an edit on a row that is not locked — its column writes, and no mark locks it (#1560); the column's `editable` alone when absent. */
     writableAt?: ((r: number, band: boolean, key: string) => boolean) | undefined;
     /** Where an insertion at a row's seam goes: the seam chips' own anchor. */
     anchorFor: (r: number, side: SheetDropSide) => InsertionAnchor;
@@ -212,6 +215,8 @@ export type SheetDropRefusal =
     | { why: "insert" | "ontoRow" | "noMove"; line: boolean }
     | { why: "keyOrder"; group: boolean }
     | { why: "column"; header: string }
+    /** The row it carries or lands on is locked, or its group is: the lock's reason. */
+    | { why: "locked"; reason: string }
     /** A line moves only within its group: the group's band. */
     | { why: "within"; r: number };
 
@@ -236,6 +241,13 @@ interface At {
 }
 
 const refused = (why: SheetDropRefusal): SheetDropPlan => ({ kind: "refused", why });
+
+/** Why a drop on what stands at a place, or a move of it, is refused for its lock — its row's own, else its group's; `undefined` where it has none. */
+function lockedAt({ item }: At): SheetDropPlan | undefined {
+    const reason = (item.kind === "real" || item.kind === "group" ? rowLockReason(item.row) : undefined)
+        ?? (item.kind === "real" || item.kind === "blank" ? rowLockReason(item.group?.row) : undefined);
+    return reason === undefined ? undefined : refused({ why: "locked", reason });
+}
 const seamMark = (r: number, side: SheetDropSide): SheetDropMark => ({ r, edge: side === "before" ? "top" : "bottom" });
 
 /**
@@ -319,6 +331,8 @@ export function planBelow(source: SheetDropSource, row: SheetDropRow, ctx: Sheet
 function planCard(card: SheetDropCard, lands: "row" | "group", at: At, ctx: SheetDropContext): SheetDropPlan {
     const band = at.item.kind === "group";
     if (lands === "group" ? !band : at.item.kind !== "real") return refused(lands === "group" ? { why: "ontoBand" } : { why: "ontoRow", line: ctx.grouped });
+    const locked = lockedAt(at);
+    if (locked !== undefined) return locked;
     for (const key of card.sets.keys()) {
         const meta = ctx.columnAt(band, key);
         if (meta === undefined || !(ctx.writableAt?.(at.r, band, key) ?? meta.editable) || meta.kind === "stamped") return refused({ why: "column", header: meta?.header ?? key });
@@ -341,6 +355,9 @@ function planRowTemplate(template: SheetDropTemplate, at: At, side: SheetDropSid
     const anchor = ctx.anchorFor(r, anchorSide);
     const request: InsertRequest = { kind: "row", anchor };
     const entry = !ctx.grouped || (ctx.loose && insertsLoose(anchor, ctx.rows));
+    // A line changes the group it goes into; a row of its own changes no row it lands beside.
+    const locked = entry ? undefined : lockedAt(at);
+    if (locked !== undefined) return locked;
     if (entry && ctx.keyed) return { kind: "insert", template, request, place: { at: "keyOrder", group: false }, mark: undefined };
     if (item.kind === "blank") {
         return { kind: "insert", template, request, place: item.group !== undefined ? { at: "groupEnd", r } : { at: "sheetEnd" }, mark: { r, edge: "top" } };
@@ -363,6 +380,8 @@ function planGroupTemplate(template: SheetDropTemplate, at: At, side: SheetDropS
 function planMove(from: SheetDropRow, at: At, side: SheetDropSide, ctx: SheetDropContext): SheetDropPlan {
     const src = locateDrop(from, ctx);
     if (src === undefined) return refused({ why: "gone" });
+    const locked = lockedAt(src);
+    if (locked !== undefined) return locked;
     const item = src.item;
     if (item.kind === "group") {
         if (!ctx.can.moveGroups) return refused(ctx.keyed ? { why: "keyOrder", group: true } : { why: "noGroupMove" });
@@ -417,6 +436,8 @@ function planLineMove(group: string, key: string, index: number, at: At, side: S
         // A loose row or the blank tail: a line stays in a group.
         return refused({ why: "lineOut" });
     }
+    const locked = lockedAt(at);
+    if (locked !== undefined) return locked;
     if (into.id !== group && ctx.can.moveRows === "within") return refused({ why: "within", r: ctx.rowOf(group) ?? r });
     // Its own slot, or the one just after it: it stays where it is.
     if (into.id === group && (slot === index || slot === index + 1)) return { kind: "stay", place, mark };
@@ -525,6 +546,7 @@ function refusalWord(why: SheetDropRefusal, ctx: SheetDropContext, words: SheetW
         case "insert": case "ontoRow": case "noMove": return { why: why.why, line: why.line };
         case "keyOrder": return { why: "keyOrder", group: why.group, nouns: noun.plural };
         case "column": return { why: "column", header: why.header };
+        case "locked": return { why: "locked", words: lockText(why.reason, words.m) };
         case "within": return { why: "within", what: dropWhat(why.r, ctx, words, noun) };
     }
 }

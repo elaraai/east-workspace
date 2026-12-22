@@ -54,9 +54,9 @@ import { rowIdOfKey, rowKeyOf, type PlanRootValue, type PlanRowId, type PlanRowV
 import type { RowKey } from "./plan-state.js";
 import { planPart, planSlices, ROWS_SOURCE } from "./root/sources.js";
 import { ownRefresh, usePagedWrapper, wrappedRows } from "./root/wrapped-source.js";
+import { sourceLock, useRecordLocks, type LockedRecord } from "../shared/lock.js";
 import { mintKey } from "../shared/schedule/records.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js";
-import { defaultRecordRuntime } from "../platform/record-runtime.js";
 import type { PlanWholeRows } from "./root/nested.js";
 import type { PlanTypedValue } from "./edit/typing.js";
 
@@ -74,6 +74,19 @@ export interface PlanEntryRef {
 /** A drafted row's mark — the Sheet's (#879). */
 export type PlanDraftMark = "pending" | "incomplete" | "invalid";
 
+/** The lock of the canvas's own rows (east-workspace#2063): a new one as a redeploy moves the sources loads write. */
+export interface PlanEntryLock {
+    /** The version of what locks the record's rows. */
+    readonly version: number;
+    /**
+     * Why a row's entry takes no edit.
+     *
+     * @param id - The row's id
+     * @returns The lock's reason; `undefined` for a row whose entry takes edits, and for a row of no entry
+     */
+    readonly of: (id: PlanRowId) => string | undefined;
+}
+
 /** What {@link usePlanEditing} hands the canvas. */
 export interface PlanEditing {
     /** Whether the root declares editing at all. */
@@ -84,6 +97,8 @@ export interface PlanEditing {
     historyKey: string;
     /** Whether a gesture can be drafted now: a base observed, the session writable. */
     available: boolean;
+    /** The lock of its rows; `undefined` where the root declares no editing. */
+    lock: PlanEntryLock | undefined;
     /** The session's version — moves with every change to it. */
     version: number;
     /** The root with the drafted entries in place — what the canvas draws. */
@@ -590,6 +605,20 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
         });
     }, [staleIds, staleRows, observed, codec, session]);
 
+    // ── The lock (east-workspace#2063) ───────────────────────────────────
+    // An entry of a source loads write takes no edit, whatever its series edits: the lock every builder asks, over the
+    // record the session edits.
+    const lockedRecord = useMemo((): LockedRecord | undefined => (editing === undefined ? undefined
+        : { sourceId: editing.sourceId, keyType: editing.keyType, externalSources: editing.externalSources }), [editing]);
+    const lockVersion = useRecordLocks(lockedRecord === undefined ? NO_IDS : [lockedRecord.sourceId]);
+    const lock = useMemo((): PlanEntryLock | undefined => (lockedRecord === undefined ? undefined : {
+        version: lockVersion,
+        of: (id) => {
+            const entry = entryOf(id);
+            return entry === undefined ? undefined : sourceLock(lockedRecord, entry);
+        },
+    }), [lockedRecord, lockVersion]);
+
     // ── The gestures ─────────────────────────────────────────────────────
     // Over rows read lean (#1438), a gesture on a row the session does not hold waits for the row read whole — every row
     // it touches asked in one request — and is drafted once they land.
@@ -610,16 +639,8 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
     /** Write one gesture into the entries it touches, and record it as one transaction. */
     const record = (requests: readonly { id: string; rows: PlanRowId[] }[], gesture: PlanGesture, origin: Origin, label: string): boolean => {
         if (editing === undefined || codec === undefined || observed === undefined || !session.writable) return false;
-        // Composite record external sources are unconditionally read-only (both compiled and post-redeploy).
-        if (editing.keyType.type === "some") {
-            const keyType = editing.keyType.value;
-            const extSources = editing.externalSources ?? [];
-            for (const request of requests) {
-                if (defaultRecordRuntime.externalSourceForId(editing.sourceId, keyType, request.id, extSources) !== undefined) {
-                    return false;
-                }
-            }
-        }
+        // What drew the gesture said why before it got here: an entry loads write is never drafted.
+        if (lockedRecord !== undefined && requests.some((request) => sourceLock(lockedRecord, request.id) !== undefined)) return false;
         // Every row it touches not drafted yet is read whole, all of them in one request.
         const unheld = requests.filter((r) => !session.entries.has(r.id)).map((r) => r.id);
         if (whole !== undefined && unheld.length > 0 && whole.readAll(unheld).type !== "some") {
@@ -737,6 +758,7 @@ export function usePlanEditing(args: PlanEditingArgs): PlanEditing {
         session,
         historyKey,
         available: editing !== undefined && available,
+        lock,
         version,
         value: shownValue,
         data: shownData,

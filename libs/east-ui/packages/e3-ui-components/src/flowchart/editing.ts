@@ -81,8 +81,8 @@ import { recordSliceRows } from "@elaraai/east-ui-components/internal";
 import type { DraftedRowsKind } from "../shared/schedule/drafted-rows.js";
 import {
     useScheduleEditing,
-    type ScheduleChange, type ScheduleEditing, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef, type ScheduleKindSession,
-    type ScheduleRowRead,
+    type ScheduleChange, type ScheduleEditing, type ScheduleEditingKind, type ScheduleEditingRecord, type ScheduleEntryRef, type ScheduleKeyRefusal,
+    type ScheduleKindSession, type ScheduleRowRead,
 } from "../shared/schedule/editing.js";
 import { kindKeys } from "../shared/schedule/kind-keys.js";
 import { newRowKey, newRowKeyRule, type NewRowKey } from "../shared/schedule/new-row-key.js";
@@ -228,9 +228,9 @@ export interface FlowchartEditing {
      * @param origin - The gesture
      * @param label - Its label in the history
      * @returns Whether anything was recorded: nothing is when a kind refuses a row, a row's read is in flight, or what the
-     *   canvas draws is retained
+     *   canvas draws is retained; why, where a row it changes is locked or its key refuses it
      */
-    record(edits: readonly FlowchartEdit[], origin: Origin, label: string): boolean;
+    record(edits: readonly FlowchartEdit[], origin: Origin, label: string): boolean | ScheduleKeyRefusal;
     /**
      * Whether the Flowchart holds a key of a kind already: read, or drafted — a new row's among them.
      *
@@ -624,10 +624,12 @@ export function useFlowchartEditing(value: FlowchartValue, storageKey: string, r
         }
         return changes;
     }, []);
-    const record = useCallback((edits: readonly FlowchartEdit[], origin: Origin, label: string): boolean => {
+    const record = useCallback((edits: readonly FlowchartEdit[], origin: Origin, label: string): boolean | ScheduleKeyRefusal => {
         if (latest.current.retained) return false;
         const changes = changesOf(edits);
-        return changes !== undefined && changes.length > 0 && latest.current.schedule.record(changes, origin, label);
+        if (changes === undefined || changes.length === 0) return false;
+        const recorder = latest.current.schedule;
+        return recorder.record(changes, origin, label) || (recorder.keyRefusal() ?? false);
     }, [changesOf]);
     const taken = useCallback((sort: FlowchartSort, key: string): boolean => {
         const { schedule: editing, held: read } = latest.current;

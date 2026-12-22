@@ -93,7 +93,7 @@ import { sourceUnheld } from "../shared/schedule/unheld.js";
 import { sourcePart, type KeyVisibilityWords } from "../shared/schedule/visibility.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
-import { kindPlural } from "../shared/schedule/words.js";
+import { keyRefusedText, kindPlural } from "../shared/schedule/words.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
 import { FlowchartCanvasView, type FlowchartCanvasEdit, type FlowchartCanvasFailure, type FlowchartCanvasHandle, type FlowchartReveal } from "./canvas.js";
 import { FlowchartDetailsReader, NO_DETAILS, askDetailsAgain, detailsKindsOf, flowchartDetailsModel, useDrawnKeys, type FlowchartDetailsData } from "./details.js";
@@ -468,7 +468,17 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             setNotice(said);
             return { said };
         }
-        if (followed.edits.length > 0 && !record(followed.edits, origin, label)) return undefined;
+        const recorded = followed.edits.length === 0 || record(followed.edits, origin, label);
+        if (recorded === false) return undefined;
+        if (recorded !== true) {
+            // A row the gesture changes is locked — one that names the row it moves, say — or its key refused it.
+            const sort = sortOf(recorded.kind);
+            const said = "locked" in recorded.why && sort !== undefined && !stringEqual(recorded.id, "")
+                ? m.gestureRefused(refusalWord({ refusal: "locked", sort, key: recorded.id, reason: recorded.why.locked }, now))
+                : keyRefusedText(recorded.name, recorded.why);
+            setNotice(said);
+            return { said };
+        }
         setNotice(undefined);
         const follows = followMoves(picked, followed.moved);
         if (follows !== undefined) setSelected(follows);
@@ -756,17 +766,15 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
     }, [sessions, historyVersion]);
+    // The locked states and lanes, each with why: what the canvas draws locked.
     const locked = useMemo(() => {
-        const states = new Set<string>();
-        for (const row of drafted.rows.states) if (isLocked("states", row.key) !== undefined) states.add(row.key);
-        const lanes = new Set<string>();
-        for (const row of drafted.rows.lanes ?? []) if (isLocked("lanes", row.key) !== undefined) lanes.add(row.key);
-        const transitions = new Set<string>();
-        for (const row of drafted.rows.transitions) if (isLocked("transitions", row.key) !== undefined) transitions.add(row.key);
-        const decisions = new Set<string>();
-        for (const row of drafted.rows.decisions) if (isLocked("decisions", row.key) !== undefined) decisions.add(row.key);
-        return states.size === 0 && lanes.size === 0 && transitions.size === 0 && decisions.size === 0
-            ? undefined : { states, lanes, transitions, decisions };
+        const of = (sort: "states" | "lanes", rows: readonly { readonly key: string }[]) => new Map(rows.flatMap((row) => {
+            const reason = isLocked(sort, row.key);
+            return reason === undefined ? [] : [[row.key, reason] as const];
+        }));
+        const states = of("states", drafted.rows.states);
+        const lanes = of("lanes", drafted.rows.lanes ?? []);
+        return states.size === 0 && lanes.size === 0 ? undefined : { states, lanes };
         // `historyVersion` moves when drafts, landed rows, or live record external-source drift change.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [drafted.rows, isLocked, historyVersion]);
