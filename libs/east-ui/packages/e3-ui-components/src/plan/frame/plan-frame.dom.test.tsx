@@ -16,7 +16,7 @@ import { describe, test, expect, afterEach, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ChakraProvider } from "@chakra-ui/react";
-import { East, none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { East, StringType, none, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { UIStore, editingMessages, formatters, getRegisteredPlatformImplementations, system } from "@elaraai/east-ui-components";
 import { initializeStore } from "@elaraai/east-ui-components/internal";
@@ -107,6 +107,8 @@ function canvasOf(n: number, style?: { height?: string; maxHeight?: string }): P
     }));
     return {
         rows: variant("inline", oneBlock(rows as never)),
+        // Its entries are keyed by String, as the wire says it: what an entry with no row is named by.
+        rowsKeyType: some(toEastTypeValue(StringType)),
         links: [],
         axis: variant("time", { mode: variant("resolution", { window: some({ min: FIRST, max: LAST }), resolution: variant("week", null), resolutions: [] }), now: none, format: none, bounds: none }),
         grain: none, popover: none, hover: none, expandRender: none, expandGutter: none, pick: none, slice: none, nested: none, footer: [],
