@@ -247,7 +247,7 @@ export function useAllocationInspector(args: InspectorArgs): BuilderFrameDock | 
     const words = useMemo((): InspectorWords => ({
         nouns: value.labels, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""),
         lane: key => value.lanes.find(l => l.key === key)?.label ?? key, load: (fill, row) => board.load(fill, row, unit),
-        key: editedKeysOf(value.bin.kind).drawnOfText,
+        key: id => editedKeysOf(value.bin.kind).drawnOfText(id),
     }), [value.labels, value.lanes, value.bin.kind, board, unit]);
     // The Timeline's resource axis's end: what `none planned to` names (A58, A85).
     const horizon = value.settings.horizon;

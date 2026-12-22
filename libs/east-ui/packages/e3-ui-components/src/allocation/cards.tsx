@@ -140,7 +140,7 @@ export function AllocationCards(props: CardsProps) {
         return {
             choice: { quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, nouns },
             inspector: { nouns, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, load: (fill, row) => board.load(fill, row, unit),
-                key: editedKeysOf(value.bin.kind).drawnOfText },
+                key: id => editedKeysOf(value.bin.kind).drawnOfText(id) },
         };
     }, [value.lanes, value.bin.kind, unit, nouns]);
     return props.layout === "timeline" ? <ResourceCards props={props} words={words} /> : <RowCards props={props} words={words} />;

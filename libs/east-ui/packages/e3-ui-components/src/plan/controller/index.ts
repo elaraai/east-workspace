@@ -1538,7 +1538,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** A row's name as the live region says it — its gutter label, or its
      *  key's words when the row is not at hand (#822). */
     function labelOf(key: RowKey): string {
-        return rows().find((r) => r.key === key)?.gutter.label ?? rowKeyWords(key, data === undefined ? STRING_KEYS.drawnOfText : planRowKeyText(data));
+        return rows().find((r) => r.key === key)?.gutter.label
+            ?? rowKeyWords(key, (entry) => (data === undefined ? STRING_KEYS.drawnOfText : planRowKeyText(data))(entry));
     }
 
     /** Put words in the live region (#819) — nothing when there are none. */

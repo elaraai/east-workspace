@@ -555,10 +555,11 @@ export function usePlanCanvas({
     const indexRef = useRef<PlanRowIndex | undefined>(undefined);
     /** Each resource's landing row the canvas holds, as the latest render made them: what a drag names an event's row by. */
     const resourceRowsRef = useRef<{ readonly byRef: ReadonlyMap<string, PlanRowValue> } | undefined>(undefined);
-    // The key of an entry of `data` in words, as this render's root names them: what a row not at hand is named by.
-    const rowKeyTextNow = useRef(planRowKeyText(hostData));
-    rowKeyTextNow.current = planRowKeyText(hostData);
-    const rowKeyText = useCallback((key: string) => rowKeyTextNow.current(key), []);
+    // The key of an entry of `data` in words, as the latest render's root names them: what a row not at hand is named by,
+    // worked out as it is said.
+    const hostDataNow = useRef(hostData);
+    hostDataNow.current = hostData;
+    const rowKeyText = useCallback((key: string) => planRowKeyText(hostDataNow.current)(key), []);
     const labelOf = useCallback(
         (key: RowKey) => indexRef.current?.byKey.get(key)?.gutter.label ?? rowKeyWords(key, rowKeyText), [rowKeyText]);
     // The session's entries are `data`'s: inline, the root's own rows; paged,
