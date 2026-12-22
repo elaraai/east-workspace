@@ -264,8 +264,6 @@ export {
   recordCompact,
   recordReindex,
   recordSystemCommit,
-  readRecordState,
-  writeRecordState,
   resolveRecordIndex,
   recordIndexNames,
   appliedMigrations,
@@ -283,9 +281,6 @@ export {
   type RecordDraftLaid,
   type RecordSystemCommitOptions,
   type RecordSystemCommitTarget,
-  type RecordStateRefs,
-  type PlainRecordStateRefs,
-  type CompositeRecordStateRefs,
   type ResolvedRecord,
   type ResolvedRecordIndex,
   type ResolvedRecordIndexBase,
@@ -378,6 +373,8 @@ export {
   type SummaryMergeOptions,
   type SummaryMergeOutcome,
 } from './record-composite.js';
+
+export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 
 // Composite record 3-stage external load engine
 export {

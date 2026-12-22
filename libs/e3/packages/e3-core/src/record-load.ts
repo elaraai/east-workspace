@@ -24,7 +24,7 @@
  *      `[newSourcePrimary]` ONLY (never rebuilding sibling sources), in parallel.
  *   3. Stage 3 (summary merges): merges per-source summaries via
  *      {@link mergeSummaryManifests} for summary indexes (`form.type === 'summary'`).
- *   4. Stateless Commit CAS: re-reads latest ref, checks `assertRecordIndexesMatch`
+ *   4. Stateless Commit CAS: re-reads latest ref, checks `assertStateDeclared`
  *      and `latest.sources.get(source) === baseSourcePrimary`, splices primary
  *      (`splicePrimaryManifest`), reconciles summary `merged` (`reconcileSummaryMerged`),
  *      calls `touchReachable`, stores `$composite_record` + `$load:<source>`
@@ -67,7 +67,6 @@ import {
   manifestElementCount,
   nameProblem,
   type CollectionManifest,
-  type CompositeRecordIndexState,
   type PartitionProgress,
   type RecordIndexObject,
   type RecordLoadExecutionRef,
@@ -121,18 +120,17 @@ import {
   splicePrimaryManifest,
   type SummaryMergeOptions,
 } from './record-composite.js';
+import { indexBuildTask } from './record-indexes.js';
+import { assertStateDeclared, readRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
+import { keptObject } from './memo.js';
 import {
   actorRefusal,
-  assertRecordIndexesMatch,
   casBackoffMs,
-  keptObject,
   nextVersions,
   noStateYet,
-  readRecordState,
   resolveRecord,
   storeCommit,
   withSharedWorkspaceLock,
-  type CompositeRecordStateRefs,
   type ResolvedRecord,
 } from './records.js';
 import { wakeWorkspace, withRunningWork } from './running-work.js';
@@ -195,25 +193,6 @@ export async function recordSourceMode(storage: StorageBackend, repo: string, re
   const declared = (await keptObject(storage, repo, record, decodeRecordObject)).sources.get(source);
   if (declared?.kind.type !== 'load') throw new Error(`the record object ${record} declares no load source '${source}'`);
   return loadSourceMode(storage, repo, declared.kind.value);
-}
-
-/** Builds the deterministic Stage 2 index-build `TaskObject` for one index of a composite record. */
-export function buildLoadIndexTaskObject(indexObj: RecordIndexObject): TaskObject {
-  const summary = indexObj.form.type === 'summary';
-  return {
-    kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: indexObj.buildIr }),
-    runner: indexObj.runner,
-    inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
-    output: { path: [], kind: variant('dict', { merge: summary ? some(indexObj.form.value.mergeIr) : none }) },
-    role: variant('data', null),
-    environment: none,
-  };
-}
-
-/** Computes the deterministic Stage 2 index-build `TaskObject` hash without writing to storage. */
-export function resolveLoadIndexTaskHash(indexObj: RecordIndexObject): string {
-  return computeHash(encodeTaskObject(buildLoadIndexTaskObject(indexObj)));
 }
 
 /**
@@ -644,9 +623,6 @@ async function commitNoopSlots(
     const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
     if (!latest || latest.ref.type !== 'value') return { outcome: noStateYet(recordName) };
     const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
-    if (latestState.kind !== 'composite') {
-      return { outcome: { kind: 'invalid', message: `record '${recordName}' is not a composite record` } };
-    }
     const curVersions = latest.ref.value.versions;
     if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(base, curVersions, sourceName)) {
       return { retryOuter: true };
@@ -880,14 +856,8 @@ export async function recordLoad(
       }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
-      if (baseState.kind !== 'composite') {
-        throw new Error(`composite record '${recordName}' stored state is not a '$composite_record' envelope — redeploy`);
-      }
-      assertRecordIndexesMatch(recordName, resolved.indexes, baseState.indexes);
-      const baseSourcePrimary = baseState.sources.get(sourceName);
-      if (baseSourcePrimary === undefined) {
-        throw new Error(`composite record '${recordName}' stored state is missing source '${sourceName}' — redeploy`);
-      }
+      assertStateDeclared(recordName, resolved, baseState);
+      const baseSourcePrimary = baseState.sources.get(sourceName)!;
       const effectiveForce = forceRetry ? true : opts.force;
 
       // Decide small-delivery incremental delta path vs bounded-RAM 3-stage pipeline.
@@ -1110,7 +1080,7 @@ export async function recordLoad(
           await eachAtMost(indexNames, OBJECT_CONCURRENCY, async (idxName) => {
             if (stage2Failure !== undefined || stage2Abort.signal.aborted) return;
             const indexObj = indexObjs.get(idxName)!;
-            const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(buildLoadIndexTaskObject(indexObj)));
+            const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(indexObj)));
             const bounded2 = makeBoundedSignal(stage2Abort.signal, hardDeadline);
             let res: TaskResult;
             try {
@@ -1236,10 +1206,7 @@ export async function recordLoad(
         const latestState = (casAttempt === 0 && !ranThreeStage)
           ? baseState
           : await readRecordState(storage, repo, latest.ref.value.hash);
-        if (latestState.kind !== 'composite') {
-          throw new Error(`composite record '${recordName}' stored state is not a '$composite_record' envelope — redeploy`);
-        }
-        assertRecordIndexesMatch(recordName, resolved.indexes, latestState.indexes);
+        assertStateDeclared(recordName, resolved, latestState);
 
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
         // re-run from the outer loop so we never overwrite a newer load out of order,
@@ -1253,7 +1220,7 @@ export async function recordLoad(
         nextSources.set(sourceName, newSourcePrimary!);
         const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, resolved.type);
 
-        const nextIndexes = new Map<string, CompositeRecordIndexState>();
+        const nextIndexes = new Map<string, RecordIndexRefs>();
         const newlyReconciledMerged: string[] = [];
         for (const idxName of indexNames) {
           const latestIdx = latestState.indexes.get(idxName)!;
@@ -1311,12 +1278,7 @@ export async function recordLoad(
           }
         }
 
-        const nextState: CompositeRecordStateRefs = {
-          kind: 'composite',
-          primary: nextPrimary,
-          sources: nextSources,
-          indexes: nextIndexes,
-        };
+        const nextState: RecordStateRefs = { kind: latestState.kind, primary: nextPrimary, sources: nextSources, indexes: nextIndexes };
         const now = new Date();
         const prevCommit = latest.ref.value.versions.get(resolved.selfKeypath);
         const { stateHash: newStateHash, commitHash } = await storeCommit(

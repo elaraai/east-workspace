@@ -44,7 +44,8 @@ import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { readRecordState, recordHistory, recordMutate } from './records.js';
+import { readRecordState } from './record-state.js';
+import { recordHistory, recordMutate } from './records.js';
 import { recordAdvanceLoadFeed, recordLoad, recordLoadOutcomeToState, recordLoadSubmit } from './record-load.js';
 import {
   LOAD_PENDING_SLOT,

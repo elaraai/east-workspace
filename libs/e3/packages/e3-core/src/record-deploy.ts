@@ -36,12 +36,13 @@ import {
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { readManifest } from './dataset-open.js';
-import { splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
+import { splicePrimaryManifest } from './record-composite.js';
 import { loadSourceMode } from './record-load.js';
 import { importedLoadSlots, type DeployedLoads } from './record-load-slots.js';
 import {
-  appliedMigrations, namedSteps, readRecordState, recordLeafType, writeRecordState, type DeployRecordCommit, type RecordRef,
+  appliedMigrations, namedSteps, recordLeafType, type DeployRecordCommit, type RecordRef,
 } from './records.js';
+import { PLAIN_SOURCE, heldUnder, plainState, readRecordState, rowsUnder, sourceNames, writeRecordState, type RecordRows } from './record-state.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 
@@ -403,9 +404,9 @@ async function rowsTaken(
     .map(([source]) => source).sort(compareString);
   if (turned.length === 0) return null;
   const state = await readRecordState(storage, repo, held.ref.hash);
-  if (state.kind !== 'composite') return null;
   for (const source of turned) {
-    const rows = await readManifest(storage, repo, state.sources.get(source)!);
+    const manifest = state.sources.get(source);
+    const rows = manifest === undefined ? null : await readManifest(storage, repo, manifest);
     if (rows !== null && manifestElementCount(rows) > 0) return { source, rows: manifestElementCount(rows) };
   }
   return null;
@@ -558,50 +559,9 @@ export async function runRecordMigrations(
       );
     }
     const priorState = await readRecordState(storage, repo, deployment.prior!.hash);
-    const targetSources = deployment.sources !== undefined && deployment.sources.size > 0
-      ? [...deployment.sources.keys()].sort(compareString)
-      : null;
-
-    if (targetSources === null) {
-      let state = priorState.primary;
-      const states: Array<{ name: string; state: string }> = [];
-      for (const [i, { name, object }] of deployment.steps.entries()) {
-        onStep?.(deployment.path, { name, step: i + 1, steps: deployment.steps.length });
-        const taskHash = await storage.objects.write(repo, encodeTaskObject({
-          kind: TASK_OBJECT_KIND,
-          body: variant('east', { program: object.form.type === 'value' ? object.bodyIr : object.programIr }),
-          runner: object.runner,
-          inputs: [{ path: [], index: none, source: none, partition: object.form.type === 'value' ? none : some(variant('cut', { by: [] })) }],
-          output: { path: [], kind: stepOutput(object) },
-          role: variant('data', null),
-          environment: none,
-        }));
-        const result = await runner.execute(storage, taskHash, [state]);
-        if (result.state !== 'success' || result.outputHash === undefined) {
-          throw new Error(
-            `migrating record '${deployment.path}' failed at '${name}': ` +
-            `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`,
-          );
-        }
-        state = result.outputHash;
-        states.push({ name, state });
-      }
-      migrated.set(deployment.path, states);
-      continue;
-    }
-
-    // Composite record migration:
-    // - `rows` steps on a composite state run per-source in parallel and splice back into `$composite_record`.
-    // - `rekey` / `value` steps (or migrations from a plain record into a composite record) run on the primary
-    //   and split by variant source tag into `$composite_record` once the target composite shape is reached.
-    let current:
-      | { readonly kind: 'plain'; readonly primary: string }
-      | { readonly kind: 'composite'; readonly primary: string; readonly sources: Map<string, string> }
-      = priorState.kind === 'composite'
-        ? { kind: 'composite', primary: priorState.primary, sources: new Map(priorState.sources) }
-        : { kind: 'plain', primary: priorState.primary };
+    const declared = sourceNames(deployment);
+    let current: RecordRows = priorState;
     const states: Array<{ name: string; state: string }> = [];
-
     for (const [i, { name, object }] of deployment.steps.entries()) {
       onStep?.(deployment.path, { name, step: i + 1, steps: deployment.steps.length });
       const taskHash = await storage.objects.write(repo, encodeTaskObject({
@@ -613,66 +573,33 @@ export async function runRecordMigrations(
         role: variant('data', null),
         environment: none,
       }));
-      const isLast = i === deployment.steps.length - 1;
-      const stepToCases: string[] | null = object.to.type === 'Dict' && object.to.value.key.type === 'Variant'
-        ? (object.to.value.key.value as Array<{ name: string }>).map((c) => c.name).sort(compareString)
-        : null;
-      const matchesCurrentSources = current.kind === 'composite' && stepToCases !== null
-        && stepToCases.length === current.sources.size
-        && stepToCases.every((c: string) => current.kind === 'composite' && current.sources.has(c));
-
-      if (object.form.type === 'rows' && current.kind === 'composite' && matchesCurrentSources) {
-        const curSources = current.sources;
-        const sourceNames = [...curSources.keys()].sort(compareString);
-        const nextSources = new Map<string, string>();
-        let firstErr: string | undefined;
-        await eachAtMost(sourceNames, OBJECT_CONCURRENCY, async (srcName) => {
-          if (firstErr !== undefined) return;
-          const result = await runner.execute(storage, taskHash, [curSources.get(srcName)!]);
-          if (result.state !== 'success' || result.outputHash === undefined) {
-            firstErr ??= `migrating record '${deployment.path}' source '${srcName}' failed at '${name}': ` +
-              `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`;
-            return;
-          }
-          nextSources.set(srcName, result.outputHash);
-        });
-        if (firstErr !== undefined) throw new Error(firstErr);
-        const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, object.to);
-        const stateHash = await writeRecordState(storage, repo, {
-          kind: 'composite',
-          primary: nextPrimary,
-          sources: nextSources,
-          indexes: new Map(),
-        });
-        current = { kind: 'composite', primary: nextPrimary, sources: nextSources };
-        states.push({ name, state: stateHash });
+      // The sources the step's rows are keyed by, where their keys name any
+      const keyed = object.to.type === 'Dict' && object.to.value.key.type === 'Variant'
+        ? (object.to.value.key.value as Array<{ name: string }>).map((c) => c.name) : [PLAIN_SOURCE];
+      // A `rows` step keeps each row's key, so it runs a source at a time over
+      // a state held so; any other runs over all the rows, which are then held
+      // under the sources declared, once they are keyed by them
+      const bySource = object.form.type === 'rows' && !declared.includes(PLAIN_SOURCE) && current.kind === 'composite' && heldUnder(current.sources, keyed);
+      const over = bySource ? current.sources : new Map([[PLAIN_SOURCE, current.primary]]);
+      const left = new Map<string, string>();
+      let failure: string | undefined;
+      await eachAtMost([...over.keys()].sort(compareString), OBJECT_CONCURRENCY, async (source) => {
+        if (failure !== undefined) return;
+        const result = await runner.execute(storage, taskHash, [over.get(source)!]);
+        if (result.state === 'success' && result.outputHash !== undefined) left.set(source, result.outputHash);
+        else {
+          failure ??= `migrating record '${deployment.path}'${bySource ? ` source '${source}'` : ''} failed at '${name}': ` +
+            `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`;
+        }
+      });
+      if (failure !== undefined) throw new Error(failure);
+      if (bySource) {
+        current = { kind: 'composite', primary: await splicePrimaryManifest(storage, repo, left, object.to), sources: left };
       } else {
-        const result = await runner.execute(storage, taskHash, [current.primary]);
-        if (result.state !== 'success' || result.outputHash === undefined) {
-          throw new Error(
-            `migrating record '${deployment.path}' failed at '${name}': ` +
-            `${result.error ?? (result.exitCode !== undefined ? `exit code ${result.exitCode}` : 'the step wrote no output')}`,
-          );
-        }
-        const matchesTarget = stepToCases !== null
-          && stepToCases.length === targetSources.length
-          && stepToCases.every((c, idx) => c === targetSources[idx]);
-        if (isLast || matchesTarget) {
-          const nextSources = await splitFlatManifestBySource(storage, repo, object.to, result.outputHash, targetSources);
-          const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, object.to);
-          const stateHash = await writeRecordState(storage, repo, {
-            kind: 'composite',
-            primary: nextPrimary,
-            sources: nextSources,
-            indexes: new Map(),
-          });
-          current = { kind: 'composite', primary: nextPrimary, sources: nextSources };
-          states.push({ name, state: stateHash });
-        } else {
-          current = { kind: 'plain', primary: result.outputHash };
-          states.push({ name, state: result.outputHash });
-        }
+        const whole = plainState(left.get(PLAIN_SOURCE)!);
+        current = heldUnder(new Set(keyed), declared) ? await rowsUnder(storage, repo, whole, declared, object.to) : whole;
       }
+      states.push({ name, state: await writeRecordState(storage, repo, { ...current, indexes: new Map() }) });
     }
     migrated.set(deployment.path, states);
   }

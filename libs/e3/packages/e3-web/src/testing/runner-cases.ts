@@ -77,6 +77,7 @@ import {
   planPieces,
   readDatasetWhole,
   readManifest,
+  PLAIN_SOURCE,
   readRecordState,
   readTestPieceBytesFrom,
   recordIndexNames,
@@ -1188,10 +1189,9 @@ export const runnerCases: readonly AdapterCase<RunnerSetup>[] = [
       same(CountsType, decodeBeast2For(CountsType)(await readDatasetWhole(storage, repo, ref.value.hash)),
         new SortedMap([['apple', 5n], ['pear', 1n]], compareFor(StringType)), 'the record holds what its mutations wrote');
       const state = await readRecordState(storage, repo, ref.value.hash);
-      ok(state.kind === 'plain', 'plain record state');
       const index = state.indexes.get('by_count');
       ok(index !== undefined, 'the state names its index');
-      const manifest = await readManifest(storage, repo, index.manifest);
+      const manifest = await readManifest(storage, repo, index.sources.get(PLAIN_SOURCE)!);
       ok(manifest !== null);
       equal(manifestElementCount(manifest), 2, 'its index holds an entry for each row');
     },

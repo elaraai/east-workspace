@@ -29,7 +29,8 @@ import {
 } from '@elaraai/east';
 import e3, { type PartRunner } from '@elaraai/e3';
 import { readDatasetWhole } from './dataset-open.js';
-import { recordMutate, recordReindex, readRecordState } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate, recordReindex } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
@@ -203,7 +204,7 @@ describe('the area index on the real runners', () => {
     const held = await readRecordState(storage, repo, ref.value.hash);
     assert.notStrictEqual(held.kind, 'composite');
     if (held.kind === 'composite') throw new Error('expected plain record state');
-    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.manifest])) };
+    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.sources.get(PLAIN_SOURCE)!])) };
   }
 
   /** Writes `next` through a workspace's patch door, from `before`. */

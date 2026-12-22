@@ -67,7 +67,8 @@ import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
 import { splicePrimaryManifest } from '../record-composite.js';
 import { verifyRecord } from '../record-verify.js';
-import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
+import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
+import { recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
 import { datasetWrite } from '../trees.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
@@ -585,7 +586,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         const postState = await readRecordState(cluster.rawStorage, cluster.repo, splitReindex.stateHash);
         if (postState.kind === 'composite') assert.fail('expected plain record state');
         for (const [idxName, preEntry] of preState.indexes) {
-          assert.equal(postState.indexes.get(idxName)?.manifest, preEntry.manifest, `multi-piece mergeIr mismatch on '${idxName}'`);
+          assert.equal(postState.indexes.get(idxName)?.sources.get(PLAIN_SOURCE), preEntry.sources.get(PLAIN_SOURCE), `multi-piece mergeIr mismatch on '${idxName}'`);
         }
       }
     } finally {
@@ -999,7 +1000,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         assert.equal(simState.primary, localState.primary, 'multi-segment primary manifest hash matches real runner byte-for-byte');
         assert.equal(simState.indexes.size, localState.indexes.size);
         for (const [name, entry] of localState.indexes) {
-          assert.equal(simState.indexes.get(name)?.manifest, entry.manifest, `index '${name}' manifest matches real runner byte-for-byte`);
+          assert.equal(simState.indexes.get(name)?.sources.get(PLAIN_SOURCE), entry.sources.get(PLAIN_SOURCE), `index '${name}' manifest matches real runner byte-for-byte`);
         }
       }
     } finally {

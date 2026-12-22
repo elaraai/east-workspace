@@ -27,7 +27,8 @@ import {
 } from '@elaraai/east';
 import e3, { type PartRunner } from '@elaraai/e3';
 import { readDatasetWhole } from './dataset-open.js';
-import { recordMutate, recordReindex, readRecordState } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate, recordReindex } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
@@ -174,7 +175,7 @@ describe('the interval index on the real runners', () => {
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
     if (held.kind === 'composite') throw new Error(`${ws}: events is unexpectedly composite`);
-    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.manifest])) };
+    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((name) => [name, held.indexes.get(name)!.sources.get(PLAIN_SOURCE)!])) };
   }
 
   /** Writes `next` through a workspace's patch door, from `before`. */

@@ -20,7 +20,7 @@ import { LocalOrchestrator } from '../dataflow/orchestrator/LocalOrchestrator.js
 import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
 import { packageImport } from '../package-files.js';
 import { LOAD_PENDING_SLOT, loadSourceSlot } from '../record-load-slots.js';
-import { readRecordState } from '../records.js';
+import { readRecordState } from '../record-state.js';
 import { LocalStorage } from '../storage/local/index.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { workspaceGetDataset } from '../trees.js';

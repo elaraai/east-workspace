@@ -2410,7 +2410,7 @@ export interface PatchLaunchGcModelOptions {
    * the swap launches again over the latest state. When `true`, its two
    * segments are two sources' of a composite record, and a Save whose source
    * stands as it read it names what its launch made again, over the latest
-   * state, with no second launch (`tryRebaseCompositePatch`).
+   * state, with no second launch (`tryRebasePatch`).
    */
   readonly composite?: boolean;
   /**

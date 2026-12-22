@@ -52,7 +52,8 @@ import {
 } from '@elaraai/east';
 import e3, { type PartRunner } from '@elaraai/e3';
 import { NestedSpanKeyType } from '@elaraai/e3-types';
-import { recordMutate, recordReindex, readRecordState, resolveRecordIndex } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate, recordReindex, resolveRecordIndex } from './records.js';
 import { DatasetSegments, readManifest } from './dataset-open.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
@@ -449,7 +450,7 @@ describe('the nested series index on the real runners', () => {
       const record = await readRecordState(storage, repo, ref.value.hash);
       if (record.kind === 'composite') throw new Error(`${ws}: ${name} is unexpectedly composite`);
       held[`${name} primary`] = record.primary;
-      for (const index of INDEXES.filter((i) => i.record === name)) held[index.name] = record.indexes.get(index.name)!.manifest;
+      for (const index of INDEXES.filter((i) => i.record === name)) held[index.name] = record.indexes.get(index.name)!.sources.get(PLAIN_SOURCE)!;
     }
     return held;
   }

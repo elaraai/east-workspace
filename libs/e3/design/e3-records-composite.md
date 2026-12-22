@@ -187,6 +187,13 @@ export const CompositeRecordStateType = StructType({
   (`RecordState | CompositeRecordState | null`) with full defensive cloning of
   `sources` and every `indexes[k].sources` `Map`. `openDatasetObject` unwraps
   `$composite_record` → `state.primary` identically to `$record`.
+- **One shape above the store (`record-state.ts`, #2064):** the two envelopes
+  are read into one `RecordStateRefs`, its rows and each of its indexes a
+  source at a time. A plain record's is a state of one source,
+  `PLAIN_SOURCE`, whose rows are all of its rows. So a Save, a load, a reindex,
+  a deploy, a migration and a restore are each written once, over the sources
+  a state holds, and only `readRecordState` and `writeRecordState` know the two
+  envelopes. What is stored of either kind did not change with it.
 - **`gc-graph.ts`:** Dispatch in `extractChildren` by matching
   `(value as { kind?: unknown }).kind` against `TAGGED_KINDS` and validating
   its field prefix (eliminating field-order prefix collision fragility).
@@ -357,8 +364,8 @@ materialized `merged: some(hash)`.
   - 0-index fast path `patchDelta` rejects external source keys immediately and
     demuxes by `key.type`.
   - `RecordDraftLaid` gains `{ kind: 'invalid'; message: string }`;
-    `RecordStateRefs` becomes a discriminated union (`plain | composite`) so
-    `recordLayDraft` / `functionDrafts` preserve `$composite_record`.
+    a drafted state keeps the `kind` it was laid over (`RecordStateRefs`, §3.1),
+    so `recordLayDraft` / `functionDrafts` preserve `$composite_record`.
 - **`applyCompositeDelta` (`record-apply.ts`):** Handles single or multiple
   solution sources (`own1`, `own2`) atomically in one mutation: demuxes
   `'primary'` ops by `key.type` into `sources[s]`, demuxes entry-index ops by
@@ -473,10 +480,14 @@ flowchart LR
   `$restore` from a flat manifest splits by variant tag in `TaskRunner` into
   per-source manifests and wraps in `$composite_record`.
 - **`buildDeployIndexes`, `recordReindex`, `recordSystemCommit` (`records.ts`):**
-  Classify every index strictly by `indexObj.form.type === 'summary'`; build
-  per-source over `sources.get(s)` in parallel + `mergeSummaries` for summed
-  indexes (including `<name>_span` and `<name>_rows`). Rollback past an index
-  schema change rebuilds missing/changed per-source indexes before committing.
+  Build through `record-indexes.ts` (#2064), for plain records and composite
+  ones alike: `buildRecordIndexes` runs an index's one task (`indexBuildTask`,
+  which a load's Stage 2 runs too) per-source over `sources.get(s)` in
+  parallel, and merges a composite's summed indexes
+  (`indexObj.form.type === 'summary'`, including `<name>_span` and
+  `<name>_rows`) with `mergeSummaryManifests`. A deploy and a rollback rebuild
+  the indexes `owedIndexes` names: those a state does not hold under the
+  declared index, for each declared source, and merged where it is kept merged.
 - **`recordCompact` (`records.ts`):** Clears `$load.<source>.commit` slots when
   cutting commit chains (`parent: none`) so no dangling commit hashes remain.
 - **`export.ts`:** Exports initial composite state as a full

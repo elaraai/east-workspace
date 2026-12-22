@@ -44,7 +44,7 @@ import type { TaskRunner } from './execution/interfaces.js';
 import { computeHash } from './objects.js';
 import { packageObjectRead } from './packages.js';
 import { deliveryLoaded, feedDelivery, loadExecutionSlot } from './record-load-slots.js';
-import { keptObject } from './records.js';
+import { keptObject } from './memo.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { resolvePackageLoadTask, taskObjectRead, type WorkspaceLoadTask } from './tasks.js';
 

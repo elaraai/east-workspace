@@ -56,8 +56,8 @@ import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
+import { readRecordState, writeRecordState } from './record-state.js';
 import {
-  readRecordState,
   recordCompact,
   recordDescribe,
   recordDraftMutation,
@@ -67,7 +67,6 @@ import {
   recordReindex,
   recordSystemCommit,
   resolveRecord,
-  writeRecordState,
 } from './records.js';
 import {
   mergeSummaryManifests,
@@ -77,6 +76,7 @@ import {
   splitFlatManifestBySource,
 } from './record-composite.js';
 import { readDatasetWhole, readManifest } from './dataset-open.js';
+import { verifyRecord } from './record-verify.js';
 import { gcObjectReaders, markReachable, touchReachable } from './gc-graph.js';
 import { datasetWrite } from './trees.js';
 import { DatasetRefConflictError } from './errors.js';
@@ -846,7 +846,10 @@ describe('composite records core', () => {
     assert.equal(postResetSt.kind, 'plain', 'reset composite -> plain must hold plain record state');
   });
 
-  it('commits a patch that lost its first swing to another writer by rebasing it, its program not run again and every object its commit reaches stored', async () => {
+  // The other writer's row, which moves the summary's merged manifest too, so the
+  // rebase applies its own delta to the one it finds; or is on no day and moves
+  // it not at all, so the rebase keeps the one the patch left
+  for (const [other, ws, planRow] of [['moved the same totals', 'ws-rebase', job('open', 5n, 1)], ['moved no total', 'ws-rebase-still', job('open', 5n, null)]] as const) it(`commits a patch that lost its first swing to a writer that ${other} by rebasing it, its program not run again and every object its commit reaches stored`, async () => {
     const rebaseJobs = e3.recordComposite('rebase_jobs', JobRow, {
       sources: (source) => ({
         erp: source.load(StringType, ArrayType(DeliveryRow), () => {}),
@@ -863,21 +866,19 @@ describe('composite records core', () => {
       }),
       mutations: (mutation) => ({ patch: mutation.patch() }),
     });
-    const zip = join(tempDir, 'composite-rebase.zip');
-    await e3.export(e3.package('composite_rebase', '1.0.0', rebaseJobs), zip);
+    const zip = join(tempDir, `${ws}.zip`);
+    await e3.export(e3.package(ws, '1.0.0', rebaseJobs), zip);
     await packageImport(storage, repo, zip);
-    await workspaceCreate(storage, repo, 'ws-rebase');
-    await workspaceDeploy(storage, repo, 'ws-rebase', 'composite_rebase', '1.0.0', { runner });
+    await workspaceCreate(storage, repo, ws);
+    await workspaceDeploy(storage, repo, ws, ws, '1.0.0', { runner });
 
     const TableType = rebaseJobs.type;
     const KeyType = rebaseJobs.type.key;
     const keyCmp = compareFor(KeyType);
     const insert = (key: ValueTypeOf<typeof KeyType>, row: JobRowVal): Uint8Array =>
       encodeBeast2For(PatchType(TableType))(variant('patch', new SortedMap([[key, variant('insert', row)]], keyCmp)));
-    // Rows on a day the initial rows are not, so both writes move the summary's
-    // merged manifest, which the rebase then applies its own delta to again
+    // On a day the initial rows are not, so it moves the summary's merged manifest
     const ownRow = job('open', 3n, 1);
-    const planRow = job('open', 5n, 1);
 
     // The mutation's first swing is lost to another writer's patch of another
     // part of the record, committed just before it
@@ -892,8 +893,8 @@ describe('composite records core', () => {
             swings++;
             if (swings === 1) {
               launchesAtFirstSwing = launches;
-              const other = await recordMutate(storage, runner, repo, 'ws-rebase', 'rebase_jobs', 'patch', [insert(variant('plan', 'p-2'), planRow)], { actor: 'test:other' });
-              assert.equal(other.kind, 'committed', JSON.stringify(other));
+              const theirs = await recordMutate(storage, runner, repo, ws, 'rebase_jobs', 'patch', [insert(variant('plan', 'p-2'), planRow)], { actor: 'test:other' });
+              assert.equal(theirs.kind, 'committed', JSON.stringify(theirs));
             }
             return (val as (...a: unknown[]) => unknown).apply(target, args);
           };
@@ -922,7 +923,7 @@ describe('composite records core', () => {
       },
     });
 
-    const out = await recordMutate(racedStorage, countingRunner, repo, 'ws-rebase', 'rebase_jobs', 'patch', [insert(variant('own', 'j-2'), ownRow)], { actor: 'test:rebased' });
+    const out = await recordMutate(racedStorage, countingRunner, repo, ws, 'rebase_jobs', 'patch', [insert(variant('own', 'j-2'), ownRow)], { actor: 'test:rebased' });
     assert.ok(out.kind === 'committed', JSON.stringify(out));
     assert.equal(swings, 2, 'the first swing is lost and the rebase\'s wins');
     assert.ok(launchesAtFirstSwing !== undefined && launchesAtFirstSwing > 0, 'the program was launched before the first swing');
@@ -931,7 +932,7 @@ describe('composite records core', () => {
     // A fresh handle on the repository sees every object the committed ref
     // names, and the value both writers made
     const fresh = new LocalStorage(dirname(repo));
-    const ref = await fresh.datasets.read(repo, 'ws-rebase', 'records/rebase_jobs');
+    const ref = await fresh.datasets.read(repo, ws, 'records/rebase_jobs');
     assert.ok(ref?.type === 'value');
     assert.equal(ref.value.hash, out.stateHash);
     assert.equal(await touchReachable(fresh, repo, [out.commitHash]), true, 'every object the commit reaches is stored');
@@ -950,6 +951,8 @@ describe('composite records core', () => {
       [variant('plan', 'p-2'), planRow],
     ], keyCmp);
     assert.ok(equalFor(TableType)(value, expected), 'the record holds both writers\' rows');
+    const report = await verifyRecord(fresh, repo, ws, 'rebase_jobs', { tier: 'equivalence' });
+    assert.deepEqual(report.issues, [], 'its indexes and its totals are those of a rebuild');
   });
 
   it('names a spliced primary without storing it: a Save stores it in its commit\'s batch, before the ref, and a draft as it answers', async () => {

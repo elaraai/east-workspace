@@ -873,8 +873,10 @@ async function* inOrder(entries: Iterable<DeltaEntry> | AsyncIterable<DeltaEntry
  * A delta's key is `variant(target, key)` and variant values order by case
  * NAME, so every target's ops are one contiguous ascending run, in the order
  * the target's own segments are laid out.
+ *
+ * @internal
  */
-async function* deltaEntries(
+export async function* deltaEntries(
   storage: StorageBackend,
   repo: string,
   deltaHash: string,

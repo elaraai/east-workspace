@@ -39,7 +39,7 @@ import {
 import { packageObjectRead } from './packages.js';
 import { recordSourceMode } from './record-load.js';
 import { decodeFeedSlot, deliveryDue, feedDelivery, loadExecutionSlot, loadFeedSlot } from './record-load-slots.js';
-import { keptObject } from './records.js';
+import { keptObject } from './memo.js';
 import { taskObjectRead } from './tasks.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import {
