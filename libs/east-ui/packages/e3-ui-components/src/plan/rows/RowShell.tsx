@@ -12,7 +12,8 @@
  * vocabulary (name / id / sub / value / meta / swatches / status / caret, one
  * grid of caret, name and value slot, a level's indent the caret's cell and
  * its gap), the plot's bucket grid lines, and the shared now / cursor
- * hairlines; the kind renderer supplies the plot content.
+ * hairlines; the kind renderer supplies the plot content. The columns a React
+ * host sets stand inside the gutter's cell, after the name (`../columns.tsx`).
  *
  * It is also a treegrid ROW (#819): `role="row"` at its level, selected and
  * expanded as it is, its gutter the `rowheader` and its plot a `gridcell`,
@@ -37,6 +38,7 @@ import { holdsKey, movedCandidate } from "../edit/use-carry.js";
 import { itemCandidate, itemRef, type PlanCandidateGesture, type PlanVeto } from "../edit/candidate.js";
 import type { PlanEventDrop } from "../edit/event-drag.js";
 import { LoadingRowBar, resolveColor, useSlotClass } from "@elaraai/east-ui-components/internal";
+import { PlanRowGutter } from "../columns.js";
 import { usePlanCursor, usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
 import { rowItemKey, type PlanRowValue } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -732,6 +734,7 @@ export function RowShell({
                 ? { t: "focus.clear" }
                 : { t: "row.select", key: row.key })}
         >
+            <PlanRowGutter styles={styles} row={row} height={expanded ? band : height - geometry.rule} strip={ctx === true}>
             <div
                 className={slot(styles.gutterCell)}
                 role="rowheader"
@@ -795,6 +798,7 @@ export function RowShell({
                 {gutterLegend}
                 {gutterAxis}
             </div>
+            </PlanRowGutter>
             <div
                 ref={plotRef}
                 className={slot(styles.plot)}

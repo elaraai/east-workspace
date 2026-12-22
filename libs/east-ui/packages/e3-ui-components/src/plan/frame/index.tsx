@@ -109,6 +109,7 @@ import { keyInFrame } from "../../shared/frame-keys.js";
 import { FollowSources, type FollowedSources } from "../../shared/schedule/follow-sources.js";
 import type { KeyVisibilityWords } from "../../shared/schedule/visibility.js";
 import { usePlanCanvas } from "../canvas.js";
+import type { PlanColumn } from "../columns.js";
 import { usePlanController, usePlanSelector } from "../controller/react.js";
 import { removePlanEvents } from "../edit/events.js";
 import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
@@ -301,6 +302,19 @@ export interface EastChakraPlanProps {
     eventPicks?: HiddenPicks | undefined;
     /** The app's own items in the toolbar (east-workspace#1844) — the payload carries them; none, the Plan's own alone. */
     toolbarItems?: AppToolbarValue | undefined;
+    // ── A React host's own ────────────────────────────────────────────────
+    // What follows no payload carries: a Plan authored in East never sets them, and draws as it does without them.
+    /**
+     * When the links draw: `focused`, the default, those of the row whose links control is pressed, its other rows
+     * folded away; `always`, every link of the rows shown, with no control and nothing folded — a selected row's lit.
+     */
+    links?: "focused" | "always" | undefined;
+    /** Columns between the rows' names and their plots, each a title in the ruler, a width and what it draws for a row; none, the names alone. Keep the list while it holds: a new one draws every row again. */
+    columns?: readonly PlanColumn[] | undefined;
+    /** The ruler's caption over the names; left out, the active grain's name. */
+    caption?: string | undefined;
+    /** What an instant of the axis is said as, from its number on the axis's domain: in the ruler, and wherever the canvas says one. Left out, the axis's own format. Keep the function while it holds. */
+    tickText?: ((at: number) => string) | undefined;
 }
 
 /**
@@ -311,7 +325,7 @@ export interface EastChakraPlanProps {
  */
 export const EastChakraPlan = memo(function EastChakraPlan({
     value, storageKey, events, kinds, landings: givenLandings, library: given, inspector, followed = NONE_FOLLOWED, optimise, autosave, searchRecords,
-    linkKinds, canConnect, eventPicks, toolbarItems,
+    linkKinds, canConnect, eventPicks, toolbarItems, links, columns, caption, tickText,
 }: EastChakraPlanProps) {
     const library = useDataStable(given ?? NO_LIBRARY, libraryEqual);
     const id = getSomeorUndefined(value.id);
@@ -335,7 +349,7 @@ export const EastChakraPlan = memo(function EastChakraPlan({
     const canvas = usePlanCanvas({
         value, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds: kinds ?? NO_KINDS,
         landings, tabs: library, optimise, autosave: autosave === true, searchRecords: searchRecords !== false, linkKinds: linkKinds ?? NO_LINK_KINDS,
-        canConnect, eventPicks,
+        canConnect, eventPicks, links, columns, caption, tickText,
     });
     return <>{canvas.provide(
         <PlanFrame canvas={canvas} root={value} kinds={kinds ?? NO_KINDS} landings={landings} library={library}
@@ -343,6 +357,8 @@ export const EastChakraPlan = memo(function EastChakraPlan({
             toolbarItems={toolbarItems ?? NO_APP_ITEMS} />,
     )}</>;
 }, (prev, next) => planRootEqual(prev.value, next.value) && prev.storageKey === next.storageKey
+    && (prev.links ?? "focused") === (next.links ?? "focused") && prev.columns === next.columns
+    && prev.caption === next.caption && prev.tickText === next.tickText
     && (prev.followed ?? NONE_FOLLOWED) === (next.followed ?? NONE_FOLLOWED)
     && (prev.eventPicks ?? NO_EVENT_PICKS) === (next.eventPicks ?? NO_EVENT_PICKS)
     && (prev.inspector === true) === (next.inspector === true)

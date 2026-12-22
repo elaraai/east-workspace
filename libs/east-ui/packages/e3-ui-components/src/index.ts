@@ -129,6 +129,7 @@ export {
     EastChakraPlanPayload,
     type EastChakraPlanProps,
     type EastChakraPlanPayloadProps,
+    type PlanColumn,
     type PlanValue,
     type PlanRootValue,
     type PlanRowValue,
