@@ -415,7 +415,12 @@ flowchart LR
     `pieces.ts:cutOf` unwraps `key.value` symmetrically for both `first` and
     `other`. Emits `(variant(s, k), row)` directly into **`new_source_primary`**
     (`CollectionManifest` of `Dict<CompositeKey, Row>`). Unchanged pieces hit
-    execution cache.
+    execution cache. A `source.load` body is held to its piece (#2058): a key
+    it reads or writes whose cut is before the first or after the last of the
+    rows it is given, in the delivery or in `old_source_primary`, fails the
+    load (`record-load-piece.ts`, East the SDK generates into the body). The
+    program is told neither its piece's bounds nor that it runs whole, so the
+    rule is the same in one piece.
   - **Stage 2 (`N` index builds in parallel):** Reuses the existing
     `buildRecordIndexes` split `TaskObject`s (`indexObj.buildIr`,
     `partition: cut(by: [])`) pointed at **`new_source_primary`** → outputs

@@ -1,0 +1,228 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Licensed under BSL 1.1. See LICENSE for details.
+ */
+
+/**
+ * A partitioned `source.load`, run whole and a piece at a time (#2058), on
+ * every runner: the same deliveries give the rows the same body gives with no
+ * `partition`, or the load is refused, naming the key a body reached for
+ * outside its piece, and the source is as it was.
+ */
+
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname, join } from 'node:path';
+import {
+  DictType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, printFor, variant,
+  type EastType, type ValueTypeOf,
+} from '@elaraai/east';
+import e3, { type RecordDef } from '@elaraai/e3';
+import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
+import { packageImport } from './package-files.js';
+import { recordLoad, type RecordLoadOutcome } from './record-load.js';
+import { LocalStorage } from './storage/local/index.js';
+import { datasetWrite, workspaceGetDataset } from './trees.js';
+import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRunners, withEnv, type StockRunner } from './test-helpers.js';
+import { workspaceCreate } from './workspaces.js';
+import { workspaceDeploy } from './workspace-files.js';
+
+const RowType = StructType({ status: StringType, hours: IntegerType });
+/** A delivered job: its hours, and the job it names beside its own, which is nothing to a body that does not read it. */
+const ItemType = StructType({ hours: IntegerType, other: StringType });
+const DeliveryType = DictType(StringType, ItemType);
+/** A job of a site, and what a site delivers of it. */
+const SiteKeyType = StructType({ site: StringType, id: StringType });
+const SiteDeliveryType = DictType(SiteKeyType, IntegerType);
+
+/** How many jobs a delivery holds: enough for several segments, a piece each at the smallest piece size. */
+const JOBS = 3_000;
+/** Splits a load into a piece for each segment of its larger input. */
+const IN_PIECES = { E3_TEST_PIECE_BYTES: '64' };
+
+const { runtimes } = stockRunners();
+
+/** The record a runtime's loads are made into: each body's source with a `partition`, and the same with none, `<name>_plain`. */
+function recordOf({ runner }: StockRunner) {
+  return e3.recordComposite('jobs', RowType, {
+    sources: (source) => {
+      // Adds the delivered hours to the job's: the delivery's own keys, read and written.
+      const adds: Parameters<typeof source.load<StringType, typeof DeliveryType>>[2] = ($, delivery, current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          const held = $.const(current.get(id).match({ some: (_$, row) => row.hours, none: () => 0n }));
+          $(emit.set(id, { status: 'open', hours: held.add(item.hours) }));
+        });
+      };
+      // A job delivered with no hours goes, and every other job held is marked by whether it was delivered.
+      const marks: typeof adds = ($, delivery, current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          $.if(item.hours.equal(0n), ($) => { $(emit.delete(id)); })
+            .else(($) => { $(emit.set(id, { status: 'delivered', hours: item.hours })); });
+        });
+        current.each($, ($, row, id) => {
+          $.if(delivery.has(id).not(), ($) => { $(emit.set(id, { status: 'kept', hours: row.hours })); });
+        });
+      };
+      // Takes the place of the job it names, and its hours: that job's key is not the delivery's.
+      const replaces: typeof adds = ($, delivery, current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          const held = $.const(current.get(item.other).match({ some: (_$, row) => row.hours, none: () => 0n }));
+          $(emit.delete(item.other));
+          $(emit.set(id, { status: 'open', hours: held.add(item.hours) }));
+        });
+      };
+      // Only asks whether the job it names is held.
+      const asks: typeof adds = ($, delivery, current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          $(emit.set(id, { status: current.has(item.other).ifElse(() => 'known', () => 'new'), hours: item.hours }));
+        });
+      };
+      // A job delivered with no hours drops the one it names.
+      const drops: typeof adds = ($, delivery, _current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          $.if(item.hours.equal(0n), ($) => { $(emit.delete(item.other)); })
+            .else(($) => { $(emit.set(id, { status: 'open', hours: item.hours })); });
+        });
+      };
+      // Only writes the job it names.
+      const writes: typeof adds = ($, delivery, _current, emit) => {
+        $.for(delivery, ($, item) => { $(emit.set(item.other, { status: 'named', hours: item.hours })); });
+      };
+      // Keeps each site's hours in a row of the site's own, beside its jobs'.
+      const totals: Parameters<typeof source.load<typeof SiteKeyType, typeof SiteDeliveryType>>[2] = ($, delivery, current, emit) => {
+        const sites = $.let(new Map(), DictType(StringType, IntegerType));
+        $.for(delivery, ($, hours, key) => {
+          $(emit.set(key, { status: 'open', hours }));
+          $(sites.merge(key.site, hours, (_$, held, more) => held.add(more), () => 0n));
+        });
+        $.for(sites, ($, hours, site) => {
+          const key = $.const({ site, id: '~ total' });
+          const held = $.const(current.get(key).match({ some: (_$, row) => row.hours, none: () => 0n }));
+          $(emit.set(key, { status: 'total', hours: held.add(hours) }));
+        });
+      };
+      // Keeps every site's in one row, of one site.
+      const total: typeof totals = ($, delivery, current, emit) => {
+        const key = $.const({ site: 'S10', id: '~ total' });
+        const held = $.const(current.get(key).match({ some: (_$, row) => row.hours, none: () => 0n }));
+        $(emit.set(key, { status: 'total', hours: held.add(delivery.reduce((_$, sum, hours) => sum.add(hours), 0n)) }));
+      };
+      const both = <N extends string>(name: N, fn: typeof adds) => ({
+        [name]: source.load(StringType, DeliveryType, fn, { ...runner, partition: {} }),
+        [`${name}_plain`]: source.load(StringType, DeliveryType, fn, runner),
+      });
+      return {
+        ...both('adds', adds), ...both('marks', marks), ...both('replaces', replaces), ...both('asks', asks), ...both('drops', drops), ...both('writes', writes),
+        totals: source.load(SiteKeyType, SiteDeliveryType, totals, { ...runner, partition: { by: ['site'] } }),
+        totals_plain: source.load(SiteKeyType, SiteDeliveryType, totals, runner),
+        total: source.load(SiteKeyType, SiteDeliveryType, total, { ...runner, partition: { by: ['site'] } }),
+        total_plain: source.load(SiteKeyType, SiteDeliveryType, total, runner),
+      };
+    },
+  }) as RecordDef;
+}
+
+const idOf = (letter: string, i: number): string => `${letter}${i + 10_000}`;
+/** Jobs `letter10000` on, each naming the job at `other`'s place for it. */
+const jobsOf = (letter: string, hours: (i: number) => number, other: (i: number) => string): ValueTypeOf<typeof DeliveryType> => new SortedMap(
+  Array.from({ length: JOBS }, (_, i) => [idOf(letter, i), { hours: BigInt(hours(i)), other: other(i) }]), compareFor(StringType));
+const sitesOf = (hours: number): ValueTypeOf<typeof SiteDeliveryType> => new SortedMap(
+  Array.from({ length: JOBS }, (_, i) => [{ site: `S${10 + Math.floor(i / 50)}`, id: idOf('j', i) }, BigInt(hours)]), compareFor(SiteKeyType));
+
+/** Each body's deliveries, in the order they are loaded, and, of one that leaves its piece, the way it does. */
+const CASES: Record<string, { readonly type: EastType; readonly deliveries: readonly unknown[]; readonly leaves?: RegExp }> = {
+  adds: { type: DeliveryType, deliveries: [jobsOf('a', () => 5, () => ''), jobsOf('a', (i) => i % 7, () => '')] },
+  marks: { type: DeliveryType, deliveries: [jobsOf('a', () => 5, () => ''), new SortedMap([...jobsOf('a', (i) => i % 7, () => '')].filter((_, i) => i % 3 !== 0), compareFor(StringType))] },
+  totals: { type: SiteDeliveryType, deliveries: [sitesOf(1), sitesOf(2)] },
+  replaces: {
+    type: DeliveryType, leaves: /current\.get of "a\d+"/,
+    deliveries: [jobsOf('a', () => 5, (i) => idOf('a', i)), jobsOf('b', () => 1, (i) => idOf('a', i))],
+  },
+  asks: { type: DeliveryType, leaves: /current\.has of "a\d+"/, deliveries: [jobsOf('a', () => 5, (i) => idOf('a', i)), jobsOf('a', () => 1, (i) => idOf('a', JOBS - 1 - i))] },
+  drops: { type: DeliveryType, leaves: /emit\.delete of "a\d+"/, deliveries: [jobsOf('a', () => 5, () => ''), jobsOf('a', (i) => i % 2, (i) => idOf('a', JOBS - 1 - i))] },
+  writes: { type: DeliveryType, leaves: /emit\.set of "a\d+"/, deliveries: [jobsOf('a', (i) => i, (i) => idOf('a', JOBS - 1 - i))] },
+  total: { type: SiteDeliveryType, leaves: /current\.get of \(site="S10", id="~ total"\)/, deliveries: [sitesOf(1)] },
+};
+
+describe('a partitioned source.load, whole and in pieces', () => {
+  let repo: string;
+  let tempDir: string;
+  let storage: LocalStorage;
+  let runner: LocalTaskRunner;
+  let record: RecordDef;
+
+  before(async () => {
+    repo = createTestRepo();
+    tempDir = createTempDir();
+    storage = new LocalStorage(dirname(repo));
+    runner = new LocalTaskRunner(repo);
+    for (const runtime of runtimes) {
+      record = recordOf(runtime);
+      const zip = join(tempDir, `${runtime.ws}.zip`);
+      await e3.export(e3.package(`loads_${runtime.ws}`, '1.0.0', record), zip);
+      await packageImport(storage, repo, zip);
+      for (const ws of [`${runtime.ws}_whole`, `${runtime.ws}_pieces`]) {
+        await workspaceCreate(storage, repo, ws);
+        await workspaceDeploy(storage, repo, ws, `loads_${runtime.ws}`, '1.0.0', { runner });
+      }
+    }
+  });
+
+  after(() => {
+    removeTestRepo(repo);
+    removeTempDir(tempDir);
+  });
+
+  /** A source's rows, by their keys in it. */
+  async function rowsOf(ws: string, source: string): Promise<SortedMap<unknown, unknown>> {
+    const keyType = (record.type as DictType<EastType, EastType>).key as unknown as { cases: Record<string, EastType> };
+    const rows = await workspaceGetDataset(storage, repo, ws, [variant('field', 'records'), variant('field', 'jobs')]) as Map<{ type: string; value: unknown }, unknown>;
+    return new SortedMap([...rows].filter(([key]) => key.type === source).map(([key, row]) => [key.value, row] as const),
+      compareFor(keyType.cases[source]!) as (a: unknown, b: unknown) => number);
+  }
+
+  /** Loads one delivery, run anew: how it ended, and how many pieces of it were run. */
+  async function load(ws: string, source: string, type: EastType, delivery: unknown): Promise<{ outcome: RecordLoadOutcome; pieces: number }> {
+    let pieces = 1;
+    const outcome = await recordLoad(storage, runner, repo, ws, 'jobs', source, await datasetWrite(storage, repo, delivery, type), {
+      actor: 'test:pieces', force: true,
+      onPartitionProgress: (progress) => { if (progress.phase === 'partition') pieces = Math.max(pieces, progress.total); },
+    });
+    return { outcome, pieces };
+  }
+
+  for (const [name, { type, deliveries, leaves }] of Object.entries(CASES)) {
+    for (const { ws } of runtimes) {
+      it(`${name} on ${ws}: ${leaves === undefined ? 'the same rows whole and in pieces' : 'the same rows whole, and refused in pieces'}`, async () => {
+        const print = printFor(DictType(type === DeliveryType ? StringType : SiteKeyType, RowType));
+        const same = equalFor(DictType(type === DeliveryType ? StringType : SiteKeyType, RowType));
+        for (const [n, delivery] of deliveries.entries()) {
+          const plain = await load(`${ws}_whole`, `${name}_plain`, type, delivery);
+          assert.equal(plain.outcome.kind, 'committed', `delivery ${n}, no partition`);
+          const right = await rowsOf(`${ws}_whole`, `${name}_plain`);
+
+          const whole = await load(`${ws}_whole`, name, type, delivery);
+          assert.equal(whole.outcome.kind, 'committed', `delivery ${n}, whole: ${whole.outcome.kind === 'failed' ? whole.outcome.stderr : ''}`);
+          assert.equal(whole.pieces, 1);
+          assert.ok(same(await rowsOf(`${ws}_whole`, name) as never, right as never), `delivery ${n}, whole: other rows than with no partition`);
+
+          const before = await rowsOf(`${ws}_pieces`, name);
+          const split = await withEnv(IN_PIECES, () => load(`${ws}_pieces`, name, type, delivery));
+          assert.ok(split.pieces > 1, `delivery ${n} ran in ${split.pieces} piece`);
+          const rows = await rowsOf(`${ws}_pieces`, name);
+          if (split.outcome.kind === 'failed') {
+            assert.ok(leaves !== undefined, `delivery ${n}, in ${split.pieces} pieces: ${split.outcome.stderr}`);
+            assert.match(split.outcome.stderr, leaves);
+            assert.match(split.outcome.stderr, /`partition`/);
+            assert.ok(same(rows as never, before as never), 'a refused load leaves the source as it was');
+          } else {
+            assert.equal(split.outcome.kind, 'committed');
+            assert.ok(same(rows as never, right as never),
+              `delivery ${n}, in ${split.pieces} pieces: ${rows.size} rows, ${right.size} with no partition: ${print(new SortedMap([...rows].slice(0, 3), compareFor(type === DeliveryType ? StringType : SiteKeyType) as never) as never)}`);
+            assert.ok(leaves === undefined || n + 1 < deliveries.length, 'the body leaves its piece, and was not refused');
+          }
+        }
+      });
+    }
+  }
+});
