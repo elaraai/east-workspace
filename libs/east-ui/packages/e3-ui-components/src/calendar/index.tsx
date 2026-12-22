@@ -127,6 +127,7 @@ import { CalendarFooter } from "./footer.js";
 import { CalendarPagesReader, createPagedDemand, type CalendarPages } from "./pages.js";
 import { CalendarSelectionReader, NO_SELECTION, useCalendarInspector, type CalendarSelection } from "./inspector.js";
 import { calendarLibraryId, templatesTab, useCalendarLibrary } from "./library.js";
+import { eventLock } from "./locks.js";
 import { calendarMessages, type CalendarWords } from "./messages.js";
 import {
     calendarMarksUnder, calendarOptimiseRequest, calendarOptimiseTypes, landCalendarOptimise, lockCalendarCommands,
@@ -435,6 +436,12 @@ function CalendarFrame(props: HostProps) {
     const periodName = periodWords(view, range, value.settings, format);
     const [refs, setRefs] = useState<CalendarRef[]>([]);
     const [error, setError] = useState<string>();
+    // The event a Delete was refused on, and why: said at the event once the banner that says it too is drawn, which moves
+    // the board down.
+    const [refusedAt, setRefusedAt] = useState<{ readonly id: string; readonly why: string }>();
+    useLayoutEffect(() => {
+        if (refusedAt !== undefined) refuseRow(main.current, ["data-calendar-event", "data-calendar-card"], refusedAt.id, refusedAt.why);
+    }, [refusedAt]);
     const [reveal, setReveal] = useState<CalendarRef>();
     const select = useCallback((next: CalendarRef[]) => {
         setRefs(next); if (value.onSelect.type === "some") for (const ref of next) value.onSelect.value(ref);
@@ -558,8 +565,7 @@ function CalendarFrame(props: HostProps) {
     const commands = useMemo(() => editing === undefined ? undefined
         : calendarCommands(value, editing, select, items, shown, { rows: pagedRows, known: cellsDrawn }, (why, item) => {
             setError(why);
-            // A Delete of a locked event says why at the event too, where it was tried.
-            if (item !== undefined) refuseRow(main.current, ["data-calendar-event", "data-calendar-card"], eventKey(item), why);
+            if (item !== undefined) setRefusedAt({ id: eventKey(item), why });
         }),
     [value, editing, select, items, shown, pagedRows, cellsDrawn]);
     // Held back only while what it shows is another view's (ruled 11 Nov 2026, `../shared/view-read.ts`): the last
@@ -732,6 +738,8 @@ function CalendarFrame(props: HostProps) {
     const drag = useCalendarDrag({ value, key: storageKey, commands: locked ? undefined : gestures, narrow, items, backlog, served: backlogPages, selection: selectedItems, templates: templates.shown,
         activeTemplate, onError: setError });
     const clear = useCallback(() => setRefs([]), []);
+    // Whether a Delete takes an event away: one its lock holds stays, and keeps the keyboard.
+    const goes = (item: CalendarItem): boolean => eventLock(value.events.find(kind => kind.key === item.kind), item) === undefined;
     // The keyboard stays on the board as the events it was on go (retest C4): an event Delete takes away holding the focus,
     // the board takes it, never the page's body — where the history's keys, the Undo that brings the event back, go unheard.
     const keepOnBoard = (going: readonly CalendarItem[]) => {
@@ -835,7 +843,7 @@ function CalendarFrame(props: HostProps) {
                 if (action !== undefined && commands !== undefined && !locked) { takeKey(event); onAction(action); }
                 else if (event.key === "[" || event.key === "]") { takeKey(event); step(event.key === "[" ? -1 : 1); }
                 else if (event.key === "Escape" && (refs.length > 0 || error !== undefined)) { takeKey(event); setRefs([]); setError(undefined); }
-                else if ((event.key === "Delete" || event.key === "Backspace") && gestures !== undefined && selectedItems.length > 0) { takeKey(event); keepOnBoard(selectedItems); gestures.remove(selectedItems); }
+                else if ((event.key === "Delete" || event.key === "Backspace") && gestures !== undefined && selectedItems.length > 0) { takeKey(event); keepOnBoard(selectedItems.filter(goes)); gestures.remove(selectedItems); }
             }} rootProps={CLICK_FOCUS} banners={<>
                 {parts.banner}
                 {editing?.sessions.map(held => <SessionBanners key={held.key} session={held.session} words={words} name={value.events.find(kind => kind.key === held.kind)?.name}

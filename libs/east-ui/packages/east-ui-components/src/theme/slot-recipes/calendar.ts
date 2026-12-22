@@ -155,10 +155,10 @@ export const calendarSlotRecipe = defineSlotRecipe({
             "&[data-whole-day]": { inset: 0 }, "&[data-along=x]:not([data-whole-day])": { top: 0, bottom: 0 }, "&[data-along=y]:not([data-whole-day])": { left: 0, right: 0 },
             "&[data-calendar-landing]": { display: "none" }, "&[data-calendar-landing]:where([data-drop-active] > *)": { display: "block" },
         },
-        // The source's tag stands at the end of the time's line, in what the time leaves it; on an event of one row, after its
-        // title and before its resource.
+        // A source's tag stands at the end of the time's line, before the overlap's mark, in what the time leaves it; on an
+        // event of one row, after its title, up to half the row.
         eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" },
-            "& > [data-slot=sourceTag]": { order: 2, marginInlineStart: "auto", maxWidth: "100%", "[data-compact] &": { maxWidth: "50%" } } },
+            "& > [data-slot=sourceTag]": { order: 3, marginInlineStart: "auto", maxWidth: "100%", "[data-compact] &": { maxWidth: "50%" } } },
         // A kind's icon, an event's and its legend item's on the footer's rail (`builderFooter`), where its odd 9px is the
         // rail's odd mark: it stands at the rail's middle beside the kind's name.
         eventIcon: { ...fontAwesomeSize("9px"), display: "inline-flex", alignItems: "center", flexShrink: 0, color: "fg.muted", "[data-calendar-footer] &": RAIL_ODD_MARK },
@@ -224,8 +224,9 @@ export const calendarSlotRecipe = defineSlotRecipe({
         agenda: scheduleAgenda, agendaHead: scheduleAgendaHead,
         // A day with no card: its words on the line of its heading, not inset as a card's.
         agendaGroup: { ...scheduleAgendaGroup, "& > :not([data-calendar-card]):not(:first-child)": { paddingInline: "0" } },
-        // Its select action lined up with the card's words and its other actions, not centred across it.
-        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
+        // Its select action lined up with the card's words and its other actions, not centred across it. A Delete it refuses is
+        // said over every other ring, as an event's is.
+        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, ...refusedEdit, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, actions: scheduleCardActions,
         section: { display: "flex", flexDirection: "column", gap: "12px", padding: "16px", borderBottomWidth: "1px", borderColor: "border.subtle", minWidth: 0 },
         status: INSPECTOR_STATUS,

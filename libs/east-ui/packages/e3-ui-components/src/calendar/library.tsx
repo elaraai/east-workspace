@@ -40,6 +40,7 @@ import type { FollowedSources } from "../shared/schedule/follow-sources.js";
 import { sourceTab, sourcesTab, type SourceShown, type SourceTab } from "../shared/schedule/source-tab.js";
 import { lowerWord } from "../shared/schedule/words.js";
 import { PlacementAction, type CalendarShownResources } from "./controls.js";
+import { eventLock } from "./locks.js";
 import type { CalendarCommands, CalendarSource } from "./actions.js";
 import type { BacklogNarrowing } from "../shared/schedule/backlog.js";
 import type { CalendarEventPart } from "./window.js";
@@ -138,9 +139,7 @@ export function useCalendarLibrary(args: LibraryArgs): BuilderFrameDock | undefi
     });
     // A backlog event's card: its kind, its hours, its resource and its due date, grouped by when it is due. Its resource
     // is named as the views name it: its row's label — a paged kind's, a window the frame holds (#1424) — else its key.
-    const itemLockReason = (item: CalendarItem): string | undefined => (
-        item.locked.type === "some" ? item.locked.value : commands?.editing.externalLock(item.kind, item.key)
-    );
+    const itemLockReason = (item: CalendarItem): string | undefined => eventLock(value.events.find(kind => kind.key === item.kind), item);
     const backlogCard = (item: CalendarItem, placed: boolean): LibraryItemValue => {
         const kind = value.events.find(kind => kind.key === item.kind)!;
         const id = eventKey({ kind: item.kind, key: item.key });

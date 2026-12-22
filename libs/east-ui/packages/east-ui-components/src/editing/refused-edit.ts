@@ -14,8 +14,9 @@
  * - **The reason** stands 4px under the item, in the drag caption's own look
  *   (`[data-edit-refusal]`, `theme/global-css.ts`): over the page, since the
  *   grids and the canvases the items sit in cut off what leaves them; above the
- *   item where the window ends first, and never past the window's edges. A
- *   screen reader is told it.
+ *   item where the window ends first, and never past the window's edges. It
+ *   keeps to the item where the page moves it, as a banner drawn over the board
+ *   does. A screen reader is told it.
  * - **It goes** after four seconds, and at once with the next press, Escape, a
  *   key that moves on (an arrow, Tab, Enter), a scroll, a resize, or the item
  *   itself. One stands at a time: the next takes the last one's place, and the
@@ -26,12 +27,14 @@
  * is refused by {@link useRefusedDrag}: the item is no draggable, so the drag
  * layer hears nothing of it. The press is held to what picks a draggable up
  * ({@link PICK_UP}), so a click stays a click and a scroll a scroll; and, as a
- * drag does, it selects none of the page's words and ends in no click.
+ * drag does, it selects none of the page's words and ends in no click. Space,
+ * which picks a draggable up from the keyboard, says it too; Enter, which picks
+ * one up as well, is left to the item, which every builder opens with it.
  *
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useMemo, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { StringType, equalFor } from "@elaraai/east";
 import { inRetained } from "../dnd/retained.js";
 import { PICK_UP } from "../dnd/sensor.js";
@@ -77,9 +80,8 @@ function shownRect(item: Element): { left: number; top: number; bottom: number }
 }
 
 /** Puts the reason under the item, or over it where the window ends first, inside the window. */
-function place(label: HTMLElement, item: Element): void {
-    const view = item.ownerDocument.defaultView!;
-    const at = shownRect(item);
+function place(label: HTMLElement, at: { left: number; top: number; bottom: number }): void {
+    const view = label.ownerDocument.defaultView!;
     const { width, height } = label.getBoundingClientRect();
     const under = at.bottom + GAP;
     const top = under + height > view.innerHeight - MARGIN ? at.top - GAP - height : under;
@@ -113,7 +115,8 @@ export function refuseEdit(item: Element | null | undefined, words: string): voi
     label.textContent = words;
     doc.body.append(label);
     item.setAttribute("data-edit-refused", "");
-    place(label, item);
+    let at = shownRect(item);
+    place(label, at);
 
     const events = new AbortController();
     const { signal } = events;
@@ -132,10 +135,19 @@ export function refuseEdit(item: Element | null | undefined, words: string): voi
         timer = setTimeout(clear, STANDS_MS);
     };
     timer = setTimeout(clear, STANDS_MS);
-    // An item that leaves the screen, a row scrolled out of its window's, takes its reason with it.
+    // An item that leaves the screen, a row scrolled out of its window's, takes its reason with it; one the page moves
+    // keeps it beside it.
     const watch = (): void => {
-        if (!item.isConnected) clear();
-        else frame = view.requestAnimationFrame(watch);
+        if (!item.isConnected) {
+            clear();
+            return;
+        }
+        const now = shownRect(item);
+        if (now.left !== at.left || now.top !== at.top || now.bottom !== at.bottom) {
+            at = now;
+            place(label, at);
+        }
+        frame = view.requestAnimationFrame(watch);
     };
     frame = view.requestAnimationFrame(watch);
     doc.addEventListener("pointerdown", clear, { capture: true, signal });
@@ -148,6 +160,7 @@ export function refuseEdit(item: Element | null | undefined, words: string): voi
 /** What an item that never moves spreads onto its element, in a draggable's handle's place. */
 export interface RefusedDragHandle {
     readonly onPointerDown: (event: ReactPointerEvent) => void;
+    readonly onKeyDown: (event: ReactKeyboardEvent) => void;
 }
 
 /**
@@ -195,5 +208,11 @@ export function useRefusedDrag(words: string | undefined, itemOf?: (pressed: Ele
         }, { signal });
         doc.addEventListener("pointercancel", (cancel) => { if (cancel.pointerId === pointerId) end(); }, { signal });
     }, [words, itemOf]);
-    return useMemo(() => (words === undefined ? undefined : { onPointerDown }), [words, onPointerDown]);
+    const onKeyDown = useCallback((event: ReactKeyboardEvent) => {
+        // The item's own key: one of a field or a button inside it is that part's.
+        if (words === undefined || event.key !== " " || event.target !== event.currentTarget || inRetained(event.target)) return;
+        event.preventDefault();
+        refuseEdit(itemOf === undefined ? event.currentTarget : itemOf(event.currentTarget), words);
+    }, [words, itemOf]);
+    return useMemo(() => (words === undefined ? undefined : { onPointerDown, onKeyDown }), [words, onPointerDown, onKeyDown]);
 }

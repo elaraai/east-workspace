@@ -71,8 +71,9 @@ const NO_PAGED_ROWS: CalendarPagedRows = { rows: [], known: undefined };
  * Commands write through the shared Schedule seams and one EditHistory. Their checks read every resource, whatever
  * the rail hides; a creation with no resource lands on one the rail shows (`shown`, #1343) — of a paged kind, one of the
  * windows the frame holds (`paged`, #1424). A gesture whose event's key is refused — the key its fields build is another
- * event's, or its kind's rule makes none — records nothing, and says why (`refused`), as one on a locked event does, naming the event; asked
- * of a gesture not made yet (`checkOnly`), a command answers with those words, as it does with any other refusal.
+ * event's, or its kind's rule makes none — records nothing, and says why (`refused`), as one on a locked event does; asked
+ * of a gesture not made yet (`checkOnly`), a command answers with those words, as it does with any other refusal. A
+ * Delete every one of whose events is locked says which it was refused on too, the first, whose reason it gives.
  */
 export function calendarCommands(value: CalendarValue, editing: ScheduleEditing, select: (refs: CalendarRef[]) => void, scheduled: readonly CalendarItem[] = [],
     shown: CalendarValue["resources"] = value.resources, paged: CalendarPagedRows = NO_PAGED_ROWS, refused: (why: string, item?: CalendarItem) => void = () => undefined): CalendarCommands {

@@ -87,6 +87,16 @@ describe("a refusal said at its item", () => {
         expect(reason()).toBe("one");
     });
 
+    test("keeps to an item the page moves", () => {
+        const at = vi.spyOn(el("item"), "getBoundingClientRect").mockReturnValue(new DOMRect(40, 100, 200, 20));
+        refuseEdit(el("item"), "one");
+        const label = document.querySelector<HTMLElement>("[data-edit-refusal]")!;
+        expect([label.style.left, label.style.top]).toEqual(["40px", "124px"]);
+        at.mockReturnValue(new DOMRect(40, 148, 200, 20));
+        vi.advanceTimersByTime(50);
+        expect([label.style.left, label.style.top]).toEqual(["40px", "172px"]);
+    });
+
     test("says nothing of an item that is not drawn", () => {
         refuseEdit(null, "one");
         refuseEdit(document.createElement("div"), "one");
@@ -148,6 +158,27 @@ describe("a drag of an item that never moves", () => {
         press("face");
         move(20);
         expect(refused()).toEqual(["card"]);
+    });
+});
+
+describe("Space on an item that never moves, which picks up one that does", () => {
+    test("is refused, and scrolls nothing", () => {
+        expect(fireEvent.keyDown(el("item"), { key: " " })).toBe(false);
+        expect([refused(), reason()]).toEqual([["item"], "Managed by the ERP"]);
+    });
+
+    test("is a part's own inside it, and Enter is the item's", () => {
+        fireEvent.keyDown(el("inside"), { key: " " });
+        fireEvent.keyDown(el("item"), { key: "Enter" });
+        expect([refused(), reason()]).toEqual([[], undefined]);
+    });
+
+    test("is refused no more than a press is, in content kept from the view before", () => {
+        el("item").parentElement!.setAttribute("aria-disabled", "true");
+        fireEvent.keyDown(el("item"), { key: " " });
+        press("item");
+        move(30);
+        expect(reason()).toBeUndefined();
     });
 });
 
