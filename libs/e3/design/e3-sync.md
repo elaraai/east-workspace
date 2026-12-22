@@ -120,8 +120,12 @@ A replica's loop seeds every root input with its own entry, so it cannot tell
 that two of its inputs were made from two values of one input of the origin.
 The origin's run would make the older one again first; a replica's cannot. So
 a selection whose task would read such values is refused, naming the task and
-the input. `descriptionRoots` lists what a description names: its tasks, its
-edge's values and its executions' outputs.
+the input. What a composite record's sources were loaded from, which its ref
+keeps beside its head commit, counts as what a task's output was made from: a
+task that reads the record beside a newer value of the input its load read is
+refused in the same words. The record's edge still carries its own entry alone.
+`descriptionRoots` lists what a description names: its tasks, its edge's values
+and its executions' outputs.
 
 ### A replica
 

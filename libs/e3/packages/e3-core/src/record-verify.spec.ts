@@ -14,6 +14,8 @@
  *   composite records (entry + summary indexes) + entry missing/duplicate/mutated
  *   detection, summary count/ms divergence, and composite summary `merged`
  *   divergence detection.
+ * - An index's declaration: one of a row of 1,103 fields taken in every tier, a
+ *   damaged one, and one past its size limit, caught.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -30,30 +32,39 @@ import {
   SortedMap,
   StringType,
   StructType,
+  VariantType,
   compareFor,
+  decodeBeast2For,
   encodeBeast2For,
   none,
   some,
   toEastTypeValue,
   variant,
+  type ValueTypeOf,
 } from '@elaraai/east';
 import {
   COMPOSITE_RECORD_STATE_KIND,
   CompositeRecordStateType,
+  PackageObjectType,
   RecordCommitType,
+  RecordIndexObjectType,
+  RecordObjectType,
   RecordSummaryTotalsType,
+  WorkspaceRecordType,
   decodeCollectionManifest,
+  decodeRecordIndexObject,
   encodeCollectionManifest,
 } from '@elaraai/e3-types';
 import e3 from '@elaraai/e3';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
-import { workspaceCreate } from './workspaces.js';
+import { packageObjectRead } from './packages.js';
+import { readStateOrThrow, workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { readRecordState, recordMutate, recordSystemCommit, writeRecordState } from './records.js';
+import { readRecordState, recordMutate, recordSystemCommit, resolveRecord, writeRecordState } from './records.js';
 import { splicePrimaryManifest } from './record-composite.js';
-import { verifyRecord } from './record-verify.js';
+import { verifyRecord, type VerifyRecordReport } from './record-verify.js';
 import { datasetWrite } from './trees.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from './test-helpers.js';
 
@@ -408,5 +419,69 @@ describe('verifyRecord (3-tier streaming verifier)', () => {
       () => verifyRecord(abortingStorage, repo, 'ws-bad', 'corrupt_jobs', { tier: 'equivalence', signal: abortCtrl.signal }),
       /caller cancelled verify/,
     );
+  });
+
+  it('takes an index declaration of 1,103 fields in every tier, and still catches a damaged one', async () => {
+    // An index that covers its row names each of the row's fields
+    const fields = Array.from({ length: 1103 }, (_, i) => `f${i}`);
+    const WideRow = StructType(fields.map((name) => [name, IntegerType] as const));
+    const wide = (n: bigint): ValueTypeOf<typeof WideRow> => Object.fromEntries(fields.map((name) => [name, n]));
+    const plain = e3.record('wide_plain', DictType(StringType, WideRow), {
+      initial: () => new Map([['a', wide(1n)], ['b', wide(2n)]]),
+      indexes: (index) => ({
+        rows: index.key(East.function([StringType, WideRow], StringType, (_$, id, _row) => id),
+          { value: East.function([StringType, WideRow], WideRow, (_$, _id, row) => row) }),
+      }),
+    });
+    const RowKey = VariantType({ aux: IntegerType, own: StringType });
+    const composite = e3.recordComposite('wide_composite', WideRow, {
+      sources: (source) => ({ aux: source.mutations(IntegerType), own: source.mutations(StringType) }),
+      initial: { aux: new Map([[1n, wide(1n)]]), own: new Map([['b', wide(2n)]]) },
+      indexes: (index) => ({
+        rows: index.key(East.function([RowKey, WideRow], RowKey, (_$, id, _row) => id),
+          { value: East.function([RowKey, WideRow], WideRow, (_$, _id, row) => row) }),
+      }),
+    });
+    const zip = join(tempDir, 'wide-pkg.zip');
+    await e3.export(e3.package('wide_pkg', '1.0.0', plain, composite), zip);
+    await packageImport(storage, repo, zip);
+    await workspaceCreate(storage, repo, 'ws-wide');
+    await workspaceDeploy(storage, repo, 'ws-wide', 'wide_pkg', '1.0.0', { runner });
+
+    for (const record of ['wide_plain', 'wide_composite']) {
+      for (const tier of ['structural', 'segments', 'equivalence'] as const) {
+        const r = await verifyRecord(storage, repo, 'ws-wide', record, { tier });
+        assert.equal(r.ok, true, `${record} ${tier}: ${JSON.stringify(r.issues)}`);
+        assert.equal(r.indexesChecked, 1, `${record} ${tier}`);
+      }
+    }
+
+    // The same record, its package naming another object as the declaration
+    const declared = (await resolveRecord(storage, repo, 'ws-wide', 'wide_composite'))!.indexes.get('rows')!;
+    const bytes = await storage.objects.read(repo, declared);
+    const deployed = await readStateOrThrow(storage, repo, 'ws-wide');
+    const pkg = await packageObjectRead(storage, repo, deployed.packageHash);
+    const recordObject = decodeBeast2For(RecordObjectType)(await storage.objects.read(repo, pkg.records.get('wide_composite')!));
+    const declaredAs = async (declaration: Uint8Array): Promise<VerifyRecordReport> => {
+      const index = await storage.objects.write(repo, declaration);
+      const named = await storage.objects.write(repo, encodeBeast2For(RecordObjectType)({ ...recordObject, indexes: new Map([['rows', index]]) }));
+      const packageHash = await storage.objects.write(repo, encodeBeast2For(PackageObjectType)({ ...pkg, records: new Map([...pkg.records, ['wide_composite', named]]) }));
+      await storage.refs.workspaceWrite(repo, 'ws-wide', encodeBeast2For(WorkspaceRecordType)(some({ ...deployed, packageHash })));
+      return verifyRecord(storage, repo, 'ws-wide', 'wide_composite', { tier: 'structural' });
+    };
+    const corrupt = (r: VerifyRecordReport): string[] => r.issues.filter((i) => i.code === 'index_declaration_corrupt').map((i) => i.message);
+
+    const cutShort = await declaredAs(bytes.subarray(0, bytes.byteLength - 64));
+    assert.equal(cutShort.ok, false);
+    assert.equal(corrupt(cutShort).length, 1, JSON.stringify(cutShort.issues));
+    const anotherObject = await declaredAs(encodeBeast2For(StringType)('not an index'));
+    assert.equal(anotherObject.ok, false);
+    assert.match(corrupt(anotherObject)[0] ?? '', /failed to decode index 'rows'/);
+    // A declaration that decodes, past the size every check of an object keeps
+    const oversized = await declaredAs(encodeBeast2For(RecordIndexObjectType)({ ...decodeRecordIndexObject(bytes), keyIr: 'f'.repeat(1_048_577) }));
+    assert.equal(oversized.ok, false);
+    assert.match(corrupt(oversized)[0] ?? '', /exceeds 1048576 bytes/);
+
+    assert.equal((await declaredAs(bytes)).ok, true, 'and its own declaration put back is sound');
   });
 });
