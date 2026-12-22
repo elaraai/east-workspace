@@ -1720,3 +1720,308 @@ def test_atem_lazy_grammar_trigger_ignores_gt_and_message_in_reasoning(tmp_path:
     c_res = decode_json_for(LazyCheckOutType)(out_path.read_bytes())
     assert bool(c_res["typed_ok"]) is True
     assert str(c_res["reasoning"]) == "x > 1 message"
+
+
+def test_grpo_shuffling_and_truncation_fail_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hardening: GRPO shuffles prompts deterministically across epochs; SFT and GRPO fail fast on overflow;
+    inactive SFT steps skip optimizer.step().
+    """
+    import torch
+    from east_py_datascience.llm import (
+        LlmGrpoConfigType,
+        llm_finetune_grpo,
+        llm_grpo_prompt_type,
+    )
+
+    fixture = str(_tiny_fixture_path())
+    model_val = struct(
+        {
+            "id": "tiny-hardening",
+            "gguf_path": fixture,
+            "sha256": none,
+            "chat_protocol": variant("chatml", None),
+        },
+        LlmBaseModelRefType,
+    )
+
+    # 1. GRPO deterministic seeded shuffling visits every prompt once per epoch in non-sequential order
+    prompt_t = llm_grpo_prompt_type(IntegerType)
+    prompts = array(
+        prompt_t,
+        [
+            {
+                "id": f"p{i}",
+                "messages": array(
+                    LlmMessageType,
+                    [{"role": variant("user", None), "content": f"Q{i}", "reasoning": none}],
+                ),
+                "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+                "context": i,
+            }
+            for i in range(8)
+        ],
+    )
+
+    def make_grpo_cfg(seed: int, *, max_prompt_len: int = 64, num_steps: int = 4, pps: int = 2):
+        return struct(
+            {
+                "device": variant("cpu", None),
+                "lora": struct(
+                    {
+                        "rank": 4,
+                        "alpha": 8.0,
+                        "dropout": 0.0,
+                        "target_modules": array(StringType, ["q_proj"]),
+                        "use_rslora": False,
+                    },
+                    LlmLoraConfigType,
+                ),
+                "max_prompt_len": max_prompt_len,
+                "max_completion_len": 4,
+                "group_size": 2,
+                "num_steps": num_steps,
+                "prompts_per_step": pps,
+                "learning_rate": 1e-3,
+                "min_learning_rate": 1e-3,
+                "warmup_ratio": 0.0,
+                "weight_decay": 0.0,
+                "max_grad_norm": 1.0,
+                "kl_beta": 0.0,
+                "clip_eps": 0.2,
+                "temperature": 0.8,
+                "top_p": 0.95,
+                "guided_decoding": False,
+                "grammar_override": none,
+                "gradient_checkpointing": False,
+                "seed": seed,
+            },
+            LlmGrpoConfigType,
+        )
+
+    def run_grpo_order(seed: int) -> list[str]:
+        seen: list[str] = []
+
+        def rfn(pid: str, _cand: object, _ctx: int) -> float:
+            seen.append(pid)
+            return 0.5
+
+        llm_finetune_grpo(None, TinyAnswerType, IntegerType)(
+            model_val, none, prompts, rfn, make_grpo_cfg(seed)
+        )
+        # group_size=2 emits each prompt id twice consecutively
+        return seen[::2]
+
+    order_a1 = run_grpo_order(42)
+    order_a2 = run_grpo_order(42)
+    order_b = run_grpo_order(99)
+    assert order_a1 == order_a2
+    assert set(order_a1) == {f"p{i}" for i in range(8)}
+    assert order_a1 != [f"p{i}" for i in range(8)]
+    assert order_a1 != order_b
+
+    # 2. GRPO fails fast on max_prompt_len overflow before calling reward_fn
+    reward_calls = 0
+
+    def fail_if_called(_pid: str, _cand: object, _ctx: int) -> float:
+        nonlocal reward_calls
+        reward_calls += 1
+        return 0.0
+
+    with pytest.raises(RuntimeError, match="exceeding max_prompt_len=4"):
+        llm_finetune_grpo(None, TinyAnswerType, IntegerType)(
+            model_val, none, prompts, fail_if_called, make_grpo_cfg(7, max_prompt_len=4, num_steps=1, pps=1)
+        )
+    assert reward_calls == 0
+
+    # 3. SFT fails fast on max_seq_len overflow (train and eval)
+    sft_ex_type = llm_sft_example_type(TinyAnswerType)
+    short_ex = {
+        "id": "ok-ex",
+        "messages": array(
+            LlmMessageType,
+            [{"role": variant("user", None), "content": "Hi", "reasoning": none}],
+        ),
+        "target": struct({"ok": True, "score": 1}, TinyAnswerType),
+        "reasoning": none,
+        "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+        "weight": 1.0,
+    }
+    long_ex = {
+        "id": "too-long-ex",
+        "messages": array(
+            LlmMessageType,
+            [{"role": variant("user", None), "content": "x " * 80, "reasoning": none}],
+        ),
+        "target": struct({"ok": True, "score": 2}, TinyAnswerType),
+        "reasoning": none,
+        "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+        "weight": 1.0,
+    }
+
+    def make_sft_cfg(*, max_seq_len: int = 128, weight_decay: float = 0.0):
+        return struct(
+            {
+                "device": variant("cpu", None),
+                "lora": struct(
+                    {
+                        "rank": 4,
+                        "alpha": 8.0,
+                        "dropout": 0.0,
+                        "target_modules": array(StringType, ["q_proj"]),
+                        "use_rslora": False,
+                    },
+                    LlmLoraConfigType,
+                ),
+                "max_seq_len": max_seq_len,
+                "epochs": 1,
+                "micro_batch_size": 1,
+                "grad_accum_steps": 1,
+                "learning_rate": 1e-2,
+                "min_learning_rate": 1e-2,
+                "warmup_ratio": 0.0,
+                "weight_decay": weight_decay,
+                "max_grad_norm": 1.0,
+                "assistant_only_loss": True,
+                "gradient_checkpointing": False,
+                "eval_every_steps": none,
+                "seed": 11,
+            },
+            LlmSftConfigType,
+        )
+
+    with pytest.raises(RuntimeError, match="train example 'too-long-ex'.*exceeding max_seq_len=64"):
+        llm_finetune_sft(None, TinyAnswerType)(
+            model_val,
+            none,
+            array(sft_ex_type, [long_ex]),
+            array(sft_ex_type, []),
+            make_sft_cfg(max_seq_len=64),
+        )
+
+    with pytest.raises(RuntimeError, match="eval example 'too-long-ex'.*exceeding max_seq_len=64"):
+        llm_finetune_sft(None, TinyAnswerType)(
+            model_val,
+            none,
+            array(sft_ex_type, [short_ex]),
+            array(sft_ex_type, [long_ex]),
+            make_sft_cfg(max_seq_len=64),
+        )
+
+    # 4. SFT skips optimizer.step() on a step with zero active weight (prevents AdamW weight decay drift)
+    zero_ex = {**short_ex, "id": "zero-w", "weight": 0.0}
+    step_calls = 0
+    orig_step = torch.optim.AdamW.step
+
+    def counting_step(self, closure=None):  # type: ignore[no-untyped-def]
+        nonlocal step_calls
+        step_calls += 1
+        return orig_step(self, closure)
+
+    monkeypatch.setattr(torch.optim.AdamW, "step", counting_step)
+    res_zero = llm_finetune_sft(None, TinyAnswerType)(
+        model_val,
+        none,
+        array(sft_ex_type, [short_ex, zero_ex]),
+        array(sft_ex_type, []),
+        make_sft_cfg(max_seq_len=128, weight_decay=0.5),
+    )
+    assert len(res_zero["history"]) == 2
+    assert step_calls == 1
+
+
+def test_atem_sft_alignment_and_single_pass_segment_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hardening: ATEM SFT enforces reasoning_effort/reasoning consistency, exact prefix alignment,
+    single-pass prefix encoding, and shared segment caching.
+    """
+    from east_py_datascience.llm._gguf import GgufFile
+    from east_py_datascience.llm._tokenizer import (
+        ChatMessage,
+        GgufTokenizer,
+        format_chat_segments,
+        format_sft_example_tokens,
+    )
+
+    gf = GgufFile(path=_tiny_fixture_path())
+    try:
+        tok = GgufTokenizer(gf)
+    finally:
+        gf.close()
+
+    sys_msg = ChatMessage(role="system", content="Shared system instructions for every turn.")
+    user_msg = ChatMessage(role="user", content="Compute total.")
+
+    # 1. Mismatched ATEM reasoning_effort vs final assistant reasoning raises loudly
+    with pytest.raises(RuntimeError, match="reasoning_effort='low'.*empty final assistant reasoning"):
+        format_sft_example_tokens(
+            tok,
+            [sys_msg, user_msg, ChatMessage(role="assistant", content='{"ok":true}', reasoning=None)],
+            "atem",
+            "low",
+            assistant_only_loss=True,
+        )
+
+    with pytest.raises(RuntimeError, match="non-empty final assistant reasoning.*reasoning_effort='none'"):
+        format_sft_example_tokens(
+            tok,
+            [sys_msg, user_msg, ChatMessage(role="assistant", content='{"ok":true}', reasoning="step 1")],
+            "atem",
+            "none",
+            assistant_only_loss=True,
+        )
+
+    # Trailing system message after final assistant breaks prefix alignment -> raises loudly
+    with pytest.raises(RuntimeError, match="prompt prefix segments diverge"):
+        format_sft_example_tokens(
+            tok,
+            [
+                sys_msg,
+                user_msg,
+                ChatMessage(role="assistant", content='{"ok":true}', reasoning=None),
+                ChatMessage(role="system", content="Late rule"),
+            ],
+            "atem",
+            "none",
+            assistant_only_loss=True,
+        )
+
+    # 2. Valid ATEM pairs match full segment encoding bit-for-bit with exact prefix mask
+    for effort, reasoning in (("none", None), ("low", "Check rows first.")):
+        msgs = [
+            sys_msg,
+            user_msg,
+            ChatMessage(role="assistant", content='{"ok":true,"score":"7"}', reasoning=reasoning),
+        ]
+        ids, lbls = format_sft_example_tokens(tok, msgs, "atem", effort, assistant_only_loss=True)
+        full_ref = tok.encode_segments(
+            format_chat_segments(msgs, "atem", effort, add_generation_prompt=False), add_bos=True
+        )
+        prefix_ref = tok.encode_segments(
+            format_chat_segments(msgs[:-1], "atem", effort, add_generation_prompt=True), add_bos=True
+        )
+        assert ids == full_ref
+        assert ids[: len(prefix_ref)] == prefix_ref
+        assert lbls[: len(prefix_ref)] == [-100] * len(prefix_ref)
+        assert lbls[len(prefix_ref) :] == ids[len(prefix_ref) :]
+
+    # 3. Single-pass encoding + segment cache encodes a repeated system prompt only once
+    tok._seg_cache.clear()
+    encode_calls: list[str] = []
+    orig_encode = tok.encode
+
+    def spy_encode(text: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        encode_calls.append(text)
+        return orig_encode(text, *args, **kwargs)
+
+    monkeypatch.setattr(tok, "encode", spy_encode)
+    for k in range(3):
+        msgs = [
+            sys_msg,
+            ChatMessage(role="user", content=f"Unique user question {k}"),
+            ChatMessage(role="assistant", content=f'{{"ok":true,"score":"{k}"}}', reasoning=None),
+        ]
+        format_sft_example_tokens(tok, msgs, "atem", "none", assistant_only_loss=True)
+
+    sys_encodes = [t for t in encode_calls if "Shared system instructions for every turn." in t]
+    assert len(sys_encodes) == 1, f"expected 1 cached system encode, saw {len(sys_encodes)}"
+    q0_encodes = [t for t in encode_calls if t == "Unique user question 0"]
+    assert len(q0_encodes) == 1, f"expected single-pass user encode, saw {len(q0_encodes)}"

@@ -167,6 +167,8 @@ def llm_finetune_sft(
         params = [p for lp in loras.values() for p in (lp.a, lp.b)]
 
         max_seq_len = int(config["max_seq_len"])
+        if max_seq_len <= 0:
+            raise RuntimeError(f"llm_finetune_sft: max_seq_len must be > 0, got {max_seq_len}")
         epochs = max(1, int(config["epochs"]))
         micro_bs = max(1, int(config["micro_batch_size"]))
         grad_accum = max(1, int(config["grad_accum_steps"]))
@@ -179,9 +181,12 @@ def llm_finetune_sft(
         grad_ckpt = bool(config["gradient_checkpointing"])
         eval_every = config["eval_every_steps"].unwrap_or(None)
 
-        def encode_split(split: EastArray) -> list[tuple[list[int], list[int], float]]:
+        def encode_split(
+            split: EastArray, split_name: str
+        ) -> list[tuple[list[int], list[int], float]]:
             out_rows: list[tuple[list[int], list[int], float]] = []
             for ex in split:
+                ex_id = str(ex["id"])
                 msgs = parse_messages(ex["messages"])
                 target_json = encode_target(ex["target"]).decode("utf-8")
                 reas_val = ex["reasoning"].unwrap_or(None)
@@ -197,8 +202,11 @@ def llm_finetune_sft(
                     lm.tokenizer, msgs, protocol, effort, assistant_only
                 )
                 if len(ids) > max_seq_len:
-                    ids = ids[:max_seq_len]
-                    lbls = lbls[:max_seq_len]
+                    raise RuntimeError(
+                        f"llm_finetune_sft: {split_name} example {ex_id!r} tokenized to {len(ids)} "
+                        f"tokens, exceeding max_seq_len={max_seq_len} (raise config.max_seq_len or "
+                        "shorten the conversation to avoid corrupting the target JSON / EOT)"
+                    )
                 if len(ids) >= 2:
                     w = float(ex["weight"])
                     if not math.isfinite(w) or w < 0.0:
@@ -208,8 +216,8 @@ def llm_finetune_sft(
                     out_rows.append((ids, lbls, w))
             return out_rows
 
-        train_rows = encode_split(train)
-        eval_rows = encode_split(eval_examples)
+        train_rows = encode_split(train, "train")
+        eval_rows = encode_split(eval_examples, "eval")
         if not train_rows:
             raise RuntimeError("llm_finetune_sft: no training examples produced >= 2 tokens")
 
@@ -295,11 +303,17 @@ def llm_finetune_sft(
                     for _ids, lbls, _w in batch_rows
                     if any(t != -100 for t in lbls[1:])
                 )
+                step_active_weight = sum(
+                    w
+                    for batch_rows in step_batches
+                    for _ids, lbls, w in batch_rows
+                    if any(t != -100 for t in lbls[1:])
+                )
                 step_denom = float(step_active) * mean_train_weight
 
                 step_loss_val = 0.0
                 step_tokens = 0
-                if step_denom > 0.0:
+                if step_denom > 0.0 and step_active_weight > 0.0:
                     for batch_rows in step_batches:
                         it, lt, wt = _collate_right_pad(batch_rows)
                         micro_loss, ntok = lm.chunked_causal_ce_loss(
@@ -317,9 +331,10 @@ def llm_finetune_sft(
                             step_loss_val += float(micro_loss.item())
                             step_tokens += ntok
 
-                if max_grad_norm > 0.0:
-                    torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
-                optimizer.step()
+                if step_denom > 0.0 and step_active_weight > 0.0 and step_tokens > 0:
+                    if max_grad_norm > 0.0:
+                        torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
+                    optimizer.step()
                 global_step += 1
                 total_tokens += step_tokens
                 mean_step_loss = step_loss_val
@@ -525,6 +540,34 @@ def llm_finetune_grpo(
         n_prompts = len(prompts)
         verbose = os.environ.get("EAST_LLM_VERBOSE") == "1"
 
+        # Deterministic seeded epoch-shuffled prompt schedule (matching SFT) + fail-fast token check.
+        rng = torch.Generator()
+        rng.manual_seed(seed & 0x7FFFFFFF)
+        total_draws = num_steps * prompts_per_step
+        draw_indices: list[int] = []
+        while len(draw_indices) < total_draws:
+            draw_indices.extend(torch.randperm(n_prompts, generator=rng).tolist())
+        draw_indices = draw_indices[:total_draws]
+
+        encoded_prompts: dict[int, tuple[str, Any, str, list[int]]] = {}
+        for idx in dict.fromkeys(draw_indices):
+            pr = prompts[idx]
+            pr_id = str(pr["id"])
+            pr_ctx = pr["context"]
+            pr_effort = str(pr["reasoning_effort"].type)
+            pr_msgs = parse_messages(pr["messages"])
+            pr_segs = format_chat_segments(
+                pr_msgs, protocol, pr_effort, add_generation_prompt=True
+            )
+            pr_ids = lm.tokenizer.encode_segments(pr_segs, add_bos=True)
+            if max_prompt_len > 0 and len(pr_ids) > max_prompt_len:
+                raise RuntimeError(
+                    f"llm_finetune_grpo: prompt {pr_id!r} tokenized to {len(pr_ids)} tokens, "
+                    f"exceeding max_prompt_len={max_prompt_len} (raise config.max_prompt_len or "
+                    "shorten the prompt to avoid truncating the system prompt)"
+                )
+            encoded_prompts[idx] = (pr_id, pr_ctx, pr_effort, pr_ids)
+
         for step in range(num_steps):
             step_t0 = time.perf_counter()
             lr = cosine_lr(step, num_steps, base_lr, min_lr, warmup_ratio)
@@ -539,17 +582,8 @@ def llm_finetune_grpo(
             loss_scalar_sum = 0.0
 
             for p_idx in range(prompts_per_step):
-                pr = prompts[(step * prompts_per_step + p_idx) % n_prompts]
-                pr_id = str(pr["id"])
-                pr_ctx = pr["context"]
-                pr_effort = str(pr["reasoning_effort"].type)
-                pr_msgs = parse_messages(pr["messages"])
-                pr_segs = format_chat_segments(
-                    pr_msgs, protocol, pr_effort, add_generation_prompt=True
-                )
-                pr_ids = lm.tokenizer.encode_segments(pr_segs, add_bos=True)
-                if max_prompt_len > 0 and len(pr_ids) > max_prompt_len:
-                    pr_ids = pr_ids[-max_prompt_len:]
+                pr_idx = draw_indices[step * prompts_per_step + p_idx]
+                pr_id, pr_ctx, pr_effort, pr_ids = encoded_prompts[pr_idx]
 
                 lazy_trigger = (
                     "to=user<|message|>"
