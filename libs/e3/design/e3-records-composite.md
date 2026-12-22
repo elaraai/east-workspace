@@ -461,6 +461,10 @@ flowchart LR
     a program was written on), partition or runner. A `source.load`'s new code
     takes effect with its next delivery. The deploy and its plan say which
     (`RecordLoadPlan`).
+  - A source **turned from `source.mutations` to a load** is refused while it
+    holds rows, as a changed set of sources is, since its deliveries would
+    write over them (#2055). One **turned from a load** keeps its rows and
+    loses its slots.
   - An **export** carries the slots, and a mint or a reset writes them
     (`importedLoadSlots`) beside the rows they are of.
 - **`runRecordMigrations` (`record-deploy.ts`):** `migration.rows` runs

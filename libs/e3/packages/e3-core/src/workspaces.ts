@@ -983,8 +983,9 @@ const NO_FILES: DeployFiles = {
  * @throws {WorkspaceLockError} If workspace is locked by another process
  * @throws {RecordDeployRefusedError} When a record cannot be carried into the
  *   package: it changed type with no migration, its applied migrations are not
- *   the package's, the policy runs none, the package drops it, or the
- *   workspace's deployment declares it and the workspace has lost its state
+ *   the package's, the policy runs none, the package drops it, it turns a
+ *   source people wrote rows of into a load, or the workspace's deployment
+ *   declares it and the workspace has lost its state
  * @throws {Error} When a garbage collection is running in the repository, the
  *   workspace's deployment does not read, or a migration or an index build
  *   fails

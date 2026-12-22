@@ -30,11 +30,12 @@ import {
 } from '@elaraai/east';
 import {
   COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, RunnerType, TASK_OBJECT_KIND, TaskObjectType, TaskPartitionType, decodeMigrationObject,
-  decodeRecordObject,
+  decodeRecordObject, manifestElementCount,
   type MigrationObject, type PackageObject, type RecordObject, type RecordPlan, type RecordSourceLoad, type RecordSourceObject, type SchemaPolicy,
   type TaskOutputKind,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import { readManifest } from './dataset-open.js';
 import { splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import { loadSourceMode } from './record-load.js';
 import { importedLoadSlots, type DeployedLoads } from './record-load-slots.js';
@@ -278,11 +279,9 @@ export async function planRecordDeployments(
       held = await carriedRecord(storage, repo, held, recordObject.migrations[applied.length - 1]!.migration);
     }
     if (applied.length === chain.length) {
+      const migrate = `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`;
       if (!isTypeValueStructurallyEqual(held.type, type)) {
-        deployments.push(refuse(
-          `changed type with no migration:\n${typeChange(held.type, type).replace(/^/gm, '    ')}\n` +
-          `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`,
-        ));
+        deployments.push(refuse(`changed type with no migration:\n${typeChange(held.type, type).replace(/^/gm, '    ')}\n${migrate}`));
       } else {
         const heldSources = held.sources ?? new Set<string>();
         const heldIsComposite = heldSources.size > 0;
@@ -290,13 +289,17 @@ export async function planRecordDeployments(
         const sourcesMatch = heldIsComposite === nextIsComposite
           && heldSources.size === recordObject.sources.size
           && [...recordObject.sources.keys()].every((s) => heldSources.has(s));
+        const taken = sourcesMatch ? await rowsTaken(storage, repo, recordObject, held) : null;
         if (!sourcesMatch) {
           deployments.push(refuse(
             heldIsComposite !== nextIsComposite
-              ? `changed from a ${heldIsComposite ? 'composite' : 'plain'} record to a ${nextIsComposite ? 'composite' : 'plain'} record with no migration.\n` +
-                `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`
-              : `changed composite sources with no migration.\n` +
-                `  Declare a migration ${chain.length === 0 ? 'for it' : `after '${chain[chain.length - 1]}'`} to carry its state.`,
+              ? `changed from a ${heldIsComposite ? 'composite' : 'plain'} record to a ${nextIsComposite ? 'composite' : 'plain'} record with no migration.\n${migrate}`
+              : `changed composite sources with no migration.\n${migrate}`,
+          ));
+        } else if (taken !== null) {
+          deployments.push(refuse(
+            `turned source '${taken.source}' from source.mutations to a load, and it holds ${taken.rows === 1 ? '1 row' : `${taken.rows} rows`}, ` +
+            `which its deliveries would write over.\n${migrate}`,
           ));
         } else {
           deployments.push({
@@ -376,6 +379,36 @@ export async function planRecordDeployments(
     });
   }
   return deployments;
+}
+
+/**
+ * The first source, by name, of a record's that people wrote rows of and the
+ * package declares a load of: a load's deliveries write over what its source
+ * holds, and people's rows are nowhere else.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param record - The record, as the package declares it
+ * @param held - The record, as the workspace holds it
+ * @returns The source and how many rows it holds, or `null` for none
+ */
+async function rowsTaken(
+  storage: StorageBackend,
+  repo: string,
+  record: RecordObject,
+  held: HeldRecord,
+): Promise<{ readonly source: string; readonly rows: number } | null> {
+  const turned = [...record.sources]
+    .filter(([source, { kind }]) => kind.type === 'load' && held.sourceObjects?.get(source)?.kind.type === 'mutations')
+    .map(([source]) => source).sort(compareString);
+  if (turned.length === 0) return null;
+  const state = await readRecordState(storage, repo, held.ref.hash);
+  if (state.kind !== 'composite') return null;
+  for (const source of turned) {
+    const rows = await readManifest(storage, repo, state.sources.get(source)!);
+    if (rows !== null && manifestElementCount(rows) > 0) return { source, rows: manifestElementCount(rows) };
+  }
+  return null;
 }
 
 /**
