@@ -24,11 +24,15 @@ import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
 import { inputsHash } from '../executions.js';
 import { gcObjectReaders, markReachable } from '../gc-graph.js';
 import { packageImport } from '../package-files.js';
+import {
+  LOAD_PENDING_SLOT, encodeFeedSlot, loadAsOfSlot, loadCommitSlot, loadExecutionSlot, loadFeedSlot, loadIdSlot, loadSourceSlot,
+} from '../record-load-slots.js';
 import { recordMutate } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/LocalBackend.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { workspaceSetDataset } from '../trees.js';
+import { uuidv7 } from '../uuid.js';
 import { readStateOrThrow, workspaceCreate, workspaceDeploy } from '../workspaces.js';
 import { syncDescribe } from './describe.js';
 import { originObjects, replicaCreate, withReadThrough, type OriginObjects } from './replica.js';
@@ -551,7 +555,7 @@ describe('a replica of a selection', { concurrency: false }, () => {
       assert.ok(asked.asked.includes(below), 'an origin that gives it makes the replica, having read it');
     });
 
-    it('accepts allowlisted $ record slots ($schema, $idem, $load.<src>.commit) and refuses unknown $ slots', async (t) => {
+    it('accepts allowlisted $ record slots, a load source\'s every slot among them, and refuses unknown $ slots', async (t) => {
       const { storage, origin, replica, description } = await described(t);
       const [path, ref] = [...description.datasets].find(([, each]) => each.type === 'value')!;
       assert.ok(ref.type === 'value');
@@ -567,23 +571,27 @@ describe('a replica of a selection', { concurrency: false }, () => {
         /\$unknown_slot|version vector|SHA-256/i,
       );
 
-      // Invalid $load.<src>.commit non-hash must be rejected
-      const badLoadHash = new Map(description.datasets).set(path, variant('value', {
-        hash: ref.value.hash,
-        versions: new Map([['$load.erp.commit', 'not-a-hash']]),
-      }));
-      await assert.rejects(
-        replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoadHash }, objects),
-        /SHA-256/i,
-      );
+      // A load source's slot that holds a hash or a load's id holds one
+      for (const [slot, refused] of [
+        [loadSourceSlot('erp'), /SHA-256/i], [loadCommitSlot('erp'), /SHA-256/i], [loadIdSlot('erp'), /UUIDv7/], ['$load.erp.other', /unknown version-vector slot/],
+      ] as const) {
+        const badLoad = new Map(description.datasets).set(path, variant('value', { hash: ref.value.hash, versions: new Map([[slot, 'neither']]) }));
+        await assert.rejects(replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoad }, objects), refused, slot);
+      }
 
-      // Allowlisted $schema, $idem, and valid $load.erp.commit are accepted
+      // Allowlisted $schema, $idem, and each slot of a load source are accepted
       const goodDatasets = new Map(description.datasets).set(path, variant('value', {
         hash: ref.value.hash,
         versions: new Map([
           ['$schema', 'm1,m2'],
           ['$idem', `abcd=${'a'.repeat(64)}`],
-          ['$load.erp.commit', 'b'.repeat(64)],
+          [LOAD_PENDING_SLOT, 'erp'],
+          [loadSourceSlot('erp'), 'c'.repeat(64)],
+          [loadCommitSlot('erp'), 'b'.repeat(64)],
+          [loadFeedSlot('erp'), encodeFeedSlot(new Map([['.inputs.book', 'd'.repeat(64)]]))],
+          [loadAsOfSlot('erp'), '2026-06-01T00:00:00.000Z'],
+          [loadExecutionSlot('erp'), uuidv7()],
+          [loadIdSlot('erp'), uuidv7()],
         ]),
       }));
       await replicaCreate(storage, replica, 'ws-good', { ...description, datasets: goodDatasets }, objects);

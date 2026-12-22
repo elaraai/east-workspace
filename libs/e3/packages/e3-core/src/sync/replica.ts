@@ -29,6 +29,7 @@ import {
   checkHash, checkId, checkName, lockStateToHolderInfo,
 } from '../errors.js';
 import { gcObjectReaders, markReachable } from '../gc-graph.js';
+import { loadSlotOf } from '../record-load-slots.js';
 import { withRunningWork } from '../running-work.js';
 import type { ObjectStore, StorageBackend } from '../storage/interfaces.js';
 import { writeMadeWorkspace } from '../workspace-bundle.js';
@@ -291,7 +292,8 @@ export function originObjects(storage: StorageBackend, repo: string, description
   };
 }
 
-/** Static `$`-prefixed ref metadata slots permitted in a sync description. */
+/** `$`-prefixed ref metadata slots permitted in a sync description, beside
+ *  those of a composite record's load sources ({@link loadSlotOf}). */
 const STATIC_REF_SLOTS = new Set([
   '$idem',
   '$idem.commit',
@@ -302,27 +304,25 @@ const STATIC_REF_SLOTS = new Set([
   '$pending',
 ]);
 
-/** Dynamic `$load.<source>[.<field>]` slots permitted in a sync description. */
-const LOAD_REF_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*(?:\.(?:commit|execution|feed|asOf))?$/;
-
-/** Slots whose value is always a 64-hex SHA-256 hash. */
-const HASH_VALUED_LOAD_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*(?:\.commit)?$/;
-
 /**
  * Validates one version-vector slot of a dataset ref in a sync description:
  * `.`-prefixed keypaths must carry valid object hashes, while `$`-prefixed
- * metadata slots must be in the explicit allowlist (with hash-valued slots
- * verified as SHA-256 hashes).
+ * metadata slots must be in the explicit allowlist, or a load source's (with
+ * those that hold a hash or a load's id verified as one).
  */
 function checkVersionSlot(slot: string, value: string): void {
   if (slot.startsWith('.')) {
     checkHash('object hash', value);
     return;
   }
-  if (STATIC_REF_SLOTS.has(slot) || LOAD_REF_SLOT_RE.test(slot)) {
-    if (slot === '$idem.commit' || HASH_VALUED_LOAD_SLOT_RE.test(slot)) {
-      checkHash('object hash', value);
-    }
+  if (STATIC_REF_SLOTS.has(slot)) {
+    if (slot === '$idem.commit') checkHash('object hash', value);
+    return;
+  }
+  const load = loadSlotOf(slot);
+  if (load !== null) {
+    if (load.field === 'delivery' || load.field === 'commit') checkHash('object hash', value);
+    if (load.field === 'loadId') checkId('load id', value);
     return;
   }
   throw new SyncObjectError(`the description holds an unknown version-vector slot '${slot}'`);

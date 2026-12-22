@@ -29,7 +29,7 @@ import { dataflowGetGraph } from '../dataflow.js';
 import { checkVersionConsistency, inputVersionVector, keypathToRefPath, mergeVersionVectors } from '../dataset-refs.js';
 import { SyncSelectionError, WorkspaceLockError, checkHash, checkName, lockStateToHolderInfo } from '../errors.js';
 import { packageObjectRead } from '../packages.js';
-import { decodeFeedSlot, loadFeedSlot } from '../record-load.js';
+import { decodeFeedSlot, loadFeedSlot } from '../record-load-slots.js';
 import { withRunningWork } from '../running-work.js';
 import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { readStateOrThrow } from '../workspaces.js';
