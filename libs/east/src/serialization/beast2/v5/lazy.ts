@@ -600,8 +600,8 @@ const LOOP_ENTRIES = Symbol("east.lazy.loopEntries");
 
 /** Builds a lazy Array value as a proxy over a real (initially empty)
  *  array: `length`, index reads and single-pass iteration are served from
- *  the pager; any other access hydrates the target array in place. The
- *  proxy IS the value, so identity-keyed host state (iteration locks,
+ *  the pager, and a property no array has is absent; any other access
+ *  hydrates the target array in place. The proxy IS the value, so identity-keyed host state (iteration locks,
  *  freezes) survives hydration. */
 function lazyArray(pages: Beast2Pages, wire: EastTypeValue, frozen: boolean = false, resident?: () => number): unknown[] {
   const target: unknown[] = [];
@@ -679,6 +679,11 @@ function lazyArray(pages: Beast2Pages, wire: EastTypeValue, frozen: boolean = fa
             return row < pages.elementCount ? served(() => pages.element(row)) : undefined;
           }
         }
+        // Reading the array whole gives it its elements and nothing else, so a
+        // property no array has is absent whatever it holds. `then` is one: an
+        // `await` asks any object for it, as a compiled async function does of
+        // the collection it loops over, and must not read the input whole.
+        if (!Reflect.has(t, prop)) return undefined;
         hydrate();
       }
       return Reflect.get(t, prop, receiver);
