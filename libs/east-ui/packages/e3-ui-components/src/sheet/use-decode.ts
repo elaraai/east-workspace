@@ -20,7 +20,7 @@ import { recordSliceChoicesOf, type RecordSliceBindType, type RecordSliceStateTy
 import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, foldColumns, groupBandPx, indexColumns, indexGroup, indexRegisters, parseWidth } from "./model.js";
 import { keyOrderOf } from "./key-order.js";
 import { narrowingOf, sheetViewsEqual } from "./view-state.js";
-import { givenKeys } from "../shared/given-keys.js";
+import { givenKeys, useRuleAtHand } from "../shared/given-keys.js";
 import { caseKeys } from "../shared/case-keys.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
 import { todayUtc } from "./parse/date.js";
@@ -316,6 +316,8 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     // refuses the gesture. Its session makes every new row's key by it (#1583, `use-session.ts`), and holds the key as
     // its own: the sheet keeps none.
     const newKeyFn = useMemo(() => getSomeorUndefined(value.newKey), [value.newKey]);
+    // What the rule reads — the last key of a record read a page at a time — is kept at hand (east-workspace#2063).
+    useRuleAtHand(canInsertRows || canInsertGroups ? newKeyFn : undefined);
     const solutionSource = getSomeorUndefined(value.editing.solutionSource);
     const editingKeyType = getSomeorUndefined(value.editing.keyType);
     const hasRowKey = value.editing.rowKey.type === "some";

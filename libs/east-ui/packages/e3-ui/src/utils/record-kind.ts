@@ -651,9 +651,11 @@ export function keyBuilderOf(keyType: EastType, rowType: StructType, where: stri
 /**
  * Refuses an editable kind of rows whose key is never typed — a Flowchart's
  * transitions, a Schematic's links and nets, a Roster's duties and targets,
- * an Allocation's bins — keyed by neither String nor Integer and given
- * neither `rowKey` nor `newKey` (#1549): a String key is made up and an Integer
- * one counted on, and any other only the app can make.
+ * an Allocation's bins, the events a Calendar or a Plan makes — keyed by
+ * neither String nor Integer and given neither `rowKey` nor `newKey` (#1549): a
+ * String key is made up and an Integer one counted on, and any other only the
+ * app can make. A composite record's is made under the one source of its own;
+ * whose a new row is, of several, only the app says.
  *
  * @param bound - The kind's binding: how it is bound, and its record's key type
  * @param keyed - Whether the kind says how a new row is keyed: its `rowKey`, or its `newKey`

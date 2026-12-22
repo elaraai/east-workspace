@@ -88,6 +88,12 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
         const refusal = asked === undefined ? editing.keyRefusal() : editing.keyRefusalOf(asked);
         return refusal === undefined ? undefined : keyRefusedText(refusal.name, refusal.why);
     };
+    /**
+     * Why a new event has no key (east-workspace#2063): what its kind's rule refused; its record's largest key still
+     * being read; or a key of a type only the app makes, its kind giving no rule.
+     */
+    const unkeyed = (kind: CalendarKind): string => keyRefused()
+        ?? (editing.lastKeys.get(kind.key)?.type === "none" ? `${kind.name} is not ready to edit` : keyRefusedText(kind.name, { failed: undefined }));
     /** Records a gesture, saying why where its key refuses it. */
     const record: ScheduleEditing["record"] = (changes, origin, label) => {
         if (editing.record(changes, origin, label)) return true;
@@ -152,7 +158,7 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             const refusal = validate(source, at); if (refusal !== undefined) return refusal;
             const creating = "template" in source;
             const id = creating ? keyFor(source.kind.key, source.template.key, checkOnly) : source.item.key;
-            if (id === undefined) return keyRefused() ?? "This record's key type needs an application-provided new key";
+            if (id === undefined) return unkeyed(source.kind);
             const gesture = creating
                 ? variant("create", { template: source.template.key, start: asTimeInstant(at.start), end: asTimeInstant(at.end), resource: at.resource })
                 : variant("place", { start: asTimeInstant(at.start), end: asTimeInstant(at.end), resource: at.resource });
@@ -214,9 +220,7 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
                 const lockedReason = lockReasonOf(item);
                 if (lockedReason !== undefined) return lockedReason;
                 const id = editing.mint(item.kind, item.key, minted);
-                // No key for the copy: its kind's rule gave one a row holds, or failed — said as any refused key is — or
-                // its record is still being asked for its largest.
-                if (id === undefined) return keyRefused() ?? "This event cannot be duplicated yet";
+                if (id === undefined) return unkeyed(kind);
                 if (!editing.available(kind.key)) return `${kind.name} is not ready to edit`;
                 const start0 = itemStart(item);
                 const end0 = itemEnd(item);

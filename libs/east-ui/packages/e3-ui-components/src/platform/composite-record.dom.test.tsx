@@ -513,15 +513,11 @@ describe("Composite records end-to-end on e3-web", () => {
             await settle();
 
             // Duplicate `.own 5` — `scheduleLastKeyInCase` must seek `.own` (ignoring `.wms` after it) and mint `.own 6`.
-            // Paged `lastKey` warms `seek` and its 1-row tail `page` lazily on first demand, then mints `.own 6`.
+            // The last key is read before it is asked for, so the first press makes it (#2063).
             const dupBtn = container.querySelector<HTMLButtonElement>('[data-inspector-action="duplicate"]');
             expect(dupBtn).not.toBeNull();
-            for (let attempt = 0; attempt < 3; attempt++) {
-                await act(async () => { fireEvent.click(dupBtn!); });
-                await settle();
-                const saveBtnNow = within(container).queryByRole("button", { name: "Save" }) as HTMLButtonElement | null;
-                if (saveBtnNow !== null && !saveBtnNow.disabled) break;
-            }
+            await act(async () => { fireEvent.click(dupBtn!); });
+            await settle();
 
             const saveBtn = within(container).getByRole("button", { name: "Save" });
             expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
