@@ -122,7 +122,12 @@ const gesturesOn = (c: HTMLElement, at: (whose: Whose) => HTMLElement) => ({
         const quantity = slot(c, "end").querySelector<HTMLInputElement>('[data-field="quantity"] input');
         if (quantity === null || quantity.closest("fieldset")?.disabled === true) return slot(c, "end").textContent ?? "";
         await user.clear(quantity);
-        await user.type(quantity, "25{Enter}");
+        // A key at a time: the box is written back as a key lands, and under jsdom user-event's caret, typing several in
+        // one call, does not follow the write, so "25" read "52" now and then; Chromium's does.
+        for (const key of ["2", "5", "{Enter}"]) {
+            await user.type(quantity, key);
+            await settle();
+        }
         return "";
     },
     delete: async (whose: Whose) => {
