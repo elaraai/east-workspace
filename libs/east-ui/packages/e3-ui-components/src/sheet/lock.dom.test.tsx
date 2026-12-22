@@ -124,6 +124,22 @@ describe("a Sheet's rows of a source loads write", () => {
         expect([footer(c), rowOf(c, LOCK_JOB_KEY.loaded) !== null, rowOf(c, LOCK_JOB_KEY.own)]).toEqual([`Deleted 1 row · ${LEFT_ONE}`, true, null]);
     });
 
+    test("a Delete of lines says how many of a group loads write it left and why, and one of its band and lines alone why", async () => {
+        const { container: c } = await h.mount(grouped, { storageKey: "sheet-lock-bulk-lines" });
+        await settle();
+        const remove = async (...rows: readonly HTMLElement[]) => {
+            for (const [i, row] of rows.entries()) await press(row.querySelector('[data-slot="gutter"]')!, i > 0);
+            await act(async () => { fireEvent.keyDown(card(c), { key: "Backspace" }); });
+            await settle();
+        };
+        await remove(lineOf(c, "Loaded step"));
+        expect([footer(c), lineOf(c, "Loaded step") !== undefined]).toEqual([LOADED_REASON, true]);
+        // The range runs over the band of one's own batch, which holds lines still, and so stays.
+        await remove(lineOf(c, "Loaded step"), lineOf(c, "First step"));
+        expect([footer(c), lineOf(c, "First step"), lineOf(c, "Loaded step") !== undefined, lineOf(c, "Second step") !== undefined])
+            .toEqual([`Deleted 1 line · ${LEFT_ONE}`, undefined, true, true]);
+    });
+
     test("a group of them takes no line dropped into it, and the ghost says why; one's own takes its own back", async () => {
         const { container: c } = await h.mount(grouped, { storageKey: "sheet-lock-grouped", drag: true });
         await settle();
