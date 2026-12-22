@@ -70,6 +70,7 @@ import {
   DatasetSegments,
   datasetWrite,
   readManifest,
+  plainState,
   readRecordState,
   resolveRecordIndex,
   splicePrimaryManifest,
@@ -175,10 +176,10 @@ async function seedComposite(
     indexes: new Map([['by_group', { index: idxObjHash, sources: sourceIndexes, merged: none }]]),
   }));
 
-  const plainHash = await writeRecordState(storage, REPO, {
-    primary: await datasetWrite(storage, REPO, new SortedMap(allPrimary, primaryKeyCmp), PrimaryType),
-    indexes: new Map([['by_group', { manifest: await datasetWrite(storage, REPO, new SortedMap(allEntries, entryKeyCmp), IndexCollectionType), index: idxObjHash }]]),
-  });
+  const plainHash = await writeRecordState(storage, REPO, plainState(
+    await datasetWrite(storage, REPO, new SortedMap(allPrimary, primaryKeyCmp), PrimaryType),
+    [['by_group', { manifest: await datasetWrite(storage, REPO, new SortedMap(allEntries, entryKeyCmp), IndexCollectionType), index: idxObjHash }]],
+  ));
   const plainObjHash = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
     path: 'records/plain',
     mutations: new Map(),

@@ -28,7 +28,8 @@ import { LocalOrchestrator } from './dataflow/orchestrator/LocalOrchestrator.js'
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { verifyRecord } from './record-verify.js';
-import { readRecordState, recordMutate, recordReindex } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate, recordReindex } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
 import { at, createTempDir, createTestRepo, onRuntime, removeTempDir, removeTestRepo, stockRuntimesOnPath } from './test-helpers.js';
 import { workspaceGetDataset, workspaceSetDataset } from './trees.js';
@@ -188,7 +189,7 @@ describe('a nested series index of values on a composite record', { timeout: 480
       assert.ok(equalFor(Gauges)(held as ValueTypeOf<typeof Gauges>, rows), `${when}, values ${filed}: both sources' rows`);
       const spans = state.indexes.get('in_time_span')!.merged;
       if (spans.type !== 'some') assert.fail('the record\'s totals are merged across its sources');
-      assert.equal(spans.value, beside.indexes.get('in_time_span')!.manifest, `${when}, values ${filed}: the record's totals a month, to the byte`);
+      assert.equal(spans.value, beside.indexes.get('in_time_span')!.sources.get(PLAIN_SOURCE)!, `${when}, values ${filed}: the record's totals a month, to the byte`);
       const verified = await verifyRecord(storage, repo, WS, `composite_${filed}`, { tier: 'equivalence' });
       assert.equal(verified.ok, true, `${when}, values ${filed}: ${JSON.stringify(verified.issues)}`);
     }
