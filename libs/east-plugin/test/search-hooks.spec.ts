@@ -60,6 +60,7 @@ test("the gate meets a write of the plugin's code with its own instruction, unti
     const unsearched = await preWriteGate(write(dir, session("a"), "app.ts", ACME_CODE, transcript(dir, null)), GATE);
     assert.equal(unsearched?.decision, "context");
     assert.match(unsearched?.text ?? "", /^STOP: no Acme example search on record/);
+    assert.match(unsearched?.text ?? "", /\nThis write was not refused\./, "a reminder says it is one");
 
     // The plugin's own search counts, and East's does too: the options name both.
     const searched = await preWriteGate(write(dir, session("b"), "app.ts", ACME_CODE, transcript(dir, ACME.searchTool)), GATE);
@@ -71,6 +72,7 @@ test("the gate meets a write of the plugin's code with its own instruction, unti
     try {
       const refused = await preWriteGate(write(dir, session("c"), "app.ts", ACME_CODE, transcript(dir, null)), GATE);
       assert.equal(refused?.decision, "deny");
+      assert.doesNotMatch(refused?.text ?? "", /not refused/);
     } finally {
       delete process.env["ACME_REQUIRE_SEARCH"];
     }
@@ -115,7 +117,7 @@ test("the Codex gate records a search by the plugin's own tool, and gates a patc
   try {
     const gated = await codexSearchGate(patch, options);
     assert.ok(gated !== null && gated !== "recorded");
-    assert.match(gated.text, /^STOP: no Acme example search on record/);
+    assert.match(gated.text, /^STOP: no Acme example search on record[\s\S]*\nThis write was not refused\./);
 
     // East's search is not this gate's: its pattern names the plugin's tools.
     assert.equal(await codexSearchGate({ ...base, hook_event_name: "PostToolUse", tool_name: "mcp__east__search_east_examples", tool_response: {} }, options), null);

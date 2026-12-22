@@ -1,5 +1,10 @@
 # East UI design gate and renderer reuse map
 
+<!-- design-gate-files:
+  libs/east-ui/packages/{east-ui-components,e3-ui-components}/src/**/*.tsx,
+  libs/east-ui/packages/east-ui-components/src/theme/**/*.ts
+-->
+
 **Before designing, mocking or writing any UI in `libs/east-ui` — a mock, a
 renderer, a recipe, a slot — go through the four steps below, in order, and
 say in the pull request what each found.**
@@ -61,6 +66,24 @@ the Plan's inspector (`e3-ui-components/src/plan/frame/inspector.tsx`) for an
 inspector. A newly written component is not a reference by being new: one
 that wraps a raw Chakra popover around its form has none of what the shared
 popover gives, a phone's form among it.
+
+### What the agent is shown
+
+The `east` plugin gives an agent the four steps and the map as it works, in
+Claude Code, Codex and Antigravity: with the first file it opens that draws
+UI, and again once Claude Code has compacted the conversation, which loses
+what was said in it. Each subagent is given them too. An agent that writes
+such a file before it has opened one is refused once, with the steps and the
+map, and the same write then goes through. After each file it writes, it is
+shown what this package's own lint says of that file (› What lint refuses).
+
+The plugin reads this page, so what it shows is what is written here, and the
+files it is for are the globs in this page's first comment
+(`design-gate-files`), from the repository's root. A test holds them to the
+files the `Design Gate` check asks about (`libs/east-plugin/test/design-gate.spec.ts`).
+Another repository has a gate of its own by keeping a page of this name: that
+comment, a `###` heading for each numbered step and, if it has a map, a `##`
+heading that calls it a reuse map. An agent that works in both is given each.
 
 ### What the pull request says
 
@@ -183,7 +206,9 @@ both renderer packages unless one is named:
   such styles the file holds: one more fails, and one fewer fails until the
   number is lowered to match, so the list only shrinks. No file is added to
   it. east-ui-components is not under the rule: its east-ui renderers draw
-  the style values an app gives them.
+  the style values an app gives them. The rule tells a style from a prop by
+  its type, so `make lint` is its word. What the plugin shows as a file is
+  written goes by names alone: most of them, never a component's own prop.
 - **An icon from another set**: Font Awesome 6 Free, solid only
   (`app_design_system/README.md` › Icons). east-ui-components'
   `eslint/icon-set.js` lists Font Awesome's other styles and the other icon

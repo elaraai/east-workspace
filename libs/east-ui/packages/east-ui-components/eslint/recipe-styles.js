@@ -30,11 +30,16 @@
  * too, until the ceiling is lowered to what it holds now: a ceiling only goes
  * down, and one at none is removed. The ceilings are East's
  * (`libs/east/eslint/ceilings.js`), which its own `east-any/ceiling` keeps too.
+ *
+ * A style is told from a component's own prop by its type, so `make lint` is
+ * the rule's word. Where a file is linted with no program, as the agent plugin
+ * lints one the moment it is written, the rule goes by what the file itself
+ * shows (`inlineStylesShown`): less than all of it, and nothing that is not so.
  */
 
 import ts from "typescript";
 import { ceilingOf, ceilingVerdict } from "../../../../east/eslint/ceilings.js";
-import { chakraStyle, intrinsic, ours } from "./chakra-props.js";
+import { chakraOwnProp, chakraStyle, chakraStyleNames, chakraTags, intrinsic, ours } from "./chakra-props.js";
 
 /** The prop that picks one of the theme's palettes for a recipe: a choice of tokens, as a variant is. */
 const PALETTE = "colorPalette";
@@ -87,6 +92,44 @@ function written(expression, found = []) {
  * the two it is, in the file's order
  */
 export function inlineStyles(sourceFile, checker) {
+    return places(sourceFile, (attributes, name) => styles(checker.getContextualType(attributes)?.getProperty(name)), (spread) => {
+        // Each property of this code's own that lands on one of Chakra's. A wrapper's `...props` passes its caller's
+        // through, and those are refused where the caller writes them.
+        const target = checker.getContextualType(spread.parent);
+        return checker.getTypeAtLocation(spread.expression).getProperties()
+            .filter((property) => property.name !== "css" && property.name !== "style" && property.name !== PALETTE && styles(target?.getProperty(property.name))
+                && (property.declarations ?? []).some((d) => ours(d) && (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d))))
+            .map((property) => property.name);
+    });
+}
+
+/**
+ * The places a source file shows an element styled where it is written, with no types to go by: a style prop's name on
+ * an element the file imports from Chakra, and a `css` object written in place. What a wrapper of this code's passes on
+ * and what a spread carries take their types to tell, and are left to `inlineStyles`, which finds these too.
+ *
+ * @param sourceFile - The file, parsed with its parents set
+ * @returns Each place, as `inlineStyles` gives it
+ */
+export function inlineStylesShown(sourceFile) {
+    const tags = chakraTags(sourceFile);
+    return places(sourceFile, (attributes, name) => {
+        let tag = attributes.parent.tagName;
+        while (ts.isPropertyAccessExpression(tag)) tag = tag.expression;
+        const component = ts.isIdentifier(tag) ? tags.get(tag.text) : undefined;
+        return component !== undefined && chakraStyleNames().has(name) && !chakraOwnProp(component, name);
+    }, () => []);
+}
+
+/**
+ * The places an element is styled where it is written, by what tells a style prop.
+ *
+ * @param sourceFile - The file
+ * @param isStyle - Whether a prop named on an element, given its attributes, is a style of the element's own
+ * @param spreadStyles - The styles a spread carries onto its element, by name
+ * @returns Each place, in the file's order
+ */
+function places(sourceFile, isStyle, spreadStyles) {
     const hits = [];
     const hit = (node, prop, kind) => hits.push({ start: node.getStart(sourceFile), end: node.getEnd(), prop, kind });
     const visit = (node) => {
@@ -95,20 +138,11 @@ export function inlineStyles(sourceFile, checker) {
             if (name === "css") {
                 const value = node.initializer !== undefined && ts.isJsxExpression(node.initializer) ? node.initializer.expression : undefined;
                 if (value !== undefined) for (const object of written(value)) hit(object, "css", "css");
-            } else if (name !== "style" && name !== PALETTE && styles(checker.getContextualType(node.parent)?.getProperty(name))) {
+            } else if (name !== "style" && name !== PALETTE && isStyle(node.parent, name)) {
                 hit(node, name, "prop");
             }
         }
-        // A spread: each property of this code's own that lands on one of Chakra's. A wrapper's `...props` passes its
-        // caller's through, and those are refused where the caller writes them.
-        if (ts.isJsxSpreadAttribute(node) && !intrinsic(node.parent)) {
-            const target = checker.getContextualType(node.parent);
-            for (const property of checker.getTypeAtLocation(node.expression).getProperties()) {
-                if (property.name === "css" || property.name === "style" || property.name === PALETTE || !styles(target?.getProperty(property.name))) continue;
-                const own = (property.declarations ?? []).some((d) => ours(d) && (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d)));
-                if (own) hit(node, property.name, "prop");
-            }
-        }
+        if (ts.isJsxSpreadAttribute(node) && !intrinsic(node.parent)) for (const name of spreadStyles(node)) hit(node, name, "prop");
         ts.forEachChild(node, visit);
     };
     visit(sourceFile);
@@ -117,7 +151,7 @@ export function inlineStyles(sourceFile, checker) {
 
 const WHERE = "Move it into the component's slot recipe (east-ui-components' src/theme/slot-recipes/) and read it with useSlotStyles, as `css={styles.slot}`; a place worked out as the component renders goes through `style`. See docs/conventions/EAST_UI_DESIGN_GATE.md.";
 
-/** The rule, over the program typed linting builds: each place reported where it is written, or a file against its ceiling. */
+/** The rule, over the program typed linting builds, or the file alone where there is none: each place reported where it is written, or a file against its ceiling. */
 export default {
     meta: {
         type: "problem",
@@ -136,21 +170,22 @@ export default {
         },
     },
     create(context) {
-        const services = context.sourceCode.parserServices;
-        if (services?.program === undefined || services.program === null) return {};
+        const program = context.sourceCode.parserServices?.program ?? undefined;
         const ceilings = context.options[0]?.ceilings ?? {};
         return {
             Program(node) {
-                const sourceFile = services.program.getSourceFile(context.filename);
+                const sourceFile = program !== undefined ? program.getSourceFile(context.filename)
+                    : ts.createSourceFile(context.filename, context.sourceCode.text, ts.ScriptTarget.Latest, true);
                 if (sourceFile === undefined) return;
-                const places = inlineStyles(sourceFile, services.program.getTypeChecker());
+                const found = program !== undefined ? inlineStyles(sourceFile, program.getTypeChecker()) : inlineStylesShown(sourceFile);
                 const ceiling = ceilingOf(context.filename, ceilings);
                 if (ceiling !== undefined) {
-                    const verdict = ceilingVerdict(places.length, ceiling);
+                    // Without types some of a file's styles go unseen: over its ceiling it is over it, and under it says nothing.
+                    const verdict = program === undefined && found.length < ceiling ? undefined : ceilingVerdict(found.length, ceiling);
                     if (verdict !== undefined) context.report({ node, loc: { line: 1, column: 0 }, ...verdict });
                     return;
                 }
-                for (const place of places) {
+                for (const place of found) {
                     context.report({
                         loc: { start: context.sourceCode.getLocFromIndex(place.start), end: context.sourceCode.getLocFromIndex(place.end) },
                         messageId: place.kind,

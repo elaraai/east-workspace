@@ -46,10 +46,22 @@ the same to any agent.
 
 - **Codex**: install the plugin this repo lists in
   `.agents/plugins/marketplace.json` (`@elaraai/east-codex-plugin`). It is
-  built from the same skill catalog as Claude Code's.
-- **Any other agent** (no plugin is built for Antigravity): read the skill's
-  file, `libs/east-plugin/skills/<name>/SKILL.md`. To change this repo from
-  an issue, start with `libs/east-plugin/skills/east-contribute/SKILL.md`.
+  built from the same skill catalog as Claude Code's. Its hooks run only once
+  you have trusted them in `/hooks`.
+- **Antigravity**: it runs Claude Code's plugin, installed from Claude Code's
+  own copy, again after each update
+  (`libs/east-claude-plugin/README.md` › Antigravity).
+- **Any other agent**: read the skill's file,
+  `libs/east-plugin/skills/<name>/SKILL.md`.
+
+To change this repo from an issue, start with the `east-contribute` skill
+(`libs/east-plugin/skills/east-contribute/SKILL.md`).
+
+In Claude Code, Codex and Antigravity the plugin also speaks while you work:
+the design gate with the first file you open that draws UI, East's review of
+a file you read or write, and the package's own lint of a file you have
+written. Read what it adds to a tool's result. If it stays silent over a file
+that imports `@elaraai/east` and has a fault in it, it is not running: say so.
 
 ## Keeping this file true
 

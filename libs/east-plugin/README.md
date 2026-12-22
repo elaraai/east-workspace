@@ -2,8 +2,8 @@
 
 The common implementation used by [`east-claude-plugin`](../east-claude-plugin) and [`east-codex-plugin`](../east-codex-plugin), published as `@elaraai/east-plugin` for a Claude Code or Codex plugin that builds on East's (see [Building on East's plugin](#building-on-easts-plugin)). It is not an agent plugin itself.
 
-- `lib/`: project detection, search, review and deduplication, daemon client, Python diagnostics, status, transcript helpers, the stdio LSP client, the search-first guidance and hooks (Claude Code's in `search-hooks.ts`, Codex's in `codex-hook.ts`), the Codex skill adapter (`codex-skills.ts`), and the plugin assembler (`package.ts`).
-- `hooks/`: common lifecycle and Claude tool adapters. Codex's one tool hook is `east-codex-plugin/hooks/codex-tools.ts`, over `lib/codex-hook.ts` and `lib/codex-tools.ts` (patch and shell normalization).
+- `lib/`: project detection, search, review and deduplication, daemon client, Python diagnostics, status, transcript helpers, the stdio LSP client, the search-first guidance and hooks (Claude Code's in `search-hooks.ts`, Codex's in `codex-hook.ts`), the design gate (`design-gate.ts`), a project's own lint of one file (`project-lint.ts`), Antigravity's hooks translated (`antigravity.ts`), the Codex skill adapter (`codex-skills.ts`), and the plugin assembler (`package.ts`).
+- `hooks/`: common lifecycle and Claude tool adapters, which Antigravity runs too: `hook-io.ts` reads either payload into one `HookInput` and answers the host that asked. Codex's one tool hook is `east-codex-plugin/hooks/codex-tools.ts`, over `lib/codex-hook.ts` and `lib/codex-tools.ts` (patch and shell normalization). `lint-file.ts` is no hook: the process `project-lint.ts` lints in.
 - `daemon/`: TypeScript/TSX LSP, Python LSP launcher and resident diagnostics server.
 - `mcp/`: example search, retrieval, status and the real LSP bridge; the search and retrieval tools are `example-tools.ts`'s, for any server.
 - `skills/`: the one skill catalog — the four plugin-native skills plus symlinks to the package-owned skills.
@@ -116,6 +116,8 @@ await runPreWriteGate({
 ```
 
 The read reminder is `runPreReadReminder({ readText: readText(ACME), isCorpusRead: corpusReadFor(ACME.scope) })`. Codex runs one hook over every tool: `codexSearchGate(event, options)` (`lib/codex-hook.ts`) records a search by your tools after the call, and before it reminds a read of your corpus and gates a write of your code; `writeSearchHookReply` writes its answer.
+
+Read an event with `readHookInput` and answer with `writeHookOutput`, `writeHookDecision` or `writeToolContext` (`lib/hook-io.ts`), and a Claude Code hook of yours works in Antigravity as well. Antigravity can be told nothing before a call and let it go on, so what your pre-write gate says is held for the call's result: the East plugin's own hook after the call gives it, or one of yours that ends in `writeToolContext`. Keep what one hook says under `HOOK_TEXT_LIMIT`: Claude Code shows 2,000 characters of a longer text.
 
 ### Skills
 

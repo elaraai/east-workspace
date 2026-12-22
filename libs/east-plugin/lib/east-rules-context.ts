@@ -103,14 +103,25 @@ export const EAST_RULES_CONTEXT_PY: string = [
   "- no-python-data-work — avoid a python helper doing the parse / strip / null-check / coerce work on an expression a body hands it; express it in East.",
 ].join("\n");
 
-/** The cheat-sheet(s) for the detected language(s) — both, for a project that
- * is both. An unknown/empty language list falls back to TypeScript, which is
- * what a project with an `@elaraai/*` dependency and no python is. */
-export function eastRulesContextFor(languages: readonly string[]): string {
+/** The argument a start hook is run with a second time, to give the second sheet of a project in both languages. */
+export const SECOND_SHEET = "second-sheet";
+
+/** The cheat-sheet(s) for the detected language(s), one each — both, for a
+ * project that is both. An unknown/empty language list falls back to
+ * TypeScript, which is what a project with an `@elaraai/*` dependency and no
+ * python is.
+ *
+ * The two do not fit in what one hook may say (`HOOK_TEXT_LIMIT`): given
+ * together, Claude Code cut them to their first lines, and a project in both
+ * languages started with the rules of neither. So a start hook gives the first
+ * with its orientation, and is run again, with `SECOND_SHEET`, for the second. */
+export function eastRulesSheets(languages: readonly string[]): string[] {
   const python = languages.includes("python");
   const typescript = languages.includes("typescript") || !python;
-  const parts: string[] = [];
-  if (typescript) parts.push(EAST_RULES_CONTEXT);
-  if (python) parts.push(EAST_RULES_CONTEXT_PY);
-  return parts.join("\n\n");
+  return [...(typescript ? [EAST_RULES_CONTEXT] : []), ...(python ? [EAST_RULES_CONTEXT_PY] : [])];
+}
+
+/** The cheat-sheet(s) for the detected language(s), as one text. */
+export function eastRulesContextFor(languages: readonly string[]): string {
+  return eastRulesSheets(languages).join("\n\n");
 }
