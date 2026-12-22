@@ -14,7 +14,7 @@
 
 import { describe, expect, test } from "vitest";
 import { fireEvent } from "@testing-library/react";
-import { DictType, East, StringType, StructType, VariantType, variant, type ValueTypeOf } from "@elaraai/east";
+import { DictType, East, StringType, StructType, VariantType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Flowchart, Record } from "@elaraai/e3-ui/internal";
@@ -80,6 +80,17 @@ const coded: Example = {
     }))),
 };
 
+/** States of one source, the app's own rule locking the second and giving no reason. */
+const ruled: Example = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const stateRows = $.let(Record.bind(codedStates));
+        return Flowchart({
+            name: "lock-ruled", inspector: true,
+            states: Flowchart.states(stateRows, { label: "label", locked: (row) => East.equal(row.code, "s2").ifElse((_$2) => some(""), (_$2) => none) }),
+        });
+    }))),
+};
+
 const LABEL: { readonly [W in Whose]: string } = { loaded: "Loaded step", own: "Own step" };
 /** A state on the canvas, by its label. */
 const stateOf = (c: HTMLElement, label: string) => [...c.querySelectorAll<HTMLElement>("[data-flowchart-node]")].find((node) => node.textContent?.includes(label))!;
@@ -131,6 +142,13 @@ describe("a Flowchart's states of a source loads write", () => {
         await settle();
         expect([stateOf(c, LABEL.loaded) !== undefined, stateOf(c, LABEL.own)]).toEqual([true, undefined]);
         expect(slot(c, "footer").textContent).toContain(LEFT_ONE);
+    });
+
+    test("one the app's own rule locks with no reason says it is locked as the pointer rests on it, in the words every builder says it in", async () => {
+        const { container: c } = await h.mount(ruled, { storageKey: "flowchart-lock-ruled" });
+        await settle();
+        const said = (label: string) => [stateOf(c, label).hasAttribute("data-locked"), stateOf(c, label).getAttribute("title")];
+        expect([said("Second"), said("First")]).toEqual([[true, "Locked"], [false, null]]);
     });
 
     test("an edit of one's own that a transition loads write must follow is refused under its field and in the footer, saying why", async () => {

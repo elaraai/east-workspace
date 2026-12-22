@@ -81,7 +81,7 @@ import {
     type EditIssue, type FieldBreach, type HistoryAction, type Origin,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, loadingLineText, type LoadingLineValue } from "@elaraai/east-ui-components/internal";
-import { lockLeftText } from "../shared/lock.js";
+import { lockLeftText, lockText } from "../shared/lock.js";
 import { isBounded } from "../shared/bounds.js";
 import { pagedLoadingLine } from "../shared/loading.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
@@ -768,18 +768,18 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
     }, [sessions, historyVersion]);
-    // The locked states and lanes, each with why: what the canvas draws locked.
+    // The locked states and lanes, each with why in the Flowchart's words: what the canvas draws locked.
     const locked = useMemo(() => {
         const of = (sort: "states" | "lanes", rows: readonly { readonly key: string }[]) => new Map(rows.flatMap((row) => {
             const reason = isLocked(sort, row.key);
-            return reason === undefined ? [] : [[row.key, reason] as const];
+            return reason === undefined ? [] : [[row.key, lockText(reason, m)] as const];
         }));
         const states = of("states", drafted.rows.states);
         const lanes = of("lanes", drafted.rows.lanes ?? []);
         return states.size === 0 && lanes.size === 0 ? undefined : { states, lanes };
         // `historyVersion` moves when drafts, landed rows, or live record external-source drift change.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafted.rows, isLocked, historyVersion]);
+    }, [drafted.rows, isLocked, historyVersion, m]);
     const saves = useLastSaves(value, words);
     const start = useFlowchartLibrary({ value, keys, words, enter: drop.enter, followed, narrow, off: keysOff });
     const end = flowchartInspectorPane({
