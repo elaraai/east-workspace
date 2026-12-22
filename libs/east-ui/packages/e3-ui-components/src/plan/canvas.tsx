@@ -152,7 +152,7 @@ import {
     createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf, planLevelDepths,
     type PlanController, type PlanFoldAnchor, type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
-import { planRowKeys } from "./controller/seek.js";
+import { planRowKeyText, planRowKeys } from "./controller/seek.js";
 import { PlanControllerContext, useControllerSelector } from "./controller/react.js";
 import { NOT_PERSISTED, persistedOf, type PlanPersisted } from "./persisted.js";
 import { sameUiView, uiViewOf, useStableDerived, useStableVisible } from "./root/view.js";
@@ -555,8 +555,12 @@ export function usePlanCanvas({
     const indexRef = useRef<PlanRowIndex | undefined>(undefined);
     /** Each resource's landing row the canvas holds, as the latest render made them: what a drag names an event's row by. */
     const resourceRowsRef = useRef<{ readonly byRef: ReadonlyMap<string, PlanRowValue> } | undefined>(undefined);
+    // The key of an entry of `data` in words, as this render's root names them: what a row not at hand is named by.
+    const rowKeyTextNow = useRef(planRowKeyText(hostData));
+    rowKeyTextNow.current = planRowKeyText(hostData);
+    const rowKeyText = useCallback((key: string) => rowKeyTextNow.current(key), []);
     const labelOf = useCallback(
-        (key: RowKey) => indexRef.current?.byKey.get(key)?.gutter.label ?? rowKeyWords(key), []);
+        (key: RowKey) => indexRef.current?.byKey.get(key)?.gutter.label ?? rowKeyWords(key, rowKeyText), [rowKeyText]);
     // The session's entries are `data`'s: inline, the root's own rows; paged,
     // the rows the source's elements placed — never a fixed block's. The event
     // kinds' events joined into them below are their own records' (#1541).
@@ -653,8 +657,13 @@ export function usePlanCanvas({
     }, [scale]);
     // The window's label is the period: what the eye, the footer's line and a refusal name.
     const periodName = planWindow === undefined ? "" : format.range(planWindow.from, new Date(planWindow.to.getTime() - 1));
-    const latestOptimise = useRef({ optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef });
-    latestOptimise.current = { optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef };
+    const landingsByKey = useMemo(() => new Map(landings.map((landing) => [landing.key, landing] as const)), [landings]);
+    // A resource's key as its landing row draws it (east-workspace#2079): what it is said by where the canvas knows no name
+    // for it. One beneath another of `data`'s rows is no entry of theirs, and its key names no type to draw it by.
+    const resourceKey = useCallback<PlanCanvasInspect["resourceKey"]>((ref) => (landingsByKey.get(ref.kind)?.top === true ? rowKeyText(ref.key) : ref.key),
+        [landingsByKey, rowKeyText]);
+    const latestOptimise = useRef({ optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef, resourceKey });
+    latestOptimise.current = { optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef, resourceKey };
     const landAfter = useRef<(run: number) => void>(() => undefined);
     // Each kind's session, by the record it edits: what the run takes its drafts from, and waits on before its answer lands.
     const optimiseSessions = useMemo(() => {
@@ -675,7 +684,7 @@ export function usePlanCanvas({
                 kinds: now.kinds, types: now.optimiseTypes, editing: now.eventEditing,
                 held: (kind, id) => now.eventEditing.row(kind, id) ?? read(kind, id), request, result,
                 label: optimiseMessages.step({ run: runText }), period: now.periodName, runText,
-                rows: now.index.current?.rows ?? [], format: now.format, before: now.optimised,
+                rows: now.index.current?.rows ?? [], format: now.format, before: now.optimised, resourceKey: now.resourceKey,
             });
             // Events the page does not hold are read by their keys, and the answer lands once they are (rule 8).
             return optimiseLandedCounts(landed, (left) => { keepOptimised(left); landAfter.current(n); });
@@ -1453,7 +1462,7 @@ export function usePlanCanvas({
     const eventDrag = usePlanEventDrag({
         kinds, landings, tabs, keys, editing: eventEditing, indexes: sourceIndexes, veto, connect: connecting, connectVeto, linkValues, scale, words, store: editStore,
         rowOf: (key) => indexRef.current?.byKey.get(key),
-        resource: (ref) => resourceRowsRef.current?.byRef.get(scheduleCellId(ref.kind, ref.key)),
+        resource: (ref) => resourceRowsRef.current?.byRef.get(scheduleCellId(ref.kind, ref.key)), resourceKey,
         selected: () => controller.getSnapshot().store.ui.elements,
         select: (selected, row) => {
             controller.selectEvents(selected, row ?? null);
@@ -1803,8 +1812,7 @@ export function usePlanCanvas({
     // links as links built in code are drawn: none selects.
     const selectable = useMemo(() => selectableOf([...(eventKinds ?? []), ...editableLinkKinds(linkKinds).map((kind) => kind.key)]),
         [eventKinds, linkKinds]);
-    // The series the event kinds land on, by their keys; and the rows a resource the canvas does not hold is read from.
-    const landingsByKey = useMemo(() => new Map(landings.map((landing) => [landing.key, landing] as const)), [landings]);
+    // The rows a resource the canvas does not hold is read from.
     const rowsDrawn = data.rows;
     // Every row the slice's `rows` source narrows (#1541): where one the narrowing leaves out is read by its key.
     const rowsUnnarrowed = getSomeorUndefined(data.unnarrowed);
@@ -1958,6 +1966,7 @@ export function usePlanCanvas({
             return row === undefined || scale === undefined ? undefined : rowValueAt(row, derived, scale, words, at);
         },
         resource,
+        resourceKey,
         resourceByKey,
         entryRows,
         resources: (landing) => (paged ? undefined : resourceRows.bySeries.get(landing) ?? NO_RESOURCE_ROWS),
@@ -1973,7 +1982,7 @@ export function usePlanCanvas({
             const row = index.byKey.get(key);
             return row === undefined ? undefined : entryOrigin(row.id);
         },
-    }), [index, derived, scale, words, resource, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session, entryOrigin]);
+    }), [index, derived, scale, words, resource, resourceKey, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session, entryOrigin]);
     // Events selected from the frame (#1198) — the overlaps chip's pair, the
     // inspector's banner, a duplicate the inspector made (#1194): on the row
     // given, else the row that draws the first, which the controller brings
@@ -2068,7 +2077,7 @@ export function usePlanCanvas({
     // by its title.
     const rowOfIssue = useCallback(
         (issue: EditIssue) => sourceRows.find((r) => entryOf(r.id) === issue.entry), [sourceRows]);
-    const where = useCallback((issue: EditIssue) => rowOfIssue(issue)?.gutter.label ?? issue.entry, [rowOfIssue]);
+    const where = useCallback((issue: EditIssue) => rowOfIssue(issue)?.gutter.label ?? rowKeyText(issue.entry), [rowOfIssue, rowKeyText]);
     // The rows an issue's click looks for its entry among: this render's, read as it is clicked.
     const rowOfIssueNow = useRef(rowOfIssue);
     rowOfIssueNow.current = rowOfIssue;
@@ -2147,7 +2156,8 @@ export function usePlanCanvas({
     // a window landing makes the banners no new props.
     const readEvent = eventEditing.read;
     const heldEvent = eventEditing.heldEvent;
-    const naming = useMemo(() => ({ read: readEvent, heldEvent }), [readEvent, heldEvent]);
+    const drawnKey = eventEditing.drawnKey;
+    const naming = useMemo(() => ({ read: readEvent, heldEvent, drawnKey }), [readEvent, heldEvent, drawnKey]);
     const sessions = useMemo((): readonly PlanSessionBanner[] => {
         const actOn = (key: string) => (action: HistoryAction) => history.actOn(key, action);
         const out: PlanSessionBanner[] = editing.enabled
@@ -2928,7 +2938,7 @@ export function usePlanCanvas({
             // The focused row by name — its label, or its key's words while a
             // paged row is not resident (#822: a key is an id's text).
             focusLabel={view.focus !== null
-                ? index.byKey.get(view.focus.key)?.gutter.label ?? rowKeyWords(view.focus.key)
+                ? index.byKey.get(view.focus.key)?.gutter.label ?? rowKeyWords(view.focus.key, rowKeyText)
                 : undefined}
             linkCounts={linkCounts} />
     );

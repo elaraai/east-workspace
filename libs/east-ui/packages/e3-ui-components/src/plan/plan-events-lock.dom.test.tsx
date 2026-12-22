@@ -10,13 +10,14 @@
  * Delete, a bulk Delete — each saying why. It says which source it came from by
  * its tag on its bar and in the inspector, and one the app's own rule locks has
  * none; the inspector draws no padlock for either (east-workspace#2079). A drag
- * or a Delete of one is refused at its bar.
+ * or a Delete of one is refused at its bar. A copy the app would key as another
+ * event is refused by that one's key inside its source, never as East prints it.
  */
 
 import { describe, expect, test } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { East, some } from "@elaraai/east";
+import { East, SetType, some, variant } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { layOut } from "@elaraai/east-ui-components/testing";
@@ -30,8 +31,12 @@ const h = e3Harness({ "plan/events-lock": { lockFeed, lockJobs, lockPresses } },
 /** What the app's own rule says of the jobs it locks. */
 const APP_REASON = "Signed off";
 
-/** The jobs' Plan, read whole or a window at a time; `appLocked`, the app's own rule locks every job too. */
-const surface = (windowed: boolean, appLocked = false): Example => ({
+const JobKey = lockJobs.type.key;
+/** An app's rule that keys every new job as the one of one's own is keyed already. */
+const ontoOwn = East.function([SetType(JobKey)], JobKey, (_$, _taken) => variant("own", "O1"));
+
+/** The jobs' Plan, read whole or a window at a time; `appLocked`, the app's own rule locks every job too; `keyed`, it keys every new one as {@link ontoOwn} does. */
+const surface = (windowed: boolean, appLocked = false, keyed = false): Example => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const jobs = $.let(Record.bind(lockJobs));
         const presses = $.let(Data.bind(lockPresses));
@@ -46,6 +51,7 @@ const surface = (windowed: boolean, appLocked = false): Example => ({
                 name: "Job", icon: "gears", fields: { note: Schedule.field.text({ label: "Note" }) }, title: "title", start: "start", end: "end", resource: { field: "press", of: "presses" },
                 ...(windowed ? { entries: Data.bindPaged(lockJobs) } : {}),
                 ...(appLocked ? { locked: () => some(APP_REASON) } : {}),
+                ...(keyed ? { newKey: ontoOwn } : {}),
             }) },
         });
     }))),
@@ -159,5 +165,17 @@ describe("a Plan's events of a source loads write", () => {
         await act(async () => { fireEvent.keyDown(event(c, "own"), { key: "Delete" }); });
         await settle();
         expect([event(c, "own"), refusedAt(event(c, "loaded"))]).toEqual([undefined, undefined]);
+    });
+
+    test("a copy the app's rule keys as one of one's own is refused by that one's key inside its source", async () => {
+        const { container: c } = await h.mount(surface(false, false, true), { storageKey: "plan-events-lock-taken" });
+        await settle();
+        await select(c, "own");
+        const duplicate = slot(c, "end").querySelector<HTMLButtonElement>('[data-inspector-action="duplicate"]')!;
+        expect(duplicate.disabled).toBe(true);
+        const trigger = duplicate.closest<HTMLElement>("[data-inspector-disabled]")!;
+        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+        fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+        await waitFor(() => expect(document.querySelector('[data-inspector-tip="duplicate"]')?.textContent).toBe('Another job is keyed "O1" already'));
     });
 });

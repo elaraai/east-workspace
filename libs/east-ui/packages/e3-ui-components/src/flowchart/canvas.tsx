@@ -82,7 +82,9 @@
  * - **A row a load wrote** (east-workspace#2079) says which source it came
  *   from, by its tag, at rest: a state in its card's top right corner, after its
  *   key or its name, a lane after its header, where one of its own has its × —
- *   each only where its own words leave the tag room (`tag-fit.ts`). A drag of a
+ *   each only where its own words leave the tag room (`tag-fit.ts`). A state
+ *   prints its key in words on one line, a composite record's inside its source,
+ *   which the tag names (`KindKeys.drawnOfText`). A drag of a
  *   state only its lock keeps from one says why at its card. A transition's
  *   caption is as wide as its words, so a loaded one has no tag, nor has a
  *   decision's diamond: each says it in its Details.
@@ -659,6 +661,9 @@ export function FlowchartCanvasView({
     // The tag lists' words, measured out of sight in the slots a card draws them with, before the layout places it.
     const probeTexts = useMemo(() => probeTextsOf(details.states, words), [details.states, words]);
     const { measure, probe } = useFlowchartTextMeasure(styles, probeTexts);
+    // Each state's key as its card prints it, read back once a model.
+    const codes = useMemo(() => new Map(model.nodes.map(({ key }) => [key, model.keys.states.drawnOfText(key)] as const)), [model]);
+    const codeOf = (key: string): string => codes.get(key) ?? key;
     const cardsByKey = useMemo(() => {
         const kind = details.states;
         if (kind === undefined || !kind.onCanvas) return undefined;
@@ -1405,7 +1410,7 @@ export function FlowchartCanvasView({
                                 const card = cardsByKey?.get(rect.key);
                                 // Its source's tag, if a load wrote it, on the line whose words leave it room (`tag-fit.ts`).
                                 const says: TaggedCard = {
-                                    key: rect.key, label: nm.label, members: nm.members === undefined ? undefined : words.number(nm.members),
+                                    key: codeOf(rect.key), label: nm.label, members: nm.members === undefined ? undefined : words.number(nm.members),
                                     inPlace: live && nm.inPlaceKeys.length > 0 ? words.number(nm.inPlaceKeys.length) : undefined,
                                 };
                                 const tagLine = lockedRow?.origin === undefined ? undefined : card === undefined ? tagLineOf(says) : titleHoldsTag(says) ? "key" as const : undefined;
@@ -1470,12 +1475,12 @@ export function FlowchartCanvasView({
                                     >
                                         {card !== undefined && details.states !== undefined ? (
                                             <FlowchartCardContent styles={styles} kind={details.states} card={card} words={words}
-                                                name={nm.label ?? rect.key} code={nm.label === undefined ? undefined : rect.key}
+                                                name={nm.label ?? codeOf(rect.key)} code={nm.label === undefined ? undefined : codeOf(rect.key)}
                                                 badges={<>{members}{inPlace}{tag}</>} />
                                         ) : (
                                             <>
                                                 <Box css={styles.nodeCode}>
-                                                    {rect.key}
+                                                    <Box as="span" css={styles.nodeKey} data-flowchart-code="">{codeOf(rect.key)}</Box>
                                                     {members}
                                                     {inPlace}
                                                     {tagLine === "key" && tag}
@@ -1815,7 +1820,7 @@ export function FlowchartCanvasView({
                                                 onKeyDown={keys}
                                             />
                                         ) : (
-                                            <Box css={styles.nodeCode} data-flowchart-key="">{stateEditor.key}</Box>
+                                            <Box css={styles.nodeCode} data-flowchart-key=""><Box as="span" css={styles.nodeKey}>{codeOf(stateEditor.key)}</Box></Box>
                                         )}
                                         <input
                                             autoFocus={stateEditor.mode === "edit" || !typesKey}
@@ -1836,7 +1841,7 @@ export function FlowchartCanvasView({
                                 if (!nm) return null;
                                 return (
                                     <Box css={styles.moveClone} style={{ left: moveDrag.x + 10, top: moveDrag.y + 10 }}>
-                                        <Box css={styles.nodeCode}>{moveDrag.key}</Box>
+                                        <Box css={styles.nodeCode}><Box as="span" css={styles.nodeKey}>{codeOf(moveDrag.key)}</Box></Box>
                                         {nm.label !== undefined && <Box css={styles.nodeLabel}>{nm.label}</Box>}
                                     </Box>
                                 );

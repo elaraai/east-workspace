@@ -313,11 +313,11 @@ function refusal(args: RosterLanding, diff: OptimiseDiff): string | undefined {
         // External composite source key: refuse any add, change, or remove unconditionally.
         if (editing.schedule.externalLock(dutySlot, id) !== undefined) {
             const named = was ?? now;
-            return optimiseMessages.refusedLocked({ row: named !== undefined ? rosterDutyName(value, format, named) : id });
+            return optimiseMessages.refusedLocked({ row: named !== undefined ? rosterDutyName(value, format, named) : editing.schedule.drawnKey(dutySlot, id) });
         }
         // Locked existing duty (user `locked` rule or external source): refuse change or removal fail-closed.
         if ("previous" in op && editing.schedule.locked(dutySlot, id, domain.encodeRow(op.previous)) !== undefined) {
-            return optimiseMessages.refusedLocked({ row: was !== undefined ? rosterDutyName(value, format, was) : id });
+            return optimiseMessages.refusedLocked({ row: was !== undefined ? rosterDutyName(value, format, was) : editing.schedule.drawnKey(dutySlot, id) });
         }
         // Outside the period it was asked of: where the duty stood, or where the answer puts it — by its times, or by
         // the week the Roster places it in, beyond the period's, which are all a run that does not take the edges holds:

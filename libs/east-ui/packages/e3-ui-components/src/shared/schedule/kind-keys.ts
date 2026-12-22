@@ -24,7 +24,8 @@
  * A row a builder draws by its key prints it in words, never as East's text
  * ({@link KindKeys.drawnOfText}). A composite record's key names its source as
  * well, which the row's tag says (`../source-tag.tsx`), so its row prints the
- * key inside its source alone ({@link kindKeysOf}, east-workspace#2079).
+ * key inside its source alone ({@link kindKeysOf}, east-workspace#2079). So does
+ * everything a builder says of a row by its key: a caption, a banner, a refusal.
  *
  * @packageDocumentation
  */
@@ -207,6 +208,23 @@ export function kindKeysOf(kind: KeyedKind): KindKeys {
 
 /** A record keyed by String's keys: every builder's but the Flowchart's and the Schematic's. */
 export const STRING_KEYS: KindKeys = kindKeys(toEastTypeValue(StringType));
+
+/** An event kind, or a record edited beside one, as its wire carries it: its key type on its editing, `none` where nothing names one. */
+export interface EditedKind extends Omit<KeyedKind, "keyType"> {
+    /** Its editing. */
+    readonly editing: { readonly keyType: option<EastTypeValue> };
+}
+
+/**
+ * An event kind's keys as its rows draw them: {@link kindKeysOf} its record's key type, and {@link STRING_KEYS} where its
+ * wire names none.
+ *
+ * @param kind - The kind
+ * @returns Its keys, the same object for the same key type
+ */
+export function editedKeysOf({ editing: { keyType }, externalSources, solutionSource }: EditedKind): KindKeys {
+    return keyType.type === "some" ? kindKeysOf({ keyType: keyType.value, externalSources, solutionSource }) : STRING_KEYS;
+}
 
 /**
  * A row's key field as an inspector shows it, under `key` (#1549): the form's

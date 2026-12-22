@@ -74,7 +74,10 @@ export type FlowchartDropPlaceWord =
     | { readonly place: "before"; readonly lane: string }
     | { readonly place: "end" };
 
-/** What a dropped card sets its fields on, as its words name it: a state by its key, a transition by its ends, a lane by its name, a decision by its label. */
+/**
+ * What a dropped card sets its fields on, as its words name it: a state by its key, a transition by its ends, a lane by its
+ * name, a decision by its label — each key as its row draws it.
+ */
 export type FlowchartDropWhatWord =
     | { readonly what: "state"; readonly key: string }
     | { readonly what: "transition"; readonly from: string; readonly to: string }

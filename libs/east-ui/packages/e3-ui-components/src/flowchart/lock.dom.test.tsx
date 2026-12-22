@@ -13,7 +13,9 @@
  * source's tag, on a state's card, on one drawing its details and at a lane's
  * head, and none on a row the app's own rule locks; and a drag or a Delete of
  * one says why where it was tried, the keyboard left where it was. Read only,
- * a loaded row says which source it came from still, and refuses nothing.
+ * a loaded row says which source it came from still, and refuses nothing. And
+ * the inspector and the footer name a row by its key inside its source, as its
+ * card does, two that read the same told apart where one is chosen.
  */
 
 import { afterEach, describe, expect, test } from "vitest";
@@ -40,14 +42,14 @@ const Edges = DictType(StringType, Edge);
 const CodedEdge = StructType({ from: StringType, to: StringType });
 const CodedEdges = DictType(StringType, CodedEdge);
 
-const stateFeed = e3.input("flow_lock_states_feed", States, variant("value", new Map([["L", { code: "L", label: "Loaded step" }]])));
+const stateFeed = e3.input("flow_lock_states_feed", States, variant("value", new Map([["done", { code: "L", label: "Loaded step" }]])));
 const laneFeed = e3.input("flow_lock_lanes_feed", Lanes, variant("value", new Map([["L", { label: "Feed" }]])));
 const edgeFeed = e3.input("flow_lock_edges_feed", Edges, variant("value", new Map()));
 const codedFeed = e3.input("flow_lock_coded_feed", CodedEdges, variant("value", new Map([["E1", { from: "s1", to: "s2" }]])));
 
 const states = e3.recordComposite("flow_lock_states", State, {
     sources: (source) => ({ erp: source.loadDiff(StringType, stateFeed, East.function([States], States, (_$, rows) => rows)), own: source.mutations(StringType) }),
-    initial: { own: new Map([["O", { code: "O", label: "Own step" }]]) },
+    initial: { own: new Map([["check", { code: "O", label: "Own step" }]]) },
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 const edges = e3.recordComposite("flow_lock_edges", Edge, {
@@ -60,13 +62,29 @@ const lanes = e3.recordComposite("flow_lock_lanes", Lane, {
     initial: { own: new Map([["O", { label: "Mine" }]]) },
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
+/** Transitions a load writes: one between the two states, and one to a state there is none of. */
+const joinedFeed = e3.input("flow_lock_joined_feed", Edges, variant("value", new Map<string, ValueTypeOf<typeof Edge>>([
+    ["J1", { from: variant("erp", "done"), to: variant("own", "check") }], ["J2", { from: variant("own", "check"), to: variant("own", "gone") }],
+])));
+const joined = e3.recordComposite("flow_lock_joined", Edge, {
+    sources: (source) => ({ erp: source.loadDiff(StringType, joinedFeed, East.function([Edges], Edges, (_$, rows) => rows)), own: source.mutations(StringType) }),
+    initial: { own: new Map<string, ValueTypeOf<typeof Edge>>([["J9", { from: variant("own", "check"), to: variant("erp", "done") }]]) },
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+/** States with no label, two keyed alike in their own sources. */
+const bareFeed = e3.input("flow_lock_bare_feed", States, variant("value", new Map([["done", { code: "L", label: "" }]])));
+const bareStates = e3.recordComposite("flow_lock_bare_states", State, {
+    sources: (source) => ({ erp: source.loadDiff(StringType, bareFeed, East.function([States], States, (_$, rows) => rows)), own: source.mutations(StringType) }),
+    initial: { own: new Map([["check", { code: "O", label: "" }], ["done", { code: "D", label: "" }]]) },
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
 /** A state naming a lane there is none of, so it stands in No lane and a lane of one's own can go. */
 const lanedStates = e3.record("flow_lock_laned_states", DictType(StringType, LanedState), {
     initial: new Map<string, ValueTypeOf<typeof LanedState>>([["S", { label: "Step", lane: variant("own", "gone") }]]), mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 /** The states' evidence, which their cards draw. */
 const evidence = e3.record("flow_lock_evidence", DictType(StateKey, Evidence), {
-    initial: new SortedMap<ValueTypeOf<typeof StateKey>, ValueTypeOf<typeof Evidence>>([[variant("erp", "L"), { parcels: 12 }], [variant("own", "O"), { parcels: 7 }]], compareFor(StateKey)),
+    initial: new SortedMap<ValueTypeOf<typeof StateKey>, ValueTypeOf<typeof Evidence>>([[variant("erp", "done"), { parcels: 12 }], [variant("own", "check"), { parcels: 7 }]], compareFor(StateKey)),
 });
 /** States of one source, each keyed by its code, and transitions loads write between two of them. */
 const codedStates = e3.record("flow_lock_coded_states", States, {
@@ -79,7 +97,7 @@ const codedEdges = e3.recordComposite("flow_lock_coded_edges", CodedEdge, {
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-const h = e3Harness({ "flowchart/lock": { stateFeed, laneFeed, edgeFeed, codedFeed, states, lanes, lanedStates, evidence, edges, codedStates, codedEdges } }, { measure: false });
+const h = e3Harness({ "flowchart/lock": { stateFeed, laneFeed, edgeFeed, codedFeed, states, lanes, lanedStates, evidence, edges, codedStates, codedEdges, joinedFeed, joined, bareFeed, bareStates } }, { measure: false });
 
 const surfaceOf = (readOnly: boolean): Example => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
@@ -104,6 +122,19 @@ const coded: Example = {
         });
     }))),
 };
+
+/** States over the transitions that join them, their labels as they are or empty. */
+const joinedOf = (rows: typeof states | typeof bareStates): Example => ({
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const stateRows = $.let(Record.bind(rows));
+        const edgeRows = $.let(Record.bind(joined));
+        return Flowchart({
+            name: "lock-joined", inspector: true,
+            states: Flowchart.states(stateRows, { label: "label" }),
+            transitions: Flowchart.transitions(edgeRows, { from: "from", to: "to" }),
+        });
+    }))),
+});
 
 /** States of one source, the app's own rule locking the second and giving no reason. */
 const ruled: Example = {
@@ -237,11 +268,69 @@ describe("a Flowchart's states of a source loads write", () => {
         expect(c.querySelector('[data-slot="sourceTag"]')).toBeNull();
     });
 
+    test("a card prints its key inside its source, on one line with the tag that names it, and the rename editor as its card; the row is keyed as ever", async () => {
+        const { container: c } = await h.mount(surface, { storageKey: "flowchart-lock-code" });
+        await settle();
+        const line = (whose: Whose) => {
+            const code = stateOf(c, LABEL[whose]).querySelector("[data-flowchart-code]");
+            return [stateOf(c, LABEL[whose]).getAttribute("data-flowchart-node"), code?.textContent, code?.parentElement?.querySelector('[data-slot="sourceTag"]')?.textContent];
+        };
+        expect([line("loaded"), line("own")]).toEqual([['.erp "done"', "done", LOADED], ['.own "check"', "check", undefined]]);
+        await act(async () => { fireEvent.doubleClick(stateOf(c, LABEL.own)); });
+        expect(c.querySelector("[data-flowchart-stateeditor] [data-flowchart-key]")?.textContent).toBe("check");
+    });
+
     test("a state whose card draws its details says which source it came from beside its name, one's own nothing", async () => {
         const { container: c } = await h.mount(detailed, { storageKey: "flowchart-lock-detailed" });
         await settle();
         const tags = (whose: Whose) => [...stateOf(c, LABEL[whose]).querySelectorAll('[data-card-head] [data-slot="sourceTag"]')].map((tag) => [tag.textContent, tag.getAttribute("title")]);
         expect([stateOf(c, LABEL.loaded).hasAttribute("data-details"), tags("loaded"), tags("own")]).toEqual([true, [[LOADED, LOADED_REASON]], []]);
+        expect(stateOf(c, LABEL.loaded).querySelector("[data-card-key]")?.textContent).toBe("done");
+    });
+
+    /** What the inspector says: its head, its lines of transitions, and — its Issues shown — each issue. */
+    const inspectorOf = (c: HTMLElement) => {
+        const all = (selector: string) => [...slot(c, "end").querySelectorAll(selector)].map((el) => el.textContent);
+        return { head: all("[data-inspector-what]"), name: all("[data-inspector-name]"), links: all("[data-inspector-link] > span:first-of-type"), issues: all("[data-inspector-issue]") };
+    };
+    /** Selects a transition by its line on the canvas, as a click does. */
+    async function selectLink(c: HTMLElement, key: string) {
+        const line = [...c.querySelectorAll("[data-flowchart-link]")].find((el) => el.getAttribute("data-flowchart-link") === key)!;
+        await act(async () => { fireEvent.click(line); });
+        await settle();
+    }
+
+    test("the inspector and Issues name a state, a transition's ends and a state there is none of by their keys inside their sources", async () => {
+        const { container: c } = await h.mount(joinedOf(states), { storageKey: "flowchart-lock-joined" });
+        await settle();
+        await select(c, LABEL.own);
+        const own = inspectorOf(c);
+        expect([own.head, own.links]).toEqual([["State · check"], ["done → check", "check → gone", "check → done"]]);
+        await selectLink(c, '.erp "J1"');
+        expect([inspectorOf(c).head, inspectorOf(c).name]).toEqual([["Transition · done → check"], ["Loaded step → Own step"]]);
+        await select(c, "No state row");
+        expect([inspectorOf(c).head, inspectorOf(c).name]).toEqual([["State · gone"], ["gone"]]);
+        expect(slot(c, "end").querySelector('[data-inspector-fact="ghost"]')?.textContent).not.toContain(".own");
+        const issues = [...slot(c, "end").querySelectorAll<HTMLElement>("[role=tab]")].find((tab) => tab.textContent?.includes("Issues") === true)!;
+        await act(async () => { fireEvent.click(issues); });
+        await settle();
+        expect(inspectorOf(c).issues).toEqual(["Transition · check → gonecheck → gone names gone, and e3 holds no state of that key"]);
+        expect(c.textContent).not.toMatch(/\.(erp|own) "/);
+    });
+
+    test("states with no label are named by their keys inside their sources: in a transition's name, its refusal and its ends' choices, where two that read the same say which source each is of", async () => {
+        const { container: c } = await h.mount(joinedOf(bareStates), { storageKey: "flowchart-lock-bare" });
+        await settle();
+        await selectLink(c, '.erp "J1"');
+        expect(inspectorOf(c).name).toEqual(["done → check"]);
+        await act(async () => { fireEvent.keyDown(c.querySelector("[data-flowchart-scroll]")!, { key: "Delete" }); });
+        await settle();
+        expect(slot(c, "footer").textContent).toContain(`done → check is locked: ${LOADED_REASON}`);
+        await selectLink(c, '.own "J9"');
+        const from = slot(c, "end").querySelector<HTMLElement>("[data-scope=select][data-part=trigger]")!;
+        await act(async () => { fireEvent.click(from); });
+        const choices = document.getElementById(from.getAttribute("aria-controls")!)!.querySelectorAll("[role=option]");
+        expect([...choices].map((option) => option.textContent)).toEqual(["Erp: done", "check", "Own: done"]);
     });
 
     test("a lane loads write says which source it came from at its head, and a Delete of it why there; one's own has no tag, and goes", async () => {

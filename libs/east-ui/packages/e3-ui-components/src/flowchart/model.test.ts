@@ -23,8 +23,9 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { some } from "@elaraai/east";
-import { ALL_LANE_KEY, NO_LANE_KEY, type FlowchartModel } from "./model.js";
+import { StringType, VariantType, some, toEastTypeValue } from "@elaraai/east";
+import { kindKeysOf } from "../shared/schedule/kind-keys.js";
+import { ALL_LANE_KEY, NO_LANE_KEY, STRING_KIND_KEYS, type FlowchartModel } from "./model.js";
 import { decisionRow, laneRow, modelOf, rowsOf, stateRow, transitionRow, words } from "./rows.test-utils.js";
 
 const m = words.m;
@@ -124,6 +125,13 @@ describe("the bands (R7, D12)", () => {
         expect([model.nodesByKey.get("STR")!.lane, model.nodesByKey.get("LOOSE")!.lane]).toEqual(["gone", undefined]);
         expect(["intake", "sort", "gone"].map((key) => model.laneStates.get(key))).toEqual([1, 1, 1]);
         expect([model.counts.lanes, model.counts.states, model.standIn]).toEqual([2, 4, false]);
+    });
+
+    test("a lane with no label of a composite record is headed by its key inside its source (east-workspace#2079)", () => {
+        const LaneKey = VariantType({ erp: StringType, own: StringType });
+        const lanes = kindKeysOf({ keyType: toEastTypeValue(LaneKey), externalSources: ["erp"], solutionSource: some("own") });
+        const model = modelOf(rowsOf({ lanes: [laneRow('.erp "sort"', ""), laneRow('.own "pack"', "Packing")], keys: { ...STRING_KIND_KEYS, lanes } }));
+        expect(model.lanes.map((lane) => [lane.key, lane.label])).toEqual([['.erp "sort"', "sort"], ['.own "pack"', "Packing"]]);
     });
 
     test("every state in a lane of the flowchart's: no No lane", () => {

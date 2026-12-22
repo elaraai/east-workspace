@@ -326,12 +326,12 @@ test.describe("The Schematic's frame (#1387)", () => {
             await collapseInspector(page, root);
             await expect(root.locator("[data-card-key]").first()).toBeVisible();
             const read = await root.evaluate((el) => {
-                // Geometry: positions and sizes, and the camera's, the grid's cells', a layer's and the widest card's custom
-                // properties — the grid's rules are the recipe's, drawn from its cells and the camera (#1398), as the frame's
-                // DOM test holds them.
+                // Geometry: positions and sizes, and the camera's, the grid's cells', a layer's, the widest card's and the
+                // widest source's tag's (#2079) custom properties — the grid's rules are the recipe's, drawn from its cells
+                // and the camera (#1398), as the frame's DOM test holds them.
                 const geometry = new Set([
                     "left", "top", "width", "height", "transform",
-                    "--cam-ppu", "--cam-tx", "--cam-ty", "--schematic-grid-major", "--schematic-grid-minor", "--schematic-layer-opacity", "--schematic-card-max",
+                    "--cam-ppu", "--cam-tx", "--cam-ty", "--schematic-grid-major", "--schematic-grid-minor", "--schematic-layer-opacity", "--schematic-card-max", "--schematic-tag-max",
                 ]);
                 const styled = [...el.querySelectorAll<HTMLElement>("[data-schematic-canvas], [data-schematic-canvas] [style], [data-schematic-footer], [data-schematic-footer] [style]")];
                 return {

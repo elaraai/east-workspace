@@ -377,8 +377,8 @@ export function useGestures({
     // An item a gesture names: its reference, and its label for a refusal's words.
     const itemOf = useCallback((id: string) => {
         const ref = refById.get(id);
-        return ref === undefined ? undefined : { ref, label: labelById.get(id) ?? ref.key };
-    }, [refById, labelById]);
+        return ref === undefined ? undefined : { ref, label: labelById.get(id) ?? kinds.keyOf(ref) };
+    }, [refById, labelById, kinds]);
     /** A refusal's words. */
     const refusalWords = useCallback((refusal: EditRefusal): string => {
         switch (refusal.why) {
@@ -393,9 +393,9 @@ export function useGestures({
         if (from === undefined || to === undefined) return undefined;
         return {
             session: linkSessionRef.current, shift: cd.additive, linkKind, from, to, drawn: sessionDrawn,
-            labelOf: (ref) => labelById.get(entityId(ref)) ?? ref.key,
+            labelOf: (ref) => labelById.get(entityId(ref)) ?? kinds.keyOf(ref),
         };
-    }, [itemOf, linkKind, sessionDrawn, labelById]);
+    }, [itemOf, linkKind, sessionDrawn, labelById, kinds]);
     // Why a connect drag can't land on a target (SC9, #1401 D34): the end of its
     // kind that holds no item of the target's slot, or a target held under a
     // placeholder, its key still to be typed (#1549), else the veto's words of a

@@ -46,6 +46,7 @@ import {
     type SchedulePoint, type ScheduleRowRead,
 } from "./editing-types.js";
 import { rangeForAxis } from "./instant.js";
+import { editedKeysOf, type EditedKind } from "./kind-keys.js";
 
 // The editing's contract — what a builder hands it and what it hands back — in a module of its own (`editing-types.ts`).
 export * from "./editing-types.js";
@@ -114,6 +115,11 @@ interface KindCodecs {
 /** A deleted entry's draft, as the seams read it. */
 const MISSING = variant("missing", null);
 /** Where an event stands in its record: in key order. */
+/** Why a part's row is refused its key, a key taken said as the part's rows draw it. */
+function refusedKey(part: EditedKind, why: { readonly taken: string } | { readonly failed: unknown }): ScheduleKeyRefusal["why"] {
+    return "taken" in why ? { taken: why.taken, drawn: editedKeysOf(part).drawnOfText(why.taken) } : why;
+}
+
 const KEY_ORDER = some(variant("keyOrder", null));
 /** An entry the gesture deletes. */
 const DELETED: EntryVersion<ScheduleEntryRef> = { draft: undefined, wire: undefined, place: none };
@@ -350,7 +356,7 @@ export function useScheduleEditing<I extends Item = Item>({
                 : innerRule;
         const rule: EntryKeys | undefined = kind.rowKey.type === "some" ? randomKeys() : kind.newKey.type === "some" ? givenKeys(kind.newKey.value, (why) => {
             if ("failed" in why) console.error(`[Schedule] ${kind.name}'s newKey failed: nothing was added:`, why.failed);
-            keyRefusedRef.current = { kind: kind.key, name: kind.name, id: "", why };
+            keyRefusedRef.current = { kind: kind.key, name: kind.name, id: "", why: refusedKey(kind, why) };
         }) : defaultRule;
         const once = rule === undefined || kind.rekeys ? rule : onceKeys(rule);
         // Read a window at a time, its session knows none of its record's keys but those it has met: each key is made
@@ -866,7 +872,7 @@ export function useScheduleEditing<I extends Item = Item>({
                 });
                 if ("refused" in settled) {
                     if ("failed" in settled.refused.why) console.error(`[Schedule] ${part.name}'s key could not be built from a row:`, settled.refused.why.failed);
-                    keyRefusedRef.current = { kind: part.key, name: part.name, ...settled.refused };
+                    keyRefusedRef.current = { kind: part.key, name: part.name, id: settled.refused.id, why: refusedKey(part, settled.refused.why) };
                     return undefined;
                 }
                 if (settled.all.size === 0) continue;
@@ -1014,6 +1020,10 @@ export function useScheduleEditing<I extends Item = Item>({
             const row = heldNow(kind, id);
             return row === undefined ? undefined : eventOfRow(kind, id, row);
         },
+        drawnKey(kind: string, id: string): string {
+            const i = indexOf(kind);
+            return i < 0 ? id : editedKeysOf(parts[i]!).drawnOfText(id);
+        },
         eventOf(kind: string, id: string, row: unknown): ScheduleRead<I> | undefined {
             return eventOfRow(kind, id, row);
         },
@@ -1150,6 +1160,7 @@ export function useScheduleEditing<I extends Item = Item>({
     const held = useCallback((kind: string, id: string) => latest.current.held(kind, id), []);
     const movedFrom = useCallback((kind: string) => latest.current.movedFrom(kind), []);
     const heldEvent = useCallback((kind: string, id: string) => latest.current.heldEvent(kind, id), []);
+    const drawnKey = useCallback((kind: string, id: string) => latest.current.drawnKey(kind, id), []);
     const eventOf = useCallback((kind: string, id: string, row: unknown) => latest.current.eventOf(kind, id, row), []);
     const read = useCallback((kind: string, id: string) => latest.current.read(kind, id), []);
     const row = useCallback((kind: string, id: string) => latest.current.row(kind, id), []);
@@ -1168,8 +1179,8 @@ export function useScheduleEditing<I extends Item = Item>({
 
     return useMemo(() => ({
         history, sessions, drafts: drafts.drafts, draftsVersion: drafts.version, landed, renumbered, version: effectiveVersion, lastKeys,
-        shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
+        shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, drawnKey, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
         point, since,
-    }), [history, sessions, drafts, landed, renumbered, effectiveVersion, lastKeys, shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read,
+    }), [history, sessions, drafts, landed, renumbered, effectiveVersion, lastKeys, shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, drawnKey, eventOf, read,
         row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under, point, since]);
 }

@@ -12,9 +12,9 @@
  * out one of them.
  *
  * - **A state's card** (116 wide): at the end of its key's line, after its ×n
- *   and its ↻ n; where the key leaves no room there — a composite record's
- *   key names its source as well, `.erp "DSP"` — at the end of its label's,
- *   with no edge, as that line is 11 tall; else nowhere.
+ *   and its ↻ n; where a long key leaves no room there, at the end of its
+ *   label's, with no edge, as that line is 11 tall; else nowhere. The key is
+ *   reckoned as the card prints it, a composite record's inside its source.
  * - **A card with details** (272 wide): at the end of its name's line, or
  *   nowhere.
  * - **A lane**: after its header, where a lane of one's own has its ×, as far
@@ -48,7 +48,7 @@ const BADGE_PAD_W = 8, CHIP_PAD_W = 8, IN_PLACE_W = 14;
 
 /** What a state's card says of itself. */
 export interface TaggedCard {
-    /** Its key. */
+    /** Its key, as its card prints it (`KindKeys.drawnOfText`). */
     readonly key: string;
     /** Its label; `undefined` for none. */
     readonly label: string | undefined;

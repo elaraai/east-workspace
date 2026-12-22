@@ -188,7 +188,7 @@ import { NO_BREACHES, SchematicBoundsReader } from "./bounds.js";
 import {
     SchematicCanvas, type SchematicCanvasEditing, type SchematicCanvasFailure, type SchematicCanvasFit, type SchematicCanvasHandle, type SchematicCanvasNarrowing,
 } from "./canvas/view.js";
-import { entityId, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
+import { entityId, keyWordsOf, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type ItemRoles, type SchematicRef } from "./canvas/drawn.js";
 import { layerState } from "./canvas/layers.js";
 import { NO_LOADED_ROWS, NO_LOCKED_ROWS } from "./canvas/selection.js";
 import type { SchematicStanding } from "./canvas/use-canvas-selection.js";
@@ -723,6 +723,8 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     // row's Details as an issue's line in Issues asks it, takes the keyboard there, the inspector opened where it is
     // collapsed (`../shared/schedule/field-ask.tsx`) — a conflict's Go to, which names its path, asks none.
     const sessions = editing.schedule.sessions;
+    // An entity's key in words: what one with no other name is called (east-workspace#2079).
+    const keyOf = useMemo(() => keyWordsOf([...value.items, ...value.zones, ...value.links, ...value.nets]), [value.items, value.zones, value.links, value.nets]);
     const { asks: fieldAsks, request: askField } = useFieldAsks();
     const onIssue = useCallback((issue: EditIssue, at?: PatchPath, popover?: DOMRectReadOnly) => {
         const key = history.sourceOf(issue);
@@ -737,8 +739,8 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     const where = useCallback((issue: EditIssue) => {
         const key = history.sourceOf(issue);
         const part = key === undefined ? undefined : sessions.find((held) => stringEqual(held.key, key));
-        return (part === undefined ? undefined : namesNow.current.get(entityId({ kind: recordSlot(part.kind), key: issue.entry }))) ?? issue.entry;
-    }, [history, sessions]);
+        return part === undefined ? issue.entry : nameOfEntity(namesNow.current, entityId({ kind: recordSlot(part.kind), key: issue.entry }), keyOf);
+    }, [history, sessions, keyOf]);
     // A conflict's value as Details writes it: an item's box — its x, its y, its width or its height — to the centimetre,
     // in the drawing's unit.
     const unit = getSomeorUndefined(value.scaleUnit);
@@ -938,7 +940,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     // Each entity's one name, wherever the Schematic says it — a drop's words, the inspector's head and rail, an issue's row
     // and a session's banners: an item's or a zone's label, a link's ends, a net's label or its ends; never a minted key. An
     // unsaved change the drawing leaves out is named so too, as its draft has it.
-    const names = useMemo(() => entityNames(withWaiting(inspectorDrawn, waiting), words), [inspectorDrawn, waiting, words]);
+    const names = useMemo(() => entityNames(withWaiting(inspectorDrawn, waiting), words, keyOf), [inspectorDrawn, waiting, words, keyOf]);
     namesNow.current = names;
     // Each kind's name, by its slot: what a refusal, a banner and the footer's line name it by.
     const kindName = useMemo(() => new Map([...value.items, ...value.zones, ...value.links, ...value.nets].map((kind) => [kind.key, kind.name] as const)),
@@ -952,7 +954,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     // words handed back, which Details says under the field an edit of it was made in too.
     const keyRefused = useCallback((refusal: SchematicKeyRefusal): string => {
         const named = (slot: string) => (kindName.get(slot) ?? slot).toLocaleLowerCase(words.locale);
-        const nameOf = (ref: SchematicRef) => namesNow.current.get(entityId(ref)) ?? ref.key;
+        const nameOf = (ref: SchematicRef) => nameOfEntity(namesNow.current, entityId(ref), keyOf);
         const said = ((): string => {
             switch (refusal.refusal) {
                 case "untyped": return words.m.keyRefused({ refusal: "untyped", kind: named(refusal.kind), type: refusal.type });
@@ -964,7 +966,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         })();
         setRefusal(said);
         return said;
-    }, [kindName, words]);
+    }, [kindName, words, keyOf]);
     // Why the Schematic may not hold every row of a link or net kind (#1580): its source holds only some (`sourceUnheld`:
     // its page's scope, #1621, or the rail's filters, which under `narrowed="dim"` leave none out), or its read hasn't
     // landed, or failed.
@@ -1213,7 +1215,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
         <>
             {sessions.map((part) => (
                 <SessionBanners key={part.key} session={part.session} words={editingWords} name={sessionName(part.kind)}
-                    where={(issue) => names.get(entityId({ kind: recordSlot(part.kind), key: issue.entry })) ?? issue.entry}
+                    where={(issue) => nameOfEntity(names, entityId({ kind: recordSlot(part.kind), key: issue.entry }), keyOf)}
                     onAction={(action) => history.actOn(part.key, action)} />
             ))}
             {followedFailures.map((source) => (
@@ -1274,16 +1276,17 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     // each wears the conflicts' warn ring, stored or changed, and a stored one's breach warns in Issues, after what blocks.
     const [breaches, setBreaches] = useState<SchematicBreaches>(NO_BREACHES);
     const bounded = useMemo(() => new Set(breaches.keys()), [breaches]);
+    const nameOf = useCallback((id: string) => nameOfEntity(names, id, keyOf), [names, keyOf]);
     const issues = useMemo(() => [
-        ...sessionIssues(sessions, kindName, (id) => names.get(id)),
-        ...boundsIssues(breaches, kindName, (id) => nameOfEntity(names, id)),
+        ...sessionIssues(sessions, kindName, nameOf),
+        ...boundsIssues(breaches, kindName, nameOf),
         ...drawingIssues({
-            drawn: withWaiting(drawing, waiting), extent: value.extent, names: kindName, nameOf: (id) => nameOfEntity(names, id), layers: layerValues,
+            drawn: withWaiting(drawing, waiting), extent: value.extent, names: kindName, nameOf, keyOf, layers: layerValues,
             colours: THEME_COLOURS, holds: (ref) => (!itemSlots.has(ref.kind) ? false : wholeItems.has(ref.kind) ? heldItems.has(entityId(ref)) : undefined),
         }),
         // A session's readiness and its Save's issues move with the history's version.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [sessions, historyVersion, kindName, names, breaches, drawing, waiting, value.extent, layerValues, itemSlots, wholeItems, heldItems]);
+    ], [sessions, historyVersion, kindName, nameOf, keyOf, breaches, drawing, waiting, value.extent, layerValues, itemSlots, wholeItems, heldItems]);
     // Each unsaved change the drawing leaves out, its reference by its id: an issue of one says which of the rail's choices
     // hide it. Go to issue on one is the frame's hidden pick, as Find's is: those choices cleared, it flies to where its
     // draft stands, and selects it once the narrowing they leave draws it.
@@ -1309,7 +1312,7 @@ function SchematicFrame({ value, data, readAgain, storageKey, viewport, followed
     const selectEntity = useCallback((entity: string) => canvasRef.current?.select(entity), []);
     const refuseAt = useCallback((entity: string, said: string) => refuseRow(mainRef.current, ["data-card-key"], entity, said), []);
     const end = schematicInspectorPane({
-        value, inspected, rows: inspectedRows, drawn: inspectorDrawn, names, listed, editing: inspectorEditing, counts, records, issues, unchecked,
+        value, inspected, rows: inspectedRows, drawn: inspectorDrawn, names, keyOf, listed, editing: inspectorEditing, counts, records, issues, unchecked,
         waiting: waitingRefs, picks, goToWaiting, ask: askField, zoneAt, reveal: revealEntity, refuse: setRefusal, refuseAt, keyRefused, select: selectEntity,
         tab: inspectorTab.tab, onTab: onInspectorTab, storageKey: keys.frame, words,
         narrow, veto, linkKind: connectKind, onLinkKind: pickConnectKind, connectValues, place, locked: lockedOf, sourceLocked,

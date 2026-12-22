@@ -34,6 +34,7 @@ import { LoadingFailedLine, PlaceholderShape, VirtualRows, formatDatePattern, us
 import type { PeriodRead } from "../shared/loading.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
+import { editedKeysOf } from "../shared/schedule/kind-keys.js";
 import { remainderOf, splitOf } from "./actions.js";
 import { useBinFocusTarget } from "./bin-focus.js";
 import { arrivalChoices, type ChoiceWords } from "./choices.js";
@@ -138,9 +139,10 @@ export function AllocationCards(props: CardsProps) {
         const lane = (key: string) => value.lanes.find(l => l.key === key)?.label ?? key;
         return {
             choice: { quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, nouns },
-            inspector: { nouns, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, load: (fill, row) => board.load(fill, row, unit) },
+            inspector: { nouns, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, load: (fill, row) => board.load(fill, row, unit),
+                key: editedKeysOf(value.bin.kind).drawnOfText },
         };
-    }, [value.lanes, unit, nouns]);
+    }, [value.lanes, value.bin.kind, unit, nouns]);
     return props.layout === "timeline" ? <ResourceCards props={props} words={words} /> : <RowCards props={props} words={words} />;
 }
 

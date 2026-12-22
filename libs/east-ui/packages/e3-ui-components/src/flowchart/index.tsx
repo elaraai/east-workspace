@@ -116,7 +116,7 @@ import {
 } from "./issues.js";
 import { useFlowchartLibrary } from "./library.js";
 import { DEFAULT_FLOWCHART_NOUNS, flowchartMessagesOf, type FlowchartNouns, type FlowchartRefusalWord, type FlowchartWords } from "./messages.js";
-import { buildModel, flowchartKindKeys, type FlowchartValue } from "./model.js";
+import { buildModel, endsLabel, flowchartKindKeys, rowLabel, type FlowchartValue } from "./model.js";
 import { useViewerOrientation } from "./orientation.js";
 import { FLOWCHART_SORTS, FlowchartDataReader, INITIAL_FLOWCHART_DATA, SOURCE_SORTS, type FlowchartData, type FlowchartSort } from "./read.js";
 import { selectionEqual, selectionHeld, selectedStates, type FlowchartSelection } from "./selection.js";
@@ -264,8 +264,8 @@ interface FlowchartFrameProps extends FlowchartFollowsProps {
 /**
  * A refusal in the footer's words (#1549): the row holding the key a row
  * builds, or the row whose key would move (#1580), named as the canvas names it
- * — a transition by its ends' states, a state by its label, else its key, a
- * lane by its label.
+ * — a transition by its ends' states, a state, a lane and a decision by its
+ * label, else its key as its row draws it.
  *
  * @param refusal - Why the gesture records nothing
  * @param holding - What the Flowchart holds: the row named, among those drawn, hidden and waiting
@@ -276,14 +276,15 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
     const { model, rows } = holding;
     const key = refusal.key;
     const waiting = holding.waiting.find((row) => row.sort === refusal.sort && stringEqual(row.key, key));
-    const stateName = (state: string): string => model.nodesByKey.get(state)?.label ?? state;
-    const labelled = (label: string | undefined): string => (label === undefined || label.length === 0 ? key : label);
+    const stateName = (state: string): string => rowLabel(model, "states", state);
+    const drawnKey = model.keys[refusal.sort].drawnOfText(key);
+    const labelled = (label: string | undefined): string => (label === undefined || label.length === 0 ? drawnKey : label);
     const nameOf = (): string => {
         switch (refusal.sort) {
             case "states": return labelled(rows.states.find((row) => stringEqual(row.key, key))?.roles.label ?? (waiting?.sort === "states" ? waiting.roles.label : undefined));
             case "lanes": return labelled(model.lanes.find((lane) => lane.band === "lane" && stringEqual(lane.key, key))?.label ?? (waiting?.sort === "lanes" ? waiting.roles.label : undefined));
-            case "decisions": return model.triggers.get(key)?.label ?? key;
-            case "transitions": return key;
+            case "decisions": return rowLabel(model, "decisions", key);
+            case "transitions": return drawnKey;
         }
     };
     if (refusal.refusal === "unheld") return { refusal: "unheld", name: nameOf(), by: refusal.by, why: refusal.why };
@@ -291,7 +292,7 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
         if (refusal.sort === "transitions") {
             const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
                 ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
-            const name = roles === undefined ? key : `${stateName(roles.from)} → ${stateName(roles.to)}`;
+            const name = roles === undefined ? drawnKey : `${stateName(roles.from)} → ${stateName(roles.to)}`;
             return { refusal: "locked", sort: "transitions", name, reason: refusal.reason };
         }
         return { refusal: "locked", sort: refusal.sort, name: nameOf(), reason: refusal.reason };
@@ -299,7 +300,7 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
     if (refusal.sort !== "transitions") return { refusal: "taken", sort: refusal.sort, name: nameOf() };
     const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
         ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
-    return roles === undefined ? { refusal: "taken", sort: "transitions", name: key }
+    return roles === undefined ? { refusal: "taken", sort: "transitions", name: drawnKey }
         : { refusal: "taken", sort: "transitions", from: stateName(roles.from), to: stateName(roles.to) };
 }
 
@@ -652,16 +653,19 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     const find = useMemo(() => (finder === undefined ? undefined : pick.search(finder)), [finder, pick]);
 
     // ── The history item, and a conflict's Go to ───────────────────────
-    // A row named as the canvas names it: a state by its key, a transition by its ends, a lane and a decision by their labels.
+    // A row named as the canvas names it: a state by its key, a transition by its ends, a lane and a decision by their
+    // labels — a key as its row draws it.
     const rowName = useCallback((kind: string, key: string): string => {
-        switch (sortOf(kind)) {
+        const sort = sortOf(kind);
+        switch (sort) {
             case "transitions": {
                 const roles = drafted.rows.transitions.find((row) => stringEqual(row.key, key))?.roles;
-                return roles === undefined ? key : `${roles.from} → ${roles.to}`;
+                return roles === undefined ? model.keys.transitions.drawnOfText(key) : endsLabel(model.keys, roles);
             }
-            case "lanes": return model.lanes.find((lane) => stringEqual(lane.key, key))?.label ?? key;
-            case "decisions": return model.triggers.get(key)?.label ?? key;
-            default: return key;
+            case "lanes":
+            case "decisions": return rowLabel(model, sort, key);
+            case "states": return model.keys.states.drawnOfText(key);
+            case undefined: return key;
         }
     }, [drafted.rows.transitions, model]);
     const partOf = useCallback((issue: EditIssue) => {
@@ -683,7 +687,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return part === undefined ? issue.entry : rowName(part.kind, issue.entry);
     }, [partOf, rowName]);
     // A conflict's value as the canvas names that row — a state's lane by the lane's label, a transition's ends by their
-    // states' and its decision by the decision's — never a key (#1503).
+    // states' and its decision by the decision's (#1503).
     const transitionKind = getSomeorUndefined(value.transitions);
     const keyFields = useMemo((): FlowchartKeyFields => ({
         lane: getSomeorUndefined(value.states.laneField),

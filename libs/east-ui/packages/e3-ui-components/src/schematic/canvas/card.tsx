@@ -30,6 +30,7 @@ import { statusUnread, type DrawnItem } from "./drawn";
 import { itemTint, tintAttributes } from "./tints";
 import type { RowOrigin } from "../../shared/lock.js";
 import { SourceTag } from "../../shared/source-tag.js";
+import type { SchematicTagLine } from "./model";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 
 library.add(fas);
@@ -77,6 +78,8 @@ export interface SchematicCardProps {
      * for its tag (`model.ts`' `taggedCards`): what the tag says; `undefined` draws none.
      */
     readonly origin: RowOrigin | undefined;
+    /** The line its tag stands on: after its label, or at the end of its second line. */
+    readonly tagLine: SchematicTagLine | undefined;
     /** Its layer's opacity, where its layer dims it. */
     readonly layerOpacity: number | undefined;
     /** Its opacity while it draws as the narrowing's context (#1392); `undefined` while it draws as itself. */
@@ -96,7 +99,7 @@ export interface SchematicCardProps {
  * the canvas resolves a tap on it as it lets go.
  */
 export const SchematicCard = memo(function SchematicCard({
-    item, styles, observe, selected, conflict, bounds, locked, rowLock, origin, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
+    item, styles, observe, selected, conflict, bounds, locked, rowLock, origin, tagLine, layerOpacity, contextOpacity, desaturate, emphasis, forbidden, dropTarget,
 }: SchematicCardProps) {
     const sublabel = getSomeorUndefined(item.sublabel);
     const icon = getSomeorUndefined(item.icon);
@@ -137,7 +140,7 @@ export const SchematicCard = memo(function SchematicCard({
                     <Box as="span" css={styles.itemIcon}><FontAwesomeIcon icon={iconDef} /></Box>
                 )}
                 <Box as="span" css={styles.itemLabel} data-card-label="">{item.label}</Box>
-                <SourceTag origin={origin} says={rowLock} size="item" />
+                {tagLine === "label" && <SourceTag origin={origin} says={rowLock} size="item" />}
                 {/* Its colour: its colour token, else its tone, else its status's — its markers' on the canvas (D14, SC26);
                     its status unread, the dot's place a placeholder. */}
                 {statusUnread(item)
@@ -146,7 +149,9 @@ export const SchematicCard = memo(function SchematicCard({
             </Box>
             {pending?.sublabel === true
                 ? <Box css={styles.itemSublabel} data-pending=""><PlaceholderShape kind="text" index={shape} /></Box>
-                : sublabel !== undefined && <Box css={styles.itemSublabel}>{sublabel}</Box>}
+                : sublabel !== undefined && (tagLine === "sublabel"
+                    ? <Box css={styles.itemLine}><Box css={styles.itemSublabel}>{sublabel}</Box><SourceTag origin={origin} says={rowLock} size="bare" /></Box>
+                    : <Box css={styles.itemSublabel}>{sublabel}</Box>)}
             {pending?.meter === true ? (
                 <Box css={styles.meterTrack} data-meter="" data-pending=""><PlaceholderShape kind="fill" index={shape} /></Box>
             ) : meter !== undefined && (

@@ -175,6 +175,7 @@ export function landCalendarOptimise(value: CalendarValue, types: CalendarOptimi
         eventOf: (kind, id, row) => editing.eventOf(kind, id, row)?.item, window: request, period,
         externalLock: (kind, id) => editing.externalLock(kind, id),
         locked: (kind, id) => editing.locked(kind, id),
+        drawnKey: (kind, id) => editing.drawnKey(kind, id),
     });
     if (landed === undefined || "missing" in landed || "refused" in landed) return landed;
     const { diff, told, backlogChanged } = landed;

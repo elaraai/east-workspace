@@ -137,11 +137,13 @@ describe("declutterTiers", () => {
 
 describe("taggedCards (east-workspace#2079)", () => {
     const every = () => true;
-    /** The cards that draw their tag, of some items at a zoom. */
-    const tagged = (items: readonly ItemValue[], ppu: number, loaded: (key: string) => boolean = every, selected: ReadonlySet<string> = new Set()): string[] => {
+    /** The line each card that draws its tag draws it on, of some items at a zoom. */
+    const lines = (items: readonly ItemValue[], ppu: number, loaded: (key: string) => boolean = every, selected: ReadonlySet<string> = new Set()) => {
         const tree = buildCenterTree(items);
-        return [...taggedCards(items, tree, declutterTiers(items, tree, "card", ppu, selected), ppu, selected, loaded)].sort();
+        return taggedCards(items, tree, declutterTiers(items, tree, "card", ppu, selected), ppu, selected, loaded);
     };
+    /** The cards that draw their tag after their label. */
+    const tagged = (...args: Parameters<typeof lines>): string[] => [...lines(...args)].flatMap(([key, line]) => (line === "label" ? [key] : [])).sort();
 
     test("a card at its item's own width draws its tag once that width holds it after the label, and never a card that draws whole the less", () => {
         const rack: ItemValue = { ...item("K", 0, 0, "R109432"), width: some(1) };
@@ -169,7 +171,25 @@ describe("taggedCards (east-workspace#2079)", () => {
         expect(tagged(far, 100, (key) => key === "A")).toEqual(["A"]);
         const tree = buildCenterTree(far);
         expect([...taggedCards(far, tree, declutterTiers(far, tree, "label", 30, new Set()), 30, new Set(), every)]).toEqual([]);
-        expect(tagged([item("L", 0, 0, "A".repeat(40))], 100)).toEqual([]);
+        expect([...lines([item("L", 0, 0, "A".repeat(40))], 100)]).toEqual([]);
+    });
+
+    test("a card whose label leaves it no room draws it at the end of its second line, where that has room; else none", () => {
+        /** A rack 152 px wide at 100 px a unit, as the sources' example draws one. */
+        const rack = (label: string, sublabel: string | undefined): ItemValue =>
+            ({ ...item("K", 0, 0, label), width: some(1.52), icon: some("server"), sublabel: sublabel === undefined ? none : some(sublabel) });
+        const at = (it: ItemValue) => lines([it], 100).get("K");
+        expect(at(rack("A01", "42U · 8 kW"))).toBe("label");
+        expect(at(rack("Core switch rack", "48U · 12 kW"))).toBe("sublabel");
+        expect(at(rack("Core switch rack", "48U · 12 kW · 3 ph"))).toBeUndefined();
+        expect(at(rack("Core switch rack", undefined))).toBeUndefined();
+    });
+
+    test("a card as wide as its words never grows for a tag on its second line: it draws one there only where the widest tag fits", () => {
+        const row = (sublabel: string) => Array.from({ length: 3 }, (_, i): ItemValue => ({ ...item(`K${i}`, i * 1.7, 0, "Core switch rack"), icon: some("server"), sublabel: some(sublabel) }));
+        // The tag after the label would grow each card onto the next one.
+        expect([...lines(row("48U"), 100).values()]).toEqual(Array(3).fill("sublabel"));
+        expect([...lines(row("48U · 12 kW"), 100).values()]).toEqual([]);
     });
 });
 

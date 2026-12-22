@@ -12,14 +12,15 @@
  * under the open page moves the lock with it. Every row of a press loads write
  * says which source it came from (east-workspace#2079): its head by the
  * source's tag, on the canvas and on a phone's card, and what it draws by its
- * own.
+ * own. A press the page holds no row of is named by its key inside its source,
+ * never as East prints it.
  */
 
 import { afterEach, describe, expect, test } from "vitest";
-import { DateTimeType, DictType, East, IntegerType, SortedMap, StringType, StructType, compareFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { DateTimeType, DictType, East, IntegerType, OptionType, SortedMap, StringType, StructType, compareFor, none, variant, type ValueTypeOf } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
-import { Data, Plan, Record } from "@elaraai/e3-ui/internal";
+import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { announced, layOut } from "@elaraai/east-ui-components/testing";
 import { fireEvent } from "@testing-library/react";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
@@ -56,7 +57,14 @@ const presses = e3.recordComposite("plan_lock_presses", Press, {
     mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-const h = e3Harness({ "plan/lock": { feed, presses } }, { measure: false });
+const Errand = StructType({ title: StringType, press: presses.type.key, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
+/** One errand not scheduled yet, on a press the record holds no row of. */
+const errands = e3.record("plan_lock_errands", DictType(StringType, Errand), {
+    initial: new Map([["R1", { title: "Errand", press: variant("own", "O9"), start: none, end: none }]]),
+    mutations: (mutation) => ({ patch: mutation.patch() }),
+});
+
+const h = e3Harness({ "plan/lock": { feed, presses, errands } }, { measure: false });
 
 const SERIES = [
     Plan.series.span(Press, {
@@ -102,6 +110,20 @@ const readOnly: Example = {
         $.let(Record.bind(presses));
         const window = $.let(Data.bindPaged(presses));
         return Plan({ id: "presses", axis: Plan.axis({ window: { min: W(27), max: W(39) }, resolution: "week" }), data: window, series: [SERIES[4]!] });
+    }))),
+};
+
+/** The presses' Plan with the errands beside them, the backlog in its library. */
+const withErrands: Example = {
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const record = $.let(Record.bind(presses));
+        const jobs = $.let(Record.bind(errands));
+        return Plan({
+            id: "presses", axis: Plan.axis({ window: { min: W(27), max: W(39) }, resolution: "week" }), data: record, record,
+            series: [Plan.series.resources(Press, { key: "presses", title: "Presses", keyType: presses.type.key, label: (press) => press.label })],
+            events: { errands: Schedule.events(jobs, { name: "Errand", icon: "truck", title: "title", start: "start", end: "end", resource: { field: "press", of: "presses" } }) },
+            library: [Plan.library.backlog()],
+        });
     }))),
 };
 
@@ -228,6 +250,13 @@ describe("beside the canvas's rows", () => {
         const loaded = await notice("loaded");
         expect([loaded?.textContent, loaded?.querySelector("svg")]).toEqual([`${LOADED_REASON}It can't be moved, changed or deleted.`, null]);
         expect(await notice("own")).toBeNull();
+    });
+
+    test("an unscheduled event on a press the page holds no row of names it by its key inside its source", async () => {
+        const { container: c } = await h.mount(withErrands, { storageKey: "plan-lock-backlog" });
+        await settle();
+        const said = slot(c, "start").textContent ?? "";
+        expect([said.includes("Errand"), said.includes("O9"), said.includes('.own "O9"')], said).toEqual([true, true, false]);
     });
 
     describe("on a phone", () => {

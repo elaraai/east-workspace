@@ -316,6 +316,8 @@ export interface PlanEventDragArgs {
     linkValues: (slot: string) => Uint8Array | undefined;
     /** A resource's landing row on the canvas, where it holds it: the row a candidate names for an event that keeps its resource. */
     resource: (ref: { readonly kind: string; readonly key: string }) => PlanRowValue | undefined;
+    /** A resource's key as its row draws it (`PlanCanvasInspect.resourceKey`): what a drag names one by whose row is not at hand. */
+    resourceKey: (ref: { readonly kind: string; readonly key: string }) => string;
     /** The shared scale: a time scale beside event kinds. */
     scale: PlanScale | undefined;
     /** The canvas's words. */
@@ -529,7 +531,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
         const whereName = (target: PlanEventTarget): string => {
             const a = latest.current;
             if (target.kind === "unassigned") return a.words.m.inspectorUnassigned();
-            return a.rowOf(rowKeyOf(landingRowId(target.slot, target.path)))?.gutter.label ?? target.key;
+            return a.rowOf(rowKeyOf(landingRowId(target.slot, target.path)))?.gutter.label ?? a.resourceKey({ kind: target.slot, key: target.key });
         };
         /** Whether a kind is placed on what a row stands for. */
         const onResource = (kind: PlanEventKindValue, target: PlanEventTarget): boolean => (target.kind === "resource"
@@ -940,7 +942,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
             const key = event.type === "remove" ? getSomeorUndefined(event.value.from.event) ?? "" : "";
             return ask(`return|${library}|${key}`, () => planReturn(event, library));
         };
-        /** An event's title, as the ghost names it ({@link linkEndTitle}): its key's text for one the page does not hold. */
+        /** An event's title, as the ghost names it ({@link linkEndTitle}): its key in words for one the page does not hold. */
         const titleOf = (ref: { readonly kind: string; readonly key: string }): string => linkEndTitle(latest.current.editing, ref);
         /** An event's extent on the axis: what the row's landing band spans where a link would end at it. */
         const extentOf = (ref: { readonly kind: string; readonly key: string }): PlanSpan | undefined => {

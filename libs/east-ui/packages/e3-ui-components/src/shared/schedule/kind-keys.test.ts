@@ -15,7 +15,7 @@
 
 import { describe, expect, test } from "vitest";
 import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
-import { keyEdited, kindKeys, kindKeysOf } from "./kind-keys.js";
+import { STRING_KEYS, editedKeysOf, keyEdited, kindKeys, kindKeysOf } from "./kind-keys.js";
 
 const SpotKey = StructType({ row: IntegerType, col: IntegerType });
 const RackKey = VariantType({ wall: IntegerType, floor: StringType });
@@ -159,5 +159,8 @@ describe("kindKeys", () => {
         // Made once a key type, either way.
         expect(Object.is(kindKeysOf(composite), kindKeysOf({ ...composite }))).toBe(true);
         expect(Object.is(kindKeysOf({ ...composite, externalSources: [], solutionSource: none }), kindKeys(composite.keyType))).toBe(true);
+        // An event kind's are its record's; one whose wire names no key type keeps its rows' text.
+        expect(Object.is(editedKeysOf({ ...composite, editing: { keyType: some(composite.keyType) } }), keys)).toBe(true);
+        expect(editedKeysOf({ ...composite, editing: { keyType: none } })).toBe(STRING_KEYS);
     });
 });

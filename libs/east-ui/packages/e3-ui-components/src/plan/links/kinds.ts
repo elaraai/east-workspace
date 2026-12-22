@@ -186,19 +186,20 @@ export function kindLinkOf(kinds: readonly PlanLinkKindValue[], key: string): { 
 
 /**
  * An event a link names, as the Plan names it to a viewer — the inspector's facts, Connect to…'s choices and Connect's
- * ghost: its title as its kind reads it, its drafts in place; its key's text where the page holds no such event, or
- * its read fails.
+ * ghost: its title as its kind reads it, its drafts in place; its key as its kind's rows draw it
+ * (`ScheduleEditing.drawnKey`) where the page holds no such event, or its read
+ * fails.
  *
  * @param editing - What reads an event: the Plan's event editing
  * @param ref - The event, by its kind's slot and its key's text
  * @returns Its name
  */
-export function linkEndTitle(editing: Pick<PlanEventEditing, "read">, ref: PlanLinkEnd): string {
+export function linkEndTitle(editing: Pick<PlanEventEditing, "read" | "drawnKey">, ref: PlanLinkEnd): string {
     try {
-        return editing.read(ref.kind, ref.key)?.item.title ?? ref.key;
+        return editing.read(ref.kind, ref.key)?.item.title ?? editing.drawnKey(ref.kind, ref.key);
     } catch (err) {
         console.error(`[Plan] ${ref.kind}'s read of ${ref.key} failed; a link names it by its key:`, err);
-        return ref.key;
+        return editing.drawnKey(ref.kind, ref.key);
     }
 }
 

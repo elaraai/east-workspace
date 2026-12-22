@@ -16,11 +16,15 @@ const card = (key: string, over: Partial<TaggedCard> = {}): TaggedCard => ({ key
 
 describe("a state's card of 116", () => {
     test("holds its tag on its key's line, else on its label's, else nowhere", () => {
-        expect(tagLineOf(card('.erp "L"', { label: "Loaded step" }))).toBe("key");
-        // The key fills its line: the label's, while it is short.
-        expect(tagLineOf(card('.erp "DSP"', { label: "Dispatch" }))).toBe("label");
-        expect(tagLineOf(card('.erp "DSP"', { label: "Ready for dispatch" }))).toBeUndefined();
-        expect(tagLineOf(card('.erp "DSP"'))).toBeUndefined();
+        // A composite record's key as its card prints it, inside its source: whatever its label's length.
+        expect(tagLineOf(card("done", { label: "Delivered" }))).toBe("key");
+        expect(tagLineOf(card("sort", { label: "Sorted by destination and size" }))).toBe("key");
+        // The key fills its line, or is cut short on it: the label's, while that is short.
+        for (const key of ["dispatched", "dispatched-from-the-north-yard"]) {
+            expect(tagLineOf(card(key, { label: "Dispatch" }))).toBe("label");
+            expect(tagLineOf(card(key, { label: "Ready for dispatch" }))).toBeUndefined();
+            expect(tagLineOf(card(key))).toBeUndefined();
+        }
     });
 
     test("gives way to its ×n and its ↻ n, as it does to its key", () => {

@@ -636,10 +636,12 @@ function RosterFrame(props: FrameProps) {
         }
         return undefined;
     };
+    /** An entry's key as its kind's rows draw it, never as East prints it (east-workspace#2079). */
+    const drawnKey = (kind: string, id: string): string => editing?.schedule.drawnKey(kind, id) ?? id;
     /** A session's issue's place: a duty by whose it is, a week's or a target's row as it stands. */
     const where = (kind: string) => (issue: { entry: string }) => {
         const found = dutyOf(kind, issue.entry);
-        return found === undefined ? issue.entry : assignmentName(value, found.a);
+        return found === undefined ? drawnKey(kind, issue.entry) : assignmentName(value, found.a);
     };
     // A conflict's item in the history bar's popover, named as its session's banners name its issues.
     const historyWhere = (issue: EditIssue) => {
@@ -719,7 +721,7 @@ function RosterFrame(props: FrameProps) {
         const found = dutyOf(kind, issue.entry);
         const shift = found === undefined ? undefined : value.shifts.find((s) => keyEqual(s.key, found.a.place.shift));
         return { kind, issue,
-            title: found === undefined ? issue.entry
+            title: found === undefined ? drawnKey(kind, issue.entry)
                 : `${assignmentName(value, found.a)} · ${format.weekdayDate(dayOfSlot(found.there?.start ?? start, found.a.place))} · ${shift?.label ?? found.a.place.shift}`,
             text: refusalText(issue, keyEqual(kind, dutyKind) ? dutyFields : []) };
     });

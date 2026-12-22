@@ -12,7 +12,8 @@
  * duty (east-workspace#2079); one only the app's rule locks has no tag; and a
  * read-only Roster names the source still, and refuses nothing. Its name starts
  * where one's own does: it keeps the room of the grip it has none of, on a
- * board that draws one.
+ * board that draws one. A duty an edit would key as another's is refused by that
+ * one's key inside its source, never as East prints it.
  */
 
 import { describe, expect, test } from "vitest";
@@ -50,8 +51,12 @@ const h = e3Harness({ "roster/lock": { feed, duties, workers, times, teams } }, 
 
 /** Why the app's own rule locks a duty. */
 const APP_REASON = "Payroll closed";
-/** The duties' Roster in a layout: with `appLocked`, the app's own rule locks every duty too. */
-const rosterOf = (layout: "shifts" | "people", { appLocked = false, readOnly = false } = {}): Example => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+const DutyKey = duties.type.key;
+/**
+ * The duties' Roster in a layout: with `appLocked`, the app's own rule locks every duty too; with `keyed`, the kind builds
+ * the key of a duty on Late as the loaded one's, and of any other as one's own.
+ */
+const rosterOf = (layout: "shifts" | "people", { appLocked = false, readOnly = false, keyed = false } = {}): Example => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const rota = $.let(Record.bind(duties));
     const staff = $.let(Data.bind(workers));
     const shifts = $.let(Data.bind(times));
@@ -61,6 +66,7 @@ const rosterOf = (layout: "shifts" | "people", { appLocked = false, readOnly = f
         events: { duty: Schedule.events(rota, {
             name: "Duty", icon: "user-clock", start: "start", end: "end", resource: { field: "person", of: "people" }, shift: "shift", group: "team",
             ...(appLocked ? { locked: () => some(APP_REASON) } : {}),
+            ...(keyed ? { rowKey: (row) => row.shift.equal("late").ifElse(() => East.value(variant("erp", "E"), DutyKey), () => East.value(variant("own", "O"), DutyKey)) } : {}),
         }) },
         resources: { people: Schedule.resources(staff.read(), { name: "People", icon: "user", label: (w) => w.name, group: (w) => w.team }) },
         shifts: Roster.shifts(shifts.read(), { label: (s) => s.name, code: (s) => s.code, start: (s) => s.starts, hours: (s) => s.hours, order: (s) => s.order }),
@@ -170,5 +176,14 @@ describe("a Roster's duties of a source loads write", () => {
         expect([duty(c, "loaded"), duty(c, "own")].map((el) => beforeName(el).looks.length)).toEqual([1, 1]);
         await pressAndCarry(duty(c, "loaded"));
         expect(refusedAt(duty(c, "loaded"))).toBeUndefined();
+    });
+
+    test("one an edit would key as the loaded one's is refused by that one's key inside its source", async () => {
+        const { container: c } = await h.mount(rosterOf("shifts", { keyed: true }), { storageKey: "roster-lock-taken" });
+        await settle();
+        await select(c, "own");
+        await act(async () => { fireEvent.click(within(slot(c, "end")).getByRole("radio", { name: "Late" })); });
+        await settle();
+        expect([...c.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)).toContain('Another duty is keyed "E" already');
     });
 });

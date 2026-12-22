@@ -704,10 +704,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         const read = domain.binOf(bin.roles, bin.row, dayStart(bin.roles.at));
         return read.type === "some" ? read.value : undefined;
     };
+    /** An entry's key as its kind's rows draw it, never as East prints it (east-workspace#2079). */
+    const drawnKey = (kind: string, id: string): string => editing?.schedule.drawnKey(kind, id) ?? id;
     /** A session's issue's place: a bin by its arrival and its slot, a day's row by its key. */
     const where = (kind: string) => (issue: { entry: string }) => {
         const bin = binOf(kind, issue.entry)?.bin;
-        return bin === undefined ? issue.entry : `${binCode(context, bin, nouns)} · ${value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane} ${formatDatePattern("HH:mm", bin.at)}`;
+        return bin === undefined ? drawnKey(kind, issue.entry) : `${binCode(context, bin, nouns)} · ${value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane} ${formatDatePattern("HH:mm", bin.at)}`;
     };
     // A conflict's item in the history bar's popover, named as its session's banners name its issues.
     const historyWhere = (issue: EditIssue) => {
@@ -775,7 +777,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     // one the board can't read, and its field by its form's label.
     const refusals = refused.map(({ kind, issue }): AllocationRefusal => {
         const found = binOf(kind, issue.entry);
-        return { kind, issue, title: found === undefined ? issue.entry : binCode(context, found.bin, nouns),
+        return { kind, issue, title: found === undefined ? drawnKey(kind, issue.entry) : binCode(context, found.bin, nouns),
             text: refusalText(issue, keyEqual(kind, value.bin.kind.key) ? value.bin.kind.fields : []) };
     });
     // The Inspector (A55–A64): the end pane, its edits the same commands, its fits the same answers.

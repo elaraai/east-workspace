@@ -701,7 +701,7 @@ function OverlapsBanner({ styles, title, lines, onSelect }: {
 function resourceText(ref: PlanEventItemValue["resource"], names: PlanResourceNames, w: PlanWords): string {
     const at = getSomeorUndefined(ref);
     if (at === undefined) return w.m.inspectorUnassigned();
-    return names(at) ?? at.key;
+    return names(at);
 }
 
 /**
@@ -1871,7 +1871,7 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
             return measured === undefined ? [] : [{ key: series, label: measured.gutter.label, rowKey: key }];
         })
         : target.kind === "row" ? [{ key: row.key, label: row.gutter.label, rowKey: row.key }] : [];
-    const title = target.kind === "resource" ? resource?.gutter.label ?? target.key
+    const title = target.kind === "resource" ? resource?.gutter.label ?? inspect.resourceKey({ kind: target.landing.key, key: target.key })
         : target.kind === "unassigned" ? m.inspectorUnassigned() : row.gutter.label;
     const eyebrow = target.kind === "resource" ? target.landing.name : target.kind === "unassigned" ? target.event.name : m.inspectorRow();
     // Its refusals holding Save (#1541, U5): what the session the rows save through refuses of the entry the row came from

@@ -8,7 +8,9 @@
  * record of jobs on e3 itself, read whole and a window at a time: an event
  * loads write is marked locked and takes no gesture, each saying why; and a new
  * event the app's `newKey` would key under the source loads write is refused
- * in the form that makes it, with the reason. An event loads write says which
+ * in the form that makes it, with the reason. One it would key as another of
+ * one's own is refused there too, saying whose key it is as the event itself
+ * would, never as East prints it. An event loads write says which
  * source it came from by its tag in every layout, read only too, and one the
  * app's own rule locks has none (east-workspace#2079); a drag of either, and a
  * Delete, is refused at the event — and at none of a read-only Calendar's.
@@ -32,6 +34,8 @@ const h = e3Harness({ "calendar/lock": { lockFeed, lockJobs, lockPresses, lockTe
 const KeyType = VariantType({ erp: StringType, own: StringType });
 /** An app's rule that keys every new event under the source loads write. */
 const intoLoaded = East.function([SetType(KeyType)], KeyType, (_$, _taken) => variant("erp", "N1"));
+/** One that keys every new event as the job of one's own is keyed already. */
+const ontoOwn = East.function([SetType(KeyType)], KeyType, (_$, _taken) => variant("own", "O1"));
 
 /** What the app's own rule says of the job of one's own it locks. */
 const APP_REASON = "Signed off";
@@ -212,5 +216,16 @@ describe("a Calendar's events of a source loads write", () => {
         await settle();
         expect(c.querySelectorAll("[data-calendar-event]")).toHaveLength(2);
         expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(LOADED_REASON);
+    });
+
+    test("a new event the app's rule keys as one of one's own is refused by that one's key inside its source", async () => {
+        const { container: c } = await h.mount(surface(false, { newKey: ontoOwn }), { storageKey: "calendar-lock-taken" });
+        await settle();
+        await act(async () => { fireEvent.click(within(slot(c, "start")).getByRole("button", { name: "Create" })); });
+        await settle();
+        const form = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Create" })); });
+        await settle();
+        expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('Another job is keyed "O1" already');
     });
 });

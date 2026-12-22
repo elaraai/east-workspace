@@ -48,7 +48,7 @@ import type { FieldSpecValue } from "@elaraai/east-ui/internal";
 import type { EditIssue, EditSession } from "@elaraai/east-ui-components";
 import { fieldLabelOf } from "../shared/schedule/refusals.js";
 import { arcFromBulge } from "./canvas/paint.js";
-import { entityId, refOfId, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
+import { entityId, refOfId, type SchematicDrawn, type SchematicKeyWords, type SchematicRef } from "./canvas/drawn.js";
 import { recordSlot } from "./record-keys.js";
 
 /** Shape geometry, decoded. */
@@ -61,7 +61,7 @@ const EPSILON = 1e-6;
 
 /** What an issue says, before its words. */
 export type SchematicIssueWord =
-    /** An end or a member naming an item no kind holds: its kind's name — or its slot, for one no item kind has — and its key. */
+    /** An end or a member naming an item no kind holds: its kind's name — or its slot, for one no item kind has — and its key in words. */
     | { readonly issue: "missing"; readonly kind: string; readonly key: string }
     /** An item whose centre lies outside the drawing's extent. */
     | { readonly issue: "outside" }
@@ -114,6 +114,8 @@ export interface SchematicIssueArgs {
      * row names it — a link by its ends, a net by its label or its ends, never a key the Schematic minted.
      */
     readonly nameOf: (id: string) => string;
+    /** An entity's key in words (`keyWordsOf`): what an end no kind holds is named by. */
+    readonly keyOf: SchematicKeyWords;
     /**
      * Whether an item is held: `false` for one of a slot no item kind has, or one an item kind read whole holds no row
      * of; `undefined` where it can't be said — a kind read through its source.
@@ -224,7 +226,7 @@ export function outsideBox(geometry: Geometry, width: number, height: number): b
  * @returns Its issues
  */
 export function drawingIssues(args: SchematicIssueArgs): SchematicIssue[] {
-    const { drawn, extent, names, nameOf, holds, layers, colours } = args;
+    const { drawn, extent, names, nameOf, keyOf, holds, layers, colours } = args;
     const out: SchematicIssue[] = [];
     const kindOf = (slot: string) => names.get(slot) ?? slot;
     const warn = (at: string | undefined, where: SchematicIssue["where"], word: SchematicIssueWord) => out.push({ at, blocking: false, where, word });
@@ -247,7 +249,7 @@ export function drawingIssues(args: SchematicIssueArgs): SchematicIssue[] {
     const missing = (at: string, where: SchematicIssue["where"], member: string) => {
         const ref = refOfId(member);
         if (ref === undefined || holds(ref) !== false) return;
-        warn(at, where, { issue: "missing", kind: kindOf(ref.kind), key: ref.key });
+        warn(at, where, { issue: "missing", kind: kindOf(ref.kind), key: keyOf(ref) });
     };
     // A link or a net named as the Schematic names it: by its ends, a net by its label first.
     for (const link of drawn.links) {
@@ -332,11 +334,11 @@ export interface SchematicIssueSession {
  *
  * @param sessions - Each record's session
  * @param names - Each kind's name, by its slot
- * @param labelOf - An entity's name by its id: its label, where the drawing draws it
+ * @param nameOf - Each entity's name, by its id, as the Schematic names it everywhere
  * @returns The issues, in the sessions' order
  */
 export function sessionIssues(sessions: readonly SchematicIssueSession[], names: ReadonlyMap<string, string>,
-    labelOf: (id: string) => string | undefined): SchematicIssue[] {
+    nameOf: (id: string) => string): SchematicIssue[] {
     const out: SchematicIssue[] = [];
     for (const part of sessions) {
         const slot = recordSlot(part.kind);
@@ -348,7 +350,7 @@ export function sessionIssues(sessions: readonly SchematicIssueSession[], names:
             const id = named ? entityId({ kind: slot, key: issue.entry }) : undefined;
             out.push({
                 at: id, blocking: true,
-                where: { kind, name: id === undefined ? kind : labelOf(id) ?? issue.entry },
+                where: { kind, name: id === undefined ? kind : nameOf(id) },
                 word: { issue: word, field, message: issue.message },
                 row: named ? { record: part.kind, entry: issue.entry, field: issue.field.type === "some" ? issue.field.value : undefined } : undefined,
             });

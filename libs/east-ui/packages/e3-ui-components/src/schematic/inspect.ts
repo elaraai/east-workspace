@@ -23,12 +23,13 @@
  * Each entity has one name, wherever the Schematic says it
  * ({@link entityNames}): an item's or a zone's label; a link's ends; a net's
  * label, else its ends — never a key the Schematic minted for a new link or net.
+ * One it does not draw is named by its key in words (`keyWordsOf`).
  *
  * @packageDocumentation
  */
 
 import { StringType, equalFor } from "@elaraai/east";
-import { refOfId, type DrawnLink, type DrawnNet, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
+import { refOfId, type DrawnLink, type DrawnNet, type SchematicDrawn, type SchematicKeyWords, type SchematicRef } from "./canvas/drawn.js";
 import type { NetLeg } from "./edits.js";
 import type { SchematicMembers, SchematicWords } from "./messages.js";
 
@@ -37,21 +38,22 @@ const stringEqual = equalFor(StringType);
 /** How many of a net's members on a side its name lists by name, before it counts the rest. */
 const NAMED_MEMBERS = 3;
 
-/** A member's name, where a link or a net names it: its label as drawn, else the key its id names. */
-function memberName(id: string, labelOf: (id: string) => string | undefined): string {
-    return labelOf(id) ?? refOfId(id)?.key ?? id;
-}
+/** A String key's words: itself. */
+const BY_KEY: SchematicKeyWords = (ref) => ref.key;
+
+/** What names an entity for a link or a net that joins it: its label as drawn, else the key its id names, in words. */
+type MemberName = (id: string) => string;
 
 /** A link's name: its ends' items — `A04 → CORE-1`. */
-function linkName(link: DrawnLink, labelOf: (id: string) => string | undefined, words: SchematicWords): string {
-    return words.m.linkEnds({ from: memberName(link.from, labelOf), to: memberName(link.to, labelOf) });
+function linkName(link: DrawnLink, memberName: MemberName, words: SchematicWords): string {
+    return words.m.linkEnds({ from: memberName(link.from), to: memberName(link.to) });
 }
 
 /** A net's name: its label, else its ends — its sources, then its destinations, each side's first three and how many more. */
-function netName(net: DrawnNet, labelOf: (id: string) => string | undefined, words: SchematicWords): string {
+function netName(net: DrawnNet, memberName: MemberName, words: SchematicWords): string {
     if (net.label.type === "some") return net.label.value;
     const side = (ids: readonly string[]): SchematicMembers => {
-        const names = ids.slice(0, NAMED_MEMBERS).map((id) => memberName(id, labelOf));
+        const names = ids.slice(0, NAMED_MEMBERS).map(memberName);
         const more = ids.length - names.length;
         return { names, more: more > 0 ? { n: more, count: words.number(more) } : undefined };
     };
@@ -66,27 +68,32 @@ function netName(net: DrawnNet, labelOf: (id: string) => string | undefined, wor
  *
  * @param drawn - What the canvas draws
  * @param words - The Schematic's words
+ * @param keyOf - An entity's key in words, for an end the drawing doesn't draw (`keyWordsOf`); a String key itself unless given
  * @returns Each entity's name, by its id
  */
-export function entityNames(drawn: SchematicDrawn, words: SchematicWords): ReadonlyMap<string, string> {
+export function entityNames(drawn: SchematicDrawn, words: SchematicWords, keyOf: SchematicKeyWords = BY_KEY): ReadonlyMap<string, string> {
     const out = new Map<string, string>();
     for (const item of drawn.items) out.set(item.key, item.label);
     for (const zone of drawn.zones) out.set(zone.key, zone.label);
-    const labelOf = (id: string) => out.get(id);
-    for (const link of drawn.links) out.set(link.key, linkName(link, labelOf, words));
-    for (const net of drawn.nets) out.set(net.key, netName(net, labelOf, words));
+    const memberName: MemberName = (id) => nameOfEntity(out, id, keyOf);
+    for (const link of drawn.links) out.set(link.key, linkName(link, memberName, words));
+    for (const net of drawn.nets) out.set(net.key, netName(net, memberName, words));
     return out;
 }
 
 /**
- * An entity's name, as {@link entityNames} named it — or, for one the drawing doesn't draw, the key its id names.
+ * An entity's name, as {@link entityNames} named it — or, for one the drawing doesn't draw, the key its id names, in words.
  *
  * @param names - Each entity's name, by its id ({@link entityNames})
  * @param id - The entity's id
+ * @param keyOf - An entity's key in words (`keyWordsOf`); a String key itself unless given
  * @returns Its name
  */
-export function nameOfEntity(names: ReadonlyMap<string, string>, id: string): string {
-    return names.get(id) ?? refOfId(id)?.key ?? id;
+export function nameOfEntity(names: ReadonlyMap<string, string>, id: string, keyOf: SchematicKeyWords = BY_KEY): string {
+    const name = names.get(id);
+    if (name !== undefined) return name;
+    const ref = refOfId(id);
+    return ref === undefined ? id : keyOf(ref);
 }
 
 /** What an entity is: an item, a zone, a link or a net. */

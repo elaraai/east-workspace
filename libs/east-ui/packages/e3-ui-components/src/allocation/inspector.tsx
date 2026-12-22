@@ -75,6 +75,7 @@ import { lockText } from "../shared/lock.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
+import { editedKeysOf } from "../shared/schedule/kind-keys.js";
 import { NO_REFUSED_FIELDS, refusalsOfEntry, refusalsText, refusedFields, type RefusedFields } from "../shared/schedule/refusals.js";
 import { drawnStatus, type DrawnStatus } from "../shared/status.js";
 import { Seg } from "../shared/schedule/segments.js";
@@ -246,7 +247,8 @@ export function useAllocationInspector(args: InspectorArgs): BuilderFrameDock | 
     const words = useMemo((): InspectorWords => ({
         nouns: value.labels, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""),
         lane: key => value.lanes.find(l => l.key === key)?.label ?? key, load: (fill, row) => board.load(fill, row, unit),
-    }), [value.labels, value.lanes, board, unit]);
+        key: editedKeysOf(value.bin.kind).drawnOfText,
+    }), [value.labels, value.lanes, value.bin.kind, board, unit]);
     // The Timeline's resource axis's end: what `none planned to` names (A58, A85).
     const horizon = value.settings.horizon;
     const horizonEnd = useMemo(() => resourceAxis(args.day, Number(board.ms(horizon.before)), Number(board.ms(horizon.after))).to, [args.day, board, horizon]);
@@ -533,9 +535,10 @@ function BinSection({ id, bin, committed, refused, breaches, ...part }: Part & {
         if (path[0] !== "quantity" || setQuantity(id, next as number)) return undefined;
         return compareFloat(next as number, min) < 0 ? fieldBreachText({ side: "min", bound: min }, fieldWords) : undefined;
     }, [setQuantity, id, min, fieldWords]);
-    const shownValue = useMemo(() => ({ key: id, lane: bin.lane, at: bin.at, quantity: bin.quantity }), [id, bin.lane, bin.at, bin.quantity]);
+    const shownKey = words.key(id);
+    const shownValue = useMemo(() => ({ key: shownKey, lane: bin.lane, at: bin.at, quantity: bin.quantity }), [shownKey, bin.lane, bin.at, bin.quantity]);
     // What the drafts began from: the bin as the day holds it, or nothing for a new one, every field of which is a draft.
-    const baseline = useMemo(() => committed === undefined ? {} : { key: id, lane: committed.lane, at: committed.at, quantity: committed.quantity }, [committed, id]);
+    const baseline = useMemo(() => committed === undefined ? {} : { key: shownKey, lane: committed.lane, at: committed.at, quantity: committed.quantity }, [committed, shownKey]);
     // Off while main is retained (CL8): the board takes no edit until it lands.
     return <chakra.fieldset css={[styles.edits, styles.fields]} disabled={args.retained} data-allocation-bin-section="">
         <Box css={styles.sectionHead}>{nouns.bin.one}</Box>
@@ -870,8 +873,9 @@ function ReservationDetails({ id, bin, ...part }: Part & { id: string; bin: Bin 
     // Its key, printed, as a bin's is among its facts: what Search Records finds it by (#1398) — a new one's a draft, as its every field is.
     const keyLabel = args.m.binKey();
     const keySpecs = useMemo(() => Fields.specs(RESERVATION_FIELDS, { key: Fields.readonly({ label: keyLabel }) }), [keyLabel]);
-    const keyValue = useMemo(() => ({ key: id }), [id]);
-    const keyBaseline = useMemo(() => committed === undefined ? {} : { key: id }, [committed, id]);
+    const shownKey = words.key(id);
+    const keyValue = useMemo(() => ({ key: shownKey }), [shownKey]);
+    const keyBaseline = useMemo(() => committed === undefined ? {} : { key: shownKey }, [committed, shownKey]);
     return <>
         <ScheduleInspectorHead styles={styles} kind={{ name: committed === undefined ? `New ${one(nouns.reservation)}` : `${nouns.reserved} slot`, icon: "bookmark" }}
             title={`${words.lane(bin.lane)} · ${timeText(bin.at)}`} when={name === undefined ? `${nouns.reserved} · no ${one(nouns.arrival)} yet` : `${nouns.reserved} on ${name} · no ${one(nouns.arrival)} yet`}

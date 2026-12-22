@@ -12,6 +12,8 @@
  * only the app's rule locks has no tag; and a read-only board names the source
  * still, and refuses nothing. In the Table its code starts where one's own does:
  * its chip keeps the room of the grip it has none of, on a board that draws one.
+ * Where the inspector or a refusal says a bin's key, it says it inside its
+ * source, never as East prints it.
  */
 
 import { describe, expect, test } from "vitest";
@@ -63,8 +65,11 @@ const h = e3Harness({ "allocation/lock": { feed, bins, loads, bays, kilns, fits 
 
 /** Why the app's own rule locks a bin. */
 const APP_REASON = "Signed off by the yard";
-/** The bins' board in a layout: with `appLocked`, the app's own rule locks every bin too. */
-const boardOf = (layout: "timeline" | "table", { appLocked = false, readOnly = false } = {}): Example => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+/**
+ * The bins' board in a layout: with `appLocked`, the app's own rule locks every bin too; with `keyed`, the kind builds the
+ * key of a bin holding 25 m³ as the loaded one's, and of any other as one's own.
+ */
+const boardOf = (layout: "timeline" | "table", { appLocked = false, readOnly = false, keyed = false } = {}): Example => ({ fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
     const rows = $.let(Record.bind(bins));
     const arrivals = $.let(Data.bind(loads));
     const lanes = $.let(Data.bind(bays));
@@ -76,6 +81,7 @@ const boardOf = (layout: "timeline" | "table", { appLocked = false, readOnly = f
             name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
             quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
             ...(appLocked ? { locked: () => some(APP_REASON) } : {}),
+            ...(keyed ? { rowKey: (row) => row.m3.equal(25.0).ifElse(() => East.value(variant("erp", "E"), BinKey), () => East.value(variant("own", "O"), BinKey)) } : {}),
         }) },
         resources: {
             bays: Schedule.resources(lanes.read(), { name: "Bays", icon: "warehouse", label: (b) => b.name }),
@@ -206,5 +212,27 @@ describe("an Allocation's bins of a source loads write", () => {
         expect([bin(c, "loaded"), bin(c, "own")].map((el) => timesSaid(el.title))).toEqual([1, 0]);
         await pressAndCarry(bin(c, "loaded"));
         expect(refusedAt(bin(c, "loaded"))).toBeUndefined();
+    });
+
+    test("the inspector says a bin's key inside its source: among its own facts, and as its kiln lists it", async () => {
+        const { container: c } = await h.mount(boardOf("timeline"), { storageKey: "allocation-lock-key" });
+        await settle();
+        const end = () => slot(c, "end");
+        for (const [whose, key] of [["loaded", "E"], ["own", "O"]] as const) {
+            await select(() => bin(c, whose));
+            const said = end().querySelector('[data-field="key"]')?.textContent ?? "";
+            expect([said.endsWith(key), said.includes(KEY[whose])], said).toEqual([true, false]);
+        }
+        await select(() => named(c, "data-allocation-resource", "k1"));
+        const mates = (["loaded", "own"] as const).map((whose) => named(end(), "data-allocation-mate", KEY[whose]).title);
+        expect(mates).toEqual(["Bin E", "Bin O"]);
+    });
+
+    test("one an edit would key as the loaded one's is refused by that one's key inside its source", async () => {
+        const { container: c } = await h.mount(boardOf("timeline", { keyed: true }), { storageKey: "allocation-lock-taken" });
+        await settle();
+        await gesturesOn(c, (whose) => bin(c, whose)).edit("own");
+        await settle();
+        expect([...c.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent)).toContain('Another bin is keyed "E" already');
     });
 });

@@ -101,20 +101,20 @@ export function heldRowOf(held: ScheduleHeldRows | undefined, kind: string, id: 
  * title, read with the drafts in place; for an event the drafts removed, its
  * title as its record held it when last read ({@link ScheduleEditing.heldEvent}):
  * a conflict's card names the event a person removed, never its key — or its
- * key's text while the event is read, or where its read fails; empty for the
- * source as a whole.
+ * key as its kind's rows draw it ({@link ScheduleEditing.drawnKey}) while the
+ * event is read, or where its read fails; empty for the source as a whole.
  *
  * @param editing - The shared editing
  * @param kind - The kind's slot
  * @param entry - The issue's entry: its event's key's text
  * @returns The event's name
  */
-export function scheduleIssueName(editing: Pick<ScheduleEditing, "read" | "heldEvent">, kind: string, entry: string): string {
+export function scheduleIssueName(editing: Pick<ScheduleEditing, "read" | "heldEvent" | "drawnKey">, kind: string, entry: string): string {
     if (entry === "") return "";
     try {
-        return (editing.read(kind, entry) ?? editing.heldEvent(kind, entry))?.item.title ?? entry;
+        return (editing.read(kind, entry) ?? editing.heldEvent(kind, entry))?.item.title ?? editing.drawnKey(kind, entry);
     } catch {
-        return entry;
+        return editing.drawnKey(kind, entry);
     }
 }
 
@@ -304,11 +304,11 @@ export interface ScheduleKeyRefusal {
     /** The row the gesture changed, by its key's text; empty for a row it would have added. */
     readonly id: string;
     /**
-     * The key taken, as its text; what making one threw; or the record `named` whose rows name the row by its key and
-     * cannot follow it under another — read only, or not held whole; or why the row, or the source its key names, is
-     * locked, in the builder's words.
+     * The key taken, as its text, and as its kind's rows draw it ({@link ScheduleEditing.drawnKey}) where that is known;
+     * what making one threw; or the record `named` whose rows name the row by its key and cannot follow it under another
+     * — read only, or not held whole; or why the row, or the source its key names, is locked, in the builder's words.
      */
-    readonly why: { readonly taken: string } | { readonly failed: unknown } | { readonly named: string } | { readonly locked: string };
+    readonly why: { readonly taken: string; readonly drawn?: string | undefined } | { readonly failed: unknown } | { readonly named: string } | { readonly locked: string };
 }
 
 /**
@@ -483,6 +483,15 @@ export interface ScheduleEditing<I extends Item = Item> {
      * @throws {Error} When the kind's read of the row fails
      */
     heldEvent(kind: string, id: string): ScheduleRead<I> | undefined;
+    /**
+     * A row's key as its kind's rows draw it (`KindKeys.drawnOfText`, east-workspace#2079): what a builder names a row by
+     * that it has no name for — one still being read, or that it can't place. Drawn, and never what a row is told by.
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The key's text
+     * @returns The key in words; its text for a kind the editing does not hold, and for a placeholder
+     */
+    drawnKey(kind: string, id: string): string;
     /**
      * A row read as its kind reads an event — its title, its start and its end — with nothing read of the record or of
      * the drafts: what names a row an optimiser's answer gives or changes, and says where it stood and where the answer

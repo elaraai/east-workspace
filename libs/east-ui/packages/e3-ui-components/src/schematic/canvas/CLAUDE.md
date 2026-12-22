@@ -435,8 +435,10 @@ goes in a pure module with unit tests, not in the component.
     draws the tag once that width holds it beside the whole label; any other
     grows by it, and draws it only where it then still stands clear of every
     other item's mark, by the declutter's own rule — so a pan never changes
-    it, and an evenly close row draws all its tags or none. A selected card
-    draws it whatever it covers. A pin, a dot, a zone, a link and a net have
+    it, and an evenly close row draws its tags alike. A selected card
+    draws it whatever it covers. With no room after the label, it stands with
+    no edge at the end of the second line, where that has room for it as the
+    card stands, which never grows for it there; else there is none. A pin, a dot, a zone, a link and a net have
     none: their Details say where they came from.
 27. **A pin's dot stands on its item's point**, its words after it
     (`PIN_LEAD_PX`): its hitbox, its paint and a link's end at its edge

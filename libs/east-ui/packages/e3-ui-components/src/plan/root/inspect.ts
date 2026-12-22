@@ -58,6 +58,16 @@ export interface PlanCanvasInspect {
      */
     readonly resource: (ref: { readonly kind: string; readonly key: string }) => PlanRowValue | undefined;
     /**
+     * A resource's key as its landing row draws it (east-workspace#2079): what the panes say while they know no name for
+     * it, and never as East prints a composite record's key.
+     *
+     * The same function while the kinds land on the same series.
+     *
+     * @param ref - The resource: its series' key and its key's text
+     * @returns Its key in words
+     */
+    readonly resourceKey: (ref: { readonly kind: string; readonly key: string }) => string;
+    /**
      * A resource's name where the canvas does not hold its landing row (#1199, #1541): its row read by its key
      * ({@link landingNameByKey}) — among the canvas's rows, then, for one the slice's `rows` source leaves out, among
      * every row the source narrows. Called inside a tracked evaluation, so a pane names it once the read lands.

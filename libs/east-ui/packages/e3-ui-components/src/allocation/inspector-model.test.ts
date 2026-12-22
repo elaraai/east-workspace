@@ -27,7 +27,7 @@ const DAY = new Date(Date.UTC(2027, 4, 11));
 const at = (date: number, h = 0, m = 0) => new Date(Date.UTC(2027, 4, date, h, m));
 const board = allocationWords();
 const words: InspectorWords = {
-    nouns: DEFAULT_NOUNS, quantity: v => board.quantity(v, "m³"), number: v => board.quantity(v, ""), lane: key => key,
+    nouns: DEFAULT_NOUNS, quantity: v => board.quantity(v, "m³"), number: v => board.quantity(v, ""), lane: key => key, key: id => id,
     load: (fill, row) => board.load(fill, row, "m³"),
 };
 const STATE = { free: variant("free", null), loading: variant("loading", null), busy: variant("busy", null) };

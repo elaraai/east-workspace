@@ -560,14 +560,10 @@ export const SchematicCanvas = memo(function SchematicCanvas({
         if (look.dot) for (const key of context) if (base.has(key)) base.set(key, "dot");
         return base;
     }, [visibleItems, centerTree, lod, ppu, selected, look.dot, context]);
-    // The cards that draw their source's tag, each with where its row came from (east-workspace#2079): where the tag fits,
-    // by the declutter's rule. And why each locked row is locked, in the Schematic's words: what its card and its tag say.
-    const tagged = useMemo(() => {
-        if (loadedRows.size === 0) return NO_LOADED_ROWS;
-        const out = new Map<string, RowOrigin>();
-        for (const key of taggedCards(visibleItems, centerTree, tiers, ppu, selected, (id) => loadedRows.has(id))) out.set(key, loadedRows.get(key)!);
-        return out;
-    }, [loadedRows, visibleItems, centerTree, tiers, ppu, selected]);
+    // The cards that draw their source's tag, each with the line it stands on (east-workspace#2079): where the tag fits, by
+    // the declutter's rule. And why each locked row is locked, in the Schematic's words: what its card and its tag say.
+    const tagged = useMemo(() => (loadedRows.size === 0 ? undefined : taggedCards(visibleItems, centerTree, tiers, ppu, selected, (id) => loadedRows.has(id))),
+        [loadedRows, visibleItems, centerTree, tiers, ppu, selected]);
     const lockedWords = useMemo(() => new Map([...lockedRows].map(([key, reason]) => [key, lockText(reason, words.m)] as const)), [lockedRows, words]);
 
     // --- The narrowing (#1392, §10.3): context faded, the matches ringed, framed and flown to. ---
@@ -781,7 +777,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
                         per-card React re-layout (issue #57, invariant 6). It
                         holds the widest card too, which the recipe reads. */}
                     <SchematicCardLayer cardLayerRef={cardLayerRef} styles={styles} visibleItems={visibleItems} tiers={tiers} lod={lod} context={context}
-                        look={look} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} lockedRows={lockedWords} tagged={tagged} layerAlpha={layerAlpha}
+                        look={look} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} lockedRows={lockedWords} tagged={tagged} loadedRows={loadedRows} layerAlpha={layerAlpha}
                         connectDraft={connectDraft} dropMark={dropMark} centers={centers} cardSizesRef={cardSizesRef} applyCamera={applyCardSizes} />
                     {/* Drag box overlay — zoom (#153) or marquee (#159). The marquee
                         carries a live hit-count badge. Screen-space, host-relative. */}

@@ -426,7 +426,7 @@ export function usePlanLibrary({
     const names = usePlanResourceNames(inspect, named);
     const resourceName = useCallback((ref: PlanResourceOptionValue): string | undefined => {
         const at = getSomeorUndefined(ref);
-        return at === undefined ? undefined : names(at) ?? at.key;
+        return at === undefined ? undefined : names(at);
     }, [names]);
     const backlog = useMemo(() => {
         const rank = (group: DueGroup): number => DUE_GROUPS.indexOf(group);

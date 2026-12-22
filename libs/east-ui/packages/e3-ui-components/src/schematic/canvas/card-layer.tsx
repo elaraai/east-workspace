@@ -29,7 +29,7 @@ import type { SchematicNarrowedLook } from "../narrowing.js";
 import { cardTranslateCss } from "./camera";
 import { SchematicCard, type SchematicCardProps } from "./card";
 import type { DrawnItem } from "./drawn";
-import { SCHEMATIC_CARD_MAX_PX, SCHEMATIC_TAG_MAX_PX, type LodTier } from "./model";
+import { SCHEMATIC_CARD_MAX_PX, SCHEMATIC_TAG_MAX_PX, type LodTier, type SchematicTagLine } from "./model";
 import type { GestureState } from "./use-gestures";
 
 const stringEqual = equalFor(StringType);
@@ -71,8 +71,10 @@ export interface SchematicCardLayerProps {
     readonly lockedKeys: ReadonlySet<string>;
     /** The items whose rows are locked against writes, by key, each with why, in the Schematic's words; none unless given. */
     readonly lockedRows?: ReadonlyMap<string, string> | undefined;
-    /** The items whose cards draw their source's tag, by key, each with where its row came from (east-workspace#2079); none unless given. */
-    readonly tagged?: ReadonlyMap<string, RowOrigin> | undefined;
+    /** The items whose cards draw their source's tag, by key, each with the line it stands on (east-workspace#2079); none unless given. */
+    readonly tagged?: ReadonlyMap<string, SchematicTagLine> | undefined;
+    /** Where each row a load wrote came from, by its item's key: what its tag says; none unless given. */
+    readonly loadedRows?: ReadonlyMap<string, RowOrigin> | undefined;
     /** Each dimmed entity's opacity, by id. */
     readonly layerAlpha: ReadonlyMap<string, number>;
     /** Connect's draft: the item it would end at, refused, and why (SC9). */
@@ -95,7 +97,7 @@ export interface SchematicCardLayerProps {
  * @returns The layer
  */
 export function SchematicCardLayer({
-    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, tagged, layerAlpha, connectDraft,
+    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, tagged, loadedRows, layerAlpha, connectDraft,
     dropMark, centers, cardSizesRef, applyCamera,
 }: SchematicCardLayerProps) {
     // Each card's size as the page lays it out (#1403): a ResizeObserver hears each card as it is laid out and as its box
@@ -140,6 +142,7 @@ export function SchematicCardLayer({
                 // a locked card; a match wears its emphasis's ring. Each card a component of its own, told how it
                 // stands in values, so a frame the camera moves renders none whose standing holds (#1393).
                 const isContextCard = context.has(item.key);
+                const tagLine = tagged?.get(item.key);
                 return (
                     <SchematicCard
                         key={item.key}
@@ -153,7 +156,8 @@ export function SchematicCardLayer({
                         // through to entities beneath, matching the pickAt lock skip).
                         locked={lockedKeys.has(item.key)}
                         rowLock={lockedRows?.get(item.key)}
-                        origin={tagged?.get(item.key)}
+                        origin={tagLine === undefined ? undefined : loadedRows?.get(item.key)}
+                        tagLine={tagLine}
                         layerOpacity={layerAlpha.get(item.key)}
                         contextOpacity={isContextCard ? look.opacity : undefined}
                         desaturate={isContextCard && look.desaturate}

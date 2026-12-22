@@ -111,6 +111,8 @@ export const SCHEMATIC_CARD_MAX_PX = 200;
 export const SCHEMATIC_TAG_MAX_PX = 72;
 /** The least a tag is drawn at, its first letters and an ellipsis (the `sourceTag` recipe's), and the gap before it, in screen px. */
 const TAG_LEAST_PX = 28, TAG_GAP_PX = 4;
+/** A letter's width on a card's second line, its spacing among it, in screen px: what a tag after it is reckoned past. */
+const SUBLABEL_CHAR_PX = 6.8;
 
 /** A labelled pin's parts, in screen px (#1393): its inline padding, its dot's width, the gap after the dot, and its height. */
 export const PIN_PAD_X = 6, PIN_DOT_W = 7, PIN_GAP = 4, PIN_H = 16;
@@ -332,14 +334,35 @@ function taggedWidth(item: SchematicItemValue, ppu: number): number | undefined 
 }
 
 /**
- * The cards that draw their source's tag (east-workspace#2079): each loaded
- * item's drawn as a card that holds the tag beside its label, the label whole,
- * and — grown by it, a card as wide as its words — still stands clear of every
- * other item's mark, by the declutter's own rule ({@link declutterTiers}). A
- * tag so never changes what an item draws as, nor covers another; and it is
- * decided from where the items stand, so a pan never changes it, and a row of
- * loaded items evenly close draws all its tags or none. A selected card, which
- * draws whatever it covers, draws its tag so too.
+ * Whether a card has room for its source's tag at the end of its second line,
+ * the card no wider for it (east-workspace#2079): one at its item's own width,
+ * for the least a tag is drawn at; any other, whose width its words set, for
+ * the widest.
+ *
+ * @param item - The item
+ * @param ppu - The zoom, in px per world unit
+ * @returns Whether its second line holds the tag; never without one
+ */
+function sublabelHoldsTag(item: SchematicItemValue, ppu: number): boolean {
+    if (item.sublabel.type === "none") return false;
+    const left = tierSize(item, "card", ppu).w - item.sublabel.value.length * SUBLABEL_CHAR_PX - 20 - TAG_GAP_PX;
+    return left >= (item.width.type === "some" ? TAG_LEAST_PX : SCHEMATIC_TAG_MAX_PX);
+}
+
+/** The line of a card its source's tag stands on: after its label, or at the end of its second line. */
+export type SchematicTagLine = "label" | "sublabel";
+
+/**
+ * The cards that draw their source's tag (east-workspace#2079), and on which
+ * line. After its label: each loaded item's drawn as a card that holds the tag
+ * beside its label, the label whole, and — grown by it, a card as wide as its
+ * words — still stands clear of every other item's mark, by the declutter's own
+ * rule ({@link declutterTiers}). Else at the end of its second line, where that
+ * has room for it as the card stands; else none. A tag so never changes what an
+ * item draws as, nor covers another; and it is decided from where the items
+ * stand, so a pan never changes it, and a row of loaded items evenly close
+ * draws its tags alike. A selected card, which draws whatever it covers, draws
+ * its tag so too.
  *
  * @param items - The items to decide: the viewport's
  * @param tree - Every item drawn, by its centre ({@link buildCenterTree})
@@ -347,25 +370,27 @@ function taggedWidth(item: SchematicItemValue, ppu: number): number | undefined 
  * @param ppu - The zoom, in px per world unit
  * @param selected - What is selected, by id
  * @param loaded - Whether a load wrote an item's row, by the item's id
- * @returns The items whose cards draw their tag, by id
+ * @returns The line each card that draws its tag draws it on, by its item's id
  */
 export function taggedCards(
     items: readonly SchematicItemValue[], tree: RBush<CenterBox>, tiers: ReadonlyMap<string, LodTier>, ppu: number, selected: ReadonlySet<string>,
     loaded: (key: string) => boolean,
-): ReadonlySet<string> {
-    const tagged = new Set<string>();
+): ReadonlyMap<string, SchematicTagLine> {
+    const tagged = new Map<string, SchematicTagLine>();
     let forms: Forms | undefined;
     const widthOf = (item: SchematicItemValue): number => (loaded(item.key) ? taggedWidth(item, ppu) : undefined) ?? tierSize(item, "card", ppu).w;
+    const besideLabel = (item: SchematicItemValue): boolean => {
+        const width = taggedWidth(item, ppu);
+        if (width === undefined) return false;
+        // One no wider for its tag covers nothing it did not.
+        if (width <= tierSize(item, "card", ppu).w || selected.has(item.key)) return true;
+        forms ??= formsAt(tree, "card", ppu);
+        return forms.clearAt(item, width, widthOf);
+    };
     for (const item of items) {
         if (tiers.get(item.key) !== "card" || !loaded(item.key)) continue;
-        const width = taggedWidth(item, ppu);
-        if (width === undefined) continue;
-        // One no wider for its tag covers nothing it did not.
-        if (width > tierSize(item, "card", ppu).w && !selected.has(item.key)) {
-            forms ??= formsAt(tree, "card", ppu);
-            if (!forms.clearAt(item, width, widthOf)) continue;
-        }
-        tagged.add(item.key);
+        if (besideLabel(item)) tagged.set(item.key, "label");
+        else if (sublabelHoldsTag(item, ppu)) tagged.set(item.key, "sublabel");
     }
     return tagged;
 }

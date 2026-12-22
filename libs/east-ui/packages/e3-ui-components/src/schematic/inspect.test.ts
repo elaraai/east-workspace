@@ -13,10 +13,10 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { defaultValue, some } from "@elaraai/east";
+import { StringType, VariantType, defaultValue, some, toEastTypeValue } from "@elaraai/east";
 import { Schematic } from "@elaraai/e3-ui/internal";
 import { formatters } from "@elaraai/east-ui-components";
-import { drawnItem, drawnLink, drawnNet, drawnZone, entityId, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
+import { drawnItem, drawnLink, drawnNet, drawnZone, entityId, keyWordsOf, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
 import { NOTHING_INSPECTED, drawnEntities, entityNames, inspectedEqual, inspectedOf, joinsOf, nameOfEntity } from "./inspect.js";
 import { schematicMessages, type SchematicWords } from "./messages.js";
 
@@ -112,6 +112,14 @@ describe("entityNames", () => {
         expect(names.get(entityId(ref("fibre", "u9")))).toBe("A01 → ODF-9");
         expect(nameOfEntity(names, entityId(ref("racks", "gone")))).toBe("gone");
         expect(nameOfEntity(names, entityId(A02))).toBe("A02");
+    });
+
+    test("a composite record's key is said inside its source, wherever one names an entity (east-workspace#2079)", () => {
+        const keyOf = keyWordsOf([{ key: "racks", keyType: toEastTypeValue(VariantType({ erp: StringType, own: StringType })), externalSources: ["erp"], solutionSource: some("own") }]);
+        const gone = ref("racks", '.erp "A09"');
+        const stray = drawnLink(ref("fibre", "u9"), { ...defaultValue<typeof T.Link>(T.Link), from: A01, to: gone });
+        const names = entityNames({ ...DRAWN, links: [stray] }, words, keyOf);
+        expect([names.get(entityId(ref("fibre", "u9"))), nameOfEntity(names, entityId(gone), keyOf), keyOf(ref("pumps", "P1"))]).toEqual(["A01 → A09", "A09", "P1"]);
     });
 });
 

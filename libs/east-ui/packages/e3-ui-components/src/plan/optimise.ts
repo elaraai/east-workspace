@@ -211,17 +211,18 @@ function resourceNames(rows: readonly PlanRowValue[]): ReadonlyMap<string, strin
  * and time and its resource, or the backlog.
  *
  * @param item - The event as its kind read it before the run
- * @param names - The canvas's resources by name ({@link resourceNames}): one it does not hold is said by its key
+ * @param names - The canvas's resources by name ({@link resourceNames})
+ * @param resourceKey - One it does not hold, by its key as its row draws it
  * @param format - The app's formatters
  * @returns The words
  */
-function previousWords(item: PlanEventItemValue, names: ReadonlyMap<string, string>, format: Formatters): string {
+function previousWords(item: PlanEventItemValue, names: ReadonlyMap<string, string>, resourceKey: PlanLanding["resourceKey"], format: Formatters): string {
     if (item.start.type !== "some") return "backlog";
     const start = timeOfSchedule(item.start.value);
     if (start === undefined) return "backlog";
     const end = item.end.type === "some" ? timeOfSchedule(item.end.value) : undefined;
     const at = item.resource.type === "some" ? item.resource.value : undefined;
-    const where = at === undefined ? "Unassigned" : names.get(scheduleCellId(at.kind, at.key)) ?? at.key;
+    const where = at === undefined ? "Unassigned" : names.get(scheduleCellId(at.kind, at.key)) ?? resourceKey(at);
     return `${format.weekdayDate(start)} ${format.time(start)}${end !== undefined ? `–${format.time(end)}` : ""} · ${where}`;
 }
 
@@ -244,6 +245,8 @@ export interface PlanLanding {
     readonly runText: string;
     /** The canvas's rows as it drew them before the run, the events joined into those they land on: where a ghost goes. */
     readonly rows: readonly PlanRowValue[];
+    /** A resource's key as its row draws it (`PlanCanvasInspect.resourceKey`): what the provenance says of one the canvas holds no row of. */
+    readonly resourceKey: (ref: { readonly kind: string; readonly key: string }) => string;
     /** The app's formatters, for the provenance's words. */
     readonly format: Formatters;
     /** What earlier runs left on the events, still the session's drafts. */
@@ -275,12 +278,13 @@ export interface PlanLanding {
  *   the session would not take
  */
 export function landPlanOptimise(args: PlanLanding): OptimiseLanded<PlanOptimised> | OptimiseMissing | OptimiseRefused | undefined {
-    const { kinds, types, editing, held, request, result, label, period, runText, rows, format, before } = args;
+    const { kinds, types, editing, held, request, result, label, period, runText, rows, resourceKey, format, before } = args;
     const landed = landOptimiseEvents<PlanEventItemValue>({
         kinds: kinds.map((kind) => kind.key), records: types.records, events: result.events, held,
         eventOf: (kind, id, row) => editing.eventOf(kind, id, row)?.item, window: request, period,
         externalLock: (kind, id) => editing.externalLock(kind, id),
         locked: (kind, id) => editing.locked(kind, id),
+        drawnKey: (kind, id) => editing.drawnKey(kind, id),
     });
     if (landed === undefined || "missing" in landed || "refused" in landed) return landed;
     const { diff, told, backlogChanged } = landed;
@@ -308,7 +312,7 @@ export function landPlanOptimise(args: PlanLanding): OptimiseLanded<PlanOptimise
                 continue;
             }
             const provenance = op.op === "add" ? optimiseMessages.entryAdded({ run: runText })
-                : optimiseMessages.entryChanged({ previous: at?.was === undefined ? "backlog" : previousWords(at.was, names, format), run: runText });
+                : optimiseMessages.entryChanged({ previous: at?.was === undefined ? "backlog" : previousWords(at.was, names, resourceKey, format), run: runText });
             ops.set(element, { op: op.op, run: runText, provenance });
             if (op.op === "chg" && stood !== undefined) {
                 (ghosts.get(stood.rowKey) ?? ghosts.set(stood.rowKey, []).get(stood.rowKey)!).push({ key: element, op: "from", run: runText, start: stood.start, end: stood.end, label: stood.label, shape: stood.shape });

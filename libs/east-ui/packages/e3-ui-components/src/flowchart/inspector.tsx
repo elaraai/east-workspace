@@ -50,6 +50,10 @@
  * state second in its lane comes after every lane's first, nor their texts',
  * where 10 comes before 9.
  *
+ * A key is said as its row draws it, a composite record's inside its source
+ * (`KindKeys.drawnOfText`, east-workspace#2079); of a list's choices, two that
+ * read the same each say their source too.
+ *
  * Every edit is one step of the history, through the gestures the canvas
  * makes (`edits.ts`): a role through its kind's `write`, a field of the form
  * through its kind's `set`, and the row an own Details hands back, whole. A
@@ -133,7 +137,7 @@ import type { FlowchartLastSaves } from "./footer.js";
 import type { FlowchartIssue } from "./issues.js";
 import type { FlowchartWords } from "./messages.js";
 import {
-    fmtVolume, type FlowchartModel, type FlowchartRow, type FlowchartRows, type FlowchartTransitionRoles, type FlowchartValue, type LinkClass,
+    endsLabel, fmtVolume, ownLabel, rowLabel, type FlowchartModel, type FlowchartRow, type FlowchartRows, type FlowchartTransitionRoles, type FlowchartValue, type LinkClass,
 } from "./model.js";
 import type { FlowchartHeld, FlowchartSort } from "./read.js";
 import type { FlowchartSelection } from "./selection.js";
@@ -259,22 +263,6 @@ function transitionAt(rows: FlowchartRows, key: string): FlowchartRow<FlowchartT
     return rows.transitions.find((transition) => stringEqual(transition.key, key));
 }
 
-/** A transition named by its ends' keys, as the Flowchart names it everywhere. */
-function endsOf(roles: FlowchartTransitionRoles): string {
-    return `${roles.from} → ${roles.to}`;
-}
-
-/** A lane's header, by its key; its key where the canvas draws no lane of it. */
-function laneLabel(model: FlowchartModel, key: string): string {
-    return model.lanes.find((lane) => lane.band === "lane" && stringEqual(lane.key, key))?.label ?? key;
-}
-
-/** A state's name on its card: its label, else its key. */
-function stateName(model: FlowchartModel, key: string): string {
-    const node = model.nodesByKey.get(key);
-    return node === undefined || node.ghost || node.label === undefined ? key : node.label;
-}
-
 /**
  * What is selected, as the head and the collapsed rail name it — `State · SCN`,
  * `Transition · DSP → DLV`, `Decision · R`, `Lane · Sort`, `3 states` — by the
@@ -288,13 +276,13 @@ function whatOf(props: FlowchartInspectorProps, selection: FlowchartSelection): 
     const { value, model, rows, words } = props;
     const m = words.m;
     switch (selection.kind) {
-        case "state": return m.inspectorWhat({ what: "row", kind: value.states.name, name: selection.key });
+        case "state": return m.inspectorWhat({ what: "row", kind: value.states.name, name: rows.keys.states.drawnOfText(selection.key) });
         case "link": {
             const roles = transitionAt(rows, selection.key)?.roles;
-            return m.inspectorWhat({ what: "row", kind: kindName(value, "transitions"), name: roles === undefined ? selection.key : endsOf(roles) });
+            return m.inspectorWhat({ what: "row", kind: kindName(value, "transitions"), name: roles === undefined ? rows.keys.transitions.drawnOfText(selection.key) : endsLabel(rows.keys, roles) });
         }
-        case "trigger": return m.inspectorWhat({ what: "row", kind: kindName(value, "decisions"), name: model.triggers.get(selection.key)?.letter ?? selection.key });
-        case "lane": return m.inspectorWhat({ what: "row", kind: kindName(value, "lanes"), name: laneLabel(model, selection.key) });
+        case "trigger": return m.inspectorWhat({ what: "row", kind: kindName(value, "decisions"), name: model.triggers.get(selection.key)?.letter ?? rows.keys.decisions.drawnOfText(selection.key) });
+        case "lane": return m.inspectorWhat({ what: "row", kind: kindName(value, "lanes"), name: rowLabel(model, "lanes", selection.key) });
         case "states": {
             const n = selection.keys.length;
             return m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
@@ -434,16 +422,33 @@ function useRefused(): [number, () => void] {
 }
 
 /**
- * A list's choices in their keys' order at their kind's key type (#1584): the form holds a key's text, a String, and
- * offers its choices in the order given.
+ * A list's choices in their keys' order at their kind's key type (#1584) — the form holds a key's text, a String, and
+ * offers its choices in the order given — then what the field holds, where that is none of them. Each says its key as its
+ * row draws it; two that would read the same, a row of each of two sources, say their sources too.
  *
  * @param keys - The kind's keys
- * @param choices - The choices, a row's key's text each, in any order
- * @returns The choices, in their keys' order
+ * @param offered - The rows offered, by key, in any order
+ * @param held - What the field holds, by key; `undefined` for nothing
+ * @param say - A choice's words, from its key's text and that key in words
+ * @returns The choices
  */
-function inKeyOrder(keys: KindKeys, choices: readonly FieldOption[]): FieldOption[] {
-    const byText = new Map(choices.map((choice) => [choice.key, choice] as const));
-    return keys.order(byText.keys()).map(({ text }) => byText.get(text)!);
+function choicesOf(keys: KindKeys, offered: Iterable<string>, held: readonly (string | undefined)[], say: (key: string, code: string) => string): FieldOption[] {
+    const listed = keys.order(offered).map(({ text }) => text);
+    const texts = new Set([...listed, ...held.filter((key): key is string => key !== undefined && key.length > 0)]);
+    const choices = [...texts].map((key): FieldOption => ({ key, label: say(key, keys.drawnOfText(key)) }));
+    const times = new Map<string, number>();
+    for (const { label } of choices) times.set(label, (times.get(label) ?? 0) + 1);
+    return choices.map((choice) => (times.get(choice.label) === 1 ? choice : { key: choice.key, label: say(choice.key, keys.labelOfText(choice.key)) }));
+}
+
+/** The lanes a state goes to, as a list's choices: each by its label, and those the field holds. */
+function laneChoices({ model, rows }: Pick<FlowchartInspectorProps, "model" | "rows">, held: readonly (string | undefined)[]): FieldOption[] {
+    const keys = rows.keys.lanes;
+    return choicesOf(keys, model.lanes.filter((lane) => lane.band === "lane").map((lane) => lane.key), held, (key, code) => {
+        // A lane with no label is headed by its key.
+        const label = ownLabel(model, "lanes", key);
+        return label === undefined || stringEqual(label, keys.drawnOfText(key)) ? code : label;
+    });
 }
 
 /** The form's words where it chooses a decision: the field form's, its reference with no key the Flowchart's no decision. */
@@ -595,11 +600,12 @@ function RowFields({ styles, roles, side, storageKey }: {
     );
 }
 
-/** A transition as a list shows it: its key, its ends, its kind and its decision, and its volume. */
+/** A transition as a list shows it: its key, its ends by their keys and in words, its kind and its decision, and its volume. */
 interface LinkLine {
     readonly key: string;
     readonly from: string;
     readonly to: string;
+    readonly ends: string;
     readonly meta: string;
     readonly volume: string;
 }
@@ -624,16 +630,12 @@ function linkLines(props: FlowchartInspectorProps, pick: (roles: FlowchartTransi
             const { from, to } = transition.roles;
             const kind: LinkClass = unresolved(from) || unresolved(to) ? "unresolved" : transition.roles.kind.type;
             const decision = getSomeorUndefined(transition.roles.decision);
-            const trigger = decision === undefined ? undefined : model.triggers.get(decision);
             const evidence = getSomeorUndefined(transition.roles.evidence);
             const volume = evidence === undefined ? undefined : getSomeorUndefined(evidence.volume);
             const unit = evidence === undefined ? undefined : getSomeorUndefined(evidence.unit);
             return {
-                key: transition.key, from, to,
-                meta: words.m.inspectorLinkKind({
-                    kind,
-                    decision: decision === undefined ? undefined : trigger === undefined || trigger.label.length === 0 ? decision : trigger.label,
-                }),
+                key: transition.key, from, to, ends: endsLabel(rows.keys, transition.roles),
+                meta: words.m.inspectorLinkKind({ kind, decision: decision === undefined ? undefined : rowLabel(model, "decisions", decision) }),
                 volume: words.m.inspectorVolume({
                     volume: volume === undefined ? undefined : unit === undefined ? fmtVolume(volume, words) : `${fmtVolume(volume, words)} ${unit}`,
                 }),
@@ -662,7 +664,7 @@ function Transitions({ styles, title, groups, reveal }: { styles: Styles; title:
                         {group.lines.map((line) => (
                             <Box as="li" key={line.key}>
                                 <chakra.button type="button" css={styles.link} data-inspector-link={line.key} onClick={() => reveal({ kind: "link", key: line.key })}>
-                                    <Box as="span" css={styles.linkText}>{`${line.from} → ${line.to}`}</Box>
+                                    <Box as="span" css={styles.linkText}>{line.ends}</Box>
                                     <Box as="span" css={styles.linkMeta}>{line.meta}</Box>
                                     <Box as="span" css={styles.linkVolume} data-inspector-link-volume="">{line.volume}</Box>
                                 </chakra.button>
@@ -750,7 +752,7 @@ function detailsView(view: ViewProps): ReactNode {
  * @returns Why it was refused, where the Flowchart says: what the form says under the field
  */
 function typedKey(props: RowViewProps, sort: "states" | "lanes", from: string, typed: string, bump: () => void): string | undefined {
-    const { value, editing, edit, refuse, reveal, words } = props;
+    const { value, rows, editing, edit, refuse, reveal, words } = props;
     const to = typed.trim();
     if (stringEqual(to, from)) {
         bump();
@@ -758,7 +760,7 @@ function typedKey(props: RowViewProps, sort: "states" | "lanes", from: string, t
     }
     const why = to.length === 0 ? "empty" as const : editing.stands(sort, to) ? "taken" as const : undefined;
     if (why !== undefined) {
-        const said = words.m.inspectorKeyRefused({ name: kindName(value, sort).toLocaleLowerCase(words.locale), key: to, why });
+        const said = words.m.inspectorKeyRefused({ name: kindName(value, sort).toLocaleLowerCase(words.locale), key: rows.keys[sort].drawnOfText(to), why });
         refuse(said);
         return said;
     }
@@ -784,10 +786,9 @@ function StateView(props: RowViewProps) {
         label: Fields.text({ label: m.inspectorField({ field: "label" }) }),
         lane: Fields.reference({ of: "lanes", label: lanes?.name ?? "" }),
     }, lanes === undefined ? ["lane"] : []), [m, lanes]);
-    const options = useMemo(() => ({
-        lanes: inKeyOrder(rows.keys.lanes, model.lanes.filter((lane) => lane.band === "lane").map((lane): FieldOption => ({ key: lane.key, label: lane.label }))),
-    }), [model.lanes, rows.keys.lanes]);
     const roles = rows.states.find((state) => stringEqual(state.key, at))?.roles;
+    const lane = roles === undefined ? undefined : getSomeorUndefined(roles.lane);
+    const options = useMemo(() => ({ lanes: laneChoices({ model, rows }, [lane]) }), [model, rows, lane]);
     const stored = held.states.get(at)?.roles;
     const { bump, refused } = side;
     const draft = useKeyDraft(keys, at, useCallback((typed: string) => typedKey(props, "states", at, typed, bump), [props, at, bump]));
@@ -818,7 +819,7 @@ function StateView(props: RowViewProps) {
     const label = roles.label.length === 0 ? undefined : roles.label;
     return (
         <Box css={styles.root} data-flowchart-inspector="state">
-            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: value.states.name, name: at })} name={label}
+            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: value.states.name, name: keys.drawnOfText(at) })} name={label}
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
@@ -845,8 +846,9 @@ function StateView(props: RowViewProps) {
 
 /** A key no state is keyed by — an unresolved end, its ghost: says so, with its transitions; Delete takes them away. */
 function GhostView(props: RowViewProps) {
-    const { at, styles, words, value, editing, act, reveal } = props;
+    const { at, styles, words, value, rows, editing, act, reveal } = props;
     const m = words.m;
+    const code = rows.keys.states.drawnOfText(at);
     const transitions = stateGroups(props, at);
     const writes = editing.editable("transitions");
     const actions = !writes ? undefined : (
@@ -858,9 +860,9 @@ function GhostView(props: RowViewProps) {
     const lower = (sort: FlowchartSort) => kindName(value, sort).toLocaleLowerCase(words.locale);
     return (
         <Box css={styles.root} data-flowchart-inspector="ghost">
-            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: value.states.name, name: at })} name={at} chips={["noRow"]} />
+            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: value.states.name, name: code })} name={code} chips={["noRow"]} />
             <Fact styles={styles} fact="ghost">
-                {m.inspectorNoRow({ n, count: words.number(n), key: at, state: lower("states"), transition: lower("transitions") })}
+                {m.inspectorNoRow({ n, count: words.number(n), key: code, state: lower("states"), transition: lower("transitions") })}
             </Fact>
             <Transitions styles={styles} reveal={reveal} groups={transitions.groups}
                 title={m.inspectorSection({ section: "transitions", n, count: words.number(n), name: kindName(value, "transitions") })} />
@@ -880,18 +882,27 @@ function LinkView(props: RowViewProps) {
     const decisions = getSomeorUndefined(value.decisions);
     const decisionWords = useDecisionWords(words);
     const specs = useMemo(() => Fields.specs(TransitionRolesForm, {
-        from: Fields.reference({ of: "states", label: m.inspectorField({ field: "from" }) }),
-        to: Fields.reference({ of: "states", label: m.inspectorField({ field: "to" }) }),
+        from: Fields.reference({ of: "from", label: m.inspectorField({ field: "from" }) }),
+        to: Fields.reference({ of: "to", label: m.inspectorField({ field: "to" }) }),
         decision: Fields.reference({ of: "decisions", label: decisions?.name ?? "" }),
     }, decisions === undefined ? ["decision"] : []), [m, decisions]);
+    const transition = transitionAt(rows, at);
+    const ends = transition?.roles;
     // The states the canvas draws as themselves, and the decisions, each in their keys' order: a choice always holds its
-    // own value, shown as itself.
-    const options = useMemo(() => ({
-        states: inKeyOrder(rows.keys.states, model.nodes.filter((node) => !node.ghost && !node.dimmed)
-            .map((node): FieldOption => ({ key: node.key, label: node.label === undefined ? node.key : m.inspectorChoice({ key: node.key, label: node.label }) }))),
-        decisions: inKeyOrder(rows.keys.decisions, [...model.triggers.values()]
-            .map((trigger): FieldOption => ({ key: trigger.key, label: trigger.label.length === 0 ? trigger.key : trigger.label }))),
-    }), [model, rows.keys, m]);
+    // own value, one the list leaves out by its key alone.
+    const options = useMemo(() => {
+        const drawn = model.nodes.filter((node) => !node.ghost && !node.dimmed).map((node) => node.key);
+        const listed = new Set(drawn);
+        const states = (held: string | undefined) => choicesOf(rows.keys.states, drawn, [held], (key, code) => {
+            const label = listed.has(key) ? ownLabel(model, "states", key) : undefined;
+            return label === undefined ? code : m.inspectorChoice({ key: code, label });
+        });
+        return {
+            from: states(ends?.from), to: states(ends?.to),
+            decisions: choicesOf(rows.keys.decisions, model.triggers.keys(), [ends === undefined ? undefined : getSomeorUndefined(ends.decision)],
+                (key, code) => ownLabel(model, "decisions", key) ?? code),
+        };
+    }, [model, rows.keys, ends, m]);
     const { bump, refused } = side;
     const onRole = useCallback((path: readonly string[], next: unknown): string | undefined => {
         const field = path[0]!;
@@ -902,7 +913,6 @@ function LinkView(props: RowViewProps) {
         if (done === false) bump();
         return done === true || done === false ? undefined : done;
     }, [at, edit, bump]);
-    const transition = transitionAt(rows, at);
     if (transition === undefined) return null;
     const roles = transition.roles;
     const stored = held.transitions?.get(at)?.roles;
@@ -918,8 +928,8 @@ function LinkView(props: RowViewProps) {
     );
     return (
         <Box css={styles.root} data-flowchart-inspector="transition">
-            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: endsOf(roles) })}
-                name={`${stateName(model, roles.from)} → ${stateName(model, roles.to)}`} chips={chips} writes={side.writes} />
+            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: endsLabel(rows.keys, roles) })}
+                name={`${rowLabel(model, "states", roles.from)} → ${rowLabel(model, "states", roles.to)}`} chips={chips} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
                     <BannerView status="neutral" title={lockText(side.lockedReason, words.m)} description={words.m.lockStops()} />
@@ -975,7 +985,7 @@ function EVIDENCE_SPECS(m: FlowchartWords["m"]): readonly FieldSpecValue[] {
 
 /** A decision: its head, its key and its kind's form — or own Details — Delete, and the transitions it governs. */
 function DecisionView(props: RowViewProps) {
-    const { at, styles, words, value, model, act, reveal, storageKey } = props;
+    const { at, styles, words, value, model, rows, act, reveal, storageKey } = props;
     const m = words.m;
     const name = kindName(value, "decisions");
     const side = useSide(props, "decisions", at, name);
@@ -1000,7 +1010,7 @@ function DecisionView(props: RowViewProps) {
             <Edits styles={styles} available={side.available} actions={actions}>
                 <RowFields styles={styles} side={side} storageKey={`${storageKey}.inspector.decisions`} roles={(
                     <Box css={styles.roleForms} data-inspector-form="roles">
-                        <FieldForm specs={specs} value={{ key: at }} onChange={NO_EDIT} readOnly />
+                        <FieldForm specs={specs} value={{ key: rows.keys.decisions.drawnOfText(at) }} onChange={NO_EDIT} readOnly />
                     </Box>
                 )} />
             </Edits>
@@ -1047,7 +1057,7 @@ function LaneView(props: RowViewProps) {
     );
     return (
         <Box css={styles.root} data-flowchart-inspector="lane">
-            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: laneLabel(model, at) })} name={undefined}
+            <Head styles={styles} words={words} what={m.inspectorWhat({ what: "row", kind: name, name: rowLabel(model, "lanes", at) })} name={undefined}
                 chips={side.state.chip === undefined ? [] : [side.state.chip]} writes={side.writes} />
             {side.lockedReason !== undefined && (
                 <Box css={styles.section} data-inspector-locked="">
@@ -1091,10 +1101,6 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const specs = useMemo(() => Fields.specs(MoveForm, {
         lane: Fields.reference({ of: "lanes", label: m.inspectorField({ field: "moveTo", name: (lanes?.name ?? "").toLocaleLowerCase(words.locale) }) }),
     }), [m, lanes, words.locale]);
-    const keys = props.rows.keys.lanes;
-    const options = useMemo(() => ({
-        lanes: inKeyOrder(keys, model.lanes.filter((lane) => lane.band === "lane").map((lane): FieldOption => ({ key: lane.key, label: lane.label }))),
-    }), [model.lanes, keys]);
     const [refused, bump] = useRefused();
     const onChange = useCallback((_path: readonly string[], next: unknown): string | undefined => {
         const done = edit("moveStates", (holding) => moveStates(holding, unlocked, next as string));
@@ -1105,6 +1111,8 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const held = picked.map((key) => model.nodesByKey.get(key)?.lane);
     const first = held[0];
     const shared = first !== undefined && held.every((lane) => lane !== undefined && stringEqual(lane, first)) ? first : undefined;
+    const rows = props.rows;
+    const options = useMemo(() => ({ lanes: laneChoices({ model, rows }, [shared]) }), [model, rows, shared]);
     const n = picked.length;
     // How many: what the head says, and its bar while the head has scrolled out of the pane's body.
     const summary = m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
