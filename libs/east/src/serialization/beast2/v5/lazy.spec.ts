@@ -323,6 +323,28 @@ describe("Beast2 v5 — lazy Array", () => {
     assert.equal(lazy[2], "row-2", "canonical index reads still serve elements");
   });
 
+  test("a property no array has is absent, and asking for it reads nothing", async () => {
+    const blob = paged(Rows, rows);
+    const eager = decodeBeast2For(Rows)(blob);
+    const lazy = openBeast2LazyFor(Rows)(blob);
+    const unread = { segments: 3, segmentsDecoded: 0, fencesProbed: 0, hydrated: false, hydratedBytes: 0 };
+    const read = (array: unknown, prop: PropertyKey): unknown => (array as Record<PropertyKey, unknown>)[prop];
+    for (const prop of ["then", "toJSON", "01", "", Symbol.toPrimitive, Symbol.toStringTag, Symbol.asyncIterator]) {
+      assert.equal(read(lazy, prop), read(eager, prop), `property ${String(prop)}`);
+      assert.deepEqual(beast2LazyStats(lazy), unread, `property ${String(prop)} reads nothing`);
+    }
+    // An `await`, and an async function's return, ask any object for `then`.
+    assert.equal(await lazy, lazy);
+    assert.equal(await (async () => lazy)(), lazy);
+    assert.deepEqual(beast2LazyStats(lazy), unread, "an await reads nothing");
+
+    // Once it holds its elements, its properties are its own array's.
+    lazy.push("appended");
+    assert.equal(read(lazy, "then"), undefined);
+    Object.assign(lazy, { note: "kept" });
+    assert.equal(read(lazy, "note"), "kept", "a property set on it is there");
+  });
+
   test("hydration handles very large segments without argument-limit overflow", () => {
     const IntRows = ArrayType(IntegerType);
     const big = Array.from({ length: 200_000 }, (_, i) => BigInt(i));

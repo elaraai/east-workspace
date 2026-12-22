@@ -29,7 +29,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   East, EastError, Expr, equalFor, compareFor, IRType, toJSONFor, some, none, ref, variant, get_location,
-  encodeBeast2SegmentsFor, decodeBeast2For, openBeast2LazyFor, isBeast2LazySafe, spliceBeast2, SortedMap, SortedSet,
+  encodeBeast2SegmentsFor, decodeBeast2For, openBeast2LazyFor, beast2LazyStats, isBeast2LazySafe, spliceBeast2, SortedMap, SortedSet,
   ArrayType, SetType, DictType, IntegerType, FloatType, StringType, NullType, StructType, OptionType,
   type EastType, type Location,
 } from "../src/index.js";
@@ -654,6 +654,46 @@ describe("lazy inputs — iteration semantics (#510)", () => {
     const lazy = compiled(openBeast2LazyFor(Tags)(blob), other) as string[];
     assert.equal(eager.length, 9);
     assert.deepEqual(lazy, eager, "mid-loop hydration must not disturb the sequence");
+  });
+
+  test("an async function's loop pages its input as a function's does, whatever the collection", async () => {
+    // An async function awaits what it loops over, and an await asks any
+    // object for `then`: a lazy Array that read itself whole to answer held a
+    // task's whole input in memory from the first iteration.
+    const Rows = ArrayType(StringType);
+    const Tags = SetType(StringType);
+    const words = Array.from({ length: 10 }, (_, i) => `row-${i}`);
+    const saw = East.asyncPlatform("saw_later", [StringType], NullType);
+    let lazy: unknown;
+    let seen: string[] = [];
+    // The most segments decoded ahead of the row in hand
+    let ahead = 0;
+    const platform = [saw.implement(async (row: string) => {
+      await Promise.resolve();
+      ahead = Math.max(ahead, beast2LazyStats(lazy)!.segmentsDecoded - Math.floor(seen.length / 2));
+      seen.push(row);
+      return null;
+    })];
+    const inputs: [EastType, unknown, (input: never) => Promise<null>][] = [
+      [Rows, words, East.asyncFunction([Rows], NullType, ($, rows) => {
+        $.for(rows, ($, row) => { $(saw(row)); });
+      }).toIR().compile(platform)],
+      [Tags, new Set(words), East.asyncFunction([Tags], NullType, ($, tags) => {
+        $.for(tags, ($, tag) => { $(saw(tag)); });
+      }).toIR().compile(platform)],
+      [Table, table, East.asyncFunction([Table], NullType, ($, rows) => {
+        $.for(rows, ($, row) => { $(saw(row)); });
+      }).toIR().compile(platform)],
+    ];
+    for (const [type, value, walk] of inputs) {
+      [seen, ahead] = [[], 0];
+      lazy = openBeast2LazyFor(type, { frozen: true })(sweepBlob(type, value));
+      await walk(lazy as never);
+      assert.deepEqual(seen, words, type.type);
+      assert.equal(ahead, 1, `${type.type}: a segment is decoded as the loop reaches it`);
+      const { segments, segmentsDecoded, hydrated } = beast2LazyStats(lazy)!;
+      assert.deepEqual({ segments, segmentsDecoded, hydrated }, { segments: 5, segmentsDecoded: 5, hydrated: false }, type.type);
+    }
   });
 });
 
