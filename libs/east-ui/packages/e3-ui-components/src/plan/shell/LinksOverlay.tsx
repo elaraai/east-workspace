@@ -36,6 +36,11 @@
  * the focus does not gather is not drawn. Each link names the figure it draws
  * (`data-plan-route`: `s`, `loop`, `feed`, `runoff`, `stub` or `band`).
  *
+ * A React host may have the canvas always draw its links (`EastChakraPlan`'s
+ * `links="always"`, this layer's `every`): the family is then every link
+ * between the rows shown, with no focus, the selected row's are lit, and one
+ * passing through the view between two rows out of it is not drawn.
+ *
  * Each link is hit-testable along its centerline (its stroke and 5 either
  * side): hovering one lights it — the strong ink, drawn over the others — and
  * haloes the two elements it joins, 1px four outside them, and the canvas's one
@@ -112,6 +117,12 @@ export interface LinksOverlayProps {
      * it, and the words of its ×. Left out, no link is removed here.
      */
     unlink?: PlanLinkUnlink | undefined;
+    /**
+     * Whether the links are the canvas's every one (`EastChakraPlan`'s `links="always"`), not a focus's family: the
+     * selected row's are lit, as selected links are, and one passing through the view between two rows out of it is not
+     * drawn. Left out, a focus's.
+     */
+    every?: boolean | undefined;
 }
 
 /** How a link kind's link is removed from the canvas: the selected link's ×. */
@@ -126,10 +137,14 @@ export interface PlanLinkUnlink {
 
 /** The selected elements, by their keys. */
 const selectElements = (s: { store: { ui: { elements: readonly string[] } } }): readonly string[] => s.store.ui.elements;
+/** The selected row, by its key. */
+const selectRow = (s: { store: { ui: { selected: string | null } } }): string | null => s.store.ui.selected;
+/** No row's links lit, whichever is selected. */
+const selectNoRow = (): string | null => null;
 
-/** The links-focus ribbon layer — `VirtualRows`' overlay, in the rows' coordinates. */
+/** The links layer — a links focus's, or every link where the canvas always draws them — `VirtualRows`' overlay, in the rows' coordinates. */
 export function LinksOverlay({
-    styles, links, visibleKeys, body, beyond, scale, element, gutterPx, railPx, lanes, standBack, frame, unlink,
+    styles, links, visibleKeys, body, beyond, scale, element, gutterPx, railPx, lanes, standBack, frame, unlink, every = false,
 }: LinksOverlayProps) {
     const words = usePlanWords();
     const { onElementClick } = usePlanResolvers();
@@ -145,6 +160,13 @@ export function LinksOverlay({
     }, [links, elements, selectable]);
     // One link selected alone carries its ×.
     const lone = selected.length === 1 ? selected[0] : undefined;
+    // The selected row's links, lit beside them.
+    const litRow = usePlanSelector(every ? selectRow : selectNoRow);
+    const lit = useMemo(() => {
+        if (litRow === null) return selected;
+        const ofRow = links.flatMap((link, at) => (rowKeyOf(link.from.row) === litRow || rowKeyOf(link.to.row) === litRow ? [at] : []));
+        return ofRow.length === 0 ? selected : [...new Set([...selected, ...ofRow])];
+    }, [links, litRow, selected]);
     const layerRef = useRef<HTMLDivElement | null>(null);
     // The plot's px are the layer's width less the gutter's and the rail's.
     const width = useElementWidth(layerRef, true);
@@ -166,9 +188,9 @@ export function LinksOverlay({
             links, visibleKeys, body, beyond, element, scale,
             plot: { left: gutterPx, width: plotWidth },
             viewport: viewTop !== undefined && viewBottom !== undefined ? { top: viewTop, bottom: viewBottom } : undefined,
-            words, lanes,
+            words, lanes, skipsPassing: every,
         })
-        : NO_LAYOUT), [links, visibleKeys, body, beyond, element, scale, gutterPx, plotWidth, viewTop, viewBottom, words, lanes]);
+        : NO_LAYOUT), [links, visibleKeys, body, beyond, element, scale, gutterPx, plotWidth, viewTop, viewBottom, words, lanes, every]);
     const ribbons = useMemo((): LinkRibbon[] => layout.ribbons.map((r) => ({ ...r, id: r.link })), [layout]);
     // A hit on a link names its ref — the canvas's tooltip reads its caption,
     // and a click opens the root's popover for it (`refOfElement`) and reports it.
@@ -196,7 +218,7 @@ export function LinksOverlay({
     return (
         <Box ref={layerRef} css={styles.ribbons} data-plan-ribbons aria-hidden="true">
             <LinksLayer ribbons={ribbons} edgeSlots={layout.edgeSlots} width={width} height={body.height}
-                clip={{ left: gutterPx, width: plotWidth }} hit={hit} selected={selected}
+                clip={{ left: gutterPx, width: plotWidth }} hit={hit} selected={lit}
                 onUnlink={removable ? onUnlink : undefined} unlinkLabel={removable ? unlinkLabel : undefined} standBack={standBack} />
         </Box>
     );

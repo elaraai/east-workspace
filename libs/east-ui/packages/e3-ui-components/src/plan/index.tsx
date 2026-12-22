@@ -20,6 +20,7 @@ export {
     type EastChakraPlanPayloadProps,
     type PlanValue,
 } from "./frame/index.js";
+export type { PlanColumn } from "./columns.js";
 export {
     usePlanCanvas,
     setPlanRootRenderProbe,
