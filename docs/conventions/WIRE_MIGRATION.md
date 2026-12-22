@@ -2750,3 +2750,19 @@ Each wire changed under this rule, with the kind it is.
   mark of a workspace whose package this release does not read, which is
   deployed again before it runs. An earlier release refuses a repository that
   has had the step, naming this release.
+- **A kept manual load holds its place among its workspace's (#2057)** — stored
+  state, and API wire. `RecordLoadJobType` (e3-types `record-load.ts`), what
+  `StorageBackend.loads` keeps and `GET …/records/:rec/loads/:id` answers, gains
+  `place` (Integer) after `id`: the order loads were sent in, which the store
+  gives each as it takes it. A source's loads run in that order, and a
+  workspace's are listed by it. They ran in the order of their ids, whose times
+  are the clocks of the callers that made them. The release ships the repository
+  upgrade step `record-load-places` (e3-core `upgrades/record-load-places.ts`):
+  each load an earlier release kept is given its position among its workspace's
+  in the order of their ids, the order that release ran them in, whatever its
+  state and though its retention has ended. A unit of the step is a load, 16 at
+  a time, by `<workspace>/<id>`. A page of loads (`RecordLoadPageType`) keeps
+  its type: its `next` is the place the next page goes on from, printed, where
+  it was a load's id, and a request that gives a load's id as `before` is
+  refused as a bad request. Servers and clients upgrade together. An earlier
+  release refuses a repository that has had the step, naming this release.

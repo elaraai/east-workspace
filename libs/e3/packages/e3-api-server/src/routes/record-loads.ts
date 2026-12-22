@@ -19,7 +19,8 @@
  * - `GET /:rec/sources/:src/upload/:id` — poll staged delivery upload commit
  * - `POST /:rec/sources/:src/loads[?wait=ms&id=<uuidv7>]` — submit & enqueue a
  *   manual load into `StorageBackend.loads` and kick `TransferBackend.recordLoads`
- * - `GET /:rec/loads[?source=&state=&before=&limit=]` — list manual loads newest-first
+ * - `GET /:rec/loads[?source=&state=&before=&limit=]` — list manual loads, the
+ *   last sent first; `before` is the `next` of the page before
  * - `GET /:rec/loads/:id` — read a manual load job record
  * - `GET /:rec/loads/:id/status[?wait=ms]` — poll a manual load until terminal or wait elapses
  * - `POST /:rec/loads/:id/cancel` — cancel a queued or running manual load
@@ -497,7 +498,7 @@ export function createWorkspaceRecordLoadRoutes(
     }
   });
 
-  // GET /:rec/loads — List manual loads for a record newest-first
+  // GET /:rec/loads — List manual loads for a record, the last sent first
   app.get('/:rec/loads', async (c) => {
     const repo = c.req.param('repo')!;
     const ws = c.req.param('ws')!;
@@ -510,15 +511,13 @@ export function createWorkspaceRecordLoadRoutes(
         'read',
         source !== undefined ? `records/${rec}/sources/${source}/loads` : `records/${rec}/loads`,
       );
-      const window = wholeQuery(c, { limit: 1 });
+      const window = wholeQuery(c, { limit: 1, before: 0 });
       if (window instanceof Response) return window;
       const state = c.req.query('state') ?? '';
       if (state !== '' && !isState(state)) {
         return badQuery(`state must be one of ${[...states].join(', ')}, got '${state}'`);
       }
-      const before = c.req.query('before') || undefined;
       checkRecordAndSource(ws, rec, source);
-      if (before !== undefined) checkId('load id', before);
 
       const repoPath = getRepoPath(repo);
       if (await storage.refs.workspaceRead(repoPath, ws) === null) {
@@ -529,12 +528,12 @@ export function createWorkspaceRecordLoadRoutes(
         record: rec,
         ...(source !== undefined ? { source } : {}),
         ...(isState(state) ? { state } : {}),
-        ...(before !== undefined ? { before } : {}),
+        ...(window.before !== undefined ? { before: BigInt(window.before) } : {}),
         limit,
       });
       return sendSuccess(RecordLoadPageType, {
         loads: page.loads.map(recordLoadToSummary),
-        next: page.next !== undefined ? some(page.next) : none,
+        next: page.next !== undefined ? some(String(page.next)) : none,
       });
     } catch (err) {
       return sendRouteError(RecordLoadPageType, err);

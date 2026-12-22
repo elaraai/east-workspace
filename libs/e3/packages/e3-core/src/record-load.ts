@@ -40,6 +40,7 @@ import {
   DateTimeType,
   StringType,
   compareFor,
+  decodeBeast2For,
   decodeEastIR,
   encodeBeast2For,
   isTypeValueStructurallyEqual,
@@ -55,6 +56,7 @@ import {
   COMPOSITE_SOURCE_NAME,
   MAX_LOAD_BYTES,
   RECORD_LOAD_STDERR_MAX_BYTES,
+  RecordCommitType,
   TASK_OBJECT_KIND,
   TaskObjectType,
   checkDatasetType,
@@ -77,6 +79,7 @@ import {
   type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import { refPathToKeypath } from './dataset-refs.js';
 import { readManifest } from './dataset-open.js';
 import {
   DatasetNotFoundError,
@@ -131,11 +134,13 @@ import {
 } from './records.js';
 import { wakeWorkspace, withRunningWork } from './running-work.js';
 import { manifestCutElsewhere, storeCollection } from './store-collection.js';
-import type { LockHandle, StorageBackend } from './storage/interfaces.js';
-import { uuidv7, uuidv7Timestamp } from './uuid.js';
+import type { LockHandle, RecordLoadSent, StorageBackend } from './storage/interfaces.js';
+import { loadSucceeded } from './storage/record-load-transitions.js';
+import { uuidv7 } from './uuid.js';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
+const decodeCommit = decodeBeast2For(RecordCommitType);
 const printTime = printFor(DateTimeType);
 
 /** Small-delivery fast-path limits for incremental `deltaIr` loads. */
@@ -334,11 +339,16 @@ export interface RecordLoadOptions {
   readonly whole?: boolean;
   /** Called whenever a stage yields a `(taskHash, inputsHash, executionId)` tuple so manual load workers record live/failure logs. */
   readonly onExecution?: (ref: RecordLoadExecutionRef) => void | Promise<void>;
-  /** Monotonic UUIDv7 load id when executing a queued manual load (enforces record-level stale-owner fencing). */
+  /** The id of the queued manual load this runs, which the record names once
+   *  the load lands: asked again under the id the record names, the load
+   *  answers how it ended and gives its delivery to nothing. */
   readonly loadId?: string;
   /** When `true`, refuse fed sources (guards queued manual loads against a redeploy turning a manual source into a fed source). */
   readonly manual?: boolean;
-  /** Optional lease-validity fence invoked right before swinging the live dataset ref; returning `false` aborts commit with `{ kind: 'fenced' }`. */
+  /** Whether the worker still holds the load, asked after the ref is read and
+   *  right before it is written; `false` ends the load `{ kind: 'fenced' }`.
+   *  With {@link recordLoadSettle}, which writes the ref once another worker
+   *  holds the load, it keeps a load that worker reported lost from landing. */
   readonly beforeCommit?: () => Promise<boolean>;
 }
 
@@ -549,6 +559,55 @@ async function sleepBounded(
   });
 }
 
+/** The path of a record's ref, whatever package is deployed. */
+function recordRefPath(record: string): string {
+  return `records/${record}`;
+}
+
+/** Whether a load has given `source` anything between two reads of its
+ *  record's ref, though it left the same rows. */
+function loadedSince(base: ReadonlyMap<string, string>, latest: ReadonlyMap<string, string>, source: string): boolean {
+  return [loadSourceSlot(source), loadExecutionSlot(source)].some((slot) => base.get(slot) !== latest.get(slot));
+}
+
+/** How a manual load a record's ref names ended. */
+type LandedLoad =
+  | { readonly kind: 'committed'; readonly commitHash: string; readonly parentCommitHash: string | undefined; readonly stateHash: string }
+  | { readonly kind: 'noop'; readonly commitHash: string | undefined; readonly stateHash: string };
+
+/**
+ * How the manual load `id` ended, as the record's ref says: `null` when the ref
+ * names another load of the source, or none, and so no commit of this one's
+ * landed since the last that did.
+ *
+ * @remarks
+ * A load writes its id and the time with its commit, in the one write that
+ * lands it. One that changed nothing writes them too, and leaves the commit
+ * before it named, so the commit is this load's when it was made at that time.
+ * A compaction since cuts the commit out of the history: the load is then a
+ * no-op over the state the compaction kept.
+ */
+async function landedLoad(
+  storage: StorageBackend,
+  repo: string,
+  ref: { readonly hash: string; readonly versions: ReadonlyMap<string, string> },
+  { id, record, source }: Pick<RecordLoadJob, 'id' | 'record' | 'source'>,
+): Promise<LandedLoad | null> {
+  if (ref.versions.get(loadIdSlot(source)) !== id) return null;
+  const head = ref.versions.get(refPathToKeypath(recordRefPath(record)));
+  const named = ref.versions.get(loadCommitSlot(source));
+  const commit = named === undefined ? undefined : await keptObject(storage, repo, named, decodeCommit);
+  if (named === undefined || commit === undefined || printTime(commit.at) !== ref.versions.get(loadAsOfSlot(source))) {
+    return { kind: 'noop', commitHash: head, stateHash: ref.hash };
+  }
+  return {
+    kind: 'committed',
+    commitHash: named,
+    parentCommitHash: commit.parent.type === 'some' ? commit.parent.value : undefined,
+    stateHash: commit.state,
+  };
+}
+
 /** Updates ONLY `$load.<source>*` and `$pending` ref slots on a content-identical
  *  no-op load, without creating a commit or advancing `selfKeypath`. */
 async function commitNoopSlots(
@@ -559,8 +618,7 @@ async function commitNoopSlots(
   resolved: ResolvedRecord,
   sourceName: string,
   baseSourcePrimary: string,
-  baseLoadDelivery: string | undefined,
-  baseLoadExec: string | undefined,
+  base: ReadonlyMap<string, string>,
   deliveryHash: string,
   executionId: string,
   opts: RecordLoadOptions,
@@ -587,17 +645,7 @@ async function commitNoopSlots(
       return { outcome: { kind: 'invalid', message: `record '${recordName}' is not a composite record` } };
     }
     const curVersions = latest.ref.value.versions;
-    if (opts.loadId !== undefined) {
-      const existingLoadId = curVersions.get(loadIdSlot(sourceName));
-      if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-        return { outcome: { kind: 'fenced' } };
-      }
-    }
-    if (
-      latestState.sources.get(sourceName) !== baseSourcePrimary
-      || curVersions.get(loadSourceSlot(sourceName)) !== baseLoadDelivery
-      || curVersions.get(loadExecutionSlot(sourceName)) !== baseLoadExec
-    ) {
+    if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(base, curVersions, sourceName)) {
       return { retryOuter: true };
     }
 
@@ -797,17 +845,27 @@ export async function recordLoad(
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
 
-      if (opts.loadId !== undefined) {
-        const existingLoadId = existing.ref.value.versions.get(loadIdSlot(sourceName));
-        if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-          return { kind: 'fenced' };
-        }
+      const held = existing.ref.value;
+      /** The execution that gave the source what it holds. */
+      const heldExecution = async (): Promise<{ taskHash: string; inputsHash: string; executionId: string; deliveryHash: string }> => {
+        const executionId = held.versions.get(loadExecutionSlot(sourceName)) ?? '';
+        const tasks = [stage1TaskObj, ...(deltaTaskObj !== null ? [deltaTaskObj] : [])].map((task) => computeHash(encodeTaskObject(task)));
+        const gave = await resolveLoadExecutionById(storage, repo, tasks, executionId);
+        return { taskHash: gave?.taskHash ?? tasks[0]!, inputsHash: gave?.inputsHash ?? inputsHash([deliveryHash]), executionId, deliveryHash };
+      };
+
+      // A manual load the record names has landed: an earlier worker's commit,
+      // or this one's own, whose answer was lost. The workspace is woken again,
+      // since the worker may have stopped before it was.
+      const landed = opts.loadId === undefined ? null : await landedLoad(storage, repo, held, { id: opts.loadId, record: recordName, source: sourceName });
+      if (landed !== null) {
+        if (opts.wake !== false) await wakeWorkspace(storage, repo, ws);
+        return { ...landed, ...await heldExecution(), cached: false };
       }
 
       // A fed source is given a delivery once. Another run may have given it
       // this one since the caller looked, or since this load read the ref it
       // lost: the feed's versions are then all there is to write.
-      const held = existing.ref.value;
       if (loadSpec.feed.type === 'some'
         && !await deliveryDue(held.versions, sourceName, deliveryHash, opts.force === true, () => Promise.resolve(mode))) {
         const advanced = opts.feedVV === undefined || await recordAdvanceLoadFeed(
@@ -818,19 +876,7 @@ export async function recordLoad(
           if (end !== null) return end;
           continue;
         }
-        const executionId = held.versions.get(loadExecutionSlot(sourceName)) ?? '';
-        const tasks = [stage1TaskObj, ...(deltaTaskObj !== null ? [deltaTaskObj] : [])].map((task) => computeHash(encodeTaskObject(task)));
-        const gave = await resolveLoadExecutionById(storage, repo, tasks, executionId);
-        return {
-          kind: 'noop',
-          commitHash: held.versions.get(resolved.selfKeypath),
-          stateHash: held.hash,
-          deliveryHash,
-          taskHash: gave?.taskHash ?? tasks[0]!,
-          inputsHash: gave?.inputsHash ?? inputsHash([deliveryHash]),
-          executionId,
-          cached: true,
-        };
+        return { kind: 'noop', commitHash: held.versions.get(resolved.selfKeypath), stateHash: held.hash, ...await heldExecution(), cached: true };
       }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
@@ -842,8 +888,6 @@ export async function recordLoad(
       if (baseSourcePrimary === undefined) {
         throw new Error(`composite record '${recordName}' stored state is missing source '${sourceName}' — redeploy`);
       }
-      const baseLoadDelivery = existing.ref.value.versions.get(loadSourceSlot(sourceName));
-      const baseLoadExec = existing.ref.value.versions.get(loadExecutionSlot(sourceName));
       const effectiveForce = forceRetry ? true : opts.force;
 
       // Decide small-delivery incremental delta path vs bounded-RAM 3-stage pipeline.
@@ -1021,7 +1065,7 @@ export async function recordLoad(
       if (newSourcePrimary === baseSourcePrimary) {
         const noop = await commitNoopSlots(
           storage, repo, ws, recordName, resolved, sourceName,
-          baseSourcePrimary, baseLoadDelivery, baseLoadExec,
+          baseSourcePrimary, held.versions,
           deliveryHash, primaryExecutionId!,
           opts, deadline, hardDeadline, attempts,
         );
@@ -1197,22 +1241,10 @@ export async function recordLoad(
         }
         assertRecordIndexesMatch(recordName, resolved.indexes, latestState.indexes);
 
-        // Record-level stale-owner fence: if a newer manual load already committed
-        // for this source, refuse to retry or overwrite its state.
-        if (opts.loadId !== undefined) {
-          const existingLoadId = latest.ref.value.versions.get(loadIdSlot(sourceName));
-          if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-            return { kind: 'fenced' };
-          }
-        }
-
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
-        // re-run from the outer loop so we never overwrite a newer load out of order.
-        if (
-          latestState.sources.get(sourceName) !== baseSourcePrimary
-          || latest.ref.value.versions.get(loadSourceSlot(sourceName)) !== baseLoadDelivery
-          || latest.ref.value.versions.get(loadExecutionSlot(sourceName)) !== baseLoadExec
-        ) {
+        // re-run from the outer loop so we never overwrite a newer load out of order,
+        // nor give the source again a delivery of this one's that landed.
+        if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(held.versions, latest.ref.value.versions, sourceName)) {
           retryOuter = true;
           break;
         }
@@ -1408,7 +1440,7 @@ export async function recordAdvanceLoadFeed(
   if (!COMPOSITE_SOURCE_NAME.test(sourceName)) {
     throw new Error(`invalid composite source name '${sourceName}'`);
   }
-  const refPath = `records/${recordName}`;
+  const refPath = recordRefPath(recordName);
   const encodedFeed = encodeFeedSlot(feedVV);
   const desiredFeed = encodedFeed !== '' ? encodedFeed : undefined;
   const feedSlot = loadFeedSlot(sourceName);
@@ -1461,8 +1493,6 @@ export const DEFAULT_RECORD_LOAD_KEEP: RecordLoadKeep = {
 const QUEUED_LOAD_TTL_PADDING_MS = 7 * 24 * 60 * 60 * 1000;
 /** Max allowed retention window on a load job (10 years) so `Date` arithmetic cannot overflow. */
 const MAX_RECORD_LOAD_KEEP_MS = BigInt(10 * 365 * 24 * 60 * 60 * 1000);
-/** Maximum allowed clock skew for caller-supplied UUIDv7 load IDs (60s) to prevent FIFO jumping or list pinning. */
-export const LOAD_ID_CLOCK_SKEW_MS = 60_000;
 
 /** Truncates UTF-8 text to at most `maxBytes` bytes without splitting a multi-byte code point. */
 function truncateUtf8(text: string, maxBytes: number): string {
@@ -1530,7 +1560,8 @@ export async function resolveManualSourceDeliveryType(
 export interface RecordLoadSubmitOptions {
   /** Caller identity recorded on the `$load:<source>` commit (subject to `actorRefusal`). */
   readonly actor: string;
-  /** Optional caller-supplied UUIDv7 load id (minted when omitted). */
+  /** The UUIDv7 the load is asked of by, and sent again under (minted when
+   *  omitted). It has no say in when the load runs. */
   readonly id?: string;
   /** Optional delivery size in bytes (informational). */
   readonly deliveryBytes?: bigint;
@@ -1546,11 +1577,12 @@ export interface RecordLoadSubmitOptions {
 
 /**
  * Validates, pins reachability (`touchReachable` under `withRunningWork`), and
- * enqueues a manual composite-record load into `storage.loads` in strict
- * per-`(workspace, record, source)` FIFO order.
+ * enqueues a manual composite-record load into `storage.loads`, which gives it
+ * its place: a source's loads run in the order they were sent.
  *
- * Idempotent on duplicate `options.id`: if the same `id` already exists in
- * `(ws, record, source)` with identical target and options, returns the existing job.
+ * Idempotent on `options.id`, which is all the id is for: sent again with the
+ * same target and options, it answers the load the store keeps, at the place it
+ * has.
  */
 export async function recordLoadSubmit(
   storage: StorageBackend,
@@ -1596,14 +1628,6 @@ export async function recordLoadSubmit(
       throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
     }
 
-    // Guard caller-supplied UUIDv7 ids against clock-skew attacks (FIFO queue-jumping / list-pinning).
-    if (options.id !== undefined) {
-      const idMs = uuidv7Timestamp(id).getTime();
-      if (Math.abs(idMs - nowMs) > LOAD_ID_CLOCK_SKEW_MS) {
-        throw new InvalidNameError('load id', id, `timestamp deviates from server clock by more than ${LOAD_ID_CLOCK_SKEW_MS} ms`);
-      }
-    }
-
     const { deliveryType, address } = await resolveManualSourceDeliveryType(storage, repo, ws, recordName, sourceName);
     const meta = await readDeliveryMeta(storage, repo, deliveryHash);
     if (meta === null) {
@@ -1633,7 +1657,7 @@ export async function recordLoadSubmit(
     const queuedAt = new Date(nowMs);
     const expiresAt = new Date(nowMs + Number(keep.failed) + QUEUED_LOAD_TTL_PADDING_MS);
 
-    const job: RecordLoadJob = {
+    const job: RecordLoadSent = {
       id,
       workspace: ws,
       record: recordName,
@@ -1655,8 +1679,7 @@ export async function recordLoadSubmit(
       keep,
     };
     try {
-      await storage.loads.enqueue(repo, job);
-      return job;
+      return await storage.loads.enqueue(repo, job);
     } catch (err) {
       if (err instanceof RecordLoadExistsError) {
         const raced = await storage.loads.get(repo, ws, id);
@@ -1666,6 +1689,96 @@ export async function recordLoadSubmit(
         throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
       }
       throw err;
+    }
+  });
+}
+
+/** What a landed load's job ends as. */
+function landedState(landed: LandedLoad): RecordLoadState {
+  return landed.kind === 'committed'
+    ? variant('committed', { commitHash: landed.commitHash, stateHash: landed.stateHash, cached: false })
+    : variant('noop', { commitHash: landed.commitHash === undefined ? none : some(landed.commitHash), stateHash: landed.stateHash, cached: false });
+}
+
+/**
+ * How a queued load ended, as its record says it did: `null` when the record
+ * does not name it, and so holds nothing of it.
+ *
+ * @remarks
+ * What a worker asks before it ends a load of its own any other way than
+ * `committed` or `noop`: a commit may land and its answer be lost.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param job - The load
+ * @returns The state the load ends in, or `null`
+ */
+export async function recordLoadLanded(
+  storage: StorageBackend,
+  repo: string,
+  job: Pick<RecordLoadJob, 'id' | 'workspace' | 'record' | 'source'>,
+): Promise<RecordLoadState | null> {
+  const ref = await storage.datasets.read(repo, job.workspace, recordRefPath(job.record));
+  const landed = ref?.type === 'value' ? await landedLoad(storage, repo, ref.value, job) : null;
+  return landed === null ? null : landedState(landed);
+}
+
+/**
+ * How a load ends whose worker cannot say: the one before the worker that
+ * holds it now, which let its lease run out
+ * ({@link RecordLoadStore.claimNext}'s `left`), or this one, whose run threw.
+ *
+ * @remarks
+ * The record says: the load is `committed`, or the `noop` it was, when the
+ * record names it, and `lost` when it does not. A load is `lost` for good. Its
+ * ref is written again as it is before this says so, and a commit is
+ * conditional on the ref it read, so one of the load's still on its way is
+ * refused, and its worker finds it no longer holds the load
+ * ({@link RecordLoadOptions.beforeCommit}). The caller must hold the load.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param job - The load, held by the caller
+ * @param message - Why the load is `lost`, when it is
+ * @returns The state to end the load in (`RecordLoadStore.finish`)
+ * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {DatasetRefConflictError} When other writers of the record's ref beat
+ *   this one for half a minute
+ *
+ * @example
+ * ```ts
+ * const claim = await storage.loads.claimNext(repo, 'main', 'orders', 'erp', { owner, now: new Date(), leaseMs: 60_000 });
+ * if (claim?.left) {
+ *   const state = await recordLoadSettle(storage, repo, claim.job, 'its worker stopped answering');
+ *   await storage.loads.finish(repo, 'main', claim.job.id, owner, { state, endedAt: new Date(), expiresAt });
+ * }
+ * ```
+ */
+export async function recordLoadSettle(
+  storage: StorageBackend,
+  repo: string,
+  job: Pick<RecordLoadJob, 'id' | 'workspace' | 'record' | 'source'>,
+  message: string,
+): Promise<RecordLoadState> {
+  const lost: RecordLoadState = variant('lost', { message: truncateUtf8(message, RECORD_LOAD_STDERR_MAX_BYTES) });
+  const refPath = recordRefPath(job.record);
+  return withSharedWorkspaceLock(storage, repo, job.workspace, undefined, async () => {
+    const deadline = Date.now() + DEFAULT_LOAD_RETRY_MS;
+    for (let attempt = 1; ; attempt++) {
+      const held = await storage.datasets.readVersioned(repo, job.workspace, refPath);
+      if (held?.ref.type !== 'value') return lost;
+      const landed = await landedLoad(storage, repo, held.ref.value, job);
+      if (landed !== null) {
+        await wakeWorkspace(storage, repo, job.workspace);
+        return landedState(landed);
+      }
+      try {
+        await storage.datasets.writeIf(repo, job.workspace, refPath, held.ref, held.revision);
+        return lost;
+      } catch (err) {
+        if (!(err instanceof DatasetRefConflictError) || Date.now() >= deadline) throw err;
+        await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
+      }
     }
   });
 }
@@ -1692,6 +1805,14 @@ export function recordLoadOutcomeToState(
   outcome: RecordLoadOutcome,
   cancelledBy?: RecordLoadJob['cancel'],
 ): { readonly state: RecordLoadState; readonly succeeded: boolean; readonly execution?: RecordLoadExecutionRef } {
+  const end = outcomeEnd(outcome, cancelledBy);
+  return { ...end, succeeded: loadSucceeded(end.state) };
+}
+
+function outcomeEnd(
+  outcome: RecordLoadOutcome,
+  cancelledBy: RecordLoadJob['cancel'] | undefined,
+): { readonly state: RecordLoadState; readonly execution?: RecordLoadExecutionRef } {
   switch (outcome.kind) {
     case 'committed':
       return {
@@ -1700,7 +1821,6 @@ export function recordLoadOutcomeToState(
           stateHash: outcome.stateHash,
           cached: outcome.cached,
         }),
-        succeeded: true,
         execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
       };
     case 'noop':
@@ -1710,13 +1830,11 @@ export function recordLoadOutcomeToState(
           stateHash: outcome.stateHash,
           cached: outcome.cached,
         }),
-        succeeded: true,
         execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
       };
     case 'invalid':
       return {
         state: variant('invalid', { message: truncateUtf8(outcome.message, RECORD_LOAD_STDERR_MAX_BYTES) }),
-        succeeded: false,
         ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
           ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
           : {}),
@@ -1727,17 +1845,14 @@ export function recordLoadOutcomeToState(
           attempts: BigInt(outcome.attempts),
           detail: outcome.detail !== undefined ? some(truncateUtf8(outcome.detail, RECORD_LOAD_STDERR_MAX_BYTES)) : none,
         }),
-        succeeded: false,
       };
     case 'handed_back':
       return {
         state: variant('lost', { message: truncateUtf8(`handed back: ${outcome.reason}`, RECORD_LOAD_STDERR_MAX_BYTES) }),
-        succeeded: false,
       };
     case 'fenced':
       return {
         state: variant('lost', { message: 'worker lease expired or superseded before commit' }),
-        succeeded: false,
       };
     case 'cancelled': {
       const execution = outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
@@ -1746,13 +1861,11 @@ export function recordLoadOutcomeToState(
       if (cancelledBy !== undefined && cancelledBy.type === 'some') {
         return {
           state: variant('cancelled', { by: cancelledBy.value.by }),
-          succeeded: true,
           ...(execution !== undefined ? { execution } : {}),
         };
       }
       return {
         state: variant('lost', { message: 'worker stopped before load completed' }),
-        succeeded: false,
         ...(execution !== undefined ? { execution } : {}),
       };
     }
@@ -1762,7 +1875,6 @@ export function recordLoadOutcomeToState(
           exitCode: BigInt(outcome.exitCode),
           stderr: truncateUtf8(outcome.stderr, RECORD_LOAD_STDERR_MAX_BYTES),
         }),
-        succeeded: false,
         ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
           ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
           : {}),

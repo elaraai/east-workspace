@@ -74,7 +74,8 @@ export function loadExecutionSlot(source: string): string {
   return `$load.${source}.execution`;
 }
 
-/** Reserved ref slot holding the monotonic UUIDv7 load ID of the last manual load commit for `source` (stale-owner fence). */
+/** Reserved ref slot holding the id of the last manual load of `source` that landed, written in the write that landed it: how
+ *  anyone tells a load that landed from one that did not. */
 export function loadIdSlot(source: string): string {
   return `$load.${source}.loadId`;
 }

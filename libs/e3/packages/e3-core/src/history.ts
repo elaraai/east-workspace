@@ -475,7 +475,7 @@ async function keepOf(storage: StorageBackend, repo: string, workspace: string, 
   });
   // Unexpired manual composite-record loads retain their execution record and
   // logs for the load's full retention window (even when `keepDays` is shorter).
-  let loadBefore: string | undefined;
+  let loadBefore: bigint | undefined;
   for (;;) {
     const page = await storage.loads.list(repo, workspace, {
       limit: 200,

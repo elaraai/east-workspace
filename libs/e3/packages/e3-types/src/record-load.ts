@@ -7,11 +7,12 @@
  * Durable manual composite-record load jobs, as a repository's load store
  * (`RecordLoadStore`) keeps them (east-workspace#1465).
  *
- * Manual `e3 load` deliveries for an external composite source are enqueued in
- * strict per-`(workspace, record, source)` FIFO order (keyed by UUIDv7 `id`),
- * drained by a leased worker, and retained after termination until `expiresAt`
- * so callers can poll status, inspect load history, and read logs via
- * `execution` without mutating the record's `DatasetRef`.
+ * Manual `e3 load` deliveries for an external composite source run one at a
+ * time, in the order they were sent: the store gives each its `place` as it
+ * takes it. A leased worker drains a source's, and each is retained after
+ * termination until `expiresAt` so callers can poll status, inspect load
+ * history, and read logs via `execution` without mutating the record's
+ * `DatasetRef`.
  *
  * It is stored state (`WIRE_MIGRATION.md`): a change to its type ships a
  * repository upgrade step.
@@ -123,7 +124,11 @@ export type RecordLoadState = ValueTypeOf<typeof RecordLoadStateType>;
 /**
  * A manual composite-record load job, as `RecordLoadStore` keeps it.
  *
- * @property id - UUIDv7 load id defining strict per-source FIFO order
+ * @property id - The UUIDv7 the load is asked of by, which its caller may
+ *   choose: it says nothing of when the load was sent
+ * @property place - The load's place among its workspace's, which the store
+ *   gives it as it takes it: above every other the workspace still keeps. A
+ *   source's loads run in the order of their places
  * @property workspace - Workspace holding the target composite record
  * @property record - Target composite record name
  * @property source - Target external source name
@@ -145,6 +150,7 @@ export type RecordLoadState = ValueTypeOf<typeof RecordLoadStateType>;
  */
 export const RecordLoadJobType = StructType({
   id:            StringType,
+  place:         IntegerType,
   workspace:     StringType,
   record:        StringType,
   source:        StringType,

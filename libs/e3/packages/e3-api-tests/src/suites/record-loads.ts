@@ -11,7 +11,7 @@
  * - `workspaceRecordDescribe` exposing `deliveryType` on external sources
  * - `recordLoadUpload` (scalar + multi-segment collection + dedup + type mismatch + size limit 413)
  * - `workspaceRecordLoad` / `workspaceRecordLoadStart` / `Status` / `Get` / `List` / `Cancel`
- * - Strict per-source FIFO ordering, independent sibling sources, and concurrent `own` mutations
+ * - Each source's loads in the order they were sent, whatever their ids say, independent sibling sources, and concurrent `own` mutations
  * - Idempotent submit by caller-supplied UUIDv7 `id`
  * - Workspace-scoped manual load logs via `taskLogs(..., '<record>.<source>', ...)`
  * - Concurrent GC safety (`gcScanLoadRoots` + `touchReachable`)
@@ -170,7 +170,7 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       assert.notEqual(erpCommit.actor, 'forged-client');
     });
 
-    it('enforces strict per-source FIFO ordering, runs sibling sources and own mutations concurrently, and deduplicates submit by id', async (t) => {
+    it('runs a source\'s loads in the order they were sent, whatever their ids say, runs sibling sources and own mutations concurrently, and deduplicates submit by id', async (t) => {
       const ctx = await withComposite(t);
       const opts = await ctx.opts();
 
@@ -183,9 +183,12 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       const uWms = await recordLoadUpload(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'wms',
         encodeBeast2PagedFor(CompositeDeliveryArrayType)([{ id: 'w1', qty: 50n, group: 'g' }]), opts);
 
-      const id1 = uuidv7Like(Date.now() + 1);
-      const id2 = uuidv7Like(Date.now() + 2);
-      const id3 = uuidv7Like(Date.now() + 3);
+      // Each load's id is older than the one before it: a caller's clock made
+      // them, and says nothing of when each was sent
+      const now = Date.now();
+      const id1 = uuidv7Like(now + 3);
+      const id2 = uuidv7Like(now + 2);
+      const id3 = uuidv7Like(now + 1);
 
       // Enqueue 3 sequential loads for `erp` back-to-back without waiting, plus sibling `wms` & concurrent `own` mutation.
       const s1 = await workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
@@ -248,7 +251,12 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
         source: 'erp', limit: 2, before: page1.next.type === 'some' ? page1.next.value : undefined,
       });
       assert.equal(page2.loads.length, 1);
-      assert.deepEqual([...page1.loads, ...page2.loads].map((l) => l.id), [s3.id, s2.id, s1.id]);
+      assert.deepEqual([...page1.loads, ...page2.loads].map((l) => l.id), [s3.id, s2.id, s1.id], 'the last sent is listed first');
+      await assert.rejects(
+        workspaceRecordLoadList(ctx.config.baseUrl, ctx.repoName, WS, 'orders', opts, { before: s3.id }),
+        (err: unknown) => err instanceof ApiError && err.code === 'bad_request',
+        'a page goes on from the next of the one before, and no load\'s id',
+      );
 
       const fetched = await workspaceRecordLoadGet(ctx.config.baseUrl, ctx.repoName, WS, 'orders', s3.id, opts);
       assert.equal(fetched.id, s3.id);
@@ -415,7 +423,7 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
         ApiError,
       );
 
-      // Malformed source name, malformed delivery hash, stale clock-skew loadId, missing/wrong-type deliveryHash on submit
+      // Malformed source name, malformed delivery hash, missing/wrong-type deliveryHash on submit
       await assert.rejects(
         workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'bad-source',
           { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts),
@@ -424,11 +432,6 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
       await assert.rejects(
         workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
           { deliveryHash: 'not-a-hash', actor: none, force: false, verbose: false }, opts),
-        (err: unknown) => err instanceof ApiError && err.code === 'invalid_name',
-      );
-      await assert.rejects(
-        workspaceRecordLoadStart(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
-          { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts, { id: uuidv7Like(Date.now() - 300_000) }),
         (err: unknown) => err instanceof ApiError && err.code === 'invalid_name',
       );
       await assert.rejects(
@@ -443,6 +446,13 @@ export function recordLoadTests(setup: TestSetup<TestContext>): void {
           { deliveryHash: metaUp.hash, actor: none, force: false, verbose: false }, opts),
         (err: unknown) => err instanceof ApiError && err.code === 'dataset_type_mismatch',
       );
+
+      // A caller whose clock is far off is served as any other: its id is only what its load is asked of by
+      const farOff = uuidv7Like(Date.now() - 365 * 24 * 3_600_000);
+      const late = await workspaceRecordLoad(ctx.config.baseUrl, ctx.repoName, WS, 'orders', 'erp',
+        { deliveryHash: up.hash, actor: none, force: false, verbose: false }, opts, { id: farOff });
+      assert.equal(late.id, farOff);
+      assert.equal(late.state.type, 'noop');
 
       // force: true + verbose: true bypasses transform cache while still returning noop on identical data
       const forcedNoop = await workspaceRecordLoad(

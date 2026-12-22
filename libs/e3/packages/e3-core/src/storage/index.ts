@@ -52,6 +52,8 @@ export {
   // Manual composite record loads (durable per-source FIFO queue)
   type RecordLoadStore,
   type RecordLoadEnd,
+  type RecordLoadSent,
+  type RecordLoadClaim,
   type RecordLoadClaimOptions,
   type RecordLoadListOptions,
   type RecordLoadListPage,
@@ -74,19 +76,21 @@ export {
 
 // Pure FIFO queue & state transitions shared by every RecordLoadStore backend
 export {
-  compareLoadIds,
+  compareLoads,
   loadIsTerminal,
+  loadSucceeded,
   loadMatchesSource,
   loadExpired,
   loadLeaseExpired,
   loadOwnedBy,
-  loadMarkedLost,
+  loadHandedOver,
   loadClaimed,
   loadHeartbeated,
   loadExecutionRecorded,
   loadFinished,
   loadCancelRequested,
-  loadListed,
+  loadPage,
+  loadPlaced,
   planFifoClaim,
 } from './record-load-transitions.js';
 

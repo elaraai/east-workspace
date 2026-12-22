@@ -59,7 +59,7 @@ import {
 import { executionFindCurrent } from './executions.js';
 import { repoGc } from './gc.js';
 import { InProcessRecordLoadDispatch } from './transfer/in-process-loads.js';
-import { nextUuidv7, uuidv7 } from './uuid.js';
+import { uuidv7 } from './uuid.js';
 import { verifyRecord } from './record-verify.js';
 import { datasetWrite, workspaceGetDataset } from './trees.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from './test-helpers.js';
@@ -498,7 +498,7 @@ describe('recordLoad 3-stage composite load engine', () => {
     assert.equal(finalVal.size, 4201);
   });
 
-  it('fences stale-owner commits via record-level loadIdSlot and beforeCommit', async () => {
+  it('names the load that landed on the record, and lands none whose worker no longer holds it', async () => {
     const DeliveryArray = ArrayType(ErpRow);
     const jobs = e3.recordComposite('jobs_fence', JobRow, {
       sources: (source) => ({
@@ -527,39 +527,32 @@ describe('recordLoad 3-stage composite load engine', () => {
     const d1 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'first', hours: 1n, remove: 0n }], DeliveryArray);
     const d2 = await datasetWrite(storage, repo, [{ id: 'e1', status: 'second', hours: 2n, remove: 0n }], DeliveryArray);
 
-    const olderId = uuidv7();
-    const newerId = nextUuidv7(olderId)!;
+    const load = (deliveryHash: string, loadId: string, held: boolean) =>
+      recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', deliveryHash, {
+        actor: 'test:fence', loadId, manual: true, beforeCommit: () => Promise.resolve(held),
+      });
+    const status = async () => {
+      const rows = await workspaceGetDataset(storage, repo, 'ws-fence', [variant('field', 'records'), variant('field', 'jobs_fence')]) as SortedMap<unknown, JobRowVal>;
+      return rows.get(variant('erp', 'e1'))?.status;
+    };
+    const named = async () => {
+      const ref = await storage.datasets.read(repo, 'ws-fence', 'records/jobs_fence');
+      assert.ok(ref?.type === 'value');
+      return ref.value.versions.get(loadIdSlot('erp'));
+    };
 
-    // Newer load commits first, stamping `$load.erp.loadId = newerId`.
-    const newerOut = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d2, {
-      actor: 'test:fence',
-      loadId: newerId,
-      manual: true,
-    });
-    assert.equal(newerOut.kind, 'committed');
-    const refAfterNewer = await storage.datasets.read(repo, 'ws-fence', 'records/jobs_fence');
-    assert.ok(refAfterNewer?.type === 'value');
-    assert.equal(refAfterNewer.value.versions.get(loadIdSlot('erp')), newerId);
+    // The store orders loads, so an id says nothing of when its load was sent:
+    // the older of two lands after the newer.
+    const [older, newer] = [uuidv7(), uuidv7()];
+    assert.equal((await load(d1, newer, true)).kind, 'committed');
+    assert.equal(await named(), newer);
+    assert.equal((await load(d2, older, true)).kind, 'committed');
+    assert.equal(await named(), older);
 
-    // Older load arriving late is fenced out before mutating the live record.
-    const staleById = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d1, {
-      actor: 'test:fence',
-      loadId: olderId,
-      manual: true,
-    });
-    assert.equal(staleById.kind, 'fenced');
-
-    // A load whose `beforeCommit` lease-fence returns false is also fenced out.
-    const fencedByHook = await recordLoad(storage, runner, repo, 'ws-fence', 'jobs_fence', 'erp', d1, {
-      actor: 'test:fence',
-      loadId: nextUuidv7(newerId)!,
-      manual: true,
-      beforeCommit: () => Promise.resolve(false),
-    });
-    assert.equal(fencedByHook.kind, 'fenced');
-
-    const finalVal = await workspaceGetDataset(storage, repo, 'ws-fence', [variant('field', 'records'), variant('field', 'jobs_fence')]) as SortedMap<unknown, JobRowVal>;
-    assert.equal(finalVal.get(variant('erp', 'e1'))?.status, 'second', 'fenced loads must not overwrite newer committed state');
+    // A load whose worker lost it lands nothing.
+    assert.equal((await load(d1, uuidv7(), false)).kind, 'fenced');
+    assert.equal(await status(), 'second');
+    assert.equal(await named(), older);
   });
 
   it('backs off without busy-spinning when another worker holds an active lease', async () => {
@@ -593,7 +586,7 @@ describe('recordLoad 3-stage composite load engine', () => {
       leaseMs: 60_000,
       now: new Date(),
     });
-    assert.equal(claimed?.id, job1.id);
+    assert.equal(claimed?.job.id, job1.id);
 
     let claimCalls = 0;
     const origClaim = storage.loads.claimNext.bind(storage.loads);

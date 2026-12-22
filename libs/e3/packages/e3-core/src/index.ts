@@ -389,12 +389,13 @@ export {
   buildLoadDeltaTaskObject,
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
-  LOAD_ID_CLOCK_SKEW_MS,
   SMALL_DELIVERY_MAX_ROWS,
   SMALL_DELIVERY_MAX_BYTES,
   DEFAULT_RECORD_LOAD_KEEP,
   resolveManualSourceDeliveryType,
   recordLoadSubmit,
+  recordLoadLanded,
+  recordLoadSettle,
   recordLoadToSummary,
   recordLoadOutcomeToState,
   type RecordLoadOptions,
@@ -428,6 +429,7 @@ export {
 export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
 export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 export { COMPOSITE_LOAD_DELIVERIES, compositeLoadDeliveries } from './upgrades/composite-load-deliveries.js';
+export { RECORD_LOAD_PLACES, recordLoadPlaces } from './upgrades/record-load-places.js';
 
 // Taking an existing file into a workspace as a dataset value (#765), a
 // delivery the store holds, or a value it holds as it is

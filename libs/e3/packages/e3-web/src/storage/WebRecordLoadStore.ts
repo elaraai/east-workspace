@@ -8,8 +8,8 @@
  * (IndexedDB or in-memory).
  *
  * Every mutation executes inside a single `records.transact` using the shared
- * pure FIFO transitions from `@elaraai/e3-core/portable`, guaranteeing strict
- * per-`(workspace, record, source)` FIFO ordering and lease fencing across tabs.
+ * pure transitions from `@elaraai/e3-core/portable`, so a source's loads run in
+ * the order they were sent, and one worker at a time holds each, across tabs.
  *
  * @packageDocumentation
  */
@@ -34,21 +34,23 @@ import {
   loadExpired,
   loadFinished,
   loadHeartbeated,
-  loadListed,
   loadMatchesSource,
   loadOwnedBy,
+  loadPage,
+  loadPlaced,
   planFifoClaim,
+  type RecordLoadClaim,
   type RecordLoadClaimOptions,
   type RecordLoadEnd,
   type RecordLoadListOptions,
   type RecordLoadListPage,
+  type RecordLoadSent,
   type RecordLoadStore,
   type StoredRecordLoad,
 } from '@elaraai/e3-core/portable';
 import type { RecordKey, RecordsAdapter, RecordsTransaction } from './adapters.js';
 import { recordKeys } from './record-keys.js';
 
-const LIST_PAGE = 100;
 const SWEEP_PAGE = 500;
 
 function decoded(data: Uint8Array): RecordLoadJob | null {
@@ -57,6 +59,12 @@ function decoded(data: Uint8Array): RecordLoadJob | null {
   } catch {
     return null;
   }
+}
+
+/** The loads of a workspace's stored entries, those past their retention among
+ *  them. */
+function kept(entries: readonly { readonly value: Uint8Array }[]): RecordLoadJob[] {
+  return entries.map(({ value }) => decoded(value)).filter((job) => job !== null);
 }
 
 function checkRecordName(record: string): void {
@@ -99,7 +107,7 @@ function checkLoadEnd(end: RecordLoadEnd): void {
 export class WebRecordLoadStore implements RecordLoadStore {
   constructor(private readonly records: RecordsAdapter, private readonly now: () => number = Date.now) {}
 
-  async enqueue(repo: string, job: RecordLoadJob): Promise<void> {
+  async enqueue(repo: string, job: RecordLoadSent): Promise<RecordLoadJob> {
     checkRecordName(job.record);
     checkSourceName(job.source);
     checkHash('object hash', job.deliveryHash);
@@ -107,11 +115,14 @@ export class WebRecordLoadStore implements RecordLoadStore {
       throw new RangeError(`record load ${job.id} must be enqueued in state 'queued', got '${job.state.type}'`);
     }
     const key = this.key(repo, job.workspace, job.id);
-    await this.records.transact(async (tx) => {
+    const prefix = this.prefix(repo, job.workspace);
+    return this.records.transact(async (tx) => {
       if ((await this.live(tx, key)) !== null) {
         throw new RecordLoadExistsError(job.workspace, job.id);
       }
-      tx.put(key, encodeRecordLoadJob(job));
+      const placed = loadPlaced(job, kept(await tx.scan(prefix)));
+      tx.put(key, encodeRecordLoadJob(placed));
+      return placed;
     });
   }
 
@@ -129,7 +140,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
     record: string,
     source: string,
     options: RecordLoadClaimOptions,
-  ): Promise<RecordLoadJob | null> {
+  ): Promise<RecordLoadClaim | null> {
     checkRecordName(record);
     checkSourceName(source);
     checkOwner(options.owner);
@@ -140,7 +151,7 @@ export class WebRecordLoadStore implements RecordLoadStore {
     const prefix = this.prefix(repo, workspace);
     return this.records.transact(async (tx) => {
       const entries = await tx.scan(prefix);
-      const sourceJobsAsc: RecordLoadJob[] = [];
+      const queue: RecordLoadJob[] = [];
       for (const { key, value } of entries) {
         const job = decoded(value);
         if (job === null) continue;
@@ -149,17 +160,12 @@ export class WebRecordLoadStore implements RecordLoadStore {
           continue;
         }
         if (loadMatchesSource(job, record, source)) {
-          sourceJobsAsc.push(job);
+          queue.push(job);
         }
       }
-      const plan = planFifoClaim(sourceJobsAsc, options);
-      for (const lost of plan.lost) {
-        tx.put(recordKeys.load(repo, workspace, lost.id), encodeRecordLoadJob(lost));
-      }
-      if (plan.claim !== null) {
-        tx.put(recordKeys.load(repo, workspace, plan.claim.id), encodeRecordLoadJob(plan.claim));
-      }
-      return plan.claim;
+      const claim = planFifoClaim(queue, options);
+      if (claim !== null) tx.put(recordKeys.load(repo, workspace, claim.job.id), encodeRecordLoadJob(claim.job));
+      return claim;
     });
   }
 
@@ -217,33 +223,10 @@ export class WebRecordLoadStore implements RecordLoadStore {
 
   async list(repo: string, workspace: string, options: RecordLoadListOptions): Promise<RecordLoadListPage> {
     checkPageLimit(options.limit);
-    if (options.before !== undefined) checkId('load id', options.before);
     if (options.record !== undefined) checkRecordName(options.record);
     if (options.source !== undefined) checkSourceName(options.source);
     const prefix = this.prefix(repo, workspace);
-    const loads: RecordLoadJob[] = [];
-    let hasMore = false;
-    let before: RecordKey | undefined = options.before === undefined ? undefined : [...prefix, options.before];
-    const nowMs = this.now();
-    scanning: for (;;) {
-      const entries = await this.records.scan(prefix, { reverse: true, limit: LIST_PAGE, ...(before !== undefined && { before }) });
-      for (const { value } of entries) {
-        const job = decoded(value);
-        if (job === null) continue;
-        if (loadExpired(job, nowMs)) continue;
-        if (!loadListed(job, options)) continue;
-        if (loads.length < options.limit) {
-          loads.push(job);
-        } else {
-          hasMore = true;
-          break scanning;
-        }
-      }
-      if (entries.length < LIST_PAGE) break;
-      before = entries[entries.length - 1]!.key;
-    }
-    const next = hasMore && loads.length > 0 ? loads[loads.length - 1]!.id : undefined;
-    return next === undefined ? { loads } : { loads, next };
+    return loadPage(kept(await this.records.scan(prefix)), options, this.now());
   }
 
   async readStored(repo: string): Promise<StoredRecordLoad[]> {

@@ -315,21 +315,36 @@ before upload by `deliveryAdoptKnown`), committing an unreferenced content-addre
 object (a manifest for collections via `deliveryAdoptStored` / `objectAdoptFile`,
 or the validated BEAST2 blob for scalars). Submitting a load (`recordLoadSubmit`)
 validates the source and delivery type, roots the delivery via `touchReachable`,
-and files a `queued` `RecordLoadJob` in `StorageBackend.loads` (`RecordLoadStore`),
-idempotent by caller-supplied UUIDv7 `id`. Workers drain a source strictly in
-UUIDv7 FIFO order via `RecordLoadStore.claimNext`, `heartbeat`,
-`recordExecution`, `finish`, and `requestCancel`, sharing the portable transition
-rules in `storage/record-load-transitions.ts` (`planFifoClaim`,
-`loadHeartbeated`, `loadExecutionRecorded`, `loadFinished`, `loadCancelRequested`):
-each active worker carries an owner token (`leaseOwner`) and lease (`leaseUntil`,
-60 s TTL), all state mutations are owner-fenced (and record commits are fenced by
-the per-source monotonic `$load.<source>.loadId` slot and `beforeCommit` lease
-check) so a stale or paused worker cannot mutate the live record or overwrite a
-later claim, and an expired lease lets the next worker mark the dead head `lost`
-and claim the FIFO tail in one atomic step. Sibling sources and solution mutations
-run concurrently; only the same `(record, source)` queue serializes (locally under
-L4 lock `${ws}~load~${record}~${source}`, strictly below L3 dataflow in the
-4-level lock hierarchy). `RepoStore.gcScanLoadRoots` (via `recordLoadRoots`)
+and files a `queued` load in `StorageBackend.loads` (`RecordLoadStore`),
+idempotent by the caller's UUIDv7 `id`, which is all the id is for. The store
+gives each load its `place` as it takes it, above every other its workspace
+keeps, in one atomic step (`loadPlaced`), and a source's loads run in the order
+of their places: a caller's clock has no say in it. Workers drain a source via
+`RecordLoadStore.claimNext`, `heartbeat`, `recordExecution`, `finish`, and
+`requestCancel`, sharing the portable transition rules in
+`storage/record-load-transitions.ts` (`planFifoClaim`, `loadHeartbeated`,
+`loadExecutionRecorded`, `loadFinished`, `loadCancelRequested`, and `loadPage`,
+which lists them): each active worker carries an owner token (`leaseOwner`) and
+lease (`leaseUntil`, 60 s TTL), and a store refuses every write of a worker that
+does not hold the load.
+
+A load's commit and its job's end are two writes, so a store never says how a
+load ended whose worker stopped: `claimNext` hands it to the next worker as
+`left`, still `running`, and that worker ends it as the record says
+(`recordLoadSettle`). A load that lands writes its id to the record's ref in the
+one write that lands it (`$load.<source>.loadId`), so the ref says whether it
+did. When it did not, the ref is written again as it is before the load is ended
+`lost`: a commit reads the ref, checks the lease (`beforeCommit`) and writes the
+ref only if no one has since, so one still on its way is refused, and its worker
+finds it no longer holds the load. A worker whose own run throws settles its load
+the same way, and one whose run ends any other way than landing asks the record
+first (`recordLoadLanded`). `recordLoadQueueModel` proves the protocol, and
+`manualLoadTests` holds each backend to it with a worker stopped at every write.
+Sibling sources and solution mutations run concurrently; only the same
+`(record, source)` queue serializes (locally under L4 lock
+`${ws}~load~${record}~${source}`, strictly below L3 dataflow in the 4-level lock
+hierarchy, with a workspace's places given under `${ws}~load` inside it).
+`RepoStore.gcScanLoadRoots` (via `recordLoadRoots`)
 yields every unexpired load's `deliveryHash`, `commitHash`, `stateHash`, and
 `execution.taskHash` — while `pruneHistory` retains every unexpired load's
 `execution` attempt — so GC never sweeps a queued or kept load's inputs, outputs,
@@ -342,8 +357,8 @@ identity) and derive the authoritative `actor` from the verified identity (or
 `callerOf`) rather than trusting client-supplied fields. Another backend (such as
 `e3-cloud`, tracking `elaraai/e3-cloud#280`) implements `RecordLoadStore`,
 `RepoStore.gcScanLoadRoots`, `ObjectUploadStore`, `RecordLoadDispatch`, and
-`LoadAccess`, and is pinned by `recordLoadStoreTests`, `objectUploadStoreTests`,
-and e3-api-tests' `recordLoads` suite.
+`LoadAccess`, and is pinned by `recordLoadStoreTests`, `manualLoadTests`,
+`objectUploadStoreTests`, and e3-api-tests' `recordLoads` suite.
 
 **A job over compute with a time limit hands over between calls.** Each job's
 processor takes a signal its caller aborts at the deadline, and a call stopped
