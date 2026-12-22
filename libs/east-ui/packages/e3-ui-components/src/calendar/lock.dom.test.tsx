@@ -70,7 +70,7 @@ describe("a Calendar's events of a source loads write", () => {
         const end = () => slot(c, "end");
         expect(event(c, "loaded").getAttribute("title")).toContain(LOADED_REASON);
         await heldLocked({
-            container: c, mark: (whose) => event(c, whose),
+            container: c, mark: (whose) => event(c, whose), drags: (whose) => event(c, whose), atRow: ["delete"],
             gestures: {
                 edit: async (whose) => {
                     await key(event(c, whose), "Enter");

@@ -24,6 +24,10 @@
  *   words among them — and is read back here ({@link readLockReason}) and said
  *   in the builder's own message table, which holds {@link LockWords}. An
  *   app's own reason shows as written.
+ * - **Where a row came from** ({@link rowOrigin}): the record, and the source
+ *   loads write that locks the row — what its tag says (`source-tag.tsx`). A
+ *   row that carries its reason and no key reads it off that
+ *   ({@link lockOrigin}).
  *
  * What a row's lock stops, and where a refusal is said, are each builder's.
  *
@@ -60,19 +64,51 @@ function entrySource(record: LockedRecord): string | undefined {
     return [...record.externalSources, ...defaultRecordRuntime.externalSourcesOf(record.sourceId)].some((s) => stringEqual(s, named)) ? named : undefined;
 }
 
+/** Where a loaded row came from: its record, as an editing names it, and the source loads write that its key names. */
+export interface RowOrigin {
+    readonly record: string;
+    readonly source: string;
+}
+
+/** Each origin, made once: what draws a row compares it by identity. */
+const origins = new Map<string, RowOrigin>();
+function originOf(record: string, source: string): RowOrigin {
+    const key = `${record}\u0000${source}`;
+    let origin = origins.get(key);
+    if (origin === undefined) {
+        origin = Object.freeze({ record, source });
+        origins.set(key, origin);
+    }
+    return origin;
+}
+
 /**
- * Why a key's row is locked for its source, whatever the row holds: loads write
- * the source its key names — or, of a collection inside one entry, the entry's.
+ * Where a key's row came from, if a load wrote it: loads write the source its
+ * key names — or, of a collection inside one entry, the entry's.
+ *
+ * @param record - The record
+ * @param id - The row's key's text
+ * @returns The origin, the same object for the same record and source; `undefined` for a key of a source of one's own,
+ *   of a record of one source, or still to be typed
+ */
+export function rowOrigin(record: LockedRecord, id: string): RowOrigin | undefined {
+    const source = record.keyType.type === "some"
+        ? defaultRecordRuntime.externalSourceForId(record.sourceId, record.keyType.value, id, record.externalSources)
+        : entrySource(record);
+    return source === undefined ? undefined : originOf(record.sourceId, source);
+}
+
+/**
+ * Why a key's row is locked for its source, whatever the row holds: a load
+ * wrote it ({@link rowOrigin}).
  *
  * @param record - The record
  * @param id - The row's key's text
  * @returns The reason; `undefined` for a key of a source of one's own, of a record of one source, or still to be typed
  */
 export function sourceLock(record: LockedRecord, id: string): string | undefined {
-    const source = record.keyType.type === "some"
-        ? defaultRecordRuntime.externalSourceForId(record.sourceId, record.keyType.value, id, record.externalSources)
-        : entrySource(record);
-    return source === undefined ? undefined : externalLockMessage(source);
+    const origin = rowOrigin(record, id);
+    return origin === undefined ? undefined : externalLockMessage(origin.source);
 }
 
 /**
@@ -146,6 +182,20 @@ export function readLockReason(text: string): LockReason {
     if (stringEqual(text, LOCK_TEXT.unread)) return { by: "unread" };
     return text.startsWith(SOURCE_HEAD) && text.endsWith(SOURCE_TAIL)
         ? { by: "source", source: text.slice(SOURCE_HEAD.length, text.length - SOURCE_TAIL.length) } : { by: "app", words: text };
+}
+
+/**
+ * Where a row that carries its reason came from, read off it: the source loads
+ * write that the reason names.
+ *
+ * @param record - The record, as its editing names it
+ * @param reason - The reason, in its canonical text; none, for a row that takes edits
+ * @returns The origin; `undefined` for a row locked for any other reason, and for none
+ */
+export function lockOrigin(record: string, reason: string | undefined): RowOrigin | undefined {
+    if (reason === undefined) return undefined;
+    const read = readLockReason(reason);
+    return read.by === "source" ? originOf(record, read.source) : undefined;
 }
 
 /** A builder's words for a locked row, as its message table holds them. */

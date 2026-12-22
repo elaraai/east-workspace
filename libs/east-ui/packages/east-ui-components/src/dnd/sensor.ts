@@ -64,6 +64,7 @@ import type {
 } from "@dnd-kit/core";
 import { takeKey } from "../editing/shortcuts.js";
 import { inRetained } from "./retained.js";
+import { suppressClick } from "./suppress-click.js";
 
 /** The drag in flight, as its sensor reports it — written by the sensors, read by the layer. */
 export interface DragTrack {
@@ -96,6 +97,9 @@ export interface DragKeyboardOptions {
     /** Where the modifiers are written, and the drag's abort left. */
     track: DragTrack;
 }
+
+/** How far, and how long, a press goes before it is a drag and not a click, a tap or a scroll. */
+export const PICK_UP = { distance: 4, delay: 300, tolerance: 8 } as const satisfies Omit<DragPointerOptions, "track">;
 
 type Remove = () => void;
 
@@ -226,7 +230,7 @@ export class DragPointerSensor implements SensorInstance {
         const activated = this.activated;
         this.detach();
         if (!activated) this.props.onAbort(this.props.active);
-        else this.suppressClick();
+        else suppressClick(this.doc, this.origin);
         this.props.onEnd();
     };
 
@@ -254,32 +258,6 @@ export class DragPointerSensor implements SensorInstance {
     private readonly clearSelection = (): void => {
         this.doc.getSelection()?.removeAllRanges();
     };
-
-    /**
-     * The click a drag ends with would land on the element it began on (or an
-     * ancestor both ends share) — a chip dropped back where it was would
-     * select itself. That one click is swallowed; any other click passes, and
-     * the next press, or the end of the task, retires the guard.
-     */
-    private suppressClick(): void {
-        const origin = this.origin;
-        if (origin === null) return;
-        const removers: Remove[] = [];
-        const retire = (): void => { for (const remove of removers.splice(0)) remove(); };
-        removers.push(
-            listen<MouseEvent>(this.doc, "click", (event) => {
-                const target = event.target;
-                if (target instanceof Node && (origin.contains(target) || target.contains(origin))) {
-                    event.stopPropagation();
-                    event.preventDefault();
-                }
-                retire();
-            }, { capture: true }),
-            listen(this.doc, "pointerdown", retire, { capture: true }),
-            listen(this.doc, "mousedown", retire, { capture: true }),
-        );
-        setTimeout(retire, 0);
-    }
 
     private detach(): void {
         for (const remove of this.listeners.splice(0)) remove();

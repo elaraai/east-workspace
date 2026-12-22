@@ -71,11 +71,11 @@ const NO_PAGED_ROWS: CalendarPagedRows = { rows: [], known: undefined };
  * Commands write through the shared Schedule seams and one EditHistory. Their checks read every resource, whatever
  * the rail hides; a creation with no resource lands on one the rail shows (`shown`, #1343) — of a paged kind, one of the
  * windows the frame holds (`paged`, #1424). A gesture whose event's key is refused — the key its fields build is another
- * event's, or its kind's rule makes none — records nothing, and says why (`refused`), as one on a locked event does; asked
+ * event's, or its kind's rule makes none — records nothing, and says why (`refused`), as one on a locked event does, naming the event; asked
  * of a gesture not made yet (`checkOnly`), a command answers with those words, as it does with any other refusal.
  */
 export function calendarCommands(value: CalendarValue, editing: ScheduleEditing, select: (refs: CalendarRef[]) => void, scheduled: readonly CalendarItem[] = [],
-    shown: CalendarValue["resources"] = value.resources, paged: CalendarPagedRows = NO_PAGED_ROWS, refused: (why: string) => void = () => undefined): CalendarCommands {
+    shown: CalendarValue["resources"] = value.resources, paged: CalendarPagedRows = NO_PAGED_ROWS, refused: (why: string, item?: CalendarItem) => void = () => undefined): CalendarCommands {
     const kindOf = (item: CalendarItem) => value.events.find(kind => kind.key === item.kind);
     const lockReasonOf = (item: CalendarItem): string | undefined => (
         editing.externalLock(item.kind, item.key, item.locked)
@@ -191,7 +191,7 @@ export function calendarCommands(value: CalendarValue, editing: ScheduleEditing,
             const left = items.filter((item) => lockReasonOf(item) !== undefined);
             // Every one of them locked: nothing goes, and it says why.
             if (unlocked.length === 0) {
-                if (left[0] !== undefined) refused(lockReasonOf(left[0])!);
+                if (left[0] !== undefined) refused(lockReasonOf(left[0])!, left[0]);
                 return;
             }
             const kept = left.map((item) => ({ kind: item.kind, key: item.key }));

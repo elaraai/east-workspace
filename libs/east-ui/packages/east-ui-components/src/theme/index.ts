@@ -62,6 +62,7 @@ import { iconButtonMarkRecipe } from "./recipes/icon-button-mark.js";
 import { ontologyMarkRecipe } from "./recipes/ontology-mark.js";
 
 import { tagSlotRecipe } from "./slot-recipes/tag.js";
+import { sourceTagSlotRecipe } from "./slot-recipes/sourceTag.js";
 import { tabsSlotRecipe } from "./slot-recipes/tabs.js";
 import { popoverSlotRecipe } from "./slot-recipes/popover.js";
 import { tooltipSlotRecipe } from "./slot-recipes/tooltip.js";
@@ -347,6 +348,7 @@ const config = defineConfig({
             builderFooter:   builderFooterSlotRecipe,
             builderFooterLine: builderFooterLineSlotRecipe,
             loading:         loadingSlotRecipe,
+            sourceTag:       sourceTagSlotRecipe,
             queryAutocomplete: queryAutocompleteSlotRecipe,
             logViewer:       logViewerSlotRecipe,
             nativeSelect:    nativeSelectSlotRecipe,

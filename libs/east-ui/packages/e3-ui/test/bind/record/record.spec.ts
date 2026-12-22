@@ -8,11 +8,13 @@ import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import {
     ArrayType, AsyncFunctionType, DictType, East, Expr, FunctionType, IntegerType, NullType, OptionType, PatchType, SortedMap, StringType, StructType, VariantType,
-    compareFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant, walkIR,
+    compareFor, constValueOf, decodeBeast2For, diffFor, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant, walkIR,
     type BlockBuilder, type EastType, type ExprType, type IR, type ValueTypeOf,
 } from "@elaraai/east";
 import { Editing, Reactive, Stat, Button, UIComponentType } from "@elaraai/east-ui/internal";
-import { FuncDraftType, Record, RecordOutcomeType, RecordSaveTypeFor, RecordToDraftResultType, Data, deriveManifest, ui } from "@elaraai/e3-ui";
+import {
+    FuncDraftType, Record, RecordOutcomeType, RecordSaveTypeFor, RecordSourceTagsType, RecordToDraftResultType, Data, deriveManifest, deriveUiAccess, ui, type RecordSourceTags,
+} from "@elaraai/e3-ui";
 import { RecordCommitInfoType } from "@elaraai/e3-types";
 import e3 from "@elaraai/e3";
 import { refusingPlatform } from "../../refusing-platform.js";
@@ -855,5 +857,64 @@ describe("Record.bind & Record.onApply/toDraft — composite records", () => {
             );
             assert.ok(equalFor(PatchType(compositeOrders.type))(decodedPatch, expected), "keyField receives unwrapped K_s ('PLAN-1'), not outer Variant");
         }
+    });
+
+    /** The tags a binding hands the runtime: `record_bind`'s third argument, a literal of the program. */
+    const tagsOf = (bind: () => unknown): RecordSourceTags => {
+        let found: RecordSourceTags | undefined;
+        walkIR(East.function([], NullType, ($) => { $.let(bind() as ExprType<EastType>); }).toIR().ir, (node: IR) => {
+            if (node.type === "Platform" && node.value.name === "record_bind") found = constValueOf(node.value.arguments[2] as IR) as RecordSourceTags;
+        });
+        return found!;
+    };
+    const tagsEqual = equalFor(RecordSourceTagsType);
+
+    hostTest("carries each source's tag as the binding gives it, an icon as the shorthand every icon slot takes", () => {
+        assert.ok(tagsEqual(tagsOf(() => Record.bind(compositeOrders, { sources: { erp: variant("label", "ERP") } })), new Map([["erp", variant("label", "ERP")]])));
+        assert.ok(tagsEqual(
+            tagsOf(() => Record.bind(compositeOrders, { sources: { erp: variant("icon", { prefix: "fas", name: "warehouse" }) } })),
+            new Map([["erp", variant("icon", { name: "warehouse", prefix: "fas", label: none, style: none })]]),
+        ));
+        // Nothing said: no tag is carried, and each source is known by its own name.
+        for (const bound of [() => Record.bind(compositeOrders), () => Record.bind(compositeOrders, {}), () => Record.bind(compositeOrders, ["patch"]),
+            () => Record.bind(compositeOrders, { sources: {} }), () => Record.bind(counter)]) {
+            assert.ok(tagsEqual(tagsOf(bound), new Map()));
+        }
+    });
+
+    hostTest("binds the mutations its options name, as the list of names does", () => {
+        const doors = (bind: () => unknown): string[] => {
+            const handle = Expr.type(bind() as unknown as Expr) as StructType;
+            return Object.keys((handle.fields["commit"] as StructType).fields);
+        };
+        assert.deepEqual(doors(() => Record.bind(counter, { mutations: ["reset"] })), ["reset"]);
+        assert.deepEqual(doors(() => Record.bind(counter, { mutations: [] })), []);
+        assert.deepEqual(doors(() => Record.bind(counter, {})), ["increment", "reset"]);
+        // @ts-expect-error 'wrong' is not one of the counter's mutations
+        assert.throws(() => Record.bind(counter, { mutations: ["wrong"] }), /record 'counter' declares no mutation 'wrong'/);
+    });
+
+    hostTest("refuses a tag for what is no source a load writes, and one that says nothing", () => {
+        // @ts-expect-error a source the record does not declare
+        assert.throws(() => Record.bind(compositeOrders, { sources: { erpp: variant("label", "ERP") } }),
+            /Record\.bind: record 'composite_orders_bind' has no source 'erpp' a load writes — loads write 'erp'/);
+        // @ts-expect-error a source its mutations write: its rows are edited here, and take no tag
+        assert.throws(() => Record.bind(compositeOrders, { sources: { own: variant("label", "Ours") } }), /has no source 'own' a load writes/);
+        // @ts-expect-error a record of one source declares none
+        assert.throws(() => Record.bind(counter, { sources: { erp: variant("label", "ERP") } }), /record 'counter' has no source 'erp' a load writes — loads write none/);
+        // @ts-expect-error neither a label nor an icon
+        assert.throws(() => Record.bind(compositeOrders, { sources: { erp: variant("colour", "red") } }), /the tag of source 'erp' is a label or an icon/);
+        assert.throws(() => Record.bind(compositeOrders, { sources: { erp: variant("label", " ") } }), /the tag of source 'erp' is a label with no text/);
+        // @ts-expect-error East UI draws the solid set alone
+        assert.throws(() => Record.bind(compositeOrders, { sources: { erp: variant("icon", { prefix: "far", name: "warehouse" }) } }), /solid/);
+        // @ts-expect-error an option the binding does not take
+        assert.throws(() => Record.bind(compositeOrders, { source: {} }), /Record\.bind: 'source' is not an option/);
+    });
+
+    hostTest("leaves what a UI task is held to as it was: its manifest names the record and its sources, and no tag", () => {
+        const plain = East.function([], NullType, ($) => { $.let(Record.bind(compositeOrders)); });
+        const tagged = East.function([], NullType, ($) => { $.let(Record.bind(compositeOrders, { sources: { erp: variant("label", "ERP") } })); });
+        assert.deepEqual(deriveManifest(tagged), deriveManifest(plain));
+        assert.deepEqual(deriveUiAccess(tagged.toIR().ir), deriveUiAccess(plain.toIR().ir));
     });
 });

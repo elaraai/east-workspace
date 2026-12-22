@@ -150,6 +150,7 @@ import { fontAwesomeSize } from "../icon-size.js";
 import { IN_WHOLE_PANE, WHOLE_PANE_GRID } from "../pane-whole.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
 import { refusedRow, refusedTone } from "../refused-mark.js";
+import { factTag } from "./sourceTag.js";
 import { TOOLBAR_ACTION, TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-row.js";
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
@@ -674,12 +675,8 @@ export const recordSlotRecipe = defineSlotRecipe({
         /* A lock: the design system's Tag, a named fact read only — after the value, or alone in an empty cell; on a selected
            row its fill the paper. One line, ending in an ellipsis where the column is narrow. */
         lock: {
-            flex: "0 1 auto", minWidth: "0", height: "20px", boxSizing: "border-box", marginInlineStart: "8px", paddingInline: "8px",
-            borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "sm", background: "bg.subtle",
-            fontFamily: "mono", fontSize: "label.sm", fontWeight: 500, lineHeight: "18px", color: "fg.muted",
-            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            ...factTag, flex: "0 1 auto", marginInlineStart: "8px",
             "&[data-alone]": { marginInlineStart: "0" },
-            "[data-selected] &": { background: "bg.surface" },
         },
         /* A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` in the link's ink,
            composed in the renderer over it — the ghost button at `xs`, 26 tall, 8 at each side, 11.5 / 500, radius md, 8

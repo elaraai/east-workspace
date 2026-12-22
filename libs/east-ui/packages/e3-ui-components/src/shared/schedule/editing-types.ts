@@ -17,7 +17,7 @@ import type { ScheduleKindType, ScheduleItemType, ScheduleDraftsType, ScheduleGe
 import type { EditHistory, EditHistoryJoined, EditPoint, EditSession, Origin } from "@elaraai/east-ui-components";
 import type { FieldSpecValue, RecordSliceBindType } from "@elaraai/east-ui/internal";
 import type { ScheduleInstantValue, ScheduleRange } from "./instant.js";
-import type { LockWords } from "../lock.js";
+import type { LockWords, RowOrigin } from "../lock.js";
 
 export type { ScheduleInstantValue, ScheduleRange };
 
@@ -418,6 +418,14 @@ export interface ScheduleEditing<I extends Item = Item> {
      * @returns The reason; `undefined` for an entry that takes edits
      */
     externalLock(kind: string, id: string, said?: option<string>): string | undefined;
+    /**
+     * Where an entry came from, if a load wrote it (`../lock.ts`): what its tag says (`../source-tag.tsx`).
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The entry's key's text
+     * @returns The record and the source; `undefined` for an entry of one's own
+     */
+    origin(kind: string, id: string): RowOrigin | undefined;
     /**
      * Whether a kind's session — or a record's — has yet to judge its drafts where its record reads now (#1599): it is
      * carrying them over to a record that moved, or — from the very render the record moves in, before the session is

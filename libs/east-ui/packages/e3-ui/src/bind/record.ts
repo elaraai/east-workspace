@@ -44,6 +44,7 @@ import {
     OptionType,
     PatchType,
     StringType,
+    SortedMap,
     StructType,
     VariantType,
     compareFor,
@@ -61,13 +62,14 @@ import {
     type ValueTypeOf,
 } from '@elaraai/east';
 import { DatasetStatusType, MutationResultType, RecordCommitInfoType, type TreePath } from '@elaraai/e3-types';
-import { Editing } from '@elaraai/east-ui';
-import { EditingSaveTypeFor, EditingToDraftResultTypeFor } from '@elaraai/east-ui/internal';
+import { Editing, IconType, type IconPayload } from '@elaraai/east-ui';
+import { EditingSaveTypeFor, EditingToDraftResultTypeFor, refuseNonSolid } from '@elaraai/east-ui/internal';
 import type { RecordDef, MutationDef } from '@elaraai/e3';
 import { compositeSourceNames, isCompositeRecord } from '@elaraai/e3/browser';
 import { FuncDraftType } from './func.js';
 
 const compareString = compareFor(StringType);
+const stringEqual = equalFor(StringType);
 
 // ============================================================================
 // Status + error + descriptor types
@@ -143,6 +145,33 @@ export type RecordBindingSourceType = typeof RecordBindingSourceType;
 
 /** Decoded value of {@link RecordBindingSourceType}. */
 export type RecordBindingSource = ValueTypeOf<typeof RecordBindingSourceType>;
+
+/**
+ * How a row of one of a composite record's load sources says where it came
+ * from: the tag each builder draws on it.
+ *
+ * @property label - A short name, drawn as text: `ERP`
+ * @property icon - An icon of Font Awesome's solid set, drawn alone; hovering it says the source's own name
+ */
+export const RecordSourceTagType = VariantType({
+    label: StringType,
+    icon:  IconType,
+});
+
+/** Type representing the {@link RecordSourceTagType} structure. */
+export type RecordSourceTagType = typeof RecordSourceTagType;
+
+/** Decoded value of {@link RecordSourceTagType}. */
+export type RecordSourceTag = ValueTypeOf<typeof RecordSourceTagType>;
+
+/** The tags of a composite record's load sources, by source name: what a binding hands the runtime. */
+export const RecordSourceTagsType = DictType(StringType, RecordSourceTagType);
+
+/** Type representing the {@link RecordSourceTagsType} structure. */
+export type RecordSourceTagsType = typeof RecordSourceTagsType;
+
+/** Decoded value of {@link RecordSourceTagsType}. */
+export type RecordSourceTags = ValueTypeOf<typeof RecordSourceTagsType>;
 
 /**
  * Descriptor for a record binding — carried on the handle's `binding` field
@@ -358,14 +387,16 @@ export type BoundRecord<
  * @remarks
  * Generic over `H`, the fully-instantiated handle struct — its shape IS the
  * signature (the runtime recovers the state type from `read` and the mutation
- * names + arg types from `mutate`). The single literal argument is the record
- * name; the record's dataset path is reconstructed runtime-side, and mutation
- * names are validated against the deployed record signature.
+ * names + arg types from `mutate`). Its arguments are literals: the record's
+ * name, from which the runtime makes the record's dataset path; its sources,
+ * which are held to the deployed record's as its mutations are; and the tags
+ * its load sources are drawn with. A UI exported before the tags were bound
+ * calls it without them, and each source is then known by its own name.
  */
 export const recordBindPlatformFn = East.genericPlatform(
     "record_bind",
     ["H"],
-    [StringType, ArrayType(RecordBindingSourceType)],
+    [StringType, ArrayType(RecordBindingSourceType), RecordSourceTagsType],
     "H",
     { optional: true },
 );
@@ -453,6 +484,83 @@ export type MutationsNamed<R, N extends readonly string[]> = R extends { readonl
 /** Every mutation a record declares. */
 type AllMutationsOf<R> = R extends { readonly mutations: infer M } ? readonly M[keyof M][] : never;
 
+/** The names of a composite record's sources that loads write; `never` for a record of one source. */
+type LoadSourceNameOf<R> = R extends { readonly sources: infer S }
+    ? { [K in keyof S & string]: S[K] extends { readonly kind: 'load' } ? K : never }[keyof S & string]
+    : never;
+
+/**
+ * A load source's tag as `Record.bind` takes it: `variant("label", "ERP")`, or
+ * `variant("icon", { prefix: "fas", name: "warehouse" })`, the shorthand every
+ * icon slot takes.
+ */
+export type RecordSourceTagInput = variant<'label', string> | variant<'icon', IconPayload>;
+
+/**
+ * Holds tags to the record's load sources. A name that is none is an error that says so. A check beside the tags
+ * rather than their keys' own type, so a tag written in place is read as a tag: its icon's `prefix` stays `"fas"`.
+ */
+type TagsLoadSources<R, S> = [Exclude<keyof S, LoadSourceNameOf<R>>] extends [never]
+    ? unknown
+    : `'${Exclude<keyof S, LoadSourceNameOf<R>> & string}' is no source of the record that a load writes`;
+
+/**
+ * Options for {@link Record.bind}.
+ *
+ * @typeParam R - The record
+ * @typeParam N - The mutations to expose, by name
+ * @typeParam S - The tags, by source: each a source of the record's that loads write
+ */
+export interface RecordBindOptions<
+    R,
+    N extends readonly string[] = readonly MutationNameOf<R>[],
+    S extends Readonly<Record<string, RecordSourceTagInput>> = Readonly<Record<string, RecordSourceTagInput>>,
+> {
+    /** The names of the mutations to expose on `handle.mutate`: every one the record declares when omitted, none for `[]`. */
+    readonly mutations?: N;
+    /**
+     * How a row says which source it came from, by source, for a composite record: the tag every builder draws on a row
+     * a load writes. A source left out is tagged with its own name, trimmed to fit. Only a source a load writes takes
+     * one: the rows of a `source.mutations` source are edited here, and are drawn with no tag. A record with no load
+     * source takes none.
+     */
+    readonly sources?: S & TagsLoadSources<R, S>;
+}
+
+/** The options {@link Record.bind} takes, for a caller the compiler does not hold to them. */
+const BIND_OPTIONS: readonly string[] = ['mutations', 'sources'];
+
+/** Load sources' tags as the runtime takes them, checked against the sources the record declares. */
+function sourceTags(
+    record: RecordDef<EastType>,
+    sources: readonly RecordBindingSource[],
+    tags: Readonly<Record<string, RecordSourceTagInput | undefined>>,
+): RecordSourceTags {
+    const loaded = sources.filter((s) => s.external).map((s) => s.name);
+    const given: [string, RecordSourceTag][] = [];
+    for (const [name, tag] of Object.entries(tags)) {
+        if (!loaded.some((each) => stringEqual(each, name))) {
+            throw new Error(`Record.bind: record '${record.name}' has no source '${name}' a load writes — ` +
+                (loaded.length === 0 ? 'loads write none' : `loads write ${loaded.map((each) => `'${each}'`).join(', ')}`));
+        }
+        if (tag === undefined) continue;
+        const what = `Record.bind: the tag of source '${name}'`;
+        switch (tag.type) {
+            case 'label':
+                if (stringEqual(tag.value.trim(), '')) throw new Error(`${what} is a label with no text — leave it out to use the source's own name`);
+                given.push([name, variant('label', tag.value)]);
+                break;
+            case 'icon':
+                refuseNonSolid(what, tag.value);
+                given.push([name, variant('icon', { name: tag.value.name, prefix: tag.value.prefix, label: none, style: none })]);
+                break;
+            default:
+                throw new Error(`${what} is a label or an icon: variant("label", "ERP"), or variant("icon", { prefix: "fas", name: "warehouse" })`);
+        }
+    }
+    return new SortedMap(given, compareString);
+}
+
 /**
  * Bind an `e3.record` and its mutations to a reactive read/mutate handle.
  *
@@ -467,12 +575,14 @@ type AllMutationsOf<R> = R extends { readonly mutations: infer M } ? readonly M[
  * @typeParam R - The record (its state type and its mutations from its declaration).
  * @typeParam N - The mutations to expose, by name; every one the record declares when none are given.
  * @param record - The `e3.record` definition to bind.
- * @param mutations - The names of the mutations to expose on `handle.mutate`: every one the record declares when
- *   omitted, none for `[]`.
+ * @param options - The names of the mutations to expose on `handle.mutate` — every one the record declares when
+ *   omitted, none for `[]` — or {@link RecordBindOptions}: those names as `mutations`, and as `sources` the tag each
+ *   load source of a composite record is drawn with.
  * @returns A handle struct described by {@link RecordBindHandleType} —
  *   `read` / `status` / `history` / `mutate.{<name>,pending,status,error,cancel}`
  *   / `commit.<name>` / `draft.<name>` / `start` / `binding`.
- * @throws {Error} Naming the record and its mutations, for a name it does not declare
+ * @throws {Error} Naming the record and its mutations, for a name it does not declare; naming the sources loads
+ *   write, for a tag of another; and for a tag that is a label with no text, or an icon not of the solid set
  *
  * @remarks
  * The launch/observe split is the same shape `Func.bind` uses for `call`:
@@ -487,6 +597,11 @@ type AllMutationsOf<R> = R extends { readonly mutations: infer M } ? readonly M[
  * committed. It commits nothing, reads nothing and changes no status of the
  * handle. A function that lists the record in its `drafts` takes the draft
  * with its call (`Func.bind`), and reads the record with it laid over.
+ *
+ * A composite record's rows say where they came from: every builder draws a
+ * tag on a row a load writes, which takes no edit there. It is the source's
+ * own name until `sources` gives it a shorter one, or an icon. Where two
+ * bindings on a page tag one source, the first one's tag is drawn.
  *
  * @example
  * ```ts
@@ -546,11 +661,25 @@ type AllMutationsOf<R> = R extends { readonly mutations: infer M } ? readonly M[
 function bindRecord<R extends RecordDef<EastType, TreePath, object, object>>(
     record: R,
 ): BoundRecord<R['type'], Extract<AllMutationsOf<R>, readonly MutationDef<string, R['type'], EastType[]>[]>>;
-function bindRecord<R extends RecordDef<EastType, TreePath, object, object>, const N extends readonly MutationNameOf<R>[]>(
+function bindRecord<
+    R extends RecordDef<EastType, TreePath, object, object>,
+    const N extends readonly MutationNameOf<R>[],
+    S extends Readonly<Record<string, RecordSourceTagInput>>,
+>(
     record: R,
-    mutations: N,
+    options: N | RecordBindOptions<R, N, S>,
 ): BoundRecord<R['type'], Extract<MutationsNamed<R, N>, readonly MutationDef<string, R['type'], EastType[]>[]>>;
-function bindRecord(record: RecordDef<EastType>, names?: readonly string[]): unknown {
+function bindRecord(
+    record: RecordDef<EastType>,
+    given: readonly string[] | { readonly mutations?: readonly string[]; readonly sources?: Readonly<Record<string, RecordSourceTagInput | undefined>> } = {},
+): unknown {
+    const options = isNames(given) ? { mutations: given } : given;
+    for (const name of Object.keys(options)) {
+        if (!BIND_OPTIONS.some((each) => stringEqual(each, name))) {
+            throw new Error(`Record.bind: '${name}' is not an option — it takes the names of the mutations to expose, or { mutations, sources }`);
+        }
+    }
+    const names = options.mutations;
     const declared = record.mutations as Readonly<Record<string, MutationDef | undefined>>;
     const declaredNames = Object.keys(declared);
     const listed = () => (declaredNames.length === 0 ? "it declares none" : `it declares ${declaredNames.map((name) => `'${name}'`).join(", ")}`);
@@ -572,13 +701,20 @@ function bindRecord(record: RecordDef<EastType>, names?: readonly string[]): unk
             external: record.sources[name]!.kind === "load",
         }))
         : [];
+    const tags = sourceTags(record, sources, "sources" in options ? options.sources ?? {} : {});
     const handleType = RecordBindHandleType(record.type, mutMap, sources);
     // The record name and sources must be literal Value IR nodes — the only shape
     // manifest/access derivation (`derive.ts`) handles. Both come from static
     // SDK definitions at IR-build time, so this holds by construction.
     const nameValue = East.value(record.name, StringType);
     const sourcesValue = East.value(sources, ArrayType(RecordBindingSourceType));
-    return recordBindPlatformFn([handleType], nameValue, sourcesValue);
+    const tagsValue = East.value(tags, RecordSourceTagsType);
+    return recordBindPlatformFn([handleType], nameValue, sourcesValue, tagsValue);
+}
+
+/** Whether `Record.bind` is given the list of names, its options' short form. */
+function isNames(given: unknown): given is readonly string[] {
+    return Array.isArray(given);
 }
 
 // ============================================================================
@@ -1133,7 +1269,7 @@ function checkWrite(
                 $.match(key as never, Object.fromEntries(
                     Object.keys((keyType as VariantType).cases as Record<string, EastType>).map((name) => [
                         name,
-                        equalFor(StringType)(name, keyFieldMode.source)
+                        stringEqual(name, keyFieldMode.source)
                             ? ($2: BlockBuilder<EastType>, inner: ExprType<EastType>) => {
                                 $2.assign(out, Object.fromEntries(
                                     Object.keys(entryType.fields).map((field) => [field, field === keyField ? inner : drafted[field]!]),

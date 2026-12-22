@@ -18,6 +18,7 @@
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fontAwesomeSize } from "../icon-size.js";
 import { oneLineBox } from "../one-line-box.js";
+import { refusedEdit } from "../refused-mark.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { BOOKED_FILL, NO_DATA_HATCH } from "./plan/cells.js";
@@ -143,6 +144,7 @@ export const calendarSlotRecipe = defineSlotRecipe({
             // An event in an overlap holding a conflict, or a number outside its bounds: the conflict's ring in the overlap's place.
             "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING },
             "&[data-dragging]": { zIndex: 10 },
+            ...refusedEdit,
             // Retained while a newer read of its period is in flight (#1398, CL5, CL8): its words in the third ink, its own edge
             // kept, and inert to the pointer — the default cursor over it and its edges, which take no gesture meanwhile.
             "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" }, "&, &[data-draggable], & [data-edge]": { cursor: "default" } },
@@ -153,7 +155,10 @@ export const calendarSlotRecipe = defineSlotRecipe({
             "&[data-whole-day]": { inset: 0 }, "&[data-along=x]:not([data-whole-day])": { top: 0, bottom: 0 }, "&[data-along=y]:not([data-whole-day])": { left: 0, right: 0 },
             "&[data-calendar-landing]": { display: "none" }, "&[data-calendar-landing]:where([data-drop-active] > *)": { display: "block" },
         },
-        eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" } },
+        // The source's tag stands at the end of the time's line, in what the time leaves it; on an event of one row, after its
+        // title and before its resource.
+        eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" },
+            "& > [data-slot=sourceTag]": { order: 2, marginInlineStart: "auto", maxWidth: "100%", "[data-compact] &": { maxWidth: "50%" } } },
         // A kind's icon, an event's and its legend item's on the footer's rail (`builderFooter`), where its odd 9px is the
         // rail's odd mark: it stands at the rail's middle beside the kind's name.
         eventIcon: { ...fontAwesomeSize("9px"), display: "inline-flex", alignItems: "center", flexShrink: 0, color: "fg.muted", "[data-calendar-footer] &": RAIL_ODD_MARK },

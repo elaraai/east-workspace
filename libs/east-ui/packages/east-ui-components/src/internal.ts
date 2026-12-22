@@ -75,6 +75,8 @@ export { makeTouches, pinchMoves, type PinchStep, type TouchBegan, type TouchPoi
 export { dateTimeSlot, numberSlot, stringSlot } from "./dnd/slot-key.js";
 // The dashed mark of an empty place that takes a drop, its words the host's: a Studio visual's empty well (#1672).
 export { DropHint, type DropHintProps } from "./dnd/drop-hint.js";
+// An edit refused where it was tried, the item's red edge and its reason under it: every e3-ui builder's locked rows (east-workspace#2079).
+export { clearRefusedEdit, refuseEdit, useRefusedDrag, type RefusedDragHandle } from "./editing/refused-edit.js";
 // The date field's parts and its conversions — the Sheet's date editor.
 export { CompoundDateField, CompoundDateInput, CompoundDateSegment } from "./forms/input/date/index.js";
 // A combobox's text, held by React, committed at once, so Zag's write of it never lands over a later key — the Sheet's

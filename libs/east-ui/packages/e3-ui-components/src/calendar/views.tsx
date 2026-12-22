@@ -58,7 +58,7 @@ import { tileNext } from "@elaraai/east-ui/internal";
 import { optimiseMessages, takeKey, useDragEventChip, useDragEventEdge, useDragMessages, useDropCell, type CellCoord, type DragPayload, type Formatters } from "@elaraai/east-ui-components";
 import {
     LoadingFailedBox, LoadingFailedLine, LoadingRowBar, LoadingWash, PlaceholderShape, UnloadedRun, VirtualRows, devicePixels, loadingLineText, useRowsTop, useSlotClass,
-    useSurfaceGestures, type RowRuns, type RunCell, type RunFailure, keptRead
+    useRefusedDrag, useSurfaceGestures, type RowRuns, type RunCell, type RunFailure, keptRead
 } from "@elaraai/east-ui-components/internal";
 import { pagedLoadingMessages, type PeriodRead } from "../shared/loading.js";
 import { scheduleCellId, type ScheduleCellShade, type ScheduleCellShading } from "../shared/schedule/cells.js";
@@ -75,6 +75,8 @@ import type { ScheduleOverlaps } from "../shared/schedule/overlaps.js";
 import type { ScheduleEditing } from "../shared/schedule/editing.js";
 import { TIMELINE_GUTTER, timelineDayWidth, timelineDays, timelineLanes, timelineOpensAt, timelinePixels, timelineScrollTo, timelineVisible, type TimelineLanes } from "./timeline.js";
 import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
+import type { RowOrigin } from "../shared/lock.js";
+import { SourceTag } from "../shared/source-tag.js";
 import { MoveGhost, useMoveGhostClasses } from "../shared/schedule/move-ghost.js";
 import { readRowAnchor, useRowAnchor, type RowAnchor } from "../shared/schedule/row-anchor.js";
 import { useAgendaLanding } from "./agenda-focus.js";
@@ -536,6 +538,10 @@ interface EventFacts {
     readonly draggable: boolean;
     /** Why this event is locked (`some(reason)` or external composite source); `undefined` when writable. */
     readonly locked: string | undefined;
+    /** Where it came from, if a load wrote it: what its tag says. */
+    readonly origin: RowOrigin | undefined;
+    /** Why it takes no drag, where only its lock stops one: what a drag of it says. */
+    readonly refuses: string | undefined;
     /** Its selection ring, its overlap mark and its draft. */
     readonly selected: boolean;
     readonly overlap: boolean;
@@ -583,10 +589,12 @@ function eventFacts(view: EventView, item: CalendarItem, window: { readonly from
     const was = marked === "chg" ? view.optimised?.previous.get(opKey(item.kind, item.key)) : undefined;
     const run = op?.run ?? "";
     const locked = item.locked.type === "some" ? item.locked.value : view.editing?.externalLock(item.kind, item.key);
+    const drags = view.grips === true && view.editing?.available(item.kind) === true;
     return {
         id, styles: view.styles, format: view.format, kind: view.value.events.find(kind => kind.key === item.kind),
         layout: view.view.layout, period: view.view.period, resource: resourceLabel(item, view.rows),
-        surface: view.drag.surface, draggable: view.grips === true && view.editing?.available(item.kind) === true && locked === undefined, locked,
+        surface: view.drag.surface, draggable: drags && locked === undefined, locked,
+        origin: view.editing?.origin(item.kind, item.key), refuses: drags ? locked : undefined,
         selected: view.selected.has(id), overlap: view.overlaps.peers.has(id), drafted, op: marked,
         conflict: view.editing?.conflicted(item.kind, item.key) === true, bounds: view.bounded?.has(id) === true,
         provenance: marked === "add" ? optimiseMessages.entryAdded({ run })
@@ -614,15 +622,18 @@ interface EventBlockProps {
     readonly along?: "x" | "y" | undefined;
     readonly chip?: boolean | undefined;
 }
-/** Which of an event block's parts fit its box: its title, its icon, its time and its resource lines, its title wrapping, one line. */
+/** Which of an event block's parts fit its box: its title, its source's tag, its icon, its time and its resource lines, its title wrapping, one line. */
 interface EventFits {
     readonly title: boolean;
+    readonly tag: boolean;
     readonly time: boolean;
     readonly resource: boolean;
     readonly icon: boolean;
     readonly wrap: boolean;
     readonly compact: boolean;
 }
+/** The room a source's tag holds beside a line: its first letters' 28px, and the 5px before it. */
+const TAG_ROOM = 33;
 /** The widths of an event block's lines, as measured: none measured yet, a time or a resource line fits nowhere. */
 const UNMEASURED = { time: Infinity, title: 0, resource: Infinity } as const;
 /**
@@ -633,20 +644,23 @@ const UNMEASURED = { time: Infinity, title: 0, resource: Infinity } as const;
 const chromeOf = new WeakMap<CalendarStyles, { readonly width: number; readonly height: number }>();
 /**
  * Which of an event block's parts fit its box (see {@link EventFits}): from its inner width — its padding box's less its
- * padding — its height, and its lines' widths.
+ * padding — its height, and its lines' widths. An event a load wrote keeps room for its source's tag, on its time's line:
+ * where the two do not fit, the time goes, which the event's place says already.
  *
  * @param width - Its inner width, px
  * @param height - Its padding box's height, px
  * @param chip - Whether it is a month's chip
  * @param along - Which way its view runs
+ * @param tagged - Whether a load wrote it, and it has a tag
  * @param lines - Its time, title and resource lines' widths, px
  * @returns What fits
  */
-function fitsIn(width: number, height: number, chip: boolean, along: "x" | "y", lines: { readonly time: number; readonly title: number; readonly resource: number }): EventFits {
+function fitsIn(width: number, height: number, chip: boolean, along: "x" | "y", tagged: boolean, lines: { readonly time: number; readonly title: number; readonly resource: number }): EventFits {
     const inline = chip || along === "x" || height < 36;
-    return { title: width >= (inline ? 26 : 46) && height >= (chip ? 18 : 22),
+    const tag = tagged && height >= 16 && width >= (inline ? 60 + TAG_ROOM : 46);
+    return { tag, title: width >= (inline ? 26 : 46) && height >= (chip ? 18 : 22),
         icon: width >= (inline ? 46 : 16) && height >= 16, wrap: !inline && width >= 110 && height >= 84, compact: inline,
-        time: height >= (inline ? 18 : 38) && lines.time + (inline ? lines.title + 38 : 0) <= width - (inline ? 0 : 28),
+        time: height >= (inline ? 18 : 38) && lines.time + (inline ? lines.title + 38 : 0) <= width - (inline ? 0 : 28) - (tag ? TAG_ROOM : 0),
         resource: !inline && height >= 64 && width >= 80 && lines.resource <= width };
 }
 /**
@@ -696,7 +710,7 @@ const BlockBoxesContext = createContext<BlockBoxes | undefined>(undefined);
 
 /** Whether two fits are the same. */
 function sameFits(a: EventFits, b: EventFits): boolean {
-    return a.title === b.title && a.time === b.time && a.resource === b.resource && a.icon === b.icon && a.wrap === b.wrap && a.compact === b.compact;
+    return a.title === b.title && a.tag === b.tag && a.time === b.time && a.resource === b.resource && a.icon === b.icon && a.wrap === b.wrap && a.compact === b.compact;
 }
 const itemEqual = equalFor(Schedule.Types.Item);
 /**
@@ -761,6 +775,7 @@ const EventBlockFace = memo(function EventBlockFace({ item, facts, fits, timeTex
         <div className={slot(styles.eventTop)}>
             {fits.icon && kind !== undefined && <span className={slot(styles.eventIcon)} data-calendar-event-icon=""><FontAwesomeIcon icon={["fas", kind.icon as IconName]} /></span>}
             <div ref={time} className={slot(styles.eventDetail)} data-calendar-event-detail="" data-calendar-event-time="" data-measure={!fits.time ? "" : undefined}>{timeText}</div>
+            {fits.tag && <SourceTag origin={facts.origin} says={facts.locked} size="item" />}
             {fits.icon && facts.overlap && <div className={slot(styles.eventWarning)}><FontAwesomeIcon icon={faTriangleExclamation} /></div>}
         </div>
         <div ref={title} className={slot(styles.eventTitle)} data-calendar-event-title="" data-wrap={fits.wrap ? "" : undefined} data-measure={!fits.title ? "" : undefined}>{item.title}</div>
@@ -785,6 +800,8 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     const enabled = facts.draggable;
     const ghost = useMemo(() => <MoveGhost styles={styles} label={item.title} />, [styles, item.title]);
     const handle = useDragEventChip(enabled ? coord : null, ghost, !enabled, item.title);
+    const refused = useRefusedDrag(facts.refuses);
+    const tagged = facts.origin !== undefined;
     const block = useRef<HTMLDivElement>(null);
     // It takes the keyboard a pick in Search Records gives its event (#1398): where its ring is drawn.
     useEventFocus(id, block);
@@ -799,8 +816,8 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
     const [fits, setFits] = useState((): EventFits => {
         const chrome = size === undefined ? undefined : chromeOf.get(styles);
         return size === undefined || chrome === undefined
-            ? { title: true, time: false, resource: false, icon: true, wrap: false, compact: chip || along === "x" }
-            : fitsIn(Math.round(size.width) - chrome.width, size.height - chrome.height, chip, along, UNMEASURED);
+            ? { title: true, tag: tagged, time: false, resource: false, icon: true, wrap: false, compact: chip || along === "x" }
+            : fitsIn(Math.round(size.width) - chrome.width, size.height - chrome.height, chip, along, tagged, UNMEASURED);
     });
     const endAt = itemEnd(item);
     const timeText = `${facts.continued ? "↳ " : ""}${format.time(start)}${endAt !== undefined ? `–${format.time(endAt)}` : ""}`;
@@ -816,14 +833,14 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
             const width = element.clientWidth - 12, height = element.clientHeight;
             // A bar laid out says what the measure takes off its box, for the guesses of the bars after it.
             if (bar && element.offsetWidth > 0) chromeOf.set(styles, { width: element.offsetWidth - width, height: element.offsetHeight - height });
-            const next = fitsIn(width, height, chip, along, {
+            const next = fitsIn(width, height, chip, along, tagged, {
                 time: time.current?.scrollWidth ?? Infinity, title: title.current?.scrollWidth ?? 0, resource: resource.current?.scrollWidth ?? Infinity,
             });
             setFits(before => sameFits(before, next) ? before : next);
         };
         boxes.observe(element, measure);
         return () => boxes.unobserve(element);
-    }, [boxes, id, item.title, timeText, resourceText, along, chip, bar, styles]);
+    }, [boxes, id, item.title, timeText, resourceText, along, chip, bar, tagged, styles]);
     // The event a pick asks to be shown (#1398): drawn — as a timeline brings it into its view — it tells the frame.
     const { revealing, onRevealed } = facts;
     useLayoutEffect(() => { if (revealing && block.current !== null) onRevealed?.(block.current); }, [revealing, onRevealed]);
@@ -850,6 +867,7 @@ const EventBlock = memo(function EventBlock({ item, facts, geometry, size, along
                 grab(item, instant);
             }
             handle?.onPointerDown?.(event);
+            refused?.onPointerDown(event);
         }} onClick={choose} onKeyDown={event => {
             // Enter selects it and opens its Details, as the Schematic's Enter does (retest C5), the key going no further
             // than the Calendar (#1398); Space picks it up, the drag's to take.
@@ -1891,6 +1909,7 @@ function AgendaCard({ props, item, day }: { props: CalendarViewsProps; item: Cal
         data-conflict={props.editing?.conflicted(item.kind, item.key) === true ? "" : undefined} data-bounds={props.bounded?.has(id) === true ? "" : undefined}>
         <chakra.button ref={head} type="button" css={props.styles.cardHead} onClick={event => props.select(item, event.shiftKey || event.metaKey || event.ctrlKey)} aria-pressed={props.selected.has(id)}>
             <Box css={props.styles.cardTitle}>{item.title}</Box>
+            <SourceTag origin={props.editing?.origin(item.kind, item.key)} says={props.editing?.externalLock(item.kind, item.key, item.locked)} size="item" />
             <Box css={props.styles.detail}>{start !== undefined && props.format.time(start)}–{end !== undefined && props.format.time(end)} · {resourceLabel(item, props.rows)}</Box>
             <Box css={props.styles.detail}>{props.value.events.find(kind => kind.key === item.kind)?.name}{item.status.type === "some" && ` · ${item.status.value.label}`}{props.overlaps.peers.has(id) && " · Overlap"}</Box>
         </chakra.button>

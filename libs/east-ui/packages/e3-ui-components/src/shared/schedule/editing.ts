@@ -34,7 +34,7 @@ import { breachIssue, isBounded } from "../bounds.js";
 import { builtKeyOrigins, settleBuiltKeys } from "../built-keys.js";
 import { caseKeys } from "../case-keys.js";
 import { givenKeys } from "../given-keys.js";
-import { LOCK_TEXT, lockText, lockWords, rowLock, sourceLock, useRecordLocks } from "../lock.js";
+import { LOCK_TEXT, lockText, lockWords, rowLock, rowOrigin, sourceLock, useRecordLocks, type RowOrigin } from "../lock.js";
 import { newsOf, useLatestOf } from "../use-latest.js";
 import { keyReaderOf } from "../../platform/key-text.js";
 import { entriesByKeyOf, readSinceAnswerOf } from "../../platform/paged-runtime.js";
@@ -980,6 +980,10 @@ export function useScheduleEditing<I extends Item = Item>({
             const i = indexOf(kind);
             return i < 0 ? undefined : worded(rowLock(recordOf(parts[i]!), id, said));
         },
+        origin(kind: string, id: string): RowOrigin | undefined {
+            const i = indexOf(kind);
+            return i < 0 ? undefined : rowOrigin(recordOf(parts[i]!), id);
+        },
         locked(kind: string, id: string, rowBytes?: Uint8Array): string | undefined {
             return worded(lockAt(kind, id, rowBytes));
         },
@@ -1139,6 +1143,7 @@ export function useScheduleEditing<I extends Item = Item>({
     const draftsOf = useCallback((kind: string) => latest.current.draftsOf(kind), []);
     const available = useCallback((kind: string) => latest.current.available(kind), []);
     const locked = useCallback((kind: string, id: string, rowBytes?: Uint8Array) => latest.current.locked(kind, id, rowBytes), []);
+    const origin = useCallback((kind: string, id: string) => latest.current.origin(kind, id), []);
     const externalLock = useCallback((kind: string, id: string, said?: option<string>) => latest.current.externalLock(kind, id, said), []);
     const carrying = useCallback((kind: string) => latest.current.carrying(kind), []);
     const conflicted = useCallback((kind: string, id: string) => latest.current.conflicted(kind, id), []);
@@ -1163,8 +1168,8 @@ export function useScheduleEditing<I extends Item = Item>({
 
     return useMemo(() => ({
         history, sessions, drafts: drafts.drafts, draftsVersion: drafts.version, landed, renumbered, version: effectiveVersion, lastKeys,
-        shown, draftsOf, available, locked, externalLock, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
+        shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read, row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under,
         point, since,
-    }), [history, sessions, drafts, landed, renumbered, effectiveVersion, lastKeys, shown, draftsOf, available, locked, externalLock, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read,
+    }), [history, sessions, drafts, landed, renumbered, effectiveVersion, lastKeys, shown, draftsOf, available, locked, externalLock, origin, carrying, conflicted, held, movedFrom, heldEvent, eventOf, read,
         row, rowsByKey, mint, record, keyRefusal, keyRefusalOf, under, point, since]);
 }

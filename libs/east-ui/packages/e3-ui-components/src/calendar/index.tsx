@@ -112,6 +112,7 @@ import { scheduleOverlaps } from "../shared/schedule/overlaps.js";
 import { refusalText, scheduleRefusals } from "../shared/schedule/refusals.js";
 import { kindSingular, lowerWord } from "../shared/schedule/words.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
+import { refuseRow } from "../shared/refuse-row.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
 import { useNow } from "../shared/time/now-line.js";
 import { calendarCommands } from "./actions.js";
@@ -555,7 +556,11 @@ function CalendarFrame(props: HostProps) {
     // it reads them; every one held, where the window's read reads the kind's events.
     const cellsDrawn = data.cells?.drawn;
     const commands = useMemo(() => editing === undefined ? undefined
-        : calendarCommands(value, editing, select, items, shown, { rows: pagedRows, known: cellsDrawn }, setError),
+        : calendarCommands(value, editing, select, items, shown, { rows: pagedRows, known: cellsDrawn }, (why, item) => {
+            setError(why);
+            // A Delete of a locked event says why at the event too, where it was tried.
+            if (item !== undefined) refuseRow(main.current, ["data-calendar-event", "data-calendar-card"], eventKey(item), why);
+        }),
     [value, editing, select, items, shown, pagedRows, cellsDrawn]);
     // Held back only while what it shows is another view's (ruled 11 Nov 2026, `../shared/view-read.ts`): the last
     // choices' events standing in for new ones', a resource kind's narrowing resolving, a paged kind's last view standing
