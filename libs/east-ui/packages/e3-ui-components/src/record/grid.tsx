@@ -114,6 +114,7 @@ import type { DensityLiteral } from "@elaraai/east-ui";
 import type { RecordPayloadType } from "@elaraai/e3-ui/internal";
 import type { SlotStyles } from "@elaraai/east-ui-components/internal";
 import { lockText } from "../shared/lock.js";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { rowLockReason } from "../sheet/lock.js";
 import type { SheetFillPreviewProps, SheetHeldLayout, SheetHostEmptyProps, SheetHostHeaderProps, SheetHostRowProps } from "../sheet/index.js";
 import { cellIsBlank, cellWritable, driverKeyOf, markOf, resolveMember, unitOf, type SheetColumnIndex, type SheetColumnMeta, type SheetStandIn } from "../sheet/model.js";
@@ -143,7 +144,7 @@ type RecordColumnGroups = ValueTypeOf<typeof RecordPayloadType>["columnGroups"];
 
 /**
  * What the Record's grid parts read beside the Sheet's: the record recipe's styles, the ticks, the column groups and
- * which of them are folded, the rows' word, the title and whether there is an inspector.
+ * which of them are folded, the rows' word and their keys, the title and whether there is an inspector.
  */
 export interface RecordGrid {
     /** The record recipe's slot styles, at the Record's density. */
@@ -162,6 +163,8 @@ export interface RecordGrid {
     onFold: (id: string, fold: boolean) => void;
     /** The rows' word, one and many — `person`, `people`: what the empty state and the strip say. */
     noun: RecordNoun;
+    /** The rows' keys (`useSheetKeys`): how each is drawn where a row is named by it. */
+    rowKeys: KindKeys;
     /** The Record's title: what the strip over nothing names (SP1). */
     title: string | undefined;
     /** Whether the Record has an inspector: where the strip sends a row's details (SP1, SP3). */
@@ -237,10 +240,11 @@ export function titleOf(row: SheetRowValue, columns: SheetColumnIndex): string |
  *
  * @param row - The row
  * @param columns - The columns drawn
+ * @param keys - The rows' keys
  * @returns The name
  */
-export function nameOf(row: SheetRowValue, columns: SheetColumnIndex): string {
-    return titleOf(row, columns) ?? row.id;
+export function nameOf(row: SheetRowValue, columns: SheetColumnIndex, keys: KindKeys): string {
+    return titleOf(row, columns) ?? keys.drawnOfText(row.id);
 }
 
 /**
@@ -304,7 +308,7 @@ function heldPlaces(held: SheetHeldLayout | undefined): readonly (HeldPlace | un
  */
 export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const { styles: sheetStyles, r, row, columns, registers, gridTemplate, layout, rowPx, idPrefix, selC, range, editor, draft, changes, refused, writable } = props;
-    const { styles, ticks, density, press } = useRecordGrid();
+    const { styles, ticks, density, press, rowKeys } = useRecordGrid();
     const words = useSheetWords();
     // Each cell's issue, read out as its description: `{issuePrefix}-{c}`.
     const issuePrefix = useId();
@@ -331,7 +335,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
     const last = columns.list.length - 1;
     // The columns the grid holds at its ends (east-workspace#1915): each one's cell says where it sticks.
     const places = heldPlaces(layout.held);
-    const name = row === undefined ? "" : nameOf(row, columns);
+    const name = row === undefined ? "" : nameOf(row, columns, rowKeys);
     // The one check every gesture asks (#1560): the row is unlocked, the column writes, and no mark locks the cell.
     const editableAt = (at: SheetColumnMeta): boolean =>
         writable && rowLocked === undefined && cellWritable(at, row?.cells) && at.kind !== "stamped" && at.kind !== "action";
@@ -455,7 +459,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                 const summary = action !== undefined ? row?.cells.get(action.summary) : undefined;
                 // A Record kind's cell, and what it says on hover; a Sheet kind's is the Sheet's (C11).
                 const view = row === undefined || required ? undefined
-                    : recordCell({ styles, press, name, meta, row, cell, registers, changes, time, words, chip: chips.get(meta.key), density });
+                    : recordCell({ styles, press, name, keys: rowKeys, meta, row, cell, registers, changes, time, words, chip: chips.get(meta.key), density });
                 // A mark's words: in an empty cell in its place — but an action cell's, whose state draws whatever it holds — else
                 // after the value; a lock's as the Tag either way.
                 const alone = mark !== undefined && action === undefined && cellIsBlank(cell);
@@ -525,7 +529,7 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
                                 linkCtx={props.linkCtx}
                                 wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? props.wireCtxFor?.(r) : undefined}
                                 renderRecordSubcell={row === undefined ? undefined : (subMeta, subCell) =>
-                                    recordCell({ styles, press, name, meta: subMeta, row, cell: subCell, registers, changes, time, words, chip: undefined, density })?.content}
+                                    recordCell({ styles, press, name, keys: rowKeys, meta: subMeta, row, cell: subCell, registers, changes, time, words, chip: undefined, density })?.content}
                             />
                         ) : view !== undefined ? view.content : (
                             <SheetCellContent
@@ -560,12 +564,12 @@ export const RecordRow = memo(function RecordRow(props: SheetHostRowProps) {
  */
 export const RecordFillPreview = memo(function RecordFillPreview(props: SheetFillPreviewProps) {
     const { styles: sheetStyles, row, column: meta, c, columns, registers, layout } = props;
-    const { styles, density, press } = useRecordGrid();
+    const { styles, density, press, rowKeys } = useRecordGrid();
     const words = useSheetWords();
     const time = useRecordTime();
     const chips = useMemo(() => chipWidths(columns, registers), [columns, registers]);
     const cell = row.cells.get(meta.key);
-    const view = recordCell({ styles, press, name: nameOf(row, columns), meta, row, cell, registers, changes: undefined, time, words, chip: chips.get(meta.key), density });
+    const view = recordCell({ styles, press, name: nameOf(row, columns, rowKeys), keys: rowKeys, meta, row, cell, registers, changes: undefined, time, words, chip: chips.get(meta.key), density });
     const member = namesMember(meta) && cell?.type === "String" ? resolveMember(registers, meta.register, cell.value) : undefined;
     const actualCell = meta.kind === "date" && meta.actual !== undefined ? row.cells.get(meta.actual) : undefined;
     const when = meta.kind === "date" && meta.level !== undefined
@@ -578,7 +582,7 @@ export const RecordFillPreview = memo(function RecordFillPreview(props: SheetFil
                 <VariantCell styles={styles as unknown as Record<string, Record<string, unknown>>} sheetStyles={sheetStyles} meta={meta} cell={cell}
                     rowBlank={false} editable={false} row={row} rowCells={row.cells} registers={registers} driverKey={driverKeyOf(row, props.driverColumn)}
                     linkCtx={props.linkCtx} wireCtx={cell?.type === "Variant" && cell.value.value.type === "Blob" ? props.wireCtxFor?.(props.r) : undefined}
-                    renderRecordSubcell={(subMeta, subCell) => recordCell({ styles, press, name: nameOf(row, columns), meta: subMeta, row, cell: subCell, registers, changes: undefined, time, words, chip: undefined, density })?.content} />
+                    renderRecordSubcell={(subMeta, subCell) => recordCell({ styles, press, name: nameOf(row, columns, rowKeys), keys: rowKeys, meta: subMeta, row, cell: subCell, registers, changes: undefined, time, words, chip: undefined, density })?.content} />
             ) : view !== undefined ? view.content : (
                 <SheetCellContent styles={sheetStyles} meta={meta} cell={cell} rowBlank={false} unit={unitOf(meta, driverKeyOf(row, props.driverColumn))}
                     member={member} ghost={undefined} link={meta.kind === "link" ? props.linkCtx(row, meta) : undefined} when={when} />

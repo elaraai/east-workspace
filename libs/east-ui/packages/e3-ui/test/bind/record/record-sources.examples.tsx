@@ -49,8 +49,8 @@ export const sourcedJobsPartner = e3.input("sourced_jobs_partner", SourcedJobRow
 
 /** The collections the courier has booked, each an hour or less at a press. */
 export const sourcedJobsCourier = e3.input("sourced_jobs_courier", SourcedJobRows, variant("value", new Map([
-    ["R-1", { title: "Flyer pickup", customer: "Orchard Street Market", press: some("p3"), start: some(new Date("2026-10-05T13:00:00Z")), end: some(new Date("2026-10-05T16:00:00Z")), sheets: 0.0 }],
-    ["R-2", { title: "Poster pickup", customer: "Foxglove Gardens", press: some("p1"), start: some(new Date("2026-10-06T10:00:00Z")), end: some(new Date("2026-10-06T10:30:00Z")), sheets: 0.0 }],
+    ["R-1", { title: "Flyer run", customer: "Orchard Street Market", press: some("p3"), start: some(new Date("2026-10-05T13:00:00Z")), end: some(new Date("2026-10-05T16:00:00Z")), sheets: 0.0 }],
+    ["R-2", { title: "Poster run", customer: "Foxglove Gardens", press: some("p1"), start: some(new Date("2026-10-06T10:00:00Z")), end: some(new Date("2026-10-06T10:30:00Z")), sheets: 0.0 }],
 ])));
 
 /** The works' jobs, one record: what three systems load, read only here, beside the jobs the works plans itself. */

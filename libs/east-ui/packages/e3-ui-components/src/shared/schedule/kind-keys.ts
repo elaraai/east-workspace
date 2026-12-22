@@ -21,16 +21,22 @@
  * row is held under a placeholder — a text no key prints as — and read as keyed
  * by the type's default, as a kind's `read`, which reads its key back, takes it.
  *
+ * A row a builder draws by its key prints it in words, never as East's text
+ * ({@link KindKeys.drawnOfText}). A composite record's key names its source as
+ * well, which the row's tag says (`../source-tag.tsx`), so its row prints the
+ * key inside its source alone ({@link kindKeysOf}, east-workspace#2079).
+ *
  * @packageDocumentation
  */
 
 import {
-    StringType, StructType, compareFor, defaultValue, fromEastTypeValue, isVariant, none, parseFor, printFor, some, toEastTypeValue, variant,
-    type EastType, type EastTypeValue,
+    StringType, StructType, compareFor, defaultValue, equalFor, fromEastTypeValue, isVariant, none, parseFor, printFor, some, toEastTypeValue, variant,
+    type EastType, type EastTypeValue, type option,
 } from "@elaraai/east";
 import { Fields, formatKeyLabel, isComplexKeyType, type FieldSpecValue } from "@elaraai/east-ui/internal";
 
 const compareString = compareFor(StringType);
+const stringEqual = equalFor(StringType);
 
 /** A key's text, beside the key it reads back as: `undefined` for a text no key prints as. */
 export interface KeyText {
@@ -54,6 +60,12 @@ export interface KindKeys {
     readonly labelOf: (key: unknown) => string;
     /** Human-readable display label for a key's canonical text ({@link textOf}); falls back to `text` for placeholders (#1903). */
     readonly labelOfText: (text: string) => string;
+    /**
+     * A key as its row draws it, from its canonical text ({@link textOf}): a String key as it is, any other its label
+     * ({@link labelOfText}), and a composite record's inside its source alone ({@link kindKeysOf}). Drawn, and never what a
+     * row is told by: two sources may each hold a key that draws the same.
+     */
+    readonly drawnOfText: (text: string) => string;
     /** A text read back at the record's key type; `undefined` for a text no key prints as. */
     readonly keyOf: (text: string) => unknown;
     /**
@@ -107,7 +119,7 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
         const specs = keySpecsOf(keyType);
         keys = {
             keyType, text: true, complex: false, textOf: (key) => key as string,
-            labelOf: (key) => formatKeyLabel(keyType, key), labelOfText: (text) => formatKeyLabel(keyType, text),
+            labelOf: (key) => formatKeyLabel(keyType, key), labelOfText: (text) => formatKeyLabel(keyType, text), drawnOfText: (text) => text,
             keyOf: (text) => text, order, ranks: ranksOf(order), isKey: () => true,
             specs, typed: true, readKey: (text) => text,
         };
@@ -137,7 +149,7 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
         // or one holding one — the form never types, so no row of it waits under a placeholder.
         let standIn: string | undefined;
         keys = {
-            keyType, text: false, complex, textOf: (key) => print(key), labelOf, labelOfText, keyOf, order, ranks: ranksOf(order), isKey: (text) => keyOf(text) !== undefined,
+            keyType, text: false, complex, textOf: (key) => print(key), labelOf, labelOfText, drawnOfText: labelOfText, keyOf, order, ranks: ranksOf(order), isKey: (text) => keyOf(text) !== undefined,
             specs, typed: specs.length > 0 && specs.every((spec) => spec.editor.type !== "readonly"),
             readKey: (text) => {
                 if (keyOf(text) !== undefined) return text;
@@ -148,6 +160,49 @@ export function kindKeys(keyType: EastTypeValue): KindKeys {
     }
     keysOf.set(keyType, keys);
     return keys;
+}
+
+/** A kind's record, as its wire carries it: how it is keyed, and which sources of a composite one it names. */
+export interface KeyedKind {
+    /** The record's key type. */
+    readonly keyType: EastTypeValue;
+    /** The sources loads write; none, for a record of one source. */
+    readonly externalSources: readonly string[];
+    /** The one source of the solution's own, where it has just one. */
+    readonly solutionSource: option<string>;
+}
+
+/** A composite record's key inside its source, as that source keys its rows; a source holding one row, keyed by nothing, by its own name. */
+function insideSource(keys: KindKeys, text: string): string {
+    const key = keys.keyOf(text);
+    if (keys.keyType.type !== "Variant" || !isVariant(key)) return keys.labelOfText(text);
+    const sources: readonly { readonly name: string; readonly type: EastTypeValue }[] = keys.keyType.value;
+    const source = sources.find(({ name }) => stringEqual(name, key.type));
+    if (source === undefined || source.type.type === "Null") return keys.labelOfText(text);
+    const inner = kindKeys(source.type);
+    return inner.drawnOfText(inner.textOf(key.value));
+}
+
+/** Each composite record's keys, made once for its key type's. */
+const compositeKeysOf = new WeakMap<KindKeys, KindKeys>();
+
+/**
+ * A kind's keys as its rows draw them (see the module docs): its key type's
+ * ({@link kindKeys}), but that a composite record's row draws its key inside
+ * its source.
+ *
+ * @param kind - The kind's record
+ * @returns Its keys, the same object for the same key type
+ */
+export function kindKeysOf(kind: KeyedKind): KindKeys {
+    const keys = kindKeys(kind.keyType);
+    if (kind.externalSources.length === 0 && kind.solutionSource.type === "none") return keys;
+    let composite = compositeKeysOf.get(keys);
+    if (composite === undefined) {
+        composite = { ...keys, drawnOfText: (text) => insideSource(keys, text) };
+        compositeKeysOf.set(keys, composite);
+    }
+    return composite;
 }
 
 /** A record keyed by String's keys: every builder's but the Flowchart's and the Schematic's. */

@@ -155,10 +155,11 @@ export const calendarSlotRecipe = defineSlotRecipe({
             "&[data-whole-day]": { inset: 0 }, "&[data-along=x]:not([data-whole-day])": { top: 0, bottom: 0 }, "&[data-along=y]:not([data-whole-day])": { left: 0, right: 0 },
             "&[data-calendar-landing]": { display: "none" }, "&[data-calendar-landing]:where([data-drop-active] > *)": { display: "block" },
         },
-        // A source's tag stands at the end of the time's line, before the overlap's mark, in what the time leaves it; on an
-        // event of one row, after its title, up to half the row.
+        // A source's tag stands at the end of the time's line, before the overlap's mark, in what the time leaves it: 15 tall on
+        // a line of 12, whose height it leaves as it is, so a loaded event's title starts where any other's does. On an event of
+        // one row it stands after the title, up to half the row.
         eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" },
-            "& > [data-slot=sourceTag]": { order: 3, marginInlineStart: "auto", maxWidth: "100%", "[data-compact] &": { maxWidth: "50%" } } },
+            "& > [data-slot=sourceTag]": { order: 3, marginInlineStart: "auto", marginBlock: "-2px -1px", maxWidth: "100%", "[data-compact] &": { marginBlock: "0", maxWidth: "50%" } } },
         // A kind's icon, an event's and its legend item's on the footer's rail (`builderFooter`), where its odd 9px is the
         // rail's odd mark: it stands at the rail's middle beside the kind's name.
         eventIcon: { ...fontAwesomeSize("9px"), display: "inline-flex", alignItems: "center", flexShrink: 0, color: "fg.muted", "[data-calendar-footer] &": RAIL_ODD_MARK },

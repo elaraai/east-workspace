@@ -39,6 +39,7 @@ import { entriesByKeyOf, readSinceAnswerOf } from "../platform/paged-runtime.js"
 import { builtKeyOrigins, settleBuiltKeys, type TouchedEntry } from "../shared/built-keys.js";
 import { newsOf, useLatestOf } from "../shared/use-latest.js";
 import { SheetRefused, prepareCreation, unsetField } from "./creation.js";
+import { useSheetKeys } from "./key-order.js";
 import { rowLock } from "../shared/lock.js";
 import { closedOver } from "./standing-rows.js";
 import type { EntryVersion, EntryUpdate, Origin, Placement, SheetTransactions } from "./transactions.js";
@@ -300,6 +301,7 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         };
         return (id: string, draft: unknown): string => build(encodeEntry(filled(entryType, normalizeDraft(draftType, draft, id).held)));
     }, [editing]);
+    const rowKeys = useSheetKeys(editing);
     // Each entry a gesture leaves goes under the key its row builds, in the gesture, by the one rule every builder
     // follows (`../shared/built-keys.ts`). A key another row stands under, and one that fails as it is built, refuse the
     // whole gesture, and the footer says why, naming the entry refused, which the grid marks where it draws it. Answers
@@ -318,8 +320,8 @@ export function useSheetEditing(declared: Editing, source: SheetPagedSourceValue
         // The entry refused, where it stood before the gesture: one its fields would have moved. A row the gesture would
         // have added stood nowhere, and names none.
         const row = updates.get(id)?.before.draft !== undefined ? id : undefined;
-        throw new SheetRefused({ id: "keyRefused", what: editing.children.type === "some" ? "group" : "row", noun, why, row });
-    }, [builtKey, underKey, noun, editing]);
+        throw new SheetRefused({ id: "keyRefused", what: editing.children.type === "some" ? "group" : "row", noun, why: "taken" in why ? { taken: rowKeys.drawnOfText(why.taken) } : why, row });
+    }, [builtKey, underKey, noun, editing, rowKeys]);
     // What the last gesture recorded moved, for a caller that holds a row by the key it made it under; and the last
     // gesture's that moved any, which the ring follows.
     const lastMoves = useRef<ReadonlyMap<string, string>>(NO_MOVES);

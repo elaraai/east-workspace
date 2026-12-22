@@ -123,7 +123,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     sheetViewTabs: SheetViewTabs, sheetActions: SheetActions) {
     const {
         allColumns, canInsertGroups, canInsertRows, capabilities, chrome, columnWords, columns, copilotOn, declaredNoun,
-        driverColumn, group, lensWanted, loose, narrowing, registers, showDay, triggers, words,
+        driverColumn, group, lensWanted, loose, narrowing, registers, rowKeys, showDay, triggers, words,
     } = sheetDecode;
     const {
         canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, editingState, layerRef, mintAmong,
@@ -632,8 +632,8 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     /** A row by its key, as the sheet names it: its first text column's text where it holds one, else its key. */
     const rowName = useCallback((id: string) => {
         const { rows: shown, columns: drawn, session: held } = namingNow.current;
-        return rowNameOf(shown.find((r) => stringEqual(r.id, id)) ?? held.originals.get(id)?.wire, drawn) ?? id;
-    }, []);
+        return rowNameOf(shown.find((r) => stringEqual(r.id, id)) ?? held.originals.get(id)?.wire, drawn) ?? rowKeys.drawnOfText(id);
+    }, [rowKeys]);
     const rowWhere = useCallback((issue: EditIssue) => rowName(issue.entry), [rowName]);
     // A conflict's value as its column writes it — a date in the column's format — where the field it is in is a
     // column's own; else as the card reads it.

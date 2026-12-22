@@ -58,7 +58,7 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
     sheetGestures: SheetGestures, sheetRowParts: SheetRowParts, sheetInspector: SheetInspector) {
     const {
         allColumns, canInsertGroups, canInsertRows, capabilities, copilotOn, group, keyed, loose, noun, pagerRef,
-        triggers, words,
+        rowKeys, triggers, words,
     } = sheetDecode;
     const { canEdit, childField, dispatchStore, draftType, editingState, recordGesture, rows, ui } = sheetSession;
     const { blankLineRowOf, body, idAt, rowAt, rowCount, rowOf, rowSpace } = sheetBody;
@@ -318,10 +318,11 @@ export function useSheetDrops(sheetDecode: SheetDecode, sheetSession: SheetSessi
             if (item === undefined || (item.kind !== "real" && item.kind !== "group")) return undefined;
             if (item.kind === "group") {
                 const title = item.row.cells.get(TITLE_KEY);
-                return title?.type === "String" && title.value !== "" ? `${item.row.id} · ${title.value}` : item.row.id;
+                const drawn = rowKeys.drawnOfText(item.row.id);
+                return title?.type === "String" && title.value !== "" ? `${drawn} · ${title.value}` : drawn;
             }
             const lg = item.group;
-            return words.m.inspectorWhat({ what: lg !== undefined ? "line" : "row", number: String(lg !== undefined ? lg.number : item.position + 1), title: lg?.row.id, noun: noun.singular });
+            return words.m.inspectorWhat({ what: lg !== undefined ? "line" : "row", number: String(lg !== undefined ? lg.number : item.position + 1), title: lg === undefined ? undefined : rowKeys.drawnOfText(lg.row.id), noun: noun.singular });
         },
         holds: (library, key) => {
             const tab = dropHost?.tabs.get(library);

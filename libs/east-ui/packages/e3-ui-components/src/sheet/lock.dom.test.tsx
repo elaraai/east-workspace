@@ -12,11 +12,12 @@
  * ghost saying why. Such a row names its source in its first cell, a group on
  * its band alone, never again on its lines, and an edit tried on one of its
  * cells says why at the cell; its Details say the same, with no padlock
- * (east-workspace#2079).
+ * (east-workspace#2079). Where the Sheet names such a row by its key, it is
+ * the key inside its source, which the tag says.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, within } from "@testing-library/react";
 import { ArrayType, DictType, East, StringType, StructType, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { clearRefusedEdit } from "@elaraai/east-ui-components/internal";
@@ -117,6 +118,15 @@ const beside = (cell: Element) => {
 const notice = (c: HTMLElement) => c.querySelector("[data-inspector-locked]")?.textContent ?? undefined;
 const padlock = (c: HTMLElement) => c.querySelector("[data-inspector-lock]");
 const LOCK_NOTICE = `${LOADED_REASON}It can't be moved, changed or deleted.`;
+/** What Details' head names its row by; and, on a phone, the line over it. */
+const headOf = (c: Element) => c.querySelector("[data-inspector-id]")?.textContent;
+const eyebrowOf = (c: Element) => c.querySelector("[data-inspector-what]")?.textContent;
+/** Opens the inspector's Issues, and reads where each is. */
+async function issuesOf(c: HTMLElement) {
+    await act(async () => { fireEvent.click(within(slot(c, "end")).getByRole("tab", { name: /^Issues/ })); });
+    await settle();
+    return [...slot(c, "end").querySelectorAll("[data-inspector-issue]")].map((issue) => issue.firstElementChild?.textContent);
+}
 const footer = (c: HTMLElement) => c.querySelector('[data-slot="footerMessage"]')?.textContent ?? "";
 /** Presses a cell, and with Shift the range up to it. */
 async function press(cell: Element, shiftKey = false) {
@@ -265,6 +275,17 @@ describe("a Sheet's rows of a source loads write", () => {
         expect([notice(owned), padlock(owned)]).toEqual([LOCK_NOTICE, null]);
     });
 
+    test("their key is drawn inside its source, by Details' head and by an issue of one with no title left, and tells the row apart whole", async () => {
+        const { container: c } = await h.mount(FORMS["a record read whole"]!, { storageKey: "sheet-lock-keys" });
+        await settle();
+        await press(titleOf(c, "loaded"));
+        const loaded = headOf(c);
+        await press(titleOf(c, "own"));
+        expect([loaded, headOf(c)]).toEqual(["E1", "O1"]);
+        await key(c, "Delete");
+        expect([await issuesOf(c), rowOf(c, LOCK_JOB_KEY.own) !== null]).toEqual([["O1 · Title"], true]);
+    });
+
     test("on a phone they name their source, and their Details say why they take no edit, with no padlock", async () => {
         const phone = touchFrame(390, { builder: true });
         try {
@@ -276,6 +297,7 @@ describe("a Sheet's rows of a source loads write", () => {
             await settle();
             const details = c.querySelector<HTMLElement>('[data-frame-drawer][data-open] [data-sheet-inspector="row"][data-phone]')!;
             expect([notice(details), padlock(details)]).toEqual([LOCK_NOTICE, null]);
+            expect([headOf(details), eyebrowOf(details)]).toEqual(["E1", "row 1 · E1"]);
         } finally { phone(); }
     });
 
@@ -331,6 +353,20 @@ describe("a Sheet's rows of a source loads write", () => {
         await press(lineOf(c, "Loaded step").querySelector('[data-key="task"]')!);
         await key(c, "F2");
         expect([refusedAt(lineOf(c, "Loaded step")), notice(c)]).toEqual([LOADED_REASON, LOCK_NOTICE]);
+    });
+
+    test("a group of them is named by its key inside its source: by its Details and its lines', and by a line of one with no title left", async () => {
+        const { container: c } = await h.mount(grouped, { storageKey: "sheet-lock-grouped-keys" });
+        await settle();
+        const title = (id: string) => rowOf(c, id).querySelector('[data-slot="groupSummary"] > [data-slot="cell"]')!;
+        await press(title('.erp "E"'));
+        const band = headOf(c);
+        await press(lineOf(c, "Loaded step").querySelector('[data-key="task"]')!);
+        expect([band, headOf(c)]).toEqual(["E", "E"]);
+        await press(title('.own "O"'));
+        await key(c, "Delete");
+        expect(lineOf(c, "First step").querySelector('[data-slot="gutter"]')?.getAttribute("aria-label")).toBe("Line 1 of O");
+        expect(lineOf(c, "First step").getAttribute("data-group-id")).toBe('.own "O"');
     });
 
     test("the copy of its band that sticks under the header names it too", async () => {

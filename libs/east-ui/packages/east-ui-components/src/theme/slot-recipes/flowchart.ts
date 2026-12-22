@@ -156,7 +156,7 @@ export const flowchartSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "freshnessDot", "toolbarControls",
         "body", "scroll", "canvasZoom", "canvasWrap",
-        "node", "ghostNode", "nodeCode", "nodeLine", "nodeLabel", "nodeBadge",
+        "node", "ghostNode", "nodeCode", "nodeKey", "nodeLine", "nodeLabel", "nodeBadge",
         "cardHead", "cardTitle", "cardName", "cardChip", "cardKey", "cardBody",
         "readLabel", "figure", "figureValue", "figureNumber", "figureUnit", "noData",
         "tags", "tagLines", "tagLine", "tag",
@@ -574,8 +574,15 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             display: "flex",
             alignItems: "center",
             gap: "6px",
-            /* The source's tag, in the corner: after the ×n and the ↻ n, or — its line's one element — pushed there itself. */
-            "& > [data-slot=sourceTag]:only-child": { marginInlineStart: "auto" },
+        },
+        /* A state's key: one line whatever its length, ending in an ellipsis where its ×n, its ↻ n and its tag leave it no more. */
+        nodeKey: {
+            minWidth: 0,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            /* The source's tag, in the corner: after the ×n and the ↻ n, or — straight after the key — pushed there itself. */
+            "& + [data-slot=sourceTag]": { marginInlineStart: "auto" },
         },
         /* A loaded state's label with its source's tag at the end of its line, where its key fills its own. */
         nodeLine: {
@@ -595,6 +602,7 @@ export const flowchartSlotRecipe = defineSlotRecipe({
             textOverflow: "ellipsis",
         },
         nodeBadge: {
+            flexShrink: 0,
             marginLeft: "auto",
             fontFamily: "mono",
             fontSize: "9px",

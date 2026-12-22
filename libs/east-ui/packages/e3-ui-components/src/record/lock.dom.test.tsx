@@ -9,7 +9,9 @@
  * says why it is locked as the pointer rests on it, and takes no gesture —
  * typed, cleared, pasted — each saying why. Such a row names its source in its
  * first cell, and an edit tried on one of its cells says why at the cell; its
- * Details say the same, with no padlock (east-workspace#2079).
+ * Details say the same, with no padlock (east-workspace#2079). Where the
+ * Record names such a row by its key, it is the key inside its source, which
+ * the tag says.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -157,6 +159,25 @@ describe("a Record's rows of a source loads write", () => {
         await press(c, "loaded", "title");
         for (const name of ["Enter", "F2"]) await strike(c, name);
         expect([document.querySelector("[data-edit-refusal]"), notice(c)]).toEqual([null, LOCK_NOTICE]);
+    });
+
+    test("their key is drawn inside its source, by the strip, by a title's hover, and by the box and an issue of one with no title left, and tells the row apart whole", async () => {
+        const { container: c } = await h.mount(FORMS.whole!, { storageKey: "record-lock-keys" });
+        await settle();
+        const label = () => c.querySelector('[data-record-strip] [data-slot="stripLabel"]')?.textContent;
+        await press(c, "loaded", "title");
+        const loaded = label();
+        await press(c, "own", "title");
+        expect([loaded, label()]).toEqual(["job · E1", "job · O1"]);
+        expect((["loaded", "own"] as const).map((whose) => cellOf(c, whose, "title").getAttribute("title")))
+            .toEqual([`${LOCK_JOB_TITLE.loaded} · E1`, `${LOCK_JOB_TITLE.own} · O1`]);
+        const title = [...slot(c, "end").querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === LOCK_JOB_TITLE.own)!;
+        await act(async () => { fireEvent.change(title, { target: { value: "" } }); fireEvent.blur(title); });
+        await settle();
+        expect(rowOf(c, "own").querySelector('[role="checkbox"]')?.getAttribute("aria-label")).toBe("Select O1");
+        await act(async () => { fireEvent.click(within(slot(c, "end")).getByRole("tab", { name: /^Issues/ })); });
+        await settle();
+        expect([...slot(c, "end").querySelectorAll("[data-inspector-issue]")].map((issue) => issue.firstElementChild?.textContent)).toEqual(["O1 · Title"]);
     });
 
     test("on a Record read only they name their source, and an edit tried on one says nothing: no row there takes one", async () => {

@@ -180,6 +180,7 @@ import { draftChanges } from "../sheet/draft-state.js";
 import { SheetMessagesProvider, type SheetMessages } from "../sheet/messages.js";
 import { useLastCommit } from "../sheet/frame/index.js";
 import { sheetCellEditor, useSheetInspector, type SheetInspectorHost } from "../sheet/frame/inspector.js";
+import { useSheetKeys } from "../sheet/key-order.js";
 import { indexColumns, indexRegisters } from "../sheet/model.js";
 import type { SheetTransactions } from "../sheet/transactions.js";
 import { issueText, useSheetWords } from "../sheet/words.js";
@@ -483,12 +484,13 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
     const openColumns = useCallback(() => panes.current?.open("start"), []);
     const railExtras = useMemo(() => (hiddenCount === 0 ? undefined : [columnsHiddenExtra(hiddenCount, words.number(hiddenCount), onShowAll, openColumns)]),
         [hiddenCount, words, onShowAll, openColumns]);
+    const rowKeys = useSheetKeys(value.sheet.editing);
     const host = useMemo((): SheetHost => ({
         grid: {
             rowPx, leadPx: tickable ? SELECT_PX : 0, leadRun: "check", runStyles: styles, Row: RecordRow, Header: RecordHeader, Empty: RecordEmpty,
             Strip: RecordStrip, onOpen: inspector ? onOpen : undefined,
             // The footer names a row as its box and its strip do (east-workspace#1915): `Filled down 5×4 from Press 1`.
-            name: nameOf,
+            name: (row, drawn) => nameOf(row, drawn, rowKeys),
             // Its selection in the table's look — a range ringed once around as one cell is, the fill handle on its corner —
             // and a drag's coming values drawn as its rows draw them (east-workspace#1915).
             selection: "table",
@@ -516,7 +518,7 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
         // The columns held at the grid's ends as the rest scroll between them.
         held: holdsOf,
     }), [rowPx, tickable, phone, styles, inspector, onOpen, onHistory, cellEditor, forms, value.autosave, draftDays, hidden, railExtras, folds, foldable, showColumns,
-        showDay, columnWords, holdsOf]);
+        showDay, columnWords, holdsOf, rowKeys]);
     const noun = useMemo((): RecordNoun => getSomeorUndefined(value.noun) ?? rm.rowNoun(), [value.noun]);
     const title = getSomeorUndefined(value.title);
     // A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` — an icon alone's, the
@@ -527,8 +529,8 @@ export const EastChakraRecord = memo(function EastChakraRecord({ value, storageK
         label: [buttonRecipe({ variant: "ghost", size: "xs" }), styles.press] as SystemStyleObject[],
         icon: [iconButtonRecipe({ variant: "ghost", size: "xs" }), styles.press] as SystemStyleObject[],
     }), [buttonRecipe, iconButtonRecipe, styles]);
-    const grid = useMemo((): RecordGrid => ({ styles, density, ticks, groups: value.columnGroups, layout, folded, onFold, noun, title, inspector, press }),
-        [styles, density, ticks, value.columnGroups, layout, folded, onFold, noun, title, inspector, press]);
+    const grid = useMemo((): RecordGrid => ({ styles, density, ticks, groups: value.columnGroups, layout, folded, onFold, noun, rowKeys, title, inspector, press }),
+        [styles, density, ticks, value.columnGroups, layout, folded, onFold, noun, rowKeys, title, inspector, press]);
     const inspection = useMemo((): RecordInspector => ({ focus, focused, status, ticks, readOnly }), [focus, focused, status, ticks, readOnly]);
     const onTab = useCallback((tab: string) => setPane({ tab }), [setPane]);
     // The day the page sets, where it sets one: what the Record's clock gives its cells from data and its ages.
@@ -591,13 +593,13 @@ function RecordFrame({ value, keys, styles, frameRef, panesRef, tab, onTab, onOp
     const time = useRecordTime();
     const lastCommit = useLastCommit(value.history, words);
     const saved = lastCommit === undefined ? undefined : m.savedAt({ when: lastCommit.when });
-    const { noun, title } = useRecordGrid();
+    const { noun, rowKeys, title } = useRecordGrid();
     const columns = useMemo(() => indexColumns(value.sheet.columns), [value.sheet.columns]);
     const registers = useMemo(() => indexRegisters(value.sheet.registers), [value.sheet.registers]);
     // An issue's row named by its title — a new one with none yet in the Record's word for its rows — else by its key
     // (IN9): in the Issues tab's lines and the banners alike.
     const changesAt = inspect.changesAt;
-    const issueWhere = useMemo(() => recordIssueWhere(columns, noun, (r) => changesAt(r)?.added === true), [columns, noun, changesAt]);
+    const issueWhere = useMemo(() => recordIssueWhere(columns, noun, rowKeys, (r) => changesAt(r)?.added === true), [columns, noun, rowKeys, changesAt]);
     // The inspector's Details the Record's (IN1–IN8), and its issues' rows named as above.
     const inspectorHost = useMemo((): SheetInspectorHost => ({ Details: RecordDetails, where: issueWhere }), [issueWhere]);
     // The inspector reads the columns hidden as the grid does: a field whose column is hidden has no Edit in sheet.

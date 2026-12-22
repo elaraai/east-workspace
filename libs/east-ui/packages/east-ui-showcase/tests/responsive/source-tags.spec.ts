@@ -40,6 +40,8 @@ interface Sourced {
      * item's Details over the grid at the desktop width, which takes the key; what it says there is its lock test's.
      */
     readonly edit?: "drag" | "x" | "Delete";
+    /** Measured at the desktop width alone: a phone's bars and pins have room for their own words only, and Details name the source. */
+    readonly desktop?: true;
 }
 
 /** The jobs' tags, as the four builders over them bind them. */
@@ -50,11 +52,11 @@ const EXAMPLES: readonly Sourced[] = [
     { route: "e3/sheet/sheet-sources/sheetSources", tags: { erp: "Group order management", shop: null }, edit: "x" },
     { route: "e3/record/record-sources/recordSources", tags: JOBS },
     { route: "e3/calendar/calendar-sources/calendarSources", tags: JOBS, edit: "drag" },
-    { route: "e3/plan/plan-sources/planSources", tags: JOBS, edit: "drag" },
+    { route: "e3/plan/plan-sources/planSources", tags: JOBS, edit: "drag", desktop: true },
     { route: "e3/roster/roster-sources/rosterSources", tags: { payroll: "Payroll", agency: "Northgate Staffing", safety: null }, edit: "drag" },
     { route: "e3/allocation/allocation-sources/allocationSources", tags: { mill: "Brookside Sawmill", haulier: null }, edit: "drag" },
     { route: "e3/flowchart/flowchart-sources/flowchartSources", tags: { warehouse: "Warehouse system", courier: null }, edit: "Delete" },
-    { route: "e3/schematic/schematic-sources/schematicSources", tags: { assets: "Asset register", customer: null }, edit: "Delete" },
+    { route: "e3/schematic/schematic-sources/schematicSources", tags: { assets: "Asset register", customer: null }, edit: "Delete", desktop: true },
 ];
 
 /**
@@ -90,6 +92,9 @@ async function tagsOf(entry: Locator): Promise<Tag[]> {
             const style = getComputedStyle(el);
             if (scrolls(style)) break;
             const clip = el.getBoundingClientRect();
+            // One wrapped out of its line whole, where its room is less than its least, is not drawn either.
+            if (style.overflowX !== "visible" && style.overflowY !== "visible"
+                && (box.top >= clip.bottom || box.bottom <= clip.top || box.left >= clip.right || box.right <= clip.left)) return [];
             const across = style.overflowX !== "visible" && (box.left < clip.left - 0.5 || box.right > clip.right + 0.5);
             const down = style.overflowY !== "visible" && (box.top < clip.top - 0.5 || box.bottom > clip.bottom + 0.5);
             if (across || down) faults.push(`cut by ${el.getAttribute("data-slot") ?? el.tagName.toLowerCase()}`);
@@ -124,18 +129,21 @@ async function boxOf(part: Locator): Promise<{ x: number; y: number; width: numb
     return box;
 }
 
-/** The first loaded item whose tag stands in view, and a point on the item beside the tag: what a person would press. */
+/** The first loaded item whose tag can be scrolled into view, there, and a point on the item beside the tag: what a person would press. */
 async function loadedItem(entry: Locator): Promise<{ source: string; at: { x: number; y: number } }> {
     const found = await entry.locator('[data-builder-frame] [data-slot="sourceTag"]').evaluateAll((tags) => {
         for (const tag of tags) {
+            if (tag.getBoundingClientRect().width === 0) continue;
+            tag.scrollIntoView({ block: "center", inline: "nearest" });
             const box = tag.getBoundingClientRect();
             const at = { x: box.left - 14, y: box.top + box.height / 2 };
-            const hit = box.width === 0 ? null : document.elementFromPoint(box.left + box.width / 2, at.y);
-            if (hit !== null && tag.contains(hit)) return { source: tag.getAttribute("data-source") ?? "", at };
+            const hit = document.elementFromPoint(box.left + box.width / 2, at.y);
+            // The tag itself, or its item, which a tag that takes no pointer leaves the press to.
+            if (hit !== null && (tag.contains(hit) || hit.closest("[data-locked]")?.contains(tag) === true)) return { source: tag.getAttribute("data-source") ?? "", at };
         }
         return undefined;
     });
-    if (found === undefined) throw new Error("no loaded item stands in view");
+    if (found === undefined) throw new Error("no loaded item can be brought into view");
     return found;
 }
 
@@ -150,7 +158,7 @@ async function openSourced(page: Page, { route, tags }: Sourced, theme: "light" 
 
 test.describe("a loaded row names its source (#2079)", () => {
     for (const example of EXAMPLES) {
-        test(`${example.route.split("/").at(-1)!}: each source is named as its binding tags it, whole in its row and over none of the row's words`, async ({ page }) => {
+        test(`${example.route.split("/").at(-1)!}: each source is named as its binding tags it, whole in its row and over none of the row's words${example.desktop ? " @desktop" : ""}`, async ({ page }) => {
             const entry = await openSourced(page, example);
             const bad: string[] = [];
             for (const tag of await tagsOf(entry)) {

@@ -61,6 +61,7 @@ import type { RefusedTurn } from "./refusal.js";
 import type { SheetMembership } from "./membership.js";
 import type { SheetCellOp, SheetRowMarks } from "./optimise.js";
 import { lockText } from "../shared/lock.js";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { rowLockReason } from "./lock.js";
 import { SheetInsertPoint } from "./Insertion.js";
 import { RowSource, tagColumnOf } from "./RowSource.js";
@@ -338,6 +339,8 @@ export interface SheetRowProps {
     row: SheetRowValue | undefined;
     /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). A line draws none. */
     sourceId: string;
+    /** The rows' keys (`useSheetKeys`): how a line's group with no title is named, by its key. */
+    keys: KindKeys;
     /** A line's group: its number resets within the group; membership stays in the gutter. */
     group?: LineGroup | undefined;
     membership?: SheetMembership | undefined;
@@ -431,7 +434,7 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     const invalid = props.draft?.invalid === true || (row !== undefined && [...row.cells.values()].some(cell => cell.type === "Invalid" || variantSubcellIsInvalid(cell)));
     const rowBlank = row === undefined;
     const groupTitle = group?.row.cells.get(TITLE_KEY);
-    const groupName = group === undefined ? undefined : groupTitle?.type === "String" ? groupTitle.value : group.row.id;
+    const groupName = group === undefined ? undefined : groupTitle?.type === "String" ? groupTitle.value : props.keys.drawnOfText(group.row.id);
     const driverKey = driverKeyOf(row, driverColumn);
     const hasFills = fills !== undefined && fills.size > 0;
     // The row as its grip's name says it — `row 3`, `line 2 of WO-2201 · Kitchen, oak` — and as its gutter names it, what its ghost and the announcements say.

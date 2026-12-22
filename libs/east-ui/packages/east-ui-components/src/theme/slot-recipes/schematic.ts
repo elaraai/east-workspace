@@ -197,7 +197,7 @@ export const schematicSlotRecipe = defineSlotRecipe({
     slots: [
         "root", "canvas", "washLayer", "paint", "grid", "cardLayer",
         "item", "itemHead", "itemIcon", "itemLabel", "statusDot",
-        "itemSublabel", "meterTrack", "meterFill", "itemMetric",
+        "itemLine", "itemSublabel", "meterTrack", "meterFill", "itemMetric",
         "selectBox", "selectBoxCount", "draftCaption", "scaleBar", "scaleRuler", "scaleLabel",
         "minimap", "minimapPaint", "minimapViewport",
         "probe", "tools", "viewControls",
@@ -393,7 +393,15 @@ export const schematicSlotRecipe = defineSlotRecipe({
             /* Its status unread (#1398): the placeholder's fill in its place, at its size, and no colour of its own. */
             "&[data-pending]": { background: "transparent" },
         },
+        /* A loaded item's second line with its source's tag at its end, where its label leaves the tag no room after it. */
+        itemLine: {
+            display: "flex",
+            alignItems: "center",
+            gap: "{spacing.1}",
+            "& > [data-slot=sourceTag]": { marginInlineStart: "auto", maxWidth: "var(--schematic-tag-max)" },
+        },
         itemSublabel: {
+            minWidth: "0",
             fontFamily: "mono",
             fontSize: "label.xs",
             letterSpacing: "0.08em",

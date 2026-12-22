@@ -21,6 +21,7 @@ import { clearNarrowing, clearSearch, narrowingEqual, narrowingQuery, writeNarro
 import { none, some, variant, type option } from "@elaraai/east";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
 import { useOptimiseParts } from "../shared/func/optimise-parts.js";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { optimiseSlice } from "../shared/func/optimise-slice.js";
 import { liftDraft, normalizeDraft } from "./draft-values.js";
 import { landSheetOptimise, sheetOptimisePeriod, sheetOptimiseRequest, type SheetOptimiseRequest } from "./optimise.js";
@@ -71,6 +72,7 @@ interface SheetStickyCopiesProps {
     memberships: readonly (SheetMembership | undefined)[];
     group: SheetGroupIndex;
     sourceId: string;
+    rowKeys: KindKeys;
     styles: Record<string, Record<string, unknown>>;
     columns: SheetColumnIndex;
     registers: SheetRegisterIndex;
@@ -106,7 +108,7 @@ interface SheetStickyCopiesProps {
  */
 const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopiesProps) {
     const {
-        pinnedFrame, headerRef, body, rowOf, memberships, group, sourceId, styles, columns, registers, driverColumn, gridTemplate,
+        pinnedFrame, headerRef, body, rowOf, memberships, group, sourceId, rowKeys, styles, columns, registers, driverColumn, gridTemplate,
         bandPx, rowPx, draftOf, onRowDiscard, bandMixed, linkCellCtx, onCellDown, onCellDouble, onCellEnter, onRowPick,
         onFold, onTake, onFillRow, onSubRows, revealLine, noun, dropOn, rowDrop, folded, foldedInserts,
     } = props;
@@ -204,6 +206,7 @@ const SheetStickyCopies = memo(function SheetStickyCopies(props: SheetStickyCopi
                         number={stuckLine.lg.number}
                         row={stuckLine.row}
                         sourceId={sourceId}
+                        keys={rowKeys}
                         group={stuckLine.lg}
                         membership={memberships[stuckLine.at]}
                         draft={draftOf(stuckLine.lg.row.id, stuckLine.lg.key)}
@@ -280,7 +283,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
         allColumns, bandPx, canInsertGroups, canInsertRows, chrome, columns, copilotOn, decodedRows, driverColumn, folded, gridId,
         gridTemplate, group, gutterPx, holds, hostGrid, hostLayout, keyed, lensWanted, loose, minWidth, narrowing, noun,
         numberPx, pagedColumns, pagedSource, pagerColumns, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, registers,
-        rowNumbers, rowPx, rowsPart, setRowNumbers, setViewport, slotPx, sourceId, viewPx, viewport, words,
+        rowKeys, rowNumbers, rowPx, rowsPart, setRowNumbers, setViewport, slotPx, sourceId, viewPx, viewport, words,
     } = sheetDecode;
     const {
         canEdit, changesOf, childField, conflictPlaceOf, draftOf, draftType, draftVersion, draftsElsewhere, editingState, exhausted, gestureCount, keyHeld, landRef,
@@ -524,6 +527,7 @@ export function useSheetAssembled(value: SheetRootValue, sheetDecode: SheetDecod
                     memberships={memberships}
                     group={group}
                     sourceId={sourceId}
+                    rowKeys={rowKeys}
                     styles={styles}
                     columns={columns}
                     registers={registers}

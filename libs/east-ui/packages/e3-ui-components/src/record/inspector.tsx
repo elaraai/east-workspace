@@ -64,6 +64,7 @@ import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, formatDatePattern } from "@elaraai/east-ui-components/internal";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { useSheetEntries, useSheetInspect, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget } from "../sheet/index.js";
 import { issuesByField, targetBreachTone, targetIssues, useAuthorDetails, useTargetForm, whatOf, type FormValue, type SheetInspectorDetailsProps } from "../sheet/frame/inspector.js";
 import { DetailsHead, DetailsIssues, DetailsLock, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
@@ -129,13 +130,14 @@ function useRecordInspector(): RecordInspector {
  *
  * @param columns - The columns drawn: where a row's title is
  * @param noun - The Record's word for its rows
+ * @param keys - The rows' keys
  * @param added - Whether the row at a row-space index is new, never applied
  * @returns The words for an issue's row, as `SheetInspectorHost.where` takes them
  */
-export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
+export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, keys: KindKeys, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
     return (issue, place) => {
-        if (place === undefined) return issue.entry;
-        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : issue.entry);
+        if (place === undefined) return keys.drawnOfText(issue.entry);
+        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : keys.drawnOfText(issue.entry));
     };
 }
 
@@ -260,7 +262,7 @@ function RecordFacts({ row, columns, words, record }: { row: SheetInspectTarget[
 function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target, stepFocus }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
-    const { styles: record, groups } = useRecordGrid();
+    const { styles: record, groups, rowKeys } = useRecordGrid();
     const { focus, focused, status, ticks, readOnly } = useRecordInspector();
     const entries = useSheetEntries();
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form });
@@ -277,7 +279,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     // Its title, as the head names it: the title column's text — else, with no title column, its first text, else its key.
     const titleKey = useMemo(() => titleColumnOf(columns)?.key, [columns]);
     const titleCell = titleKey === undefined ? undefined : target.row.cells.get(titleKey);
-    const title = titleKey === undefined ? nameOf(target.row, columns) : titleCell?.type === "String" ? titleCell.value.trim() : "";
+    const title = titleKey === undefined ? nameOf(target.row, columns, rowKeys) : titleCell?.type === "String" ? titleCell.value.trim() : "";
 
     // How many of its fields its drafts change (IN2), each compared by East at its type: what the chip counts.
     const equals = useMemo(() => Object.entries(edit.struct.fields as Record<string, EastType>).map(([name, type]) => [name, equalFor(type)] as const), [edit.struct]);
@@ -384,7 +386,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     // Its gestures (IN7): a copy after it, its title empty and the keyboard in it, and its deletion — none on a Record no
     // gesture changes, nor a gesture the record does not take.
     const capabilities = value.sheet.editing.edits;
-    const name = nameOf(target.row, columns);
+    const name = nameOf(target.row, columns, rowKeys);
     const onDuplicate = () => {
         if (inspect.duplicate([r], { empty: titleKey, ring: titleKey })) status.say({ id: "duplicated", name });
     };

@@ -81,7 +81,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
     sheetActions: SheetActions) {
     const {
         bandPx, columns, driverColumn, folded, gridId, gridTemplate, group, gutterPx, hostGrid, hostLayout, noun,
-        registers, rowPx, size, sourceId, subRowPx, viewPx,
+        registers, rowKeys, rowPx, size, sourceId, subRowPx, viewPx,
     } = sheetDecode;
     const { canEdit, changesOf, draftOf, editingState, optimised, ui } = sheetSession;
     // A row's wire context through one function while the rows move (`wireContextAt`): a window landing beside a row
@@ -426,6 +426,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                 first={i === 0}
                 row={item.kind === "real" ? item.row : undefined}
                 sourceId={sourceId}
+                keys={rowKeys}
                 group={lg}
                 membership={memberships[i]}
                 draft={item.kind === "real" ? draftOf(lg?.row.id ?? item.row.id, lg?.key) : undefined}
@@ -465,7 +466,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
             />
             </SheetRowBoundary>
         );
-    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, sourceId, layerOf, emptyLayerOf]);
+    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, sourceId, rowKeys, layerOf, emptyLayerOf]);
     return { renderRow, headerLayer };
 }
 

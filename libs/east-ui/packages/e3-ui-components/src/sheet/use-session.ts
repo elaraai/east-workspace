@@ -101,7 +101,7 @@ interface SheetSessionValues {
 export function useSheetSession(value: SheetRootValue, storageKey: string, host: SheetHost, sheetDecode: SheetDecode) {
     const {
         activeView, bandPx, blanks, canInsertRows, columns, declaredNoun, decodedRows, driverColumn, group, hostGrid, keyOrder,
-        lensWanted, loose, makeKey, pagedSource, readOnly, rowPx, rowsPart, rowsWhere, subRowPx, words,
+        lensWanted, loose, makeKey, pagedSource, readOnly, rowKeys, rowPx, rowsPart, rowsWhere, subRowPx, words,
     } = sheetDecode;
     // ── What survives a remount (#857) ────────────────────────────────────
     // Under the sheet's `storageKey`: the folds the viewer left, with the tab
@@ -264,8 +264,8 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
         renumberedSaid.current = renumbered;
         const first = [...renumbered][0];
         if (first === undefined) return;
-        dispatchStore({ t: "patch", patch: { msg: { id: "renumbered", from: first[0], to: first[1], n: renumbered.size } } });
-    }, [renumbered, dispatchStore]);
+        dispatchStore({ t: "patch", patch: { msg: { id: "renumbered", from: rowKeys.drawnOfText(first[0]), to: rowKeys.drawnOfText(first[1]), n: renumbered.size } } });
+    }, [renumbered, rowKeys, dispatchStore]);
     // ── The app's optimiser (#1409, #1418, east-workspace#1622) ───────────
     // One run over the rows the sheet saves — asked the rail's narrowing and, over one entry's rows, the entry's key, the
     // sheet's unsaved edits sent as a draft of the record it saves to — its answer's patch landed on the rows as one edit
