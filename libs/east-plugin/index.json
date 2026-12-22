@@ -1,15 +1,15 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1525,
-    "totalFiles": 265,
+    "totalEntries": 1534,
+    "totalFiles": 274,
     "packages": {
       "east": 605,
       "east-node-std": 60,
       "east-node-io": 63,
       "east-py-datascience": 79,
       "east-ui": 323,
-      "e3-ui": 335,
+      "e3-ui": 344,
       "e3": 46,
       "e3-ui-cli": 8,
       "e3-create": 6
