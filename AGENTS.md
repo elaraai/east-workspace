@@ -48,8 +48,9 @@ the same to any agent.
   `.agents/plugins/marketplace.json` (`@elaraai/east-codex-plugin`). It is
   built from the same skill catalog as Claude Code's. Its hooks run only once
   you have trusted them in `/hooks`.
-- **Antigravity**: it runs Claude Code's plugin, which `agy plugin import
-  claude` takes from Claude Code's install, and again after each update.
+- **Antigravity**: it runs Claude Code's plugin, installed from Claude Code's
+  own copy, again after each update
+  (`libs/east-claude-plugin/README.md` › Antigravity).
 - **Any other agent**: read the skill's file,
   `libs/east-plugin/skills/<name>/SKILL.md`.
 

@@ -61,7 +61,15 @@ Two more checks come with them, in any repository that works with East:
 
 ## Antigravity
 
-Antigravity runs this plugin as it is: `agy plugin import claude` takes it from Claude Code's install and points its hooks at Antigravity's own tools. Run it again after each update. The hooks read Antigravity's payload and answer in its words (`../east-plugin/lib/antigravity.ts`): what is said after a call goes on the end of the tool's own result, and what a gate would say before one is held for that result. It has no language server and no subagent event, so the hooks review every edit there, and a subagent is a conversation of its own.
+Antigravity runs this plugin as it is, from Claude Code's install, and points its hooks at Antigravity's own tools. Install or update it in Claude Code first, then in Antigravity by the folder of that version, which replaces the one Antigravity has:
+
+```bash
+agy plugin install ~/.claude/plugins/cache/elaraai/east/<version>
+```
+
+`agy plugin import claude` does the same for every plugin Claude Code has, and skips one it already has, whatever its version, unless given `--force`. Start a new session after either.
+
+The hooks read Antigravity's payload and answer in its words (`../east-plugin/lib/antigravity.ts`): what is said after a call goes on the end of the tool's own result, and what a gate would say before one is held for that result. It has no language server and no subagent event, so the hooks review every edit there, and a subagent is a conversation of its own.
 
 ## Installation
 
