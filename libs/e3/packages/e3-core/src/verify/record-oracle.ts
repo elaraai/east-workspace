@@ -191,6 +191,25 @@ export interface AdversarialValueOptions {
 
 const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
 
+/** Whether a type holds a variant with no cases: stored data may be of one, but no value of it can be drawn. */
+function holdsCaselessVariant(node: EastTypeValue): boolean {
+  switch (node.type) {
+    case 'Variant':
+      return node.value.length === 0 || node.value.some((c) => holdsCaselessVariant(c.type));
+    case 'Struct':
+      return node.value.some((field) => holdsCaselessVariant(field.type));
+    case 'Array':
+    case 'Set':
+      return holdsCaselessVariant(node.value);
+    case 'Dict':
+      return holdsCaselessVariant(node.value.key) || holdsCaselessVariant(node.value.value);
+    case 'Recursive':
+      return node.value.type === 'wrapper' && holdsCaselessVariant(node.value.value.inner);
+    default:
+      return false;
+  }
+}
+
 /**
  * Builds a deterministic value generator for any pure East type that combines
  * `@elaraai/east/internal`'s `randomValueFor` with targeted boundary values
@@ -206,7 +225,7 @@ const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
  * @param type - Target pure East type
  * @param options - Seed and adversarial mixing knobs
  * @returns Function producing one deterministic value per call
- * @throws {Error} When `type` fails {@link checkPureDataType}
+ * @throws {Error} When `type` fails {@link checkPureDataType}, or holds a variant with no cases, which no value can be drawn of
  */
 export function adversarialValueFor<T extends EastType>(
   type: T,
@@ -216,6 +235,7 @@ export function adversarialValueFor<T extends EastType>(
   if (refusal !== null) throw new Error(`adversarialValueFor refused impure type: ${refusal}`);
 
   const typeValue = toEastTypeValue(type);
+  if (holdsCaselessVariant(typeValue)) throw new Error('adversarialValueFor refused a type holding a variant with no cases: no value of it can be drawn');
   const baseGen = randomValueFor(type, { maxDepth: options.maxDepth ?? 3 });
   const rand = randomStream(options.seed ^ 0x9e37_79b9);
   const rate = options.adversarialRate ?? 0.25;

@@ -53,31 +53,25 @@ import {
 import type {
   DataTreeDef,
   DatasetDef,
-  MigrationDef,
-  MutationDef,
   RecordDef,
-  RecordIndexDef,
   RecordSourceDef,
   RecordSourceLoadDef,
   RecordSourceMutationsDef,
   TaskDef,
 } from './types.js';
 import { isRecord, recordsTree } from './record.js';
-import {
-  INDEX_BUILDER,
-  MIGRATION_BUILDER,
-  MUTATION_BUILDER,
-  RECORD_PART,
-  type IndexBuilder,
-  type IndexDraft,
-  type IndexesOf,
-  type MigrationBuilder,
-  type MigrationDraft,
-  type MutationBuilder,
-  type MutationDraft,
-  type MutationsOf,
-  type PartRunner,
+import type {
+  IndexBuilder,
+  IndexDraft,
+  IndexesOf,
+  MigrationBuilder,
+  MigrationDraft,
+  MutationBuilder,
+  MutationDraft,
+  MutationsOf,
+  PartRunner,
 } from './record-builders.js';
+import { buildParts, checkDeclaration, type RecordBeingBuilt } from './record-parts.js';
 import { LOAD_PURITY, checkPure, sameEastType, signatureOf } from './record-guards.js';
 import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
@@ -249,7 +243,7 @@ export interface CompositeRecordConfig<
   readonly sources: (source: SourceBuilder<Row>) => S;
   /** Optional initial rows keyed ONLY by solution (`source.mutations`) source names. */
   readonly initial?: CompositeInitialOf<S, Row>;
-  /** Shared secondary indexes across all sources (all 12 index kinds supported). */
+  /** Shared secondary indexes across all sources: any index `e3.record` takes. */
   readonly indexes?: (index: IndexBuilder<DictType<CompositeKeyOf<S>, Row>>) => I;
   /** Mutations writing only solution sources. */
   readonly mutations?: (
@@ -650,44 +644,12 @@ const SOURCE_BUILDER: SourceBuilder<EastType> = {
 
 const COMPOSITE_CONFIG_KEYS: readonly string[] = ['sources', 'initial', 'indexes', 'mutations', 'migrations'];
 
-function checkEntries(where: string, indexes: readonly RecordIndexDef[]): void {
-  const entries = indexes.filter((index) => index.entries !== undefined);
-  const nested = indexes.find((index) => index.nested !== undefined);
-  if (nested !== undefined && entries.length > 0) {
-    throw new Error(`${where}: the entries index '${entries[0]!.name}' beside the nested series index '${nested.name}' — ` +
-      'one kind of index files a record\'s nested fields: declare the one or the other');
-  }
-  for (const [at, index] of entries.entries()) {
-    const field = index.entries!.field;
-    const twin = entries.slice(0, at).find((other) => other.entries!.field === field);
-    if (twin !== undefined) {
-      throw new Error(`${where}: the entries indexes '${twin.name}' and '${index.name}' both file '${field}' — one entries index files a field`);
-    }
-  }
-}
-
-function partsOf(where: string, what: string, returned: unknown): [string, unknown][] {
-  if (returned === undefined) return [];
-  if (typeof returned !== 'object' || returned === null || Array.isArray(returned)) {
-    throw new Error(`${where}: ${what} returns its parts by name, as an object`);
-  }
-  return Object.entries(returned);
-}
-
-interface PartBuilds {
-  readonly index: (record: RecordDef, name: string) => RecordIndexDef;
-  readonly mutation: (record: RecordDef, name: string) => MutationDef;
-  readonly migration: (record: RecordDef, previous: MigrationDef | undefined) => MigrationDef;
-}
-
-function builderOf<P extends keyof PartBuilds>(where: string, part: P, name: string, draft: unknown): { readonly build: PartBuilds[P] } {
-  const made = typeof draft === 'object' && draft !== null
-    ? (draft as { readonly [RECORD_PART]?: { readonly part: string; readonly build: PartBuilds[P] } })[RECORD_PART]
-    : undefined;
-  if (made === undefined || made.part !== part) {
-    throw new Error(`${where}: ${part} '${name}' is not one the ${part} builder made`);
-  }
-  return made;
+/** A solution source's starting rows, given as they are or by the function that makes them; refused, naming the source, where they are no rows of its. */
+function startingRows(where: string, source: RecordSourceDef, rowType: EastType, given: unknown): ReadonlyMap<unknown, unknown> {
+  const rows: unknown = typeof given === 'function' ? (given as () => unknown)() : given;
+  const rowsType = DictType(source.keyType, rowType);
+  if (!isValueOf(rows, rowsType)) throw new Error(`${where}: initial['${source.name}'] is not a valid ${printType(rowsType)}`);
+  return rows as ReadonlyMap<unknown, unknown>;
 }
 
 /**
@@ -715,14 +677,8 @@ export function recordComposite(name: string, rowType: EastType, declared: unkno
   if (rowPureErr !== null) {
     throw new Error(`${where}: row type ${printType(rowType)} is not pure stored data (${rowPureErr})`);
   }
-  if (typeof declared !== 'object' || declared === null || Object.getPrototypeOf(declared) !== Object.prototype) {
-    throw new Error(`${where} takes its declaration as { sources, initial?, indexes?, mutations?, migrations? }`);
-  }
-  const extra = Object.keys(declared).filter((key) => !COMPOSITE_CONFIG_KEYS.includes(key));
-  if (extra.length > 0) {
-    throw new Error(`${where} takes sources, initial, indexes, mutations and migrations, not ${extra.map((k) => `'${k}'`).join(', ')}`);
-  }
-  const config = declared as CompositeRecordConfig<EastType, Record<string, SourceDraft>, object, object>;
+  checkDeclaration(where, declared, COMPOSITE_CONFIG_KEYS, ['sources']);
+  const config = declared as unknown as CompositeRecordConfig<EastType, Record<string, SourceDraft>, object, object>;
   if (typeof config.sources !== 'function') {
     throw new Error(`${where}: sources must be a function (source) => ({ ... })`);
   }
@@ -808,18 +764,14 @@ export function recordComposite(name: string, rowType: EastType, declared: unkno
     const perSource: Record<string, ReadonlyMap<unknown, unknown>> = {};
     const combined = new SortedMap<unknown, unknown>(undefined, compareFor(compositeKeyType) as (a: unknown, b: unknown) => number);
     for (const [sourceName, sourceDef] of Object.entries(builtSources)) {
-      const rawEntry = initialSpec?.[sourceName];
-      const mapVal = typeof rawEntry === 'function' ? (rawEntry as () => unknown)() : rawEntry;
-      if (mapVal === undefined) {
+      const given = initialSpec?.[sourceName];
+      if (given === undefined) {
         perSource[sourceName] = new SortedMap(undefined, compareFor(sourceDef.keyType));
         continue;
       }
-      const sourceDictType = DictType(sourceDef.keyType, rowType);
-      if (!(mapVal instanceof Map) || !isValueOf(mapVal, sourceDictType)) {
-        throw new Error(`${where}: initial['${sourceName}'] is not a valid ${printType(sourceDictType)}`);
-      }
+      const rows = startingRows(where, sourceDef, rowType, given);
       const sortedSource = new SortedMap<unknown, unknown>(undefined, compareFor(sourceDef.keyType));
-      for (const [k, v] of mapVal.entries()) {
+      for (const [k, v] of rows.entries()) {
         sortedSource.set(k, v);
         combined.set(variant(sourceName, k), v);
       }
@@ -835,28 +787,11 @@ export function recordComposite(name: string, rowType: EastType, declared: unkno
   if (initialSpec !== undefined) {
     for (const [sourceName, rawEntry] of Object.entries(initialSpec)) {
       if (rawEntry === undefined || typeof rawEntry === 'function') continue;
-      const sourceDictType = DictType(builtSources[sourceName]!.keyType, rowType);
-      if (!(rawEntry instanceof Map) || !isValueOf(rawEntry, sourceDictType)) {
-        throw new Error(`${where}: initial['${sourceName}'] is not a valid ${printType(sourceDictType)}`);
-      }
+      startingRows(where, builtSources[sourceName]!, rowType, rawEntry);
     }
   }
 
-  const rec: {
-    readonly kind: 'dataset';
-    readonly recordKind: 'record';
-    readonly name: string;
-    readonly path: [variant<'field', 'records'>, variant<'field', string>];
-    readonly type: DictType<EastType, EastType>;
-    readonly writable: false;
-    readonly mutations: Record<string, MutationDef>;
-    readonly indexes: Record<string, RecordIndexDef>;
-    readonly migrations: MigrationDef[];
-    readonly sources: Readonly<Record<string, RecordSourceDef>>;
-    readonly deps: typeof deps;
-    default?: ValueTypeOf<DictType<EastType, EastType>>;
-    initialSources?: Readonly<Record<string, ReadonlyMap<unknown, unknown>>>;
-  } = {
+  const rec: RecordBeingBuilt = {
     kind: 'dataset',
     recordKind: 'record',
     name,
@@ -881,84 +816,35 @@ export function recordComposite(name: string, rowType: EastType, declared: unkno
     get: () => materializeInitial().sources,
   });
 
-  // Build indexes (all 12 index kinds) + enforce pure-data projection types
-  if (config.indexes !== undefined && typeof config.indexes !== 'function') {
-    throw new Error(`${where}: indexes must be a function (index) => ({ ... })`);
-  }
-  for (const [key, draft] of partsOf(where, 'indexes', config.indexes?.(INDEX_BUILDER as never))) {
-    const built = builderOf(where, 'index', key, draft).build(rec as RecordDef, key);
-    const keyPureErr = checkPureDataType(built.keyType);
-    if (keyPureErr !== null) {
-      throw new Error(`${where}: index '${key}' key type ${printType(built.keyType)} is not pure stored data (${keyPureErr})`);
-    }
-    const valPureErr = checkPureDataType(built.valueType);
-    if (valPureErr !== null) {
-      throw new Error(`${where}: index '${key}' value projection type ${printType(built.valueType)} is not pure stored data (${valPureErr})`);
-    }
-    rec.indexes[key] = built;
-  }
-  checkEntries(where, Object.values(rec.indexes));
-  for (const index of Object.values(rec.indexes)) {
-    const companion = index.nested?.span ?? index.entries?.rows;
-    if (companion === undefined) continue;
-    if (rec.indexes[companion.name] !== undefined) {
-      const kept = index.nested !== undefined
-        ? `the span the nested series index '${index.name}'`
-        : `the lean rows the entries index '${index.name}'`;
-      throw new Error(`${where}: an index named '${companion.name}' — the name is ${kept} keeps beside it; name the index otherwise`);
-    }
-    rec.indexes[companion.name] = companion;
-  }
-
-  // Build mutations with solution-scoped edit capability context
-  if (config.mutations !== undefined) {
-    if (typeof config.mutations !== 'function') {
-      throw new Error(`${where}: mutations must be a function (mutation, ctx) => ({ ... })`);
-    }
-    const solutionEdit = Object.keys(solutionCases).length > 0
-      ? editTypeOf(DictType(VariantType(solutionCases), rowType))
-      : undefined;
-    const ctx = {
-      state: recordType,
-      key: compositeKeyType,
-      get edit() {
-        if (solutionEdit === undefined) {
-          throw new Error(`${where}: cannot access 'edit' — composite record declares no solution (source.mutations) sources`);
-        }
-        return solutionEdit;
-      },
-    };
-    for (const [key, draft] of partsOf(where, 'mutations', config.mutations(MUTATION_BUILDER as never, ctx as never))) {
-      rec.mutations[key] = builderOf(where, 'mutation', key, draft).build(rec as RecordDef, key);
-    }
-  }
-
-  // Build migrations
-  if (config.migrations !== undefined) {
-    if (typeof config.migrations !== 'function') {
-      throw new Error(`${where}: migrations must be a function (migration) => [...]`);
-    }
-    const steps: unknown = config.migrations(MIGRATION_BUILDER as unknown as MigrationBuilder);
-    if (steps !== undefined) {
-      if (!Array.isArray(steps)) {
-        throw new Error(`${where}: migrations returns the steps in order, as a list`);
+  // The types an index files by and carries are the row's and the sources' keys', checked above, or its author's own.
+  buildParts(where, rec, declared, {
+    checkIndex: (index) => {
+      const keyPureErr = checkPureDataType(index.keyType);
+      if (keyPureErr !== null) {
+        throw new Error(`${where}: index '${index.name}' key type ${printType(index.keyType)} is not pure stored data (${keyPureErr})`);
       }
-      for (const step of steps as readonly unknown[]) {
-        const def = builderOf(where, 'migration', `#${rec.migrations.length + 1}`, step).build(rec as RecordDef, rec.migrations.at(-1));
-        if (rec.migrations.some((taken) => taken.name === def.name)) {
-          throw new Error(`${where} has two migrations named '${def.name}'`);
-        }
-        rec.migrations.push(def);
+      const valPureErr = checkPureDataType(index.valueType);
+      if (valPureErr !== null) {
+        throw new Error(`${where}: index '${index.name}' value projection type ${printType(index.valueType)} is not pure stored data (${valPureErr})`);
       }
-      const last = rec.migrations.at(-1);
-      if (last !== undefined && !sameEastType(last.to, recordType)) {
-        throw new Error(`${where} is declared as ${printType(recordType)}, but its last migration, '${last.name}', leaves it as ${printType(last.to)}`);
-      }
-    }
-  }
+    },
+    mutationContext: mutationContext(where, recordType, compositeKeyType, rowType, solutionCases),
+  });
+  return rec;
+}
 
-  Object.freeze(rec.indexes);
-  Object.freeze(rec.mutations);
-  Object.freeze(rec.migrations);
-  return rec as RecordDef;
+/** What a composite record's `mutations` is given beside its builder: its state, its key, and an edit of its solution sources alone. */
+function mutationContext(
+  where: string, state: DictType<EastType, EastType>, key: EastType, rowType: EastType, solutionCases: Readonly<Record<string, EastType>>,
+) {
+  return {
+    state,
+    key,
+    get edit() {
+      if (Object.keys(solutionCases).length === 0) {
+        throw new Error(`${where}: cannot access 'edit' — composite record declares no solution (source.mutations) sources`);
+      }
+      return editTypeOf(DictType(VariantType(solutionCases), rowType));
+    },
+  };
 }
