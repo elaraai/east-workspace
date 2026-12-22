@@ -41,6 +41,7 @@ import {
     UnitDisplayType,
     type UnitDisplayLiteral,
 } from "./types.js";
+import { resolveTag } from "../shared/resolve-tag.js";
 
 // ============================================================================
 // Helper coercions
@@ -67,10 +68,7 @@ function toCompactDisplay(
 function toCurrencyCode(
     v: SubtypeExprOrValue<CurrencyCodeType> | CurrencyCodeLiteral,
 ): ExprType<CurrencyCodeType> {
-    return typeof v === "string"
-         
-        ? East.value(variant(v as any, null), CurrencyCodeType)
-        : v as ExprType<CurrencyCodeType>;
+    return resolveTag(v, CurrencyCodeType);
 }
 
 function toCurrencyDisplay(
@@ -85,10 +83,7 @@ function toCurrencyDisplay(
 function toUnit(
     v: SubtypeExprOrValue<UnitType> | UnitLiteral,
 ): ExprType<UnitType> {
-    return typeof v === "string"
-         
-        ? East.value(variant(v as any, null), UnitType)
-        : v as ExprType<UnitType>;
+    return resolveTag(v, UnitType);
 }
 
 function toUnitDisplay(

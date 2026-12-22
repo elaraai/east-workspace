@@ -96,26 +96,27 @@ test("autoDeriveMatches: skips a configured search field that isn't a string", (
 
 test("autoDeriveFieldHints: distinct values in insertion order", () => {
     const rows = [{ c: "EU" }, { c: "NA" }, { c: "EU" }, { c: "APAC" }, { c: "NA" }];
-    assert.deepEqual(autoDeriveFieldHints(rows, (r: any) => r.c), ["EU", "NA", "APAC"]);
+    assert.deepEqual(autoDeriveFieldHints(rows, (r) => r.c), ["EU", "NA", "APAC"]);
 });
 
 test("autoDeriveFieldHints: caps at the requested top-N (free entry beyond)", () => {
     const rows = Array.from({ length: 200 }, (_, i) => ({ c: `v${i}` }));
-    const out = autoDeriveFieldHints(rows, (r: any) => r.c, 50);
+    const out = autoDeriveFieldHints(rows, (r) => r.c, 50);
     assert.equal(out.length, 50);
     assert.equal(out[0], "v0");
 });
 
 test("autoDeriveFieldHints: skips null / undefined values", () => {
     const rows = [{ c: "A" }, { c: null }, { c: undefined }, { c: "B" }];
-    assert.deepEqual(autoDeriveFieldHints(rows, (r: any) => r.c), ["A", "B"]);
+    assert.deepEqual(autoDeriveFieldHints(rows, (r) => r.c), ["A", "B"]);
 });
 
 test("autoDeriveFieldHints: empty rows → empty", () => {
-    assert.deepEqual(autoDeriveFieldHints([], (r: any) => r.c), []);
+    const rows: { c: string }[] = [];
+    assert.deepEqual(autoDeriveFieldHints(rows, (r) => r.c), []);
 });
 
 test("autoDeriveFieldHints: a value that is not a String is no hint — never its JavaScript spelling", () => {
     const rows = [{ c: "A" }, { c: 5 }, { c: 7n }, { c: true }, { c: "B" }];
-    assert.deepEqual(autoDeriveFieldHints(rows, (r: any) => r.c), ["A", "B"]);
+    assert.deepEqual(autoDeriveFieldHints(rows, (r) => r.c), ["A", "B"]);
 });

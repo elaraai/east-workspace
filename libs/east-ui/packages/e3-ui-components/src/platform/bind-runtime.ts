@@ -951,7 +951,8 @@ function resolveOptions(patchOpt: unknown, modeVariant: unknown): ResolvedOption
     const patchPath = opt.type === "some" ? (opt.value as TreePath) : undefined;
     const m = modeVariant as ValueTypeOf<DataBindModeType>;
     if (m.type !== "staged" && m.type !== "direct") {
-        throw new Error(`Data.bind: unknown mode variant "${(m as any).type}" — expected "staged" or "direct"`);
+        // A tag outside the mode's East type: only a malformed value carries one, and it is a variant still.
+        throw new Error(`Data.bind: unknown mode variant "${(m as variant).type}" — expected "staged" or "direct"`);
     }
     const mode = m.type as DataBindModeLiteral;
     return patchPath ? { patchPath, mode } : { mode };

@@ -422,10 +422,12 @@ printed.
 | Where | Over |
 |---|---|
 | e3 (`libs/e3`) | every package's `src`, and the integration tests' |
-| east-ui, e3-ui | source and tests |
-| east-ui-components, e3-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs |
-| e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`) |
-| east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file |
+| east-ui | source and tests, with `any` refused beside the rules |
+| e3-ui | source and tests, with `any` refused beside the rules |
+| east-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs; with `any` refused in each beside the rules, and in the snapshot harness and the dev page |
+| e3-ui-components | source and tests, and the tools beside them: `scripts`, and the build and test configs; with `any` refused in each beside the rules, and in the harnesses (`snapshot`, `standalone-export`) |
+| e3-ui-cli | `src`, where its specs sit beside the source; the browser app's entry (`app`); the specs' fixtures (`test`); with `any` refused in each beside the rules |
+| east-ui-showcase, e3-ui-showcase, east-ui-e2e | every TypeScript file, with `any` refused beside the rules |
 | east-node-std, east-web-std | source and tests, with `any` refused beside the rules |
 | east-node-io | source, tests and `scripts`, with `any` refused beside the rules |
 | east-node-cli | `src`, where its specs sit beside the source, with `any` refused beside the rules |
@@ -448,10 +450,17 @@ packages.
 
 The rules read a value's type, so a value typed `any` is one they cannot
 see: only `no-comparison-by-json-text`, which reads none, holds it. e3, the
-tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std
-and east-py-datascience's TypeScript
+tooling packages, east-node-cli, east-node-std, east-node-io, east-web-std,
+east-py-datascience's TypeScript, east-ui, e3-ui, e3-ui-cli,
+east-ui-components, e3-ui-components, the two showcases and east-ui-e2e
 refuse `any` (`@typescript-eslint/no-explicit-any`), in their sources and
-their tests; the other libs do not yet (#2023). What takes its place is the
+their tests. `libs/east`, whose type
+machinery was written with it, holds its count instead (`east-any/ceiling`,
+`libs/east/eslint/any-ceiling.js`): each file that holds `any` is listed
+with how many in `libs/east/eslint/any-ceilings.js`, lint fails when a file
+goes over its number and, until the number is lowered, when it falls under
+it, and a file not listed holds none. So the count only falls, and new code
+there is written without it. What takes its place is the
 type East already declares: an expression of any type is an `Expr`, a type
 value an `EastTypeValue`, a program loaded from a file what its loader
 returns. A block of any function is taken at its own type
@@ -468,7 +477,26 @@ anything else thrown. What a driver gives — a column of a row, a field of a
 document — is `unknown` too, typed by the driver's own types where it has
 them and by the check that is made of it where it has not: east-node-io's
 `isNativeValueOf(value, T)` asks `isValueOf` (§1) and leaves the value typed
-as what it was found to be.
+as what it was found to be. A test's stand-in for a handle is typed as the
+handle (`ValueTypeOf<typeof Slice.Types.Bind>`), so it answers every
+primitive the handle has, and a renderer's value in a test is the renderer's
+whole value, built by a helper that fills what the test does not name
+(§10; east-ui-components' `src/slice/slice.dom.test.tsx`). A handle or a
+function over any value type is named by its East type, which is plain data:
+an expression of the handle's struct over `EastType` takes every handle
+(e3-ui's `BoundSource`), and `FunctionExpr<EastType[], O>` every function
+that returns `O` (`ui()`), where the handle's own type (`BoundValue<T>`,
+whose methods take a `T` as well as give one) is a different type for each
+`T`. A type that only asks another's shape names `EastType` where it means
+any (`F extends DictType<EastType, StructType>`). A factory given rows of
+any type holds them as an array over `EastType`, and each accessor over
+them with its row's type left out, once, where the rows come in (east-ui's
+chart: `erasedRows`, `erased`): its signature holds the accessors to the
+rows, and its body reads what each gives from the expression. An option
+given by its name or as a value is resolved against its type (east-ui's
+`resolveTag`), and a primitive wrapped as a literal is built under the name
+of its East type (`literalCase`), each arm holding the value at the type its
+name says.
 A plain-JavaScript file has no types at all: the root's `eslint.config.mjs`
 lints every one in the repo for JavaScript's own faults (`lint:js`,
 `MAKEFILE_TARGETS.md` §3), and no East rule can read it.

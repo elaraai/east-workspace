@@ -141,12 +141,12 @@ type HandleFields<H> = TypeOf<H> extends StructType<infer F> ? F : never;
 
 /** The East type of the value a handle reads: a paged handle's page, else what `read` gives. */
 type SourceValue<H> =
-    HandleFields<H> extends { page: FunctionType<any, OptionType<infer T>> } ? T
-        : HandleFields<H> extends { read: FunctionType<any, infer T> } ? T
+    HandleFields<H> extends { page: FunctionType<EastType[], OptionType<infer T>> } ? T
+        : HandleFields<H> extends { read: FunctionType<EastType[], infer T> } ? T
             : never;
 
 /** The fields of a value's rows: an Array's elements, or a Dict's values. */
-type RowFields<T> = T extends ArrayType<StructType<infer R>> ? R : T extends DictType<any, StructType<infer R>> ? R : never;
+type RowFields<T> = T extends ArrayType<StructType<infer R>> ? R : T extends DictType<EastType, StructType<infer R>> ? R : never;
 
 /**
  * The names of the fields of a handle's rows; any name where the handle's

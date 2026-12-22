@@ -665,7 +665,7 @@ function bindDataPaged<R extends RecordDef<EastType, TreePath, object, object>, 
 function bindDataPaged(
     dataset: DatasetDef<EastType> | TaskDef<EastType>,
     options?: BindPagedIndexOptions<string> | BindPagedIndexesOptions<readonly string[], readonly string[]>,
-): any {
+): unknown {
     if (options !== undefined && "indexes" in options) {
         if (!("recordKind" in dataset) || dataset.recordKind !== "record") throw new Error("Data.bindPaged with indexes requires an e3.record");
         const rec = dataset as RecordDef<EastType>;

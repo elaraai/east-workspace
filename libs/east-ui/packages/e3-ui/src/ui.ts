@@ -24,8 +24,10 @@ import {
   isTypeEqual,
   printTypeSummary,
   type EastType,
-  type CallableFunctionExpr,
-  type CallableAsyncFunctionExpr,
+  type FunctionType,
+  type AsyncFunctionType,
+  type FunctionExpr,
+  type AsyncFunctionExpr,
   variant,
 } from '@elaraai/east';
 import type { TreePath } from '@elaraai/e3-types';
@@ -87,7 +89,7 @@ export function ui<
 >(
   name: Name,
   inputs: [...Inputs],
-  fn: CallableFunctionExpr<any, UIComponentType> | CallableAsyncFunctionExpr<any, UIComponentType>,
+  fn: FunctionExpr<EastType[], UIComponentType> | AsyncFunctionExpr<EastType[], UIComponentType>,
   options?: {
     runner?: Runner,
   },
@@ -101,12 +103,12 @@ export function ui<
 function buildUiTask(
   name: string,
   inputs: readonly DatasetDef[],
-  fn: CallableFunctionExpr<any, EastType> | CallableAsyncFunctionExpr<any, EastType>,
+  fn: FunctionExpr<EastType[], EastType> | AsyncFunctionExpr<EastType[], EastType>,
   options?: { runner?: Runner },
 ): TaskDef {
   // A ui task is rendered by its role alone, so its output is UIComponentType,
   // exactly: a function that slipped past the signature is refused (#1118).
-  const output = Expr.type(fn as unknown as Expr<any>).output as EastType;
+  const output = Expr.type<FunctionType<EastType[], EastType> | AsyncFunctionType<EastType[], EastType>>(fn).output;
   if (!isTypeEqual(output, UIComponentType)) {
     throw new Error(
       `ui '${name}': its function returns ${printTypeSummary(output)}, not UIComponentType — ` +
@@ -126,7 +128,7 @@ function buildUiTask(
   // UI tasks default to east-c with no platforms — east-c can produce the
   // UIComponentType value without any platform-function imports; bound
   // Data/State reads resolve at render time, not in the runner.
-  return task(name, inputs as any, fn as any, {
+  return task(name, [...inputs], fn, {
     runner: options?.runner ?? { runtime: 'east-c' } as Runner,
     role: variant('ui', {
       paths,

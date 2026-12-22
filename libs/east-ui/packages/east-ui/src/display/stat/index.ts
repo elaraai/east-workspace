@@ -22,6 +22,7 @@ import { DensityType, SizeType } from "../../style.js";
 import { UIComponentType } from "../../component.js";
 import { TickFormatType } from "../../format/types.js";
 import { IconType, refuseNonSolid } from "../icon/types.js";
+import { isLiteralCase, literalCase } from "../../shared/literal.js";
 import {
     StatIndicatorType,
     StatDirectionType,
@@ -243,9 +244,12 @@ function createStat(
 
     // Wrap the scalar value as a LiteralValueType, tagged by its East type
     // (Integer / Float / String) — mirrors the Table cell-value pattern.
-    const valueExpr = East.value(value as any);
-    const valueTag = (Expr.type(valueExpr) as EastType).type;
-    const valueLiteral = variant(valueTag as any, valueExpr as any);
+    const valueExpr: Expr<EastType> = East.value(value);
+    const valueTag = Expr.type(valueExpr).type;
+    if (!isLiteralCase(valueTag)) {
+        throw new Error(`Stat: its value is of type ${valueTag} — a Stat shows an Integer, a Float or a String`);
+    }
+    const valueLiteral = literalCase(valueTag, valueExpr);
 
     return East.value(variant("Stat", {
         label,

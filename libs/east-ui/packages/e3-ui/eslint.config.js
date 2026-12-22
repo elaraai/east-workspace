@@ -63,7 +63,8 @@ export default [
     rules: {
       ...tseslint.configs.recommended.rules,
       'east/east-rules': EAST_HOST_VALUES,
-      '@typescript-eslint/no-explicit-any': 'off',
+      // A value typed `any` is one the East rules cannot see: every type here is named (EAST_TS_INTEROP.md §11).
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
@@ -98,7 +99,7 @@ export default [
     rules: {
       ...tseslint.configs.recommended.rules,
       'east/east-rules': EAST_HOST_VALUES,
-      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',

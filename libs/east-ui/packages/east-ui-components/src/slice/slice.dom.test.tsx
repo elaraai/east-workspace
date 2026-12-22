@@ -32,17 +32,22 @@ import { faIcons, foreignIcons, loneGlyphs, markOf } from "../testing/icons.js";
 import { initializeStore } from "../platform/state-runtime.js";
 import { UIStore } from "../platform/state-store.js";
 import { system } from "../theme/index.js";
-import { EastChakraSliceBreakdown } from "./breakdown/index.js";
-import { EastChakraSliceCohort } from "./cohort/index.js";
+import { EastChakraSliceBreakdown, type EastChakraSliceBreakdownProps } from "./breakdown/index.js";
+import { EastChakraSliceCohort, type EastChakraSliceCohortProps } from "./cohort/index.js";
 import { SliceDensityContext } from "./density.js";
 import { SliceEditPopover } from "./edit/index.js";
-import { EastChakraSliceFilter } from "./filter/index.js";
-import { EastChakraSliceLegend } from "./legend/index.js";
-import { EastChakraSliceRail, affordanceDescriptor, rangeBounds, rangeOfWindow, useSliceToolbarItems } from "./rail/index.js";
+import { EastChakraSliceFilter, type EastChakraSliceFilterProps } from "./filter/index.js";
+import { EastChakraSliceLegend, type EastChakraSliceLegendProps } from "./legend/index.js";
+import { EastChakraSliceRail, affordanceDescriptor, rangeBounds, rangeOfWindow, useSliceToolbarItems, type EastChakraSliceRailProps } from "./rail/index.js";
 import { railAffordanceKinds } from "./rail-kinds.js";
-import { EastChakraSliceRange } from "./range/index.js";
-import { EastChakraSliceSearch } from "./search/index.js";
+import { EastChakraSliceRange, type EastChakraSliceRangeProps } from "./range/index.js";
+import { EastChakraSliceSearch, type EastChakraSliceSearchProps } from "./search/index.js";
 import { EastChakraSliceSummary } from "./summary/index.js";
+
+/** A slice's state, its handle and one clause of it, decoded: each from its East type. */
+type SliceState = ValueTypeOf<typeof Slice.Types.State>;
+type SliceBind = ValueTypeOf<typeof Slice.Types.Bind>;
+type Predicate = ValueTypeOf<typeof Slice.Types.Predicate>;
 
 /** Structural predicate equality — the same comparator the real impl uses. */
 const predEqual = equalFor(Slice.Types.Predicate) as (x: unknown, y: unknown) => boolean;
@@ -55,31 +60,33 @@ const equalStringSets = equalFor(SetType(StringType));
 const compareStrings = compareFor(StringType);
 
 /** Minimal `SliceBind` closure over mutable JS state — mirrors the runtime
- *  impl. `derived` overrides the data-derived stubs (groups, fields, …) for
- *  tests that need non-empty platform-computed results. */
-function fakeSlice(init: Record<string, unknown> = {}, derived: Record<string, unknown> = {}) {
-    let s: any = {
+ *  impl, and is typed as the handle it stands for, so it answers every
+ *  primitive the handle has, with the value the handle answers. `derived`
+ *  overrides the data-derived stubs (groups, fields, …) for tests that need
+ *  non-empty platform-computed results. */
+function fakeSlice(init: Partial<SliceState> = {}, derived: Partial<SliceBind> = {}): SliceBind {
+    let s: SliceState = {
         range: none, compare: none, filters: [], cohorts: [], activeCohorts: new Set<string>(),
         breakdown: none, search: none, visible: none, selectedIndex: none, resolution: none, ...init,
     };
-    const set = (patch: Record<string, unknown>) => { s = { ...s, ...patch }; };
+    const set = (patch: Partial<SliceState>): null => { s = { ...s, ...patch }; return null; };
     return {
         key: "test.fake",
         read: () => s,
-        write: (ns: any) => { s = ns; },
-        setRange: (o: unknown) => set({ range: o }),
-        setCompare: (o: unknown) => set({ compare: o }),
-        setResolution: (o: unknown) => set({ resolution: o }),
+        write: (ns) => { s = ns; return null; },
+        setRange: (range) => set({ range }),
+        setCompare: (compare) => set({ compare }),
+        setResolution: (resolution) => set({ resolution }),
         // Faithful to the real primitive: a structurally-equal predicate is a
         // no-op (#164 dedup).
-        addFilter: (p: unknown) => { if (!s.filters.some((f: unknown) => predEqual(f, p))) set({ filters: [...s.filters, p] }); },
+        addFilter: (p) => (s.filters.some((f) => predEqual(f, p)) ? null : set({ filters: [...s.filters, p] })),
         // Faithful to the real primitive: idempotent add/remove over structural
         // equality (#165).
-        toggleFilter: (p: unknown) => {
-            const i = s.filters.findIndex((f: unknown) => predEqual(f, p));
-            set({ filters: i >= 0 ? s.filters.filter((_: unknown, j: number) => j !== i) : [...s.filters, p] });
+        toggleFilter: (p) => {
+            const i = s.filters.findIndex((f) => predEqual(f, p));
+            return set({ filters: i >= 0 ? s.filters.filter((_, j) => j !== i) : [...s.filters, p] });
         },
-        removeFilter: (i: unknown) => set({ filters: s.filters.filter((_: unknown, j: number) => j !== Number(i)) }),
+        removeFilter: (i) => set({ filters: s.filters.filter((_, j) => j !== Number(i)) }),
         // Faithful to the real primitive: "clear all" zeroes EVERY narrowing —
         // filters, active cohorts, range, and search.
         clearFilters: () => set({ filters: [], activeCohorts: new Set<string>(), range: none, search: none }),
@@ -87,46 +94,92 @@ function fakeSlice(init: Record<string, unknown> = {}, derived: Record<string, u
         // defining a duplicate id throws. The DOM fake previously just appended,
         // which is why the Filter "Save as cohort" duplicate-id bug (#161) was
         // invisible to tests.
-        defineCohort: (c: any) => {
-            if (s.cohorts.some((x: any) => x.id === c.id)) throw new Error(`[Slice.bind] cohort id "${c.id}" already exists`);
-            set({ cohorts: [...s.cohorts, c] });
+        defineCohort: (c) => {
+            if (s.cohorts.some((x) => x.id === c.id)) throw new Error(`[Slice.bind] cohort id "${c.id}" already exists`);
+            return set({ cohorts: [...s.cohorts, c] });
         },
-        updateCohort: (id: string, c: any) => set({ cohorts: s.cohorts.map((x: any) => x.id === id ? c : x) }),
-        removeCohort: (id: string) => { const a = new Set<string>(s.activeCohorts); a.delete(id); set({ cohorts: s.cohorts.filter((c: any) => c.id !== id), activeCohorts: a }); },
-        toggleCohort: (id: string) => { const a = new Set<string>(s.activeCohorts); a.has(id) ? a.delete(id) : a.add(id); set({ activeCohorts: a }); },
-        setBreakdown: (o: unknown) => set({ breakdown: o }),
-        setSearch: (o: unknown) => set({ search: o }),
-        setVisible: (o: unknown) => set({ visible: o }),
-        select: (o: unknown) => set({ selectedIndex: o }),
+        updateCohort: (id, c) => set({ cohorts: s.cohorts.map((x) => x.id === id ? c : x) }),
+        removeCohort: (id) => { const a = new Set<string>(s.activeCohorts); a.delete(id); return set({ cohorts: s.cohorts.filter((c) => c.id !== id), activeCohorts: a }); },
+        toggleCohort: (id) => { const a = new Set<string>(s.activeCohorts); if (a.has(id)) a.delete(id); else a.add(id); return set({ activeCohorts: a }); },
+        setBreakdown: (breakdown) => set({ breakdown }),
+        setSearch: (search) => set({ search }),
+        setVisible: (visible) => set({ visible }),
+        select: (selectedIndex) => set({ selectedIndex }),
         isActive: () => s.filters.length > 0 || s.activeCohorts.size > 0,
         activeCount: () => BigInt(s.filters.length + s.activeCohorts.size),
         dimensions: () => [{ fieldId: "region", label: "Region" }],
         fields: () => [
-            { fieldId: "scenario", label: "Scenario", kind: "string" },
-            { fieldId: "region", label: "Region", kind: "string" },
-            { fieldId: "sessions", label: "Sessions", kind: "integer" },
+            { fieldId: "scenario", label: "Scenario", kind: "string", hints: [], format: none },
+            { fieldId: "region", label: "Region", kind: "string", hints: [], format: none },
+            { fieldId: "sessions", label: "Sessions", kind: "integer", hints: [], format: none },
         ],
         // data-derived: the fake has no bound rows, so these return inert stubs —
         // these tests assert on the mutators / state, not the derived counts.
         totalCount: () => 0n,
         resultCount: () => BigInt(s.filters.length),
-        groups: () => [] as Array<{ key: string; count: bigint }>,
+        groups: () => [],
         // Fake facet options mirror groups (no bound rows to self-exclude over);
         // override via `derived` when a test needs them to differ.
-        facetGroups: () => [] as Array<{ key: string; count: bigint }>,
-        matches: () => [] as Array<{ id: string; label: string; meta: unknown }>,
+        facetGroups: () => [],
+        series: () => [],
+        matches: () => [],
         cohortCounts: () => new Map<string, bigint>(),
-        searchFieldIds: () => [] as string[],
+        searchFieldIds: () => [],
         rangeFieldId: () => none,
         ...derived,
     };
 }
 
+// Each renderer's value, whole: every option absent but what `rest` gives, so
+// a test names only what it is about and the compiler holds the rest (§10 of
+// docs/conventions/EAST_TS_INTEROP.md).
+type CohortValue = EastChakraSliceCohortProps["value"];
+type FilterValue = EastChakraSliceFilterProps["value"];
+type LegendValue = EastChakraSliceLegendProps["value"];
+type RangeValue = EastChakraSliceRangeProps["value"];
+type SearchValue = EastChakraSliceSearchProps["value"];
+type BreakdownValue = EastChakraSliceBreakdownProps["value"];
+type RailValue = EastChakraSliceRailProps["value"];
+
+const cohortValue = (slice: SliceBind, rest: Partial<Omit<CohortValue, "slice">> = {}): CohortValue =>
+    ({ slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none, mode: none, allowCreate: none, group: none, ...rest });
+const filterValue = (slice: SliceBind, rest: Partial<Omit<FilterValue, "slice">> = {}): FilterValue =>
+    ({ slice, unit: none, density: none, editOpen: none, ...rest });
+const legendValue = (slice: SliceBind, rest: Partial<Omit<LegendValue, "slice">> = {}): LegendValue =>
+    ({ slice, mode: none, ...rest });
+const rangeValue = (slice: SliceBind, rest: Partial<Omit<RangeValue, "slice">> = {}): RangeValue =>
+    ({ slice, editOpen: none, resolutions: none, ...rest });
+const searchValue = (slice: SliceBind, rest: Partial<Omit<SearchValue, "slice">> = {}): SearchValue =>
+    ({ slice, recent: [], density: none, editOpen: none, ...rest });
+const breakdownValue = (slice: SliceBind, rest: Partial<Omit<BreakdownValue, "slice">> = {}): BreakdownValue =>
+    ({ slice, density: none, ...rest });
+const railValue = (slice: SliceBind, affordances: RailValue["affordances"], rest: Partial<Omit<RailValue, "slice" | "affordances">> = {}): RailValue =>
+    ({ slice, affordances, persist: none, brush: none, ...rest });
+
+/** A clause's members, where a test expects an in-set over Integers. */
+function integerMembers(clause: Predicate | undefined): Set<bigint> {
+    if (clause?.type !== "integer" || clause.value.op.type !== "in") throw new Error("not an Integer in-set clause");
+    return clause.value.op.value;
+}
+
+/** A clause's members, where a test expects an in-set over Strings. */
+function stringMembers(clause: Predicate | undefined): Set<string> {
+    if (clause?.type !== "string" || clause.value.op.type !== "in") throw new Error("not a String in-set clause");
+    return clause.value.op.value;
+}
+
+/** A slice's range, where a test expects one pinned between two instants. */
+function pinnedDates(slice: SliceBind): { readonly from: Date; readonly to: Date } {
+    const range = slice.read().range;
+    if (range.type !== "some" || range.value.type !== "datetime") throw new Error("the slice's range is not pinned between two instants");
+    return range.value.value;
+}
+
 // jsdom lacks the browser APIs Chakra's Combobox positioner relies on.
 class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
-(globalThis as any).ResizeObserver ??= ResizeObserverStub;
-(Element.prototype as any).scrollIntoView ??= () => {};
-(Element.prototype as any).scrollTo ??= () => {};
+globalThis.ResizeObserver ??= ResizeObserverStub;
+Element.prototype.scrollIntoView ??= () => {};
+Element.prototype.scrollTo ??= () => {};
 
 const ui = (node: React.ReactElement) => render(<ChakraProvider value={system}>{node}</ChakraProvider>);
 afterEach(cleanup);
@@ -155,10 +208,10 @@ async function pickOption(user: ReturnType<typeof userEvent.setup>, triggerLabel
 describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)", () => {
     test("editOpen pre-opens the editor; adding a clause + Apply keeps both clauses", async () => {
         const slice = fakeSlice({
-            cohorts: [{ id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
+            cohorts: [{ id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
             activeCohorts: new Set(["eu"]),
         });
-        const value: any = { slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: some(true) };
+        const value = cohortValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceCohort value={value} />);
 
         expect(screen.getByText(/region = EU/)).toBeTruthy();   // existing clause shown in the popover
@@ -176,16 +229,16 @@ describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)
 
         const cohorts = slice.read().cohorts;
         expect(cohorts.length).toBe(1);
-        expect(cohorts[0].filters.length).toBe(2);            // ← erase bug would make this 1
-        expect(cohorts[0].filters[0].value.op.value).toBe("EU"); // original first
-        expect(cohorts[0].filters[1].value.op.value).toBe(30n); // typed bigint, not "30"
+        expect(cohorts[0]?.filters.length).toBe(2);            // ← erase bug would make this 1
+        expect(cohorts[0]?.filters[0]?.value.op.value).toBe("EU"); // original first
+        expect(cohorts[0]?.filters[1]?.value.op.value).toBe(30n); // typed bigint, not "30"
     });
 
     test("no inline editor — the focused predicate editor never renders outside the popover", () => {
         const slice = fakeSlice({
-            cohorts: [{ id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
+            cohorts: [{ id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
         });
-        const value: any = { slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none };
+        const value = cohortValue(slice);
         ui(<EastChakraSliceCohort value={value} />);
         // Closed: the pill renders but no builder / Apply is in the DOM.
         expect(screen.queryByLabelText("Field")).toBeNull();
@@ -194,7 +247,7 @@ describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)
 
     test("new-cohort popover (no cohorts) authors a cohort via name + clause + Apply", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: some(true) };
+        const value = cohortValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceCohort value={value} />);
 
         const user = userEvent.setup();
@@ -208,9 +261,9 @@ describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)
 
         const cohorts = slice.read().cohorts;
         expect(cohorts.length).toBe(1);
-        expect(cohorts[0].name).toBe("Big EU");
-        expect(cohorts[0].filters.length).toBe(1);
-        expect(cohorts[0].filters[0].value.op.value).toBe(30n);
+        expect(cohorts[0]?.name).toBe("Big EU");
+        expect(cohorts[0]?.filters.length).toBe(1);
+        expect(cohorts[0]?.filters[0]?.value.op.value).toBe(30n);
     });
 
     // The harness's own guarantee: uiOpen returns with the popover placed, so a
@@ -218,7 +271,7 @@ describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)
     // the positioner's `pointer-events: none` every time.
     test("a popover open at mount takes a click as soon as uiOpen returns", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: some(true) };
+        const value = cohortValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceCohort value={value} />);
         const user = userEvent.setup({ delay: null });
         await pickOption(user, "Field", "Sessions");
@@ -229,7 +282,7 @@ describe("Slice.Cohort — edits happen in the Slice.Edit popover (never inline)
 describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)", () => {
     test("editOpen opens the builder; filling it and clicking Add appends a predicate", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, unit: some("events"), density: none, editOpen: some(true) };
+        const value = filterValue(slice, { unit: some("events"), editOpen: some(true) });
         await uiOpen(<EastChakraSliceFilter value={value} />);
 
         const user = userEvent.setup();
@@ -241,9 +294,9 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
 
         const filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].type).toBe("integer");
-        expect(filters[0].value.op.type).toBe("gte");
-        expect(filters[0].value.op.value).toBe(20n);
+        expect(filters[0]?.type).toBe("integer");
+        expect(filters[0]?.value.op.type).toBe("gte");
+        expect(filters[0]?.value.op.value).toBe(20n);
     });
 
     // #164 — the add path gives feedback: Add is disabled (with a hint) while
@@ -252,7 +305,7 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
     // identical clause dedups instead of stacking a duplicate chip.
     test("Add disables on empty value, closes the popover on success, and an identical re-add dedups (#164)", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, unit: none, density: none, editOpen: some(true) };
+        const value = filterValue(slice, { editOpen: some(true) });
         const first = await uiOpen(<EastChakraSliceFilter value={value} />);
         const user = userEvent.setup();
 
@@ -284,7 +337,7 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
     // parse to a Set<bigint>, dropping malformed ones (never a crash).
     test("builder offers integer 'in'; tags parse to a bigint set with malformed entries dropped (#166)", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, unit: none, density: none, editOpen: some(true) };
+        const value = filterValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceFilter value={value} />);
 
         const user = userEvent.setup();
@@ -308,9 +361,7 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
 
         const filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].type).toBe("integer");
-        expect(filters[0].value.op.type).toBe("in");
-        const members = filters[0].value.op.value;
+        const members = integerMembers(filters[0]);
         expect(equalIntegerSets(members, new SortedSet([10n, 20n], compareIntegers))).toBe(true);  // "abc" dropped
         expect([...members]).toEqual([10n, 20n]);                                                   // in East's order
     });
@@ -323,7 +374,7 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
         const slice = fakeSlice({
             filters: [variant("integer", { fieldId: "sessions", op: variant("in", new Set([10n, 20n, 30n, 40n, 50n])) })],
         });
-        const value: any = { slice, unit: none, density: none, editOpen: none };
+        const value = filterValue(slice);
         ui(<EastChakraSliceFilter value={value} />);
 
         const user = userEvent.setup();
@@ -334,8 +385,7 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
         fireEvent.click(screen.getByText("Apply"));
         const filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].value.op.type).toBe("in");
-        const members = filters[0].value.op.value;
+        const members = integerMembers(filters[0]);
         expect(equalIntegerSets(members, new SortedSet([10n, 20n, 30n, 40n, 50n], compareIntegers))).toBe(true);  // typed again
         expect([...members]).toEqual([10n, 20n, 30n, 40n, 50n]);
     });
@@ -346,11 +396,11 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
         const slice = fakeSlice(
             { filters: [variant("datetime", { fieldId: "when", op: variant("between", { from, to }) })] },
             { fields: () => [
-                { fieldId: "scenario", label: "Scenario", kind: "string" },
-                { fieldId: "when", label: "When", kind: "datetime" },
+                { fieldId: "scenario", label: "Scenario", kind: "string", hints: [], format: none },
+                { fieldId: "when", label: "When", kind: "datetime", hints: [], format: none },
             ] },
         );
-        const value: any = { slice, unit: none, density: none, editOpen: none };
+        const value = filterValue(slice);
         ui(<EastChakraSliceFilter value={value} />);
 
         const user = userEvent.setup();
@@ -361,16 +411,15 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
         fireEvent.click(screen.getByText("Apply"));                          // untouched seed applies as-is
         const filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].value.op.type).toBe("between");
-        expect(filters[0].value.op.value.from.getTime()).toBe(from.getTime());
-        expect(filters[0].value.op.value.to.getTime()).toBe(to.getTime());
+        // The clause whole, as East compares one: its field, its operator and both instants.
+        expect(predEqual(filters[0], variant("datetime", { fieldId: "when", op: variant("between", { from, to }) }))).toBe(true);
     });
 
     // #171 — presence ops carry no comparison value: picking "is empty" hides
     // the value control (input:"none") and Add submits a NullType-armed op.
     test("builder offers 'is empty' with no value control and Add appends an isEmpty predicate (#171)", async () => {
         const slice = fakeSlice();
-        const value: any = { slice, unit: none, density: none, editOpen: some(true) };
+        const value = filterValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceFilter value={value} />);
 
         const user = userEvent.setup();
@@ -381,10 +430,10 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
 
         const filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].type).toBe("string");
-        expect(filters[0].value.fieldId).toBe("scenario");
-        expect(filters[0].value.op.type).toBe("isEmpty");
-        expect(filters[0].value.op.value).toBe(null);
+        expect(filters[0]?.type).toBe("string");
+        expect(filters[0]?.value.fieldId).toBe("scenario");
+        expect(filters[0]?.value.op.type).toBe("isEmpty");
+        expect(filters[0]?.value.op.value).toBe(null);
     });
 
     // #161 — the Filter "Save as cohort" path must dedup the derived id against
@@ -394,14 +443,14 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
     test("Save as cohort dedups a colliding id → eu-2, applies it, never throws (#161)", async () => {
         const slice = fakeSlice({
             // A pre-seeded cohort whose id `eu` collides with what "EU" slugifies to.
-            cohorts: [{ id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
+            cohorts: [{ id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
             // Two filters — "Save as cohort →" only surfaces at ≥2 clauses.
             filters: [
                 variant("string", { fieldId: "region", op: variant("eq", "EU") }),
                 variant("integer", { fieldId: "sessions", op: variant("gte", 20n) }),
             ],
         });
-        const value: any = { slice, unit: none, density: some(variant("compact", null)), editOpen: none };
+        const value = filterValue(slice, { density: some(variant("compact", null)) });
 
         // jsdom reports every element as 0×0, so the priority-plus overflow hook
         // never collapses anything and the "+N more" popover (which hosts "Save as
@@ -419,12 +468,12 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
             fireEvent.click(screen.getByRole("button", { name: "Save" }));                    // would throw pre-fix
         } finally {
             if (owDesc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", owDesc);
-            else delete (HTMLElement.prototype as any).offsetWidth;
+            else delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
         }
 
         const st = slice.read();
-        expect([...st.cohorts].map((c: any) => c.id).sort()).toEqual(["eu", "eu-2"]); // fresh id, original kept
-        const created = st.cohorts.find((c: any) => c.id === "eu-2");
+        expect([...st.cohorts].map((c) => c.id).sort()).toEqual(["eu", "eu-2"]); // fresh id, original kept
+        const created = st.cohorts.find((c) => c.id === "eu-2");
         expect(created?.name).toBe("EU");
         expect(created?.filters.length).toBe(2);          // the active filter set was captured
         expect(st.activeCohorts.has("eu-2")).toBe(true);  // and the new cohort is applied
@@ -434,14 +483,11 @@ describe("Slice.Filter — add-filter builder applies (in a Slice.Edit popover)"
 describe("Slice.Cohort — chips toggle on/off; authoring demoted to the pencil (#163)", () => {
     const seeded = () => fakeSlice(
         {
-            cohorts: [{ id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
+            cohorts: [{ id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }],
             activeCohorts: new Set<string>(),
         },
         { cohortCounts: () => new Map([["eu", 1240n]]) },
     );
-    const cohortValue = (slice: unknown, extra: Record<string, unknown> = {}): any =>
-        ({ slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none, ...extra });
-
     test("primary chip click toggles the cohort ON and OFF — the deactivate path is live", () => {
         const slice = seeded();
         ui(<EastChakraSliceCohort value={cohortValue(slice)} />);
@@ -496,8 +542,8 @@ describe("Slice.Cohort — families (`group`): captioned runs of alternatives", 
         { id: "scheduled", name: "SCHEDULED", group: some("state"),  filters: [variant("string", { fieldId: "state",  op: variant("eq", "SCHEDULED") })] },
         { id: "ready",     name: "READY",     group: some("status"), filters: [variant("string", { fieldId: "status", op: variant("eq", "READY") })] },
     ];
-    const familyValue = (slice: unknown, extra: Record<string, unknown> = {}): any =>
-        ({ slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none, mode: some(variant("toggle", null)), group: none, ...extra });
+    const familyValue = (slice: SliceBind, extra: Partial<Omit<CohortValue, "slice">> = {}): CohortValue =>
+        cohortValue(slice, { mode: some(variant("toggle", null)), ...extra });
 
     test("the standalone cohort leads the plain run; each family renders under its own caption, in first-seen order", () => {
         const slice = fakeSlice({ cohorts: familyCohorts() });
@@ -547,7 +593,7 @@ describe("Slice.Cohort — families (`group`): captioned runs of alternatives", 
         fireEvent.click(screen.getByText("Apply"));
         const cohorts = slice.read().cohorts;
         expect(cohorts.length).toBe(1);
-        expect(cohorts[0].group).toEqual(some("risk"));
+        expect(cohorts[0]?.group).toEqual(some("risk"));
     });
 
     test("against the REAL store: members of one family OR; families AND with each other and with a standalone cohort", () => {
@@ -567,7 +613,7 @@ describe("Slice.Cohort — families (`group`): captioned runs of alternatives", 
             { state: "SCHEDULED", status: "HELD",  owner: "you" },
             { state: "DONE",      status: "READY", owner: "me" },
         ];
-        const handle: any = buildSliceHandle("real.families", cfg, initial, rows, none);
+        const handle = buildSliceHandle("real.families", cfg, initial, rows, none);
         expect(handle.resultCount()).toBe(3n);                  // PROPOSED or SCHEDULED
         act(() => { handle.toggleCohort("ready"); });
         expect(handle.resultCount()).toBe(2n);                  // … and READY
@@ -591,27 +637,26 @@ describe("Slice.Legend — the facet bar (#188): in-set multi-select over self-e
 
     test("clicks maintain ONE in-set filter — add, add, remove, empty drops it", () => {
         const slice = facetSlice();
-        ui(<EastChakraSliceLegend value={{ slice } as any} />);
+        ui(<EastChakraSliceLegend value={legendValue(slice)} />);
 
         fireEvent.click(screen.getByLabelText("Filter to EU"));
         let filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(filters[0].value.op.type).toBe("in");
-        expect(equalStringSets(filters[0].value.op.value, new SortedSet(["EU"], compareStrings))).toBe(true);
+        expect(equalStringSets(stringMembers(filters[0]), new SortedSet(["EU"], compareStrings))).toBe(true);
 
         // Second selection ORs within the field — never an impossible AND —
         // into an East Set, which iterates in East's order.
         fireEvent.click(screen.getByLabelText("Filter to NA"));
         filters = slice.read().filters;
         expect(filters.length).toBe(1);
-        expect(equalStringSets(filters[0].value.op.value, new SortedSet(["EU", "NA"], compareStrings))).toBe(true);
-        expect([...filters[0].value.op.value]).toEqual(["EU", "NA"]);
+        expect(equalStringSets(stringMembers(filters[0]), new SortedSet(["EU", "NA"], compareStrings))).toBe(true);
+        expect([...stringMembers(filters[0])]).toEqual(["EU", "NA"]);
 
         // Un-clicking removes a member; the options never disappeared (facet
         // items come from facetGroups, still all rendered).
         expect(screen.getByLabelText("Filter to APAC")).toBeTruthy();
         fireEvent.click(screen.getByLabelText("Filter to EU"));
-        expect(equalStringSets(slice.read().filters[0].value.op.value, new SortedSet(["NA"], compareStrings))).toBe(true);
+        expect(equalStringSets(stringMembers(slice.read().filters[0]), new SortedSet(["NA"], compareStrings))).toBe(true);
 
         // Emptying the selection drops the managed filter entirely.
         fireEvent.click(screen.getByLabelText("Filter to NA"));
@@ -626,24 +671,25 @@ describe("Slice.Legend — the facet bar (#188): in-set multi-select over self-e
             },
             { facetGroups: legendGroups, groups: legendGroups },
         );
-        ui(<EastChakraSliceLegend value={{ slice } as any} />);
+        ui(<EastChakraSliceLegend value={legendValue(slice)} />);
         expect(screen.queryByLabelText(/Toggle visibility/)).toBeNull();   // no eye in filter mode
 
         fireEvent.click(screen.getByLabelText("Filter to EU"));
         const filters = slice.read().filters;
         expect(filters.length).toBe(2);                                    // sessions filter untouched
-        expect(filters.some((f: any) => f.value.fieldId === "sessions")).toBe(true);
+        expect(filters.some((f) => f.value.fieldId === "sessions")).toBe(true);
     });
 
     test("mode='visibility' is the classic eye rail — whitelist only, no filter gestures", () => {
         const slice = facetSlice();
-        ui(<EastChakraSliceLegend value={{ slice, mode: some(variant("visibility", null)) } as any} />);
+        ui(<EastChakraSliceLegend value={legendValue(slice, { mode: some(variant("visibility", null)) })} />);
 
         expect(screen.queryByLabelText(/Filter to/)).toBeNull();
         fireEvent.click(screen.getByLabelText("Toggle visibility of EU"));
         expect(slice.read().filters.length).toBe(0);             // no narrowing
-        expect(slice.read().visible.type).toBe("some");          // whitelist written
-        expect([...slice.read().visible.value]).toEqual(["NA", "APAC"]);
+        const visible = slice.read().visible;
+        expect(visible.type).toBe("some");                       // whitelist written
+        expect(visible.type === "some" ? [...visible.value] : []).toEqual(["NA", "APAC"]);
     });
 
     test("the roll-up 'other' bucket renders as a plain label when a limit is active", () => {
@@ -654,7 +700,7 @@ describe("Slice.Legend — the facet bar (#188): in-set multi-select over self-e
                 { key: "other", count: 2n, color: "{colors.gray.400}" },
             ] },
         );
-        ui(<EastChakraSliceLegend value={{ slice } as any} />);
+        ui(<EastChakraSliceLegend value={legendValue(slice)} />);
 
         expect(screen.queryByLabelText("Filter to EU")).not.toBeNull();
         expect(screen.queryByLabelText("Filter to other")).toBeNull();  // synthetic bucket — inert
@@ -667,7 +713,7 @@ describe("Slice.Breakdown — the roll-up limit is an East Integer, printed and 
 
     test("the select shows the limit as East prints it; a pick writes the Integer East reads, and 'all' writes none", () => {
         const slice = fakeSlice({ breakdown: some({ fieldId: "region", limit: some(25n) }) });
-        ui(<EastChakraSliceBreakdown value={{ slice, density: some(variant("focused", null)) } as never} />);
+        ui(<EastChakraSliceBreakdown value={breakdownValue(slice, { density: some(variant("focused", null)) })} />);
 
         const select = screen.getByLabelText("Roll-up limit") as HTMLSelectElement;
         expect(select.value).toBe("25");
@@ -683,22 +729,21 @@ describe("Slice.Breakdown — the roll-up limit is an East Integer, printed and 
 describe("N of M — the denominator renders wherever counts do (#169)", () => {
     test("the focused Filter footer shows SHOWING result OF total", () => {
         const slice = fakeSlice({}, { resultCount: () => 1284n, totalCount: () => 50000n });
-        const value: any = { slice, unit: some("events"), density: none, editOpen: none };
+        const value = filterValue(slice, { unit: some("events") });
         ui(<EastChakraSliceFilter value={value} />);
         expect(screen.getByText(/SHOWING 1.284 OF 50.000 events/)).toBeTruthy();
     });
 
     test("the Filter footer omits the denominator when no rows are bound (total 0)", () => {
         const slice = fakeSlice({}, { resultCount: () => 0n });   // fake default totalCount = 0n
-        const value: any = { slice, unit: some("events"), density: none, editOpen: none };
+        const value = filterValue(slice, { unit: some("events") });
         ui(<EastChakraSliceFilter value={value} />);
         expect(screen.getByText("SHOWING 0 events")).toBeTruthy();
     });
 
     test("Slice.Summary shows result of total", () => {
         const slice = fakeSlice({}, { resultCount: () => 3n, totalCount: () => 12n });
-        const value: any = { slice };
-        ui(<EastChakraSliceSummary value={value} />);
+        ui(<EastChakraSliceSummary value={{ slice }} />);
         expect(screen.getByText("of 12")).toBeTruthy();
         expect(screen.getByText("results")).toBeTruthy();
     });
@@ -712,23 +757,13 @@ describe("Slice.Rail — the legend is an explicit affordance, never implicit (#
 
     test("listing 'legend' renders the legend beneath the cluster; omitting it renders none", () => {
         const withLegend = fakeSlice({ breakdown: some({ fieldId: "region", limit: none }) }, { groups: legendGroups, facetGroups: legendGroups });
-        const first = ui(<EastChakraSliceRail value={{
-            slice: withLegend,
-            affordances: [variant("filter", null), variant("legend", null)],
-            persist: none,
-            brush: none,
-        } as any} />);
+        const first = ui(<EastChakraSliceRail value={railValue(withLegend, [variant("filter", null), variant("legend", null)])} />);
         expect(screen.getByText("EU")).toBeTruthy();          // legend item rendered
         expect(screen.getByLabelText("Filter to EU")).toBeTruthy();
         first.unmount();
 
         const without = fakeSlice({ breakdown: some({ fieldId: "region", limit: none }) }, { groups: legendGroups });
-        ui(<EastChakraSliceRail value={{
-            slice: without,
-            affordances: [variant("filter", null)],
-            persist: none,
-            brush: none,
-        } as any} />);
+        ui(<EastChakraSliceRail value={railValue(without, [variant("filter", null)])} />);
         expect(screen.queryByText("EU")).toBeNull();          // nothing mounts implicitly
     });
 });
@@ -757,13 +792,9 @@ describe("Slice.Rail brush — formatted axis + count histogram, rich by default
 
     test("by default the strip shows currency-formatted axis labels and histogram bars", () => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle("brush.rich", currencyCfg, brushInitial, rows, none);
-        const { container } = ui(<EastChakraSliceRail value={{
-            slice: handle,
-            affordances: [variant("brush", null)],
-            persist: none,
-            brush: none,                                       // absent options = rich default
-        } as any} />);
+        const handle = buildSliceHandle("brush.rich", currencyCfg, brushInitial, rows, none);
+        // No brush options: the rich default.
+        const { container } = ui(<EastChakraSliceRail value={railValue(handle, [variant("brush", null)])} />);
 
         // The field's declared currency format drives the axis (min … max).
         expect(screen.getAllByText(/\$/).length).toBeGreaterThanOrEqual(2);
@@ -773,13 +804,10 @@ describe("Slice.Rail brush — formatted axis + count histogram, rich by default
 
     test("brush={{ axis: false, count: false }} restores the minimal bare track", () => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle("brush.bare", currencyCfg, brushInitial, rows, none);
-        const { container } = ui(<EastChakraSliceRail value={{
-            slice: handle,
-            affordances: [variant("brush", null)],
-            persist: none,
+        const handle = buildSliceHandle("brush.bare", currencyCfg, brushInitial, rows, none);
+        const { container } = ui(<EastChakraSliceRail value={railValue(handle, [variant("brush", null)], {
             brush: some({ axis: some(false), count: some(false), buckets: none }),
-        } as any} />);
+        })} />);
 
         expect(screen.queryByText(/\$/)).toBeNull();
         expect(container.querySelectorAll("[data-brush-bar]").length).toBe(0);
@@ -831,20 +859,18 @@ describe("Slice.Rail brush — slide + edge-resize the applied window (#192)", (
 
     const mount = (key: string) => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle(key, cfg, initial, rows, none);
-        const { container } = ui(<EastChakraSliceRail value={{
-            slice: handle,
-            affordances: [variant("brush", null)],
-            persist: none,
+        const handle = buildSliceHandle(key, cfg, initial, rows, none);
+        const { container } = ui(<EastChakraSliceRail value={railValue(handle, [variant("brush", null)], {
             brush: some({ axis: some(false), count: some(false), buckets: none }),
-        } as any} />);
+        })} />);
         const track = container.querySelector("[data-brush-track]") as HTMLElement;
         Object.defineProperty(track, "getBoundingClientRect", {
             value: () => ({ left: 0, top: 0, right: 1000, bottom: 18, width: 1000, height: 18, x: 0, y: 0, toJSON: () => ({}) }),
         });
+        // The applied range's bounds, which this Integer field's brush writes as Integers.
         const appliedRange = () => {
             const r = handle.read().range;
-            return r.type === "some" ? r.value.value as { from: bigint; to: bigint } : undefined;
+            return r.type === "some" && r.value.type === "integer" ? r.value.value : undefined;
         };
         return { container, track, appliedRange };
     };
@@ -907,8 +933,8 @@ describe("Slice.Range — presets anchor to the DATA's date range; All clears (#
     };
     const mountRange = async (key: string, seed: object = initial) => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle(key, cfg, seed, rows, none);
-        await uiOpen(<EastChakraSliceRange value={{ slice: handle, editOpen: some(true) } as any} />);
+        const handle = buildSliceHandle(key, cfg, seed, rows, none);
+        await uiOpen(<EastChakraSliceRange value={rangeValue(handle, { editOpen: some(true) })} />);
         return handle;
     };
 
@@ -950,8 +976,8 @@ describe("Slice.Range — presets anchor to the DATA's date range; All clears (#
         afterEach(() => { vi.unstubAllEnvs(); });
         const mountOver = async (key: string, days: ReadonlyArray<Date>) => {
             initializeStore(new UIStore());
-            const handle: any = buildSliceHandle(key, cfg, initial, days.map(day => ({ day })), none);
-            await uiOpen(<EastChakraSliceRange value={{ slice: handle, editOpen: some(true) } as any} />);
+            const handle = buildSliceHandle(key, cfg, initial, days.map(day => ({ day })), none);
+            await uiOpen(<EastChakraSliceRange value={rangeValue(handle, { editOpen: some(true) })} />);
             return handle;
         };
 
@@ -962,7 +988,7 @@ describe("Slice.Range — presets anchor to the DATA's date range; All clears (#
         test("'Last day' pins the data's last UTC day, and the pill and the resolve line name it", async () => {
             const handle = await mountOver("range.utc.day", [new Date("2026-06-28T23:00:00Z"), last]);
             await userEvent.setup().click(screen.getByText("Last day"));
-            const { from, to } = handle.read().range.value.value as { from: Date; to: Date };
+            const { from, to } = pinnedDates(handle);
             expect(from.toISOString()).toBe("2026-06-29T00:00:00.000Z");
             expect(to.getTime()).toBe(last.getTime());
             expect(Number(handle.resultCount())).toBe(1);            // the 23:00Z row is the day before
@@ -975,7 +1001,7 @@ describe("Slice.Range — presets anchor to the DATA's date range; All clears (#
             const newYear = new Date("2026-01-01T01:30:00Z");
             const handle = await mountOver("range.utc.ytd", [new Date("2025-12-31T23:00:00Z"), newYear]);
             await userEvent.setup().click(screen.getByText("YTD"));
-            const { from } = handle.read().range.value.value as { from: Date; to: Date };
+            const { from } = pinnedDates(handle);
             expect(from.toISOString()).toBe("2026-01-01T00:00:00.000Z");
             expect(Number(handle.resultCount())).toBe(1);
             expect(screen.getByText("Resolves to JAN 1, 2026")).toBeTruthy();
@@ -986,16 +1012,14 @@ describe("Slice.Range — presets anchor to the DATA's date range; All clears (#
 describe("Slice.Range — Custom pins the resolved window and exposes from/to inputs (#167)", () => {
     test("clicking Custom… pins the ACTIVE preset's resolved window — not a hardwired 30d", async () => {
         const slice = fakeSlice({ range: some(variant("datetimePreset", variant("last7d", null))) });
-        const value: any = { slice, editOpen: some(true) };
+        const value = rangeValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceRange value={value} />);
 
         const user = userEvent.setup();
         await user.click(screen.getByText("Custom…"));
 
-        const range = slice.read().range;
-        expect(range.type).toBe("some");
-        expect(range.value.type).toBe("datetime");
-        const { from, to } = range.value.value as { from: Date; to: Date };
+        // A range pinned between two instants: no longer the preset.
+        const { from, to } = pinnedDates(slice);
         const days = Math.round((to.getTime() - from.getTime()) / 86_400_000);
         expect(days).toBe(7);   // last7d's resolved window, not 30
     });
@@ -1007,7 +1031,7 @@ describe("Slice.Range — Custom pins the resolved window and exposes from/to in
                 to:   new Date("2026-03-31T00:00:00Z"),
             })),
         });
-        const value: any = { slice, editOpen: some(true) };
+        const value = rangeValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceRange value={value} />);
 
         // Two react-aria date fields → month/day/year segments (spinbuttons).
@@ -1016,7 +1040,7 @@ describe("Slice.Range — Custom pins the resolved window and exposes from/to in
 
     test("a preset range renders NO date fields (the editor is custom-only)", async () => {
         const slice = fakeSlice({ range: some(variant("datetimePreset", variant("last30d", null))) });
-        const value: any = { slice, editOpen: some(true) };
+        const value = rangeValue(slice, { editOpen: some(true) });
         await uiOpen(<EastChakraSliceRange value={value} />);
         expect(screen.queryAllByRole("spinbutton").length).toBe(0);
     });
@@ -1026,7 +1050,7 @@ describe("Slice.Search — combobox drives the query", () => {
     test("typing in the combobox input sets the slice search", async () => {
         const user = userEvent.setup();
         const slice = fakeSlice();
-        const value: any = { slice, recent: ["demand-spike"] };
+        const value = searchValue(slice, { recent: ["demand-spike"] });
         ui(<EastChakraSliceSearch value={value} />);
 
         await user.type(screen.getByPlaceholderText("Search…"), "SKU");
@@ -1051,11 +1075,11 @@ describe("Slice.Search — combobox drives the query", () => {
     for (const density of ["compact", "focused"] as const) {
         test(`${density}: a suggestion picked searches its id, and the box shows the id — never its label (#1239)`, async () => {
             initializeStore(new UIStore());
-            const handle: any = buildSliceHandle(`search.pick.${density}`, pickCfg, {
+            const handle = buildSliceHandle(`search.pick.${density}`, pickCfg, {
                 range: none, compare: none, filters: [], cohorts: [], activeCohorts: new Set<string>(),
                 breakdown: none, search: none, visible: none, selectedIndex: none, resolution: none,
             }, skus, some((r: { sku: string; name: string }) => ({ id: r.sku, label: r.name, meta: none })));
-            ui(<EastChakraSliceSearch value={{ slice: handle, recent: [], density: some(variant(density, null)) } as never} />);
+            ui(<EastChakraSliceSearch value={searchValue(handle, { density: some(variant(density, null)) })} />);
             const user = userEvent.setup();
             const box = screen.getByPlaceholderText("Search…") as HTMLInputElement;
             await user.click(box);
@@ -1088,7 +1112,7 @@ describe("Slice.Search — combobox drives the query", () => {
         /** The search — compact, or focused — beside a control outside it, its list open over two matches. */
         async function openSearch(density: "compact" | "focused") {
             const slice = fakeSlice({}, { matches });
-            const value: any = { slice, recent: [], density: some(variant(density, null)) };
+            const value = searchValue(slice, { density: some(variant(density, null)) });
             ui(<><EastChakraSliceSearch value={value} /><button type="button">Elsewhere</button></>);
             const user = userEvent.setup();
             // Pasted in one event: the fake slice re-renders nothing as its search changes, so
@@ -1171,8 +1195,8 @@ describe("Slice.Filter against the REAL store — round-trip + reactivity (#170)
 
     test("driving the builder writes the real store AND the chip + SHOWING count render from it", async () => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle("real.filter", realCfg, realInitial, rows, none);
-        const value: any = { slice: handle, unit: some("events"), density: none, editOpen: some(true) };
+        const handle = buildSliceHandle("real.filter", realCfg, realInitial, rows, none);
+        const value = filterValue(handle, { unit: some("events"), editOpen: some(true) });
         await uiOpen(<EastChakraSliceFilter value={value} />);
         expect(screen.getByText(/SHOWING 3 OF 3 events/)).toBeTruthy();
 
@@ -1186,7 +1210,7 @@ describe("Slice.Filter against the REAL store — round-trip + reactivity (#170)
         // The store round-tripped through the real primitives (beast2)…
         const stored = handle.read();
         expect(stored.filters.length).toBe(1);
-        expect(stored.filters[0].value.op.value).toBe(20n);
+        expect(stored.filters[0]?.value.op.value).toBe(20n);
         // …and the DOM re-rendered from it: chip + count footer.
         expect(await screen.findByText(/sessions ≥ 20/)).toBeTruthy();
         expect(screen.getByText(/SHOWING 2 OF 3 events/)).toBeTruthy();
@@ -1199,31 +1223,31 @@ describe("Slice.Filter against the REAL store — round-trip + reactivity (#170)
             sessions: variant("integer", { label: "Sessions", accessor: (r: { sessions: bigint }) => r.sessions, format: none }),
         }, { breakdownFieldIds: ["region"] });
         const bdInitial = { ...realInitial, breakdown: some({ fieldId: "region", limit: none }) };
-        const handle: any = buildSliceHandle("real.legend", bdCfg, bdInitial, [
+        const handle = buildSliceHandle("real.legend", bdCfg, bdInitial, [
             { region: "EU", sessions: 1n }, { region: "EU", sessions: 2n }, { region: "NA", sessions: 3n },
         ], none);
-        const { rerender } = ui(<EastChakraSliceLegend value={{ slice: handle } as never} />);
+        const { rerender } = ui(<EastChakraSliceLegend value={legendValue(handle)} />);
 
         // Selecting EU narrows the row feed (what a sibling Table sees)…
         fireEvent.click(screen.getByLabelText("Filter to EU"));
         // The store holds East Sets (SortedSet), so compare membership rather
         // than the container: toEqual would demand a plain JS Set.
-        expect([...handle.read().filters[0].value.op.value].sort()).toEqual(["EU"]);
+        expect([...stringMembers(handle.read().filters[0])].sort()).toEqual(["EU"]);
         expect(handle.resultCount()).toBe(2n);
         // …but the facet options are SELF-EXCLUDING: NA is still offered.
-        expect(handle.facetGroups().map((g: { key: string }) => g.key).sort()).toEqual(["EU", "NA"]);
+        expect(handle.facetGroups().map((g) => g.key).sort()).toEqual(["EU", "NA"]);
 
         // Adding NA ORs within the field — both regions' rows return.
-        rerender(<ChakraProvider value={system}><EastChakraSliceLegend value={{ slice: handle } as never} /></ChakraProvider>);
+        rerender(<ChakraProvider value={system}><EastChakraSliceLegend value={legendValue(handle)} /></ChakraProvider>);
         fireEvent.click(screen.getByLabelText("Filter to NA"));
-        expect([...handle.read().filters[0].value.op.value].sort()).toEqual(["EU", "NA"]);
+        expect([...stringMembers(handle.read().filters[0])].sort()).toEqual(["EU", "NA"]);
         expect(handle.resultCount()).toBe(3n);
     });
 
     test("a handle mutation OUTSIDE React re-renders the mounted surface (useSliceReactivity)", async () => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle("real.reactive", realCfg, realInitial, rows, none);
-        const value: any = { slice: handle, unit: some("events"), density: none, editOpen: none };
+        const handle = buildSliceHandle("real.reactive", realCfg, realInitial, rows, none);
+        const value = filterValue(handle, { unit: some("events") });
         ui(<EastChakraSliceFilter value={value} />);
         expect(screen.getByText(/SHOWING 3 OF 3 events/)).toBeTruthy();
         expect(screen.queryByText(/sessions ≥ 20/)).toBeNull();
@@ -1260,11 +1284,11 @@ describe("rail affordance resolution — presets IS the cohort surface (#319)", 
     test("a presets rail renders exactly one cohort surface — no duplicate authoring band", () => {
         const slice = fakeSlice({
             cohorts: [
-                { id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] },
-                { id: "bulk", name: "Bulk", filters: [variant("integer", { fieldId: "qty", op: variant("gte", 20n) })] },
+                { id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] },
+                { id: "bulk", name: "Bulk", group: none, filters: [variant("integer", { fieldId: "qty", op: variant("gte", 20n) })] },
             ],
         });
-        ui(<EastChakraSliceRail value={{ slice, affordances: [variant("presets", null)], persist: none, brush: none } as never} />);
+        ui(<EastChakraSliceRail value={railValue(slice, [variant("presets", null)])} />);
         // Toggle presets render each preset once…
         expect(screen.getAllByText("EU")).toHaveLength(1);
         expect(screen.getAllByText("Bulk")).toHaveLength(1);
@@ -1346,8 +1370,8 @@ describe("the compact slice triggers — each a button the keyboard reaches and 
     }
 
     /** The rail's cluster at its narrowest form — the icon — as the shared toolbar draws it. */
-    function FoldedRail({ slice }: { slice: unknown }) {
-        const forms = useSliceToolbarItems(slice as never, [{ key: "rail", kinds: ["filter", "search"] }])[0]!.forms;
+    function FoldedRail({ slice }: { slice: SliceBind }) {
+        const forms = useSliceToolbarItems(slice, [{ key: "rail", kinds: ["filter", "search"] }])[0]!.forms;
         return <>{forms[forms.length - 1]}</>;
     }
 
@@ -1356,14 +1380,14 @@ describe("the compact slice triggers — each a button the keyboard reaches and 
         {
             name: "a filter's clause chip",
             mount: () => {
-                ui(<EastChakraSliceFilter value={{ slice: fakeSlice({ filters: [clause] }), unit: none, density: compact, editOpen: none } as never} />);
+                ui(<EastChakraSliceFilter value={filterValue(fakeSlice({ filters: [clause] }), { density: compact })} />);
                 return triggerOf(screen.getByText(/sessions ≥ 20/));
             },
         },
         {
             name: "the filter's + filter",
             mount: () => {
-                const { container } = ui(<EastChakraSliceFilter value={{ slice: fakeSlice(), unit: none, density: compact, editOpen: none } as never} />);
+                const { container } = ui(<EastChakraSliceFilter value={filterValue(fakeSlice(), { density: compact })} />);
                 return triggerOf(container.querySelector("[data-slice-add='filter']")!);
             },
         },
@@ -1372,28 +1396,28 @@ describe("the compact slice triggers — each a button the keyboard reaches and 
             mount: () => {
                 foldEveryClause();
                 const filters = [clause, variant("string", { fieldId: "region", op: variant("eq", "EU") })];
-                ui(<EastChakraSliceFilter value={{ slice: fakeSlice({ filters }), unit: none, density: compact, editOpen: none } as never} />);
+                ui(<EastChakraSliceFilter value={filterValue(fakeSlice({ filters }), { density: compact })} />);
                 return triggerOf(screen.getByText("+2 more"));
             },
         },
         {
             name: "the cohort's + cohort",
             mount: () => {
-                ui(<EastChakraSliceCohort value={{ slice: fakeSlice(), createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none } as never} />);
+                ui(<EastChakraSliceCohort value={cohortValue(fakeSlice())} />);
                 return triggerOf(screen.getByText("cohort"));
             },
         },
         {
             name: "the breakdown's + dimension",
             mount: () => {
-                ui(<EastChakraSliceBreakdown value={{ slice: fakeSlice(), density: compact } as never} />);
+                ui(<EastChakraSliceBreakdown value={breakdownValue(fakeSlice(), { density: compact })} />);
                 return triggerOf(screen.getByText("dimension"));
             },
         },
         {
             name: "the range chip",
             mount: () => {
-                const { container } = ui(<EastChakraSliceRange value={{ slice: fakeSlice(), editOpen: none } as never} />);
+                const { container } = ui(<EastChakraSliceRange value={rangeValue(fakeSlice())} />);
                 return triggerOf(container.querySelector("[data-slice-range-label]")!);
             },
         },
@@ -1440,11 +1464,11 @@ describe("a clause chip — removed by its xmark with a mouse, by Delete, by its
     /** The filter over a REAL slice handle — its store re-renders the chips as clauses go. */
     function mountClauses(key: string) {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle(key, cfg, {
+        const handle = buildSliceHandle(key, cfg, {
             range: none, compare: none, filters: clauses, cohorts: [], activeCohorts: new Set<string>(),
             breakdown: none, search: none, visible: none, selectedIndex: none, resolution: none,
         }, rows, none);
-        const utils = ui(<EastChakraSliceFilter value={{ slice: handle, unit: none, density: some(variant("compact", null)), editOpen: none } as never} />);
+        const utils = ui(<EastChakraSliceFilter value={filterValue(handle, { density: some(variant("compact", null)) })} />);
         return { handle, ...utils };
     }
     /** A clause's chip, by its words. */
@@ -1517,7 +1541,7 @@ describe("the rail's cluster, held by its open editor, keeps its forms (#1231)",
 
     test("a clause added in the open editor adds no fold step under the held form; closed, the cluster takes it", async () => {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle("rail.held", cfg, {
+        const handle = buildSliceHandle("rail.held", cfg, {
             range: none, compare: none, filters: [], cohorts: [], activeCohorts: new Set<string>(),
             breakdown: none, search: none, visible: none, selectedIndex: none, resolution: none,
         }, [{ sessions: 42n }], none);
@@ -1570,11 +1594,11 @@ describe("a cohort chip on a touch screen — one target opening its editor, On 
     /** The cohort surface over a REAL slice handle — its store re-renders the chip as the cohort turns on and off. */
     function mountCohorts(key: string, on: boolean, mode: "manage" | "toggle" = "manage") {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle(key, cfg, {
+        const handle = buildSliceHandle(key, cfg, {
             range: none, compare: none, filters: [], cohorts, activeCohorts: new Set<string>(on ? ["eu"] : []),
             breakdown: none, search: none, visible: none, selectedIndex: none, resolution: none,
         }, rows, none);
-        ui(<EastChakraSliceCohort value={{ slice: handle, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: none, mode: some(variant(mode, null)) } as never} />);
+        ui(<EastChakraSliceCohort value={cohortValue(handle, { mode: some(variant(mode, null)) })} />);
         return { handle, isOn: (): boolean => handle.read().activeCohorts.has("eu") };
     }
 
@@ -1664,11 +1688,11 @@ describe("the breakdown's chip — a button opening its editor: its xmark and De
     /** The breakdown, split by region, over a REAL slice handle. */
     function mountBreakdown(key: string, density: "compact" | "focused" = "compact") {
         initializeStore(new UIStore());
-        const handle: any = buildSliceHandle(key, cfg, {
+        const handle = buildSliceHandle(key, cfg, {
             range: none, compare: none, filters: [], cohorts: [], activeCohorts: new Set<string>(),
             breakdown: some({ fieldId: "region", limit: none }), search: none, visible: none, selectedIndex: none, resolution: none,
         }, rows, none);
-        const utils = ui(<EastChakraSliceBreakdown value={{ slice: handle, density: some(variant(density, null)) } as never} />);
+        const utils = ui(<EastChakraSliceBreakdown value={breakdownValue(handle, { density: some(variant(density, null)) })} />);
         return { ...utils, handle, splitBy: () => handle.read().breakdown };
     }
     const chip = (label: string) => screen.getByRole("button", { name: `Split by ${label}` });
@@ -1748,7 +1772,7 @@ describe("the sectioned editor's disclosures — each trigger the button itself,
         const slice = fakeSlice({ filters: [variant("integer", { fieldId: "sessions", op: variant("gte", 20n) })] });
         const { container } = ui(
             <SliceDensityContext.Provider value="editor">
-                <EastChakraSliceFilter value={{ slice, unit: none, density: none, editOpen: none } as never} />
+                <EastChakraSliceFilter value={filterValue(slice)} />
             </SliceDensityContext.Provider>,
         );
         const chip = container.querySelector<HTMLElement>("[data-slice-clause='0']")!;
@@ -1789,7 +1813,7 @@ describe("the sectioned editor's disclosures — each trigger the button itself,
         const slice = fakeSlice({ filters: [variant("integer", { fieldId: "sessions", op: variant("gte", 20n) })] });
         const { container } = ui(
             <SliceDensityContext.Provider value="editor">
-                <EastChakraSliceFilter value={{ slice, unit: none, density: none, editOpen: none } as never} />
+                <EastChakraSliceFilter value={filterValue(slice)} />
             </SliceDensityContext.Provider>,
         );
         const chip = container.querySelector<HTMLElement>("[data-slice-clause='0']")!;
@@ -1812,7 +1836,7 @@ describe("every remove a slice draws is Font Awesome's xmark, never a written ×
     ];
 
     test("a filter's clause chips", () => {
-        const { container } = ui(<EastChakraSliceFilter value={{ slice: fakeSlice({ filters }), unit: none, density: compact, editOpen: none } as never} />);
+        const { container } = ui(<EastChakraSliceFilter value={filterValue(fakeSlice({ filters }), { density: compact })} />);
         expect([...container.querySelectorAll("[data-slice-clause]")].map((c) => drawn(removeOf(c)!))).toEqual([["", 1], ["", 1]]);
         expect(loneGlyphs(container)).toEqual([]);
     });
@@ -1822,7 +1846,7 @@ describe("every remove a slice draws is Font Awesome's xmark, never a written ×
         const offsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
         Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get() { return 100; } });
         try {
-            ui(<EastChakraSliceFilter value={{ slice: fakeSlice({ filters }), unit: none, density: compact, editOpen: none } as never} />);
+            ui(<EastChakraSliceFilter value={filterValue(fakeSlice({ filters }), { density: compact })} />);
             await userEvent.setup().click(screen.getByText("+2 more"));
             const dialog = await screen.findByRole("dialog");
             expect(within(dialog).getAllByRole("button", { name: "Remove filter" }).map(drawn)).toEqual([["", 1], ["", 1]]);
@@ -1835,18 +1859,18 @@ describe("every remove a slice draws is Font Awesome's xmark, never a written ×
 
     test("the breakdown's chip, and the active dimension's clear while focused", () => {
         const split = () => fakeSlice({ breakdown: some({ fieldId: "region", limit: none }) });
-        const first = ui(<EastChakraSliceBreakdown value={{ slice: split(), density: compact } as never} />);
+        const first = ui(<EastChakraSliceBreakdown value={breakdownValue(split(), { density: compact })} />);
         expect(drawn(removeOf(screen.getByRole("button", { name: "Split by Region" }))!)).toEqual(["", 1]);
         expect(loneGlyphs(first.container)).toEqual([]);
         first.unmount();
-        const focused = ui(<EastChakraSliceBreakdown value={{ slice: split(), density: some(variant("focused", null)) } as never} />);
+        const focused = ui(<EastChakraSliceBreakdown value={breakdownValue(split(), { density: some(variant("focused", null)) })} />);
         expect(drawn(screen.getByRole("button", { name: "Clear breakdown" }))).toEqual(["", 1]);
         expect(loneGlyphs(focused.container)).toEqual([]);
     });
 
     test("a clause in the cohort's editor", async () => {
-        const slice = fakeSlice({ cohorts: [{ id: "eu", name: "EU", filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }] });
-        await uiOpen(<EastChakraSliceCohort value={{ slice, createdBy: none, lastEdited: none, reevaluateEvery: none, density: none, editOpen: some(true) } as never} />);
+        const slice = fakeSlice({ cohorts: [{ id: "eu", name: "EU", group: none, filters: [variant("string", { fieldId: "region", op: variant("eq", "EU") })] }] });
+        await uiOpen(<EastChakraSliceCohort value={cohortValue(slice, { editOpen: some(true) })} />);
         expect(screen.getAllByRole("button", { name: "Remove clause" }).map(drawn)).toEqual([["", 1]]);
         expect(loneGlyphs(document.body)).toEqual([]);
     });
@@ -1855,7 +1879,7 @@ describe("every remove a slice draws is Font Awesome's xmark, never a written ×
 describe("the focused search's combobox draws Font Awesome's icons, never Chakra's own (#1263)", () => {
     test("its trigger is Font Awesome's chevron-down, named as before, and each match's check Font Awesome's", () => {
         const matches = () => [{ id: "SKU-1", label: "Oak board", meta: none }, { id: "SKU-2", label: "Ash board", meta: none }];
-        ui(<EastChakraSliceSearch value={{ slice: fakeSlice({}, { matches }), recent: [], density: some(variant("focused", null)) } as never} />);
+        ui(<EastChakraSliceSearch value={searchValue(fakeSlice({}, { matches }), { density: some(variant("focused", null)) })} />);
         expect(markOf(screen.getByRole("button", { name: "Toggle suggestions" }))).toBe("fas chevron-down");
         expect([...document.querySelectorAll('[data-scope="combobox"][data-part="item-indicator"]')].map(markOf)).toEqual(["fas check", "fas check"]);
         expect(foreignIcons(document.body)).toEqual([]);
