@@ -277,6 +277,38 @@ const tabs = useTabs({ defaultValue: 'stdout' });
 | `onMatchesChange` | told `{ current, count }` whenever either changes |
 | `controlsRef` | given a `LogViewerControls` — `nextMatch()`, `previousMatch()` and `copy()` — while the view is mounted |
 
+### EastChakraPlan
+
+The Plan's renderer, for a React host that builds the Plan's value itself: a
+pipeline's last run drawn along time, say. In a parent with a height it fills
+it, and its rows scroll inside.
+
+```tsx
+import { EastChakraPlan, type PlanColumn, type PlanRootValue } from '@elaraai/e3-ui-components';
+
+const columns: readonly PlanColumn[] = [
+    { key: 'state', title: 'State', width: 110, cell: (row) => <StateOf task={row.gutter.label} /> },
+    { key: 'time', title: 'Time', width: 76, align: 'end', cell: (row) => timeOf(row.gutter.label) },
+];
+
+<EastChakraPlan value={run} storageKey="last-run" links="always" columns={columns}
+    caption="Task" tickText={(minutes) => `${minutes} min`} />
+```
+
+These props are the React component's alone. The Plan's payload carries none
+of them, so a `<Plan>` authored in East cannot set one, and draws as it does
+without them:
+
+| Prop | Meaning |
+|------|---------|
+| `links` | `'focused'`, the default, draws the links of the row whose links control is pressed, its other rows folded away; `'always'` draws every link between the rows shown, with no control and nothing folded, and lights the selected row's. A link with both ends out of view is not drawn |
+| `columns` | columns between the rows' names and their plots: each a `key`, a `title` in the ruler, a `width` in px, the side it stands at (`align`) and what it draws for a row (`cell`). The gutter is as much wider as they are; dragging it still sizes the names. The narrow layout's cards draw none |
+| `caption` | the ruler's caption over the names, for the active grain's name |
+| `tickText` | what an instant of the axis is said as, from its number on the axis, for the axis's own format |
+
+Keep `columns` and `tickText` while they hold (`useMemo`, or a module's
+constant): a new one draws every row again.
+
 ### StatusDisplay
 
 Status feedback component with error, warning, info, and loading variants.

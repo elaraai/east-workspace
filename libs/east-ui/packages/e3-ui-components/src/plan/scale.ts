@@ -172,3 +172,23 @@ export function planScale(spec: PlanScaleSpec): PlanScale | undefined {
             : ordinalDomain(spec);
     return dom !== undefined ? bucketScale(dom, PERIODS) : undefined;
 }
+
+/**
+ * A scale whose ruler, readouts and words say each instant in a host's own
+ * text: every place, bucket and period stays the scale's.
+ *
+ * @param scale - The scale
+ * @param text - What an instant is said as, given its number on the axis's domain (epoch ms, the value, the ordinal's index)
+ * @returns The scale, its buckets labelled so
+ */
+export function withTickText(scale: PlanScale, text: (at: number) => string): PlanScale {
+    return {
+        ...scale,
+        buckets: scale.buckets.map((bucket) => ({ ...bucket, label: text(scale.toNumber(bucket.start)) })),
+        bucketText: (bucket) => text(scale.toNumber(bucket.start)),
+        instantText: (at) => {
+            const n = scale.toNumber(at);
+            return Number.isFinite(n) ? text(n) : scale.instantText(at);
+        },
+    };
+}

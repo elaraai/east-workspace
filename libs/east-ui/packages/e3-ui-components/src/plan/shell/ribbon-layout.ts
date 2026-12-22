@@ -309,6 +309,12 @@ export interface RibbonLayoutInput {
     words: PlanWords;
     /** A links focus's lane plan ({@link planFocusLanes}), whose rules the body opened into bands; left out, none. */
     lanes?: RibbonLanes | undefined;
+    /**
+     * Whether a link passing through the view, one end above it and the other below, is not drawn: where every link of
+     * the canvas draws, one that joins no row in view says nothing of those it crosses. Left out, it draws, as a links
+     * focus's does: its family is what the view is of.
+     */
+    skipsPassing?: boolean | undefined;
 }
 
 /** One endpoint, and the slot its off-window run lands in. */
@@ -624,6 +630,7 @@ export function layoutRibbons(input: RibbonLayoutInput): { ribbons: LaidRibbon[]
         if (from === undefined || to === undefined) continue;
         // Both ends past the same edge: nothing of it is in view.
         if (from.end.off !== undefined && from.end.off === to.end.off) continue;
+        if (input.skipsPassing === true && from.end.off !== undefined && to.end.off !== undefined) continue;
         if (from.edgeSlot !== undefined) edgeSlots.push(from.edgeSlot);
         if (to.edgeSlot !== undefined) edgeSlots.push(to.edgeSlot);
         kept.push({
