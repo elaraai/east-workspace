@@ -42,6 +42,14 @@
  * channel (mutations serialize server-side under compare-and-swap). Mutation
  * signatures are validated against the deployed record's describe output.
  *
+ * A composite record's handle declares its sources, and which of them loads
+ * write. A redeploy may declare them anew under a page that stays open: the
+ * page's output is evaluated again there, and binds the record with the new
+ * declaration. The declaration bound last is the page's
+ * ({@link RecordRuntime.buildHandle}), held to the deployed record's own: where
+ * the two differ, the page's is the older, and it says so
+ * ({@link RecordRuntime.sourceDriftOf}).
+ *
  * @packageDocumentation
  */
 
@@ -195,9 +203,16 @@ const sourcesArrayEqual = equalFor(sourcesArrayType);
 const printSources = printFor(sourcesArrayType);
 const EMPTY_SOURCES: readonly RecordBindingSource[] = Object.freeze([]);
 
-/** Normalizes a bare record name, `.records.<name>[@index]`, or `<name>#<entryKey>` to its bare record name. */
+/**
+ * The bare name of the record an editing source names: `orders`, whatever form names it — the name itself, a path to
+ * it (`.records.orders`, or `records.orders`, as a paged source's id has it), an index of it (`…@by_status`), or one of
+ * its entries (`orders#…`).
+ *
+ * @param raw - The source's name for the record
+ * @returns The record's name
+ */
 export function normalizeRecordName(raw: string): string {
-    let name = raw.startsWith(".records.") ? raw.slice(".records.".length) : raw;
+    let name = raw.replace(/^\.?records\./, "");
     const at = name.indexOf("@");
     if (at >= 0) name = name.slice(0, at);
     const hash = name.indexOf("#");
@@ -673,7 +688,8 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
             const api = this.api;
             if (!api) return Promise.reject(new Error("Record.bind: no RecordApi installed"));
             const pending = api.describe(workspace, record).then((sig) => {
-                if (this.api === api && this.workspace === workspace) {
+                // Only the last describe asked says what is deployed: one asked before a redeploy may answer after it.
+                if (this.api === api && this.workspace === workspace && this.signatureCache.get(sigKey) === pending) {
                     const prevSig = this.deployedSignatures.get(sigKey);
                     const prevExt = (prevSig !== undefined && Array.isArray(prevSig.sources) ? prevSig.sources : [])
                         .filter((s) => s.external).map((s) => s.name).sort(compareString);
@@ -1094,6 +1110,17 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      * is a thin IR-bearing `East.function` over {@link buildPrimitives}, capturing
      * only the record name (+ per-mutation name), so the handle is ordinary
      * serializable East data (issue #106).
+     *
+     * A declaration of the record's sources that differs from the one bound
+     * before takes its place (east-workspace#2063): the page's output was
+     * written again after a redeploy, and the page binds the record as it is
+     * declared now. The deployed record is described again, and the page's
+     * sources held to it.
+     *
+     * @param handleType - The instantiated handle's type
+     * @param name - The record's name
+     * @param rawSources - Its sources as the page declares them; none for a record of one source
+     * @returns The handle: the same object while the name, the sources and the type are the same
      */
     buildHandle(
         handleType: EastTypeValue,
@@ -1102,11 +1129,15 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     ): Record<string, unknown> {
         const sources = freezeSources(rawSources);
         const existingBound = this.boundSources.get(name);
-        if (existingBound !== undefined && !sourcesArrayEqual(existingBound as RecordBindingSource[], sources as RecordBindingSource[])) {
-            throw new Error(`Record.bind: conflicting source declarations for record "${name}"`);
-        }
         const firstBind = existingBound === undefined;
         this.boundSources.set(name, sources);
+        if (existingBound !== undefined && !sourcesArrayEqual(existingBound as RecordBindingSource[], sources as RecordBindingSource[])
+            && this.workspace !== null && this.api !== null) {
+            // What the last describe said may be of the package before: asked again, its answer tells the record's readers
+            // where the deployed sources, or whether the page's differ from them, moved.
+            this.signatureCache.delete(`${this.workspace}:${name}`);
+            void this.signature(this.workspace, name).catch(() => undefined);
+        }
         if (firstBind && this.workspace !== null && this.api !== null) {
             if (this.deploymentVersion === null) {
                 void this.checkDeploymentChange();
