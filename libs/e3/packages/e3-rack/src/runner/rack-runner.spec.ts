@@ -1159,6 +1159,8 @@ it('re-leases a task or call refused pre-admission with transient occupancy no-r
   const gpuFirst = await gpuAgent.claim(); assert(gpuFirst);
   const busyInp = [await datasetWrite(g.storage, g.repo, 'busy-gpu', StringType)];
   const busyRun = gpuRack.runner.execute(g.storage, pyTask, busyInp, { taskName: 'length' });
+  // Queued before gpuFirst is refused, so it is the older of the two leases and the next poll is granted it, never gpuRun's again
+  await until(async () => (await g.client.status()).capacity.queued === 1n);
   // Refuse gpuFirst with bare `{ marks: {} }` (no zero counters), then immediately claim busyRun so GPU is 0 free while gpuRun retries
   await gpuAgent.complete(gpuFirst, {
     taskName: 'length', status: 'failed', state: 'error',
