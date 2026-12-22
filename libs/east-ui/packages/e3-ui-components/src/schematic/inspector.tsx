@@ -1066,7 +1066,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
         const recorded = commit(edits, "move", m.inspectorStep({ edit: "edit", name }));
         if (recorded === false) refuse();
         return recorded === true || recorded === false ? undefined : recorded;
-    }, [link, kinds, words, commit, m, name, refuse, veto, say]);
+    }, [link, kinds, keyOf, words, commit, m, name, refuse, veto, say]);
     const actions = !own.writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
             remove({ items: new Set(), link: { key: link.key, leg: null } }, m.inspectorStep({ edit: "delete", name }));
