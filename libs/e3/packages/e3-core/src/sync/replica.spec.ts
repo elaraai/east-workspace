@@ -14,7 +14,7 @@ import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { DictType, East, IntegerType, SortedMap, StringType, compareFor, encodeBeast2For, variant } from '@elaraai/east';
+import { ArrayType, DictType, East, IntegerType, SortedMap, StringType, StructType, compareFor, encodeBeast2For, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { decodeCollectionManifest, encodeCollectionManifest, type SyncDescription, type SyncSelection } from '@elaraai/e3-types';
 import { dataflowGetGraph, dataflowResolveInputHashes } from '../dataflow.js';
@@ -24,11 +24,15 @@ import { LocalTaskRunner } from '../execution/LocalTaskRunner.js';
 import { inputsHash } from '../executions.js';
 import { gcObjectReaders, markReachable } from '../gc-graph.js';
 import { packageImport } from '../package-files.js';
+import {
+  LOAD_PENDING_SLOT, encodeFeedSlot, loadAsOfSlot, loadCommitSlot, loadExecutionSlot, loadFeedSlot, loadIdSlot, loadSourceSlot,
+} from '../record-load-slots.js';
 import { recordMutate } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/LocalBackend.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '../test-helpers.js';
 import { workspaceSetDataset } from '../trees.js';
+import { uuidv7 } from '../uuid.js';
 import { readStateOrThrow, workspaceCreate, workspaceDeploy } from '../workspaces.js';
 import { syncDescribe } from './describe.js';
 import { originObjects, replicaCreate, withReadThrough, type OriginObjects } from './replica.js';
@@ -284,6 +288,131 @@ describe('a replica of a selection', { concurrency: false }, () => {
     await sameResults(t, storage, origin, replica, ['right', 'join']);
   });
 
+  describe('counts what a composite record was loaded from as what a task was made from', () => {
+    const Line = StructType({ id: StringType, qty: IntegerType });
+    const Book = ArrayType(Line);
+    const OrderRow = StructType({ qty: IntegerType });
+    const book = [variant('field', 'inputs'), variant('field', 'book')];
+    const lines = (...ids: string[]) => ids.map((id) => ({ id, qty: 1n }));
+
+    /**
+     * `book`, read through a task (`copy`) and through a composite record
+     * (`orders`), a record loaded from what a task makes of `orders`
+     * (`ledger`), and tasks that read each beside `book`, or beside `other`,
+     * a task's output made from it.
+     */
+    async function origins(t: TestContext): Promise<{ storage: StorageBackend; origin: string }> {
+      const { storage, origin, dir } = repositories(t);
+      const input = e3.input('book', Book, variant('value', lines('a')));
+      const copy = e3.task('copy', [input], East.function([Book], Book, (_$, b) => b));
+      const other = e3.task('other', [input], East.function([Book], IntegerType, (_$, b) => b.size()));
+      const orders = e3.recordComposite('orders', OrderRow, {
+        sources: (source) => ({
+          erp: source.loadDiff(StringType, input, ($, rows, emit) => {
+            $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty })); });
+          }),
+          own: source.mutations(StringType),
+        }),
+        initial: { own: new Map() },
+      });
+      const ofOrders = e3.task('of_orders', [orders], East.function([orders.type], Book, ($, rows) => [{ id: 'all', qty: rows.size() }]));
+      const ledger = e3.recordComposite('ledger', OrderRow, {
+        sources: (source) => ({
+          totals: source.loadDiff(StringType, ofOrders, ($, rows, emit) => {
+            $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty })); });
+          }),
+          own: source.mutations(StringType),
+        }),
+        initial: { own: new Map() },
+      });
+      const beside = <T extends typeof Book | typeof orders.type | typeof ledger.type>(type: T) =>
+        East.function([type, Book], IntegerType, (_$, _x, b) => b.size());
+      const joined = East.function([Book, IntegerType], IntegerType, (_$, x, n) => x.size().add(n));
+      await deploy(storage, origin, dir, 'books', e3.package('books', '1.0.0', input, copy, other, orders, ofOrders, ledger,
+        e3.task('task_beside', [copy.output, input], beside(Book)),
+        e3.task('record_beside', [orders, input], beside(orders.type)),
+        e3.task('chained_beside', [ledger, input], beside(ledger.type)),
+        e3.task('task_joined', [copy.output, other.output], joined),
+        e3.task('record_joined', [ofOrders.output, other.output], joined),
+        e3.task('record_alone', [orders], East.function([orders.type], IntegerType, (_$, rows) => rows.size()))));
+      assert.equal((await dataflowExecute(storage, origin, 'ws')).success, true);
+      return { storage, origin };
+    }
+
+    const refusal = (name: string) => (err: unknown): boolean => err instanceof SyncSelectionError
+      && err.message.endsWith(`'${name}' would read values made from two values of '.inputs.book': the origin makes the older again first`);
+
+    it('describes each once the origin has run, a record by its head commit alone', async (t) => {
+      const { storage, origin } = await origins(t);
+      for (const name of ['task_beside', 'record_beside', 'chained_beside', 'task_joined', 'record_joined', 'record_alone']) {
+        await syncDescribe(storage, origin, 'ws', tasks(name));
+      }
+      const held = await storage.datasets.read(origin, 'ws', 'records/orders');
+      assert.ok(held?.type === 'value');
+      const edge = (await syncDescribe(storage, origin, 'ws', tasks('record_beside'))).datasets.get('records/orders');
+      assert.ok(edge?.type === 'value');
+      assert.deepEqual([...edge.value.versions], [['.records.orders', held.value.versions.get('.records.orders')]]);
+    });
+
+    it('refuses the same mix of one input\'s values through a task and through a record, in the same words', async (t) => {
+      const { storage, origin } = await origins(t);
+      await workspaceSetDataset(storage, origin, 'ws', book, lines('a', 'b'), Book);
+      for (const name of ['task_beside', 'record_beside', 'chained_beside']) {
+        await assert.rejects(syncDescribe(storage, origin, 'ws', tasks(name)), refusal(name), name);
+      }
+      // What reads the older alone mixes nothing
+      await syncDescribe(storage, origin, 'ws', tasks('record_alone'));
+      await syncDescribe(storage, origin, 'ws', tasks('task_joined'));
+      await syncDescribe(storage, origin, 'ws', tasks('record_joined'));
+
+      // `other` made again from the new book, what reads `copy` and `orders` not
+      assert.equal((await dataflowExecute(storage, origin, 'ws', { filter: 'other' })).success, true);
+      for (const name of ['task_joined', 'record_joined']) {
+        await assert.rejects(syncDescribe(storage, origin, 'ws', tasks(name)), refusal(name), name);
+      }
+
+      assert.equal((await dataflowExecute(storage, origin, 'ws')).success, true);
+      for (const name of ['task_beside', 'record_beside', 'chained_beside', 'task_joined', 'record_joined']) {
+        await syncDescribe(storage, origin, 'ws', tasks(name));
+      }
+    });
+
+    it('refuses a value made from a commit its record has since been loaded past', async (t) => {
+      const { storage, origin } = await origins(t);
+      await workspaceSetDataset(storage, origin, 'ws', book, lines('a', 'b'), Book);
+      // `orders` loaded again and `other` made again from the new book;
+      // `of_orders` is still the first load's
+      assert.equal((await dataflowExecute(storage, origin, 'ws', { filter: 'record_beside' })).success, true);
+      assert.equal((await dataflowExecute(storage, origin, 'ws', { filter: 'other' })).success, true);
+      await syncDescribe(storage, origin, 'ws', tasks('record_beside'));
+      await assert.rejects(syncDescribe(storage, origin, 'ws', tasks('record_joined')), refusal('record_joined'));
+    });
+
+    it('refuses a record one of whose sources was loaded from an older value than another was', async (t) => {
+      const { storage, origin, dir } = repositories(t);
+      const input = e3.input('book', Book, variant('value', lines('a')));
+      const orders = e3.recordComposite('orders', OrderRow, {
+        sources: (source) => ({
+          erp: source.loadDiff(StringType, input, ($, rows, emit) => {
+            $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty })); });
+          }),
+          // Takes one line, and fails given more
+          first: source.loadDiff(StringType, input, ($, rows, emit) => {
+            $.if(rows.size().greater(1n), ($) => { $.error('one line at most'); });
+            $.for(rows, ($, row) => { $(emit(row.id, { qty: row.qty })); });
+          }),
+        }),
+      });
+      await deploy(storage, origin, dir, 'books', e3.package('books', '1.0.0', input, orders,
+        e3.task('record_alone', [orders], East.function([orders.type], IntegerType, (_$, rows) => rows.size()))));
+      assert.equal((await dataflowExecute(storage, origin, 'ws')).success, true);
+      await syncDescribe(storage, origin, 'ws', tasks('record_alone'));
+      await workspaceSetDataset(storage, origin, 'ws', book, lines('a', 'b'), Book);
+      assert.equal((await dataflowExecute(storage, origin, 'ws')).success, false, '`first` could not load the new book');
+      await assert.rejects(syncDescribe(storage, origin, 'ws', tasks('record_alone')), refusal('record_alone'));
+    });
+  });
+
   it('takes an object too large to hold whole as a stream, and runs to the origin\'s result', async (t) => {
     const { storage, origin, replica, dir } = repositories(t);
     const big = e3.input('big', StringType);
@@ -426,7 +555,7 @@ describe('a replica of a selection', { concurrency: false }, () => {
       assert.ok(asked.asked.includes(below), 'an origin that gives it makes the replica, having read it');
     });
 
-    it('accepts allowlisted $ record slots ($schema, $idem, $load.<src>.commit) and refuses unknown $ slots', async (t) => {
+    it('accepts allowlisted $ record slots, a load source\'s every slot among them, and refuses unknown $ slots', async (t) => {
       const { storage, origin, replica, description } = await described(t);
       const [path, ref] = [...description.datasets].find(([, each]) => each.type === 'value')!;
       assert.ok(ref.type === 'value');
@@ -442,23 +571,27 @@ describe('a replica of a selection', { concurrency: false }, () => {
         /\$unknown_slot|version vector|SHA-256/i,
       );
 
-      // Invalid $load.<src>.commit non-hash must be rejected
-      const badLoadHash = new Map(description.datasets).set(path, variant('value', {
-        hash: ref.value.hash,
-        versions: new Map([['$load.erp.commit', 'not-a-hash']]),
-      }));
-      await assert.rejects(
-        replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoadHash }, objects),
-        /SHA-256/i,
-      );
+      // A load source's slot that holds a hash or a load's id holds one
+      for (const [slot, refused] of [
+        [loadSourceSlot('erp'), /SHA-256/i], [loadCommitSlot('erp'), /SHA-256/i], [loadIdSlot('erp'), /UUIDv7/], ['$load.erp.other', /unknown version-vector slot/],
+      ] as const) {
+        const badLoad = new Map(description.datasets).set(path, variant('value', { hash: ref.value.hash, versions: new Map([[slot, 'neither']]) }));
+        await assert.rejects(replicaCreate(storage, replica, 'ws-bad-load', { ...description, datasets: badLoad }, objects), refused, slot);
+      }
 
-      // Allowlisted $schema, $idem, and valid $load.erp.commit are accepted
+      // Allowlisted $schema, $idem, and each slot of a load source are accepted
       const goodDatasets = new Map(description.datasets).set(path, variant('value', {
         hash: ref.value.hash,
         versions: new Map([
           ['$schema', 'm1,m2'],
           ['$idem', `abcd=${'a'.repeat(64)}`],
-          ['$load.erp.commit', 'b'.repeat(64)],
+          [LOAD_PENDING_SLOT, 'erp'],
+          [loadSourceSlot('erp'), 'c'.repeat(64)],
+          [loadCommitSlot('erp'), 'b'.repeat(64)],
+          [loadFeedSlot('erp'), encodeFeedSlot(new Map([['.inputs.book', 'd'.repeat(64)]]))],
+          [loadAsOfSlot('erp'), '2026-06-01T00:00:00.000Z'],
+          [loadExecutionSlot('erp'), uuidv7()],
+          [loadIdSlot('erp'), uuidv7()],
         ]),
       }));
       await replicaCreate(storage, replica, 'ws-good', { ...description, datasets: goodDatasets }, objects);
