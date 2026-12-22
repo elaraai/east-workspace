@@ -24,15 +24,20 @@
  */
 
 import {
-  StringType, compareFor, diffTypeValues, encodeBeast2For, equalFor, isTypeValueStructurallyEqual, none, printTypeValueSummary, renderTypeDiff, some, variant,
+  OptionType, StringType, compareFor, decodeEastIR, diffTypeValues, encodeBeast2For, equalFor, isSameProgram, isTypeValueStructurallyEqual, none,
+  printTypeValueSummary, renderTypeDiff, some, variant,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
-  COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, RecordSourceObjectType, TASK_OBJECT_KIND, TaskObjectType, decodeMigrationObject, decodeRecordObject,
-  type MigrationObject, type PackageObject, type RecordPlan, type RecordSourceObject, type SchemaPolicy, type TaskOutputKind,
+  COMPOSITE_SOURCE_NAME, MAX_COMPOSITE_SOURCES, RunnerType, TASK_OBJECT_KIND, TaskObjectType, TaskPartitionType, decodeMigrationObject,
+  decodeRecordObject,
+  type MigrationObject, type PackageObject, type RecordObject, type RecordPlan, type RecordSourceLoad, type RecordSourceObject, type SchemaPolicy,
+  type TaskOutputKind,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
+import { loadSourceMode } from './record-load.js';
+import { importedLoadSlots, type DeployedLoads } from './record-load-slots.js';
 import {
   appliedMigrations, namedSteps, readRecordState, recordLeafType, writeRecordState, type DeployRecordCommit, type RecordRef,
 } from './records.js';
@@ -41,7 +46,8 @@ import type { TaskRunner } from './execution/interfaces.js';
 
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
 const compareString = compareFor(StringType);
-const sameSourceObject = equalFor(RecordSourceObjectType);
+const samePartition = equalFor(OptionType(TaskPartitionType));
+const sameRunner = equalFor(RunnerType);
 
 /** A workspace's deployment, as a deploy over it finds it. */
 export interface PriorDeployment {
@@ -91,11 +97,51 @@ export interface RecordDeployment {
   /** Declared sources for a composite record (`name -> RecordSourceObject`);
    *  absent for plain single-source records. */
   sources?: ReadonlyMap<string, RecordSourceObject>;
-  /** External load sources whose definition changed or was newly added on keep/migrate
-   *  and must be marked in `$pending` so dataflow re-runs the updated transform. */
-  pendingLoadSources?: readonly string[];
-  /** Sources removed by a migration whose `$load.<src>*` ref slots must be cleared. */
-  removedLoadSources?: readonly string[];
+  /** What the deploy does to the load slots of a composite record it keeps or
+   *  migrates. */
+  loads?: DeployedLoads;
+  /** The loads whose code the deploy changes, and when each takes it. */
+  loadPlans?: readonly RecordLoadPlan[];
+  /** The load slots the package's initial value brings
+   *  ({@link importedLoadSlots}), for a record minted or reset. */
+  imported?: Readonly<Record<string, string>>;
+}
+
+/**
+ * A load whose code a deploy changes, and when its source takes the new code.
+ */
+export interface RecordLoadPlan {
+  /** The record's ref path, such as `records/orders`. */
+  readonly record: string;
+  /** The source's name. */
+  readonly source: string;
+  /**
+   * - `next-run`: a fed `source.loadDiff`, whose rows are what its code makes
+   *   of its last delivery, so the next run gives it that delivery again;
+   * - `next-delivery`: a `source.load`, which may add each delivery to its rows
+   *   and is given none twice, and a manual load, which is given what it is
+   *   sent.
+   */
+  readonly takes: 'next-run' | 'next-delivery';
+}
+
+/**
+ * What a deploy says of a load whose code it changes, as a line for whoever
+ * deployed.
+ *
+ * @param plan - The load, and when it takes its new code
+ * @returns The line
+ *
+ * @example
+ * ```ts
+ * recordLoadPlanLine({ record: 'records/orders', source: 'erp', takes: 'next-delivery' });
+ * // "change load records/orders.erp: its new code takes effect with its next delivery, …"
+ * ```
+ */
+export function recordLoadPlanLine({ record, source, takes }: RecordLoadPlan): string {
+  return `change load ${record}.${source}: its new code takes effect ${takes === 'next-run'
+    ? 'at the next run, which loads its last delivery again'
+    : 'with its next delivery, and the rows it holds stay as they are'}`;
 }
 
 /** A type as a refusal names it: its head, and its members by name. */
@@ -186,7 +232,7 @@ export async function planRecordDeployments(
     // package, and holds no state until its first is committed from outside
     const deployment = {
       path,
-      ...(initial?.type === 'value' && { initial: initial.value.hash }),
+      ...(initial?.type === 'value' && { initial: initial.value.hash, imported: importedLoadSlots(initial.value.versions) }),
       chain,
       steps: [],
       indexes: [...recordObject.indexes.keys()],
@@ -194,28 +240,6 @@ export async function planRecordDeployments(
     };
 
     let held = prior?.records.get(path);
-    const loadSourceDiff = (
-      heldRecord: HeldRecord,
-    ): { pendingLoadSources?: readonly string[]; removedLoadSources?: readonly string[] } => {
-      const pendingLoadSources: string[] = [];
-      for (const [srcName, srcObj] of recordObject.sources) {
-        if (srcObj.kind.type !== 'load') continue;
-        const prevObj = heldRecord.sourceObjects?.get(srcName);
-        if (prevObj !== undefined && !sameSourceObject(prevObj, srcObj)) {
-          pendingLoadSources.push(srcName);
-        } else if (prevObj === undefined && heldRecord.sourceObjects !== undefined) {
-          pendingLoadSources.push(srcName);
-        }
-      }
-      const removedLoadSources: string[] = [];
-      for (const prevName of heldRecord.sources ?? []) {
-        if (!recordObject.sources.has(prevName)) removedLoadSources.push(prevName);
-      }
-      return {
-        ...(pendingLoadSources.length > 0 && { pendingLoadSources: pendingLoadSources.sort(compareString) }),
-        ...(removedLoadSources.length > 0 && { removedLoadSources: removedLoadSources.sort(compareString) }),
-      };
-    };
     const fix = policy === 'reset' ? ''
       : initial?.type === 'value'
         ? ' Deploy with --schema=reset to reset it to the package\'s initial value.'
@@ -277,7 +301,7 @@ export async function planRecordDeployments(
         } else {
           deployments.push({
             ...deployment,
-            ...loadSourceDiff(held),
+            ...await deployedLoads(storage, repo, recordObject, held),
             prior: held.ref,
             plan: { record: path, action: variant('keep', { deploy: prior!.packageHash !== packageHash }) },
           });
@@ -325,7 +349,7 @@ export async function planRecordDeployments(
     } else {
       deployments.push({
         ...deployment,
-        ...loadSourceDiff(held),
+        ...await deployedLoads(storage, repo, recordObject, held),
         prior: held.ref,
         steps,
         plan: { record: path, action: variant('migrate', { steps: steps.map((step) => step.name) }) },
@@ -355,6 +379,75 @@ export async function planRecordDeployments(
 }
 
 /**
+ * What a deploy does to the load sources of a record it keeps or migrates, and
+ * the loads whose code it changes.
+ *
+ * @remarks
+ * A load's rows were made of its last delivery by the code the workspace had.
+ * A `source.loadDiff` whose code changed is given that delivery again, since
+ * its rows are its last delivery's. A `source.load` never is: each delivery may
+ * have added to its rows, so its new code takes effect with the next. Only
+ * code that does something else is a change ({@link sameLoad}).
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param record - The record, as the package declares it
+ * @param held - The record, as the workspace holds it
+ * @returns The two, or nothing for a record that was and is no composite
+ */
+async function deployedLoads(
+  storage: StorageBackend,
+  repo: string,
+  record: RecordObject,
+  held: HeldRecord,
+): Promise<Pick<RecordDeployment, 'loads' | 'loadPlans'>> {
+  const again: string[] = [];
+  const once: string[] = [];
+  const loadPlans: RecordLoadPlan[] = [];
+  const loads = new Set<string>();
+  for (const [source, { kind }] of [...record.sources].sort(([a], [b]) => compareString(a, b))) {
+    if (kind.type !== 'load') continue;
+    loads.add(source);
+    const replaces = await loadSourceMode(storage, repo, kind.value) === 'replace';
+    if (!replaces) once.push(source);
+    const before = held.sourceObjects?.get(source);
+    if (before?.kind.type !== 'load' || await sameLoad(storage, repo, before.kind.value, kind.value)) continue;
+    const reloads = replaces && kind.value.feed.type === 'some';
+    if (reloads) again.push(source);
+    loadPlans.push({ record: record.path, source, takes: reloads ? 'next-run' : 'next-delivery' });
+  }
+  const gone = [...held.sources ?? []].filter((source) => !loads.has(source)).sort(compareString);
+  return {
+    ...((loads.size > 0 || gone.length > 0) && { loads: { again, once, gone } }),
+    ...(loadPlans.length > 0 && { loadPlans }),
+  };
+}
+
+/**
+ * Whether two declarations of a load make the same rows of a delivery: the
+ * same body, over the same pieces of it, on the same runner.
+ *
+ * @remarks
+ * The body is compared as a program ({@link isSameProgram}), and not by its
+ * object's hash, which names the lines it was written on. The programs e3
+ * builds around it are its own to change, a release at a time, and do what
+ * the body says. The feed is no part of it: a load of another feed is given
+ * what that feed delivers.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param a - A load
+ * @param b - Another
+ * @returns Whether the two do the same
+ */
+async function sameLoad(storage: StorageBackend, repo: string, a: RecordSourceLoad, b: RecordSourceLoad): Promise<boolean> {
+  if (!samePartition(a.partition, b.partition) || !sameRunner(a.runner, b.runner)) return false;
+  if (a.bodyIr === b.bodyIr) return true;
+  const [bodyA, bodyB] = await Promise.all([a, b].map(async ({ bodyIr }) => decodeEastIR(await storage.objects.read(repo, bodyIr)).ir));
+  return isSameProgram(bodyA!, bodyB!);
+}
+
+/**
  * A record a deploy that stopped part way had migrated, as its state is: the
  * deployed package, which the workspace still names, declares it as it was.
  *
@@ -363,8 +456,8 @@ export async function planRecordDeployments(
  * @param held - The record, as the deployed package declares it
  * @param migration - The object hash of the last step the record has applied
  * @returns The record at the type the step leaves, with the sources its state
- *   holds. What changed of its load sources, the stopped deploy marked on the
- *   ref as it committed the steps.
+ *   holds. The loads whose code changed, the stopped deploy marked on the ref
+ *   as it committed the steps.
  */
 async function carriedRecord(storage: StorageBackend, repo: string, held: HeldRecord, migration: string): Promise<HeldRecord> {
   const { to } = decodeMigrationObject(await storage.objects.read(repo, migration));
@@ -568,16 +661,15 @@ export function recordDeployCommits(
   migrated: ReadonlyMap<string, ReadonlyArray<{ name: string; state: string }>>,
 ): DeployRecordCommit[] {
   const commits: DeployRecordCommit[] = [];
-  for (const { plan: { action }, path, initial, prior, chain, pendingLoadSources, removedLoadSources } of deployments) {
+  for (const { plan: { action }, path, initial, imported, prior, chain, loads } of deployments) {
     switch (action.type) {
-      case 'mint': commits.push({ kind: 'mint', path, state: initial!, applied: chain }); break;
+      case 'mint': commits.push({ kind: 'mint', path, state: initial!, applied: chain, ...(imported !== undefined && { imported }) }); break;
       case 'keep': commits.push({
         kind: 'keep',
         path,
         prior: prior!,
         deployed: action.value.deploy,
-        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
-        ...(removedLoadSources !== undefined && { removedLoadSources }),
+        ...(loads !== undefined && { loads }),
       }); break;
       case 'migrate': commits.push({
         kind: 'migrate',
@@ -585,10 +677,11 @@ export function recordDeployCommits(
         prior: prior!,
         steps: migrated.get(path)!,
         applied: chain,
-        ...(pendingLoadSources !== undefined && { pendingLoadSources }),
-        ...(removedLoadSources !== undefined && { removedLoadSources }),
+        ...(loads !== undefined && { loads }),
       }); break;
-      case 'reset': commits.push({ kind: 'reset', path, prior: prior!, state: initial!, applied: chain }); break;
+      case 'reset': commits.push({
+        kind: 'reset', path, prior: prior!, state: initial!, applied: chain, ...(imported !== undefined && { imported }),
+      }); break;
       // A record declared with no initial value goes back to unassigned
       case 'unassign': commits.push({ kind: 'unassign', path, prior: prior! }); break;
       case 'drop': case 'refused': case 'unassigned': break;

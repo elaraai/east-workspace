@@ -45,6 +45,7 @@ import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
 import { readRecordState, recordHistory, recordMutate } from './records.js';
+import { recordAdvanceLoadFeed, recordLoad, recordLoadOutcomeToState, recordLoadSubmit } from './record-load.js';
 import {
   LOAD_PENDING_SLOT,
   decodeFeedSlot,
@@ -54,11 +55,7 @@ import {
   loadFeedSlot,
   loadIdSlot,
   loadSourceSlot,
-  recordAdvanceLoadFeed,
-  recordLoad,
-  recordLoadOutcomeToState,
-  recordLoadSubmit,
-} from './record-load.js';
+} from './record-load-slots.js';
 import { executionFindCurrent } from './executions.js';
 import { repoGc } from './gc.js';
 import { InProcessRecordLoadDispatch } from './transfer/in-process-loads.js';

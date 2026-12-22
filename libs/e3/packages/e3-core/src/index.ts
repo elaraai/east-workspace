@@ -252,6 +252,7 @@ export {
 // records and inputs: the wire types' values, which its callbacks and its job
 // report alike
 export type { SchemaPolicy, InputPolicy, RecordPlan, RecordIndexPlan, InputPlan } from '@elaraai/e3-types';
+export { recordLoadPlanLine, type RecordLoadPlan } from './record-deploy.js';
 
 // Record mutations and history (the write half of the CQRS pair)
 export {
@@ -378,27 +379,17 @@ export {
   type SummaryMergeOutcome,
 } from './record-composite.js';
 
-// Composite record 3-stage external load engine and slot helpers
+// Composite record 3-stage external load engine
 export {
   recordLoad,
   recordAdvanceLoadFeed,
   loadSourceMode,
+  recordSourceMode,
   buildLoadStage1TaskObject,
   buildLoadDeltaTaskObject,
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
-  LOAD_PENDING_SLOT,
-  loadSourceSlot,
-  loadCommitSlot,
-  loadFeedSlot,
-  loadAsOfSlot,
-  loadExecutionSlot,
-  loadIdSlot,
   LOAD_ID_CLOCK_SKEW_MS,
-  encodeFeedSlot,
-  decodeFeedSlot,
-  pendingSourcesOf,
-  pendingWithout,
   SMALL_DELIVERY_MAX_ROWS,
   SMALL_DELIVERY_MAX_BYTES,
   DEFAULT_RECORD_LOAD_KEEP,
@@ -411,9 +402,32 @@ export {
   type RecordLoadSubmitOptions,
 } from './record-load.js';
 
+// What a composite record's ref says each of its load sources was last given,
+// and whether a run gives a source a delivery
+export {
+  LOAD_PENDING_SLOT,
+  loadSourceSlot,
+  loadCommitSlot,
+  loadFeedSlot,
+  loadAsOfSlot,
+  loadExecutionSlot,
+  loadIdSlot,
+  encodeFeedSlot,
+  decodeFeedSlot,
+  pendingSourcesOf,
+  pendingWithout,
+  loadSlotOf,
+  feedDelivery,
+  deliveryLoaded,
+  deliveryDue,
+  type LoadMode,
+  type LoadSlotField,
+} from './record-load-slots.js';
+
 // Composite records repository upgrade gate
 export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
 export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
+export { COMPOSITE_LOAD_DELIVERIES, compositeLoadDeliveries } from './upgrades/composite-load-deliveries.js';
 
 // Taking an existing file into a workspace as a dataset value (#765), a
 // delivery the store holds, or a value it holds as it is

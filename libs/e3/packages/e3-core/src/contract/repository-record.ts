@@ -14,13 +14,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ArrayType, IntegerType, OptionType, SortedMap, StringType, StructType, decodeBeast2For, encodeBeast2For, equalFor, isTypeValueEqual, none, printFor, readBeast2Type, some, toEastTypeValue,
+  ArrayType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType, decodeBeast2For, encodeBeast2For, equalFor, isTypeValueEqual, none, printFor, readBeast2Type, some, toEastTypeValue,
   variant, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  DataflowExecutionStateType, DataflowGraphType, E3_RELEASE, ExecutionEventType, ExecutionStatusType, FunctionCallJobType, RepositoryUpgradeProgressType,
-  WorkspaceRecordType, dataflowForce, decodeExecutionStatus, decodeFunctionCallJob,
+  DataflowExecutionStateType, DataflowGraphType, DatasetRefType, E3_RELEASE, ExecutionEventType, ExecutionStatusType, FunctionCallJobType,
+  RecordStateType, RepositoryUpgradeProgressType, WorkspaceRecordType, dataflowForce, decodeExecutionStatus, decodeFunctionCallJob,
   type DataflowExecutionState, type DataflowForce, type ExecutionEvent, type ExecutionStatus, type FunctionCallJob,
   type RepositoryUpgradeProgress, type StopReason,
 } from '@elaraai/e3-types';
@@ -29,8 +29,10 @@ import { ExecutionCorruptError, RepoLayoutError, RepositoryUpgradePendingError }
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
 import { packageImport } from '../package-files.js';
 import { recordHistory, recordSystemCommit } from '../records.js';
+import { LOAD_PENDING_SLOT, loadExecutionSlot, loadSourceSlot } from '../record-load-slots.js';
 import { REPOSITORY_UPGRADES, repositoryOpen, repositoryUpgradeStep } from '../repository-record.js';
 import { withRunningWork } from '../running-work.js';
+import { COMPOSITE_LOAD_DELIVERIES, compositeLoadDeliveries } from '../upgrades/composite-load-deliveries.js';
 import { COMPOSITE_RECORDS_GATE } from '../upgrades/composite-records-gate.js';
 import { DATAFLOW_ALIGN_BARRIER, DataflowStateWithAlignBarrierType, dataflowAlignBarrier } from '../upgrades/dataflow-align-barrier.js';
 import { DATAFLOW_EVENTS_APART, dataflowEventsApart } from '../upgrades/dataflow-events-apart.js';
@@ -1446,6 +1448,84 @@ export function repositoryRecordTests(setup: BackendSetup): void {
       const opened = await repositoryOpen(storage, repo);
       assert.deepEqual(opened.upgrades, [...before.upgrades, { name: COMPOSITE_RECORDS_GATE, release: E3_RELEASE }]);
       assert.deepEqual(await repositoryOpen(storage, repo), opened, 'opening again is a no-op');
+    });
+
+    it('names each delivery an earlier release gave a load from a record by the record\'s rows, marks no source.load to be given one again, and leaves every other ref as it is', async (t) => {
+      const { storage, repo } = await setup(t);
+      const record = await repositoryOpen(storage, repo);
+      const before = { release: '1.0.144', upgrades: record.upgrades.filter(({ name }) => name !== COMPOSITE_LOAD_DELIVERIES) };
+      const dir = mkdtempSync(join(tmpdir(), 'e3-contract-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const Row = StructType({ qty: IntegerType });
+      const book = e3.record('book', DictType(StringType, Row), { initial: new Map([['a', { qty: 5n }]]) });
+      const orders = e3.recordComposite('orders', Row, {
+        sources: (source) => ({
+          adds: source.load(StringType, book, ($, rows, _current, emit) => { $.for(rows, ($, row, key) => { $(emit.set(key, row)); }); }),
+          replaces: source.loadDiff(StringType, book, ($, rows, emit) => { $.for(rows, ($, row, key) => { $(emit(key, row)); }); }),
+          own: source.mutations(StringType),
+        }),
+        initial: { own: new Map() },
+      });
+      const zip = join(dir, 'loads.zip');
+      await e3.export(e3.package('loads', '1.0.0', book, orders), zip);
+      await packageImport(storage, repo, zip);
+
+      // Each workspace as an earlier release left it: its loads given the
+      // state `book` held, which names its rows once the record has an index
+      const path = 'records/orders';
+      const read = async (workspace: string) => {
+        const ref = await storage.datasets.read(repo, workspace, path);
+        assert.ok(ref?.type === 'value');
+        return ref;
+      };
+      const leave = async (workspace: string, slots: [string, string][]) => {
+        await workspaceCreate(storage, repo, workspace);
+        await workspaceDeploy(storage, repo, workspace, 'loads', '1.0.0');
+        const { value } = await read(workspace);
+        const left = variant('value', { hash: value.hash, versions: new Map([...value.versions, ...slots]) });
+        await storage.datasets.write(repo, workspace, path, left);
+        return left;
+      };
+      const rows = 'b'.repeat(64);
+      const state = await storage.objects.write(repo, encodeBeast2For(RecordStateType)({ kind: '$record', primary: rows, indexes: new Map() }));
+      const swept = 'c'.repeat(64);
+      const earlier = await leave('earlier', [
+        [loadSourceSlot('adds'), state], [loadExecutionSlot('adds'), 'x'], [loadSourceSlot('replaces'), state], [LOAD_PENDING_SLOT, 'adds,replaces'],
+      ]);
+      const kept = [
+        ['current', await leave('current', [[loadSourceSlot('adds'), rows], [LOAD_PENDING_SLOT, 'replaces']])],
+        ['swept', await leave('swept', [[loadSourceSlot('adds'), swept]])],
+        ['unloaded', await leave('unloaded', [[LOAD_PENDING_SLOT, 'adds']])],
+      ] as const;
+      await workspaceCreate(storage, repo, 'empty');
+      await storage.refs.repositoryWrite(repo, before);
+
+      const writes: string[] = [];
+      const write = storage.datasets.write.bind(storage.datasets);
+      storage.datasets.write = (r, workspace, refPath, ref) => {
+        writes.push(`${workspace}/${refPath}`);
+        return write(r, workspace, refPath, ref);
+      };
+      try {
+        const opened = await repositoryOpen(storage, repo);
+        assert.deepEqual(opened.upgrades, [...before.upgrades, { name: COMPOSITE_LOAD_DELIVERIES, release: E3_RELEASE }]);
+        assert.deepEqual(writes, [`earlier/${path}`], 'the one ref in the earlier form is written, and no other');
+        const equal = equalFor(DatasetRefType);
+        const print = printFor(DatasetRefType);
+        const upgraded = await read('earlier');
+        assert.ok(equal(upgraded, variant('value', { hash: earlier.value.hash, versions: new Map([
+          ...earlier.value.versions, [loadSourceSlot('adds'), rows], [loadSourceSlot('replaces'), rows], [LOAD_PENDING_SLOT, 'replaces'],
+        ]) })), print(upgraded));
+        for (const [workspace, left] of kept) assert.ok(equal(await read(workspace), left), `${workspace} is left as it is`);
+
+        // Cut short by a crash, the step runs again whole, and writes nothing
+        // it carried.
+        writes.length = 0;
+        assert.equal(await compositeLoadDeliveries.apply(storage, repo, null, 0), null);
+        assert.deepEqual(writes, []);
+      } finally {
+        storage.datasets.write = write;
+      }
     });
   });
 }

@@ -50,7 +50,9 @@ import {
 import type { BatchResult, StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
-import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
+import {
+  planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment, type RecordLoadPlan,
+} from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
 import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { TASKS_LOCK, withRunningWork } from './running-work.js';
@@ -704,8 +706,8 @@ export interface WorkspaceDeployOptions {
   allowDropRecords?: boolean;
   /**
    * Say what the deploy would do, through {@link onRecordPlan},
-   * {@link onRecordIndex} and {@link onInputPlan}, and write nothing. A plan
-   * with refusals reports them rather than throwing.
+   * {@link onRecordLoad}, {@link onRecordIndex} and {@link onInputPlan}, and
+   * write nothing. A plan with refusals reports them rather than throwing.
    *
    * @defaultValue false
    */
@@ -723,6 +725,19 @@ export interface WorkspaceDeployOptions {
    * and a refusal is the part an operator acts on.
    */
   onRecordPlan?: (plan: RecordPlan) => void;
+  /**
+   * Called once per load source of a composite record whose code the deploy
+   * changes, with when the source takes its new code: a fed `source.loadDiff`
+   * at the next run, which gives it its last delivery again, and any other with
+   * its next delivery ({@link RecordLoadPlan}). Code that only moved in its
+   * file is no change.
+   *
+   * @remarks
+   * Called before the deploy writes anything, as {@link onRecordPlan} is: the
+   * rows a `source.load` holds stay as its earlier code made them, which
+   * whoever changed it to correct them needs to know.
+   */
+  onRecordLoad?: (plan: RecordLoadPlan) => void;
   /**
    * Called once per declared or dropped index of every record the deploy
    * touches, with what the deploy decided: `build`, `drop` or `keep`.
@@ -1030,7 +1045,10 @@ export async function workspaceDeployWith(
       const deployments = await planRecordDeployments(
         storage, repo, pkg, packageHash, prior, options.schema ?? 'migrate', options.allowDropRecords ?? false,
       );
-      for (const deployment of deployments) options.onRecordPlan?.(deployment.plan);
+      for (const { plan, loadPlans } of deployments) {
+        options.onRecordPlan?.(plan);
+        for (const load of loadPlans ?? []) options.onRecordLoad?.(load);
+      }
       // Each input someone set is read now, under the lock, before the
       // package's refs are written over the workspace's.
       const inputs = await planInputDeployments(

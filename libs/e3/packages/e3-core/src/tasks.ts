@@ -35,6 +35,7 @@ import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { hashMemo, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import { buildSummaryMergeTask } from './record-composite.js';
+import type { LoadMode } from './record-load-slots.js';
 import {
   resolveLoadDeltaTask,
   resolveLoadIndexTaskHash,
@@ -259,7 +260,7 @@ export interface WorkspaceLoadTask {
   readonly recordName: string;
   readonly sourceName: string;
   readonly load: RecordSourceLoad;
-  readonly stage1: { readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject };
+  readonly stage1: { readonly taskHash: string; readonly mode: LoadMode; readonly task: TaskObject };
   readonly delta: { readonly taskHash: string; readonly task: TaskObject } | null;
   readonly allTaskHashes: readonly string[];
 }

@@ -2728,3 +2728,25 @@ Each wire changed under this rule, with the kind it is.
   handler calls `Dialog.open` fails, the `dialog_open` platform function it
   calls being gone. A UI task's output is not stored state, so no repository
   upgrade step ships with it.
+- **A composite record's ref names a record feed's delivery by the record's
+  rows, and marks no `source.load` to be given a delivery again (#2053)** —
+  stored state, and no type changes. A composite record's ref holds, in its
+  version vector, what each fed source was last given (`$load.<source>`) and
+  the sources whose last delivery the next run gives them again (`$pending`).
+  Where the feed is a record that has had an index, `$load.<source>` named the
+  record's state, another object once the record gains an index though its rows
+  are the same; it names the rows, the state's `primary`. And a deploy marked
+  every load whose object changed in `$pending`, a `source.load` among them,
+  which may add each delivery to the rows it holds and so counted the last one
+  twice; only a `source.loadDiff` is marked. The release ships the repository
+  upgrade step `composite-load-deliveries` (e3-core
+  `upgrades/composite-load-deliveries.ts`): each `$load.<source>` that names a
+  record's state is written as that state's rows, and each `source.load` that
+  holds a delivery is taken out of `$pending`, whether its source is one read
+  from the workspace's deployed package. Without it the first run of this
+  release would find a delivery it had not given, and give it. A unit of the
+  step is a workspace, 16 at a time, and only a ref a slot of which changes is
+  written. A slot whose object gc has taken is left as it is, and so is the
+  mark of a workspace whose package this release does not read, which is
+  deployed again before it runs. An earlier release refuses a repository that
+  has had the step, naming this release.

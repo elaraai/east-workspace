@@ -43,11 +43,7 @@ import {
 import type { TaskRunner } from './execution/interfaces.js';
 import { computeHash } from './objects.js';
 import { packageObjectRead } from './packages.js';
-import {
-  loadExecutionSlot,
-  loadSourceSlot,
-  pendingSourcesOf,
-} from './record-load.js';
+import { deliveryLoaded, feedDelivery, loadExecutionSlot } from './record-load-slots.js';
 import { keptObject } from './records.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { resolvePackageLoadTask, taskObjectRead, type WorkspaceLoadTask } from './tasks.js';
@@ -515,8 +511,8 @@ export async function workspaceStatus(
       const load = node.load!;
       const feedPath = node.inputPaths[0]!;
       const feedPathStr = pathToString(feedPath);
-      const { refType: feedType, hash: feedHash } = refOf(refs, feedPath);
-      if (feedType === 'unassigned' || feedHash === null) {
+      const { refType: feedType, hash: feedHeld } = refOf(refs, feedPath);
+      if (feedType === 'unassigned' || feedHeld === null) {
         const producerTask = outputToTask.get(feedPathStr);
         const waitStatus: TaskStatus = producerTask !== undefined
           ? { type: 'waiting', reason: `Waiting for task '${producerTask}'` }
@@ -528,6 +524,7 @@ export async function workspaceStatus(
         return;
       }
 
+      const feedHash = await feedDelivery(storage, repo, feedPathStr, feedHeld);
       const recRef = refs.get(treePathToRefPath(node.outputPath));
       if (recRef === undefined || recRef.type !== 'value') {
         taskStatus.set(node.name, { type: 'waiting', reason: `Record '${pathToString(node.outputPath)}' is not set` });
@@ -571,9 +568,7 @@ export async function workspaceStatus(
         }
       }
 
-      const loadedHash = recRef.value.versions.get(loadSourceSlot(load.source));
-      const pendingSources = pendingSourcesOf(recRef.value.versions);
-      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !pendingSources.has(load.source)) {
+      if (deliveryLoaded(recRef.value.versions, load.source, feedHash)) {
         let peak: number | null = null;
         const recExecId = recRef.value.versions.get(loadExecutionSlot(load.source));
         const stateExec = stateTask?.execution;

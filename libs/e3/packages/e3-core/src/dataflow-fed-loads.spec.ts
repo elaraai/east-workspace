@@ -47,7 +47,7 @@ import { executionFindCurrent, executionReadLog, inputsHash } from './executions
 import { workspaceFindLoadTask, workspaceFindTask, workspaceGetTaskHash } from './tasks.js';
 import { workspaceStatus } from './workspaceStatus.js';
 import { syncDescribe } from './sync/describe.js';
-import { LOAD_PENDING_SLOT, encodeFeedSlot, loadCommitSlot, loadExecutionSlot, loadFeedSlot, loadSourceSlot } from './record-load.js';
+import { LOAD_PENDING_SLOT, encodeFeedSlot, loadCommitSlot, loadExecutionSlot, loadFeedSlot, loadSourceSlot } from './record-load-slots.js';
 import { recordHistory, recordSystemCommit } from './records.js';
 import { verifyRecord } from './record-verify.js';
 import { uuidv7 } from './uuid.js';
@@ -549,7 +549,7 @@ describe('fed composite record sources in dataflow', () => {
     assert.ok(storedStatus !== null && storedStatus.type === 'success', 'cached fed load DataflowRun entry must resolve to real stored execution');
   });
 
-  it('clears $load.<src>* on $rollback and sets $pending when load IR changes across redeploy', async () => {
+  it('keeps $load.<src>* on $rollback, so the delivery stays back, and sets $pending when a loadDiff changes across redeploy', async () => {
     const scale = e3.input('scale', IntegerType, variant('value', 5n));
     const makeRec = (mult: bigint) => e3.recordComposite('orders_evol', OrderRow, {
       sources: (source) => ({
@@ -595,7 +595,9 @@ describe('fed composite record sources in dataflow', () => {
       10n,
     );
 
-    // $rollback back to seedCommitHash MUST clear all `$load.erp*` slots so next dataflow reloads!
+    // $rollback back to seedCommitHash keeps what erp was last given
+    const loaded = await storage.datasets.read(repo, 'ws-evol', 'records/orders_evol');
+    assert.ok(loaded?.type === 'value');
     const rb = await recordSystemCommit(storage, runner, repo, 'ws-evol', 'orders_evol', {
       name: '$rollback',
       target: { commit: seedCommitHash },
@@ -604,20 +606,21 @@ describe('fed composite record sources in dataflow', () => {
     assert.equal(rb.kind, 'committed');
     const refAfterRb = await storage.datasets.read(repo, 'ws-evol', 'records/orders_evol');
     assert.ok(refAfterRb?.type === 'value');
-    assert.equal(refAfterRb.value.versions.get(loadSourceSlot('erp')), undefined);
-    assert.equal(refAfterRb.value.versions.get(loadCommitSlot('erp')), undefined);
-    assert.equal(refAfterRb.value.versions.get(loadFeedSlot('erp')), undefined);
-    assert.equal(refAfterRb.value.versions.get(loadExecutionSlot('erp')), undefined);
+    for (const slot of [loadSourceSlot('erp'), loadCommitSlot('erp'), loadFeedSlot('erp'), loadExecutionSlot('erp')]) {
+      assert.notEqual(loaded.value.versions.get(slot), undefined);
+      assert.equal(refAfterRb.value.versions.get(slot), loaded.value.versions.get(slot), slot);
+    }
 
-    // Next dataflow MUST reload erp back to 10 (not treat as up-to-date!)
+    // The next dataflow leaves erp as the rollback did, and its readers follow
     assert.equal((await runFlow('ws-evol')).success, true);
     assert.equal(
       await workspaceGetDataset(storage, repo, 'ws-evol', [variant('field', 'tasks'), variant('field', 'sum_evol'), variant('field', 'output')]),
-      10n,
+      0n,
     );
 
     // Redeploy v2 (load IR changed: mult 2 -> 3) with SAME feed value (5n):
-    // deploy MUST mark `'erp'` in `$pending` so next dataflow re-runs load and produces 15n!
+    // deploy MUST mark `'erp'` in `$pending` so next dataflow re-runs load and produces 15n:
+    // code corrected after a rollback is what the delivery is loaded again with.
     await workspaceDeploy(storage, repo, 'ws-evol', 'evol_pkg', '2.0.0', { runner });
     const refAfterV2 = await storage.datasets.read(repo, 'ws-evol', 'records/orders_evol');
     assert.ok(refAfterV2?.type === 'value');

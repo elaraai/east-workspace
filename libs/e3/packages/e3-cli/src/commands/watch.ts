@@ -22,6 +22,7 @@ import {
   workspaceCreate,
   workspaceGetState,
   workspaceDeploy,
+  recordLoadPlanLine,
   DataflowAbortedError,
   LocalStorage,
   LocalOrchestrator,
@@ -205,6 +206,9 @@ export async function watchCommand(
           const { type } = plan.action;
           if (type === 'migrate' || type === 'reset' || type === 'unassign' || type === 'unassigned') console.log(`[${timestamp()}] ${recordPlanLine(plan)}`);
         },
+        // A load whose code this save changed may keep the rows its earlier
+        // code made, which whoever changed it would otherwise look for
+        onRecordLoad: (plan) => { console.log(`[${timestamp()}] ${recordLoadPlanLine(plan)}`); },
         onRecordIndex: (plan) => {
           if (plan.action.type !== 'keep') console.log(`[${timestamp()}] ${plan.action.type} index ${plan.record}.${plan.index}`);
         },

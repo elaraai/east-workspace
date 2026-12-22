@@ -63,6 +63,7 @@ import {
   type CompositeDeltaResult, type DeltaEntry,
 } from './record-apply.js';
 import { appliedDelta, type WrittenOf } from './record-launch.js';
+import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, primarySplice, splicePrimaryManifest, splitFlatManifestBySource } from './record-composite.js';
 import { readManifest, readRecordStateObject } from './dataset-open.js';
 import { storedDatasetValue } from './dataset-adopt.js';
@@ -240,7 +241,6 @@ const decodeBoundedCommit = decodeBeast2For(RecordCommitType, {
 const encodeRecordState = encodeBeast2For(RecordStateType);
 const encodeCompositeRecordState = encodeBeast2For(CompositeRecordStateType);
 const compareString = compareFor(StringType);
-const LOAD_COMMIT_SLOT_RE = /^\$load\.[A-Za-z_][A-Za-z0-9_]*\.commit$/;
 const encodeArgsTuple = encodeBeast2For(ArrayType(BlobType));
 const decodeBoundedArgsTuple = decodeBeast2For(ArrayType(BlobType), {
   limits: { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false },
@@ -2802,8 +2802,9 @@ export async function commitDeployIndexes(
  */
 export type DeployRecordCommit =
   /** Minted from the package's initial value: a `$init` root commit, and the
-   *  whole chain counted applied, since the value is at the package's type. */
-  | { kind: 'mint'; path: string; state: string; applied: readonly string[] }
+   *  whole chain counted applied, since the value is at the package's type.
+   *  `imported` is the load slots the value brings (`importedLoadSlots`). */
+  | { kind: 'mint'; path: string; state: string; applied: readonly string[]; imported?: Readonly<Record<string, string>> }
   /** Kept as the workspace holds it: its ref restored, and a `$deploy` commit
    *  when the package under it changed, so its history says so. */
   | {
@@ -2811,8 +2812,8 @@ export type DeployRecordCommit =
     path: string;
     prior: RecordRef;
     deployed: boolean;
-    pendingLoadSources?: readonly string[];
-    removedLoadSources?: readonly string[];
+    /** What the deploy does to a composite record's load slots. */
+    loads?: DeployedLoads;
   }
   /** Migrated: a `$migrate:<name>` commit per step over that step's state,
    *  chained onto the ref's head, and the whole chain counted applied. */
@@ -2822,12 +2823,13 @@ export type DeployRecordCommit =
     prior: RecordRef;
     steps: readonly { name: string; state: string }[];
     applied: readonly string[];
-    pendingLoadSources?: readonly string[];
-    removedLoadSources?: readonly string[];
+    /** What the deploy does to a composite record's load slots. */
+    loads?: DeployedLoads;
   }
   /** Reset to the package's initial value: a `$reset` root commit, and the
-   *  whole chain counted applied. */
-  | { kind: 'reset'; path: string; prior: RecordRef; state: string; applied: readonly string[] }
+   *  whole chain counted applied, with the load slots the value brings, as a
+   *  mint's. */
+  | { kind: 'reset'; path: string; prior: RecordRef; state: string; applied: readonly string[]; imported?: Readonly<Record<string, string>> }
   /** Sent back to unassigned under the `reset` policy, for a record declared
    *  with no initial value: its ref unassigned and its chain dropped, as a
    *  `$reset` drops it, for its first state to be committed again. */
@@ -2842,7 +2844,9 @@ export type DeployRecordCommit =
  * decides whether a keyed retry is answered or applied again:
  * - `$init` writes `$schema`, and `$migrations` naming itself as the commit
  *   that applied every step, and there is no key to answer;
- * - `$deploy` carries every slot, since it changes no row;
+ * - `$deploy` carries every slot, since it changes no row, and marks a changed
+ *   `source.loadDiff` to be given its last delivery again (`DeployedLoads`),
+ *   as `$migrate` does;
  * - `$migrate` points `$idem.commit` at itself, and every request the record
  *   remembers before its last, since its state holds the keyed writes in the
  *   type the record now has, and the last one writes `$schema`, and
@@ -2855,6 +2859,10 @@ export type DeployRecordCommit =
  *   chain and every slot go with it, as a `$reset` drops them, for the
  *   record's first state to be committed again.
  *
+ * `$init` and `$reset` write the load slots the package's value brings: a
+ * workspace's export holds its records with the rows it had loaded, and what
+ * they were loaded from.
+ *
  * Deploy holds the workspace lock exclusively, so every ref write here is
  * uncontended, and the tasks lock, since a migration's states are named by
  * nothing until these commits.
@@ -2864,46 +2872,6 @@ export type DeployRecordCommit =
  * @param ws - Workspace name
  * @param commits - what the deploy decided, one entry per record it keeps
  */
-/** Clears all `$load.<src>*` and `$pending` ref slots on a composite record
- *  when `$rollback` or `$restore` resets state so fed loads re-sync cleanly. */
-function clearCompositeLoadSlots(versions: Map<string, string>): void {
-  for (const key of [...versions.keys()]) {
-    if (key === '$pending' || key.startsWith('$load.')) {
-      versions.delete(key);
-    }
-  }
-}
-
-/** Updates `$pending` and drops `$load.<removed>*` slots on composite keep/migrate
- *  deploys when an external load source's transform changed or a source was removed. */
-function applyDeployLoadSlots(
-  versions: Map<string, string>,
-  pendingLoadSources: readonly string[] | undefined,
-  removedLoadSources: readonly string[] | undefined,
-): void {
-  if (removedLoadSources !== undefined && removedLoadSources.length > 0) {
-    const removed = new Set(removedLoadSources);
-    for (const key of [...versions.keys()]) {
-      if (!key.startsWith('$load.')) continue;
-      const rest = key.slice('$load.'.length);
-      const dot = rest.indexOf('.');
-      const src = dot === -1 ? rest : rest.slice(0, dot);
-      if (removed.has(src)) versions.delete(key);
-    }
-  }
-  const existingPending = new Set(
-    (versions.get('$pending') ?? '').split(',').filter((s) => s !== ''),
-  );
-  if (removedLoadSources !== undefined) {
-    for (const r of removedLoadSources) existingPending.delete(r);
-  }
-  if (pendingLoadSources !== undefined) {
-    for (const p of pendingLoadSources) existingPending.add(p);
-  }
-  if (existingPending.size === 0) versions.delete('$pending');
-  else versions.set('$pending', [...existingPending].sort(compareString).join(','));
-}
-
 export async function commitDeployRecords(
   storage: StorageBackend,
   repo: string,
@@ -2930,6 +2898,7 @@ export async function commitDeployRecords(
         await storage.datasets.write(repo, ws, commit.path, variant('value', {
           hash: commit.state,
           versions: nextVersions(undefined, selfKeypath, head, {
+            ...commit.imported,
             [SCHEMA_SLOT]: schema,
             [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.map((name) => [name, { at, commit: head }] as const)),
           }),
@@ -2941,7 +2910,7 @@ export async function commitDeployRecords(
           ? nextVersions(commit.prior.versions, selfKeypath,
             await system(commit.prior.versions.get(selfKeypath), commit.prior.hash, '$deploy'))
           : new Map(commit.prior.versions);
-        applyDeployLoadSlots(versions, commit.pendingLoadSources, commit.removedLoadSources);
+        if (commit.loads !== undefined) applyDeployedLoads(versions, commit.loads);
         await storage.datasets.write(repo, ws, commit.path, variant('value', { hash: commit.prior.hash, versions }));
         break;
       }
@@ -2962,7 +2931,7 @@ export async function commitDeployRecords(
           })),
           ...(commit.prior.versions.has(IDEM_SLOT) && { [IDEM_COMMIT_SLOT]: head }),
         }, answeredBy(head!, rememberedRequests(commit.prior.versions, selfKeypath)));
-        applyDeployLoadSlots(versions, commit.pendingLoadSources, commit.removedLoadSources);
+        if (commit.loads !== undefined) applyDeployedLoads(versions, commit.loads);
         await storage.datasets.write(repo, ws, commit.path, variant('value', {
           hash: commit.steps[commit.steps.length - 1]!.state,
           versions,
@@ -2974,6 +2943,7 @@ export async function commitDeployRecords(
         await storage.datasets.write(repo, ws, commit.path, variant('value', {
           hash: commit.state,
           versions: nextVersions(undefined, selfKeypath, head, {
+            ...commit.imported,
             [SCHEMA_SLOT]: schema,
             [MIGRATIONS_SLOT]: migrationsSlot(commit.applied.map((name) => [name, { at, commit: head }] as const)),
           }, []),
@@ -3341,7 +3311,7 @@ export async function recordCompact(
         // Clear any `$load.<source>.commit` slots so cutting the commit chain
         // never leaves dangling commit hashes on the record ref.
         for (const slot of existing.ref.value.versions.keys()) {
-          if (LOAD_COMMIT_SLOT_RE.test(slot)) owned[slot] = undefined;
+          if (loadSlotOf(slot)?.field === 'commit') owned[slot] = undefined;
         }
         await storage.datasets.writeIf(
           repo, ws, resolved.refPath,
@@ -3431,7 +3401,11 @@ export interface RecordSystemCommitOptions {
  * has applied, and the idempotency key and the requests remembered before it,
  * whose commits stay in the chain under this one, so a keyed retry after a
  * rollback is answered by the write the operator rolled back rather than
- * applied again.
+ * applied again. So with what each load source of a composite record was last
+ * given (`record-load-slots.ts`): the whole record goes back, a delivery it
+ * was given since with it, and no run gives it that delivery again. It stays
+ * back until its feed gives another, and rolling the rollback back brings it
+ * back.
  *
  * Migrations run forward only. A rollback past a `$migrate` or `$reset` commit
  * is refused: the state it would go back to is not at the migrations the
@@ -3619,10 +3593,9 @@ export async function recordSystemCommit(
       }, argsTuple);
       // A first state writes the ref as a deploy's mint writes it: the chain
       // applied by this commit, and no idempotency slot, since no write came
-      // before it. A later commit carries every slot forward — EXCEPT for
-      // composite records, where `$rollback`/`$restore` clears external
-      // `$load.<src>*` and `$pending` slots so fed loads re-sync cleanly
-      // instead of treating a rolled-back state as still up-to-date.
+      // before it. A later commit carries every slot forward, and the load
+      // slots with them: a delivery rolled back stays back until its feed
+      // gives another.
       let versions: Map<string, string>;
       if (current === null) {
         versions = nextVersions(undefined, resolved.selfKeypath, commitHash, {
@@ -3631,9 +3604,6 @@ export async function recordSystemCommit(
         });
       } else {
         versions = nextVersions(current.versions, resolved.selfKeypath, commitHash);
-        if (isComposite) {
-          clearCompositeLoadSlots(versions);
-        }
       }
       try {
         await storage.datasets.writeIf(

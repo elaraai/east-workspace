@@ -52,14 +52,15 @@ import {
   snapshotInputVersions,
   detectInputChanges,
 } from '../dataset-refs.js';
+import { recordSourceMode } from '../record-load.js';
 import {
   decodeFeedSlot,
+  deliveryDue,
   encodeFeedSlot,
   loadExecutionSlot,
   loadFeedSlot,
-  loadSourceSlot,
   pendingSourcesOf,
-} from '../record-load.js';
+} from '../record-load-slots.js';
 import type { DataflowGraph } from '../dataflow.js';
 import type {
   AlignBarrierEntry,
@@ -356,6 +357,8 @@ export function stepGetRunSet(state: DataflowExecutionState): Set<string> | null
  * this task" does not re-execute the whole upstream tree. Named tasks are
  * forced wherever they sit in the graph, each time the run launches them, and
  * their dependents are not: they re-run when a forced task's output changes.
+ * A forced fed `source.load` is given no delivery its source holds
+ * (`deliveryDue`), which it may add to its rows again.
  * Keeping this scope in one place keeps the cache-bypass decision in
  * {@link stepPrepareTask} and the runner's force flag in agreement.
  *
@@ -1887,7 +1890,7 @@ export async function stepPrepareTask(
   );
 
   // Fed load node: never read a TaskObject or execution cache against the
-  // record hash; check target record ref + `$load.<source>` / `$pending`.
+  // record hash; ask the target record's ref whether the delivery is due.
   if (task.load.type === 'some') {
     const feedHash = inputHashes[0];
     if (feedHash === undefined || feedHash === null) {
@@ -1898,24 +1901,16 @@ export async function stepPrepareTask(
       return { kind: 'waiting', task: taskName, unassigned: [task.output] };
     }
     const source = task.load.value.source;
-    let cached: PrepareTaskResult['cached'] = null;
-    if (!stepTaskForced(state, taskName)) {
-      const loadedHash = recRef.value.versions.get(loadSourceSlot(source));
-      const pending = pendingSourcesOf(recRef.value.versions);
-      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !pending.has(source)) {
-        cached = {
-          outputHash: recRef.value.hash,
-          executionId: recRef.value.versions.get(loadExecutionSlot(source)) ?? '',
-        };
-      }
-    }
+    const { hash: outputHash, versions } = recRef.value;
+    const due = await deliveryDue(versions, source, feedHash, stepTaskForced(state, taskName),
+      () => recordSourceMode(storage, state.repo, task.hash, source));
     return {
       kind: 'prepared',
       task: taskName,
       taskHash: task.hash,
       inputHashes: [feedHash],
       outputPath: task.output,
-      cached,
+      cached: due ? null : { outputHash, executionId: versions.get(loadExecutionSlot(source)) ?? '' },
     };
   }
 

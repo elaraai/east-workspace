@@ -59,6 +59,7 @@ import {
   TaskObjectType,
   checkDatasetType,
   decodeRecordIndexObject,
+  decodeRecordObject,
   isCollectionRoot,
   manifestByteSize,
   manifestElementCount,
@@ -90,10 +91,24 @@ import {
   checkName,
 } from './errors.js';
 import type { SplitScope, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
-import { inputsHash } from './executions.js';
+import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, applyCompositeDelta } from './record-apply.js';
+import {
+  LOAD_PENDING_SLOT,
+  deliveryDue,
+  deliveryLoaded,
+  encodeFeedSlot,
+  loadAsOfSlot,
+  loadCommitSlot,
+  loadExecutionSlot,
+  loadFeedSlot,
+  loadIdSlot,
+  loadSourceSlot,
+  pendingWithout,
+  type LoadMode,
+} from './record-load-slots.js';
 import {
   mergeSummaryManifests,
   reconcileSummaryMerged,
@@ -133,100 +148,11 @@ const DEFAULT_LOAD_RETRY_MS = 30_000;
 const DEFAULT_LOAD_LOG_BYTES = 64 * 1024;
 
 // =============================================================================
-// Reserved `$load.*` and `$pending` Ref Slot Helpers (Portable)
-// =============================================================================
-
-/** Reserved ref slot naming external sources pending a load, comma-separated. */
-export const LOAD_PENDING_SLOT = '$pending';
-
-/** Reserved ref slot holding the last loaded delivery object hash for `source`. */
-export function loadSourceSlot(source: string): string {
-  return `$load.${source}`;
-}
-
-/** Reserved ref slot holding the commit hash of the last load commit for `source`. */
-export function loadCommitSlot(source: string): string {
-  return `$load.${source}.commit`;
-}
-
-/** Reserved ref slot holding the encoded feed version vector for `source`. */
-export function loadFeedSlot(source: string): string {
-  return `$load.${source}.feed`;
-}
-
-/** Reserved ref slot holding the wall-clock timestamp of the last load for `source`. */
-export function loadAsOfSlot(source: string): string {
-  return `$load.${source}.asOf`;
-}
-
-/** Reserved ref slot holding the execution ID of the last successful load for `source`. */
-export function loadExecutionSlot(source: string): string {
-  return `$load.${source}.execution`;
-}
-
-/** Reserved ref slot holding the monotonic UUIDv7 load ID of the last manual load commit for `source` (stale-owner fence). */
-export function loadIdSlot(source: string): string {
-  return `$load.${source}.loadId`;
-}
-
-/**
- * Encodes a feed version vector (`.keypath -> hash`) deterministically into a
- * compact, collision-free string for `$load.<source>.feed`.
- */
-export function encodeFeedSlot(vv: ReadonlyMap<string, string>): string {
-  const entries = [...vv.entries()]
-    .filter(([k, v]) => k.startsWith('.') && v !== '')
-    .sort(([a], [b]) => compareString(a, b));
-  return entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-}
-
-/**
- * Decodes a `$load.<source>.feed` ref slot back into its version vector map
- * (`.` keypaths only; ignores malformed or `$`-prefixed entries).
- */
-export function decodeFeedSlot(slot: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  if (slot === undefined || slot === '') return out;
-  for (const part of slot.split('&')) {
-    const eq = part.indexOf('=');
-    if (eq <= 0 || eq === part.length - 1) continue;
-    try {
-      const k = decodeURIComponent(part.slice(0, eq));
-      const v = decodeURIComponent(part.slice(eq + 1));
-      if (k.startsWith('.') && v !== '') out.set(k, v);
-    } catch {
-      // Ignore malformed percent-escape
-    }
-  }
-  return out;
-}
-
-/** Parses the `$pending` ref slot into a set of pending source names. */
-export function pendingSourcesOf(versions: ReadonlyMap<string, string> | undefined): Set<string> {
-  const slot = versions?.get(LOAD_PENDING_SLOT);
-  const out = new Set<string>();
-  if (slot === undefined || slot === '') return out;
-  for (const name of slot.split(',')) {
-    if (name !== '') out.add(name);
-  }
-  return out;
-}
-
-/** Returns the updated `$pending` slot value after removing `source`, or
- *  `undefined` when no pending sources remain (dropping the slot). */
-export function pendingWithout(versions: ReadonlyMap<string, string> | undefined, source: string): string | undefined {
-  const remaining = pendingSourcesOf(versions);
-  remaining.delete(source);
-  if (remaining.size === 0) return undefined;
-  return [...remaining].sort(compareString).join(',');
-}
-
-// =============================================================================
 // Deterministic Load Task Objects & Mode Detection
 // =============================================================================
 
 /** Module-level decoder so `keptObject`'s WeakMap caches inferred load modes across calls. */
-function decodeLoadMode(bytes: Uint8Array): 'replace' | 'patch' {
+function decodeLoadMode(bytes: Uint8Array): LoadMode {
   const ir = decodeEastIR(bytes).ir;
   const sig = (ir as { value: { type: EastTypeValue } }).value.type;
   const inputs = (sig.value as { inputs: readonly EastTypeValue[] }).inputs;
@@ -242,8 +168,25 @@ export async function loadSourceMode(
   storage: StorageBackend,
   repo: string,
   load: Pick<RecordSourceLoad, 'bodyIr'>,
-): Promise<'replace' | 'patch'> {
+): Promise<LoadMode> {
   return keptObject(storage, repo, load.bodyIr, decodeLoadMode);
+}
+
+/**
+ * How a fed source of a record is loaded ({@link loadSourceMode}), from the
+ * record's object: what a dataflow's load node names.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param record - The record object's hash
+ * @param source - The source's name
+ * @returns How the load writes its source
+ * @throws {Error} When the record declares no load of that name
+ */
+export async function recordSourceMode(storage: StorageBackend, repo: string, record: string, source: string): Promise<LoadMode> {
+  const declared = (await keptObject(storage, repo, record, decodeRecordObject)).sources.get(source);
+  if (declared?.kind.type !== 'load') throw new Error(`the record object ${record} declares no load source '${source}'`);
+  return loadSourceMode(storage, repo, declared.kind.value);
 }
 
 /** Builds the deterministic Stage 2 index-build `TaskObject` for one index of a composite record. */
@@ -277,7 +220,7 @@ export function resolveLoadIndexTaskHash(indexObj: RecordIndexObject): string {
 export function buildLoadStage1TaskObject(
   sourceName: string,
   load: RecordSourceLoad,
-  mode: 'replace' | 'patch',
+  mode: LoadMode,
 ): TaskObject {
   return {
     kind: TASK_OBJECT_KIND,
@@ -332,7 +275,7 @@ export async function resolveLoadStage1Task(
   repo: string,
   sourceName: string,
   load: RecordSourceLoad,
-): Promise<{ readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject }> {
+): Promise<{ readonly taskHash: string; readonly mode: LoadMode; readonly task: TaskObject }> {
   const mode = await loadSourceMode(storage, repo, load);
   const task = buildLoadStage1TaskObject(sourceName, load, mode);
   return { taskHash: computeHash(encodeTaskObject(task)), mode, task };
@@ -360,7 +303,8 @@ export interface RecordLoadOptions {
   readonly feedVV?: ReadonlyMap<string, string>;
   /** Dataflow node label (`<record>.<source>`) forwarded to `TaskRunner.execute`. */
   readonly taskName?: string;
-  /** Bypass execution cache on Stage 1 / delta execution. */
+  /** Bypass execution cache on Stage 1 / delta execution. A fed `source.load`
+   *  is still given no delivery it holds. */
   readonly force?: boolean;
   /** Cancellation signal. */
   readonly signal?: AbortSignal;
@@ -731,6 +675,12 @@ async function commitNoopSlots(
  * (`deliveryHash`) using the 3-stage `TaskRunner` pipeline (or small-delivery
  * `deltaIr` fast path) and stateless Commit CAS reconciliation.
  *
+ * @remarks
+ * A fed source is given each delivery once ({@link deliveryDue}): asked for one
+ * the source holds, whoever gave it, the load answers `noop`, having written
+ * the feed's versions alone. A manual load is given what it is asked for: each
+ * is a delivery of its own.
+ *
  * @param storage - Storage backend
  * @param runner - Task runner
  * @param repo - Repository identifier
@@ -757,7 +707,7 @@ export async function recordLoad(
     return { kind: 'invalid', message: `delivery hash '${deliveryHash}' is not a valid SHA-256 object hash` };
   }
 
-  return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
+  return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async (lock, tasksLock) => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
     if (resolved.sources.size === 0) {
@@ -825,6 +775,18 @@ export async function recordLoad(
 
     const attempts = { count: 0 };
     let forceRetry = false;
+    /** Counts an attempt another writer beat, and waits before the next: how
+     *  the load ends when there is none, or `null`. */
+    const beaten = async (attempt: number): Promise<RecordLoadOutcome | null> => {
+      attempts.count++;
+      if (opts.signal?.aborted) return { kind: 'cancelled' };
+      const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
+      if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
+        return { kind: 'conflict', attempts: attempts.count };
+      }
+      await sleepBounded(casBackoffMs(attempt), hardDeadline, opts.signal);
+      return null;
+    };
 
     for (let outerAttempt = 1; ; outerAttempt++) {
       if (opts.signal?.aborted) return { kind: 'cancelled' };
@@ -840,6 +802,35 @@ export async function recordLoad(
         if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
           return { kind: 'fenced' };
         }
+      }
+
+      // A fed source is given a delivery once. Another run may have given it
+      // this one since the caller looked, or since this load read the ref it
+      // lost: the feed's versions are then all there is to write.
+      const held = existing.ref.value;
+      if (loadSpec.feed.type === 'some'
+        && !await deliveryDue(held.versions, sourceName, deliveryHash, opts.force === true, () => Promise.resolve(mode))) {
+        const advanced = opts.feedVV === undefined || await recordAdvanceLoadFeed(
+          storage, repo, ws, recordName, sourceName, deliveryHash, opts.feedVV, { lock, tasksLock },
+        );
+        if (!advanced) {
+          const end = await beaten(outerAttempt);
+          if (end !== null) return end;
+          continue;
+        }
+        const executionId = held.versions.get(loadExecutionSlot(sourceName)) ?? '';
+        const tasks = [stage1TaskObj, ...(deltaTaskObj !== null ? [deltaTaskObj] : [])].map((task) => computeHash(encodeTaskObject(task)));
+        const gave = await resolveLoadExecutionById(storage, repo, tasks, executionId);
+        return {
+          kind: 'noop',
+          commitHash: held.versions.get(resolved.selfKeypath),
+          stateHash: held.hash,
+          deliveryHash,
+          taskHash: gave?.taskHash ?? tasks[0]!,
+          inputsHash: gave?.inputsHash ?? inputsHash([deliveryHash]),
+          executionId,
+          cached: true,
+        };
       }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
@@ -1035,13 +1026,8 @@ export async function recordLoad(
           opts, deadline, hardDeadline, attempts,
         );
         if ('retryOuter' in noop) {
-          attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'cancelled' };
-          const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-          if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-            return { kind: 'conflict', attempts: attempts.count };
-          }
-          await sleepBounded(casBackoffMs(outerAttempt), hardDeadline, opts.signal);
+          const end = await beaten(outerAttempt);
+          if (end !== null) return end;
           continue;
         }
         if ('outcome' in noop) return noop.outcome;
@@ -1376,24 +1362,14 @@ export async function recordLoad(
           };
         } catch (err) {
           if (!(err instanceof DatasetRefConflictError)) throw err;
-          attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'cancelled' };
-          const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-          if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-            return { kind: 'conflict', attempts: attempts.count };
-          }
-          await sleepBounded(casBackoffMs(casAttempt + 1), hardDeadline, opts.signal);
+          const end = await beaten(casAttempt + 1);
+          if (end !== null) return end;
         }
       }
 
       if (retryOuter) {
-        attempts.count++;
-        if (opts.signal?.aborted) return { kind: 'cancelled' };
-        const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-        if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-          return { kind: 'conflict', attempts: attempts.count };
-        }
-        await sleepBounded(casBackoffMs(outerAttempt), hardDeadline, opts.signal);
+        const end = await beaten(outerAttempt);
+        if (end !== null) return end;
       }
     }
   }, opts.tasksLock);
@@ -1436,7 +1412,6 @@ export async function recordAdvanceLoadFeed(
   const encodedFeed = encodeFeedSlot(feedVV);
   const desiredFeed = encodedFeed !== '' ? encodedFeed : undefined;
   const feedSlot = loadFeedSlot(sourceName);
-  const srcSlot = loadSourceSlot(sourceName);
   const maxAttempts = options?.maxAttempts ?? 16;
   const deadline = Date.now() + (options?.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
 
@@ -1445,8 +1420,7 @@ export async function recordAdvanceLoadFeed(
       const latest = await storage.datasets.readVersioned(repo, ws, refPath);
       if (!latest || latest.ref.type !== 'value') return false;
       const curVersions = latest.ref.value.versions;
-      if (curVersions.get(srcSlot) !== deliveryHash) return false;
-      if (pendingSourcesOf(curVersions).has(sourceName)) return false;
+      if (!deliveryLoaded(curVersions, sourceName, deliveryHash)) return false;
       if (curVersions.get(feedSlot) === desiredFeed) return true;
 
       const updated = new Map(curVersions);

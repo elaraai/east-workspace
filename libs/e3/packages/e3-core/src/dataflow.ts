@@ -37,13 +37,8 @@ import {
   inputsHash,
 } from './executions.js';
 import { packageObjectRead } from './packages.js';
-import {
-  decodeFeedSlot,
-  loadExecutionSlot,
-  loadFeedSlot,
-  loadSourceSlot,
-  pendingSourcesOf,
-} from './record-load.js';
+import { recordSourceMode } from './record-load.js';
+import { decodeFeedSlot, deliveryDue, feedDelivery, loadExecutionSlot, loadFeedSlot } from './record-load-slots.js';
 import { keptObject } from './records.js';
 import { taskObjectRead } from './tasks.js';
 import type { TaskRunner } from './execution/interfaces.js';
@@ -704,6 +699,9 @@ export function dataflowGetDependentsToSkip(
  * state of it, so a body never meets an index entry for a row it reads
  * otherwise.
  *
+ * A fed load of a composite record reads its feed, and is given what the feed
+ * delivers (`feedDelivery`): a record's rows, where its ref holds its state.
+ *
  * An input the task cannot read now is `null`, whichever way: a dataset with
  * no value, or an index its record's state does not hold. The run leaves such
  * a task waiting and goes on without it, the gc's history keeps no execution
@@ -750,7 +748,8 @@ async function resolveInputs(
     // and `task.inputs` holds the feed dataset path directly.
     const hashes: Array<string | null> = [];
     for (const inputPathStr of task.inputs) {
-      hashes.push(await valueOf(inputPathStr));
+      const held = await valueOf(inputPathStr);
+      hashes.push(held === null ? null : await feedDelivery(storage, repo, inputPathStr, held));
     }
     return hashes;
   }
@@ -814,7 +813,9 @@ export interface DataflowPrediction {
  *
  * - **waiting** when an input is unassigned, or a task it depends on waits;
  * - **unanswered** when the run forces it, a task it depends on is
- *   unanswered, or the cache holds no success over its inputs;
+ *   unanswered, or the cache holds no success over its inputs. A fed load is
+ *   decided by the rule its run is (`deliveryDue`): a forced `source.load` is
+ *   answered when its source holds the delivery;
  * - **answered** when the cache holds one, and the run will take it: either
  *   the task's output ref holds that success's output already, which the
  *   loop serves from its own cache check, or the latest attempt over those
@@ -979,26 +980,18 @@ async function predictOver(
 
     if (task.load.type === 'some') {
       const { source } = task.load.value;
-      const feedPath = task.inputs[0];
-      const feedHash = feedPath === undefined ? null : (overlay.get(feedPath) ?? held(feedPath));
-      if (feedHash === null) return { decision: 'waiting' };
+      const [delivery = null] = await resolveInputs(storage, repo, task, (input) => Promise.resolve(overlay.get(input) ?? held(input)));
+      if (delivery === null) return { decision: 'waiting' };
       const recRef = refs.get(keypathToRefPath(task.output));
       if (!recRef || recRef.type !== 'value') return { decision: 'waiting' };
-      if (above.includes('unanswered') || forced(name) || softLoadsBefore(task).some((loader) => decided.get(loader) === 'unanswered')) {
+      if (above.includes('unanswered') || softLoadsBefore(task).some((loader) => decided.get(loader) === 'unanswered')) {
         return { decision: 'unanswered' };
       }
-      const loadedHash = recRef.value.versions.get(loadSourceSlot(source));
-      const isPending = pendingSourcesOf(recRef.value.versions).has(source);
-      if (loadedHash !== undefined && sameHash(loadedHash, feedHash) && !isPending) {
-        return {
-          decision: 'answered',
-          loadAnswered: {
-            outputHash: recRef.value.hash,
-            executionId: recRef.value.versions.get(loadExecutionSlot(source)) ?? '',
-          },
-        };
+      const { hash: outputHash, versions } = recRef.value;
+      if (await deliveryDue(versions, source, delivery, forced(name), () => recordSourceMode(storage, repo, task.hash, source))) {
+        return { decision: 'unanswered' };
       }
-      return { decision: 'unanswered' };
+      return { decision: 'answered', loadAnswered: { outputHash, executionId: versions.get(loadExecutionSlot(source)) ?? '' } };
     }
 
     // An input no task of the run makes, unassigned: the task waits

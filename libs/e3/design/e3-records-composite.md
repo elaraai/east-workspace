@@ -443,6 +443,26 @@ flowchart LR
      clear `source` from `$pending`), `writeIf` + `wake(repo, ws)`.
 
 ### 4.3 Lifecycle Operations (`migrate`, `deploy`, `reindex`, `rollback`, `restore`, `compact`, `export`)
+- **A delivery is given to a source once (`record-load-slots.ts`, #2053):** a
+  `source.load` may add each delivery to the rows it holds, so giving it one
+  twice counts it twice. One rule, `deliveryDue`, says whether a fed load is
+  due, and the run, its prediction and `recordLoad` itself ask it: it is due
+  when `$load.<source>` names another delivery, or `$pending` names the source.
+  A forced run gives a `source.loadDiff` its delivery again, whose rows are its
+  last delivery's whatever they were, and a `source.load` never.
+  - A record feed's delivery is its rows (`feedDelivery`: its state's
+    `primary`), so an index added to it, a reindex or a compaction delivers
+    nothing.
+  - A **rollback** or a restore carries every load slot. The whole record goes
+    back, what each source was given since with it, and it stays back until a
+    feed gives another delivery. Rolling the rollback back brings it back.
+  - A **deploy** marks a fed `source.loadDiff` in `$pending` when its code does
+    something else: another body (`isSameProgram`, which passes over the lines
+    a program was written on), partition or runner. A `source.load`'s new code
+    takes effect with its next delivery. The deploy and its plan say which
+    (`RecordLoadPlan`).
+  - An **export** carries the slots, and a mint or a reset writes them
+    (`importedLoadSlots`) beside the rows they are of.
 - **`runRecordMigrations` (`record-deploy.ts`):** `migration.rows` runs
   per-source over `prior.sources.get(s)` and re-splices into
   `$composite_record`. `migration.rekey` / `migration.value` / `$init` /
