@@ -40,6 +40,7 @@ from east_py_datascience.llm._runtime import (
     mk_struct,
     parse_json_schema_override,
     parse_messages,
+    parse_reasoning_effort,
     resolve_gguf_path,
     stop_strings_for_protocol,
     torch_threads,
@@ -108,7 +109,7 @@ def _run_one_generate(
     grammar: JsonSchemaPrefixValidator | None = None,
 ) -> tuple[str, str | None, str, str, EastStruct]:
     t0 = time.perf_counter()
-    effort = str(config["reasoning_effort"].type)
+    effort = parse_reasoning_effort(config["reasoning_effort"])
     prompt_segs = format_chat_segments(messages, protocol, effort, add_generation_prompt=True)
     prompt_ids = lm.tokenizer.encode_segments(prompt_segs, add_bos=True)
 
@@ -167,7 +168,7 @@ def _run_batch_generate(
             )
         ]
 
-    effort = str(config["reasoning_effort"].type)
+    effort = parse_reasoning_effort(config["reasoning_effort"])
     n_ctx = int(config["n_ctx"])
     max_tokens = int(config["max_tokens"])
     temperature = float(config["temperature"])
@@ -565,7 +566,7 @@ def llm_score_logprobs(
         lm, _dev_label = get_cached_model(model, config["device"], "llm_score_logprobs")
         loras, default_scale = load_optional_lora(lm, model, adapter, "llm_score_logprobs")
         protocol = str(model["chat_protocol"].type)
-        effort = str(config["reasoning_effort"].type)
+        effort = parse_reasoning_effort(config["reasoning_effort"])
         segs = format_chat_segments(
             parse_messages(messages), protocol, effort, add_generation_prompt=False
         )

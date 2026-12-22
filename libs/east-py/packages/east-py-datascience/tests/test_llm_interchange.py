@@ -46,6 +46,7 @@ from east_py_datascience.llm import (
     LlmMessageType,
     LlmModelBlobType,
     LlmReasoningEffortType,
+    LlmReasoningType,
     LlmSftConfigType,
     llm_export_gguf_lora,
     llm_finetune_sft,
@@ -116,14 +117,14 @@ def test_python_sft_lora_loads_and_scores_in_east_c(tmp_path: Path) -> None:
     train_msgs = array(
         LlmMessageType,
         [
-            {"role": variant("user", None), "content": "Status?", "reasoning": none},
-            {"role": variant("assistant", None), "content": '{"ok":true,"score":"7"}', "reasoning": none},
+            variant("user", "Status?"),
+            variant("assistant", {"content": '{"ok":true,"score":"7"}', "reasoning": none}),
         ],
     )
     prompt_only_msgs = array(
         LlmMessageType,
         [
-            {"role": variant("user", None), "content": "Status?", "reasoning": none},
+            variant("user", "Status?"),
         ],
     )
     sft_ex_type = llm_sft_example_type(TinyAnswerType)
@@ -135,7 +136,6 @@ def test_python_sft_lora_loads_and_scores_in_east_c(tmp_path: Path) -> None:
                 "messages": prompt_only_msgs,
                 "target": struct({"ok": True, "score": 7}, TinyAnswerType),
                 "reasoning": none,
-                "reasoning_effort": variant("none", None, LlmReasoningEffortType),
                 "weight": 1.0,
             }
         ],
@@ -183,7 +183,7 @@ def test_python_sft_lora_loads_and_scores_in_east_c(tmp_path: Path) -> None:
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+            "reasoning_effort": none,
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -204,7 +204,7 @@ def test_python_sft_lora_loads_and_scores_in_east_c(tmp_path: Path) -> None:
     # 2. Build an East IR program calling LlmInference.* and execute it in `east-c-datascience`
     prompt_msgs = array(
         LlmMessageType,
-        [{"role": variant("user", None), "content": "Status?", "reasoning": none}],
+        [variant("user", "Status?")],
     )
 
     @East.function([LlmModelBlobType], CInferResultType)
@@ -466,7 +466,7 @@ def test_batched_generation_prefix_cache_and_mixed_precision_parity() -> None:
 
 
 def test_llm_types_beast2_parity() -> None:
-    """Verify every LlmInference, LlmFinetuning, and ModelBlobType East type matches TS exactly."""
+    """Verify every LLM.Types.* and ModelBlobType East type matches TS exactly."""
     import json
 
     from east.serialization.json import decode_json_for
@@ -481,12 +481,13 @@ def test_llm_types_beast2_parity() -> None:
         LlmModelBlobType,
         LlmModelInfoType,
         LlmReasoningEffortType,
-        LlmRoleType,
+        LlmReasoningType,
         LlmSftConfigType,
         LlmTextResponseType,
         LlmTrainResultType,
         LlmTrainStepMetricType,
         LlmUsageType,
+        NnDeviceType,
         llm_grpo_prompt_type,
         llm_sft_example_type,
         llm_typed_candidate_type,
@@ -495,26 +496,27 @@ def test_llm_types_beast2_parity() -> None:
     from east_py_datascience.types import ModelBlobType
 
     py_types = {
-        "LlmChatProtocolType": LlmChatProtocolType,
-        "LlmReasoningEffortType": LlmReasoningEffortType,
-        "LlmRoleType": LlmRoleType,
-        "LlmMessageType": LlmMessageType,
-        "LlmBaseModelRefType": LlmBaseModelRefType,
-        "LlmModelBlobType": LlmModelBlobType,
-        "LlmInferConfigType": LlmInferConfigType,
-        "LlmUsageType": LlmUsageType,
-        "LlmTextResponseType": LlmTextResponseType,
-        "LlmTypedResponse_TinyAnswer": llm_typed_response_type(TinyAnswerType),
-        "LlmModelInfoType": LlmModelInfoType,
-        "LlmLoraConfigType": LlmLoraConfigType,
-        "LlmSftExample_TinyAnswer": llm_sft_example_type(TinyAnswerType),
-        "LlmSftConfigType": LlmSftConfigType,
-        "LlmTypedCandidate_TinyAnswer": llm_typed_candidate_type(TinyAnswerType),
-        "LlmGrpoPrompt_TinyAnswer": llm_grpo_prompt_type(TinyAnswerType),
-        "LlmGrpoConfigType": LlmGrpoConfigType,
-        "LlmTrainStepMetricType": LlmTrainStepMetricType,
-        "LlmTrainResultType": LlmTrainResultType,
-        "ModelBlobType": ModelBlobType,
+        "DeviceType": NnDeviceType,
+        "ChatProtocolType": LlmChatProtocolType,
+        "ReasoningEffortType": LlmReasoningEffortType,
+        "ReasoningType": LlmReasoningType,
+        "MessageType": LlmMessageType,
+        "BaseModelRefType": LlmBaseModelRefType,
+        "ModelBlobType": LlmModelBlobType,
+        "InferConfigType": LlmInferConfigType,
+        "UsageType": LlmUsageType,
+        "TextResponseType": LlmTextResponseType,
+        "TypedResponse_TinyAnswer": llm_typed_response_type(TinyAnswerType),
+        "ModelInfoType": LlmModelInfoType,
+        "LoraConfigType": LlmLoraConfigType,
+        "SftExample_TinyAnswer": llm_sft_example_type(TinyAnswerType),
+        "SftConfigType": LlmSftConfigType,
+        "TypedCandidate_TinyAnswer": llm_typed_candidate_type(TinyAnswerType),
+        "GrpoPrompt_TinyAnswer": llm_grpo_prompt_type(TinyAnswerType),
+        "GrpoConfigType": LlmGrpoConfigType,
+        "TrainStepMetricType": LlmTrainStepMetricType,
+        "TrainResultType": LlmTrainResultType,
+        "GlobalModelBlobType": ModelBlobType,
     }
     pkg_dir = Path(__file__).resolve().parents[1]
     dist_index = pkg_dir / "dist" / "src" / "index.js"
@@ -523,29 +525,30 @@ def test_llm_types_beast2_parity() -> None:
 
     js_script = """
 import { BooleanType, EastTypeType, IntegerType, StructType, encodeJSONFor, toEastTypeValue } from '@elaraai/east';
-import * as ds from './dist/src/index.js';
+import { LLM, ModelBlobType } from './dist/src/index.js';
 const TinyAnswerType = StructType({ ok: BooleanType, score: IntegerType });
 const tsTypes = {
-  LlmChatProtocolType: ds.LlmChatProtocolType,
-  LlmReasoningEffortType: ds.LlmReasoningEffortType,
-  LlmRoleType: ds.LlmRoleType,
-  LlmMessageType: ds.LlmMessageType,
-  LlmBaseModelRefType: ds.LlmBaseModelRefType,
-  LlmModelBlobType: ds.LlmModelBlobType,
-  LlmInferConfigType: ds.LlmInferConfigType,
-  LlmUsageType: ds.LlmUsageType,
-  LlmTextResponseType: ds.LlmTextResponseType,
-  LlmTypedResponse_TinyAnswer: ds.llmTypedResponseType(TinyAnswerType),
-  LlmModelInfoType: ds.LlmModelInfoType,
-  LlmLoraConfigType: ds.LlmLoraConfigType,
-  LlmSftExample_TinyAnswer: ds.llmSftExampleType(TinyAnswerType),
-  LlmSftConfigType: ds.LlmSftConfigType,
-  LlmTypedCandidate_TinyAnswer: ds.llmTypedCandidateType(TinyAnswerType),
-  LlmGrpoPrompt_TinyAnswer: ds.llmGrpoPromptType(TinyAnswerType),
-  LlmGrpoConfigType: ds.LlmGrpoConfigType,
-  LlmTrainStepMetricType: ds.LlmTrainStepMetricType,
-  LlmTrainResultType: ds.LlmTrainResultType,
-  ModelBlobType: ds.ModelBlobType,
+  DeviceType: LLM.Types.DeviceType,
+  ChatProtocolType: LLM.Types.ChatProtocolType,
+  ReasoningEffortType: LLM.Types.ReasoningEffortType,
+  ReasoningType: LLM.Types.ReasoningType,
+  MessageType: LLM.Types.MessageType,
+  BaseModelRefType: LLM.Types.BaseModelRefType,
+  ModelBlobType: LLM.Types.ModelBlobType,
+  InferConfigType: LLM.Types.InferConfigType,
+  UsageType: LLM.Types.UsageType,
+  TextResponseType: LLM.Types.TextResponseType,
+  TypedResponse_TinyAnswer: LLM.Types.TypedResponseType(TinyAnswerType),
+  ModelInfoType: LLM.Types.ModelInfoType,
+  LoraConfigType: LLM.Types.LoraConfigType,
+  SftExample_TinyAnswer: LLM.Types.SftExampleType(TinyAnswerType),
+  SftConfigType: LLM.Types.SftConfigType,
+  TypedCandidate_TinyAnswer: LLM.Types.TypedCandidateType(TinyAnswerType),
+  GrpoPrompt_TinyAnswer: LLM.Types.GrpoPromptType(TinyAnswerType),
+  GrpoConfigType: LLM.Types.GrpoConfigType,
+  TrainStepMetricType: LLM.Types.TrainStepMetricType,
+  TrainResultType: LLM.Types.TrainResultType,
+  GlobalModelBlobType: ModelBlobType,
 };
 const dec = new TextDecoder();
 const out = {};
@@ -628,9 +631,9 @@ def test_grammar_strictness_and_multisystem_atem_parity(tmp_path: Path) -> None:
     multi_sys_msgs = array(
         LlmMessageType,
         [
-            {"role": variant("system", None), "content": "Rule one.", "reasoning": none},
-            {"role": variant("system", None), "content": "Rule two.", "reasoning": none},
-            {"role": variant("user", None), "content": "Ping", "reasoning": none},
+            variant("system", "Rule one."),
+            variant("system", "Rule two."),
+            variant("user", "Ping"),
         ],
     )
     infer_cfg = struct(
@@ -647,7 +650,7 @@ def test_grammar_strictness_and_multisystem_atem_parity(tmp_path: Path) -> None:
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("low", None),
+            "reasoning_effort": some(variant("low", None, LlmReasoningEffortType)),
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -658,12 +661,10 @@ def test_grammar_strictness_and_multisystem_atem_parity(tmp_path: Path) -> None:
 
     @East.function([], ArrayType(FloatType))
     def score_atem_in_c(b):
-        return llm_score_logprobs(
-            b.const(atem_model, LlmBaseModelRefType),
-            none,
-            b.const(multi_sys_msgs, ArrayType(LlmMessageType)),
-            b.const(infer_cfg, LlmInferConfigType),
-        )
+        mdl = b.const(atem_model, LlmBaseModelRefType)
+        msgs_c = b.const(multi_sys_msgs, ArrayType(LlmMessageType))
+        cfg_c = b.const(infer_cfg, LlmInferConfigType)
+        return llm_score_logprobs(mdl, none, msgs_c, cfg_c)
 
     ir_path = tmp_path / "atem_parity.json"
     out_path = tmp_path / "atem_parity_out.json"
@@ -949,7 +950,7 @@ def test_value_before_type_and_utf8_byte_fallback_guided_decoding(tmp_path: Path
     )
     msgs = array(
         LlmMessageType,
-        [{"role": variant("user", None), "content": "Emit value then type", "reasoning": none}],
+        [variant("user", "Emit value then type")],
     )
     cfg = struct(
         {
@@ -965,7 +966,7 @@ def test_value_before_type_and_utf8_byte_fallback_guided_decoding(tmp_path: Path
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+            "reasoning_effort": none,
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -1039,14 +1040,10 @@ def test_value_before_type_and_utf8_byte_fallback_guided_decoding(tmp_path: Path
 
         @East.function([], StringType)
         def gen_trunc_in_c(b):
-            r = b.let(
-                llm_generate(
-                    b.const(trunc_ref, LlmBaseModelRefType),
-                    none,
-                    b.const(msgs, ArrayType(LlmMessageType)),
-                    b.const(trunc_cfg, LlmInferConfigType),
-                )
-            )
+            mdl = b.const(trunc_ref, LlmBaseModelRefType)
+            msgs_c = b.const(msgs, ArrayType(LlmMessageType))
+            cfg_c = b.const(trunc_cfg, LlmInferConfigType)
+            r = b.let(llm_generate(mdl, none, msgs_c, cfg_c))
             return r.text
 
         ir_path = tmp_path / "trunc_c.json"
@@ -1090,9 +1087,8 @@ def test_grpo_best_state_snapshots_pre_step_weights() -> None:
                 "id": "p1",
                 "messages": array(
                     LlmMessageType,
-                    [{"role": variant("user", None), "content": "Emit JSON", "reasoning": none}],
+                    [variant("user", "Emit JSON")],
                 ),
-                "reasoning_effort": variant("none", None, LlmReasoningEffortType),
                 "context": 1,
             }
         ],
@@ -1124,6 +1120,7 @@ def test_grpo_best_state_snapshots_pre_step_weights() -> None:
             "clip_eps": 0.2,
             "temperature": 0.8,
             "top_p": 0.95,
+            "reasoning_effort": none,
             "guided_decoding": True,
             "grammar_override": none,
             "gradient_checkpointing": False,
@@ -1177,22 +1174,20 @@ def test_sft_example_weights_honored_with_micro_batch_size_1() -> None:
                     "id": "e1",
                     "messages": array(
                         LlmMessageType,
-                        [{"role": variant("user", None), "content": "First question", "reasoning": none}],
+                        [variant("user", "First question")],
                     ),
                     "target": struct({"ok": True, "score": 1}, TinyAnswerType),
                     "reasoning": none,
-                    "reasoning_effort": variant("none", None, LlmReasoningEffortType),
                     "weight": w1,
                 },
                 {
                     "id": "e2",
                     "messages": array(
                         LlmMessageType,
-                        [{"role": variant("user", None), "content": "Second prompt", "reasoning": none}],
+                        [variant("user", "Second prompt")],
                     ),
                     "target": struct({"ok": False, "score": 999}, TinyAnswerType),
                     "reasoning": none,
-                    "reasoning_effort": variant("none", None, LlmReasoningEffortType),
                     "weight": w2,
                 },
             ],
@@ -1278,12 +1273,10 @@ def test_architecture_validation_and_qwen_cpp_parity(tmp_path: Path) -> None:
     def _build_score_arch_fn(cur_ref, cur_msgs, cur_cfg):
         @East.function([], ArrayType(FloatType))
         def _score_fn(b):
-            return llm_score_logprobs(
-                b.const(cur_ref, LlmBaseModelRefType),
-                none,
-                b.const(cur_msgs, ArrayType(LlmMessageType)),
-                b.const(cur_cfg, LlmInferConfigType),
-            )
+            mdl = b.const(cur_ref, LlmBaseModelRefType)
+            msgs_c = b.const(cur_msgs, ArrayType(LlmMessageType))
+            cfg_c = b.const(cur_cfg, LlmInferConfigType)
+            return llm_score_logprobs(mdl, none, msgs_c, cfg_c)
 
         return _score_fn
 
@@ -1306,8 +1299,8 @@ def test_architecture_validation_and_qwen_cpp_parity(tmp_path: Path) -> None:
         msgs = array(
             LlmMessageType,
             [
-                {"role": variant("user", None), "content": "Hello Qwen", "reasoning": none},
-                {"role": variant("assistant", None), "content": "Hi!", "reasoning": none},
+                variant("user", "Hello Qwen"),
+                variant("assistant", {"content": "Hi!", "reasoning": none}),
             ],
         )
         cfg = struct(
@@ -1324,7 +1317,7 @@ def test_architecture_validation_and_qwen_cpp_parity(tmp_path: Path) -> None:
                 "min_p": 0.0,
                 "repeat_penalty": 1.0,
                 "seed": 42,
-                "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+                "reasoning_effort": none,
                 "lora_scale": 1.0,
                 "stop": array(StringType, []),
                 "grammar_override": none,
@@ -1421,7 +1414,7 @@ def test_turn_forging_blocked_and_protocol_prompts_pinned(tmp_path: Path) -> Non
     )
     adv_msgs = array(
         LlmMessageType,
-        [{"role": variant("user", None), "content": injected, "reasoning": none}],
+        [variant("user", injected)],
     )
     cfg = struct(
         {
@@ -1437,7 +1430,7 @@ def test_turn_forging_blocked_and_protocol_prompts_pinned(tmp_path: Path) -> Non
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+            "reasoning_effort": none,
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -1448,12 +1441,10 @@ def test_turn_forging_blocked_and_protocol_prompts_pinned(tmp_path: Path) -> Non
 
     @East.function([], ArrayType(FloatType))
     def score_adv_in_c(b):
-        return llm_score_logprobs(
-            b.const(ref, LlmBaseModelRefType),
-            none,
-            b.const(adv_msgs, ArrayType(LlmMessageType)),
-            b.const(cfg, LlmInferConfigType),
-        )
+        mdl = b.const(ref, LlmBaseModelRefType)
+        msgs_c = b.const(adv_msgs, ArrayType(LlmMessageType))
+        cfg_c = b.const(cfg, LlmInferConfigType)
+        return llm_score_logprobs(mdl, none, msgs_c, cfg_c)
 
     ir_path = tmp_path / "adv_c.json"
     out_path = tmp_path / "adv_c_out.json"
@@ -1535,7 +1526,7 @@ def test_sha256_caching_and_cpp_lora_lru_eviction(tmp_path: Path, monkeypatch: p
     adapters_arr = array(LlmModelBlobType, adapters)
     msgs = array(
         LlmMessageType,
-        [{"role": variant("user", None), "content": "Hi", "reasoning": none}],
+        [variant("user", "Hi")],
     )
     cfg = struct(
         {
@@ -1551,7 +1542,7 @@ def test_sha256_caching_and_cpp_lora_lru_eviction(tmp_path: Path, monkeypatch: p
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("none", None, LlmReasoningEffortType),
+            "reasoning_effort": none,
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -1655,7 +1646,7 @@ def test_atem_lazy_grammar_trigger_ignores_gt_and_message_in_reasoning(tmp_path:
     )
     msgs = array(
         LlmMessageType,
-        [{"role": variant("user", None), "content": "Think then answer", "reasoning": none}],
+        [variant("user", "Think then answer")],
     )
     cfg = struct(
         {
@@ -1671,7 +1662,7 @@ def test_atem_lazy_grammar_trigger_ignores_gt_and_message_in_reasoning(tmp_path:
             "min_p": 0.0,
             "repeat_penalty": 1.0,
             "seed": 42,
-            "reasoning_effort": variant("low", None),
+            "reasoning_effort": some(variant("low", None, LlmReasoningEffortType)),
             "lora_scale": 1.0,
             "stop": array(StringType, []),
             "grammar_override": none,
@@ -1693,15 +1684,10 @@ def test_atem_lazy_grammar_trigger_ignores_gt_and_message_in_reasoning(tmp_path:
 
     @East.function([], LazyCheckOutType)
     def run_lazy_in_c(b):
-        r = b.let(
-            llm_generate_typed(
-                TinyAnswerType,
-                b.const(ref, LlmBaseModelRefType),
-                none,
-                b.const(msgs, ArrayType(LlmMessageType)),
-                b.const(cfg, LlmInferConfigType),
-            )
-        )
+        mdl = b.const(ref, LlmBaseModelRefType)
+        msgs_c = b.const(msgs, ArrayType(LlmMessageType))
+        cfg_c = b.const(cfg, LlmInferConfigType)
+        r = b.let(llm_generate_typed(TinyAnswerType, mdl, none, msgs_c, cfg_c))
         return {
             "typed_ok": r.value.is_some(),
             "reasoning": r.reasoning.unwrap_or(""),
@@ -1753,16 +1739,22 @@ def test_grpo_shuffling_and_truncation_fail_fast(monkeypatch: pytest.MonkeyPatch
                 "id": f"p{i}",
                 "messages": array(
                     LlmMessageType,
-                    [{"role": variant("user", None), "content": f"Q{i}", "reasoning": none}],
+                    [variant("user", f"Q{i}")],
                 ),
-                "reasoning_effort": variant("none", None, LlmReasoningEffortType),
                 "context": i,
             }
             for i in range(8)
         ],
     )
 
-    def make_grpo_cfg(seed: int, *, max_prompt_len: int = 64, num_steps: int = 4, pps: int = 2):
+    def make_grpo_cfg(
+        seed: int,
+        *,
+        max_prompt_len: int = 64,
+        num_steps: int = 4,
+        pps: int = 2,
+        reasoning_effort: object = none,
+    ):
         return struct(
             {
                 "device": variant("cpu", None),
@@ -1790,6 +1782,7 @@ def test_grpo_shuffling_and_truncation_fail_fast(monkeypatch: pytest.MonkeyPatch
                 "clip_eps": 0.2,
                 "temperature": 0.8,
                 "top_p": 0.95,
+                "reasoning_effort": reasoning_effort,
                 "guided_decoding": False,
                 "grammar_override": none,
                 "gradient_checkpointing": False,
@@ -1839,22 +1832,20 @@ def test_grpo_shuffling_and_truncation_fail_fast(monkeypatch: pytest.MonkeyPatch
         "id": "ok-ex",
         "messages": array(
             LlmMessageType,
-            [{"role": variant("user", None), "content": "Hi", "reasoning": none}],
+            [variant("user", "Hi")],
         ),
         "target": struct({"ok": True, "score": 1}, TinyAnswerType),
         "reasoning": none,
-        "reasoning_effort": variant("none", None, LlmReasoningEffortType),
         "weight": 1.0,
     }
     long_ex = {
         "id": "too-long-ex",
         "messages": array(
             LlmMessageType,
-            [{"role": variant("user", None), "content": "x " * 80, "reasoning": none}],
+            [variant("user", "x " * 80)],
         ),
         "target": struct({"ok": True, "score": 2}, TinyAnswerType),
         "reasoning": none,
-        "reasoning_effort": variant("none", None, LlmReasoningEffortType),
         "weight": 1.0,
     }
 
@@ -1927,6 +1918,55 @@ def test_grpo_shuffling_and_truncation_fail_fast(monkeypatch: pytest.MonkeyPatch
     )
     assert len(res_zero["history"]) == 2
     assert step_calls == 1
+
+    # 5. SFT with structured `some({effort, text})` reasoning & GRPO with `config.reasoning_effort = some(low)` on ATEM
+    atem_model = struct(
+        {
+            "id": "tiny-atem-reasoning",
+            "gguf_path": fixture,
+            "sha256": none,
+            "chat_protocol": variant("atem", None),
+        },
+        LlmBaseModelRefType,
+    )
+    reasoned_ex = {
+        "id": "reasoned-1",
+        "messages": array(LlmMessageType, [variant("user", "Think briefly.")]),
+        "target": struct({"ok": True, "score": 5}, TinyAnswerType),
+        "reasoning": some(
+            struct(
+                {
+                    "effort": variant("low", None, LlmReasoningEffortType),
+                    "text": "Check constraints before emitting JSON.",
+                },
+                LlmReasoningType,
+            )
+        ),
+        "weight": 1.0,
+    }
+    res_reason = llm_finetune_sft(None, TinyAnswerType)(
+        atem_model,
+        none,
+        array(sft_ex_type, [reasoned_ex]),
+        array(sft_ex_type, []),
+        make_sft_cfg(max_seq_len=1024),
+    )
+    assert int(res_reason["total_tokens"]) > 0
+
+    res_grpo_reason = llm_finetune_grpo(None, TinyAnswerType, IntegerType)(
+        atem_model,
+        none,
+        prompts,
+        lambda _pid, _cand, _ctx: 0.5,
+        make_grpo_cfg(
+            5,
+            max_prompt_len=1024,
+            num_steps=1,
+            pps=1,
+            reasoning_effort=some(variant("low", None, LlmReasoningEffortType)),
+        ),
+    )
+    assert len(res_grpo_reason["history"]) == 1
 
 
 def test_atem_sft_alignment_and_single_pass_segment_cache(monkeypatch: pytest.MonkeyPatch) -> None:

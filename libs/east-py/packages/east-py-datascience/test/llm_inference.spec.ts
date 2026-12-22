@@ -22,16 +22,19 @@ import {
     variant,
 } from "@elaraai/east";
 import { Assert, describeEast } from "@elaraai/east-node-std";
-import {
-    LlmBaseModelRefType,
-    LlmInferConfigType,
-    LlmInference,
-    LlmMessageType,
-    LlmModelBlobType,
-} from "@elaraai/east-py-datascience";
+import { LLM } from "@elaraai/east-py-datascience";
 import * as ex from "./llm_inference.examples.js";
 
 const FIXTURE = ex.tinyLlamaFixturePath();
+const BASE_MODEL = ex.baseRef(FIXTURE);
+const INFER_CFG_4 = ex.cpuInferCfg(4n, 0.0);
+const INFER_CFG_96 = ex.cpuInferCfg(96n, 0.0);
+const INFER_CFG_160 = ex.cpuInferCfg(160n, 0.0);
+const ATEM_AUTO_CFG = {
+    ...ex.cpuInferCfg(12n, 0.0),
+    device: variant("auto", null),
+    reasoning_effort: some(variant("low", null)),
+};
 
 const VerdictType = VariantType({
     accept: StructType({ reason: StringType, count: IntegerType }),
@@ -56,12 +59,12 @@ describeEast("LLM Inference platform functions", (test) => {
     });
 
     test("llm_generate_typed constrains East Variant + Struct + Integer schema strictly", ($) => {
-        const model = $.const(ex.baseRef(FIXTURE), LlmBaseModelRefType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const msgs = $.const([
-            { role: variant("user", null), content: "Decide accept or reject", reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const cfg = $.const(ex.cpuInferCfg(160n, 0.0), LlmInferConfigType);
-        const res = $.const(LlmInference.generateTyped(VerdictType, model, none, msgs, cfg));
+            variant("user", "Decide accept or reject"),
+        ], ArrayType(LLM.Types.MessageType));
+        const cfg = $.const(INFER_CFG_160, LLM.Types.InferConfigType);
+        const res = $.const(LLM.generateTyped(VerdictType, model, none, msgs, cfg));
 
         $(Assert.equal(res.value.match({ some: () => true, none: () => false }), true));
         $(Assert.equal(res.parse_error.match({ some: () => false, none: () => true }), true));
@@ -71,24 +74,24 @@ describeEast("LLM Inference platform functions", (test) => {
     });
 
     test("llm_generate_typed enforces 0x-prefixed East BlobType schema strictly", ($) => {
-        const model = $.const(ex.baseRef(FIXTURE), LlmBaseModelRefType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const msgs = $.const([
-            { role: variant("user", null), content: "Return hex payload", reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const cfg = $.const(ex.cpuInferCfg(96n, 0.0), LlmInferConfigType);
-        const res = $.const(LlmInference.generateTyped(BlobEnvelopeType, model, none, msgs, cfg));
+            variant("user", "Return hex payload"),
+        ], ArrayType(LLM.Types.MessageType));
+        const cfg = $.const(INFER_CFG_96, LLM.Types.InferConfigType);
+        const res = $.const(LLM.generateTyped(BlobEnvelopeType, model, none, msgs, cfg));
 
         $(Assert.equal(res.value.match({ some: () => true, none: () => false }), true));
         $(Assert.equal(res.parse_error.match({ some: () => false, none: () => true }), true));
     });
 
     test("llm_generate_typed allows struct fields with value declared before type", ($) => {
-        const model = $.const(ex.baseRef(FIXTURE), LlmBaseModelRefType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const msgs = $.const([
-            { role: variant("user", null), content: "Return value and type", reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const cfg = $.const(ex.cpuInferCfg(96n, 0.0), LlmInferConfigType);
-        const res = $.const(LlmInference.generateTyped(ValueBeforeTypeStruct, model, none, msgs, cfg));
+            variant("user", "Return value and type"),
+        ], ArrayType(LLM.Types.MessageType));
+        const cfg = $.const(INFER_CFG_96, LLM.Types.InferConfigType);
+        const res = $.const(LLM.generateTyped(ValueBeforeTypeStruct, model, none, msgs, cfg));
 
         $(Assert.equal(res.value.match({ some: () => true, none: () => false }), true));
         $(Assert.equal(res.parse_error.match({ some: () => false, none: () => true }), true));
@@ -100,31 +103,27 @@ describeEast("LLM Inference platform functions", (test) => {
             gguf_path: FIXTURE,
             sha256: none,
             chat_protocol: variant("atem", null),
-        }, LlmBaseModelRefType);
+        }, LLM.Types.BaseModelRefType);
         const msgs = $.const([
-            { role: variant("system", null), content: "You answer concisely.", reasoning: none },
-            { role: variant("user", null), content: "Hi", reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const cfg = $.const({
-            ...ex.cpuInferCfg(12n, 0.0),
-            device: variant("auto", null),
-            reasoning_effort: variant("low", null),
-        }, LlmInferConfigType);
-        const res = $.const(LlmInference.generate(model, none, msgs, cfg));
+            variant("system", "You answer concisely."),
+            variant("user", "Hi"),
+        ], ArrayType(LLM.Types.MessageType));
+        const cfg = $.const(ATEM_AUTO_CFG, LLM.Types.InferConfigType);
+        const res = $.const(LLM.generate(model, none, msgs, cfg));
         $(Assert.greater(res.usage.prompt_tokens, 0n));
         $(Assert.greater(res.usage.device_used.length(), 0n));
     });
 
     test("llm_generate rejects corrupt E3LLM001 adapter blobs", ($) => {
-        const model = $.const(ex.baseRef(FIXTURE), LlmBaseModelRefType);
-        const bad = $.const(variant("llm_lora", new Uint8Array([1, 2, 3, 4])), LlmModelBlobType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
+        const bad = $.const(variant("llm_lora", new Uint8Array([1, 2, 3, 4])), LLM.Types.ModelBlobType);
         const msgs = $.const([
-            { role: variant("user", null), content: "Hi", reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const cfg = $.const(ex.cpuInferCfg(4n, 0.0), LlmInferConfigType);
+            variant("user", "Hi"),
+        ], ArrayType(LLM.Types.MessageType));
+        const cfg = $.const(INFER_CFG_4, LLM.Types.InferConfigType);
         const threw = $.let(false);
         $.try(($) => {
-            $(LlmInference.generate(model, some(bad), msgs, cfg));
+            $(LLM.generate(model, some(bad), msgs, cfg));
         }).catch(($, _err) => {
             $.assign(threw, true);
         });

@@ -346,7 +346,11 @@ ParsedInferCfg parse_infer_cfg(EastValue *cfg, const char *fn)
     c.min_p = static_cast<float>(as_float(field(cfg, "min_p", fn), fn));
     c.repeat_penalty = static_cast<float>(as_float(field(cfg, "repeat_penalty", fn), fn));
     c.seed = static_cast<uint32_t>(as_integer(field(cfg, "seed", fn), fn));
-    c.reasoning_effort = case_of(field(cfg, "reasoning_effort", fn), fn);
+    if (EastValue *eff = some_value(field(cfg, "reasoning_effort", fn), fn)) {
+        c.reasoning_effort = case_of(eff, fn);
+    } else {
+        c.reasoning_effort = "none";
+    }
     c.lora_scale = static_cast<float>(as_float(field(cfg, "lora_scale", fn), fn));
     c.stop = strings(field(cfg, "stop", fn), fn);
     if (EastValue *gov = some_value(field(cfg, "grammar_override", fn), fn)) {

@@ -42,6 +42,7 @@ from east_py_datascience.llm._runtime import (
     mk_variant,
     pack_adapter_blob,
     parse_messages,
+    parse_reasoning_effort,
     stop_strings_for_protocol,
     validate_adapter_for_model,
 )
@@ -189,15 +190,20 @@ def llm_finetune_sft(
                 ex_id = str(ex["id"])
                 msgs = parse_messages(ex["messages"])
                 target_json = encode_target(ex["target"]).decode("utf-8")
-                reas_val = ex["reasoning"].unwrap_or(None)
+                reas_opt = ex["reasoning"].unwrap_or(None)
+                if reas_opt is None:
+                    effort = "none"
+                    reas_text: str | None = None
+                else:
+                    effort = str(reas_opt["effort"].type)
+                    reas_text = str(reas_opt["text"])
                 msgs.append(
                     ChatMessage(
                         role="assistant",
                         content=target_json,
-                        reasoning=None if reas_val is None else str(reas_val),
+                        reasoning=reas_text,
                     )
                 )
-                effort = str(ex["reasoning_effort"].type)
                 ids, lbls = format_sft_example_tokens(
                     lm.tokenizer, msgs, protocol, effort, assistant_only
                 )
@@ -518,6 +524,7 @@ def llm_finetune_grpo(
         clip_eps = float(config["clip_eps"])
         temperature = float(config["temperature"])
         top_p = float(config["top_p"])
+        effort = parse_reasoning_effort(config["reasoning_effort"])
         grad_ckpt = bool(config["gradient_checkpointing"])
         guided_decoding = bool(config["guided_decoding"])
         override_raw = config["grammar_override"].unwrap_or(None)
@@ -530,6 +537,11 @@ def llm_finetune_grpo(
             )
             grammar = JsonSchemaPrefixValidator(schema)
         stop_strings = stop_strings_for_protocol([], protocol)
+        lazy_trigger = (
+            "to=user<|message|>"
+            if (grammar is not None and protocol == "atem" and effort != "none")
+            else None
+        )
 
         optimizer = torch.optim.AdamW(params, lr=base_lr, weight_decay=weight_decay)
         history: list[EastStruct] = []
@@ -549,15 +561,14 @@ def llm_finetune_grpo(
             draw_indices.extend(torch.randperm(n_prompts, generator=rng).tolist())
         draw_indices = draw_indices[:total_draws]
 
-        encoded_prompts: dict[int, tuple[str, Any, str, list[int]]] = {}
+        encoded_prompts: dict[int, tuple[str, Any, list[int]]] = {}
         for idx in dict.fromkeys(draw_indices):
             pr = prompts[idx]
             pr_id = str(pr["id"])
             pr_ctx = pr["context"]
-            pr_effort = str(pr["reasoning_effort"].type)
             pr_msgs = parse_messages(pr["messages"])
             pr_segs = format_chat_segments(
-                pr_msgs, protocol, pr_effort, add_generation_prompt=True
+                pr_msgs, protocol, effort, add_generation_prompt=True
             )
             pr_ids = lm.tokenizer.encode_segments(pr_segs, add_bos=True)
             if max_prompt_len > 0 and len(pr_ids) > max_prompt_len:
@@ -566,7 +577,7 @@ def llm_finetune_grpo(
                     f"exceeding max_prompt_len={max_prompt_len} (raise config.max_prompt_len or "
                     "shorten the prompt to avoid truncating the system prompt)"
                 )
-            encoded_prompts[idx] = (pr_id, pr_ctx, pr_effort, pr_ids)
+            encoded_prompts[idx] = (pr_id, pr_ctx, pr_ids)
 
         for step in range(num_steps):
             step_t0 = time.perf_counter()
@@ -583,13 +594,7 @@ def llm_finetune_grpo(
 
             for p_idx in range(prompts_per_step):
                 pr_idx = draw_indices[step * prompts_per_step + p_idx]
-                pr_id, pr_ctx, pr_effort, pr_ids = encoded_prompts[pr_idx]
-
-                lazy_trigger = (
-                    "to=user<|message|>"
-                    if (grammar is not None and protocol == "atem" and pr_effort != "none")
-                    else None
-                )
+                pr_id, pr_ctx, pr_ids = encoded_prompts[pr_idx]
 
                 # Prefill prompt ONCE and decode all `group_size` rollouts in ONE batched GPU sweep!
                 roll_seeds = [

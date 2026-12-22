@@ -180,17 +180,27 @@ def load_optional_lora(
     return loras, env.default_lora_scale
 
 
+def parse_reasoning_effort(opt: EastVariant) -> str:
+    eff = opt.unwrap_or(None)
+    return "none" if eff is None else str(eff.type)
+
+
 def parse_messages(msgs: EastArray) -> list[ChatMessage]:
     out: list[ChatMessage] = []
     for m in msgs:
-        r_opt = m["reasoning"].unwrap_or(None)
-        out.append(
-            ChatMessage(
-                role=str(m["role"].type),
-                content=str(m["content"]),
-                reasoning=None if r_opt is None else str(r_opt),
+        role = str(m.type)
+        if role == "assistant":
+            payload = m.value
+            r_opt = payload["reasoning"].unwrap_or(None)
+            out.append(
+                ChatMessage(
+                    role="assistant",
+                    content=str(payload["content"]),
+                    reasoning=None if r_opt is None else str(r_opt),
+                )
             )
-        )
+        else:
+            out.append(ChatMessage(role=role, content=str(m.value), reasoning=None))
     return out
 
 

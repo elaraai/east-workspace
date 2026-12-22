@@ -21,14 +21,10 @@ import {
     FunctionType,
     OptionType,
     StringType,
-    assertJsonForm,
     type EastType,
-    type ExprType,
-    type SubtypeExprOrValue,
 } from "@elaraai/east";
 import {
     LlmBaseModelRefType,
-    LlmFinetuningTypes,
     LlmGrpoConfigType,
     LlmModelBlobType,
     LlmSftConfigType,
@@ -71,7 +67,7 @@ export const llm_finetune_sft = East.genericPlatform(
  * Generic GRPO policy optimization over arbitrary East output type `T` and
  * verifier context type `C`: optionally constrains rollouts using
  * `jsonSchemaFor(T)` (or `grammar_override`), decodes every rollout strictly
- * via `JsonReader` into `LlmTypedCandidate<T>` (carrying either `some(T)` or
+ * via `JsonReader` into `TypedCandidate<T>` (carrying either `some(T)` or
  * the exact `parse_error` / `parse_pointer`), and invokes the compiled East
  * `reward_fn(id, candidate, context) -> Float` in-process.
  */
@@ -90,59 +86,3 @@ export const llm_finetune_grpo = East.genericPlatform(
     ],
     LlmTrainResultType,
 );
-
-/**
- * Python-only LLM fine-tuning namespace (`east-py-datascience`).
- */
-export const LlmFinetuning = {
-    /** Run supervised LoRA fine-tuning (SFT) over typed East `T` target values. */
-    sft<T extends EastType>(
-        outputType: T,
-        model: SubtypeExprOrValue<typeof LlmBaseModelRefType>,
-        initAdapter: SubtypeExprOrValue<ReturnType<typeof OptionType<typeof LlmModelBlobType>>>,
-        train: SubtypeExprOrValue<ReturnType<typeof ArrayType<ReturnType<typeof llmSftExampleType<T>>>>>,
-        evalExamples: SubtypeExprOrValue<ReturnType<typeof ArrayType<ReturnType<typeof llmSftExampleType<T>>>>>,
-        config: SubtypeExprOrValue<typeof LlmSftConfigType>,
-    ): ExprType<typeof LlmTrainResultType> {
-        assertJsonForm(outputType, "LlmFinetuning.sft");
-        const call = llm_finetune_sft as unknown as (
-            typeArgs: EastType[],
-            ...args: unknown[]
-        ) => unknown;
-        return call([outputType], model, initAdapter, train, evalExamples, config) as ExprType<
-            typeof LlmTrainResultType
-        >;
-    },
-
-    /**
-     * Run typed GRPO fine-tuning for any East output type `T` and prompt
-     * context type `C`, delivering `LlmTypedCandidate<T>` (with decoded
-     * `Option<T>` and exact `parse_error` / `parse_pointer`) to `rewardFn`.
-     */
-    grpo<T extends EastType, C extends EastType>(
-        outputType: T,
-        contextType: C,
-        model: SubtypeExprOrValue<typeof LlmBaseModelRefType>,
-        initAdapter: SubtypeExprOrValue<ReturnType<typeof OptionType<typeof LlmModelBlobType>>>,
-        prompts: SubtypeExprOrValue<ReturnType<typeof ArrayType<ReturnType<typeof llmGrpoPromptType<C>>>>>,
-        rewardFn: SubtypeExprOrValue<
-            ReturnType<typeof FunctionType<[typeof StringType, ReturnType<typeof llmTypedCandidateType<T>>, C], typeof FloatType>>
-        >,
-        config: SubtypeExprOrValue<typeof LlmGrpoConfigType>,
-    ): ExprType<typeof LlmTrainResultType> {
-        assertJsonForm(outputType, "LlmFinetuning.grpo");
-        const call = llm_finetune_grpo as unknown as (
-            typeArgs: EastType[],
-            ...args: unknown[]
-        ) => unknown;
-        return call([outputType, contextType], model, initAdapter, prompts, rewardFn, config) as ExprType<
-            typeof LlmTrainResultType
-        >;
-    },
-
-    /** Validate an `E3LLM001` LoRA adapter and update its default scale. */
-    exportGgufLora: llm_export_gguf_lora,
-
-    /** All `LlmFinetuning` East types. */
-    Types: LlmFinetuningTypes,
-} as const;
