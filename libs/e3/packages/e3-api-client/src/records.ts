@@ -176,6 +176,7 @@ export interface RecordLoadPollOptions {
 export interface RecordLoadListQuery {
   source?: string;
   state?: RecordLoadState['type'];
+  /** The `next` of the page before, as it was given. */
   before?: string;
   limit?: number;
 }
@@ -391,7 +392,14 @@ export async function recordLoadUpload(
   );
 }
 
-/** Enqueue a manual composite-record load and optionally wait up to `waitMs`. */
+/**
+ * Enqueue a manual composite-record load and optionally wait up to `waitMs`.
+ *
+ * @throws {ApiError} `record_source_not_found` when the record declares no such
+ *   source; `record_source_not_loaded` when people write it or the dataflow
+ *   feeds it; `record_load_id_used` when the workspace keeps another load under
+ *   the id given
+ */
 export async function workspaceRecordLoadStart(
   url: string,
   repo: string,
@@ -468,7 +476,7 @@ export async function workspaceRecordLoadGet(
   return get(url, `${recordBase(repo, ws, record)}/loads/${enc(id)}`, RecordLoadJobType, options);
 }
 
-/** List manual composite-record load jobs for a record, newest first. */
+/** List manual composite-record load jobs for a record, the last sent first. */
 export async function workspaceRecordLoadList(
   url: string,
   repo: string,
@@ -502,6 +510,7 @@ export async function workspaceRecordLoadList(
  * @param options - Request options including auth token and optional `signal`
  * @param loadOptions - Optional pre-minted UUIDv7 `id` and `pollWaitMs`
  * @returns The load's terminal answer
+ * @throws {ApiError} As {@link workspaceRecordLoadStart} does
  */
 export async function workspaceRecordLoad(
   url: string,
@@ -515,7 +524,7 @@ export async function workspaceRecordLoad(
 ): Promise<RecordLoadAnswer> {
   const { signal } = options;
   signal?.throwIfAborted();
-  // Pre-mint the UUIDv7 load ID so an abort during the initial start window
+  // Pre-mint the load's id so an abort during the initial start window
   // can cancel the load immediately by ID instead of letting it run uncancelled.
   const id = loadOptions.id ?? uuidv7();
   const pollWaitMs = loadOptions.pollWaitMs ?? LOAD_POLL_WAIT_MS;

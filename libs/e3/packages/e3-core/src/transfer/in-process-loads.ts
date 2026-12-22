@@ -9,22 +9,29 @@
  * `e3-cli` local `e3 load`, and `e3-web`).
  *
  * Guarantees strict single-active-worker per source via
- * `StorageBackend.loads.claimNext`, periodic lease heartbeats, record-level
- * stale-owner fencing (`loadId` + `beforeCommit` heartbeat check), immediate
- * in-process cancellation (plus periodic store cancel polling for cross-process
- * cancels), bounded backoff retry when blocked by another host's lease or
- * transient errors (zero busy-spin), and clean shutdown via `close()`.
+ * `StorageBackend.loads.claimNext`, periodic lease heartbeats and a lease check
+ * right before each commit (`beforeCommit`), immediate in-process cancellation
+ * (plus periodic store cancel polling for cross-process cancels), bounded
+ * backoff retry when blocked by another host's lease or transient errors (zero
+ * busy-spin), and a clean stop, which starts no load and waits for the one it
+ * runs (`close()`). An error of the queue is retried, and raised to whoever
+ * waits on it once a few tries in a row have failed.
+ *
+ * A load ends as its record says it did. One whose worker let its lease run out
+ * is handed to the next worker, which reads what the record says of it and ends
+ * it, and one whose run throws, or ends any other way than landing, is asked of
+ * the record too, since a commit may land and its answer be lost.
  *
  * @packageDocumentation
  */
 
 import { none, some, variant } from '@elaraai/east';
-import type { RecordLoadJob } from '@elaraai/e3-types';
+import type { RecordLoadJob, RecordLoadState } from '@elaraai/e3-types';
 import { RepositoryBusyError, WorkspaceLockError } from '../errors.js';
 import type { TaskRunner } from '../execution/interfaces.js';
-import { recordLoad, recordLoadOutcomeToState, type RecordLoadOutcome } from '../record-load.js';
-import type { RecordLoadEnd, StorageBackend } from '../storage/interfaces.js';
-import { loadIsTerminal } from '../storage/record-load-transitions.js';
+import { recordLoad, recordLoadLanded, recordLoadOutcomeToState, recordLoadSettle, type RecordLoadOutcome } from '../record-load.js';
+import type { RecordLoadClaim, RecordLoadEnd, StorageBackend } from '../storage/interfaces.js';
+import { loadIsTerminal, loadSucceeded } from '../storage/record-load-transitions.js';
 import { uuidv7 } from '../uuid.js';
 import type { RecordLoadDispatch } from './interfaces.js';
 
@@ -43,6 +50,13 @@ const LOCK_RETRY_WAIT_MS = 250;
 const MAX_LOCK_RETRY_MS = 30_000;
 const FINISH_RETRY_ATTEMPTS = 3;
 const FINISH_RETRY_DELAY_MS = 100;
+/** How many tries in a row to claim from a source's queue fail before those
+ *  waiting on it are told why. */
+const CLAIM_ERRORS_REPORTED = 3;
+/** How many loads a page of a repository's queues holds. */
+const QUEUES_PAGE = 200;
+/** The longest wait between tries to read a repository's queues. */
+const RESUME_RETRY_MAX_MS = 60_000;
 
 export interface InProcessRecordLoadDispatchOptions {
   readonly storage: StorageBackend;
@@ -60,13 +74,18 @@ export interface InProcessRecordLoadDispatchOptions {
 }
 
 interface Waiter {
+  /** The queue the load is in, by {@link sourceKey}. */
+  readonly source: string;
   finish: (job: RecordLoadJob | null) => void;
+  fail: (err: unknown) => void;
 }
 
 type DrainResult =
   | { readonly status: 'empty' }
   | { readonly status: 'blocked'; readonly retryAfterMs: number }
-  | { readonly status: 'error' };
+  /** The queue could not be read, for `cause`; or no runner could be had, and
+   *  the load that needed it has ended saying so. */
+  | { readonly status: 'error'; readonly cause?: unknown };
 
 /**
  * In-process per-source FIFO drainer for manual composite-record loads.
@@ -92,7 +111,11 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
   private readonly localCancelled = new Set<string>();
   /** Waiters keyed by `(repo, ws, id)` resolved as soon as `id` ends. */
   private readonly waiters = new Map<string, Set<Waiter>>();
+  /** The repositories whose queues this has gone on with, by name. */
+  private readonly resumed = new Set<string>();
   private closed = false;
+  /** Aborted by a {@link close} that cuts short what runs. */
+  private stopping = new AbortController();
 
   constructor(private readonly options: InProcessRecordLoadDispatchOptions) {
     this.owner = options.owner ?? `worker:${uuidv7()}`;
@@ -131,7 +154,7 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
     this.ensureDrain(repo, workspace, current.record, current.source);
 
     const key = jobKey(repo, workspace, id);
-    const settled = await new Promise<RecordLoadJob | null>((resolve) => {
+    const settled = await new Promise<RecordLoadJob | null>((resolve, reject) => {
       let doneCalled = false;
       let set = this.waiters.get(key);
       if (set === undefined) {
@@ -142,7 +165,7 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
       const onAbort = (): void => done(null);
       const timer = setTimeout(() => done(null), options.waitMs);
 
-      const done = (value: RecordLoadJob | null): void => {
+      const settle = (answer: () => void): void => {
         if (doneCalled) return;
         doneCalled = true;
         clearTimeout(timer);
@@ -151,10 +174,15 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
         if (ownedSet.size === 0 && this.waiters.get(key) === ownedSet) {
           this.waiters.delete(key);
         }
-        resolve(value);
+        answer();
       };
+      const done = (value: RecordLoadJob | null): void => settle(() => resolve(value));
 
-      const waiter: Waiter = { finish: done };
+      const waiter: Waiter = {
+        source: sourceKey(repo, workspace, current.record, current.source),
+        finish: done,
+        fail: (err) => settle(() => reject(err instanceof Error ? err : new Error(String(err)))),
+      };
       ownedSet.add(waiter);
       options.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -180,16 +208,67 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
     }
   }
 
-  close(): void {
+  resume(repo: string): void {
+    if (this.closed || this.resumed.has(repo)) return;
+    this.resumed.add(repo);
+    void this.resumeQueues(repo);
+  }
+
+  async close(options: { abort?: boolean } = {}): Promise<void> {
     this.closed = true;
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     this.dirtySources.clear();
-    for (const ctrl of this.activeCancels.values()) ctrl.abort();
+    if (options.abort === true) {
+      this.stopping.abort();
+      for (const ctrl of this.activeCancels.values()) ctrl.abort();
+    }
     for (const set of [...this.waiters.values()]) {
       for (const waiter of [...set]) waiter.finish(null);
     }
     this.waiters.clear();
+    await Promise.all(this.drains.values());
+  }
+
+  open(): void {
+    if (!this.closed) return;
+    this.closed = false;
+    this.stopping = new AbortController();
+    this.resumed.clear();
+  }
+
+  /** Drains every source of a repository that holds a load that has not ended,
+   *  reading the queues of a workspace again, less and less often, while they
+   *  do not read: one's fault holds up no other's. */
+  private async resumeQueues(repo: string): Promise<void> {
+    const { loads, refs } = this.options.storage;
+    const repoPath = this.options.getRepoPath?.(repo) ?? repo;
+    let left: readonly string[] | null = null;
+    for (let delay = ERROR_RETRY_BASE_MS; !this.closed; delay = Math.min(RESUME_RETRY_MAX_MS, delay * 2)) {
+      const failed: string[] = [];
+      try {
+        left ??= await refs.workspaceList(repoPath);
+        for (const workspace of left) {
+          try {
+            for (const state of ['running', 'queued'] as const) {
+              let before: bigint | undefined;
+              do {
+                const page = await loads.list(repoPath, workspace, { state, limit: QUEUES_PAGE, ...(before !== undefined && { before }) });
+                for (const { record, source } of page.loads) this.ensureDrain(repo, workspace, record, source);
+                before = page.next;
+              } while (before !== undefined);
+            }
+          } catch {
+            failed.push(workspace);
+          }
+        }
+        if (failed.length === 0) return;
+        left = failed;
+      } catch {
+        // The workspaces could not be listed: asked again
+      }
+      await sleepInterruptible(delay, this.stopping.signal);
+    }
   }
 
   private ensureDrain(repo: string, workspace: string, record: string, source: string): void {
@@ -204,6 +283,13 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
       clearTimeout(existingTimer);
       this.retryTimers.delete(sKey);
     }
+    const retryAfterError = (cause: unknown): void => {
+      const streak = (this.errorStreaks.get(sKey) ?? 0) + 1;
+      this.errorStreaks.set(sKey, streak);
+      if (cause !== undefined && streak >= CLAIM_ERRORS_REPORTED) this.failWaiters(sKey, cause);
+      const delay = Math.min(ERROR_RETRY_MAX_MS, ERROR_RETRY_BASE_MS * Math.pow(2, Math.min(streak - 1, 4)));
+      this.scheduleRetry(sKey, repo, workspace, record, source, delay);
+    };
     const loop = this.drainSource(repo, workspace, record, source)
       .then((result) => {
         this.drains.delete(sKey);
@@ -219,20 +305,20 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
           this.scheduleRetry(sKey, repo, workspace, record, source, result.retryAfterMs);
           return;
         }
-        const streak = (this.errorStreaks.get(sKey) ?? 0) + 1;
-        this.errorStreaks.set(sKey, streak);
-        const delay = Math.min(ERROR_RETRY_MAX_MS, ERROR_RETRY_BASE_MS * Math.pow(2, Math.min(streak - 1, 4)));
-        this.scheduleRetry(sKey, repo, workspace, record, source, delay);
+        retryAfterError(result.cause);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         this.drains.delete(sKey);
-        if (this.closed) return;
-        const streak = (this.errorStreaks.get(sKey) ?? 0) + 1;
-        this.errorStreaks.set(sKey, streak);
-        const delay = Math.min(ERROR_RETRY_MAX_MS, ERROR_RETRY_BASE_MS * Math.pow(2, Math.min(streak - 1, 4)));
-        this.scheduleRetry(sKey, repo, workspace, record, source, delay);
+        if (!this.closed) retryAfterError(err);
       });
     this.drains.set(sKey, loop);
+  }
+
+  /** Raises to everyone waiting on a load of a queue why it does not read. */
+  private failWaiters(sKey: string, err: unknown): void {
+    for (const set of [...this.waiters.values()]) {
+      for (const waiter of [...set]) if (waiter.source === sKey) waiter.fail(err);
+    }
   }
 
   private scheduleRetry(
@@ -257,32 +343,33 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
     const repoPath = this.options.getRepoPath?.(repo) ?? repo;
     for (;;) {
       if (this.closed) return { status: 'empty' };
-      let job: RecordLoadJob | null;
+      let claim: RecordLoadClaim | null;
       try {
-        job = await storage.loads.claimNext(repoPath, workspace, record, source, {
+        claim = await storage.loads.claimNext(repoPath, workspace, record, source, {
           owner: this.owner,
           now: new Date(this.now()),
           leaseMs: this.leaseMs,
         });
-      } catch {
-        return { status: 'error' };
+      } catch (cause) {
+        return { status: 'error', cause };
       }
-      if (job === null) {
+      if (claim === null) {
         return this.classifyIdle(repoPath, workspace, record, source);
       }
+      const { job } = claim;
       this.errorStreaks.delete(sourceKey(repo, workspace, record, source));
+      if (claim.left) {
+        const settled = await this.settle(repoPath, job, 'its worker stopped answering before the load finished');
+        if (settled !== null) this.notifyWaiters(jobKey(repo, workspace, job.id), settled);
+        if (stopAfterJobId !== undefined && job.id === stopAfterJobId) return { status: 'empty' };
+        continue;
+      }
       let runner: TaskRunner;
       try {
         runner = getRunner(repoPath);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const endedAt = new Date(this.now());
-        const expiresAt = new Date(endedAt.getTime() + Number(job.keep.failed));
-        const failed = await this.finishWithRetry(repoPath, workspace, job.id, {
-          state: variant('lost', { message }),
-          endedAt,
-          expiresAt,
-        });
+        const failed = await this.finishAs(repoPath, job, variant('lost', { message }));
         if (failed !== null) this.notifyWaiters(jobKey(repo, workspace, job.id), failed);
         return { status: 'error' };
       }
@@ -297,8 +384,10 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
   }
 
   /**
-   * Distinguish an empty source queue from one blocked behind another worker's
-   * active lease so we schedule bounded backoff instead of spinning at 0ms.
+   * Distinguish a source with no load left to run from one whose load another
+   * worker holds, so we schedule bounded backoff instead of spinning at 0ms.
+   * The load is looked at again though none is queued behind it: its worker may
+   * have stopped, and then this one is to say how it ended.
    */
   private async classifyIdle(repoPath: string, workspace: string, record: string, source: string): Promise<DrainResult> {
     try {
@@ -306,16 +395,16 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
         this.options.storage.loads.list(repoPath, workspace, { record, source, state: 'queued', limit: 1 }),
         this.options.storage.loads.list(repoPath, workspace, { record, source, state: 'running', limit: 1 }),
       ]);
-      if (queued.loads.length === 0) return { status: 'empty' };
       const active = running.loads[0];
+      if (queued.loads.length === 0 && active === undefined) return { status: 'empty' };
       if (active !== undefined && active.leaseUntil.type === 'some') {
         const remaining = active.leaseUntil.value.getTime() - this.now();
         const retryAfterMs = Math.max(MIN_BLOCKED_RETRY_MS, Math.min(MAX_BLOCKED_RETRY_MS, remaining > 0 ? remaining : MIN_BLOCKED_RETRY_MS));
         return { status: 'blocked', retryAfterMs };
       }
       return { status: 'blocked', retryAfterMs: MIN_BLOCKED_RETRY_MS };
-    } catch {
-      return { status: 'error' };
+    } catch (cause) {
+      return { status: 'error', cause };
     }
   }
 
@@ -362,14 +451,7 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
       clearInterval(cancelTimer);
       this.activeCancels.delete(jKey);
       this.localCancelled.delete(jKey);
-      const message = err instanceof Error ? err.message : String(err);
-      const endedAt = new Date(this.now());
-      const expiresAt = new Date(endedAt.getTime() + Number(job.keep.failed));
-      return this.finishWithRetry(repoPath, job.workspace, job.id, {
-        state: variant('lost', { message }),
-        endedAt,
-        expiresAt,
-      });
+      return this.settle(repoPath, job, err instanceof Error ? err.message : String(err));
     }
 
     clearInterval(heartbeatTimer);
@@ -377,19 +459,8 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
     this.activeCancels.delete(jKey);
 
     try {
-      // Stale worker fenced out before mutating the live record: if another
-      // worker already marked us `lost`, `loads.finish` returns `null` without
-      // touching the job; if we still own the lease (e.g. caller supplied an
-      // out-of-order UUIDv7 older than a committed load), settle as `conflict`
-      // so the queue does not stall until lease expiry.
-      if (outcome.kind === 'fenced') {
-        const endedAt = new Date(this.now());
-        return await this.finishWithRetry(repoPath, job.workspace, job.id, {
-          state: variant('conflict', { attempts: 1n, detail: some('load superseded by newer committed load') }),
-          endedAt,
-          expiresAt: new Date(endedAt.getTime() + Number(job.keep.failed)),
-        });
-      }
+      // Another worker holds the load now, and says how it ended
+      if (outcome.kind === 'fenced') return null;
 
       const latest = await storage.loads.get(repoPath, job.workspace, job.id).catch(() => null);
       const cancelInfo = latest?.cancel.type === 'some'
@@ -399,18 +470,13 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
           : this.localCancelled.has(jKey)
             ? some({ by: job.actor.length > 0 ? some(job.actor) : none, at: new Date(this.now()) })
             : job.cancel;
-      const { state, succeeded, execution } = recordLoadOutcomeToState(outcome, cancelInfo);
-      const endedAt = new Date(this.now());
-      const keepMs = Number(succeeded ? job.keep.succeeded : job.keep.failed);
-      const expiresAt = new Date(endedAt.getTime() + keepMs);
-      // Isolated from `recordLoad`'s catch block so a transient `finish` error
-      // never downgrades an already-committed load into `lost`.
-      return await this.finishWithRetry(repoPath, job.workspace, job.id, {
-        state,
-        endedAt,
-        expiresAt,
-        ...(execution !== undefined ? { execution } : {}),
-      });
+      const { state, execution } = recordLoadOutcomeToState(outcome, cancelInfo);
+      const landed = outcome.kind === 'committed' || outcome.kind === 'noop' ? null : await recordLoadLanded(storage, repoPath, job);
+      return await this.finishAs(repoPath, job, landed ?? state, execution);
+    } catch {
+      // The record could not be asked: the lease runs out, and the worker that
+      // takes the load over asks it
+      return null;
     } finally {
       this.localCancelled.delete(jKey);
     }
@@ -422,7 +488,7 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
    * load is not permanently marked `lost` simply because a deploy ran at the
    * moment it was claimed.
    */
-  private async executeWithLockRetry(
+  private executeWithLockRetry(
     repo: string,
     repoPath: string,
     job: RecordLoadJob,
@@ -432,50 +498,88 @@ export class InProcessRecordLoadDispatch implements RecordLoadDispatch {
     const { storage, onStderr } = this.options;
     const { signal } = ctrl;
     const jKey = jobKey(repo, job.workspace, job.id);
+    return this.withLockRetry(signal, () => recordLoad(
+      storage,
+      runner,
+      repoPath,
+      job.workspace,
+      job.record,
+      job.source,
+      job.deliveryHash,
+      {
+        actor: job.actor,
+        taskName: `${job.record}.${job.source}`,
+        loadId: job.id,
+        manual: true,
+        force: job.force,
+        verbose: job.verbose,
+        signal,
+        ...(onStderr !== undefined ? { onStderr } : {}),
+        beforeCommit: async () => {
+          const leaseUntil = new Date(this.now() + this.leaseMs);
+          const renewed = await storage.loads.heartbeat(repoPath, job.workspace, job.id, this.owner, leaseUntil);
+          if (renewed === null) return false;
+          if (renewed.cancel.type === 'some') {
+            this.localCancelled.add(jKey);
+            ctrl.abort();
+            return false;
+          }
+          return true;
+        },
+        onExecution: async (ref) => {
+          await storage.loads.recordExecution(repoPath, job.workspace, job.id, this.owner, ref).catch(() => null);
+        },
+      },
+    ));
+  }
+
+  /** Runs `work` again while a deploy or a collection holds what it locks, for
+   *  {@link MAX_LOCK_RETRY_MS} at most, or until `signal` aborts. */
+  private async withLockRetry<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
     const lockDeadline = this.now() + MAX_LOCK_RETRY_MS;
     for (;;) {
       try {
-        return await recordLoad(
-          storage,
-          runner,
-          repoPath,
-          job.workspace,
-          job.record,
-          job.source,
-          job.deliveryHash,
-          {
-            actor: job.actor,
-            taskName: `${job.record}.${job.source}`,
-            loadId: job.id,
-            manual: true,
-            force: job.force,
-            verbose: job.verbose,
-            signal,
-            ...(onStderr !== undefined ? { onStderr } : {}),
-            beforeCommit: async () => {
-              const leaseUntil = new Date(this.now() + this.leaseMs);
-              const renewed = await storage.loads.heartbeat(repoPath, job.workspace, job.id, this.owner, leaseUntil);
-              if (renewed === null) return false;
-              if (renewed.cancel.type === 'some') {
-                this.localCancelled.add(jKey);
-                ctrl.abort();
-                return false;
-              }
-              return true;
-            },
-            onExecution: async (ref) => {
-              await storage.loads.recordExecution(repoPath, job.workspace, job.id, this.owner, ref).catch(() => null);
-            },
-          },
-        );
+        return await work();
       } catch (err) {
         const transientLock = err instanceof WorkspaceLockError || err instanceof RepositoryBusyError;
-        if (!transientLock || signal.aborted || this.closed || this.now() >= lockDeadline) {
+        if (!transientLock || signal.aborted || this.now() >= lockDeadline) {
           throw err;
         }
         await sleepInterruptible(LOCK_RETRY_WAIT_MS, signal);
       }
     }
+  }
+
+  /**
+   * Ends a load whose worker cannot say how it ended as the record says it did
+   * (`recordLoadSettle`). `null` when the record cannot be asked, or another
+   * worker holds the load by now: it stays `running`, and the worker its lease
+   * next runs out on settles it.
+   */
+  private async settle(repoPath: string, job: RecordLoadJob, message: string): Promise<RecordLoadJob | null> {
+    try {
+      const state = await this.withLockRetry(this.stopping.signal, () => recordLoadSettle(this.options.storage, repoPath, job, message));
+      return await this.finishAs(repoPath, job, state);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Ends a load this worker holds in `state`, kept for as long as the job says
+   *  one that ended so is. */
+  private finishAs(
+    repoPath: string,
+    job: RecordLoadJob,
+    state: RecordLoadState,
+    execution?: RecordLoadEnd['execution'],
+  ): Promise<RecordLoadJob | null> {
+    const endedAt = new Date(this.now());
+    return this.finishWithRetry(repoPath, job.workspace, job.id, {
+      state,
+      endedAt,
+      expiresAt: new Date(endedAt.getTime() + Number(loadSucceeded(state) ? job.keep.succeeded : job.keep.failed)),
+      ...(execution !== undefined ? { execution } : {}),
+    });
   }
 
   private async finishWithRetry(

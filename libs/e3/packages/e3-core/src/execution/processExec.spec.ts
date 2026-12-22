@@ -35,7 +35,7 @@ import { unitArgv } from './units.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { DatasetSegments } from '../dataset-open.js';
 import { datasetWrite } from '../trees.js';
-import { writeRecordState } from '../records.js';
+import { plainState, writeRecordState } from '../record-state.js';
 import { createTestRepo, removeTestRepo, createTempDir, removeTempDir, processTree } from '../test-helpers.js';
 import { LocalStorage } from '../storage/local/index.js';
 import { objectPath } from '../storage/local/localHelpers.js';
@@ -195,7 +195,7 @@ describe('staging by link or kernel copy', () => {
     };
 
     for (const primary of [manifestPrimary, blobPrimary]) {
-      const state = await writeRecordState(storage, testRepo, { primary, indexes: new Map([['by_value', index]]) });
+      const state = await writeRecordState(storage, testRepo, plainState(primary, [['by_value', index]]));
       for (const manifests of [true, false]) {
         const dir = join(scratch, `${primary === manifestPrimary ? 'manifest' : 'blob'}-${manifests}`);
         mkdirSync(dir);

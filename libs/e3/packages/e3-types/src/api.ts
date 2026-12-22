@@ -2176,7 +2176,9 @@ export const RecordLoadAnswerType = StructType({
   state: RecordLoadStateType,
 });
 
-/** A page of a workspace's manual record load jobs, newest first. */
+/** A page of a workspace's manual record load jobs, the last sent first.
+ *  `next` is what the request for the page after gives as `before`, and says
+ *  nothing else: absent on the last page. */
 export const RecordLoadPageType = StructType({
   loads: ArrayType(RecordLoadSummaryType),
   next:  OptionType(StringType),

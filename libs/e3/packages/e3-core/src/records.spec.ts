@@ -23,7 +23,11 @@ import type { DatasetRef, Structure, TreePath } from '@elaraai/e3-types';
 import * as root from './index.js';
 import * as portable from './portable.js';
 import { DatasetSegments, readDatasetWhole } from './dataset-open.js';
-import { commitDeployIndexes, recordMutate, recordHistory, recordCompact, recordDescribe, recordIndexNames, recordReindex, recordSystemCommit, readRecordState, resolveRecordIndex } from './records.js';
+import { PLAIN_SOURCE, readRecordState, type RecordStateRefs } from './record-state.js';
+import {
+  commitDeployIndexes, recordMutate, recordHistory, recordCompact, recordDescribe, recordIndexNames, recordReindex, recordSystemCommit,
+  resolveRecordIndex,
+} from './records.js';
 import { summarizeDelta } from './record-apply.js';
 import { repoGc } from './gc.js';
 import { snapshotInputVersions } from './dataset-refs.js';
@@ -1308,7 +1312,7 @@ describe('record indexes', () => {
   }
 
   /** The record's state refs. */
-  async function state(): Promise<{ primary: string; indexes: Map<string, { manifest: string; index: string }> }> {
+  async function state(): Promise<RecordStateRefs> {
     const ref = await storage.datasets.read(repo, ws, 'records/plans');
     assert.ok(ref && ref.type === 'value');
     const st = await readRecordState(storage, repo, ref.value.hash);
@@ -1320,7 +1324,7 @@ describe('record indexes', () => {
     const built = await state();
     assert.deepStrictEqual([...built.indexes.keys()], ['by_status']);
     // An empty record: the index is empty too, and both are real manifests.
-    const index = await DatasetSegments.open(storage, repo, built.indexes.get('by_status')!.manifest);
+    const index = await DatasetSegments.open(storage, repo, built.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
     assert.strictEqual(index.elementCount, 0);
 
     const history = await recordHistory(storage, repo, ws, 'plans');
@@ -1332,7 +1336,7 @@ describe('record indexes', () => {
     assert.strictEqual(seeded.kind, 'committed', JSON.stringify(seeded));
 
     const after = await state();
-    const index = await DatasetSegments.open(storage, repo, after.indexes.get('by_status')!.manifest);
+    const index = await DatasetSegments.open(storage, repo, after.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
     const primary = await DatasetSegments.open(storage, repo, after.primary);
     assert.strictEqual(primary.elementCount, 600, 'the primary holds every row');
     assert.strictEqual(index.elementCount, 600, 'the index holds one entry per row');
@@ -1342,7 +1346,7 @@ describe('record indexes', () => {
     // The index collection's key is `{ik, k}` — the index key first, so every
     // entry sharing one is a contiguous run ordered by primary key inside it.
     const collection = DictType(StructType({ ik: StatusKeyType, k: StringType }), StringType);
-    const whole = decodeBeast2For(collection)(await readDatasetWhole(storage, repo, after.indexes.get('by_status')!.manifest)) as Map<{ ik: { status: string; due: bigint }; k: string }, string>;
+    const whole = decodeBeast2For(collection)(await readDatasetWhole(storage, repo, after.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!)) as Map<{ ik: { status: string; due: bigint }; k: string }, string>;
     const statuses = [...whole.keys()].map((entry) => entry.ik.status);
     assert.strictEqual(statuses.indexOf('ok'), statuses.lastIndexOf('late') + 1, 'one contiguous run per status');
     assert.strictEqual(whole.size, 600);
@@ -1360,8 +1364,8 @@ describe('record indexes', () => {
 
     assert.strictEqual(after.primary, maintained.primary, 'a reindex never touches the primary');
     assert.strictEqual(
-      after.indexes.get('by_status')!.manifest,
-      maintained.indexes.get('by_status')!.manifest,
+      after.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!,
+      maintained.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!,
       'maintained ≡ rebuilt — the same value gives the same segments',
     );
   });
@@ -1372,7 +1376,7 @@ describe('record indexes', () => {
       [encodeBeast2For(IntegerType)(5_000n)], { actor: 'cli:test' })).kind, 'committed');
     const primary = await DatasetSegments.open(storage, repo, (await state()).primary);
     assert.ok(primary.segmentCount > 1, `a 5,000-row record should span segments, not ${primary.segmentCount}`);
-    const built = (await state()).indexes.get('by_status')!.manifest;
+    const built = (await state()).indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!;
 
     // Pieces small enough to cut the record into several: each piece's unit
     // emits its entries in any order and its RunSorter sorts them, and merge
@@ -1384,7 +1388,7 @@ describe('record indexes', () => {
       recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' }));
     assert.strictEqual(rebuilt.kind, 'committed', JSON.stringify(rebuilt));
     assert.ok(await countExecutions() >= before + 2, 'the build really did fan out');
-    assert.strictEqual((await state()).indexes.get('by_status')!.manifest, built,
+    assert.strictEqual((await state()).indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!, built,
       'the fan-out and the single unit agree to the byte');
   });
 
@@ -1685,9 +1689,9 @@ describe('record indexes', () => {
     assert.strictEqual(result.deletedObjects, 0, 'nothing the record names is collected');
     // The index's manifest, its segments, and the declaration it was built
     // under — a state read at an older commit names all three.
-    await storage.objects.read(repo, entry.manifest);
+    await storage.objects.read(repo, entry.sources.get(PLAIN_SOURCE)!);
     await storage.objects.read(repo, entry.index);
-    const index = await DatasetSegments.open(storage, repo, entry.manifest);
+    const index = await DatasetSegments.open(storage, repo, entry.sources.get(PLAIN_SOURCE)!);
     for (const segment of index.manifest!.entries) await storage.objects.read(repo, segment.hash);
     // ...and the IR bundles the declaration names, which nothing else in the
     // store reaches. A rebuild runs those programs, so an index whose bundles
@@ -1711,7 +1715,7 @@ describe('record indexes', () => {
     const freshStorage = new LocalStorage(dirname(freshRepo));
     try {
       await packageImport(freshStorage, freshRepo, zip);
-      for (const manifest of [exported.primary, ...[...exported.indexes.values()].map((i) => i.manifest)]) {
+      for (const manifest of [exported.primary, ...[...exported.indexes.values()].map((i) => i.sources.get(PLAIN_SOURCE)!)]) {
         const opened = await DatasetSegments.open(freshStorage, freshRepo, manifest);
         await opened.head();
         for (let i = 0; i < opened.segmentCount; i++) await opened.segment(i);
@@ -1747,7 +1751,7 @@ describe('record indexes', () => {
       assert.ok(ref && ref.type === 'value');
       const imported = await readRecordState(freshStorage, freshRepo, ref.value.hash);
       if (imported.kind === 'composite') throw new Error('expected plain record state');
-      const index = await DatasetSegments.open(freshStorage, freshRepo, imported.indexes.get('by_status')!.manifest);
+      const index = await DatasetSegments.open(freshStorage, freshRepo, imported.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
       assert.strictEqual(index.elementCount, 600, 'the imported record reads through its index');
       assert.ok(await resolveRecordIndex(freshStorage, freshRepo, ws, 'records/plans', ref.value.hash, 'by_status'));
     } finally {
@@ -1804,7 +1808,7 @@ describe('record indexes', () => {
       const read = decodeBeast2For(PlansType)(await readDatasetWhole(freshStorage, freshRepo, held.primary)) as Map<string, { title: string }>;
       assert.strictEqual(read.size, 5_000);
       assert.strictEqual(read.get('p-7')!.title, 'RETITLED');
-      const index = await DatasetSegments.open(freshStorage, freshRepo, held.indexes.get('by_status')!.manifest);
+      const index = await DatasetSegments.open(freshStorage, freshRepo, held.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
       assert.strictEqual(index.elementCount, 5_000, 'the imported record reads through its index');
     } finally {
       removeTestRepo(freshRepo);
@@ -1831,12 +1835,12 @@ describe('record indexes', () => {
     // run a rebuild, which is the one thing every index, however old, must
     // stay able to do.
     await recordMutate(storage, realRunner, repo, ws, 'plans', 'seed', [], { actor: 'cli:test' });
-    const built = (await state()).indexes.get('by_status')!.manifest;
+    const built = (await state()).indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!;
     await repoGc(storage, repo, { minAge: 0 });
 
     const rebuilt = await recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' });
     assert.strictEqual(rebuilt.kind, 'committed', JSON.stringify(rebuilt));
-    assert.strictEqual((await state()).indexes.get('by_status')!.manifest, built,
+    assert.strictEqual((await state()).indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!, built,
       'the rebuild after a sweep writes the index the sweep kept');
   });
 });
@@ -1923,7 +1927,7 @@ describe('the mutation delta', () => {
     removeTempDir(tempDir);
   });
 
-  async function state(workspace: string): Promise<{ primary: string; indexes: Map<string, { manifest: string; index: string }> }> {
+  async function state(workspace: string): Promise<RecordStateRefs> {
     const ref = await storage.datasets.read(repo, workspace, 'records/plans');
     assert.ok(ref && ref.type === 'value');
     const st = await readRecordState(storage, repo, ref.value.hash);
@@ -1961,7 +1965,7 @@ describe('the mutation delta', () => {
     assert.strictEqual((await recordReindex(storage, realRunner, repo, ws, 'plans', { actor: 'cli:test' })).kind, 'committed');
     const rebuilt = await state(ws);
     assert.strictEqual(rebuilt.primary, maintained.primary, 'a reindex never touches the primary');
-    assert.strictEqual(rebuilt.indexes.get('by_status')!.manifest, maintained.indexes.get('by_status')!.manifest);
+    assert.strictEqual(rebuilt.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!, maintained.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
   });
 
   it('a patch on a record with no index commits with no process at all', async () => {
@@ -2004,7 +2008,7 @@ describe('the mutation delta', () => {
 
     const after = await state(ws);
     const primary = await DatasetSegments.open(storage, repo, after.primary);
-    const index = await DatasetSegments.open(storage, repo, after.indexes.get('by_status')!.manifest);
+    const index = await DatasetSegments.open(storage, repo, after.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
     assert.strictEqual(primary.elementCount, ROWS - 1);
     assert.strictEqual(index.elementCount, ROWS - 1, 'the index lost the entry with the row');
   });
@@ -2061,7 +2065,7 @@ describe('the mutation delta', () => {
     const after = await state(ws);
 
     assert.strictEqual(after.primary, before.primary, 'the record holds the state it already held');
-    assert.strictEqual(after.indexes.get('by_status')!.manifest, before.indexes.get('by_status')!.manifest);
+    assert.strictEqual(after.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!, before.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
     const [head] = await recordHistory(storage, repo, ws, 'plans', { limit: 1 });
     assert.strictEqual(head!.commit.delta.type, 'some', 'the commit still records a delta');
     assert.deepStrictEqual(await summarizeDelta(storage, repo, head!.commit.delta.value), [],
@@ -2230,7 +2234,7 @@ describe('the mutation delta', () => {
     if (held.kind === 'composite') throw new Error('expected plain record state');
     const watched = watchedStore(storage);
     await commitDeployIndexes(watched.storage, repo, ws,
-      [{ path: 'records/plans', state: ref.value.hash, primary: held.primary, indexes: held.indexes }]);
+      [{ path: 'records/plans', state: ref.value.hash, refs: held }]);
 
     const writes = await assertSafelyStored(storage, repo, watched.log);
     assert.ok(oneBatch(writeOf(writes, 'state'), writeOf(writes, 'commit')), 'the state and the commit are stored in one batch');
@@ -2334,7 +2338,7 @@ describe('the mutation delta — cross-runtime parity', () => {
       assert.ok(ref && ref.type === 'value');
       const state = await readRecordState(storage, repo, ref.value.hash);
       if (state.kind === 'composite') throw new Error('expected plain record state');
-      hashes.push({ ws, primary: state.primary, index: state.indexes.get('by_status')!.manifest });
+      hashes.push({ ws, primary: state.primary, index: state.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)! });
     }
     for (const seen of hashes.slice(1)) {
       assert.strictEqual(seen.primary, hashes[0]!.primary, `${seen.ws} disagrees with ${hashes[0]!.ws} on the record`);
@@ -2356,7 +2360,7 @@ describe('the mutation delta — cross-runtime parity', () => {
         assert.ok(ref && ref.type === 'value');
         const state = await readRecordState(storage, repo, ref.value.hash);
         if (state.kind === 'composite') throw new Error('expected plain record state');
-        return { primary: state.primary, index: state.indexes.get('by_status')!.manifest };
+        return { primary: state.primary, index: state.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)! };
       };
 
       assert.strictEqual((await mutate('seed', [])).kind, 'committed');

@@ -3,8 +3,10 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
+import { equalFor } from "./comparison.js";
 import { isVariant, variant } from "./containers/variant.js";
-import type { IR } from "./ir.js";
+import { IRType, type IR } from "./ir.js";
+import { UNKNOWN_LOC_ID } from "./location.js";
 
 /**
  * The IR with every `loc_id` — each node's, each loop label's, each variable's —
@@ -49,4 +51,42 @@ export function mapLocIds(ir: IR, f: (id: bigint) => bigint): IR {
     return result;
   };
   return node(ir);
+}
+
+/** Structural IR equality, built on first use. */
+let equalIR: ((a: IR, b: IR) => boolean) | undefined;
+
+/**
+ * Whether two IRs are one program: the same but for where each was written.
+ *
+ * @remarks
+ * Every node of an IR names where it was written, so a function built from the
+ * same source lines moved down their file, or by another release of a library
+ * that builds it, is another IR, encodes to other bytes and has another hash.
+ * This says whether it does the same: every node, name, type and literal
+ * agrees, and no location is compared.
+ *
+ * It compares what the IRs say and not what they compute: two ways of writing
+ * one result are two programs, and so is one whose variable is renamed. A
+ * function held as a literal's value keeps its own locations, and is compared
+ * with them.
+ *
+ * @param a - An IR
+ * @param b - Another
+ * @returns `true` when the two differ in their locations alone, or in nothing
+ *
+ * @example
+ * ```ts
+ * const twice = () => East.function([IntegerType], IntegerType, ($, x) => x.multiply(2n));
+ * const here = twice().toIR().ir;
+ * const there = twice().toIR().ir; // written from another line
+ * isSameProgram(here, there); // true
+ * isSameProgram(here, East.function([IntegerType], IntegerType, ($, x) => x.multiply(3n)).toIR().ir); // false
+ * ```
+ */
+export function isSameProgram(a: IR, b: IR): boolean {
+  if (a === b) return true;
+  equalIR ??= equalFor(IRType) as (a: IR, b: IR) => boolean;
+  const unplaced = (ir: IR): IR => mapLocIds(ir, () => UNKNOWN_LOC_ID);
+  return equalIR(unplaced(a), unplaced(b));
 }

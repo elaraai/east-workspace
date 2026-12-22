@@ -29,7 +29,8 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { decodeDeployedRecordObject, decodePackageObject, decodeRecordObject, type InputPlan, type RecordIndexPlan, type RecordPlan, type TreePath } from '@elaraai/e3-types';
-import { appliedMigrations, readRecordState, recordDescribe, recordHistory, recordMutate } from './records.js';
+import { readRecordState } from './record-state.js';
+import { appliedMigrations, recordDescribe, recordHistory, recordMutate } from './records.js';
 import { workspaceGetDataset } from './trees.js';
 import { openZip, packageImport } from './package-files.js';
 import { iterateZipEntries } from './zip.js';

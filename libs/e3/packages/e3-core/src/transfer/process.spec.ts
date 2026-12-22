@@ -14,7 +14,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
-import { DictType, East, StringType, StructType, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { DictType, East, IntegerType, StringType, StructType, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3, { type PackageDef } from '@elaraai/e3';
 import { packageImport } from '../package-files.js';
 import { workspaceCreate, workspaceGetState } from '../workspaces.js';
@@ -56,6 +56,22 @@ function echoing(): PackageDef<Record<string, unknown>> {
   return e3.package('echoing', '1.0.0', note, e3.task('echo', [note], East.function([StringType], StringType, ($, x) => x)));
 }
 
+/** A package with a fed `source.load`, which adds `plus` to each quantity. */
+function loading(version: string, plus: bigint): PackageDef<Record<string, unknown>> {
+  const Row = StructType({ qty: IntegerType });
+  const feed = e3.input('feed', DictType(StringType, Row), variant('value', new Map([['a', { qty: 5n }]])));
+  const orders = e3.recordComposite('orders', Row, {
+    sources: (source) => ({
+      erp: source.load(StringType, feed, ($, rows, _current, emit) => {
+        $.for(rows, ($, row, key) => { $(emit.set(key, { qty: row.qty.add(plus) })); });
+      }),
+      own: source.mutations(StringType),
+    }),
+    initial: { own: new Map() },
+  });
+  return e3.package('loading', version, feed, orders);
+}
+
 describe('a deploy job run over several calls', () => {
   let repo: string;
   let tempDir: string;
@@ -77,15 +93,15 @@ describe('a deploy job run over several calls', () => {
   });
 
   /** Imports `pkg`, and creates job `id`, which deploys it to the workspace. */
-  async function job(id: string, pkg: PackageDef<Record<string, unknown>>): Promise<void> {
+  async function job(id: string, pkg: PackageDef<Record<string, unknown>>, plan = false): Promise<void> {
     const zip = join(tempDir, `${pkg.name}-${pkg.version}.zip`);
     await e3.export(pkg, zip);
     await packageImport(storage, repo, zip);
-    await jobOf(id, pkg);
+    await jobOf(id, pkg, plan);
   }
 
   /** Creates job `id`, which deploys `pkg`, already imported, to the workspace. */
-  async function jobOf(id: string, pkg: PackageDef<Record<string, unknown>>): Promise<void> {
+  async function jobOf(id: string, pkg: PackageDef<Record<string, unknown>>, plan = false): Promise<void> {
     await deployStore.create(id, {
       repo,
       workspace: ws,
@@ -94,7 +110,7 @@ describe('a deploy job run over several calls', () => {
       schema: variant('migrate', null),
       inputs: variant('reset', null),
       allowDropRecords: false,
-      plan: false,
+      plan,
       status: variant('processing', variant('pending', null)),
       createdAt: new Date(),
     });
@@ -174,6 +190,24 @@ describe('a deploy job run over several calls', () => {
     assert.ok(status.type === 'completed', 'the job completes inside the call');
     assert.deepEqual(status.value.warnings, ['kept 0 task outputs and no more (its host stopped it); 1 task left for the next run']);
     assert.equal((await storage.datasets.read(repo, ws, 'tasks/echo/output'))?.type, 'unassigned');
+  });
+
+  it('warns, in its plan and as it deploys, of a load whose code it changes, with when the source takes it', async () => {
+    const warned = async (id: string) => {
+      await handleProcessDeploy({ storage, deployStore }, { id, repo });
+      const { status } = (await deployStore.get(id))!;
+      assert.ok(status.type === 'completed');
+      return status.value.warnings;
+    };
+    await job('first', loading('1.0.0', 0n));
+    assert.deepEqual(await warned('first'), []);
+    const says = ['change load records/orders.erp: its new code takes effect with its next delivery, and the rows it holds stay as they are'];
+    await job('planned', loading('2.0.0', 1n), true);
+    assert.deepEqual(await warned('planned'), says);
+    await jobOf('changed', loading('2.0.0', 1n));
+    assert.deepEqual(await warned('changed'), says);
+    await jobOf('again', loading('2.0.0', 1n));
+    assert.deepEqual(await warned('again'), []);
   });
 
   it('deploys under the workspace lock its caller holds, and leaves it held', async () => {

@@ -6,7 +6,7 @@
 import { describe, it, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { East, StringType, encodeBeast2For, none, some, variant } from '@elaraai/east';
+import { DictType, East, IntegerType, StringType, StructType, encodeBeast2For, none, some, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
   LocalStorage, inputsHash, packageImport, packageRead, uuidv7, workspaceCreate, workspaceDeploy, workspaceGetDataset,
@@ -107,6 +107,54 @@ describe('a local deploy\'s inputs', () => {
     assert.ok(lines.includes('Deploy without --inputs reset to keep the inputs people set.'), lines.join('\n'));
     assert.ok(!lines.some((line) => line.startsWith('Kept the inputs people set')), 'it kept none');
     assert.equal(await workspaceGetDataset(storage, repo, 'main', note), 'two');
+  });
+});
+
+describe('a local deploy\'s loads', () => {
+  let dir: string;
+  const zips: string[] = [];
+
+  before(async () => {
+    dir = createTempDir();
+    const Row = StructType({ qty: IntegerType });
+    const feed = e3.input('feed', DictType(StringType, Row), variant('value', new Map([['a', { qty: 5n }]])));
+    for (const plus of [0n, 1n]) {
+      const orders = e3.recordComposite('orders', Row, {
+        sources: (source) => ({
+          adds: source.load(StringType, feed, ($, rows, _current, emit) => {
+            $.for(rows, ($, row, key) => { $(emit.set(key, { qty: row.qty.add(plus) })); });
+          }),
+          replaces: source.loadDiff(StringType, feed, ($, rows, emit) => {
+            $.for(rows, ($, row, key) => { $(emit(key, { qty: row.qty.add(plus) })); });
+          }),
+          own: source.mutations(StringType),
+        }),
+        initial: { own: new Map() },
+      });
+      const zip = join(dir, `loads-${plus}.zip`);
+      await e3.export(e3.package('loads', `${plus + 1n}.0.0`, feed, orders), zip);
+      zips.push(zip);
+    }
+  });
+
+  after(() => removeTempDir(dir));
+
+  it('a deploy that changes a load\'s code says when each source takes it, and its plan says it first', async (t) => {
+    const repo = createTestRepo();
+    t.after(() => removeTestRepo(repo));
+    const storage = new LocalStorage();
+    for (const zip of zips) await packageImport(storage, repo, zip);
+    const said = async (version: string, plan = false) =>
+      (await captured(() => workspaceCommand.deploy(repo, 'main', `loads@${version}`, { quiet: true, plan }))).filter((line) => line.includes('load records/'));
+    await workspaceCreate(storage, repo, 'main');
+    assert.deepEqual(await said('1.0.0'), []);
+    const lines = [
+      '  change load records/orders.adds: its new code takes effect with its next delivery, and the rows it holds stay as they are',
+      '  change load records/orders.replaces: its new code takes effect at the next run, which loads its last delivery again',
+    ];
+    assert.deepEqual(await said('2.0.0', true), lines);
+    assert.deepEqual(await said('2.0.0'), lines);
+    assert.deepEqual(await said('2.0.0'), []);
   });
 });
 

@@ -1683,7 +1683,7 @@ export class WebTransferBackend implements TransferBackend {
    *  tab lives. What its jobs do stops with the tab. */
   async close(): Promise<void> {
     this.closed = true;
-    this.recordLoads.close?.();
+    await this.recordLoads.close?.({ abort: true });
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
     await this.sweeping?.catch(() => undefined);

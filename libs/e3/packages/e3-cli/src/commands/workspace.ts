@@ -17,6 +17,7 @@ import {
   workspaceGetState,
   workspaceStatus,
   packageImport,
+  recordLoadPlanLine,
   packageRead,
   packageZipOpen,
   LocalStorage,
@@ -29,6 +30,7 @@ import {
   type InputPolicy,
   type OutputsKept,
   type RecordIndexPlan,
+  type RecordLoadPlan,
   type RecordPlan,
   type SchemaPolicy,
   type StorageBackend,
@@ -608,6 +610,7 @@ export function outputsStoppedLine(kept: OutputsKept): string | null {
  */
 function deployReporter(target: DeployTarget): {
   onRecordPlan: (plan: RecordPlan) => void;
+  onRecordLoad: (plan: RecordLoadPlan) => void;
   onRecordIndex: (plan: RecordIndexPlan) => void;
   onInputPlan: (plan: InputPlan) => void;
   onOutputsKept: (kept: OutputsKept) => void;
@@ -636,6 +639,7 @@ function deployReporter(target: DeployTarget): {
         console.log(`  ${recordPlanLine(plan)}`);
       }
     },
+    onRecordLoad: (plan) => { console.log(`  ${recordLoadPlanLine(plan)}`); },
     onRecordIndex: (plan) => {
       if (target.plan || plan.action.type !== 'keep') console.log(`  ${plan.action.type} index ${plan.record}.${plan.index}`);
     },
@@ -683,6 +687,7 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
       allowDropRecords: target.allowDropRecords,
       plan: target.plan,
       onRecordPlan: report.onRecordPlan,
+      onRecordLoad: report.onRecordLoad,
       onRecordIndex: report.onRecordIndex,
       onInputPlan: report.onInputPlan,
       onOutputsKept: report.onOutputsKept,
@@ -708,7 +713,8 @@ async function deployLocal(target: DeployTarget, storage: StorageBackend, repoPa
  * about an input of the package's `file` sources, which the CLI says itself
  * as it sends the file, or as it leaves it unset under `--skip-file-sources`.
  * A server's deploy warns, among others, when it stopped short of keeping
- * every task output it could have.
+ * every task output it could have, and says when a load takes the code the
+ * deploy changes, which its plan says too.
  *
  * @param warnings - The deploy's warnings, as its result carries them
  * @param fileSources - The names of the package's `file`-source inputs
@@ -840,12 +846,14 @@ async function deployRemote(target: DeployTarget, name: string, version: string)
   for (const plan of result.records) report.onRecordPlan(plan);
   for (const plan of result.indexes) report.onRecordIndex(plan);
   for (const plan of result.inputs) report.onInputPlan(plan);
+  const warnings = remoteDeployWarnings(result.warnings, sources.map((source) => source.name));
   if (target.plan) {
+    for (const line of warnings) console.log(`  ${line}`);
     report.endPlan();
     return;
   }
   report.endDeploy();
-  for (const line of remoteDeployWarnings(result.warnings, sources.map((source) => source.name))) console.log(`  ${line}`);
+  for (const line of warnings) console.log(`  ${line}`);
 
   if (target.skipFileSources) {
     reportSkippedFileSources(target, sources);

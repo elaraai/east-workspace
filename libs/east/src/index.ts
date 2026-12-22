@@ -22,6 +22,7 @@ export * from './expr/index.js';
 export type { KeyBound, KeyPrefix, KeyRangeBounds } from './expr/key_range.js';
 export * from './ir.js';
 export * from './walker.js';
+export { isSameProgram } from './ir_locations.js';
 export * from './error.js';
 export * from './compile.js';
 export * from './default.js';

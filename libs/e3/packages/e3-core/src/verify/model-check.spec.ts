@@ -465,56 +465,34 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('proves manual FIFO record load queue safety (single holder, FIFO order, stale fencing, GC roots) and liveness under worker crashes', () => {
-      const res = assertModelHolds(recordLoadQueueModel({ maxCrashes: 1 }));
-      assert.ok(res.exploredStates > 100, `expected rich FIFO queue state space, got ${res.exploredStates}`);
+    it('proves a manual load lands in the order it was sent, once, and ends as its record says, and that its queue drains, under kills, stalls and lost answers', () => {
+      const res = assertModelHolds(recordLoadQueueModel({ maxCrashes: 2 }));
+      assert.ok(res.exploredStates > 1_000, `expected a rich load queue state space, got ${res.exploredStates}`);
     });
 
-    it('catches out-of-order FIFO commits when head check is skipped (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipFifoHeadCheckBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'strict-fifo-commit-order');
-      }
-    });
+    for (const [bug, options, property] of [
+      ['a worker claims any queued load', { skipFifoHeadCheckBug: true }, 'lands-in-the-order-sent'],
+      ['loads run in the order of their callers\' ids', { orderByIdBug: true }, 'lands-in-the-order-sent'],
+      ['a load whose worker stopped is reported lost and its record never asked', { lostWithoutAskingBug: true }, 'ends-as-the-record-says'],
+      ['a load is reported lost and a commit of its worker\'s may still land', { lostWithoutRefWriteBug: true }, 'ends-as-the-record-says'],
+      ['a worker commits a load it may no longer hold', { skipLeaseCheckBug: true }, 'ends-as-the-record-says'],
+      ['a worker ends a load it no longer holds', { skipOwnerFencingBug: true }, 'only-its-holder-ends-a-load'],
+      ['gc roots no queued load\'s delivery', { skipGcLoadRootsBug: true }, 'gc-preserves-queued-deliveries'],
+    ] as const) {
+      it(`catches a load queue in which ${bug} (negative control)`, () => {
+        const res = modelCheck(recordLoadQueueModel(options));
+        assert.equal(res.ok, false);
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, property, res.violation.detail);
+      });
+    }
 
-    it('catches queue stall when lease expiry is skipped (negative control)', () => {
+    it('catches a queue that stalls when a load whose worker stopped is never handed over (negative control)', () => {
       const res = modelCheck(recordLoadQueueModel({ skipLeaseExpiryBug: true }));
       assert.equal(res.ok, false);
       assert.equal(res.violation?.kind, 'liveness_deadlock');
       if (res.violation?.kind === 'liveness_deadlock') {
         assert.equal(res.violation.property, 'queue-drains-under-crashes');
-      }
-    });
-
-    it('catches GC collecting queued delivery when load roots are omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipGcLoadRootsBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'gc-preserves-queued-deliveries');
-      }
-    });
-
-    it('catches stale worker commit when owner fencing is omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipOwnerFencingBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'stale-owner-fenced');
-      }
-    });
-
-    it('catches stale worker overwriting live record when record-level loadId/beforeCommit fence is omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipRecordFenceBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.ok(
-          res.violation.property === 'stale-owner-fenced' || res.violation.property === 'strict-fifo-commit-order',
-          `expected fencing/order violation, got ${res.violation.property}`,
-        );
       }
     });
   });

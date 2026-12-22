@@ -495,13 +495,17 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
     }, [keeping, keptHeld, rowsQuery, lensDrawn, lensJumpTo, jumpToElement, keptJump, body, clearJump, toTop, jumpBy]);
 
     const onAnchorChange = useCallback((at: { index: number; offset: number }) => {
+        // A new narrowing's rows drawn, the view not placed among them yet (above): where the frame rests in them is where
+        // it kept a row of its own, never the viewer's place, which the narrowing is about to keep. The frame's effects run
+        // before the sheet's, so a scroll coming to rest in that very draw says so first; placed, the frame says it again.
+        if (!standingIn && !stringEqual(seenRowsQuery.current, rowsQuery)) return;
         const item = body[at.index];
         if (item === undefined) return;
         const next: SheetAnchor = { key: keyOfItem(item, at.index), offset: at.offset, index: at.index, element: pagedSource !== undefined ? elementUnder(item, at.offset) : null };
         const p = persistedRef.current;
         if (sameAnchor(p.anchor, next)) return;
         persist({ ...p, anchor: next });
-    }, [body, pagedSource, persist, persistedRef]);
+    }, [body, pagedSource, persist, persistedRef, standingIn, rowsQuery]);
 
     const [pendingIssue, setPendingIssue] = useState<SheetTransactionsIssue | undefined>(undefined);
     /** The issue gone to whose columns the host was asked to show (A6-14): asked once, so a host that shows none leaves no loop. */

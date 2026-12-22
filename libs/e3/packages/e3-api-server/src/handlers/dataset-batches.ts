@@ -31,12 +31,11 @@ import {
 import { workspaceGetDatasetStatus, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 import { sendJsonError } from '../errors.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, VirtualCompositeIndex, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf,
-  keysOf as readKeysOf, locateAllIn, openForRead, openIndexReader, openTarget, pageError, readDataset, reached, rowsByKey, searchTarget,
-  type IndexReader, type RowSpan,
+  cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, keysOf as readKeysOf, locateAllIn, openForRead, openIndexReader, openTarget,
+  pageError, pageRows, readDataset, rowsByKey, searchTarget, type IndexReader, type RowSpan,
 } from './dataset-reads.js';
 import { compileKeySearch, keySearchMemo, type KeySearch, type KeySearchQuery, type Located } from './key-search.js';
-import { comparators, decodedSegments, encoders, firstPassDeadline, parsers, readFence, rowUnder, segmentForKey } from './segments.js';
+import { comparators, decodedSegments, encoders, firstPassDeadline, parsers, reached, readFence, rowUnder, segmentForKey } from './segments.js';
 
 /** Cached BEAST2 encoder for `datasetRowsType(K, V)` keyed by the Dict's EastTypeValue object. */
 const rowsEncoderCache = new WeakMap<EastTypeValue, (value: unknown) => Uint8Array>();
@@ -311,10 +310,7 @@ export async function getDatasetRows(
     if (segments instanceof Response) return segments;
 
     // The rows' share of the budget, by the Dict's average row size.
-    const byteBudget = limits.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
-    const avgBytes = segments.elementCount > 0 ? segments.bytes / segments.elementCount : 1;
-    const limit = Math.min(keys.length, Math.max(1, Math.floor(byteBudget / Math.max(1, avgBytes))));
-    const asked = keys.slice(0, limit);
+    const asked = keys.slice(0, pageRows([segments], limits.byteBudget));
 
     let answers: { key: unknown; row: option<unknown>; position: bigint }[];
     try {
@@ -397,11 +393,8 @@ async function rowsOfRuns(
   if (segments instanceof Response) return segments;
 
   // A page's bounds: its entries, and the rows' share of the budget by the Dict's average row size.
-  const byteBudget = limits.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
-  const avgBytes = segments.elementCount > 0 ? segments.bytes / segments.elementCount : 1;
-  const limit = Math.max(1, Math.min(PAGE_MAX_LIMIT, Math.floor(byteBudget / Math.max(1, avgBytes))));
   const spans: RowSpan[] = [];
-  let room = limit;
+  let room = pageRows([segments], limits.byteBudget);
   for (const [row, count] of keysOf.runs) {
     if (room === 0) break;
     const taken = Math.min(count, room);
@@ -593,12 +586,8 @@ export async function getDatasetRuns(
 
     // A page's bounds: the entries' share of the budget by their average
     // size, and a joined read's by the record's rows' too.
-    const byteBudget = limits.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
-    const perEntry = (primary !== null && primary.elementCount > 0 ? primary.bytes / primary.elementCount : 0)
-      + (total > 0 ? collection.bytes / total : 1);
-    const limit = Math.max(1, Math.min(PAGE_MAX_LIMIT, Math.floor(byteBudget / Math.max(1, perEntry))));
     const spans: RowSpan[] = [];
-    let room = limit;
+    let room = pageRows(primary === null ? [collection] : [collection, primary], limits.byteBudget);
     for (const [row, count] of request.runs) {
       if (room === 0) break;
       const taken = Math.min(count, room);
@@ -612,10 +601,7 @@ export async function getDatasetRuns(
     try {
       // A joined read's entries take half the time left, so the rows they name have the rest.
       const readDeadline = primary === null ? limits.deadline : firstPassDeadline(limits.deadline);
-      const elements = await elementsOf(storage, repoPath, collection, spans,
-        collection instanceof VirtualCompositeIndex
-          ? { deadline: readDeadline, byteBudget, partialOnDeadline: true }
-          : readDeadline);
+      const elements = await elementsOf(storage, repoPath, collection, spans, readDeadline);
       answered = elements.length;
       if (resolved === undefined) {
         windowValue = collectionOf(dataset.typeValue, elements);

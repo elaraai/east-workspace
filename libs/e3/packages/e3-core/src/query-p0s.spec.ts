@@ -22,9 +22,10 @@ import { DatasetSegments, readManifest, readRecordStateObject } from './dataset-
 import { DatasetNotFoundError, DatasetPathError, DatasetTypeMismatchError, PayloadTooLargeError, RecordHistoryDepthError } from './errors.js';
 import { hashMemo, storageIdOf, storageMemoKey } from './memo.js';
 import { packageObjectRead } from './packages.js';
+import { plainState, writeRecordState } from './record-state.js';
 import {
   MAX_RECORD_ACTOR_BYTES, recordCommitArgs, recordCompact, recordDraftMutation, recordHistory, recordIndexNames, recordLayDraft,
-  recordMutate, recordReindex, recordSystemCommit, resolveRecord, resolveRecordIndex, writeRecordState,
+  recordMutate, recordReindex, recordSystemCommit, resolveRecord, resolveRecordIndex,
 } from './records.js';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from './test-helpers.js';
 import { taskObjectRead } from './tasks.js';
@@ -60,13 +61,10 @@ async function seedWorkspace(storage: InMemoryStorage, ws = WS): Promise<{ state
     buildIr: '0'.repeat(64), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
     form: variant('entries', null),
   }));
-  const stateHash = await writeRecordState(storage, REPO, {
-    primary: primaryHash,
-    indexes: new Map([
-      ['by_due', { manifest: indexA, index: decl }],
-      ['by_due_copy', { manifest: indexB, index: decl }],
-    ]),
-  });
+  const stateHash = await writeRecordState(storage, REPO, plainState(primaryHash, [
+    ['by_due', { manifest: indexA, index: decl }],
+    ['by_due_copy', { manifest: indexB, index: decl }],
+  ]));
   const noteHash = await storage.objects.write(REPO, encodeBeast2For(StringType)('hello'));
   const structure = variant('struct', new Map([
     ['inputs', variant('struct', new Map([
@@ -671,7 +669,7 @@ describe('PR 3.1 e3-core hardening: readHeadType, patchDelta, argPreview, actor 
 
     // 4. recordLayDraft handles patchDelta refusal cleanly (returns kind: 'invalid' instead of throwing invariant Error)
     const laid = await recordLayDraft(
-      storage, runner, REPO, { primary: primaryHash, indexes: new Map() },
+      storage, runner, REPO, plainState(primaryHash),
       { mutation: mutHash, args: [ampPatch] },
       { timeoutMs: 5000, maxLogBytes: 1024 },
     );

@@ -21,6 +21,7 @@ import { DEFAULT_RUNNER, type Runner } from './runner.js';
 import { validateEnvironmentDecl, type EnvironmentDecl } from './environment.js';
 import { bindInputParams, expandedInputs, inputDataset, inputName, isCompositeEntryIndex } from './index-input.js';
 import type { IndexReadersOf } from './index-read.js';
+import { cutTypes } from './partition-cut.js';
 
 /**
  * Helper type to extract East types from a task's inputs: a dataset's, or the
@@ -582,37 +583,7 @@ function checkPartitions(name: string, partitions: readonly PartitionDef[]): voi
       if (by.length > 0) throw new Error(`${where} is an Array, cut by position, so it has no key for \`by\` to name`);
       continue;
     }
-    if (by.length === 0) {
-      cuts.push({ input: dataset.name, types: [key] });
-      continue;
-    }
-    if (key.type !== 'Struct') {
-      throw new Error(`${where} has a ${key.type} key, which has no fields for \`by\` to name`);
-    }
-    const fields = (key as EastType & { fields: Record<string, EastType> }).fields;
-    const order = Object.keys(fields);
-    const types = by.map((entry, i) => {
-      const [head, ...path] = entry.split('.');
-      if (order[i] !== head || (path.length > 0 && i !== by.length - 1)) {
-        throw new Error(
-          `${where}: \`by\` (${by.join(', ')}) must name leading key fields in order — the key's fields are ` +
-          `(${order.join(', ')}), and only the last entry may read into one, as 'at.day' does`
-        );
-      }
-      let level = fields[head!]!;
-      for (const step of path) {
-        const levelFields = level.type === 'Struct' ? Object.keys((level as EastType & { fields: Record<string, EastType> }).fields) : [];
-        if (levelFields[0] !== step) {
-          throw new Error(
-            `${where}: \`by\` path '${entry}' reads '${step}', which is not the first field of ` +
-            `${level.type === 'Struct' ? `(${levelFields.join(', ')})` : `a ${level.type}`} — rows sort by a struct's first field, so only it groups them`
-          );
-        }
-        level = (level as EastType & { fields: Record<string, EastType> }).fields[step]!;
-      }
-      return level;
-    });
-    cuts.push({ input: dataset.name, types });
+    cuts.push({ input: dataset.name, types: cutTypes(where, key, by) });
   }
 
   if (partitions.length < 2) return;

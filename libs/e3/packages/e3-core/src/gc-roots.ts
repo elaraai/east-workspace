@@ -155,7 +155,7 @@ export async function callRoots(refs: RefStore, calls: FunctionCallStore, repo: 
 export async function loadRoots(refs: RefStore, loads: RecordLoadStore, repo: string): Promise<string[]> {
   const roots: string[] = [];
   for (const workspace of await refs.workspaceList(repo)) {
-    let before: string | undefined;
+    let before: bigint | undefined;
     do {
       const page = await loads.list(repo, workspace, { limit: CALL_ROOTS_PAGE, ...(before !== undefined && { before }) });
       for (const job of page.loads) roots.push(...recordLoadRoots(job));

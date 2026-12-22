@@ -14,7 +14,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { BooleanType, DateTimeType, DictType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, ArrayType, EastTypeType, VariantType, dictPatchOpsType, encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, some, toEastTypeValue, variant, type EastType } from '@elaraai/east';
+import { BooleanType, DateTimeType, DictType, FunctionType, IntegerType, NeverType, NullType, OptionType, RecursiveType, RefType, StringType, StructType, ArrayType, EastTypeType, VariantType, dictPatchOpsType, encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, some, toEastTypeValue, variant, type EastType } from '@elaraai/east';
 import { RunnerType } from './runner.js';
 import {
   COMPOSITE_RECORD_STATE_KIND,
@@ -22,6 +22,8 @@ import {
   DELTA_EXTERNAL,
   MigrationObjectType,
   MutationObjectType,
+  NestedEntryKeyType,
+  NestedIdType,
   RecordCommitType,
   RecordIndexObjectType,
   RecordObjectBeforeSourcesType,
@@ -445,12 +447,18 @@ describe('CompositeRecordStateType', () => {
 });
 
 describe('pure-type validators', () => {
-  it('accepts pure data and rejects Function/Ref/Never/empty Variant/mutable keys', () => {
+  it('accepts pure data, a Variant with no cases among it, and rejects Function/Ref/Never/mutable keys', () => {
     assert.equal(checkPureDataType(StructType({ id: StringType, n: IntegerType })), null);
     assert.equal(isValidCollectionKeyType(StringType), true);
     assert.equal(isValidCollectionKeyType(ArrayType(StringType)), false);
     assert.equal(containsNever(VariantType({ a: StringType })), false);
-    assert.notEqual(checkPureDataType(VariantType({})), null);
+    for (const impure of [FunctionType([], NullType), RefType(IntegerType), NeverType]) {
+      assert.match(checkPureDataType(StructType({ held: OptionType(impure) }))!, /^root\.held\|some: '(Function|Ref|Never)' is not allowed/);
+    }
+    // No value is of it, so none is written: a nested series index keyed by no id holds one in its key.
+    assert.equal(checkPureDataType(VariantType({})), null);
+    assert.equal(checkPureDataType(NestedEntryKeyType(StringType, NestedIdType({}))), null);
+    assert.equal(isValidCollectionKeyType(NestedEntryKeyType(StringType, NestedIdType({}))), true);
   });
 
   it('re-checks recursive types containing mutable Arrays when referenced inside Dict/Set keys', () => {

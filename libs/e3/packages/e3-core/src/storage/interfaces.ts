@@ -1423,6 +1423,22 @@ export interface FunctionCallStore {
 // Record Load Store (Manual Composite Loads — Durable Per-Source FIFO Queue)
 // =============================================================================
 
+/** A load as it is sent: all of a {@link RecordLoadJob} but its place, which
+ *  the store gives it. */
+export type RecordLoadSent = Omit<RecordLoadJob, 'place'>;
+
+/** What a worker is given of a source's queue by {@link RecordLoadStore.claimNext}. */
+export interface RecordLoadClaim {
+  /** The load, `running` and leased to the worker. */
+  readonly job: RecordLoadJob;
+  /**
+   * Whether another worker held the load, and let its lease run out. That
+   * worker may have committed it, so it is not run again: the worker ends it
+   * as the record says it ended (`recordLoadSettle`), and claims the next.
+   */
+  readonly left: boolean;
+}
+
 /** Terminal transition recorded when a running manual load finishes. */
 export interface RecordLoadEnd {
   readonly state: RecordLoadState;
@@ -1440,17 +1456,20 @@ export interface RecordLoadClaimOptions {
 
 /** Filter and pagination options for {@link RecordLoadStore.list}. */
 export interface RecordLoadListOptions {
-  readonly before?: string;
+  /** Only the loads sent before the one at this place: the `next` of the page
+   *  before. */
+  readonly before?: bigint;
   readonly limit: number;
   readonly record?: string;
   readonly source?: string;
   readonly state?: RecordLoadState['type'];
 }
 
-/** A page of a workspace's manual record loads, newest first. */
+/** A page of a workspace's manual record loads, the last sent first. */
 export interface RecordLoadListPage {
   readonly loads: RecordLoadJob[];
-  readonly next?: string;
+  /** The place of the page's last load, when more follow it. */
+  readonly next?: bigint;
 }
 
 /** One raw stored manual load record for future repository upgrades. */
@@ -1468,17 +1487,30 @@ export interface StoredRecordLoad {
  * Every backend implementation is pinned by `recordLoadStoreTests`.
  */
 export interface RecordLoadStore {
-  /** Enqueue a new `queued` load job; refuses duplicate ids and malformed identifiers. */
-  enqueue(repo: string, job: RecordLoadJob): Promise<void>;
+  /**
+   * Takes a new `queued` load, and gives it its place: above that of every
+   * other load the workspace still keeps, in one atomic step, so two loads
+   * sent one after the other have ascending places whatever their ids say.
+   * Refuses an id the workspace keeps a load under, and malformed identifiers.
+   *
+   * @returns The load as the store keeps it
+   */
+  enqueue(repo: string, job: RecordLoadSent): Promise<RecordLoadJob>;
 
   /** Read a live (unexpired) load job, or `null`. */
   get(repo: string, workspace: string, id: string): Promise<RecordLoadJob | null>;
 
   /**
-   * Atomically claim the oldest `queued` load for `(workspace, record, source)`
-   * in strict FIFO order. Marks any expired `running` head `lost` before
-   * claiming; returns `null` if an unexpired `running` load holds the source or
-   * the queue is empty.
+   * Atomically claims the next load of `(workspace, record, source)` for a
+   * worker, in the order of their places: the one whose worker let its lease
+   * run out, which is handed over as `left` and stays `running`, or else the
+   * first `queued`. Returns `null` when a worker holds the source's running
+   * load, or none is queued.
+   *
+   * @remarks
+   * The store never says how a load it hands over ended: only the record knows
+   * whether its commit landed. From the handover on, the worker before it is
+   * refused by {@link heartbeat}, {@link recordExecution} and {@link finish}.
    */
   claimNext(
     repo: string,
@@ -1486,7 +1518,7 @@ export interface RecordLoadStore {
     record: string,
     source: string,
     options: RecordLoadClaimOptions,
-  ): Promise<RecordLoadJob | null>;
+  ): Promise<RecordLoadClaim | null>;
 
   /** Extend the active lease while `running` and owned by `owner`; returns `null` if fenced/ended/absent. */
   heartbeat(repo: string, workspace: string, id: string, owner: string, leaseUntil: Date): Promise<RecordLoadJob | null>;
@@ -1514,7 +1546,7 @@ export interface RecordLoadStore {
    */
   requestCancel(repo: string, workspace: string, id: string, cancel: RecordLoadCancel): Promise<RecordLoadJob | null>;
 
-  /** List a workspace's manual loads, newest first, with optional filters and pagination. */
+  /** List a workspace's manual loads, the last sent first, with optional filters and pagination. */
   list(repo: string, workspace: string, options: RecordLoadListOptions): Promise<RecordLoadListPage>;
 
   /** Raw stored records for repository upgrades (mirrors {@link FunctionCallStore.readStored}). */

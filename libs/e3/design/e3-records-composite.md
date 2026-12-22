@@ -187,6 +187,13 @@ export const CompositeRecordStateType = StructType({
   (`RecordState | CompositeRecordState | null`) with full defensive cloning of
   `sources` and every `indexes[k].sources` `Map`. `openDatasetObject` unwraps
   `$composite_record` → `state.primary` identically to `$record`.
+- **One shape above the store (`record-state.ts`, #2064):** the two envelopes
+  are read into one `RecordStateRefs`, its rows and each of its indexes a
+  source at a time. A plain record's is a state of one source,
+  `PLAIN_SOURCE`, whose rows are all of its rows. So a Save, a load, a reindex,
+  a deploy, a migration and a restore are each written once, over the sources
+  a state holds, and only `readRecordState` and `writeRecordState` know the two
+  envelopes. What is stored of either kind did not change with it.
 - **`gc-graph.ts`:** Dispatch in `extractChildren` by matching
   `(value as { kind?: unknown }).kind` against `TAGGED_KINDS` and validating
   its field prefix (eliminating field-order prefix collision fragility).
@@ -237,48 +244,43 @@ sources**.
   delegate directly to that single `DatasetSegments` (zero overhead).
 - **Metadata:** `elementCount = Σ M_i.elementCount`, `bytes = Σ M_i.bytes`,
   `segmentCount = Σ M_i.segmentCount`.
+- **A page's size is a plain record's** (#2061): at most the rows asked, and no
+  more than the byte budget takes by the rows' average **stored** size, a joined
+  row's record row included. One rule, `pageRows` (`dataset-reads.ts`), for
+  every paged read of either, so a composite's page is as full as the plain
+  record's of the same rows.
 - **Shared concurrency & deadline discipline:** Every endpoint shares **one**
   per-request concurrency limiter (`SEGMENT_READ_CONCURRENCY = 8`) across all
-  $S$ sources (never `8 × S`), checks `deadline` every 256 iterations inside
-  fence-bisect / selection loops, and propagates `SegmentCorruptError` and
-  `DeadlinePassedError` identically to single-manifest reads.
-- **`?find=true` & `?findKeys=true` (`key-search.ts`):**
-  - Run `locateAll` across non-empty $M_i$ using the shared concurrency pool.
-  - Combine each bound $p$: `global_located[p].row = Σ located_i[p].row`;
-    `global_located[p].hasKey = any(hasKey)`;
-    `global_located[p].key = min_{hasKey}(located_i[p].key)` (using
-    `compareFor(entryKeyType)`).
-  - Feed `global_located` directly into
-    `search.answer(global_located, totalElementCount)` — handles 0-bound,
-    1-bound, and 2-bound queries identically and returns one exact contiguous
-    `{ found, row, count }` in global `(ik, k)` order.
-- **Synchronized Batched Multi-Rank Selection (`entriesAtRanks(ranks, deadline)`)
-  for `?page=true`, `?runs=true`, `?within=true`, `?place=true`, `?rows=true`:**
-  - **Phase 1 (0 segment reads, deadlined):** For every target rank `r` in the
-    batch (up to 20,000 bounds in `?within=true`), compute exact fence-level
-    rank intervals `LO(fence) <= RANK(fence) <= HI(fence)` over
-    `DatasetSegments.fenceSync` + `cumulative[]` to narrow each manifest $M_i$
-    to active row range `[lo_{r,i}, hi_{r,i}]`.
-  - **Phase 2 (Lockstep batched weighted-midpoint selection across all target
-    ranks):** In each round, for every unresolved rank `r`, pick the manifest
-    $p$ with the largest remaining span `hi_{r,p} - lo_{r,p}`, select midpoint
-    `mid`, collect all unique segment hashes needed across all ranks and all
-    $S$ sources, fetch them once in parallel through `decodedSegments` under
-    the single `SEGMENT_READ_CONCURRENCY = 8` pool, locate each pivot in the
-    other sources, and halve every unresolved span simultaneously. Converges in
-    $\le 12$ batched rounds total (typically 2–4 rounds) even for 20,000
-    `?within` probes.
-  - **Phase 3 (K-way min-heap merge):** For `?page` / `?runs` / `?place` /
-    `?rows`, stream entries in exact ascending `(ik, k)` order via
-    `compareFor(entryKeyType)`:
-    - Advance the active heap directly across small inter-run gaps (`< 64`
-      rows) instead of re-selecting.
-    - Enforce `PAGE_BYTE_BUDGET_DEFAULT` on **actual accumulated entry bytes**
-      during k-way merge (protecting Lambda's 6 MB limit even under skewed
-      source row sizes).
-    - Respect `partialOnDeadline: true` for `getDatasetRuns` / `rowsOfRuns`
-      (`elementsOf` contract) vs strict `DeadlinePassedError` (`503`) for
-      `placeDatasetRuns` / `withinDatasetRuns`.
+  $S$ sources (never `8 × S`). The deadline is asked before a segment read and
+  nowhere else (`decodedSegmentsAcross`): what the segments in hand hold is
+  answered whatever the time, as for a single manifest. A read of rows or of
+  runs answers the entries it reached; a search, `within` or `place` left short
+  is refused (`DeadlinePassedError`, `503`).
+- **The event loop's turns:** a read counts its steps, each a row decoded or a
+  fence compared, and gives the event loop a turn every `STEPS_PER_TURN`
+  (`Pace`, `segments.ts`), so a long batch over segments in memory holds no
+  other request up.
+- **`?find=true` & `?findKeys=true` (`locateAll`, `key-search.ts`):** one search
+  for one manifest or several. Each bound's segment in each $M_i$ is found by a
+  bisect of its fences, every segment so found is read once for all the bounds,
+  and the bound's row is the sum of its rows in each $M_i$, its key the least of
+  theirs (`compareFor(entryKeyType)`) — one exact contiguous
+  `{ found, row, count }` in global `(ik, k)` order.
+- **Rows by their place (`VirtualCompositeIndex.rowsIn`), for `?page=true`,
+  `?runs=true`, `?within=true`, `?place=true` and `?rows=true`:**
+  - **The segments, from the fences, with no read:** taking every source's
+    segments in the order of their fences, the segments begun before a fence
+    hold every row before it, and all of their rows but those of each source's
+    last are before it. So a global row lies between two fences its place says,
+    in one segment of each source or in one begun between the two. The runs,
+    ascending, are placed in one pass over the fences.
+  - **Those segments, read together**, each once, in the order the runs need
+    them. A run reads some $S$ segments past the ones that hold its rows at
+    each end, and no segment waits on another.
+  - **One merge over them**, a heap of each source's next key. Each run is
+    reached from where the one before it ended: a row at a time when it is
+    close, and otherwise by aiming some rows on in every source and passing the
+    source whose key is least, which passes many rows a step.
 - **Result:** Zero wire changes to `/datasets/*` and zero changes to `Plan`,
   `Calendar`, `Sheet`, `Record`, `Slice`, `Nested`, `Drafts`, `Schematic`, or
   `Flowchart` index readers.
@@ -327,9 +329,16 @@ materialized `merged: some(hash)`.
   - Inside `e3.streamTask` and `e3.function` — and a callback overload of
     `e3.task` — a composite entry index expands at definition time into $S$
     standard `Dict<{ ik, k }, P>` parameters and passes a composite `IndexRead`
-    object whose `.of`/`.between`/`.events`/`.overlapping`/`.within`/`.items`
-    loop lazily over the $S$ standard `Dict` inputs using native
-    `dict.prefix`/`dict.range` (and `$.match(at.row, ...)` for `nestedSeries`).
+    object whose `.of`/`.between`/`.events`/`.overlapping`/`.within`/`.unset`/
+    `.unplaced` read each run of the index as one over the $S$ `Dict` inputs,
+    in the index's order: the key `ik`, then `k`, as a plain record holds it
+    (#2059). The merge is East the SDK generates (`walkRun`, `index-read.ts`)
+    over native `dict.prefix`/`dict.range`, so every runner runs it. The source
+    with the most rows is walked once and gathered 64 rows at a time; the
+    others' rows beside them join them in memory where they are few, and are
+    read a stretch at a time, source by source, where they are not. The body is
+    in the program once. A `nestedSeries` reader reads the tree of one row,
+    whose source `k`'s case names, and reads that source's `Dict` alone.
     Raw single-`Dict` `e3.task` refuses composite entry indexes at compile time
     with a clear message pointing to `e3.streamTask` or the callback form.
   - Thread `source` through all 5 `inputObject`/`taskInputRead` sites
@@ -357,8 +366,8 @@ materialized `merged: some(hash)`.
   - 0-index fast path `patchDelta` rejects external source keys immediately and
     demuxes by `key.type`.
   - `RecordDraftLaid` gains `{ kind: 'invalid'; message: string }`;
-    `RecordStateRefs` becomes a discriminated union (`plain | composite`) so
-    `recordLayDraft` / `functionDrafts` preserve `$composite_record`.
+    a drafted state keeps the `kind` it was laid over (`RecordStateRefs`, §3.1),
+    so `recordLayDraft` / `functionDrafts` preserve `$composite_record`.
 - **`applyCompositeDelta` (`record-apply.ts`):** Handles single or multiple
   solution sources (`own1`, `own2`) atomically in one mutation: demuxes
   `'primary'` ops by `key.type` into `sources[s]`, demuxes entry-index ops by
@@ -415,7 +424,12 @@ flowchart LR
     `pieces.ts:cutOf` unwraps `key.value` symmetrically for both `first` and
     `other`. Emits `(variant(s, k), row)` directly into **`new_source_primary`**
     (`CollectionManifest` of `Dict<CompositeKey, Row>`). Unchanged pieces hit
-    execution cache.
+    execution cache. A `source.load` body is held to its piece (#2058): a key
+    it reads or writes whose cut is before the first or after the last of the
+    rows it is given, in the delivery or in `old_source_primary`, fails the
+    load (`record-load-piece.ts`, East the SDK generates into the body). The
+    program is told neither its piece's bounds nor that it runs whole, so the
+    rule is the same in one piece.
   - **Stage 2 (`N` index builds in parallel):** Reuses the existing
     `buildRecordIndexes` split `TaskObject`s (`indexObj.buildIr`,
     `partition: cut(by: [])`) pointed at **`new_source_primary`** → outputs
@@ -443,16 +457,44 @@ flowchart LR
      clear `source` from `$pending`), `writeIf` + `wake(repo, ws)`.
 
 ### 4.3 Lifecycle Operations (`migrate`, `deploy`, `reindex`, `rollback`, `restore`, `compact`, `export`)
+- **A delivery is given to a source once (`record-load-slots.ts`, #2053):** a
+  `source.load` may add each delivery to the rows it holds, so giving it one
+  twice counts it twice. One rule, `deliveryDue`, says whether a fed load is
+  due, and the run, its prediction and `recordLoad` itself ask it: it is due
+  when `$load.<source>` names another delivery, or `$pending` names the source.
+  A forced run gives a `source.loadDiff` its delivery again, whose rows are its
+  last delivery's whatever they were, and a `source.load` never.
+  - A record feed's delivery is its rows (`feedDelivery`: its state's
+    `primary`), so an index added to it, a reindex or a compaction delivers
+    nothing.
+  - A **rollback** or a restore carries every load slot. The whole record goes
+    back, what each source was given since with it, and it stays back until a
+    feed gives another delivery. Rolling the rollback back brings it back.
+  - A **deploy** marks a fed `source.loadDiff` in `$pending` when its code does
+    something else: another body (`isSameProgram`, which passes over the lines
+    a program was written on), partition or runner. A `source.load`'s new code
+    takes effect with its next delivery. The deploy and its plan say which
+    (`RecordLoadPlan`).
+  - A source **turned from `source.mutations` to a load** is refused while it
+    holds rows, as a changed set of sources is, since its deliveries would
+    write over them (#2055). One **turned from a load** keeps its rows and
+    loses its slots.
+  - An **export** carries the slots, and a mint or a reset writes them
+    (`importedLoadSlots`) beside the rows they are of.
 - **`runRecordMigrations` (`record-deploy.ts`):** `migration.rows` runs
   per-source over `prior.sources.get(s)` and re-splices into
   `$composite_record`. `migration.rekey` / `migration.value` / `$init` /
   `$restore` from a flat manifest splits by variant tag in `TaskRunner` into
   per-source manifests and wraps in `$composite_record`.
 - **`buildDeployIndexes`, `recordReindex`, `recordSystemCommit` (`records.ts`):**
-  Classify every index strictly by `indexObj.form.type === 'summary'`; build
-  per-source over `sources.get(s)` in parallel + `mergeSummaries` for summed
-  indexes (including `<name>_span` and `<name>_rows`). Rollback past an index
-  schema change rebuilds missing/changed per-source indexes before committing.
+  Build through `record-indexes.ts` (#2064), for plain records and composite
+  ones alike: `buildRecordIndexes` runs an index's one task (`indexBuildTask`,
+  which a load's Stage 2 runs too) per-source over `sources.get(s)` in
+  parallel, and merges a composite's summed indexes
+  (`indexObj.form.type === 'summary'`, including `<name>_span` and
+  `<name>_rows`) with `mergeSummaryManifests`. A deploy and a rollback rebuild
+  the indexes `owedIndexes` names: those a state does not hold under the
+  declared index, for each declared source, and merged where it is kept merged.
 - **`recordCompact` (`records.ts`):** Clears `$load.<source>.commit` slots when
   cutting commit chains (`parent: none`) so no dangling commit hashes remain.
 - **`export.ts`:** Exports initial composite state as a full

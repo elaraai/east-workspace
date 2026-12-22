@@ -10,8 +10,7 @@
  * @remarks
  * An object's hash fixes its bytes, so what the bytes decode to never goes
  * stale: a package object or a task object read once is the same however
- * often it is read again. A repository's objects are kept apart from
- * A repository's objects are kept apart from another's ({@link storageMemoKey}),
+ * often it is read again. A repository's objects are kept apart from another's ({@link storageMemoKey}),
  * so an object one repository holds is read from the store when another first
  * names it, and refused there when that one does not hold it. The memo holds at
  * most `kept` entries, the least recently used going first, so a process that
@@ -20,6 +19,8 @@
  *
  * @packageDocumentation
  */
+
+import type { StorageBackend } from './storage/interfaces.js';
 
 /**
  * A bounded memo by key.
@@ -127,4 +128,48 @@ export function hashMemo<T>(kept: number): HashMemo<T> {
       held.clear();
     },
   };
+}
+
+/** The most of one kind of object {@link keptObject} keeps. */
+const OBJECTS_KEPT = 64;
+
+/** Objects a record write decodes by their hash, by the decoder that decodes
+ *  them, then by the repository and the hash, the least recently used first. */
+const keptObjects = new WeakMap<(bytes: Uint8Array) => unknown, Map<string, unknown>>();
+
+/**
+ * An object a record write reads by its hash — a package's, a record's, a
+ * mutation's — decoded, and kept: its hash names its content, so it is the
+ * same object every time, and a write in a process that has made one reads
+ * none of them again (#1573). The {@link OBJECTS_KEPT} most recently used of
+ * each kind are kept.
+ *
+ * @remarks
+ * What it returns is every caller's: read it, and never change it. What is
+ * handed on out of e3-core is a copy (`resolveRecord`).
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param hash - The object's hash
+ * @param decode - Its decoder
+ * @returns The object, decoded
+ * @internal
+ */
+export async function keptObject<T>(storage: StorageBackend, repo: string, hash: string, decode: (bytes: Uint8Array) => T): Promise<T> {
+  let kept = keptObjects.get(decode) as Map<string, T> | undefined;
+  if (kept === undefined) {
+    kept = new Map();
+    keptObjects.set(decode, kept);
+  }
+  const key = storageMemoKey(storage, repo, hash);
+  const held = kept.get(key);
+  if (held !== undefined) {
+    kept.delete(key);
+    kept.set(key, held);
+    return held;
+  }
+  const object = decode(await storage.objects.read(repo, hash));
+  kept.set(key, object);
+  if (kept.size > OBJECTS_KEPT) kept.delete(kept.keys().next().value!);
+  return object;
 }

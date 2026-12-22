@@ -9,16 +9,21 @@
  * wherever it stops.
  */
 
-import type { DatasetRefStore, RefStore, StorageBackend } from '../storage/interfaces.js';
+import type { ExecutionStateStore } from '../dataflow/state-store/interfaces.js';
+import type { DatasetRefStore, RecordLoadStore, RefStore, StorageBackend } from '../storage/interfaces.js';
 
 const DATASET_WRITES: ReadonlySet<PropertyKey> = new Set<keyof DatasetRefStore>(['write', 'writeIf', 'remove', 'removeAll']);
 const WORKSPACE_WRITES: ReadonlySet<PropertyKey> = new Set<keyof RefStore>(['workspaceWrite', 'workspaceRemove']);
+const LOAD_WRITES: ReadonlySet<PropertyKey> = new Set<keyof RecordLoadStore>([
+  'enqueue', 'claimNext', 'heartbeat', 'recordExecution', 'finish', 'requestCancel',
+]);
+const WAKES: ReadonlySet<PropertyKey> = new Set<keyof ExecutionStateStore>(['wake']);
 
 /**
  * The backend as a writer that stops sees it: it lands so many writes of a
- * workspace's dataset refs and of its record, and fails every one after, as
- * for a process that has gone. Its reads, its objects and its locks are the
- * backend's own.
+ * workspace's dataset refs, of its record, of its queued loads and of its
+ * wakes, and fails every one after, as for a process that has gone. Its reads,
+ * its objects and its locks are the backend's own.
  *
  * @param storage - The backend
  * @param writes - How many writes land
@@ -45,5 +50,7 @@ export function stopsAfter(storage: StorageBackend, writes: number, beforeEach: 
   return Object.create(storage, {
     datasets: { value: stopping(storage.datasets, DATASET_WRITES) },
     refs: { value: stopping(storage.refs, WORKSPACE_WRITES) },
+    loads: { value: stopping(storage.loads, LOAD_WRITES) },
+    runStates: { value: (repo: string) => stopping(storage.runStates(repo), WAKES) },
   }) as StorageBackend;
 }

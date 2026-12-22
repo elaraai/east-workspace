@@ -67,9 +67,6 @@ function walkPureDataType(root: EastTypeValue, initialRequireImmutable: boolean)
         return null;
       }
       case 'Variant': {
-        if (node.value.length === 0) {
-          return `${path}: empty VariantType({}) is uninhabited and not allowed in pure stored data`;
-        }
         for (const c of node.value) {
           const err = walk(c.type, `${path}|${c.name}`, requireImmutable);
           if (err !== null) return err;
@@ -114,11 +111,14 @@ function walkPureDataType(root: EastTypeValue, initialRequireImmutable: boolean)
 }
 
 /**
- * Cycle-safe check that an East type contains only pure serializable, inhabited
- * stored data:
- * - rejects `Function`, `AsyncFunction`, `Ref`, `Never`, and uninhabited empty
- *   `VariantType({})` anywhere in the type graph (strictly stricter than
- *   `@elaraai/east`'s `isDataType`, which permits `Ref` and `Never`),
+ * Cycle-safe check that an East type contains only pure serializable stored
+ * data:
+ * - rejects `Function`, `AsyncFunction`, `Ref` and `Never` anywhere in the type
+ *   graph (strictly stricter than `@elaraai/east`'s `isDataType`, which permits
+ *   `Ref` and `Never`),
+ * - accepts a variant with no cases: no value holds one, so none is ever
+ *   written, and e3's own index keys hold one where a declaration names no
+ *   child rows or items (`NestedIdType`),
  * - tracks active `Recursive` wrapper scopes accurately (preventing cross-sibling
  *   ID collisions, rejecting unresolved `Recursive` `ref` nodes, and re-checking
  *   wrappers referenced inside `Dict`/`Set` keys for immutability),
@@ -185,7 +185,7 @@ export function containsNever(type: EastType | EastTypeValue): boolean {
 /**
  * Checks whether an East type is valid as a `Dict`/`Set` collection key:
  * cycle-safe across nested `Recursive` types, rejecting mutable `Array`, `Set`,
- * `Dict`, plus `Ref`, `Function`, `AsyncFunction`, `Never`, and empty `Variant`.
+ * `Dict`, plus `Ref`, `Function`, `AsyncFunction` and `Never`.
  *
  * @param type - Candidate key type
  * @returns `true` iff valid as an East collection key

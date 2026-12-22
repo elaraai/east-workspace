@@ -19,6 +19,7 @@ import { RepoLayoutError, RepositoryBusyError, RepositoryUpgradePendingError } f
 import { withKeyedLock } from './keyed-mutex.js';
 import { withRepositoryHeld } from './running-work.js';
 import type { RepositoryUpgrade, StorageBackend } from './storage/interfaces.js';
+import { compositeLoadDeliveries } from './upgrades/composite-load-deliveries.js';
 import { compositeRecordsGate } from './upgrades/composite-records-gate.js';
 import { dataflowAlignBarrier } from './upgrades/dataflow-align-barrier.js';
 import { dataflowEventsApart } from './upgrades/dataflow-events-apart.js';
@@ -27,6 +28,7 @@ import { dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
 import { executionStopReasons } from './upgrades/execution-stop-reasons.js';
 import { functionCallDrafts } from './upgrades/function-call-drafts.js';
 import { functionCallIndexInputs } from './upgrades/function-call-index-inputs.js';
+import { recordLoadPlaces } from './upgrades/record-load-places.js';
 import { runningExecutionsIndexed } from './upgrades/running-executions-indexed.js';
 import { statusRevisionTokens } from './upgrades/status-revision-tokens.js';
 import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
@@ -60,6 +62,11 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
  *   `RecordObjectType` declarations ({@link compositeRecordsGate}).
  * - `dataflow-graph-loads`: a stored dataflow run's graph tasks carry `load`
  *   and its state holds `loadFeeds` ({@link dataflowGraphLoads}).
+ * - `composite-load-deliveries`: a composite record's ref names a record
+ *   feed's delivery by its rows, and marks no `source.load` to be given one
+ *   again ({@link compositeLoadDeliveries}).
+ * - `record-load-places`: a kept manual load holds its place among its
+ *   workspace's ({@link recordLoadPlaces}).
  *
  * A release that changes a stored form appends its step, and never edits,
  * reorders or removes a step a release has shipped. A test registers a step of
@@ -70,6 +77,7 @@ import { taskRunsIndexed } from './upgrades/task-runs-indexed.js';
 export const REPOSITORY_UPGRADES: RepositoryUpgrade[] = [
   executionStopReasons, dataflowForceTasks, dataflowEventsApart, runningExecutionsIndexed, taskRunsIndexed, statusRevisionTokens,
   functionCallDrafts, functionCallIndexInputs, dataflowAlignBarrier, compositeRecordsGate, dataflowGraphLoads,
+  compositeLoadDeliveries, recordLoadPlaces,
 ];
 
 /** How long an open that owes upgrades waits for work running in the
