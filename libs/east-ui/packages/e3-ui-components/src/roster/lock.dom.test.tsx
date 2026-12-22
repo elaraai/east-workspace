@@ -65,7 +65,7 @@ async function select(c: HTMLElement, whose: Whose) {
 }
 
 describe("a Roster's duties of a source loads write", () => {
-    test("look locked and take no gesture, each saying why; one's own take every one", async () => {
+    test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
         const { container: c } = await h.mount(surface, { storageKey: "roster-lock" });
         await settle();
         expect([duty(c, "loaded").title.includes(LOADED_REASON), duty(c, "own").title.includes(LOADED_REASON)]).toEqual([true, false]);

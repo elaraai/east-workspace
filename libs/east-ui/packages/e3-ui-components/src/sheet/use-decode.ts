@@ -20,7 +20,8 @@ import { recordSliceChoicesOf, type RecordSliceBindType, type RecordSliceStateTy
 import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, foldColumns, groupBandPx, indexColumns, indexGroup, indexRegisters, parseWidth } from "./model.js";
 import { keyOrderOf } from "./key-order.js";
 import { narrowingOf, sheetViewsEqual } from "./view-state.js";
-import { givenKeys, useRuleAtHand } from "../shared/given-keys.js";
+import { givenKeys } from "../shared/given-keys.js";
+import { useRuleAtHand } from "../shared/rule-at-hand.js";
 import { caseKeys } from "../shared/case-keys.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
 import { todayUtc } from "./parse/date.js";

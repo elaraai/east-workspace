@@ -6,7 +6,7 @@
  *
  * The lock on the Plan's own rows (east-workspace#2063), over a composite
  * record of presses on e3 itself: the presses loads write, read whole and a
- * page at a time. Their runs, chips, tiles and typed cells look locked and say
+ * page at a time. Their runs, chips, tiles and typed cells are marked locked and say
  * why, a drag of one is never picked up, and one of a press of one's own is
  * refused over a press loads write with the reason in its caption. A redeploy
  * under the open page moves the lock with it.
@@ -108,7 +108,7 @@ function plotsLaidOut(c: HTMLElement): (el: Element) => number {
 
 for (const paged of [false, true]) {
     describe(`the Plan's own rows of a source loads write, ${paged ? "read a page at a time" : "read whole"}`, () => {
-        test("look locked and take no gesture, each saying why; one's own take every one", async () => {
+        test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
             const { container: c } = await h.mount(surface(paged), { storageKey: `plan-lock-${paged}` });
             await settle();
             const yOf = plotsLaidOut(c);

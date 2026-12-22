@@ -80,7 +80,7 @@ async function press(cell: Element, shiftKey = false) {
 }
 
 describe("a Sheet's rows of a source loads write", () => {
-    for (const [form, surface] of Object.entries(FORMS)) test(`look locked and take no gesture, each saying why; one's own take every one — ${form}`, async () => {
+    for (const [form, surface] of Object.entries(FORMS)) test(`say they are locked and take no gesture, each saying why; one's own take every one — ${form}`, async () => {
         const { container: c } = await h.mount(surface, { storageKey: `sheet-lock-${form}` });
         await settle();
         expect([rowOf(c, LOCK_JOB_KEY.loaded).title, rowOf(c, LOCK_JOB_KEY.own).title]).toEqual([LOADED_REASON, ""]);

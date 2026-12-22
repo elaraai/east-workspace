@@ -5,7 +5,7 @@
  * @vitest-environment jsdom
  *
  * The lock on a Flowchart's rows (east-workspace#2063), over composite records
- * of states and transitions on e3 itself: a state loads write looks locked and
+ * of states and transitions on e3 itself: a state loads write is marked locked and
  * takes no gesture, each saying why; and an edit of one's own state that would
  * change a transition loads write — its key built from the field, the
  * transition naming it — is refused under the field and in the footer, with
@@ -95,7 +95,7 @@ async function type(input: HTMLInputElement, value: string) {
 }
 
 describe("a Flowchart's states of a source loads write", () => {
-    test("look locked and take no gesture, each saying why; one's own take every one", async () => {
+    test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
         const { container: c } = await h.mount(surface, { storageKey: "flowchart-lock" });
         await settle();
         await heldLocked({

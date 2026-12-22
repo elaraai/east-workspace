@@ -83,7 +83,7 @@ async function select(c: HTMLElement, whose: Whose) {
 }
 
 describe("an Allocation's bins of a source loads write", () => {
-    test("look locked and take no gesture, each saying why; one's own take every one", async () => {
+    test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
         const user = userEvent.setup();
         const { container: c } = await h.mount(surface, { storageKey: "allocation-lock" });
         await settle();

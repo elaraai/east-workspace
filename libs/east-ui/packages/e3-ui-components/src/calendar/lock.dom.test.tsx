@@ -6,7 +6,7 @@
  *
  * The lock on a Calendar's events (east-workspace#2063), over a composite
  * record of jobs on e3 itself, read whole and a window at a time: an event
- * loads write looks locked and takes no gesture, each saying why; and a new
+ * loads write is marked locked and takes no gesture, each saying why; and a new
  * event the app's `newKey` would key under the source loads write is refused
  * in the form that makes it, with the reason.
  */
@@ -64,7 +64,7 @@ async function key(at: HTMLElement, name: string) {
 }
 
 describe("a Calendar's events of a source loads write", () => {
-    for (const windowed of [false, true]) test(`look locked and take no gesture, each saying why; one's own take every one — read ${windowed ? "a window at a time" : "whole"}`, async () => {
+    for (const windowed of [false, true]) test(`say they are locked and take no gesture, each saying why; one's own take every one — read ${windowed ? "a window at a time" : "whole"}`, async () => {
         const { container: c } = await h.mount(surface(windowed), { storageKey: `calendar-lock-${windowed}` });
         await settle();
         const end = () => slot(c, "end");
@@ -86,6 +86,8 @@ describe("a Calendar's events of a source loads write", () => {
                 },
             },
         });
+        // It is carried nowhere: nothing picks it up.
+        expect([event(c, "loaded"), event(c, "own")].map((el) => el.hasAttribute("data-draggable"))).toEqual([false, true]);
     });
 
     test("a new event the app's rule keys under it is refused where it is made, with the reason", async () => {

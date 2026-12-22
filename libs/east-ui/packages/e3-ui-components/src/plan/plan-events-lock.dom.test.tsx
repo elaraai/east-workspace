@@ -57,7 +57,7 @@ async function select(c: HTMLElement, whose: Whose) {
 }
 
 describe("a Plan's events of a source loads write", () => {
-    for (const windowed of [false, true]) test(`look locked and take no gesture, each saying why; one's own take every one — read ${windowed ? "a window at a time" : "whole"}`, async () => {
+    for (const windowed of [false, true]) test(`say they are locked and take no gesture, each saying why; one's own take every one — read ${windowed ? "a window at a time" : "whole"}`, async () => {
         const { container: c } = await h.mount(surface(windowed), { storageKey: `plan-events-lock-${windowed}` });
         await settle();
         const end = () => slot(c, "end");

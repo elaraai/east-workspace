@@ -8,34 +8,14 @@
  * binds its session to where the app gives one — the Sheet's and the Record's
  * rows, and every kind and record the shared Schedule editing writes — in
  * place of the rules every collection shares (east-ui-components' `keys.ts`).
- * What a rule reads as it makes a key — the last key of a record read a page at
- * a time, which an Integer key is one past — is kept read ahead of the gesture
- * that asks for one ({@link useRuleAtHand}).
  *
  * @packageDocumentation
  */
 
-import { useCallback } from "react";
 import { SortedSet, StringType, compareFor } from "@elaraai/east";
-import { useTrackedEvaluation, type EntryKeys } from "@elaraai/east-ui-components";
+import type { EntryKeys } from "@elaraai/east-ui-components";
 
 const compareString = compareFor(StringType);
-
-/**
- * Keeps what a rule reads at hand (east-workspace#2063): the rule is asked for
- * a key ahead of any gesture, over no key taken, and again as what it read
- * moves — so its reads have landed, and stand, by the time a gesture asks. A
- * rule asked only then finds its first read still on its way, and makes no key.
- * What it answers here, and what it throws while a read is on its way, are
- * nobody's: a gesture asks it again ({@link givenKeys}).
- *
- * @param rule - The rule; `undefined` for a builder given none, or one that adds no entry
- */
-export function useRuleAtHand(rule: ((taken: SortedSet<string>) => string) | undefined): void {
-    useTrackedEvaluation(useCallback(() => {
-        rule?.(new SortedSet([], compareString));
-    }, [rule]));
-}
 
 /**
  * Keys by an app's own rule: its function of the keys taken, given every key

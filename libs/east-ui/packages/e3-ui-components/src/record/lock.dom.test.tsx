@@ -50,7 +50,7 @@ async function press(c: HTMLElement, whose: Whose, key: string) {
 }
 
 describe("a Record's rows of a source loads write", () => {
-    for (const [form, surface] of Object.entries(FORMS)) test(`look locked and take no gesture, each saying why; one's own take every one — read ${form}`, async () => {
+    for (const [form, surface] of Object.entries(FORMS)) test(`say they are locked and take no gesture, each saying why; one's own take every one — read ${form}`, async () => {
         const { container: c } = await h.mount(surface, { storageKey: `record-lock-${form}` });
         await settle();
         expect([rowOf(c, "loaded").title, rowOf(c, "own").title]).toEqual([LOADED_REASON, ""]);

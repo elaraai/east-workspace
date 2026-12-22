@@ -5,10 +5,11 @@
 
 /**
  * The check every builder runs of its lock, over a composite record (test
- * use, east-workspace#2063): the rows of a source loads write look locked
- * before a gesture and take none, each refusal saying why in the lock's words,
- * and a row of one's own takes every one. What locks a row, and what its
- * reason says, is the lock's to prove (`lock.test.ts`).
+ * use, east-workspace#2063): the rows of a source loads write are marked
+ * locked before a gesture and take none, each refusal saying why in the lock's
+ * words, and a row of one's own takes every one. What locks a row, and what
+ * its reason says, is the lock's to prove (`lock.test.ts`). That a mark is
+ * there says nothing of what is drawn for it: a DOM test cannot see that.
  *
  * A builder names one row loads write and one of its own, and gives each
  * gesture it takes on a row: an edit, a drag, a Delete, a bulk Delete, a
@@ -119,7 +120,7 @@ export function dragCaption(): string {
 export async function heldLocked(check: LockedRows): Promise<void> {
     const unsaved = check.unsaved ?? ((): boolean => !discard(check.container).disabled);
     const attribute = check.attribute ?? "data-locked";
-    expect(check.mark("loaded")?.hasAttribute(attribute), "a row loads write looks locked").toBe(true);
+    expect(check.mark("loaded")?.hasAttribute(attribute), "a row loads write is marked locked").toBe(true);
     expect(check.mark("own")?.hasAttribute(attribute), "a row of one's own does not").toBe(false);
     for (const [name, make] of Object.entries(check.gestures)) {
         const said = await make("loaded");

@@ -60,7 +60,7 @@ async function carry(c: HTMLElement, whose: Whose, by: number, shiftKey = false)
 }
 
 describe("a Schematic's items of a source loads write", () => {
-    test("look locked and take no gesture, each saying why; one's own take every one", async () => {
+    test("say they are locked and take no gesture, each saying why; one's own take every one", async () => {
         const { container: c } = await h.mount(surface, { storageKey: "schematic-lock" });
         await settle();
         await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
