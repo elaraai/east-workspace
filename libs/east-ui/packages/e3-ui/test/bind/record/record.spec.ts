@@ -859,14 +859,17 @@ describe("Record.bind & Record.onApply/toDraft — composite records", () => {
         }
     });
 
-    /** The tags a binding hands the runtime: `record_bind`'s third argument, a literal of the program. */
-    const tagsOf = (bind: () => unknown): RecordSourceTags => {
-        let found: RecordSourceTags | undefined;
+    /** The one call a binding makes of the runtime: the platform function's name, and how many arguments it is given. */
+    const callOf = (bind: () => unknown): { name: string; args: IR[] } => {
+        const calls: { name: string; args: IR[] }[] = [];
         walkIR(East.function([], NullType, ($) => { $.let(bind() as ExprType<EastType>); }).toIR().ir, (node: IR) => {
-            if (node.type === "Platform" && node.value.name === "record_bind") found = constValueOf(node.value.arguments[2] as IR) as RecordSourceTags;
+            if (node.type === "Platform" && node.value.name.startsWith("record_bind")) calls.push({ name: node.value.name, args: node.value.arguments as IR[] });
         });
-        return found!;
+        assert.equal(calls.length, 1);
+        return calls[0]!;
     };
+    /** The tags a binding hands the runtime: the third argument of the call a tagged one makes, a literal of the program. */
+    const tagsOf = (bind: () => unknown): RecordSourceTags => constValueOf(callOf(bind).args[2]!) as RecordSourceTags;
     const tagsEqual = equalFor(RecordSourceTagsType);
 
     hostTest("carries each source's tag as the binding gives it, an icon as the shorthand every icon slot takes", () => {
@@ -875,10 +878,14 @@ describe("Record.bind & Record.onApply/toDraft — composite records", () => {
             tagsOf(() => Record.bind(compositeOrders, { sources: { erp: variant("icon", { prefix: "fas", name: "warehouse" }) } })),
             new Map([["erp", variant("icon", { name: "warehouse", prefix: "fas", label: none, style: none })]]),
         ));
-        // Nothing said: no tag is carried, and each source is known by its own name.
+        assert.equal(callOf(() => Record.bind(compositeOrders, { sources: { erp: variant("label", "ERP") } })).name, "record_bind_tagged");
+    });
+
+    hostTest("with no tag makes the call every UI exported before tags makes, so a runtime of either release takes either", () => {
         for (const bound of [() => Record.bind(compositeOrders), () => Record.bind(compositeOrders, {}), () => Record.bind(compositeOrders, ["patch"]),
             () => Record.bind(compositeOrders, { sources: {} }), () => Record.bind(counter)]) {
-            assert.ok(tagsEqual(tagsOf(bound), new Map()));
+            const { name, args } = callOf(bound);
+            assert.deepEqual([name, args.length], ["record_bind", 2]);
         }
     });
 

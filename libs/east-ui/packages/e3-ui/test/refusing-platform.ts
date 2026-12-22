@@ -26,6 +26,7 @@ import type { TreePath } from "@elaraai/e3-types";
 import { LiveSourceType, RecordSliceHandleType, recordSliceBindPlatform } from "@elaraai/east-ui/internal";
 import {
     bindIndexedPagedPlatformFn, bindPagedPinnedPlatformFn, bindPagedPlatformFn, bindPlatformFn, funcBindPlatformFn, recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
 } from "@elaraai/e3-ui/internal";
 
 /**
@@ -82,7 +83,7 @@ function draftDoors(type: EastType, record: string): Record<string, unknown> {
  * `Record.bind`: the handle its type declares, its descriptor naming the record and the mutations it commits through,
  * and its drafts made ({@link draftDoors}).
  */
-const records = recordBindPlatformFn.implement((handleType: EastTypeValue) => (nameArg: unknown, sourcesArg: unknown) => {
+const recordHandle = (handleType: EastTypeValue) => (nameArg: unknown, sourcesArg: unknown) => {
     const name = nameArg as string;
     const sources = (Array.isArray(sourcesArg) ? sourcesArg : []) as { name: string; external: boolean }[];
     const type = fromEastTypeValue(handleType);
@@ -98,7 +99,8 @@ const records = recordBindPlatformFn.implement((handleType: EastTypeValue) => (n
         }
         : {};
     return { ...refusingFields(type, `Record.bind("${name}")`), draft: draftDoors(type, name), binding: { name, mutations, sources }, ...sourcesMarker };
-});
+};
+const records = [recordBindPlatformFn.implement(recordHandle), recordBindTaggedPlatformFn.implement(recordHandle)];
 
 /** `Data.bind`: the handle, its descriptor the dataset's paths and the mode. */
 const datasets = bindPlatformFn.implement((_type: EastTypeValue) => (source: unknown, patch: unknown, mode: unknown) => {
@@ -190,4 +192,4 @@ const slices = recordSliceBindPlatform.implement((...types: EastTypeValue[]) => 
 });
 
 /** Every binding e3-ui declares, and the Slice's, each refusing to read, write or call: the platform its specs compile against. */
-export const refusingPlatform: PlatformFunction[] = [records, datasets, released, pinned, indexed, functions, slices];
+export const refusingPlatform: PlatformFunction[] = [...records, datasets, released, pinned, indexed, functions, slices];

@@ -142,6 +142,8 @@ e3-ui-components' own `src/shared/` and are not exported.
 | A menu | Chakra's `Menu` inside `FrameMenuLayer` (internal), which gives it its phone form | `euc/layout/builder-frame/frame-layer.tsx` | `parts-menu` |
 | An empty state | `EmptyStateView` (public) | `euc/feedback/empty-state/` | `parts-empty-state` |
 | Loading | `BuilderFrame`'s `loading`; `LoadingRowBar`, `PlaceholderCard`, `UnloadedRun`, `LoadingLine` (internal) | `euc/collections/loading/`, `euc/layout/builder-frame/loading-line.tsx` | `parts-skeleton` |
+| Which source a loaded row came from | `SourceTag` (e3 shared), beside the row's own title: the tag the page binds its record with. Never a padlock, which is the lock's | `e3c/shared/source-tag.tsx` | none |
+| Why an edit was refused, said where it was tried | `refuseEdit`, `useRefusedDrag` (internal), over an element whose recipe spreads `refusedEdit`; what a drop refuses is the drag layer's caption | `euc/editing/refused-edit.ts` | none |
 | A status word, a change | `StatusTag`, `MetricChipFrame` (internal) | `euc/collections/deck/cards.tsx`, `euc/display/metric-chip/` | `parts-deltapill-status` |
 | A segment strip that switches a view | `Seg`, `SegMenu` (e3 shared) | `e3c/shared/schedule/segments.tsx` | `parts-segment-group` |
 | A footer band, paging | `PageFoot`, `PaneFoot` (internal) | `euc/collections/pagination/`, `euc/collections/shared/` | `parts-pagination` |

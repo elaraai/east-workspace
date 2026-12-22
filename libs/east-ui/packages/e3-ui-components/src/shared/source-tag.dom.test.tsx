@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import { ArrayType, DictType, East, SortedMap, StringType, StructType, VariantType, compareFor, none, toEastTypeValue, variant } from "@elaraai/east";
-import { Record, RecordBindHandleType, externalLockMessage, type RecordSourceTag, type RecordSourceTags } from "@elaraai/e3-ui/internal";
+import { Record, RecordBindHandleType, RecordBindingSourceType, externalLockMessage, type RecordSourceTag, type RecordSourceTags } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import { system } from "@elaraai/east-ui-components";
 import { act } from "../e3-web-mount.test-utils.js";
@@ -88,17 +88,22 @@ describe("a source's tag, as the bindings on a page give it", () => {
         expect(runtime.sourceDriftOf("orders")).toBeNull();
     });
 
-    test("comes with the program `Record.bind` builds; one exported before it could bind a tag binds as it did", () => {
+    test("comes with the program `Record.bind` builds; a page exported before it could give one still binds, each source by its own name", () => {
         const Order = StructType({ title: StringType });
         const orders = e3.recordComposite("orders", Order, {
             sources: (source) => ({ erp: source.load(StringType, ArrayType(Order), () => undefined), own: source.mutations(StringType) }),
         });
-        const platform = [defaultRecordRuntime.buildPlatform(null), ...defaultRecordRuntime.buildPrimitives()];
+        const platform = [...defaultRecordRuntime.buildPlatform(null), ...defaultRecordRuntime.buildPrimitives()];
         East.compile(East.function([], undefined, () => Record.bind(orders, { sources: { erp: variant("icon", { prefix: "fas", name: "warehouse" }) } })), platform)();
         expect(defaultRecordRuntime.sourceTagOf("orders", "erp")).toEqual(WAREHOUSE);
-        const before = platform[0] as unknown as { fn: (type: unknown) => (...args: unknown[]) => unknown };
-        expect(() => before.fn(HANDLE)("orders", SOURCES)).not.toThrow();
-        expect(() => before.fn(HANDLE)("orders", SOURCES, new Map([["erp", "ERP"]]))).toThrow('record "orders" has invalid source tags');
+        // The call as an earlier release's `Record.bind` makes it: declared here as that release declares it, compiled over
+        // this one's runtime, which holds a program to the arguments its platform functions take.
+        defaultRecordRuntime.clear();
+        defaultRecordRuntime.initialize(API, {} as never, "ws");
+        const released = East.genericPlatform("record_bind", ["H"], [StringType, ArrayType(RecordBindingSourceType)], "H", { optional: true });
+        const Handle = RecordBindHandleType(DictType(KeyType, StringType), {});
+        East.compile(East.function([], undefined, () => released([Handle], "orders", East.value(SOURCES, ArrayType(RecordBindingSourceType)))), platform)();
+        expect(defaultRecordRuntime.sourceTagOf("orders", "erp")).toBeUndefined();
     });
 });
 

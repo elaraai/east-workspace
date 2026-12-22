@@ -388,13 +388,30 @@ export type BoundRecord<
  * Generic over `H`, the fully-instantiated handle struct — its shape IS the
  * signature (the runtime recovers the state type from `read` and the mutation
  * names + arg types from `mutate`). Its arguments are literals: the record's
- * name, from which the runtime makes the record's dataset path; its sources,
- * which are held to the deployed record's as its mutations are; and the tags
- * its load sources are drawn with. A UI exported before the tags were bound
- * calls it without them, and each source is then known by its own name.
+ * name, from which the runtime makes the record's dataset path, and its
+ * sources, which are held to the deployed record's as its mutations are. Each
+ * load source is drawn by its own name: a binding that gives one another tag
+ * calls {@link recordBindTaggedPlatformFn}.
  */
 export const recordBindPlatformFn = East.genericPlatform(
     "record_bind",
+    ["H"],
+    [StringType, ArrayType(RecordBindingSourceType)],
+    "H",
+    { optional: true },
+);
+
+/**
+ * The platform function of a `Record.bind` that tags its record's load
+ * sources: {@link recordBindPlatformFn} with the tags after the sources.
+ *
+ * @remarks
+ * A function of its own, called only where a tag is given. A platform function
+ * is held to the arguments a program passes it, so the tags as a third
+ * argument of `record_bind` would refuse every UI exported before them.
+ */
+export const recordBindTaggedPlatformFn = East.genericPlatform(
+    "record_bind_tagged",
     ["H"],
     [StringType, ArrayType(RecordBindingSourceType), RecordSourceTagsType],
     "H",
@@ -708,8 +725,8 @@ function bindRecord(
     // SDK definitions at IR-build time, so this holds by construction.
     const nameValue = East.value(record.name, StringType);
     const sourcesValue = East.value(sources, ArrayType(RecordBindingSourceType));
-    const tagsValue = East.value(tags, RecordSourceTagsType);
-    return recordBindPlatformFn([handleType], nameValue, sourcesValue, tagsValue);
+    if (tags.size === 0) return recordBindPlatformFn([handleType], nameValue, sourcesValue);
+    return recordBindTaggedPlatformFn([handleType], nameValue, sourcesValue, East.value(tags, RecordSourceTagsType));
 }
 
 /** Whether `Record.bind` is given the list of names, its options' short form. */

@@ -78,6 +78,7 @@ export {
     type RecordKeyFieldMode,
     type ResolvedSolutionSource,
     recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
     RecordBindPrimitives,
     recordSourcesOf,
     recordExternalSourcesOf,

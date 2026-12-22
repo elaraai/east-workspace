@@ -97,6 +97,7 @@ import { type PlatformFunction } from "@elaraai/east/internal";
 import {
     RecordBindingSourceType,
     recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
     RecordBindPrimitives,
     RecordSourceTagsType,
     type FuncDraftType,
@@ -221,7 +222,7 @@ const printSources = printFor(sourcesArrayType);
 const EMPTY_SOURCES: readonly RecordBindingSource[] = Object.freeze([]);
 const tagsEqual = equalFor(RecordSourceTagsType);
 const printTags = printFor(RecordSourceTagsType);
-/** No source tagged: what a binding that gives none hands over, and a UI exported before it could. */
+/** No source tagged: what a binding that gives none stands for. */
 const NO_TAGS: RecordSourceTags = new SortedMap<string, RecordSourceTag>([], compareString);
 
 /**
@@ -1422,28 +1423,33 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
 
     // ----- platform building -------------------------------------------------
 
-    /** Build a `Record.bind` PlatformFunction bound to this runtime. Pass
-     *  `allowed=null` for an unscoped impl; pass a Set of record names for
-     *  manifest scoping. */
-    buildPlatform(allowed: ReadonlySet<string> | null): PlatformFunction {
-        return recordBindPlatformFn.implement((handleType: EastTypeValue) =>
-            (nameArg: unknown, sourcesArg: unknown, tagsArg: unknown = NO_TAGS) => {
-                const name = nameArg as string;
-                if (allowed && !allowed.has(name)) {
-                    throw new Error(
-                        `Record.bind: record "${name}" is not in this UI task's manifest — ` +
-                        `bind it in the task body so derivation records it`,
-                    );
+    /** Build the `Record.bind` PlatformFunctions bound to this runtime: the
+     *  one a binding calls, and the one a binding that tags its record's load
+     *  sources calls. Pass `allowed=null` for unscoped impls; pass a Set of
+     *  record names for manifest scoping. */
+    buildPlatform(allowed: ReadonlySet<string> | null): PlatformFunction[] {
+        const bind = (handleType: EastTypeValue, nameArg: unknown, sourcesArg: unknown, tags: RecordSourceTags) => {
+            const name = nameArg as string;
+            if (allowed && !allowed.has(name)) {
+                throw new Error(
+                    `Record.bind: record "${name}" is not in this UI task's manifest — ` +
+                    `bind it in the task body so derivation records it`,
+                );
+            }
+            if (!isValueOf(sourcesArg, sourcesArrayType)) {
+                throw new Error(`Record.bind: record "${name}" has an invalid sources descriptor`);
+            }
+            return this.buildHandle(handleType, name, sourcesArg as readonly RecordBindingSource[], tags);
+        };
+        return [
+            recordBindPlatformFn.implement((handleType: EastTypeValue) => (name: unknown, sources: unknown) => bind(handleType, name, sources, NO_TAGS)),
+            recordBindTaggedPlatformFn.implement((handleType: EastTypeValue) => (name: unknown, sources: unknown, tags: unknown) => {
+                if (!isValueOf(tags, RecordSourceTagsType)) {
+                    throw new Error(`Record.bind: record "${name as string}" has invalid source tags`);
                 }
-                if (!isValueOf(sourcesArg, sourcesArrayType)) {
-                    throw new Error(`Record.bind: record "${name}" has an invalid sources descriptor`);
-                }
-                if (!isValueOf(tagsArg, RecordSourceTagsType)) {
-                    throw new Error(`Record.bind: record "${name}" has invalid source tags`);
-                }
-                return this.buildHandle(handleType, name, sourcesArg as readonly RecordBindingSource[], tagsArg as RecordSourceTags);
-            },
-        );
+                return bind(handleType, name, sources, tags as RecordSourceTags);
+            }),
+        ];
     }
 }
 
@@ -1472,7 +1478,7 @@ export function clearRecordApi(api?: RecordApi): void {
 /** Global, manifest-unscoped `Record.bind` impl + its backing primitives.
  *  Registered on module load (powers the extension registry decode path). */
 export const RecordPlatform: PlatformFunction[] = [
-    defaultRecordRuntime.buildPlatform(null),
+    ...defaultRecordRuntime.buildPlatform(null),
     ...defaultRecordRuntime.buildPrimitives(),
 ];
 
@@ -1484,7 +1490,7 @@ export const RecordPlatform: PlatformFunction[] = [
  *  "Platform function 'record_read' is not available". */
 export function createScopedRecordPlatform(records: readonly string[]): PlatformFunction[] {
     return [
-        defaultRecordRuntime.buildPlatform(new Set(records)),
+        ...defaultRecordRuntime.buildPlatform(new Set(records)),
         ...defaultRecordRuntime.buildPrimitives(),
     ];
 }

@@ -56,8 +56,10 @@ const DATA_BIND_INDEXED = "data_bind_indexed";
 /** Platform-fn name we extract bound function names from. */
 const FUNCTION_BIND = "function_bind";
 
-/** Platform-fn name we extract bound record names from. */
+/** Platform-fn names we extract bound record names from: `Record.bind`'s own,
+ *  and the one it calls where it tags the record's load sources. */
 const RECORD_BIND = "record_bind";
+const RECORD_BIND_TAGGED = "record_bind_tagged";
 
 /** Walk `fn`'s IR and derive its bound-path manifest. */
 export function deriveManifest(
@@ -74,7 +76,8 @@ export function deriveManifest(
             case FUNCTION_BIND:
                 functions.push(constValueOf(platform.value.arguments[0] as IR) as string);
                 return;
-            case RECORD_BIND: {
+            case RECORD_BIND:
+            case RECORD_BIND_TAGGED: {
                 // Bind the record's name; its `.records.<name>` path is
                 // preloaded below, unless the record is read paged too.
                 records.push(constValueOf(platform.value.arguments[0] as IR) as string);
@@ -342,7 +345,8 @@ export function deriveUiAccess(ir: IR): UiAccess {
                 // A handle neither held nor read where it is made: handed on.
                 use(new Set([bindingOf(call)]), "onward");
                 return;
-            case RECORD_BIND: {
+            case RECORD_BIND:
+            case RECORD_BIND_TAGGED: {
                 const record = recordNamed(constValueOf(args[0]!) as string);
                 if (args.length < 2) {
                     throw new Error(`deriveUiAccess: record_bind for '${record.name}' is missing its sources argument`);
