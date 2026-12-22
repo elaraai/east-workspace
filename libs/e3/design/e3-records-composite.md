@@ -327,9 +327,16 @@ materialized `merged: some(hash)`.
   - Inside `e3.streamTask` and `e3.function` — and a callback overload of
     `e3.task` — a composite entry index expands at definition time into $S$
     standard `Dict<{ ik, k }, P>` parameters and passes a composite `IndexRead`
-    object whose `.of`/`.between`/`.events`/`.overlapping`/`.within`/`.items`
-    loop lazily over the $S$ standard `Dict` inputs using native
-    `dict.prefix`/`dict.range` (and `$.match(at.row, ...)` for `nestedSeries`).
+    object whose `.of`/`.between`/`.events`/`.overlapping`/`.within`/`.unset`/
+    `.unplaced` read each run of the index as one over the $S$ `Dict` inputs,
+    in the index's order: the key `ik`, then `k`, as a plain record holds it
+    (#2059). The merge is East the SDK generates (`walkRun`, `index-read.ts`)
+    over native `dict.prefix`/`dict.range`, so every runner runs it. The source
+    with the most rows is walked once and gathered 64 rows at a time; the
+    others' rows beside them join them in memory where they are few, and are
+    read a stretch at a time, source by source, where they are not. The body is
+    in the program once. A `nestedSeries` reader reads the tree of one row,
+    whose source `k`'s case names, and reads that source's `Dict` alone.
     Raw single-`Dict` `e3.task` refuses composite entry indexes at compile time
     with a clear message pointing to `e3.streamTask` or the callback form.
   - Thread `source` through all 5 `inputObject`/`taskInputRead` sites
