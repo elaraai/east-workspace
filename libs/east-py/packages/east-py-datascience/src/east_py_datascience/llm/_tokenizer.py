@@ -11,6 +11,7 @@ separation in ``east-c-datascience/src/llm/llm_common.h``.
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from east_py_datascience.llm._gguf import GgufFile
@@ -125,6 +126,7 @@ class GgufTokenizer:
         self.add_bos: bool = bool(kv.get("tokenizer.ggml.add_bos_token", True))
         self.add_space_prefix: bool = bool(kv.get("tokenizer.ggml.add_space_prefix", True))
         self._bpe_cache: dict[str, list[int]] = {}
+        self._seg_cache: OrderedDict[tuple[str, bool, bool], list[int]] = OrderedDict()
 
         raw_types = kv.get("tokenizer.ggml.token_type")
         self.token_types: list[int] = (
@@ -358,25 +360,40 @@ class GgufTokenizer:
             ids.extend(self._encode_bpe_chunk(text[pos:], is_start=(is_start and pos == 0)))
         return ids
 
+    def _encode_segment(self, seg_text: str, allow_special: bool, is_start: bool) -> list[int]:
+        key = (seg_text, allow_special, is_start)
+        cached = self._seg_cache.get(key)
+        if cached is not None:
+            self._seg_cache.move_to_end(key)
+            return cached
+        seg_ids = self.encode(
+            seg_text,
+            add_bos=False,
+            parse_special=allow_special,
+            is_start=is_start,
+        )
+        if len(seg_text) <= 65536:
+            self._seg_cache[key] = seg_ids
+            if len(self._seg_cache) > 1024:
+                self._seg_cache.popitem(last=False)
+        return seg_ids
+
     def encode_segments(
-        self, segments: list[tuple[str, bool]], *, add_bos: bool = True
+        self,
+        segments: list[tuple[str, bool]],
+        *,
+        add_bos: bool = True,
+        is_start: bool = True,
     ) -> list[int]:
         """Encode typed ``(text, allow_special)`` prompt segments so message text cannot forge control tokens."""
         ids: list[int] = []
         if add_bos and self.add_bos and 0 <= self.bos_id < self.vocab_size:
             ids.append(self.bos_id)
-        seen_any = False
+        seen_any = not is_start
         for seg_text, allow_special in segments:
             if not seg_text:
                 continue
-            ids.extend(
-                self.encode(
-                    seg_text,
-                    add_bos=False,
-                    parse_special=allow_special,
-                    is_start=(not seen_any),
-                )
-            )
+            ids.extend(self._encode_segment(seg_text, allow_special, is_start=(not seen_any)))
             seen_any = True
         return ids
 
@@ -563,26 +580,62 @@ def format_sft_example_tokens(
     assistant_only_loss: bool,
 ) -> tuple[list[int], list[int]]:
     """Tokenize an SFT conversation into ``(input_ids, labels)`` with ``-100`` masked prompt tokens."""
-    full_segs = format_chat_segments(
-        messages, protocol, reasoning_effort, add_generation_prompt=False
-    )
-    full_ids = tokenizer.encode_segments(full_segs, add_bos=True)
-    if not assistant_only_loss:
-        return full_ids, list(full_ids)
-
-    # Mask everything before the final assistant response turn
     last_asst = -1
     for i, m in enumerate(messages):
         if m.role == "assistant":
             last_asst = i
-    if last_asst <= 0:
+
+    if protocol == "atem" and last_asst >= 0:
+        has_reasoning = bool(messages[last_asst].reasoning)
+        if reasoning_effort == "none" and has_reasoning:
+            raise RuntimeError(
+                "format_sft_example_tokens: ATEM example has non-empty final assistant reasoning "
+                "with reasoning_effort='none' (inference opens `to=user`, not `to=self`)"
+            )
+        if reasoning_effort != "none" and not has_reasoning:
+            raise RuntimeError(
+                f"format_sft_example_tokens: ATEM example sets reasoning_effort={reasoning_effort!r} "
+                "with empty final assistant reasoning (inference opens `to=self`, not `to=user`)"
+            )
+
+    full_segs = format_chat_segments(
+        messages, protocol, reasoning_effort, add_generation_prompt=False
+    )
+    if not assistant_only_loss or last_asst <= 0:
+        full_ids = tokenizer.encode_segments(full_segs, add_bos=True)
         return full_ids, list(full_ids)
 
     prefix_segs = format_chat_segments(
         messages[:last_asst], protocol, reasoning_effort, add_generation_prompt=True
     )
-    prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
-    mask_len = min(len(prefix_ids), max(0, len(full_ids) - 1))
+    if protocol != "raw":
+        n_prefix = len(prefix_segs)
+        if full_segs[:n_prefix] != prefix_segs:
+            raise RuntimeError(
+                f"format_sft_example_tokens: prompt prefix segments diverge from full {protocol!r} "
+                "conversation (ensure no system message follows the final assistant turn)"
+            )
+        # Single-pass encoding: tokenize shared prefix once, then continue with assistant completion.
+        prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
+        prefix_nonempty = any(bool(seg_text) for seg_text, _ in prefix_segs)
+        suffix_ids = tokenizer.encode_segments(
+            full_segs[n_prefix:], add_bos=False, is_start=(not prefix_nonempty)
+        )
+        full_ids = prefix_ids + suffix_ids
+    else:
+        full_ids = tokenizer.encode_segments(full_segs, add_bos=True)
+        prefix_ids = tokenizer.encode_segments(prefix_segs, add_bos=True)
+        if full_ids[: len(prefix_ids)] != prefix_ids:
+            raise RuntimeError(
+                "format_sft_example_tokens: raw prompt prefix tokens do not align with full sequence"
+            )
+
+    if len(prefix_ids) >= len(full_ids):
+        raise RuntimeError(
+            f"format_sft_example_tokens: masked prefix ({len(prefix_ids)} tokens) leaves no "
+            f"assistant completion tokens in sequence of length {len(full_ids)}"
+        )
+    mask_len = len(prefix_ids)
     labels = [-100] * mask_len + full_ids[mask_len:]
     return full_ids, labels
 
