@@ -17,6 +17,9 @@
  * - **By key** is at the kind's record's key type (#1549): Integer keys stand
  *   `2`, `9`, `10`, never as their text would, each text read back once
  *   (`kind-keys.ts`).
+ * - **A key drawn** — a lane's with no label, a state's on its card — is in
+ *   words, and a composite record's inside its source, which its tag names
+ *   (`KindKeys.drawnOfText`, east-workspace#2079).
  * - **An end no state is keyed by** is a ghost, *No state row*, beside its
  *   other end's lane, and its transition's line is unresolved. A transition
  *   from a state to itself folds into the state's `↻ n`.
@@ -29,10 +32,10 @@
  * @packageDocumentation
  */
 
-import { FloatType, OptionType, StringType, compareFor, equalFor, none, some, variant, type EastTypeValue, type ValueTypeOf } from "@elaraai/east";
+import { FloatType, OptionType, StringType, compareFor, equalFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import type { Flowchart } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, type Formatters, type TickFormatOpt } from "@elaraai/east-ui-components";
-import { STRING_KEYS, kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
+import { STRING_KEYS, kindKeysOf, type KeyedKind, type KindKeys } from "../shared/schedule/kind-keys.js";
 import type { FlowchartWords } from "./messages.js";
 
 /** The decoded Flowchart payload — what `<Flowchart>` hands the renderer. */
@@ -84,7 +87,7 @@ export const STRING_KIND_KEYS: FlowchartKindKeys = { states: STRING_KEYS, transi
  * @returns Each kind's keys: a kind the Flowchart is not given, by String
  */
 export function flowchartKindKeys(value: FlowchartValue): FlowchartKindKeys {
-    const of = (kind: { readonly keyType: EastTypeValue } | undefined): KindKeys => (kind === undefined ? STRING_KEYS : kindKeys(kind.keyType));
+    const of = (kind: KeyedKind | undefined): KindKeys => (kind === undefined ? STRING_KEYS : kindKeysOf(kind));
     return {
         states: of(value.states), transitions: of(getSomeorUndefined(value.transitions)), lanes: of(getSomeorUndefined(value.lanes)),
         decisions: of(getSomeorUndefined(value.decisions)),
@@ -246,6 +249,52 @@ export const NO_LANE_KEY = "\u0000no-lane";
 export const ALL_LANE_KEY = "";
 
 const keyEqual = equalFor(StringType);
+
+/**
+ * The label the app gives a row the canvas draws.
+ *
+ * @param model - What the canvas draws
+ * @param sort - The row's kind
+ * @param key - Its key
+ * @returns Its label; `undefined` for a row with none, for a ghost, and for a row the canvas does not draw
+ */
+export function ownLabel(model: FlowchartModel, sort: "states" | "lanes" | "decisions", key: string): string | undefined {
+    switch (sort) {
+        case "states": {
+            const node = model.nodesByKey.get(key);
+            return node === undefined || node.ghost ? undefined : node.label;
+        }
+        case "lanes": return model.lanes.find((lane) => lane.band === "lane" && keyEqual(lane.key, key))?.label;
+        case "decisions": {
+            const label = model.triggers.get(key)?.label;
+            return label === undefined || label.length === 0 ? undefined : label;
+        }
+    }
+}
+
+/**
+ * A row as the Flowchart names it in words: by its label, else by its key as its row draws it ({@link KindKeys.drawnOfText}).
+ *
+ * @param model - What the canvas draws
+ * @param sort - The row's kind
+ * @param key - Its key
+ * @returns Its name
+ */
+export function rowLabel(model: FlowchartModel, sort: "states" | "lanes" | "decisions", key: string): string {
+    return ownLabel(model, sort, key) ?? model.keys[sort].drawnOfText(key);
+}
+
+/**
+ * A transition as the Flowchart names it: by its ends' keys, each as its state's card draws it.
+ *
+ * @param keys - Each kind's keys
+ * @param ends - The states it leaves and enters, by key
+ * @returns Its name — `DSP → DLV`
+ */
+export function endsLabel(keys: FlowchartKindKeys, ends: { readonly from: string; readonly to: string }): string {
+    return `${keys.states.drawnOfText(ends.from)} → ${keys.states.drawnOfText(ends.to)}`;
+}
+
 const compareFloat = compareFor(FloatType);
 
 /**
@@ -351,7 +400,7 @@ export function buildModel(rows: FlowchartRows, words: FlowchartWords): Flowchar
         .sort((a, b) => byOrder({ order: a.roles.order, rank: laneRanks.get(a.key)! }, { order: b.roles.order, rank: laneRanks.get(b.key)! }))
         .map((lane) => ({
             key: lane.key,
-            label: lane.roles.label.length === 0 ? lane.key : lane.roles.label,
+            label: lane.roles.label.length === 0 ? rows.keys.lanes.drawnOfText(lane.key) : lane.roles.label,
             order: getSomeorUndefined(lane.roles.order),
             band: "lane" as const,
         }));

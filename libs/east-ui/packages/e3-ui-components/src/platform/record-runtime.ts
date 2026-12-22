@@ -56,6 +56,13 @@
  * last, so two of them side by side settle: the record is described again
  * only as a declaration arrives that did not stand.
  *
+ * A declaration says too how a row says which source it came from: the tag a
+ * binding gives each source loads write (east-workspace#2079). The first one
+ * standing that tags a source gives its tag
+ * ({@link RecordRuntime.sourceTagOf}), so two bindings that tag it apart draw
+ * one tag, the same however often either is evaluated. A tag is drawn and
+ * nothing else: the deployed record knows none, and it is no part of a drift.
+ *
  * @packageDocumentation
  */
 
@@ -67,6 +74,7 @@ import {
     StructType,
     StringType,
     NullType,
+    SortedMap,
     compareFor,
     equalFor,
     fromEastTypeValue,
@@ -89,9 +97,13 @@ import { type PlatformFunction } from "@elaraai/east/internal";
 import {
     RecordBindingSourceType,
     recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
     RecordBindPrimitives,
+    RecordSourceTagsType,
     type FuncDraftType,
     type RecordBindingSource,
+    type RecordSourceTag,
+    type RecordSourceTags,
     type RecordErrorType,
     type RecordOutcomeType,
 } from "@elaraai/e3-ui/internal";
@@ -208,6 +220,10 @@ const sourceEqual = equalFor(RecordBindingSourceType);
 const sourcesArrayEqual = equalFor(sourcesArrayType);
 const printSources = printFor(sourcesArrayType);
 const EMPTY_SOURCES: readonly RecordBindingSource[] = Object.freeze([]);
+const tagsEqual = equalFor(RecordSourceTagsType);
+const printTags = printFor(RecordSourceTagsType);
+/** No source tagged: what a binding that gives none stands for. */
+const NO_TAGS: RecordSourceTags = new SortedMap<string, RecordSourceTag>([], compareString);
 
 /**
  * The bare name of the record an editing source names: `orders`, whatever form names it — the name itself, a path to
@@ -447,10 +463,18 @@ interface RecordEntry {
     inflight?: Promise<void>;
 }
 
+/** One declaration of a record's sources, as a binding makes it. */
+interface RecordDeclaration {
+    /** The sources, in canonical order. */
+    readonly sources: readonly RecordBindingSource[];
+    /** The tags it gives the sources loads write, by source. */
+    readonly tags: RecordSourceTags;
+}
+
 /** The declarations of one record's sources the page has bound. */
 interface RecordDeclarations {
     /** Each, by its canonical text, in the order they came. */
-    readonly bound: Map<string, readonly RecordBindingSource[]>;
+    readonly bound: Map<string, RecordDeclaration>;
     /** The one bound last. */
     last: string;
 }
@@ -460,6 +484,8 @@ interface RecordSourcesTold {
     /** The sources loads write ({@link RecordRuntime.externalSourcesOf}), in order. */
     readonly external: readonly string[];
     readonly drift: RecordSourceDrift | null;
+    /** Their tags ({@link RecordRuntime.sourceTagOf}). */
+    readonly tags: RecordSourceTags;
 }
 
 /**
@@ -688,10 +714,10 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      * @param record - The record's name
      * @returns The declarations, in the order they came
      */
-    private standing(record: string): readonly (readonly RecordBindingSource[])[] {
+    private standing(record: string): readonly RecordDeclaration[] {
         const declared = this.declarations.get(record);
         if (declared === undefined) return [];
-        const subscribed = [...declared.bound].filter(([text]) => this.isSubscribed(declarationKey(record, text))).map(([, sources]) => sources);
+        const subscribed = [...declared.bound].filter(([text]) => this.isSubscribed(declarationKey(record, text))).map(([, declaration]) => declaration);
         return subscribed.length > 0 ? subscribed : [declared.bound.get(declared.last)!];
     }
 
@@ -699,7 +725,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     private driftOf(workspace: string, record: string): RecordSourceDrift | null {
         const signature = this.deployedSignatures.get(`${workspace}:${record}`);
         if (signature === undefined) return null;
-        for (const sources of this.standing(record)) {
+        for (const { sources } of this.standing(record)) {
             const drift = computeSourceDrift(record, sources, signature);
             if (drift !== null) return drift;
         }
@@ -709,13 +735,22 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
     /** The sources loads write, by the declarations standing and the deployed record: each once, in order. */
     private loadedSources(workspace: string, record: string): readonly string[] {
         const signature = this.deployedSignatures.get(`${workspace}:${record}`);
-        const said = [...this.standing(record), ...(signature !== undefined && Array.isArray(signature.sources) ? [signature.sources] : [])];
+        const said = [...this.standing(record).map(({ sources }) => sources), ...(signature !== undefined && Array.isArray(signature.sources) ? [signature.sources] : [])];
         return [...new Set(said.flatMap((sources) => sources.filter((s) => s.external).map((s) => s.name)))].sort(compareString);
     }
 
+    /** The tag of each source a declaration standing tags: the first one's that does, in the order they came. */
+    private givenTags(record: string): RecordSourceTags {
+        const tags = new SortedMap<string, RecordSourceTag>([], compareString);
+        for (const declaration of this.standing(record)) {
+            for (const [source, tag] of declaration.tags) if (!tags.has(source)) tags.set(source, tag);
+        }
+        return tags;
+    }
+
     /**
-     * Tells a record's readers of its sources where they moved: which loads write, or whether a declaration standing
-     * differs from the deployed record's. Told as the deployed record is described, and as a declaration comes to stand
+     * Tells a record's readers of its sources where they moved: which loads write, how each is tagged, or whether a
+     * declaration standing differs from the deployed record's. Told as the deployed record is described, and as a declaration comes to stand
      * or stands no longer — never as one standing is bound again.
      */
     private tellSources(record: string): void {
@@ -723,9 +758,11 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         if (workspace === null || !this.declarations.has(record)) return;
         const key = `${workspace}:${record}`;
         const prev = this.told.get(key);
-        const next: RecordSourcesTold = { external: this.loadedSources(workspace, record), drift: this.driftOf(workspace, record) };
+        const next: RecordSourcesTold = {
+            external: this.loadedSources(workspace, record), drift: this.driftOf(workspace, record), tags: this.givenTags(record),
+        };
         this.told.set(key, next);
-        if (prev !== undefined && namesEqual(prev.external, next.external) && driftEqual(prev.drift, next.drift)) return;
+        if (prev !== undefined && namesEqual(prev.external, next.external) && driftEqual(prev.drift, next.drift) && tagsEqual(prev.tags, next.tags)) return;
         this.notifyAll([recordChannelKey(workspace, record), recordDriftChannelKey(workspace, record)]);
     }
 
@@ -765,6 +802,22 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         const bare = normalizeRecordName(record);
         this.track(recordDriftChannelKey(workspace, bare));
         return this.loadedSources(workspace, bare);
+    }
+
+    /**
+     * How a row of one of a record's sources says it came from there: the tag a binding on the page gives the source
+     * (reactive), the first one standing that gives it one.
+     *
+     * @param record - The record, by any name of it ({@link normalizeRecordName})
+     * @param source - The source
+     * @returns The tag; `undefined` for a source no binding tags, which is known by its own name
+     */
+    sourceTagOf(record: string, source: string): RecordSourceTag | undefined {
+        const workspace = this.workspace;
+        if (workspace === null) return undefined;
+        const bare = normalizeRecordName(record);
+        this.track(recordDriftChannelKey(workspace, bare));
+        return this.givenTags(bare).get(source);
     }
 
     /**
@@ -839,7 +892,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         }
         // A write names no declaration, so with several standing it goes on where one is the deployed record's: an older
         // task's write to a source loads write now is the record's to refuse.
-        const drifts = this.standing(record).map((sources) => computeSourceDrift(record, sources, sig));
+        const drifts = this.standing(record).map(({ sources }) => computeSourceDrift(record, sources, sig));
         const drift = drifts.every((each) => each !== null) ? drifts[0] ?? null : null;
         if (drift !== null) {
             return { kind: variant("invalid", { message: drift.message }), message: drift.message, stderr: "" };
@@ -1231,21 +1284,25 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
      * @param handleType - The instantiated handle's type
      * @param name - The record's name
      * @param rawSources - Its sources as the page declares them; none for a record of one source
+     * @param tags - The tags it gives the sources loads write, by source
      * @returns The handle: the same object while the name, the sources and the type are the same
      */
     buildHandle(
         handleType: EastTypeValue,
         name: string,
         rawSources: readonly RecordBindingSource[] = EMPTY_SOURCES,
+        tags: RecordSourceTags = NO_TAGS,
     ): Record<string, unknown> {
         const sources = freezeSources(rawSources);
-        const declaration = printSources(sources as RecordBindingSource[]);
+        const sourcesText = printSources(sources as RecordBindingSource[]);
+        const declaration = `${sourcesText}\u0000${printTags(tags)}`;
         const declared = this.declarations.get(name);
         const firstBind = declared === undefined;
-        const stood = this.standing(name).some((each) => sourcesArrayEqual(each as RecordBindingSource[], sources as RecordBindingSource[]));
-        if (declared === undefined) this.declarations.set(name, { bound: new Map([[declaration, sources]]), last: declaration });
+        const stood = this.standing(name).some((each) => sourcesArrayEqual(each.sources as RecordBindingSource[], sources as RecordBindingSource[]));
+        if (declared === undefined) this.declarations.set(name, { bound: new Map([[declaration, { sources, tags }]]), last: declaration });
         else {
-            declared.bound.set(declaration, sources);
+            // One bound before keeps its place, so which of two gives a source its tag is not which was evaluated last.
+            declared.bound.set(declaration, { sources, tags });
             declared.last = declaration;
         }
         // The evaluation binding it subscribes to it as its render ends: while it does, the declaration stands.
@@ -1253,7 +1310,7 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         this.declarationOf.set(standsBy, name);
         this.track(standsBy);
         if (firstBind && this.workspace !== null) {
-            this.told.set(`${this.workspace}:${name}`, { external: this.loadedSources(this.workspace, name), drift: null });
+            this.told.set(`${this.workspace}:${name}`, { external: this.loadedSources(this.workspace, name), drift: null, tags: this.givenTags(name) });
         }
         if (!firstBind && !stood && this.workspace !== null && this.api !== null) {
             // What the last describe said may be of the package before: asked again, its answer tells the record's readers
@@ -1273,8 +1330,9 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
         }
         // Compiled-handle cache (issue #106 perf): keyed by canonical printed
         // (name, sources, handleType) so identical bindings return stable handle
-        // identity across reactive frames without delimiter collisions.
-        const key = `${printString(name)}\u0000${declaration}\u0000${printEastType(handleType)}`;
+        // identity across reactive frames without delimiter collisions. A tag is
+        // no part of a handle: bindings that differ in one share it.
+        const key = `${printString(name)}\u0000${sourcesText}\u0000${printEastType(handleType)}`;
         const cached = this.handleCache.get(key);
         if (cached) return cached;
 
@@ -1365,25 +1423,33 @@ export class RecordRuntime extends TrackedChannelStore<RecordEntry> {
 
     // ----- platform building -------------------------------------------------
 
-    /** Build a `Record.bind` PlatformFunction bound to this runtime. Pass
-     *  `allowed=null` for an unscoped impl; pass a Set of record names for
-     *  manifest scoping. */
-    buildPlatform(allowed: ReadonlySet<string> | null): PlatformFunction {
-        return recordBindPlatformFn.implement((handleType: EastTypeValue) =>
-            (nameArg: unknown, sourcesArg: unknown) => {
-                const name = nameArg as string;
-                if (allowed && !allowed.has(name)) {
-                    throw new Error(
-                        `Record.bind: record "${name}" is not in this UI task's manifest — ` +
-                        `bind it in the task body so derivation records it`,
-                    );
+    /** Build the `Record.bind` PlatformFunctions bound to this runtime: the
+     *  one a binding calls, and the one a binding that tags its record's load
+     *  sources calls. Pass `allowed=null` for unscoped impls; pass a Set of
+     *  record names for manifest scoping. */
+    buildPlatform(allowed: ReadonlySet<string> | null): PlatformFunction[] {
+        const bind = (handleType: EastTypeValue, nameArg: unknown, sourcesArg: unknown, tags: RecordSourceTags) => {
+            const name = nameArg as string;
+            if (allowed && !allowed.has(name)) {
+                throw new Error(
+                    `Record.bind: record "${name}" is not in this UI task's manifest — ` +
+                    `bind it in the task body so derivation records it`,
+                );
+            }
+            if (!isValueOf(sourcesArg, sourcesArrayType)) {
+                throw new Error(`Record.bind: record "${name}" has an invalid sources descriptor`);
+            }
+            return this.buildHandle(handleType, name, sourcesArg as readonly RecordBindingSource[], tags);
+        };
+        return [
+            recordBindPlatformFn.implement((handleType: EastTypeValue) => (name: unknown, sources: unknown) => bind(handleType, name, sources, NO_TAGS)),
+            recordBindTaggedPlatformFn.implement((handleType: EastTypeValue) => (name: unknown, sources: unknown, tags: unknown) => {
+                if (!isValueOf(tags, RecordSourceTagsType)) {
+                    throw new Error(`Record.bind: record "${name as string}" has invalid source tags`);
                 }
-                if (!isValueOf(sourcesArg, sourcesArrayType)) {
-                    throw new Error(`Record.bind: record "${name}" has an invalid sources descriptor`);
-                }
-                return this.buildHandle(handleType, name, sourcesArg as readonly RecordBindingSource[]);
-            },
-        );
+                return bind(handleType, name, sources, tags as RecordSourceTags);
+            }),
+        ];
     }
 }
 
@@ -1412,7 +1478,7 @@ export function clearRecordApi(api?: RecordApi): void {
 /** Global, manifest-unscoped `Record.bind` impl + its backing primitives.
  *  Registered on module load (powers the extension registry decode path). */
 export const RecordPlatform: PlatformFunction[] = [
-    defaultRecordRuntime.buildPlatform(null),
+    ...defaultRecordRuntime.buildPlatform(null),
     ...defaultRecordRuntime.buildPrimitives(),
 ];
 
@@ -1424,7 +1490,7 @@ export const RecordPlatform: PlatformFunction[] = [
  *  "Platform function 'record_read' is not available". */
 export function createScopedRecordPlatform(records: readonly string[]): PlatformFunction[] {
     return [
-        defaultRecordRuntime.buildPlatform(new Set(records)),
+        ...defaultRecordRuntime.buildPlatform(new Set(records)),
         ...defaultRecordRuntime.buildPrimitives(),
     ];
 }

@@ -413,7 +413,7 @@ export interface ScheduleEventsBase<K extends EastType, R extends StructType, F 
     /**
      * The app's own lock on one event (#1541, U9): `true` holds it where it is. In every builder no gesture moves,
      * resizes, changes or removes a locked event, and an optimiser's answer that changes it is refused, naming it. A
-     * Plan also draws it with a lock, shows its form read only, and says why a gesture on it is refused. On a Plan
+     * Plan also says why on hover and where a gesture on it is refused, and shows its form read only. On a Plan
      * drawing the kind from the copies a series index holds (#1725), it is given each event's copy, as the event is
      * drawn, and reads only the fields the copy holds. Worked out from the row and its key alone, as a `title` is.
      */

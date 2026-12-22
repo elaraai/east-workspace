@@ -161,7 +161,7 @@ test("#106 — nested mutate.* lifecycle survives decode (idle on a fresh runtim
 test("#106 — createScopedRecordPlatform ships the backing primitives (e3 ui() task decode path)", () => {
     const names = new Set(createScopedRecordPlatform(["counter"]).map(p => p.name));
     for (const name of [
-        "record_bind", "record_read", "record_status", "record_history", "record_start",
+        "record_bind", "record_bind_tagged", "record_read", "record_status", "record_history", "record_start",
         "record_mutate_pending", "record_mutate_status", "record_mutate_error", "record_mutate_cancel", "record_mutate",
         "record_commit", "record_draft",
     ]) {

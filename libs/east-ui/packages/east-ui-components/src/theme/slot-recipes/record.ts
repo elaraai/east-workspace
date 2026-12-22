@@ -81,7 +81,9 @@
  *     conflict not yet chosen: the warn ring inside its cell — active, inside
  *     the brand's 2px at its edge — and a row that is one itself its warn edge.
  *     A row a gesture was refused on — its key another row's — flashes the
- *     danger ring and wash once (`refused-mark.ts`).
+ *     danger ring and wash once (`refused-mark.ts`). A cell or a whole row an
+ *     edit was refused on wears the danger edge and wash while the reason
+ *     beside it stands (east-workspace#2079), as the Sheet's do.
  *   - Cells: the title 13/500 with neutral initials before it; the chips of a
  *     cycle or a toggle 22 tall (15 compact and condensed), each look a scale
  *     step of the heat ramp or a valence's 6% wash, edge and text step; the
@@ -103,6 +105,10 @@
  *     lock the design system's Tag — 20 tall, padded 0 8, `bg.subtle` behind
  *     the subtle rule at radius `sm`, mono 10/500 in `fg.muted`, the paper on
  *     a selected row — after the value or alone, cut with an ellipsis.
+ *     A loaded row's source's tag at the end of its first cell, 8 after the
+ *     value, in the Sheet's room for it (`TAG_ROOM_SLOTS`,
+ *     east-workspace#2079) — and none beside a mark's lock where the cell has
+ *     no room for both.
  *   - Strip: 32 tall on `bg.canvas`, its label mono 10/600 at 0.14em in
  *     `brand.solid`, its text 12.5 in `fg.strong`, its keys mono 10.5 at its
  *     end — in the room the text leaves, whole or not at all, so the text keeps
@@ -149,12 +155,13 @@ import { fieldHeights } from "../field-chrome.js";
 import { fontAwesomeSize } from "../icon-size.js";
 import { IN_WHOLE_PANE, WHOLE_PANE_GRID } from "../pane-whole.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
-import { refusedRow, refusedTone } from "../refused-mark.js";
+import { refusedEdit, refusedRow, refusedTone } from "../refused-mark.js";
+import { factTag } from "./sourceTag.js";
 import { TOOLBAR_ACTION, TOOLBAR_WORDS, TOOLBAR_WORDS_LINE } from "../toolbar-row.js";
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_SECTION } from "./inspector.js";
-import { CALCULATED_CELL_SLOTS, VARIANT_CELL_SLOTS } from "./sheet.js";
+import { CALCULATED_CELL_SLOTS, GIVES_TO_TAG, REFUSED_ROW, REFUSED_STUCK, TAG_ROOM_SLOTS, VARIANT_CELL_SLOTS } from "./sheet.js";
 
 /** A chip's or a legend chip's look: the first member, a scale step, a toggle's on, or a valence's wash, edge and text step. */
 const LOOKS = {
@@ -350,7 +357,7 @@ export const recordSlotRecipe = defineSlotRecipe({
         "chip", "pips", "pip", "mark", "markDot", "markWord", "box",
         "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon",
         "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
-        "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "display", "press",
+        "age", "staleDot", "absent", "auditDate", "auditMeta", "pending", "pendingDot", "pendingMeta", "note", "lock", "tagRoom", "display", "press",
         "empty", "emptyMark", "emptyTitle", "emptyClear", "emptyBox", "emptyLink",
         "strip", "stripLabel", "stripText", "stripKeys",
         "legendChip", "dayDraft",
@@ -492,6 +499,7 @@ export const recordSlotRecipe = defineSlotRecipe({
             ...refusedRow,
             /* A row that is a conflict itself — both added it, or one side removed it — its warn edge inside, as the Sheet's. */
             "&[data-conflict]": { outline: "1px solid {colors.status.warn}", outlineOffset: "-1px" },
+            ...REFUSED_ROW,
         },
         cell: {
             position: "relative", minWidth: "0", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "flex-start",
@@ -559,6 +567,10 @@ export const recordSlotRecipe = defineSlotRecipe({
             "&[data-slot=cell][data-kind=calculated] > [data-slot=editor]": {
                 paddingInline: "{spacing.3}",
             },
+            /* An edit refused on it, while the reason beside it stands (east-workspace#2079): its own ring gives way. In a row
+               refused whole, the cells that stick wear the row's wash over their paper. */
+            ...refusedEdit,
+            "[data-edit-refused] > &": { "&:is([data-pick], [data-held], [data-pinned])": REFUSED_STUCK },
         },
         /* A range's cells but its anchor (east-workspace#1915): the Sheet's range wash, value for value (`sheet.ts`' `rangeWash`)
            — but under the cell's words, so a value keeps its contrast: the renderer draws it as each such cell's first child. */
@@ -588,6 +600,7 @@ export const recordSlotRecipe = defineSlotRecipe({
         runActionCell: { paddingInline: "12px", "&:last-child": { paddingInlineEnd: "20px" } },
         titleCell: {
             flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body", fontWeight: 500, color: "fg",
+            ...GIVES_TO_TAG,
         },
         /* Neutral initials: never a colour per person. Their one line the room inside the ring, so they start on a whole pixel under its edge. */
         avatar: {
@@ -603,8 +616,9 @@ export const recordSlotRecipe = defineSlotRecipe({
         personLabel: {
             flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body", color: "fg",
             "&[data-nobody]": { color: "fg.subtle" },
+            ...GIVES_TO_TAG,
         },
-        text: { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body", color: "fg" },
+        text: { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body", color: "fg", ...GIVES_TO_TAG },
         /* A cycle's or a toggle's chip: one width per column — its widest label, in characters, with its padding and edge, and no
            narrower than a digit's chip — so the states line up. Its one line the room inside its edge: its words start a whole
            number of pixels under the edge, and stand on the same row of the chip wherever a page puts the grid (#1636). */
@@ -639,12 +653,12 @@ export const recordSlotRecipe = defineSlotRecipe({
         },
         staleDot: { width: "8px", height: "8px", flex: "none", marginInlineEnd: "8px", borderRadius: "full", background: "status.warn" },
         /* An absent value, one line: in a narrow column its words end in an ellipsis, never cut off at the start of an age's end-aligned cell. */
-        absent: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", textStyle: "absent", fontSize: "body", whiteSpace: "nowrap" },
+        absent: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", textStyle: "absent", fontSize: "body", whiteSpace: "nowrap", ...GIVES_TO_TAG },
         auditDate: {
             flex: "none", marginInlineEnd: "8px", fontFamily: "mono", fontFeatureSettings: '"tnum" 1', fontSize: "body", fontWeight: 500,
             color: "fg", whiteSpace: "nowrap",
         },
-        auditMeta: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body.sm", color: "fg.muted" },
+        auditMeta: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "body.sm", color: "fg.muted", ...GIVES_TO_TAG },
         pending: {
             flex: "none", display: "inline-flex", alignItems: "center", gap: "8px", marginInlineEnd: "8px", fontFamily: "mono",
             fontSize: "label.md", fontWeight: 600, letterSpacing: "caps", textTransform: "uppercase", color: "brandPressed", whiteSpace: "nowrap",
@@ -674,13 +688,11 @@ export const recordSlotRecipe = defineSlotRecipe({
         /* A lock: the design system's Tag, a named fact read only — after the value, or alone in an empty cell; on a selected
            row its fill the paper. One line, ending in an ellipsis where the column is narrow. */
         lock: {
-            flex: "0 1 auto", minWidth: "0", height: "20px", boxSizing: "border-box", marginInlineStart: "8px", paddingInline: "8px",
-            borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "sm", background: "bg.subtle",
-            fontFamily: "mono", fontSize: "label.sm", fontWeight: 500, lineHeight: "18px", color: "fg.muted",
-            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            ...factTag, flex: "0 1 auto", marginInlineStart: "8px",
             "&[data-alone]": { marginInlineStart: "0" },
-            "[data-selected] &": { background: "bg.surface" },
         },
+        /* A loaded row's source's tag, at the end of its first cell (shared with sheet.ts). */
+        ...TAG_ROOM_SLOTS,
         /* A button cell's control (east-workspace#1915, B4-4): the design system's ghost button at `xs` in the link's ink,
            composed in the renderer over it — the ghost button at `xs`, 26 tall, 8 at each side, 11.5 / 500, radius md, 8
            to its icon; or, for an icon alone, the ghost icon button at `xs`, 26 × 26, radius sm — this slot over either. */

@@ -18,6 +18,7 @@
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fontAwesomeSize } from "../icon-size.js";
 import { oneLineBox } from "../one-line-box.js";
+import { refusedEdit } from "../refused-mark.js";
 import { RAIL_ODD_MARK } from "./builder-footer.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { BOOKED_FILL, NO_DATA_HATCH } from "./plan/cells.js";
@@ -143,6 +144,7 @@ export const calendarSlotRecipe = defineSlotRecipe({
             // An event in an overlap holding a conflict, or a number outside its bounds: the conflict's ring in the overlap's place.
             "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING },
             "&[data-dragging]": { zIndex: 10 },
+            ...refusedEdit,
             // Retained while a newer read of its period is in flight (#1398, CL5, CL8): its words in the third ink, its own edge
             // kept, and inert to the pointer — the default cursor over it and its edges, which take no gesture meanwhile.
             "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" }, "&, &[data-draggable], & [data-edge]": { cursor: "default" } },
@@ -153,7 +155,11 @@ export const calendarSlotRecipe = defineSlotRecipe({
             "&[data-whole-day]": { inset: 0 }, "&[data-along=x]:not([data-whole-day])": { top: 0, bottom: 0 }, "&[data-along=y]:not([data-whole-day])": { left: 0, right: 0 },
             "&[data-calendar-landing]": { display: "none" }, "&[data-calendar-landing]:where([data-drop-active] > *)": { display: "block" },
         },
-        eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" } },
+        // A source's tag stands at the end of the time's line, before the overlap's mark, in what the time leaves it: 15 tall on
+        // a line of 12, whose height it leaves as it is, so a loaded event's title starts where any other's does. On an event of
+        // one row it stands after the title, up to half the row.
+        eventTop: { display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flexShrink: 0, "[data-compact] &": { display: "contents" },
+            "& > [data-slot=sourceTag]": { order: 3, marginInlineStart: "auto", marginBlock: "-2px -1px", maxWidth: "100%", "[data-compact] &": { marginBlock: "0", maxWidth: "50%" } } },
         // A kind's icon, an event's and its legend item's on the footer's rail (`builderFooter`), where its odd 9px is the
         // rail's odd mark: it stands at the rail's middle beside the kind's name.
         eventIcon: { ...fontAwesomeSize("9px"), display: "inline-flex", alignItems: "center", flexShrink: 0, color: "fg.muted", "[data-calendar-footer] &": RAIL_ODD_MARK },
@@ -219,8 +225,9 @@ export const calendarSlotRecipe = defineSlotRecipe({
         agenda: scheduleAgenda, agendaHead: scheduleAgendaHead,
         // A day with no card: its words on the line of its heading, not inset as a card's.
         agendaGroup: { ...scheduleAgendaGroup, "& > :not([data-calendar-card]):not(:first-child)": { paddingInline: "0" } },
-        // Its select action lined up with the card's words and its other actions, not centred across it.
-        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
+        // Its select action lined up with the card's words and its other actions, not centred across it. A Delete it refuses is
+        // said over every other ring, as an event's is.
+        card: { ...scheduleCard, "& > button + button": { alignSelf: "flex-start", paddingInline: "0" }, "&[data-overlap]": { boxShadow: PLAN_OVERLAP_RING }, "&[data-overlap]:is([data-conflict], [data-bounds])": { boxShadow: CONFLICT_RING }, ...refusedEdit, "[data-calendar-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
         cardHead: scheduleCardHead, cardTitle: scheduleCardTitle, actions: scheduleCardActions,
         section: { display: "flex", flexDirection: "column", gap: "12px", padding: "16px", borderBottomWidth: "1px", borderColor: "border.subtle", minWidth: 0 },
         status: INSPECTOR_STATUS,

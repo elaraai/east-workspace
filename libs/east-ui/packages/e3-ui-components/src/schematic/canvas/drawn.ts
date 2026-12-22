@@ -20,6 +20,7 @@
 
 import { ArrayType, FloatType, OptionType, StringType, StructType, none, parseFor, printFor, some, type ValueTypeOf, type option } from "@elaraai/east";
 import { Schematic } from "@elaraai/e3-ui/internal";
+import { kindKeysOf, type KeyedKind } from "../../shared/schedule/kind-keys.js";
 
 const T = Schematic.Types;
 
@@ -174,6 +175,25 @@ const parseRef = parseFor(T.Ref);
 export function refOfId(id: string): SchematicRef | undefined {
     const read = parseRef(id);
     return read.success ? read.value : undefined;
+}
+
+/** An entity's key in words, by its reference: what the Schematic says of one it has no other name for. */
+export type SchematicKeyWords = (ref: SchematicRef) => string;
+
+/**
+ * Each entity's key in words (east-workspace#2079): as its row would draw it, a composite record's inside its source
+ * (`KindKeys.drawnOfText`), at its kind's key type; the text it has for a slot no kind is given at. Said, and never what
+ * an entity is told by: that is its id ({@link entityId}).
+ *
+ * @param kinds - The Schematic's kinds, each by its slot
+ * @returns An entity's key in words
+ */
+export function keyWordsOf(kinds: Iterable<KeyedKind & { readonly key: string }>): SchematicKeyWords {
+    const bySlot = new Map([...kinds].map((kind) => [kind.key, kind] as const));
+    return (ref) => {
+        const kind = bySlot.get(ref.kind);
+        return kind === undefined ? ref.key : kindKeysOf(kind).drawnOfText(ref.key);
+    };
 }
 
 /** An Option the kind gives, else its details', else none. */

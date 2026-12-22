@@ -7,7 +7,10 @@
  * The check every builder runs of its lock, over a composite record (test
  * use, east-workspace#2063): the rows of a source loads write are marked
  * locked before a gesture and take none, each refusal saying why in the lock's
- * words, and a row of one's own takes every one. What locks a row, and what
+ * words, and a row of one's own takes every one. A row loads write says which
+ * source it came from, by its tag (east-workspace#2079), and one of one's own
+ * has none; and a drag of it, and each gesture the builder names (`atRow`), is
+ * refused at the row itself: its red edge, and the reason beside it. What locks a row, and what
  * its reason says, is the lock's to prove (`lock.test.ts`). That a mark is
  * there says nothing of what is drawn for it: a DOM test cannot see that.
  *
@@ -27,6 +30,7 @@ import { expect } from "vitest";
 import { fireEvent, within } from "@testing-library/react";
 import { DateTimeType, DictType, East, OptionType, StringType, StructType, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
+import { clearRefusedEdit } from "@elaraai/east-ui-components/internal";
 import { externalLockMessage } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
 import { act, settle, slot } from "../e3-web-mount.test-utils.js";
@@ -98,6 +102,10 @@ export interface LockedRows {
      * no way to make — a field read only, a button off — gives what says so in its place.
      */
     readonly gestures: Readonly<Record<string, (whose: Whose) => Promise<string>>>;
+    /** What a press picks up to drag a row by; none, for a builder that drags no row. */
+    readonly drags?: ((whose: Whose) => Element | null | undefined) | undefined;
+    /** The gestures, by name, whose refusal the row they are made on says itself, beside what the builder says of it. */
+    readonly atRow?: readonly string[] | undefined;
     /** Whether the builder shows changes not yet saved, where the shared history item's Discard does not say so. */
     readonly unsaved?: (() => boolean) | undefined;
 }
@@ -105,6 +113,21 @@ export interface LockedRows {
 /** The shared history item's Discard. */
 const discard = (container: HTMLElement): HTMLButtonElement =>
     within(slot(container, "toolbar")).getByRole<HTMLButtonElement>("button", { name: editingMessages.discard() });
+
+/** What the row an edit was refused on says beside it: its reason, `undefined` where none stands. */
+export function refusedAt(row: Element | null | undefined): string | undefined {
+    return row?.matches("[data-edit-refused], :has([data-edit-refused]), [data-edit-refused] *") === true
+        ? document.querySelector("[data-edit-refusal]")?.textContent ?? undefined : undefined;
+}
+
+/** Presses an element and carries it as far as a drag takes, and lets go. */
+export async function pressAndCarry(el: Element): Promise<void> {
+    await act(async () => {
+        fireEvent.pointerDown(el, { button: 0, pointerId: 7, pointerType: "mouse", clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(document, { pointerId: 7, clientX: 30, clientY: 10 });
+        fireEvent.pointerUp(document, { pointerId: 7, clientX: 30, clientY: 10 });
+    });
+}
 
 /** What a drag's caption says as it rests, `refused:` before it where it says why not; empty with none. */
 export function dragCaption(): string {
@@ -122,11 +145,22 @@ export async function heldLocked(check: LockedRows): Promise<void> {
     const attribute = check.attribute ?? "data-locked";
     expect(check.mark("loaded")?.hasAttribute(attribute), "a row loads write is marked locked").toBe(true);
     expect(check.mark("own")?.hasAttribute(attribute), "a row of one's own does not").toBe(false);
+    const tag = (whose: Whose) => check.mark(whose)?.querySelector('[data-slot="sourceTag"]');
+    expect([tag("loaded")?.textContent, tag("loaded")?.getAttribute("title")], "a row loads write says which source it came from").toEqual([LOADED, LOADED_REASON]);
+    expect(tag("own"), "a row of one's own has no tag").toBeNull();
+    if (check.drags !== undefined) {
+        await pressAndCarry(check.drags("loaded")!);
+        expect(refusedAt(check.mark("loaded")), "drag: the row says why where it was dragged").toBe(LOADED_REASON);
+        expect(unsaved(), "drag: nothing is drafted of a row loads write").toBe(false);
+        clearRefusedEdit();
+    }
     for (const [name, make] of Object.entries(check.gestures)) {
         const said = await make("loaded");
         await settle();
         expect(unsaved(), `${name}: nothing is drafted of a row loads write`).toBe(false);
         expect(said, `${name}: says why`).toContain(LOADED_REASON);
+        if (check.atRow?.includes(name) === true) expect(refusedAt(check.mark("loaded")), `${name}: the row says why where it was tried`).toBe(LOADED_REASON);
+        clearRefusedEdit();
         await make("own");
         await settle();
         expect(unsaved(), `${name}: a row of one's own takes it`).toBe(true);

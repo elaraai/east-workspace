@@ -11,8 +11,9 @@
  *
  * Details shows what the ring and the range select:
  *
- * - **one row or line** (SB47): its number and id, a Pending or New chip,
- *   the lock of a row owned upstream, its issues, every field of its type
+ * - **one row or line** (SB47): its number and key, a Pending or New chip,
+ *   the lock of a row owned upstream, why a locked one takes no edit
+ *   (east-workspace#2079), its issues, every field of its type
  *   through `FieldForm` (the payload's form: a column's kind its field's
  *   editor, a field with no column by its type — and each member of a column
  *   from data a line of its own, its cell, #1561), its sub rows read only, then
@@ -86,8 +87,8 @@ import {
 } from "@elaraai/east-ui-components";
 import { DockWhole, FrameDrawer, optionalVariantPaths, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
-import { lockText } from "../../shared/lock.js";
 import { useSheetInspect, type SheetCellEditorAt, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget, type SheetInspectWrite, type SheetSelected } from "../index.js";
+import { useSheetKeys } from "../key-order.js";
 import { formatTime, splitTimeToken, todayUtc, withTime } from "../parse/date.js";
 import { NULL_CELL, cellText, indexRegisters, takesClear, type SheetColumnMeta } from "../model.js";
 import type { SheetCellValue } from "../values.js";
@@ -103,7 +104,7 @@ import { namesMember } from "../Rows.js";
 import { SetTagsEditor } from "./set-tags.js";
 import { setCellOf, setMembers, setSuggestions, setTags } from "../link/tags.js";
 import type { LinkEditCtx } from "../sheet-types.js";
-import { DetailsHead, DetailsIssues, draftChip } from "./details-head.js";
+import { DetailsHead, DetailsIssues, DetailsLock, draftChip } from "./details-head.js";
 import type { SheetValue } from "./index.js";
 
 /**
@@ -176,7 +177,7 @@ export interface SheetInspectorHost {
     Details: ComponentType<SheetInspectorDetailsProps>;
     /**
      * How an issue's line in the Issues tab names its row, given where the row stands among the rows drawn —
-     * `undefined` for one the sheet does not draw; absent, by its entry, a line by its place in its group.
+     * `undefined` for one the sheet does not draw; absent, by its key, a line by its place in its group.
      */
     where?: ((issue: EditIssue, place: SheetInspectPlace | undefined) => string) | undefined;
 }
@@ -247,7 +248,7 @@ export function useSheetInspector({ value, keys, words, hidden, lastCommit, host
             { key: "details", label: m.inspectorTab({ tab: "details" }),
                 body: <SheetInspectorDetails value={value} pane={pane} keys={keys} words={words} hidden={hidden} lastCommit={lastCommit} host={host} noun={noun} /> },
             { key: "issues", label: m.inspectorTab({ tab: "issues" }), count: words.number(issues),
-                body: <SheetInspectorIssues forms={pane.forms} columns={value.sheet.columns} words={words} noun={noun} where={host?.where} /> },
+                body: <SheetInspectorIssues forms={pane.forms} columns={value.sheet.columns} editing={value.sheet.editing} words={words} noun={noun} where={host?.where} /> },
         ],
     };
 }
@@ -906,7 +907,8 @@ function TargetView(props: TargetProps) {
     const breaches = targetBreachTone(issues);
     const isNew = target.baseline === undefined && target.value !== undefined;
     const idField = getSomeorUndefined(value.sheet.editing.idField);
-    // Its id: a line's own where it has one (beside loose rows), else its entry's.
+    const rowKeys = useSheetKeys(value.sheet.editing);
+    // Its name: a line's own id where it has one (beside loose rows), else its entry's key.
     const ownId = target.kind === "line" && idField !== undefined ? target.value?.[idField] : undefined;
     // The author's own Details for a complete row (SB58): its row as bytes, its edit back as one transaction.
     const own = useAuthorDetails({ value, pane: props.pane, inspect, target, form, struct: edit.struct });
@@ -914,7 +916,6 @@ function TargetView(props: TargetProps) {
     const subRows = target.subRows;
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     // A sheet that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing.
     const writes = !(getSomeorUndefined(value.sheet.readOnly) ?? false) && value.sheet.editing.onApply.type === "some";
     // In a phone's drawer (SH12): its head, each field a section of its own at touch size, and its gestures at 44.
@@ -924,13 +925,14 @@ function TargetView(props: TargetProps) {
     }
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind}>
-            <DetailsHead styles={styles} phone={false} what={whatOf(target, words, noun)} name={ownId !== undefined ? ownId as string : target.entry}
-                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes}
+            <DetailsHead styles={styles} phone={false} what={whatOf(target, words, noun)} name={ownId !== undefined ? ownId as string : rowKeys.drawnOfText(target.entry)}
+                chip={draftChip(isNew, target.presentation.pending, words)} owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes}
                 marks={band && target.group !== undefined && (
                     <Box as="span" css={styles.lock} data-inspector-lines="">
                         {m.inspectorSection({ section: "lines", n: target.group.lines, count: words.number(target.group.lines) })}
                     </Box>
                 )} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
@@ -991,8 +993,8 @@ interface PhoneTargetProps extends TargetProps {
 /**
  * One row, line or band in a phone's drawer (`Mobile Sheet Spec.md` SH12, the
  * designer's `WorkOrdersPhone`): its head — the eyebrow naming its line, its
- * action's name and its entry, then its title (the action column's, else its
- * id) and a draft's chip — its issues, each field it edits a section of its
+ * action's name and its key, then its title (the action column's, else its
+ * key) and a draft's chip — why it takes no edit, where it is locked, its issues, each field it edits a section of its
  * own (its label over its name, then its control: a number's stepper and a
  * time's field as the cell editor draws them, an action's state and cases, and
  * every other kind its form's own input at touch size), its sub rows, and its
@@ -1014,7 +1016,8 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     };
     const actionName = ruleText(action?.name);
     const title = ruleText(action?.title);
-    const id = ownId ?? target.entry;
+    const rowKeys = useSheetKeys(value.sheet.editing);
+    const id = ownId ?? rowKeys.drawnOfText(target.entry);
     const where = m.inspectorPhoneWhat({ what: target.kind, number: words.number(target.number), noun });
     const eyebrow = [where, actionName, stringEqual(id, title ?? "") ? undefined : id].filter((t): t is string => t !== undefined && t !== "").join(" · ");
     // The fields it edits: every field but those the grid alone shows — actions, calculated cells, and variant calculated cases among them.
@@ -1045,11 +1048,11 @@ function PhoneTarget({ value, words, hidden, styles, inspect, target, form, noun
     }, [specs]);
     const can = inspect.can;
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-phone="">
             <DetailsHead styles={styles} phone what={eyebrow} name={title ?? id} chip={draftChip(isNew, target.presentation.pending, words)}
-                owned={target.owned || isLocked} ownedWords={lockLabel} writes={writes} />
+                owned={target.owned} ownedWords={m.inspectorOwned()} writes={writes} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box data-inspector-fields="phone">
                 {sections.map((section) => {
@@ -1643,11 +1646,13 @@ function NothingSelected({ styles, inspect, words, record, lastCommit }: {
 // ============================================================================
 
 /** The Issues tab: every issue of the batch by row, each a control that goes to its cell. */
-const SheetInspectorIssues = memo(function SheetInspectorIssues({ forms, columns, words, noun, where: hostWhere }: {
-    forms: PaneValue["forms"]; columns: SheetInspectorValue["sheet"]["columns"]; words: SheetWords; noun: string; where?: SheetInspectorHost["where"];
+const SheetInspectorIssues = memo(function SheetInspectorIssues({ forms, columns, editing, words, noun, where: hostWhere }: {
+    forms: PaneValue["forms"]; columns: SheetInspectorValue["sheet"]["columns"]; editing: SheetInspectorValue["sheet"]["editing"]; words: SheetWords;
+    noun: string; where?: SheetInspectorHost["where"];
 }) {
     const { m } = words;
     const inspect = useSheetInspect();
+    const rowKeys = useSheetKeys(editing);
     const styles = useSlotRecipe({ key: "sheetInspector" })() as Styles;
     // A field's words: its label in the row's form or the group's — else the header of the column it names, as one of a
     // column from data's cells is named by its column key, which no form field holds — else its name.
@@ -1655,14 +1660,15 @@ const SheetInspectorIssues = memo(function SheetInspectorIssues({ forms, columns
         ...columns.map((column) => [column.key, column.header] as const),
         ...labelsOf(getSomeorUndefined(forms.group)?.fields ?? []), ...labelsOf(forms.row.fields),
     ]), [forms, columns]);
-    // An issue's place: a host's words for it, given where its row stands among the rows drawn (#1534) — else its entry,
+    // An issue's place: a host's words for it, given where its row stands among the rows drawn (#1534) — else its key,
     // or a line of its group.
     const placeOf = inspect.placeOf;
     const where = useCallback((issue: EditIssue) => {
         if (hostWhere !== undefined) return hostWhere(issue, placeOf(issue));
         const row = getSomeorUndefined(issue.row);
-        return row === undefined ? issue.entry : m.rowRef({ line: true, number: words.number(Number(row) + 1), title: issue.entry, noun });
-    }, [m, words, noun, hostWhere, placeOf]);
+        const entry = rowKeys.drawnOfText(issue.entry);
+        return row === undefined ? entry : m.rowRef({ line: true, number: words.number(Number(row) + 1), title: entry, noun });
+    }, [m, words, noun, hostWhere, placeOf, rowKeys]);
     // Whether the rail's filters hide the rows of the issues the sheet does not draw, and by which, asked of e3 while the
     // tab lists them (the hidden pick).
     const { issues, askHidden } = inspect;

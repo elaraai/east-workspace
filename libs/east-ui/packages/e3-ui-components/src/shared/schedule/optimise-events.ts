@@ -88,6 +88,8 @@ export interface OptimiseEventsLanding<I extends OptimiseEvent> {
     readonly period: string;
     /** Optional composite external-source check: refuses any add, change, or remove under an external source key. */
     readonly externalLock?: ((kind: string, id: string) => string | undefined) | undefined;
+    /** An event's key as its kind's rows draw it (`ScheduleEditing.drawnKey`): what a refusal names one by that its kind reads none of. */
+    readonly drawnKey: (kind: string, id: string) => string;
     /** Optional fallback row-lock check when `eventOf` returns `undefined` on a pre-existing row. */
     readonly locked?: ((kind: string, id: string) => string | undefined) | undefined;
 }
@@ -102,7 +104,7 @@ export interface OptimiseEventsLanding<I extends OptimiseEvent> {
  *   events the page holds
  */
 export function landOptimiseEvents<I extends OptimiseEvent>(args: OptimiseEventsLanding<I>): OptimiseEventsLanded<I> | OptimiseMissing | OptimiseRefused | undefined {
-    const { kinds, records, events, held, eventOf, window, period, externalLock, locked } = args;
+    const { kinds, records, events, held, eventOf, window, period, externalLock, locked, drawnKey } = args;
     const answers: OptimiseRecordPatch[] = [];
     for (const kind of kinds) {
         const record = records[kind];
@@ -120,22 +122,22 @@ export function landOptimiseEvents<I extends OptimiseEvent>(args: OptimiseEvents
             const { id } = op;
             // External composite source key: refuse any add, change, or remove BEFORE projecting rows.
             if (externalLock?.(op.kind, id) !== undefined) {
-                let rowName = id;
+                let rowName = drawnKey(op.kind, id);
                 try {
                     const candidate = "previous" in op ? eventOf(op.kind, id, op.previous) : ("row" in op ? eventOf(op.kind, id, op.row) : undefined);
                     if (candidate?.title !== undefined) rowName = candidate.title;
-                } catch { /* fall back to id */ }
+                } catch { /* its key names it */ }
                 return { refused: optimiseMessages.refusedLocked({ row: rowName }) };
             }
             const was = "previous" in op ? eventOf(op.kind, id, op.previous) : undefined;
             const now = "row" in op ? eventOf(op.kind, id, op.row) : undefined;
             // Outside the window it was asked of, where it stood or where the answer puts it (rule 11).
             if (placedOutside(was, window) || placedOutside(now, window)) {
-                return { refused: optimiseMessages.refusedOutside({ row: (now ?? was)?.title ?? id, period }) };
+                return { refused: optimiseMessages.refusedOutside({ row: (now ?? was)?.title ?? drawnKey(op.kind, id), period }) };
             }
             // Held where it is by its kind's own rule, as it stood (#1541, U9): the answer changes it, or takes it away.
             if (isOptimiseEventLocked(was) || ("previous" in op && was === undefined && locked?.(op.kind, id) !== undefined)) {
-                return { refused: optimiseMessages.refusedLocked({ row: was?.title ?? id }) };
+                return { refused: optimiseMessages.refusedLocked({ row: was?.title ?? drawnKey(op.kind, id) }) };
             }
             if (was?.start.type === "none" || now?.start.type === "none") backlogChanged = true;
             told.set(key, { was, now });

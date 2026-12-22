@@ -55,6 +55,7 @@ import { scheduleOptimiseSessions } from "../shared/func/optimise-sessions.js";
 import { optimiseSlice } from "../shared/func/optimise-slice.js";
 import { useOptimiseMarks } from "../shared/func/use-optimise-marks.js";
 import { periodLoading, periodLoadingLine, periodRead, retryPeriod } from "../shared/loading.js";
+import { refuseRow } from "../shared/refuse-row.js";
 import type { SchedulePoint } from "../shared/schedule/editing.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
 import { useHiddenPick } from "../shared/schedule/hidden-pick.js";
@@ -250,6 +251,15 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const narrowed = useMemo(() => allocationNarrowed(value, { lanes: lanesChosen, resources: resourcesChosen, arrivals: arrivalsChosen }),
         [value, lanesChosen, resourcesChosen, arrivalsChosen]);
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
+    // The bin a gesture was refused on for its lock, and why (east-workspace#2079): said at its card or its row, whichever
+    // the layout draws, once the line that says it too is drawn, which moves the board down.
+    const [refusedAt, setRefusedAt] = useState<{ readonly id: string; readonly why: string }>();
+    useLayoutEffect(() => {
+        if (refusedAt === undefined) return;
+        refuseRow(main.current, ["data-allocation-card", "data-allocation-card-bin"], refusedAt.id, refusedAt.why);
+        refuseRow(main.current, ["data-allocation-row", "data-allocation-row-card"], `bin:${refusedAt.id}`, refusedAt.why);
+    }, [refusedAt]);
+    const onRefused = useCallback((why: string, id?: string) => { setError(why); if (id !== undefined) setRefusedAt({ id, why }); }, []);
     // The frame's panes, as the board's own controls open them: a bin's Chooser, the issues chip's Issues, Find a fit's Resources.
     const panes = useRef<BuilderFramePanes>(null);
     const narrow = useContainerBelow(main, NARROW_WIDTH);
@@ -384,7 +394,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const stale = current && (data.filtering || narrowingLoading);
     const retained = stale || narrowingLoading || narrowingFailed;
     // Commands update what is selected without changing the panes or their tabs.
-    const unlocked = allocationCommands({ value, domain, day, plan, held, period, heldPeriod, read: stored, editing, ready: current && !publishing, retained }, select, publish, setError);
+    const unlocked = allocationCommands({ value, domain, day, plan, held, period, heldPeriod, read: stored, editing, ready: current && !publishing, retained }, select, publish, onRefused);
     // The app's optimiser (#1409, #1420, east-workspace#1622): one run over the day in view — asked the day and the rail's
     // narrowing, the board's unsaved edits sent as drafts — its answer's patch landed on the bins as one edit, and what it
     // left on them until Apply — the landing and the highlight over the whole frame.
@@ -694,10 +704,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         const read = domain.binOf(bin.roles, bin.row, dayStart(bin.roles.at));
         return read.type === "some" ? read.value : undefined;
     };
+    /** An entry's key as its kind's rows draw it, never as East prints it (east-workspace#2079). */
+    const drawnKey = (kind: string, id: string): string => editing?.schedule.drawnKey(kind, id) ?? id;
     /** A session's issue's place: a bin by its arrival and its slot, a day's row by its key. */
     const where = (kind: string) => (issue: { entry: string }) => {
         const bin = binOf(kind, issue.entry)?.bin;
-        return bin === undefined ? issue.entry : `${binCode(context, bin, nouns)} · ${value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane} ${formatDatePattern("HH:mm", bin.at)}`;
+        return bin === undefined ? drawnKey(kind, issue.entry) : `${binCode(context, bin, nouns)} · ${value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane} ${formatDatePattern("HH:mm", bin.at)}`;
     };
     // A conflict's item in the history bar's popover, named as its session's banners name its issues.
     const historyWhere = (issue: EditIssue) => {
@@ -765,7 +777,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     // one the board can't read, and its field by its form's label.
     const refusals = refused.map(({ kind, issue }): AllocationRefusal => {
         const found = binOf(kind, issue.entry);
-        return { kind, issue, title: found === undefined ? issue.entry : binCode(context, found.bin, nouns),
+        return { kind, issue, title: found === undefined ? drawnKey(kind, issue.entry) : binCode(context, found.bin, nouns),
             text: refusalText(issue, keyEqual(kind, value.bin.kind.key) ? value.bin.kind.fields : []) };
     });
     // The Inspector (A55–A64): the end pane, its edits the same commands, its fits the same answers.
@@ -824,7 +836,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             }
             // Delete unlinks the selected link, else removes the selected bin (A6, A68).
             else if ((event.key === "Delete" || event.key === "Backspace") && link !== undefined && commands.canEdit()) { takeKey(event); commands.unlink(link.bin, link.resource); }
-            else if ((event.key === "Delete" || event.key === "Backspace") && selection?.type === "bin" && commands.canEdit()) { takeKey(event); keepOnBoard(selection.id); commands.remove(selection.id); }
+            else if ((event.key === "Delete" || event.key === "Backspace") && selection?.type === "bin" && commands.canEdit()) {
+                takeKey(event);
+                // A locked bin stays, and keeps the keyboard.
+                if (commands.binLocked(selection.id) === undefined) keepOnBoard(selection.id);
+                commands.remove(selection.id);
+            }
         }} rootProps={CLICK_FOCUS} banners={<>
             {optimiseParts.banner}
             {editing?.schedule.sessions.map(part => <SessionBanners key={part.key} session={part.session} words={words} name={sessionName(part.kind)} where={where(part.kind)}
@@ -863,7 +880,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
                         held={held} sameBin={domain.sameBin} conflicted={conflicted} bounded={bounded} loads={loads} slots={slots} issues={issues} visible={resourcesShown.keys} visibleLanes={lanesShown.keys}
                         visibleArrivals={arrivalsShown.keys} read={read} empty={empty} optimised={optimised} lit={landing.lit}
                         narrowed={narrowed} selection={selection} focus={focus} highlight={highlight} picked={pickGrip !== undefined} book={bookPicked}
-                        editable={commands.canEdit()} binLocked={commands.binLocked} select={inspect} choose={id => { inspect({ type: "bin", id }); setChooser(id); panes.current?.reveal("end"); }} follow={follow}
+                        editable={commands.canEdit()} binLocked={commands.binLocked} binOrigin={commands.binOrigin} binSays={commands.binSays} select={inspect} choose={id => { inspect({ type: "bin", id }); setChooser(id); panes.current?.reveal("end"); }} follow={follow}
                         link={link} selectLink={selectLink} unlink={(bin, resource) => commands.unlink(bin, resource)} drag={drag} candidates={domain.candidates}
                         whyResource={whyResource} />
                     : <AllocationTable value={value} domain={domain} context={context} styles={styles} format={format} day={day} plan={plan} held={held}

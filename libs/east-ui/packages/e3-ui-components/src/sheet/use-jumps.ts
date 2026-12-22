@@ -22,11 +22,9 @@ import { sameAnchor, type SheetAnchor } from "./persisted.js";
 import { pagedSnapshot, pagedSnapshotEqual, pagedSnapshotKey } from "./paged-snapshot.js";
 import { hiddenLine, useHidden } from "../shared/schedule/hidden.js";
 import { useHiddenPick } from "../shared/schedule/hidden-pick.js";
-import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
 import { useSearchRecords, useSeekPlace, type PlacedSource } from "../shared/schedule/search-records.js";
 import { sameDay } from "../shared/schedule/window.js";
 import type { SheetTransactions } from "./transactions.js";
-import type { SheetRootValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
 import type { SheetBody } from "./use-body.js";
@@ -72,7 +70,6 @@ const NO_SOURCES: readonly PlacedSource<SheetFound>[] = [];
 /**
  * Takes the view where the key search, a key, a remount or an issue sends it (see the module docs).
  *
- * @param value - The Sheet root value
  * @param sheetDecode - The decoded columns, layout, callbacks, narrowing and row source
  * @param sheetSession - The store, the lens, the paging, the session and the rows
  * @param sheetBody - The body, the row space and the cells at each place
@@ -80,9 +77,9 @@ const NO_SOURCES: readonly PlacedSource<SheetFound>[] = [];
  * @param sheetEffects - The effect runner and what its effects reach
  * @returns The key search, the hidden pick, the scroll's anchor and the issue gone to
  */
-export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, sheetSession: SheetSession,
-    sheetBody: SheetBody, sheetMachine: SheetMachine, sheetEffects: SheetEffects) {
-    const { allColumns, chrome, columns, group, lensWanted, pagedSource, recordRows, rowsPart, rowsWhere, searchRecords, showColumns, showDay, words } = sheetDecode;
+export function useSheetJumps(sheetDecode: SheetDecode, sheetSession: SheetSession, sheetBody: SheetBody,
+    sheetMachine: SheetMachine, sheetEffects: SheetEffects) {
+    const { allColumns, chrome, columns, group, lensWanted, pagedSource, recordRows, rowKeys: keys, rowsPart, rowsWhere, searchRecords, showColumns, showDay, words } = sheetDecode;
     const {
         childField, conflictPlaceOf, day, dispatchStore, draftType, lens, lensDrawn, paging, persist, persistedRef, restored, rows, rowsQuery, session,
         sourceRows, standingIn,
@@ -104,8 +101,6 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
     // it clears them and goes to it (the hidden pick, below).
     const searchJump = useCallback((element: number) => { jumpBy.current = "search"; jumpTo(element); }, [jumpTo, jumpBy]);
     const searchClearJump = useCallback(() => { if (jumpBy.current === "search") clearJump(); }, [clearJump, jumpBy]);
-    // The rows' keys (#1549): a String key's id is the String itself, any other key's its `.east` text, read back at it.
-    const keys = useMemo(() => (value.editing.keyType.type === "some" ? kindKeys(value.editing.keyType.value) : STRING_KEYS), [value.editing.keyType]);
     // ── The hidden pick (`shared/schedule/hidden.ts`, `hidden-pick.tsx`): a row the narrowing hides, named and gone to ──
     // Which of the `rows` source's choices hide a row its narrowing hides, asked of e3 through the record's indexes for
     // the rows the box lists and for the issues' rows — never worked out here — and kept by the lens's revision and the
@@ -575,12 +570,12 @@ export function useSheetJumps(value: SheetRootValue, sheetDecode: SheetDecode, s
                 : field === undefined ? -1 : columns.list.findIndex(col => stringEqual(col.key, field));
         dispatch({ t: "select.set", r, c: Math.max(0, column) });
         setScrollTarget({ index, align: "auto" });
-        // The note names the place as the sheet does: the column by its header, else the row by its first text.
-        const where = column >= 0 ? columns.list[column]!.header : rowNameOf(rows.find((row) => stringEqual(row.id, issue.entry)), columns) ?? issue.entry;
+        // The note names the place as the sheet does: the column by its header, else the row by its first text, else its key.
+        const where = column >= 0 ? columns.list[column]!.header : rowNameOf(rows.find((row) => stringEqual(row.id, issue.entry)), columns) ?? keys.drawnOfText(issue.entry);
         dispatchStore({ t: "patch", patch: { msg: { id: "issue", where, issue } } });
         cardRef.current?.focus({ preventScroll: true });
         setPendingIssue(undefined);
-    }, [pendingIssue, body, rowSpace, columns, rows, dispatch, cardRef, dispatchStore, setScrollTarget, session, draftType, childField, allColumns, showColumns, asked,
+    }, [pendingIssue, body, rowSpace, columns, rows, keys, dispatch, cardRef, dispatchStore, setScrollTarget, session, draftType, childField, allColumns, showColumns, asked,
         conflictPlaceOf, showDay]);
     // The day a conflict gone to stands at, shown (B3-5): its issue is gone to again, at the cells the day reads. Any
     // other day the sheet moves to first — the viewer's own step, a host that shows another — lets it go.

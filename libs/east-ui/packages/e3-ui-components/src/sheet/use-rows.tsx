@@ -81,7 +81,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
     sheetActions: SheetActions) {
     const {
         bandPx, columns, driverColumn, folded, gridId, gridTemplate, group, gutterPx, hostGrid, hostLayout, noun,
-        registers, rowPx, size, subRowPx, viewPx,
+        registers, rowKeys, rowPx, size, sourceId, subRowPx, viewPx,
     } = sheetDecode;
     const { canEdit, changesOf, draftOf, editingState, optimised, ui } = sheetSession;
     // A row's wire context through one function while the rows move (`wireContextAt`): a window landing beside a row
@@ -330,6 +330,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                     insertSide={insertPreview?.r === r ? insertPreview.side : undefined}
                     r={r}
                     row={item.row}
+                    sourceId={sourceId}
                     number={item.position + 1}
                     idPrefix={gridId}
                     ariaRowIndex={ariaRowIndex}
@@ -372,6 +373,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                         styles={styles}
                         r={r}
                         row={real}
+                        sourceId={sourceId}
                         columns={columns}
                         registers={registers}
                         driverColumn={driverColumn}
@@ -423,6 +425,8 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
                 ariaRowIndex={ariaRowIndex}
                 first={i === 0}
                 row={item.kind === "real" ? item.row : undefined}
+                sourceId={sourceId}
+                keys={rowKeys}
                 group={lg}
                 membership={memberships[i]}
                 draft={item.kind === "real" ? draftOf(lg?.row.id ?? item.row.id, lg?.key) : undefined}
@@ -462,7 +466,7 @@ export function useSheetRows(sheetDecode: SheetDecode, sheetSession: SheetSessio
             />
             </SheetRowBoundary>
         );
-    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, layerOf, emptyLayerOf]);
+    }, [folded, foldedInserts, draftOf, memberships, seamsOn, seamSide, onRowSeamEnter, onSeamLeave, insertPreview, onRowDiscard, body, styles, runLoading, retryRead, rowsNoun, size, rowSpace, ui.selEnd, ui.sel, ui.sugg, ui.gsel, ui.hover, ui.ringless, rect, rangeCols, columns, registers, driverColumn, gridTemplate, rowPx, bandPx, subRowPx, gutterPx, viewPx, group, noun, wr, bandMixed, edit, editorAt, anchorR, nextTarget, onCellDown, onCellDouble, onCellEnter, onRowPick, onTake, onFillRow, onProposalPick, onProposalAccept, onProposalReject, onFold, onSubRows, linkCellCtx, wireContextAt, arriving, gridId, colCount, dropOn, rowDrop, movesGroups, movesLines, movesRows, marks, rowActions, hostGrid, hostLayout, changesOf, canEdit, editingState.available, refusedId, refusedTurn, ranged, sourceId, rowKeys, layerOf, emptyLayerOf]);
     return { renderRow, headerLayer };
 }
 

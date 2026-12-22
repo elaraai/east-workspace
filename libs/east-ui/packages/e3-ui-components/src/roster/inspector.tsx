@@ -188,9 +188,11 @@ function OneAssignment({ props, id, assignment: a }: { props: Args; id: string; 
     const breaches = breachTone(refusals);
     const dutyLock = props.commands.dutyLocked(id);
     const dutyReadOnly = !props.commands.availableOn(a.place.day) || dutyLock !== undefined;
+    // Its notice, a loaded duty's read only too (east-workspace#2079).
+    const says = props.commands.dutySays(id);
     return <><ScheduleInspectorHead styles={props.styles} kind={{ name: `Duty · ${groupName(props.value, a.place.group)} · ${props.value.shifts.find(s => s.key === a.place.shift)?.label}`, icon: a.who.type === "request" ? "building" : "user" }} title={assignmentName(props.value, a)}
         when={`${position === undefined ? "" : `${position.label} · `}${props.format.weekdayDate(dayOfSlot(props.start, a.place))}${person?.trainer ? " · trainer" : person?.trainee ? " · trainee" : ""}`} status={drawnStatus(state, removed ? "warning" : "neutral", changed)} pending={changed ? baseline === undefined ? "new" : "pending" : undefined} home />
-        {!removed && dutyLock !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={lockText(dutyLock, rosterMessages)} description={rosterMessages.lockStops()} /></Box>}
+        {!removed && says !== undefined && <Box css={props.styles.section} data-roster-locked=""><BannerView status="neutral" title={lockText(says, rosterMessages)} description={rosterMessages.lockStops()} /></Box>}
         {!removed && refusals.length > 0 && <Box css={props.styles.section} data-roster-refusals=""><BannerView status="warning" title="Not saved yet" description={refusalsText(refusals.map(r => r.issue), props.value.duty.kind.fields)} /></Box>}
         {!removed && <RosterIssues props={props} issues={props.issues.filter(issue => issue.assignment.type === "some" && issue.assignment.value === id)} />}
         {!removed && <Box css={props.styles.fields}>

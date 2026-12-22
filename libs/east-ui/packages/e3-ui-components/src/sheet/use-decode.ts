@@ -18,7 +18,7 @@ import { getSomeorUndefined, randomKeys, useCoarsePointer, useSlicesReactivity, 
 import { useDensityHeights, devicePixels, type RowsViewport, windowedSourceOf } from "@elaraai/east-ui-components/internal";
 import { recordSliceChoicesOf, type RecordSliceBindType, type RecordSliceStateType } from "@elaraai/east-ui/internal";
 import { DEFAULT_BLANKS, DEFAULT_GUTTER_PX, TITLE_KEY, cellWritable, densityOf, foldColumns, groupBandPx, indexColumns, indexGroup, indexRegisters, parseWidth } from "./model.js";
-import { keyOrderOf } from "./key-order.js";
+import { keyOrderOf, useSheetKeys } from "./key-order.js";
 import { narrowingOf, sheetViewsEqual } from "./view-state.js";
 import { givenKeys } from "../shared/given-keys.js";
 import { useRuleAtHand } from "../shared/rule-at-hand.js";
@@ -322,6 +322,10 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
     const solutionSource = getSomeorUndefined(value.editing.solutionSource);
     const editingKeyType = getSomeorUndefined(value.editing.keyType);
     const hasRowKey = value.editing.rowKey.type === "some";
+    // The record the rows are of, as the editing names it: what a loaded row's tag is read by (east-workspace#2079).
+    const sourceId = value.editing.sourceId;
+    // The rows' keys (#1549): how each is drawn where a row is named by it, and read back where a row is sought by it.
+    const rowKeys = useSheetKeys(value.editing);
     const defaultKeys = useMemo(() => {
         if (hasRowKey || solutionSource === undefined || editingKeyType === undefined || editingKeyType.type !== "Variant") {
             return MADE_UP;
@@ -333,9 +337,9 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
             : MADE_UP;
     }, [hasRowKey, solutionSource, editingKeyType]);
     const keys = useMemo(() => (newKeyFn === undefined ? defaultKeys : givenKeys(newKeyFn, (why) => {
-        if ("taken" in why) throw new SheetRefused({ id: "keyTaken", key: why.taken });
+        if ("taken" in why) throw new SheetRefused({ id: "keyTaken", key: rowKeys.drawnOfText(why.taken) });
         throw new SheetRefused({ id: "keyFailed", reason: why.failed instanceof Error ? why.failed.message : String(why.failed) });
-    })), [newKeyFn, defaultKeys]);
+    })), [newKeyFn, defaultKeys, rowKeys]);
     const makeKey = useCallback((known: KnownKeys): string => keys.make(known, undefined, undefined)!, [keys]);
     // The controlled selection follows the host's DATA: a closure-only change
     // must not snap the ring back to it.
@@ -412,8 +416,8 @@ export function useSheetDecode(value: SheetRootValue, host: SheetHost) {
         activeView, ahead, allColumns, bandPx, blanks, canInsertGroups, canInsertRows, columnWords, columns, copilotOn, declaredNoun,
         driverColumn, fillColumns, folded, framePx, gridId, gridTemplate, group, gutterPx, holds, hostGrid, hostLayout,
         inflight, keyOrder, keyed, lensWanted, loose, makeKey, minWidth, noun, numberPx, pagedColumns,
-        pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, recordRows, registers, rowNumbers,
-        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setSeenPx, setViewPx, setViewport, setViewsState, showColumns, showDay, size, slotPx, subRowPx,
+        pagerColumns, pagerRef, phoneColumns, phoneFrame, pinPx, pinned, railExtras, readOnly, recordRows, registers, rowKeys, rowNumbers,
+        rowPx, searchRecords, setFramePx, setNumberPx, setRowNumbers, setSeenPx, setViewPx, setViewport, setViewsState, showColumns, showDay, size, slotPx, sourceId, subRowPx,
         suggestMemo, titleMeta, today, triggers, viewPx, viewport, words, ...named,
     };
 }

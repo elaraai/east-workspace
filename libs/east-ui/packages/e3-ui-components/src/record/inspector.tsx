@@ -15,7 +15,8 @@
  *   pins at the top of the pane's body as a compact bar, the title after the
  *   eyebrow, while it has scrolled out of view; then its title under the band
  *   (the designer's Details steps card) — the head the Sheet's Details draw
- *   (`details-head.tsx`); its issues
+ *   (`details-head.tsx`); why it takes no edit, where a load wrote it or the
+ *   app's own rule locks it (east-workspace#2079), as the Sheet's say it; its issues
  *   over its form, each field's label and message, the field each names washed
  *   in the form (IN3) and saying the issue's words under it (ruled 13 Nov
  *   2026); its fields in column order, each column group a section
@@ -63,10 +64,10 @@ import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, formatDatePattern } from "@elaraai/east-ui-components/internal";
-import { lockText } from "../shared/lock.js";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { useSheetEntries, useSheetInspect, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget } from "../sheet/index.js";
 import { issuesByField, targetBreachTone, targetIssues, useAuthorDetails, useTargetForm, whatOf, type FormValue, type SheetInspectorDetailsProps } from "../sheet/frame/inspector.js";
-import { DetailsHead, DetailsIssues, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
+import { DetailsHead, DetailsIssues, DetailsLock, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
 import { indexColumns, indexRegisters, markOf, type SheetColumnIndex } from "../sheet/model.js";
 import type { SheetWords } from "../sheet/words.js";
 import { ageOf, useRecordTime } from "./clock.js";
@@ -129,13 +130,14 @@ function useRecordInspector(): RecordInspector {
  *
  * @param columns - The columns drawn: where a row's title is
  * @param noun - The Record's word for its rows
+ * @param keys - The rows' keys
  * @param added - Whether the row at a row-space index is new, never applied
  * @returns The words for an issue's row, as `SheetInspectorHost.where` takes them
  */
-export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
+export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, keys: KindKeys, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
     return (issue, place) => {
-        if (place === undefined) return issue.entry;
-        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : issue.entry);
+        if (place === undefined) return keys.drawnOfText(issue.entry);
+        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : keys.drawnOfText(issue.entry));
     };
 }
 
@@ -260,7 +262,7 @@ function RecordFacts({ row, columns, words, record }: { row: SheetInspectTarget[
 function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target, stepFocus }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
-    const { styles: record, groups } = useRecordGrid();
+    const { styles: record, groups, rowKeys } = useRecordGrid();
     const { focus, focused, status, ticks, readOnly } = useRecordInspector();
     const entries = useSheetEntries();
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form });
@@ -277,7 +279,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     // Its title, as the head names it: the title column's text — else, with no title column, its first text, else its key.
     const titleKey = useMemo(() => titleColumnOf(columns)?.key, [columns]);
     const titleCell = titleKey === undefined ? undefined : target.row.cells.get(titleKey);
-    const title = titleKey === undefined ? nameOf(target.row, columns) : titleCell?.type === "String" ? titleCell.value.trim() : "";
+    const title = titleKey === undefined ? nameOf(target.row, columns, rowKeys) : titleCell?.type === "String" ? titleCell.value.trim() : "";
 
     // How many of its fields its drafts change (IN2), each compared by East at its type: what the chip counts.
     const equals = useMemo(() => Object.entries(edit.struct.fields as Record<string, EastType>).map(([name, type]) => [name, equalFor(type)] as const), [edit.struct]);
@@ -384,7 +386,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     // Its gestures (IN7): a copy after it, its title empty and the keyboard in it, and its deletion — none on a Record no
     // gesture changes, nor a gesture the record does not take.
     const capabilities = value.sheet.editing.edits;
-    const name = nameOf(target.row, columns);
+    const name = nameOf(target.row, columns, rowKeys);
     const onDuplicate = () => {
         if (inspect.duplicate([r], { empty: titleKey, ring: titleKey })) status.say({ id: "duplicated", name });
     };
@@ -406,14 +408,14 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         words: { previous: rm.detailsStep({ by: "previous" }), next: rm.detailsStep({ by: "next" }) },
         focus: stepFocus,
     }), [step, stepsTo, stepFocus]);
-    // A locked row says so where an owned one does, in its lock's own words (#1560).
+    // A locked row's fields and its Delete take nothing (#1560), and the notice under its head says why.
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked === undefined ? m.inspectorOwned() : lockText(target.locked, m);
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
             {/* A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing. */}
-            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned || isLocked}
-                ownedWords={lockLabel} writes={!readOnly} steps={steps} />
+            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned}
+                ownedWords={m.inspectorOwned()} writes={!readOnly} steps={steps} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined

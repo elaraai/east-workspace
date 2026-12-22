@@ -10,7 +10,8 @@
  * refused connection's caption under the item it would end at, in the shared
  * drag caption (invariant 6). It holds the live camera's custom properties the
  * apply writes, so a camera move is three property writes on it and never a
- * card's re-layout, and the widest card, which the recipe reads. Each card's
+ * card's re-layout, and the widest card and the widest source's tag, which the
+ * recipe reads. Each card's
  * size as the page lays it out is heard by a ResizeObserver, for a link's end
  * to meet (invariant 9): written into one map in place as it moves, never a
  * copy of it a batch, and let go of as the layer stops observing the card, so
@@ -22,12 +23,13 @@
 import { useCallback, useEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { StringType, equalFor } from "@elaraai/east";
+import type { RowOrigin } from "../../shared/lock.js";
 import type { SchematicDropMark } from "../drop.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 import { cardTranslateCss } from "./camera";
 import { SchematicCard, type SchematicCardProps } from "./card";
 import type { DrawnItem } from "./drawn";
-import { SCHEMATIC_CARD_MAX_PX, type LodTier } from "./model";
+import { SCHEMATIC_CARD_MAX_PX, SCHEMATIC_TAG_MAX_PX, type LodTier, type SchematicTagLine } from "./model";
 import type { GestureState } from "./use-gestures";
 
 const stringEqual = equalFor(StringType);
@@ -35,8 +37,11 @@ const stringEqual = equalFor(StringType);
 /** No item whose row breaks its fields' bounds. */
 const NONE_BOUNDED: ReadonlySet<string> = new Set();
 
-/** The card layer's widest card (#1393): what the recipe holds a card to, but one at its item's own width — the figure `tierSize` and the area read reckon with. */
-const CARD_LAYER_STYLE = { "--schematic-card-max": `${SCHEMATIC_CARD_MAX_PX}px` } as CSSProperties;
+/**
+ * The card layer's widest card (#1393): what the recipe holds a card to, but one at its item's own width — the figure `tierSize` and the area read reckon
+ * with — and the widest source's tag, the figure `taggedCards` does (east-workspace#2079).
+ */
+const CARD_LAYER_STYLE = { "--schematic-card-max": `${SCHEMATIC_CARD_MAX_PX}px`, "--schematic-tag-max": `${SCHEMATIC_TAG_MAX_PX}px` } as CSSProperties;
 
 /** Props of {@link SchematicCardLayer}. */
 export interface SchematicCardLayerProps {
@@ -64,8 +69,12 @@ export interface SchematicCardLayerProps {
     readonly renderSelected: ReadonlySet<string>;
     /** What a locked layer holds, by id. */
     readonly lockedKeys: ReadonlySet<string>;
-    /** The items whose rows are locked against writes, by key, each with why; none unless given. */
+    /** The items whose rows are locked against writes, by key, each with why, in the Schematic's words; none unless given. */
     readonly lockedRows?: ReadonlyMap<string, string> | undefined;
+    /** The items whose cards draw their source's tag, by key, each with the line it stands on (east-workspace#2079); none unless given. */
+    readonly tagged?: ReadonlyMap<string, SchematicTagLine> | undefined;
+    /** Where each row a load wrote came from, by its item's key: what its tag says; none unless given. */
+    readonly loadedRows?: ReadonlyMap<string, RowOrigin> | undefined;
     /** Each dimmed entity's opacity, by id. */
     readonly layerAlpha: ReadonlyMap<string, number>;
     /** Connect's draft: the item it would end at, refused, and why (SC9). */
@@ -88,7 +97,7 @@ export interface SchematicCardLayerProps {
  * @returns The layer
  */
 export function SchematicCardLayer({
-    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, layerAlpha, connectDraft,
+    cardLayerRef, styles, visibleItems, tiers, lod, context, look, matches, conflicted, bounded = NONE_BOUNDED, renderSelected, lockedKeys, lockedRows, tagged, loadedRows, layerAlpha, connectDraft,
     dropMark, centers, cardSizesRef, applyCamera,
 }: SchematicCardLayerProps) {
     // Each card's size as the page lays it out (#1403): a ResizeObserver hears each card as it is laid out and as its box
@@ -133,6 +142,7 @@ export function SchematicCardLayer({
                 // a locked card; a match wears its emphasis's ring. Each card a component of its own, told how it
                 // stands in values, so a frame the camera moves renders none whose standing holds (#1393).
                 const isContextCard = context.has(item.key);
+                const tagLine = tagged?.get(item.key);
                 return (
                     <SchematicCard
                         key={item.key}
@@ -146,6 +156,8 @@ export function SchematicCardLayer({
                         // through to entities beneath, matching the pickAt lock skip).
                         locked={lockedKeys.has(item.key)}
                         rowLock={lockedRows?.get(item.key)}
+                        origin={tagLine === undefined ? undefined : loadedRows?.get(item.key)}
+                        tagLine={tagLine}
                         layerOpacity={layerAlpha.get(item.key)}
                         contextOpacity={isContextCard ? look.opacity : undefined}
                         desaturate={isContextCard && look.desaturate}

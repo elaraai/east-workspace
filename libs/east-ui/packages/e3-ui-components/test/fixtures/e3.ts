@@ -335,7 +335,7 @@ export function e3Spec(modules: Readonly<Record<string, Readonly<Record<string, 
                 data.buildPlatform(paths), ...data.buildPrimitives(),
                 pages.buildPlatform(paged), pages.buildPinnedPlatform(paged), ...pages.indexed.platform(paged), ...pages.buildPrimitives(),
                 functions.buildPlatform(new Set(manifest.functions)), ...functions.buildPrimitives(),
-                records.buildPlatform(new Set(manifest.records)), ...records.buildPrimitives(),
+                ...records.buildPlatform(new Set(manifest.records)), ...records.buildPrimitives(),
             ];
             return { ...held, manifest, platform, data, pages, records, functions };
         },

@@ -35,6 +35,8 @@ export interface InspectorWords {
     number: (value: number) => string;
     /** A lane's label. */
     lane: (key: string) => string;
+    /** A bin's key as its row draws it (`KindKeys.drawnOfText`, east-workspace#2079), never as East prints it. */
+    key: (id: string) => string;
     /** A resource's load, naming the limit it breaks (A19): e3-ui's. */
     load: (fill: number, resource: ResourceRow) => string;
 }
@@ -252,7 +254,7 @@ export function matesOf(plan: Day, held: Day | undefined, resource: string, cont
             return {
                 id, time: timeText(bin.at), lane: words.lane(bin.lane), code: binCode(context, bin, words.nouns),
                 quantity: bin.arrival.type === "none" ? lower(words.nouns.reserved) : words.quantity(bin.parts.get(resource)!),
-                tip: `${words.nouns.bin.one} ${held?.bins.has(id) === true ? id : "new"}${meta?.type === "some" ? ` · ${meta.value}` : ""}`,
+                tip: `${words.nouns.bin.one} ${held?.bins.has(id) === true ? words.key(id) : "new"}${meta?.type === "some" ? ` · ${meta.value}` : ""}`,
             };
         });
 }

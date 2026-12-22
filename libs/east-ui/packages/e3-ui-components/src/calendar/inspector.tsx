@@ -45,6 +45,7 @@ import { refusalsText, refusedFields, sessionEntryRefusals } from "../shared/sch
 import type { ScheduleOverlaps } from "../shared/schedule/overlaps.js";
 import { PagedChooser, pagedControl, useCalendarChooser } from "./chooser.js";
 import { EventActions, PlacementFields, useCalendarFieldWords, type CalendarShownResources } from "./controls.js";
+import { eventLock } from "./locks.js";
 import { calendarMessages } from "./messages.js";
 import { type CalendarCommands } from "./actions.js";
 import { eventKey, itemEnd, itemStart, parseResourceKey, resourceChoices, resourceKey, type CalendarItem, type CalendarKind, type CalendarRange, type CalendarRef, type CalendarResource, type CalendarStyles, type CalendarValue } from "./model.js";
@@ -200,7 +201,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
     const fieldWords = useCalendarFieldWords(value);
     // A reference field to the paged resource kind chooses by key, through the kind's own paged read (#1424).
     const chooser = useCalendarChooser();
-    const lockedReason = item.locked.type === "some" ? item.locked.value : commands?.editing.externalLock(kind.key, item.key);
+    const lockedReason = eventLock(kind, item);
     const isLocked = lockedReason !== undefined;
     const fieldsReadOnly = commands === undefined || !commands.editing.available(kind.key) || isLocked;
     const renderReference = useCallback((spec: FieldSpecValue) => {
@@ -266,7 +267,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
 }
 function ManyEvents({ events, commands, styles, select, value, shown }: InspectorArgs & { events: Inspected[] }) {
     const [error, setError] = useState<string>();
-    const isLocked = (event: Inspected) => event.item.locked.type === "some" || commands?.editing.externalLock(event.kind.key, event.item.key) !== undefined;
+    const isLocked = (event: Inspected) => eventLock(event.kind, event.item) !== undefined;
     const editable = events.filter((event) => !isLocked(event));
     const lockedCount = events.length - editable.length;
     const items = editable.map(event => event.item);

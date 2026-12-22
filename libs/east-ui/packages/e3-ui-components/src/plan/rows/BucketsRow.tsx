@@ -28,7 +28,9 @@
  * another bucket, or another row of its item type; it has one instant, so no
  * end to drag. An event kind's tile moves its event (#1196), and wears the
  * brand tint in a brand border while its drafts change it (`data-draft`). A
- * locked tile (#1541, U9) takes no move.
+ * locked tile (#1541, U9) takes no move, and a drag of it is refused at it. A
+ * tile a load wrote names its source last of its parts, by the same rule
+ * (`element-source.tsx`, east-workspace#2079).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a tile mounting works no style out. Where its author
@@ -54,6 +56,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
+import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 import { BucketCell, type BucketCellTile } from "./BucketCell.js";
 import { usePlanMovable } from "../edit/movable.js";
 import { laneBand, laneRooms, laneSpan } from "./lanes.js";
@@ -137,7 +140,9 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
     const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: ev.key, label: label ?? ev.key, kind: "tile", span: { start: ev.at, end: ev.at }, items: move.items, resize: false, lane: getSomeorUndefined(ev.lane) }
         : undefined), [move, rowKey, ev, label, isLocked]);
-    const { handle, carried } = usePlanMovable(movable);
+    const locked = lockedTipFor(ev.locked, words);
+    const { handle, refused, carried } = usePlanMovable(movable, false, move !== undefined ? locked : undefined);
+    const origin = usePlanElementOrigin(ev.key, ctx);
     const icon = ev.icon.type === "some" ? ev.icon.value : undefined;
     const stateKey = runStateKey(ev.state);
     // An observed tile is done (ruled 23 Nov 2026): the check its icon. One in progress, observed too, keeps its own look.
@@ -176,13 +181,14 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
             title={optimised?.provenance}
             data-folded={folded ? "" : undefined}
             data-locked={isLocked ? "" : undefined}
-            data-plan-note={lockedTipFor(ev.locked, words)}
+            data-plan-note={locked}
             data-pulse={ev.animation.type === "some" && ev.animation.value.type === "pulse" ? "" : undefined}
             // A tile fills its slot across (#1735); stretched down, its lane's room, 2px inside its rules — never in a
             // strip, where it is the `tile[data-ctx]` 7px mark (#591).
             data-stretch={vFill && ctx !== true ? "" : undefined}
             data-justify={justify}
             {...handle}
+            {...refused}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
@@ -201,6 +207,7 @@ function EventChip({ ev, styles, rowKey, rowId, ctx, bucket, lane, move, folded,
                     </>
                 )
                 : <FontAwesomeIcon icon={faCheck} data-plan-icon="" />}
+            <PlanSourceTag origin={origin} />
         </div>
     );
 }

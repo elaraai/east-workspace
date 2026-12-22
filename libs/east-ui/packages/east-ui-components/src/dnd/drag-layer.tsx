@@ -117,7 +117,7 @@ import { faTrashCan } from "@fortawesome/free-solid-svg-icons";
 import { variant, some, none, type ValueTypeOf } from "@elaraai/east";
 import { type DragEventType, type CellRefType, type LibraryRefType } from "@elaraai/east-ui/internal";
 import {
-    DragKeyboardSensor, DragPointerSensor, type DragKeyboardOptions, type DragPointerOptions, type DragTrack,
+    DragKeyboardSensor, DragPointerSensor, PICK_UP, type DragKeyboardOptions, type DragPointerOptions, type DragTrack,
 } from "./sensor.js";
 import { dragMessages, type DragMessages } from "./messages.js";
 import { EdgeScroller, scrollStep } from "./auto-scroll.js";
@@ -903,7 +903,7 @@ export function DragLayerProvider({ children, messages }: DragLayerProviderProps
         return { x: to.x - rect.width / 2, y: to.y - rect.height / 2 };
     }, [nextPoint]);
 
-    const pointerOptions = useMemo<DragPointerOptions>(() => ({ distance: 4, delay: 300, tolerance: 8, track }), [track]);
+    const pointerOptions = useMemo<DragPointerOptions>(() => ({ ...PICK_UP, track }), [track]);
     const keyboardOptions = useMemo<DragKeyboardOptions>(
         () => ({ keyboardCodes: KEYBOARD_CODES, coordinateGetter, track }),
         [coordinateGetter, track],

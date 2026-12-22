@@ -57,6 +57,12 @@
  *   selected (⏎ takes a pending suggestion first); esc cancels.
  * - **A double press opens the editor, never again over it**: on the cell an
  *   editor is open on it keeps the edit as it stands.
+ * - **An edit a lock keeps from its cell is refused there**
+ *   (east-workspace#2079): typing, ⏎, F2, a double press, or a step of a cell
+ *   that steps in place changes nothing, and names the cell (`refuse`), where
+ *   the component says why. A press only selects it. One that opens elsewhere
+ *   opens there still; a cell no edit reaches for any other reason — a
+ *   read-only sheet's, a read-only column's — says nothing.
  * - **Whole rows selected + ⌫ deletes the records**; ⌫ on cells clears them
  *   (never a stamped column — the component skips those); ⌫ on the armed
  *   fill or the selected proposal rejects it and remembers.
@@ -202,13 +208,24 @@ function stepColumn(r: number, c: number, dir: 1 | -1, ctx: SheetMachineCtx): nu
 }
 
 /**
+ * An edit tried on a cell that takes none (east-workspace#2079): refused, naming the cell, where a lock is why; nothing
+ * where anything else is.
+ */
+function refuseEditOf(s: SheetUiState, r: number, c: number, ctx: SheetMachineCtx): Transition {
+    return { state: s, effects: ctx.lockedAt?.(r, c) === true ? [{ t: "refuse", r, c }] : [] };
+}
+
+/**
  * Open the editor on a cell — `seed` is a printable key that starts a fresh edit; `part`, the part of a cell that
  * composes itself it opens on (east-workspace#1955).
  */
 function startEdit(s: SheetUiState, r: number, c: number, seed: string | undefined, ctx: SheetMachineCtx, part?: "tag" | "value" | "auto"): Transition {
     if (r < 0 || r >= ctx.rowCount || c < 0 || c >= ctx.colCount) return { state: s, effects: [] };
-    // A cell that steps in place — a step to take or none — or edits out of place, never opens an editor (#1531).
-    if (!ctx.editableAt(r, c) || ctx.stepsAt?.(r, c) === true || ctx.opensAt?.(r, c) === true) return { state: s, effects: [] };
+    // A cell that edits out of place never opens an editor (#1531), locked or not: it opens where its host edits it.
+    if (ctx.opensAt?.(r, c) === true) return { state: s, effects: [] };
+    if (!ctx.editableAt(r, c)) return refuseEditOf(s, r, c, ctx);
+    // Nor does one that steps in place, a step to take or none.
+    if (ctx.stepsAt?.(r, c) === true) return { state: s, effects: [] };
     // A cell that composes itself opens its own editor, on no text — none in the grid where it is edited elsewhere.
     const composes = ctx.composesAt?.(r, c);
     if (composes === "elsewhere") return { state: s, effects: [] };
@@ -597,11 +614,13 @@ function sheetKey(s: SheetUiState, e: Extract<SheetEvent, { t: "key" }>, ctx: Sh
     }
     // A cell that steps in place (#1531): Space or ⏎ takes its next state (⇧ the one before), ⌫ a cycle's first — or
     // empties a cell a clear empties (east-workspace#1844) — and a key that names a member sets it — none opens an
-    // editor, and a read-only cell takes none of them; nor does a cycle over no members, which has no state to take.
+    // editor, and a read-only cell takes none of them, a locked one saying why (east-workspace#2079); nor does a cycle
+    // over no members, which has no state to take.
     const stepAt = ctx.stepAt;
     if (stepAt !== undefined && (s.selEnd === null || same(s.selEnd, s.sel)) && !e.meta && !e.alt && ctx.stepsAt?.(s.sel.r, s.sel.c) === true) {
         const { r, c } = s.sel;
-        const write = (cell: SheetCellValue | undefined): Transition => ({ state: s, effects: ctx.editableAt(r, c) && cell !== undefined ? [{ t: "write", r, c, cell, text: "" }] : [] });
+        const write = (cell: SheetCellValue | undefined): Transition => (!ctx.editableAt(r, c) ? refuseEditOf(s, r, c, ctx)
+            : { state: s, effects: cell !== undefined ? [{ t: "write", r, c, cell, text: "" }] : [] });
         if (e.key === " " || e.key === "Enter") return write(stepAt(r, c, e.shift ? -1 : 1));
         // ⌫ on one no step reaches is a clear, which leaves it as it is and says why (#1585).
         if ((e.key === "Backspace" || e.key === "Delete") && ctx.editableAt(r, c)) return write(stepAt(r, c, "first"));

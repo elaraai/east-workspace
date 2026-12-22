@@ -161,7 +161,7 @@ export interface FlowchartCardContentProps {
     readonly name: string;
     /** Its key under its name; `undefined` where the name is the key. */
     readonly code: string | undefined;
-    /** Its ×n and ↻ n, beside its name. */
+    /** Its ×n, its ↻ n and its source's tag, beside its name. */
     readonly badges: ReactNode;
 }
 

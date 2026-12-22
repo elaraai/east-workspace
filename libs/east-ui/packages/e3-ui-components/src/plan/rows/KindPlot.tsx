@@ -31,6 +31,7 @@ import { usePlanEdit } from "../edit/store.js";
 import { usePlanScale } from "../context.js";
 import { usePlanRowGhosts } from "./element-optimise.js";
 import { lockedKind } from "./element-lock.js";
+import { PlanRowOriginContext, usePlanRowOrigin } from "./element-source.js";
 import { PlanSelectableContext } from "./element-select.js";
 import { PLAN_CELL_INSET } from "../geometry.js";
 import type { PlanDerived, VisibleRow } from "../model.js";
@@ -94,10 +95,12 @@ function PlanGhosts({ rowKey, styles, ctx }: { rowKey: string; styles: Styles; c
 /** The plot content for a data row kind (`null` for a group band). */
 export function KindPlot(props: KindPlotProps) {
     const { v, ctx, styles } = props;
+    // Where the row came from (east-workspace#2079): what its own elements are tagged with.
+    const origin = usePlanRowOrigin(v.row, ctx);
     if (v.row.kind.type === "group") return null;
     return (
         <>
-            <KindPlotContent {...props} />
+            <PlanRowOriginContext.Provider value={origin}><KindPlotContent {...props} /></PlanRowOriginContext.Provider>
             <PlanGhosts rowKey={v.row.key} styles={styles} ctx={ctx} />
         </>
     );

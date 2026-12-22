@@ -20,6 +20,7 @@ import { centredLine } from "../../one-line-box.js";
 import { moveGhostBase } from "../time/move-ghost.js";
 import { timeResizeEdge } from "../time/resize.js";
 import { CONFLICT_RING } from "../../conflict-ring.js";
+import { refusedEdit } from "../../refused-mark.js";
 import { STATE_EDGE, lifecycleStates } from "./states.js";
 import {
     PLAN_STATUS_COLOR, PLAN_STATUS_OPEN_RING, PLAN_STATUS_RING, planElementConflicts, planElementOverlap, planElementStatus, planStatusTones,
@@ -107,7 +108,9 @@ export const elementsBase = {
     // both fit whole. The bar is a wrapping row whose one line fills the box
     // inside its border, so a quantity that does not fit wraps to a second
     // line the bar clips, and the label, alone on the first, ellipsizes when
-    // it alone does not fit. Its height is the canvas's bar, a parent's folded
+    // it alone does not fit. A loaded run's source's tag stands at its end, in
+    // what those leave on that line (`sourceRoom`, east-workspace#2079). Its
+    // height is the canvas's bar, a parent's folded
     // or open: what a parent rolls up is its bands (`rollBand`). It is a size
     // container, so its
     // text's line is exactly the height inside its border as the page draws
@@ -127,6 +130,7 @@ export const elementsBase = {
         alignItems: "center",
         alignContent: "flex-start",
         columnGap: "4px",
+        "--source-gap": "4px",
         rowGap: 0,
         // Full padding (`--plan-bar-pad-w`, 7px) where the bar is wide enough; below twice that, padding gives way to
         // half the drawn bar width so short runs draw at their real width down to `--plan-bar-min-w` (#1816). The
@@ -161,11 +165,13 @@ export const elementsBase = {
         // runs past the window — mask-fade right, never a fabricated end.
         "&[data-runoff]": {
             maskImage: "linear-gradient(to right, black 84%, transparent 99%)",
+            // Its source's tag beside its words, clear of the fade.
+            "--source-at": "flex-start",
         },
         ...grab,
         // Locked (#1541, U9, #1815): a default cursor so it reads as immovable.
         "&[data-locked]": { cursor: "default" },
-        // Narrow run (`< 2 × barPadWidth`, #1816): drops text and lock cleanly via container queries while expanding a
+        // Narrow run (`< 2 × barPadWidth`, #1816): drops its text and its tag cleanly while expanding a
         // transparent pointer hit halo into free space beside it (clamped by the row to half the gap to any neighbour)
         // without inflating the bar's visual width.
         "&[data-narrow]": {
@@ -199,6 +205,8 @@ export const elementsBase = {
         ...planElementFocus,
         // A conflict's ring, last: a confirmed bar keeps its inset brand ring inside the warn, an open one its own.
         ...planElementConflicts(BAR_CONFIRMED),
+        // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
+        ...refusedEdit,
     },
     // A span's label — whole, or ellipsized when it alone does not fit, its
     // line the bar's inside height (#1258). Below a letter and the ellipsis
@@ -331,6 +339,7 @@ export const elementsBase = {
         // A conflict not yet chosen, or a number outside its field's bounds: the warn ring round its own brand edge, which
         // is its outline; over the bar it sits on still, as the other marks' rings are over theirs.
         "&:is([data-conflict], [data-bounds])": { boxShadow: `${DIAMOND_EDGE}, ${CONFLICT_RING}` },
+        ...refusedEdit,
     },
     // ── Chart rows — the marks, axis ticks + ref labels ──
     // A chart row's plot: the plot cell whole, which its marks, its bands, its
@@ -610,7 +619,7 @@ export const elementsBase = {
     // Each glyph's size is the canvas's (`--plan-mark-…`), so a link meets a
     // mark at the glyph's edges (#1258).
     //
-    // A mark, its lock and its label, held as one: the group draws no box of
+    // A mark and its label, held as one: the group draws no box of
     // its own, so each stands in the plot as it would alone.
     markGroup: {
         display: "contents",
@@ -648,6 +657,7 @@ export const elementsBase = {
         ...planElementConflict,
         // An open dot keeps its ring inside the warn.
         "&[data-tone][data-ring]:is([data-conflict], [data-bounds])": { boxShadow: `${PLAN_STATUS_OPEN_RING}, ${CONFLICT_RING}` },
+        ...refusedEdit,
     },
     // An exception's triangle draws no overlap ring: it is the warn mark
     // already, and a ring round a border-drawn triangle is its square box —
@@ -686,6 +696,7 @@ export const elementsBase = {
         ...planElementSelected,
         ...planElementFocus,
         ...planElementConflict,
+        ...refusedEdit,
     },
     // K7 icon swap — hosts choose the glyph, never the geometry: the icon
     // fits the canvas's square icon box (`--plan-mark-icon-w`), whatever its
@@ -729,16 +740,23 @@ export const elementsBase = {
         ...planElementSelected,
         ...planElementFocus,
         ...planElementConflict,
+        ...refusedEdit,
     },
     // A mark's label, its middle on the middle of its row's plot (#1638): the plot is the row less its rule, an odd
     // height — 31px in a 32px row — so an odd 15px line starts a whole number of pixels under the row's edge. Its box
     // is the room its mark leaves it, as wide as the renderer sets it (K7, #1680's review): a container, so its text
-    // reads that room in the label's own font.
+    // reads that room in the label's own font. A loaded mark's source's tag stands after its words, in what they leave
+    // of it (`sourceRoom`, east-workspace#2079).
     markLabel: {
+        "--source-gap": "4px",
+        "--source-at": "flex-start",
         position: "absolute",
         top: "50%",
         transform: "translateY(-50%)",
         containerType: "inline-size",
+        display: "flex",
+        alignItems: "center",
+        gap: "4px",
         fontFamily: "mono",
         fontSize: "9.5px",
         lineHeight: centredLine(31, 15),
@@ -753,7 +771,8 @@ export const elementsBase = {
     // Its words — whole, or ellipsized when the room is short of them; below a letter and the ellipsis not drawn at
     // all, never a sliver of a glyph, as a bar's label (#1264).
     markLabelText: {
-        display: "block",
+        flex: "0 1 auto",
+        minWidth: 0,
         overflow: "hidden",
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",

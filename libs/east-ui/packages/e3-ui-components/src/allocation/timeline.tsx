@@ -17,7 +17,10 @@
  * placeholders (#1398, CL2) — a day whose read failed says so once, across the
  * lane cells of the first row in view (CL11), and a started day with no bins
  * says so there too (CL13). The hour in view holds as the day's bands grow or
- * the day changes (CL8).
+ * the day changes (CL8). A bin a load wrote ends its card's second line with
+ * the source it came from, where the resource and the marks before it leave
+ * the tag room (east-workspace#2079); a drag of a locked bin, by its card or
+ * by its link, says why at its card.
  *
  * @packageDocumentation
  */
@@ -31,10 +34,14 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
     faArrowDown, faArrowRight, faArrowUp, faCircleExclamation, faFilter, faInbox, faLink, faLinkSlash, faTriangleExclamation, faXmark,
 } from "@fortawesome/free-solid-svg-icons";
-import type { SortedMap, option } from "@elaraai/east";
+import { StringType, equalFor, type SortedMap, type option } from "@elaraai/east";
 import { takeKey, useContainerBelow, useDragEventChip, useDropCell, type Formatters } from "@elaraai/east-ui-components";
-import { LoadingEmptyLine, LoadingFailedLine, LoadingWash, PlaceholderShape, VirtualRows, formatDatePattern, useRevealed } from "@elaraai/east-ui-components/internal";
+import {
+    LoadingEmptyLine, LoadingFailedLine, LoadingWash, PlaceholderShape, VirtualRows, formatDatePattern, useRefusedDrag, useRevealed, type RefusedDragHandle,
+} from "@elaraai/east-ui-components/internal";
 import type { PeriodRead } from "../shared/loading.js";
+import type { RowOrigin } from "../shared/lock.js";
+import { SourceTag } from "../shared/source-tag.js";
 import { LinksLayer, type LinkGripProps, type LinkLine, type LinkRibbon } from "../shared/links/layer.js";
 import { useScrollTop } from "../shared/links/scroll.js";
 import { NowLine } from "../shared/time/now-line.js";
@@ -65,6 +72,7 @@ const HEAD = 48;
 const NO_ISSUES: readonly Issue[] = [];
 const NO_GHOSTS: readonly AllocationGhost[] = [];
 const NO_LINKS: readonly FamilyLink[] = [];
+const keyEqual = equalFor(StringType);
 
 /** How a selection asks to be followed (A12): `soft` leaves the resource pane where it is when the row is in view. */
 export interface TimelineFollow { nonce: number; soft: boolean }
@@ -148,6 +156,9 @@ export interface TimelineProps {
     optimised?: AllocationOptimised | undefined;
     /** Whether a bin row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
     binLocked?: ((id: string) => string | undefined) | undefined;
+    /** Where a bin came from, if a load wrote it (east-workspace#2079), and what its tag says of it. */
+    binOrigin?: ((id: string) => RowOrigin | undefined) | undefined;
+    binSays?: ((id: string) => string | undefined) | undefined;
     /**
      * Whether a run's highlight is on (#1409): the ghosts show, the lane heads the run changed flash, the runs' links
      * draw outlined in the Elara tone over the focus's family, and the loads they land on glow with the cards.
@@ -693,7 +704,11 @@ function LinkGrip({ ribbon, part, render }: LinkGripProps) {
     const styles = scope?.styles;
     const ghost = useMemo(() => styles === undefined ? null : <MoveGhost styles={styles} label={label} />, [styles, label]);
     const handle = useDragEventChip(at, ghost, false, label);
-    if (scope === null || handle === undefined) return <>{render({})}</>;
+    // A locked bin's link goes nowhere: a drag of it says why at the bin's card.
+    const cardOf = useCallback((pressed: Element) => [...(pressed.closest("[data-allocation-timeline]")?.querySelectorAll("[data-allocation-card]") ?? [])]
+        .find(card => keyEqual(card.getAttribute("data-allocation-card") ?? "", bin)) ?? null, [bin]);
+    const refused = useRefusedDrag(scope?.drag.enabled === true ? scope.binLocked?.(bin) : undefined, cardOf);
+    if (scope === null || handle === undefined) return <>{render({ ...refused })}</>;
     const { ref, onPointerDown, onKeyDown, ...control } = handle;
     const grip: BoardGrip = { kind: "link", bin, resource };
     const pointer = { ref, "data-scope": "allocation", "data-allocation-grip": "", onPointerDown: (event: ReactPointerEvent<SVGElement>) => { scope.drag.arm(grip); onPointerDown?.(event); } };
@@ -790,6 +805,8 @@ function Card(args: CardProps) {
     const portAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "port", bin: id }) : null, [canDrag, drag.surface, id]);
     const body = useDragEventChip(bodyAt, ghost, false, label);
     const port = useDragEventChip(portAt, ghost, false, label);
+    // Where nothing but its lock stops a drag, a drag of the card says so at it; a locked bin's has no connector.
+    const refused = useRefusedDrag(drag.enabled ? binLock : undefined);
     // A card is its lane hour's drop target too, and a reservation's a bin fills (A38).
     const { veto, options } = dropTarget(drag, { kind: "lane", lane: bin.lane, at: card.slotAt, card: id });
     const drop = useDropCell(drag.enabled ? laneCoord(drag.surface, bin.lane, card.slotAt, id) : null, false, veto, undefined, options);
@@ -797,11 +814,11 @@ function Card(args: CardProps) {
     const given = useBinFocusTarget<HTMLElement>(id);
     const bodyRef = body?.ref;
     const attach = useCallback((el: HTMLElement | null) => { bodyRef?.(el); drop(el); given.current = el; }, [bodyRef, drop, given]);
-    return <CardBody {...args} body={body} port={port} attach={attach} />;
+    return <CardBody {...args} body={body} port={port} refused={refused} attach={attach} />;
 }
 
 /** A card's body: what it says, from the drafts and the issues. */
-const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuses, op: marked, body, port, attach }: CardProps & { body: DragHandle; port: DragHandle; attach: (el: HTMLElement | null) => void }) {
+const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuses, op: marked, body, port, refused, attach }: CardProps & { body: DragHandle; port: DragHandle; refused: RefusedDragHandle | undefined; attach: (el: HTMLElement | null) => void }) {
     const { styles, context, value, drag } = props;
     const { id, bin } = card;
     const words = allocationWords();
@@ -829,8 +846,8 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
     // What its parts leave unallocated (A70): after where it is, in warn-text, cut with the line where the card cuts it; the tooltip says it whole.
     const remainder = reserved ? 0 : remainderOf(bin);
     const left = resource !== undefined && compareFloat(remainder, 0) > 0 ? `${words.quantity(remainder, context.unit)} unallocated` : undefined;
-    const binLock = props.binLocked?.(id);
-    const moves = props.editable && binLock === undefined ? ` · drag to another ${one(nouns.lane)} hour to move it` : binLock !== undefined ? ` · ${binLock}` : "";
+    const binLock = props.binLocked?.(id), origin = props.binOrigin?.(id), says = props.binSays?.(id) ?? binLock;
+    const moves = props.editable && binLock === undefined ? ` · drag to another ${one(nouns.lane)} hour to move it` : says !== undefined ? ` · ${says}` : "";
     const tip = reserved
         ? `${nouns.reserved} · ${at}${resource === undefined ? "" : ` on ${resource.label}`} · no ${one(nouns.arrival)} yet${moves}`
         : `${code}${arrival?.meta.type === "some" ? ` · ${arrival.meta.value}` : ""} · ${qty} · ${at}${resource === undefined ? " · not linked" : ` on ${to}`}${left === undefined ? "" : ` · ${left}`}${moves}`;
@@ -852,12 +869,12 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
         : `${nouns.groups.allocated} to ${to} · drag the connector onto ${a(nouns.resource)} to move it · click to choose another`;
     return <Box {...body} ref={attach} css={styles.card} role="button" tabIndex={0} title={op === undefined ? tip : `${op.provenance} · ${tip}`} aria-label={tip} aria-pressed={selected}
         data-scope="allocation" data-allocation-card={id} data-resources={parts.map(p => p.key).join(" ")} data-reserved={reserved ? "" : undefined}
-        data-locked={binLock !== undefined ? "" : undefined}
+        data-locked={says !== undefined ? "" : undefined}
         data-draft={draft ? "" : undefined} data-conflict={props.conflicted?.(id) === true ? "" : undefined} data-bounds={props.bounded?.(id) === true ? "" : undefined}
         data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-link-lit={lit ? "" : undefined}
         data-refuses={refuses ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"}
         data-draggable={body !== undefined ? "" : undefined} style={{ "--card-lane": card.lane, "--card-row": card.row } as CSSProperties}
-        onPointerDown={event => { drag.arm({ kind: "body", bin: id }); body?.onPointerDown?.(event); }}
+        onPointerDown={event => { drag.arm({ kind: "body", bin: id }); body?.onPointerDown?.(event); refused?.onPointerDown(event); }}
         onClick={() => props.select({ type: "bin", id })}
         onKeyDown={event => { if (event.key === "Enter") { takeKey(event); props.select({ type: "bin", id }); } else { if (event.key === " ") drag.arm({ kind: "body", bin: id }); body?.onKeyDown?.(event); } }}>
         <Box as="span" css={styles.cardTop}>
@@ -871,6 +888,7 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
                     : <><FontAwesomeIcon icon={faArrowRight} />{to}{left !== undefined && <> · <Box as="span" css={styles.cardLeft} data-allocation-left="">{left}</Box></>}</>}
             </Box>
             {marks}
+            {origin !== undefined && <Box as="span" css={styles.cardSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="bare" /></Box>}
         </Box>
         {props.editable && binLock === undefined && <chakra.button type="button" {...port} css={styles.connector} aria-label={connector} title={connector} data-allocation-connector={id}
             onPointerDown={event => { event.stopPropagation(); drag.arm({ kind: "port", bin: id }); port?.onPointerDown?.(event); }}

@@ -75,7 +75,7 @@ import { StringType, equalFor, some, type ValueTypeOf, type option } from "@elar
 import { Schematic } from "@elaraai/e3-ui/internal";
 import { kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
 import type { SourceUnheld } from "../shared/schedule/unheld.js";
-import { entityId, refOfId, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
+import { entityId, keyWordsOf, refOfId, type SchematicDrawn, type SchematicKeyWords, type SchematicRef } from "./canvas/drawn.js";
 import type { SchematicValue } from "./data.js";
 import type { SchematicMove, SchematicMoveFailed, SchematicNewKey } from "./editing.js";
 import { detailsKey } from "./record-keys.js";
@@ -167,6 +167,8 @@ export interface EditKinds {
     readonly links: ReadonlyMap<string, EditLinkKind>;
     /** Each net kind, by its slot, in the order the Schematic lists them. */
     readonly nets: ReadonlyMap<string, EditNetKind>;
+    /** An item's, a link's or a net's key in words: what a refusal says of one it has no other name for. */
+    readonly keyOf: SchematicKeyWords;
 }
 
 /**
@@ -185,6 +187,7 @@ export function editKinds(value: Pick<SchematicValue, "items" | "links" | "nets"
         nets: new Map(value.nets.map((kind) => [kind.key, {
             name: kind.name, editable: writes(kind.editable), sources: kind.sides.sources, destinations: kind.sides.destinations,
         }] as const)),
+        keyOf: keyWordsOf([...value.items, ...value.links, ...value.nets]),
     };
 }
 
@@ -194,8 +197,8 @@ export function editKinds(value: Pick<SchematicValue, "items" | "links" | "nets"
  * - `end`: a link's end, or a net's side, its kind holds no item of that
  *   slot at — `start` the link's from or the net's sources, `end` the link's
  *   to or the net's destinations;
- * - `named`: an item a link or a net bound read only names, which a Delete
- *   would leave naming an item no kind holds;
+ * - `named`: an item a link or a net bound read only names, by its key in
+ *   words, which a Delete would leave naming an item no kind holds;
  * - `placeholder`: an item held under a placeholder, its key still to be
  *   typed (#1549), which no link's end or net's side names until it is — by its
  *   kind's name;
@@ -762,7 +765,7 @@ export function deleteEdits(
         const kind = kinds.links.get(link.ref.kind);
         if (kind?.editable !== true || isLocked(link.ref, chosen)) {
             // A read-only or locked link naming an item a Delete would take: refused. One merely selected stays, as it is.
-            if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? link.ref.kind, key: link.ref.key } };
+            if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? link.ref.kind, key: kinds.keyOf(link.ref) } };
             continue;
         }
         edits.push({ op: "remove", ref: link.ref });
@@ -779,7 +782,7 @@ export function deleteEdits(
         if (!changed && !whole) continue;
         const kind = kinds.nets.get(net.ref.kind);
         if (kind?.editable !== true || isLocked(net.ref, chosen !== undefined)) {
-            if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? net.ref.kind, key: net.ref.key } };
+            if (named !== undefined) return { refusal: { why: "named", item: labelOf.get(named) ?? named, kind: kind?.name ?? net.ref.kind, key: kinds.keyOf(net.ref) } };
             continue;
         }
         if (whole || sources.length === 0 || destinations.length === 0) {

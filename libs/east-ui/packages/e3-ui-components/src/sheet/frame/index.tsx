@@ -84,6 +84,7 @@ import { sameDay } from "../../shared/schedule/window.js";
 import { useAppToolbar } from "../../shared/toolbar-items.js";
 import type { SheetDropCard, SheetDropHost, SheetDropTemplate } from "../drop.js";
 import { SheetFooter } from "../Footer.js";
+import { useSheetKeys } from "../key-order.js";
 import {
     SheetGrid, SheetProvider, SheetRoot, useSheetFooter, useSheetHistory, useSheetLoading, useSheetOptimise, useSheetToolbarItems, useSheetToolbarRef, type SheetHost,
 } from "../index.js";
@@ -294,8 +295,12 @@ function SheetFrameBody({ value, keys, hidden, onToggleColumn, frameRef, followe
     // A Save that takes rows out of the `rows` source's narrowing says so in the footer.
     const rowsPart = useMemo(() => sourcePart(getSomeorUndefined(value.sheet.slice), "rows"), [value.sheet.slice]);
     // An issue's place: its row's key, or on a grouped sheet its line in its group.
-    const where = useCallback((issue: EditIssue) => (issue.entry === "" || issue.row.type === "none" ? issue.entry
-        : m.rowRef({ line: true, number: words.number(Number(issue.row.value) + 1), title: issue.entry, noun: m.groupNoun() })), [m, words]);
+    const rowKeys = useSheetKeys(value.sheet.editing);
+    const where = useCallback((issue: EditIssue) => {
+        const entry = rowKeys.drawnOfText(issue.entry);
+        return issue.entry === "" || issue.row.type === "none" ? entry
+            : m.rowRef({ line: true, number: words.number(Number(issue.row.value) + 1), title: entry, noun: m.groupNoun() });
+    }, [m, words, rowKeys]);
     const readIssue = useCallback((message: string) => issueText(message, words), [words]);
     // The history keys from anywhere in the frame (SB26): the grid's own it has answered already. Taken, they go no
     // further than the Sheet (#1398).

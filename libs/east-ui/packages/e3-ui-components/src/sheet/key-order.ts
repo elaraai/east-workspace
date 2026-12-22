@@ -9,11 +9,34 @@
  * `.east` printing — so a key that is not a String is read back from its id
  * and compared as what it is: a record keyed by number puts 9 before 10.
  *
+ * And how a row's key is drawn, where the Sheet or the Record names the row by
+ * it (east-workspace#2079): in words, as every builder draws one
+ * (`../shared/schedule/kind-keys.ts`), never as East's text. The id stays what
+ * the row is told by.
+ *
  * @packageDocumentation
  */
-import { compareFor, parseFor, StringType, type EastTypeValue } from "@elaraai/east";
+import { compareFor, equalFor, parseFor, StringType, type EastTypeValue, type ValueTypeOf } from "@elaraai/east";
+import { SheetEditingType } from "@elaraai/e3-ui/internal";
+import { useDataStable } from "@elaraai/east-ui-components";
+import { STRING_KEYS, kindKeysOf, type KindKeys } from "../shared/schedule/kind-keys.js";
 
 const compareText = compareFor(StringType);
+
+const keyTypeEqual = equalFor(SheetEditingType.fields.keyType);
+
+/**
+ * The rows' keys, as they are drawn (`drawnOfText`) and searched: a String key as it is, a composite record's key inside
+ * its source, any other its label; rows that are keyed by nothing keep their ids as they are.
+ *
+ * @param editing - The sheet's editing: the source's key type, and a composite record's sources
+ * @returns The keys, the same object while the key type holds the same, so a row drawn with them is not drawn again
+ */
+export function useSheetKeys(editing: Pick<ValueTypeOf<typeof SheetEditingType>, "keyType" | "externalSources" | "solutionSource">): KindKeys {
+    const { externalSources, solutionSource } = editing;
+    const keyType = useDataStable(editing.keyType, keyTypeEqual);
+    return keyType.type === "some" ? kindKeysOf({ keyType: keyType.value, externalSources, solutionSource }) : STRING_KEYS;
+}
 
 /**
  * The order of a keyed source's row ids, at the key's own type.

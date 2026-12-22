@@ -26,14 +26,14 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor } from "@elaraai/east";
+import { StringType, equalFor, none } from "@elaraai/east";
 import type { DatasetKeyMatchRange, DatasetKeyQuery, DatasetKeySearchProps } from "@elaraai/east-ui-components";
 import { seekKeyRuns } from "@elaraai/east-ui/internal";
 import { createTrackedRead } from "@elaraai/east-ui-components/internal";
 import type { PlanRootValue, PlanRowValue } from "../model.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { soughtKeyOf } from "../use-seek.js";
-import { STRING_KEYS, kindKeys, type KindKeys } from "../../shared/schedule/kind-keys.js";
+import { STRING_KEYS, editedKeysOf, kindKeys, type KindKeys } from "../../shared/schedule/kind-keys.js";
 import { foundRange, stretchesAt } from "../../shared/schedule/match-runs.js";
 
 const stringEqual = equalFor(StringType);
@@ -51,6 +51,22 @@ const stringEqual = equalFor(StringType);
  */
 export function planRowKeys(keyType: PlanRootValue["rowsKeyType"]): KindKeys {
     return keyType.type === "some" ? kindKeys(keyType.value) : STRING_KEYS;
+}
+
+/** No source of `data`'s is known to be one loads write. */
+const NO_SOURCES: readonly string[] = [];
+
+/**
+ * How a Plan says the key of an entry of its `data` where it has no row to name it by (east-workspace#2079): as its rows
+ * draw it, a composite record's inside its source, which the row's tag names — of one the Plan saves through, whose
+ * editing names the sources loads write. Any other is said by its label, its case with it.
+ *
+ * @param root - The root's key type and its editing
+ * @returns An entry's key in words, from its text
+ */
+export function planRowKeyText({ rowsKeyType, editing }: Pick<PlanRootValue, "rowsKeyType" | "editing">): (key: string) => string {
+    const externalSources = editing.type === "some" ? editing.value.externalSources : NO_SOURCES;
+    return editedKeysOf({ editing: { keyType: rowsKeyType }, externalSources, solutionSource: none }).drawnOfText;
 }
 
 /**

@@ -24,12 +24,17 @@
  * drew again: they were most of what a change of period made. Their grips are
  * unseen until the pointer is over the element, so it draws as it did.
  *
+ * An element only its lock keeps from moving (east-workspace#2079) is picked up
+ * by nothing and has no end handles: a drag of it, or from where its ends would
+ * be, is refused at the element, which says why (`useRefusedDrag`).
+ *
  * @packageDocumentation
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { MoveGhost, useMoveGhostClasses } from "../../shared/schedule/move-ghost.js";
 import { useDragEventChip, useDragEventEdge, type CellCoord, type DragHandle } from "@elaraai/east-ui-components";
+import { useRefusedDrag, type RefusedDragHandle } from "@elaraai/east-ui-components/internal";
 import { slotOfInstant } from "../../shared/time/slot.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanWords } from "../words.js";
@@ -66,11 +71,13 @@ export interface PlanMovableProps {
     handle: PlanElementHandle | undefined;
     /** Its end handles' makings, when it has two ends and is in hand (see the module docs) — drawn by {@link PlanMoveEdges}. */
     ends: PlanMoveEnds | undefined;
+    /** Spread onto an element only its lock keeps from moving: a drag of it is refused at it. `undefined` for any other. */
+    refused: RefusedDragHandle | undefined;
     /** Whether the keyboard carries it now. */
     carried: boolean;
 }
 
-const NOTHING: PlanMovableProps = { handle: undefined, ends: undefined, carried: false };
+const NOTHING: PlanMovableProps = { handle: undefined, ends: undefined, refused: undefined, carried: false };
 const noSubscribe = () => () => undefined;
 
 /**
@@ -109,9 +116,10 @@ function PlanMoveGhost({ edit, movable }: { edit: PlanEditContextValue; movable:
  *
  * @param movable - The element, or `undefined` when its row takes no move
  * @param selected - Whether the element is selected: in hand, as the pointer over it is
+ * @param refuses - Why it takes no move, in the canvas's words, where nothing but its lock stops one: what a drag of it says
  * @returns What it spreads
  */
-export function usePlanMovable(movable: PlanMovable | undefined, selected = false): PlanMovableProps {
+export function usePlanMovable(movable: PlanMovable | undefined, selected = false, refuses?: string): PlanMovableProps {
     const edit = usePlanEdit();
     // In hand (see the module docs): the pointer over it, the focus on it, an end of it held down.
     const [over, setOver] = useState(false);
@@ -123,6 +131,8 @@ export function usePlanMovable(movable: PlanMovable | undefined, selected = fals
     const surface = edit?.surface;
     const scale = edit?.scale;
     const on = edit !== null && surface !== undefined && movable !== undefined;
+    // A canvas no drag is made on — a phone's — refuses none.
+    const refused = useRefusedDrag(surface === undefined ? undefined : refuses);
     // The drag grammar's `from`: the element's row, the bucket its start is
     // in, and its key.
     const startSlot = on && scale !== undefined ? slotOfInstant(scale, movable.span.start) : undefined;
@@ -203,8 +213,8 @@ export function usePlanMovable(movable: PlanMovable | undefined, selected = fals
     const carried = useSyncExternalStore(
         edit !== null ? edit.store.subscribe : noSubscribe,
         () => (edit !== null && movable !== undefined ? edit.store.carries(movable.rowKey, movable.key) : false));
-    if (!on) return carried ? { ...NOTHING, carried } : NOTHING;
-    return { handle, ends: moveEnds, carried };
+    if (!on) return carried || refused !== undefined ? { ...NOTHING, refused, carried } : NOTHING;
+    return { handle, ends: moveEnds, refused: undefined, carried };
 }
 
 /** One end handle: its drag handle on the layer, and its press — an end's, never the element's move. */

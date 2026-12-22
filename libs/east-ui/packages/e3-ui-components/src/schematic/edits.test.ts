@@ -94,6 +94,7 @@ const KINDS: EditKinds = {
         ["feeds", { name: "Power feed", editable: true, sources: "pdus", destinations: "racks" }],
         ["trunks", { name: "Fibre trunk", editable: true, sources: "racks", destinations: "network" }],
     ]),
+    keyOf: (at) => at.key,
 };
 
 /** An item drawn at a point, labelled with its key. */
@@ -520,6 +521,8 @@ describe("Delete (SC5, SC10, D7)", () => {
     test("an item a read-only link or net names is not deleted: the Delete is refused, naming it", () => {
         const frozen: EditKinds = { ...KINDS, nets: new Map([["feeds", { ...KINDS.nets.get("feeds")!, editable: false }]]) };
         expect(deleteEdits(frozen, DRAWN, select([A02]))).toEqual({ refusal: { why: "named", item: "A02", kind: "Power feed", key: "feed-a" } });
+        // Its key as its row would draw it (east-workspace#2079).
+        expect(deleteEdits({ ...frozen, keyOf: (at) => `the ${at.key}` }, DRAWN, select([A02]))).toMatchObject({ refusal: { key: "the feed-a" } });
         // A read-only link merely selected stays, and refuses nothing.
         const fixed: EditKinds = { ...KINDS, links: new Map([["fibre", { ...KINDS.links.get("fibre")!, editable: false }]]) };
         expect(edits(deleteEdits(fixed, DRAWN, select([], { key: entityId(ref("fibre", "u1")), leg: null })))).toEqual([]);

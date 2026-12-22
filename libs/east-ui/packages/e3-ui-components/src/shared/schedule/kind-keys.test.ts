@@ -7,13 +7,15 @@
  * prints it — a text read back at the record's key type, a text no key prints
  * as reading nothing, and the keys' order at their type, where text order
  * would put `10` before `9`; made once a key type; a variant key's field
- * edited through the case it holds; and a recursive key type, which has no
- * default, made all the same. Over real East values, compared by East.
+ * edited through the case it holds; a recursive key type, which has no
+ * default, made all the same; and a key as a row draws it, a composite record's
+ * inside its source (east-workspace#2079). Over real East values, compared by
+ * East.
  */
 
 import { describe, expect, test } from "vitest";
-import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type ValueTypeOf } from "@elaraai/east";
-import { keyEdited, kindKeys } from "./kind-keys.js";
+import { DateTimeType, IntegerType, NullType, OptionType, RecursiveType, StringType, StructType, VariantType, equalFor, none, printFor, some, toEastTypeValue, variant, type EastType, type ValueTypeOf } from "@elaraai/east";
+import { STRING_KEYS, editedKeysOf, keyEdited, kindKeys, kindKeysOf } from "./kind-keys.js";
 
 const SpotKey = StructType({ row: IntegerType, col: IntegerType });
 const RackKey = VariantType({ wall: IntegerType, floor: StringType });
@@ -136,5 +138,29 @@ describe("kindKeys", () => {
         expect(paths.labelOfText(paths.textOf(motor))).toBe("Under: motor, Top: pump");
         // Unparsable placeholder text falls back verbatim.
         expect(spots.labelOfText("placeholder-1")).toBe("placeholder-1");
+    });
+
+    test("a row draws a String key as it is, any other's label — and of a composite record the key inside its source, which the row's tag names, its label and its text naming it still (east-workspace#2079)", () => {
+        const drawn = (keyType: EastType, text: string) => kindKeys(toEastTypeValue(keyType)).drawnOfText(text);
+        const long = "A".repeat(400);
+        expect([drawn(StringType, "H100"), drawn(StringType, long), drawn(IntegerType, "42"), drawn(SpotKey, "(row=1, col=2)"), drawn(RackKey, ".wall 3")])
+            .toEqual(["H100", long, "42", "1, 2", "Wall: 3"]);
+
+        const StepKey = VariantType({ courier: StringType, depot: StringType, line: SpotKey, only: NullType });
+        const composite = { keyType: toEastTypeValue(StepKey), externalSources: ["courier", "line"], solutionSource: some("depot") };
+        const keys = kindKeysOf(composite);
+        expect(['.courier "done"', '.depot "check"', ".line (row=1, col=2)", "new-1"].map(keys.drawnOfText)).toEqual(["done", "check", "1, 2", "new-1"]);
+        // A source holding one row has no key inside it: its own name.
+        expect(keys.drawnOfText(".only")).toBe("Only");
+        expect([keys.labelOfText('.courier "done"'), keys.textOf(variant("courier", "done"))]).toEqual(["Courier: done", '.courier "done"']);
+        // Sources of one's own alone are a composite record's too; a record that names none is any keyed by a variant.
+        expect(kindKeysOf({ ...composite, externalSources: [] }).drawnOfText('.depot "check"')).toBe("check");
+        expect(kindKeysOf({ ...composite, externalSources: [], solutionSource: none }).drawnOfText('.depot "check"')).toBe("Depot: check");
+        // Made once a key type, either way.
+        expect(Object.is(kindKeysOf(composite), kindKeysOf({ ...composite }))).toBe(true);
+        expect(Object.is(kindKeysOf({ ...composite, externalSources: [], solutionSource: none }), kindKeys(composite.keyType))).toBe(true);
+        // An event kind's are its record's; one whose wire names no key type keeps its rows' text.
+        expect(Object.is(editedKeysOf({ ...composite, editing: { keyType: some(composite.keyType) } }), keys)).toBe(true);
+        expect(editedKeysOf({ ...composite, editing: { keyType: none } })).toBe(STRING_KEYS);
     });
 });

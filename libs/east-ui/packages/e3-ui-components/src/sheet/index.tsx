@@ -184,7 +184,7 @@ function useSheet(value: SheetRootValue, storageKey: string, host: SheetHost, ma
     const sheetInput = useSheetInput(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects, sheetGestures);
     const sheetOpenEditor = useSheetOpenEditor(sheetDecode, sheetSession, sheetBody, sheetMachine);
     const sheetReading = useSheetReading(sheetDecode, sheetSession, sheetBody);
-    const sheetJumps = useSheetJumps(value, sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects);
+    const sheetJumps = useSheetJumps(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects);
     const sheetViewTabs = useSheetViewTabs(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetOpenEditor);
     const sheetRing = useSheetRing(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetOpenEditor);
     const sheetScroll = useSheetScroll(sheetDecode, sheetSession, sheetBody, sheetMachine, sheetEffects,

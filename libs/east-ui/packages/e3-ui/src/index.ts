@@ -88,6 +88,12 @@ export {
     RecordErrorType,
     RecordBindingSourceType,
     type RecordBindingSource,
+    RecordSourceTagType,
+    type RecordSourceTag,
+    RecordSourceTagsType,
+    type RecordSourceTags,
+    type RecordSourceTagInput,
+    type RecordBindOptions,
     RecordBindingType,
     RecordBindHandleType,
     RecordOutcomeType,
@@ -98,6 +104,7 @@ export {
     type RecordApplyInsideOptions,
     type RecordKeyField,
     recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
 } from './bind/record.js';
 // The Record: `<Record>`, the table for a system of records, and the record
 // binding beside it — `Record.bind`, `Record.onApply`, `Record.toDraft`, its columns, registers,

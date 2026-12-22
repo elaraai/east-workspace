@@ -111,7 +111,8 @@ import type { KeyVisibilityWords } from "../../shared/schedule/visibility.js";
 import { usePlanCanvas } from "../canvas.js";
 import type { PlanColumn } from "../columns.js";
 import { usePlanController, usePlanSelector } from "../controller/react.js";
-import { removePlanEvents } from "../edit/events.js";
+import { lockedTipFor } from "../a11y.js";
+import { refusePlanRemoval, removePlanEvents } from "../edit/events.js";
 import { kindLinkOf, linkStepLabel } from "../links/kinds.js";
 import { lowerWord } from "../../shared/schedule/words.js";
 import type { PlanCanvasParts } from "../root/chrome.js";
@@ -510,6 +511,9 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
             if (stayed !== undefined) {
                 takeKey(event);
                 selectEvents?.(stayed);
+            } else if (refusePlanRemoval(event.currentTarget, selectedEvents, eventEditing, (reason) => lockedTipFor(some(reason), words) ?? reason)) {
+                // Every one of them locked: nothing went, and the event says why (east-workspace#2079).
+                takeKey(event);
             }
         } else if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Escape"
             && keyInFrame(event.currentTarget, event.target) && !layerOpen() && !escapeTakenWithin(event.nativeEvent, event.currentTarget)) {
@@ -521,7 +525,7 @@ function PlanFrame({ canvas, root, kinds, landings, library, inspector, hidden, 
                 controller.dispatch({ t: "key", key: "esc" });
             }
         }
-    }, [controller, onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds]);
+    }, [controller, onAction, selectedEvents, eventEditing, selectEvents, writable, linkKinds, words]);
     // A Plan with no control to show — no slice, no search, no group to fold, no overlaps, no editing, no item of the
     // app's — draws no toolbar; nor does one with no window, whose frame holds main alone.
     const toolbar = chrome !== undefined && withApp.some((item) => item !== undefined && item !== null && item !== false) ? withApp : undefined;

@@ -500,6 +500,8 @@ export interface SheetHostRowProps {
     r: number;
     /** The row; `undefined` for a blank padding row. */
     row: SheetRowValue | undefined;
+    /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). */
+    sourceId: string;
     /** The columns the grid draws. */
     columns: SheetColumnIndex;
     /** The registers, by name. */

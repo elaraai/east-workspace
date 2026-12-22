@@ -268,11 +268,16 @@ export const globalCss = defineGlobalStyles({
      * card. Up to 44 of its characters: longer words — a refusal that names
      * the key another row holds (east-workspace#1709) — go on to the next
      * line, never a frame's width across what lies beside the ghost; a key
-     * with no space in it breaks where the line ends. */
-    "[data-drag-caption]": {
+     * with no space in it breaks where the line ends.
+     *
+     * An edit refused where it was tried (east-workspace#2079) says why in the
+     * same look, 4px under the item (`editing/refused-edit.ts`, which places
+     * it): over everything on the page, and it takes no pointer. */
+    "[data-drag-caption]": { marginTop: "{spacing.1}" },
+    "[data-edit-refusal]": { position: "fixed", zIndex: 1690, pointerEvents: "none" },
+    "[data-drag-caption], [data-edit-refusal]": {
         width: "max-content",
         maxWidth: "min(44ch, calc(100vw - 16px))",
-        marginTop: "{spacing.1}",
         paddingInline: "{spacing.2}",
         paddingBlock: "{spacing.1}",
         fontFamily: "mono",
@@ -287,7 +292,7 @@ export const globalCss = defineGlobalStyles({
         whiteSpace: "normal",
         overflowWrap: "anywhere",
     },
-    "[data-drag-caption][data-refused]": {
+    "[data-drag-caption][data-refused], [data-edit-refusal]": {
         color: "fg.danger",
         borderColor: "status.neg",
     },

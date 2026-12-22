@@ -18,7 +18,12 @@
  * day not read yet draws its column heads and its bands at once, each band's
  * count a placeholder and one placeholder row in it (#1398, CL2); a day whose
  * read failed says so once, in the first of those rows in view, with Retry
- * (CL11).
+ * (CL11). A row whose bin a load wrote says which source it came from
+ * (east-workspace#2079) at the end of its arrival's cell, the first that names
+ * the bin and has room for a tag: in its chip, in the place of the chevron and
+ * the ×, or in a reservation's placeholder. A drag of a locked bin's chip says
+ * why at its row, and the chip keeps the room of the grip it has none of, so the
+ * column's codes share an edge, on a day that draws a grip.
  *
  * @packageDocumentation
  */
@@ -32,9 +37,10 @@ import {
 import { variant, type SortedMap, type option } from "@elaraai/east";
 import { SliceEditPopover, useDragEventChip, useDropCell, useTrackedEvaluation, type Formatters } from "@elaraai/east-ui-components";
 import {
-    Chooser, LoadingFailedLine, PlaceholderShape, VirtualRows, formatDatePattern, useRowsTop, type ChooserSection, type PlaceholderKind,
+    Chooser, LoadingFailedLine, PlaceholderShape, VirtualRows, formatDatePattern, useRefusedDrag, useRowsTop, type ChooserSection, type PlaceholderKind, type RefusedDragHandle,
 } from "@elaraai/east-ui-components/internal";
 import type { PeriodRead } from "../shared/loading.js";
+import { SourceTag } from "../shared/source-tag.js";
 import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { useRowAnchor, type RowAnchor, type RowNarrowing } from "../shared/schedule/row-anchor.js";
@@ -230,6 +236,9 @@ export function AllocationTable(props: TableProps) {
     const columns = useTrackedEvaluation(readColumns);
     const cells = columns.result.ok ? columns.result.value : undefined;
     const resourceLines = useMemo(() => new Map(value.resources.map(r => [r.key, words.line(day, r, props.loads.get(r.key)!, unit, lower(nouns.reserved))] as const)), [value.resources, props.loads, day, unit, words, nouns.reserved]);
+    // Whether a bin of the day is one a drag takes: its chip draws a grip, and one that draws none keeps its room.
+    const { commands } = props;
+    const grips = useMemo(() => drag.enabled && rows.some(row => row.kind === "bin" && row.bin !== undefined && commands.binLocked(row.bin) === undefined), [drag.enabled, rows, commands]);
     const [open, setOpen] = useState<Open>();
     // Another day, or the drafts' row gone: its Chooser closes.
     useEffect(() => { if (open !== undefined && !rows.some(r => r.key === open.row)) setOpen(undefined); }, [rows, open]);
@@ -290,7 +299,7 @@ export function AllocationTable(props: TableProps) {
                     </GroupHeading>;
                 }
                 if (line.kind === "unread") return <UnreadRow styles={styles} band={line.band} index={index} lines={lines} read={read} shown={shown.length} />;
-                return <Row props={props} row={line.row} columns={cells?.get(line.row.bin ?? "")} shown={shown.length} lines={resourceLines}
+                return <Row props={props} row={line.row} columns={cells?.get(line.row.bin ?? "")} shown={shown.length} lines={resourceLines} grips={grips}
                     open={open?.row === line.row.key ? openKey(open.side, open.part) : undefined} setOpen={setOpen} words={choiceWords} />;
             }} />}
     </Box>;
@@ -312,6 +321,8 @@ function selects(selection: Selection | undefined, row: TableRow, plan: Day, hig
 interface RowProps {
     props: TableProps; row: TableRow; columns: readonly { text: string; warn: boolean }[] | undefined; shown: number;
     lines: ReadonlyMap<string, ResourceLine>;
+    /** Whether an arrival's chip of the day draws a grip: one that draws none keeps its room then. */
+    grips: boolean;
     /** The row's open Chooser, by its key (`openKey`). */
     open: string | undefined;
     setOpen: (open: Open | undefined) => void; words: ChoiceWords;
@@ -324,6 +335,9 @@ interface RowProps {
  * pick — a click books it there.
  */
 interface Say { state: "fits" | "refused" | "pick"; drop: string; reason: string | undefined; pick: string | undefined }
+
+/** A chip's row: what a drag of a locked bin's is refused at. */
+const rowOf = (chip: Element): Element | null => chip.closest("[data-allocation-row]");
 
 /** A verdict as a cell says it; nothing while the fit's answer is on its way, or where nothing drops. */
 function sayOf(verdict: { allowed: boolean; pending: boolean; caption: string; reason?: string | undefined }, drop: string, pick: string | undefined): Say | undefined {
@@ -348,6 +362,8 @@ function Row(args: RowProps) {
     const rowLock = row.bin === undefined ? undefined : props.commands.binLocked(row.bin);
     const chipAt = useMemo(() => drag.enabled && row.kind === "bin" && row.bin !== undefined && rowLock === undefined ? gripCoord(drag.surface, { kind: "body", bin: row.bin }) : null, [drag.enabled, drag.surface, row.kind, row.bin, rowLock]);
     const chip = useDragEventChip(chipAt, ghost, false, label);
+    // Where nothing but its lock stops a drag, a drag of the chip says so at the row.
+    const refused = useRefusedDrag(drag.enabled && row.kind === "bin" ? rowLock : undefined, rowOf);
     // A free row's arrival cell takes a bin to its slot; a reserved row's, a bin into the reservation (A37, A38): each the board's one drop target (§10).
     const takes = row.kind !== "bin";
     const arrival = dropTarget(drag, { kind: "lane", lane: row.lane, at: row.slotAt, card: row.kind === "reserved" ? row.bin : undefined, table: true });
@@ -366,7 +382,7 @@ function Row(args: RowProps) {
         : sayOf(resourceVerdict, row.kind === "free" ? "drop to reserve" : "drop to link", undefined);
     // What a run of the optimiser did to the row's bin (#1409, R7, R17), while it is still the run's draft.
     const op = row.bin === undefined ? undefined : props.optimised?.ops.get(row.bin);
-    return <RowBody {...args} bin={bin} code={code} chip={chip} arrivalDrop={arrivalDrop} resourceDrop={resourceDrop} op={op}
+    return <RowBody {...args} bin={bin} code={code} chip={chip} refused={refused} arrivalDrop={arrivalDrop} resourceDrop={resourceDrop} op={op}
         arrivalState={arrivalSay?.state} arrivalWords={arrivalSay?.drop} arrivalReason={arrivalSay?.reason} arrivalPick={arrivalSay?.pick}
         resourceState={resourceSay?.state} resourceWords={resourceSay?.drop} resourceReason={resourceSay?.reason} />;
 }
@@ -379,9 +395,9 @@ function libraryCode(props: TableProps, grip: Extract<Grip, { kind: "arrival" | 
 }
 
 /** A row's body: its cells, from the drafts, the loads and the app's columns. */
-const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open, setOpen, words, bin, code, chip, arrivalDrop, resourceDrop, op: marked,
+const RowBody = memo(function RowBody({ props, row, columns, shown, lines, grips, open, setOpen, words, bin, code, chip, refused, arrivalDrop, resourceDrop, op: marked,
     arrivalState, arrivalWords, arrivalReason, arrivalPick, resourceState, resourceWords, resourceReason }: RowProps & {
-    bin: Bin | undefined; code: string | undefined; chip: ReturnType<typeof useDragEventChip>;
+    bin: Bin | undefined; code: string | undefined; chip: ReturnType<typeof useDragEventChip>; refused: RefusedDragHandle | undefined;
     arrivalDrop: (el: HTMLElement | null) => void; resourceDrop: (el: HTMLElement | null) => void;
     /** What a run of the optimiser did to the row's bin (#1409): its mark on the row's chip, and its provenance on hover. */
     op: AllocationBinOp | undefined;
@@ -392,6 +408,10 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
     const { styles, context, plan, held, commands, drag } = props;
     const rowLock = row.bin === undefined ? undefined : commands.binLocked(row.bin);
     const editable = props.editable && rowLock === undefined;
+    // The source its bin came from, if a load wrote it, at the end of its arrival's cell (east-workspace#2079).
+    const origin = row.bin === undefined ? undefined : commands.binOrigin(row.bin), says = row.bin === undefined ? undefined : commands.binSays(row.bin);
+    const source = origin === undefined ? undefined
+        : <Box as="span" css={styles.tableSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="item" /></Box>;
     const board = allocationWords();
     const nouns = useNouns();
     const unit = context.unit;
@@ -467,7 +487,7 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
     const remainderTrigger = (isOpen: boolean) => <chakra.button type="button" css={styles.tablePlaceholder} data-allocation-placeholder="remainder" data-open={isOpen ? "" : undefined}
         title={remainderWords} aria-label={remainderWords} aria-haspopup="listbox" onPointerDown={event => event.stopPropagation()}>{remainderInside}</chakra.button>;
     return <Box ref={given} css={styles.tableRow} role="row" tabIndex={row.bin !== undefined ? -1 : undefined} data-allocation-row={row.key} data-kind={row.kind}
-        data-locked={rowLock !== undefined ? "" : undefined}
+        data-locked={says !== undefined ? "" : undefined}
         data-columns={shown === 0 ? "none" : undefined} data-selected={selectedAs !== undefined ? "" : undefined} data-draft={draft ? "" : undefined}
         data-conflict={row.bin !== undefined && props.conflicted?.(row.bin) === true ? "" : undefined}
         data-bounds={row.bin !== undefined && props.bounded?.(row.bin) === true ? "" : undefined} onClick={select}>
@@ -477,9 +497,10 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
             <Box css={styles.tableCell} data-allocation-cell-side="arrival">
                 <Box {...chip} css={styles.tableChip} data-scope="allocation" data-allocation-chip="arrival" data-draft={draft ? "" : undefined} data-draggable={chip !== undefined ? "" : undefined}
                     data-op={op?.op} data-fill={op === undefined ? undefined : "own"}
-                    title={`${op === undefined ? "" : `${op.provenance} · `}${code}${meta?.type === "some" ? ` · ${meta.value}` : ""} · ${board.quantity(bin.quantity, unit)} · drag onto an empty row to move it`}
-                    onPointerDown={event => { if (row.bin !== undefined) drag.arm({ kind: "body", bin: row.bin }); chip?.onPointerDown?.(event); }}>
-                    {chip !== undefined && <Box as="span" css={styles.tableChipIcon} data-icon-role="grip"><FontAwesomeIcon icon={faGripVertical} /></Box>}
+                    title={`${op === undefined ? "" : `${op.provenance} · `}${code}${meta?.type === "some" ? ` · ${meta.value}` : ""} · ${board.quantity(bin.quantity, unit)} · ${says ?? "drag onto an empty row to move it"}`}
+                    onPointerDown={event => { if (row.bin !== undefined) drag.arm({ kind: "body", bin: row.bin }); chip?.onPointerDown?.(event); refused?.onPointerDown(event); }}>
+                    {chip !== undefined ? <Box as="span" css={styles.tableChipIcon} data-icon-role="grip"><FontAwesomeIcon icon={faGripVertical} /></Box>
+                        : grips && <Box as="span" css={styles.tableChipIcon} data-icon-role="grip-room" aria-hidden="true" />}
                     <Box as="span" css={styles.tableChipCode}>{code}</Box>
                     {meta?.type === "some" && <Box as="span" css={styles.tableChipMeta}>{meta.value}</Box>}
                     {chooser("arrival", chevron(arrivalLabel))}
@@ -489,6 +510,7 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
                         onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (row.bin !== undefined) commands.remove(row.bin); }}>
                         <FontAwesomeIcon icon={faXmark} />
                     </chakra.button>}
+                    {source}
                 </Box>
             </Box>
             <Box as="span" css={styles.tableUnits}>{board.quantity(bin.quantity, unit)}</Box>
@@ -497,7 +519,7 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
             {/* With an arrival picked, a cell that takes it books it there on a click (A11); its Chooser waits. */}
             {arrivalSay?.state === "pick" && editable
                 ? <Placeholder props={props} side="arrival" reserved={row.kind === "reserved"} open={false} button say={arrivalSay} onBook={() => props.book(arrivalTarget(row))} />
-                : chooser("arrival", placeholder("arrival")) ?? <Placeholder props={props} side="arrival" reserved={row.kind === "reserved"} open={false} button={false} say={arrivalSay} />}
+                : chooser("arrival", placeholder("arrival")) ?? <Placeholder props={props} side="arrival" reserved={row.kind === "reserved"} open={false} button={false} say={arrivalSay} source={source} />}
         </Box>}
         {split && row.bin !== undefined ? <Box ref={resourceDrop} css={[styles.tableCell, styles.tableResourceSpan, styles.tableParts]} data-allocation-cell-side="resource"
             data-allocation-parts="">
@@ -539,12 +561,14 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, open,
  * resource`, in the board's nouns; editable, it is its cell's Chooser's
  * button, the chevron at its end. During a drag it says what a drop does.
  */
-function Placeholder({ props, side, reserved, open, button, say, onBook, ...trigger }: {
+function Placeholder({ props, side, reserved, open, button, say, onBook, source, ...trigger }: {
     props: TableProps; side: "arrival" | "resource"; reserved: boolean; open: boolean; button: boolean;
     /** What it says during a drag or a pick (A45). */
     say?: Say | undefined;
     /** With an arrival picked, its click books it here (A11). */
     onBook?: (() => void) | undefined;
+    /** The source a loaded reservation came from, at its end (east-workspace#2079). */
+    source?: ReactElement | undefined;
 }) {
     const { styles } = props;
     const nouns = useNouns();
@@ -561,6 +585,7 @@ function Placeholder({ props, side, reserved, open, button, say, onBook, ...trig
         {say?.reason !== undefined && <Box as="span" css={styles.tablePlaceholderText} data-say="reason">{say.reason}</Box>}
         {say?.pick !== undefined && <Box as="span" css={styles.tablePlaceholderText} data-say="pick">{say.pick}</Box>}
         {button && onBook === undefined && <Box as="span" css={styles.tableChipIcon} data-icon-role="chevron"><FontAwesomeIcon icon={open ? faChevronUp : faChevronDown} /></Box>}
+        {source}
     </>;
     if (onBook !== undefined) {
         return <chakra.button type="button" css={styles.tablePlaceholder} data-allocation-placeholder={side} data-verdict={say?.state} title={title} aria-label={title}

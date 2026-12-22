@@ -1370,7 +1370,7 @@ Each wire changed under this rule, with the kind it is.
   entries, one answer each, which the builders' shared recorder asks of the
   row a gesture finds. A locked event is not moved, resized, changed or
   removed in any builder, and an optimiser's answer that changes it is
-  refused; a Plan also draws it with a lock. Nothing is stored of it: the rule
+  refused; a Plan also says why on hover. Nothing is stored of it: the rule
   is the application's, over its own rows. A UI value encoded under either type does not decode under the
   other: packages are re-exported, and the dataflow computes each UI task's
   output again under the new type. A UI task's output is not stored state, so
@@ -2766,3 +2766,14 @@ Each wire changed under this rule, with the kind it is.
   it was a load's id, and a request that gives a load's id as `before` is
   refused as a bad request. Servers and clients upgrade together. An earlier
   release refuses a repository that has had the step, naming this release.
+- **e3-ui's `Record.bind` tags a composite record's load sources (#2079)** —
+  package-borne, and no type changes. A binding that gives tags calls a new UI
+  platform function, `record_bind_tagged`: `record_bind`'s two arguments, then
+  the tags (`RecordSourceTagsType`), a `label` or an `icon` by source. One that
+  gives none calls `record_bind` as it did. The tags are no third argument of
+  `record_bind`, for a program is held to the arguments its platform functions
+  take, so every UI exported before them would be refused. A UI exported by an
+  earlier SDK binds as it was, each load source drawn by its own name, and is
+  exported again only to give tags; one that gives them needs this release's
+  renderer. A tag is in no builder's payload and in nothing stored, so no
+  repository upgrade step ships with it.

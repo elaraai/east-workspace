@@ -8,7 +8,9 @@
  * container's band: caret + mono uppercase name + meta counts in the gutter;
  * collapsed with a `summary`, the plot renders the factory-computed heat
  * strip (delegating the cell painting to {@link HeatCells}); expanded (or
- * summary-less) the plot stays a plain band.
+ * summary-less) the plot stays a plain band. A band drawn from an entry a load
+ * wrote names its source after its caption and its meta (`element-source.tsx`,
+ * east-workspace#2079).
  *
  * A band with no `summary` of its own, over rows read a page at a time,
  * counts the events landing beneath it instead (#1716, `root/band-counts.ts`),
@@ -38,6 +40,7 @@ import { timeInstant } from "../instant.js";
 import type { PlanScale } from "../scale.js";
 import { usePlanBandCounts, type PlanBandCounts } from "../root/band-counts.js";
 import { HeatCells, heatLevel } from "./HeatRow.js";
+import { PlanSourceTag, usePlanRowOrigin } from "./element-source.js";
 import { GridSeparators, INDENT_PX } from "./RowShell.js";
 import { PlanPartBoundary } from "./PartBoundary.js";
 import { RowDiagnostic } from "./RowDiagnostic.js";
@@ -231,6 +234,8 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
     // The events beneath it, counted where it declares no summary of its own (#1716), open or collapsed — those read at the
     // period its columns take.
     const { drawn, fresh } = useGroupBandCounts(row.key, kind.summary.type === "none" && diagnostic === undefined);
+    const origin = usePlanRowOrigin(row);
+    const metaCell = meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>;
 
     return (
         <div
@@ -257,9 +262,9 @@ export function GroupRow({ row, kind, styles, gridTemplate, height, depth, colla
                 <span className={slot(styles.caret)} data-collapsed={collapsed ? "" : undefined}>
                     <FontAwesomeIcon icon={faCaretDown} />
                 </span>
-                <span data-plan-gutter="title">
+                <span data-plan-gutter="title" data-from={origin !== undefined ? "" : undefined}>
                     <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{row.gutter.label}</span>
-                    {meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>}
+                    {origin === undefined ? metaCell : <span className={slot(styles.gutterFrom)}>{metaCell}<PlanSourceTag origin={origin} styles={styles} /></span>}
                 </span>
                 <span className={slot(styles.gutterSlot)} data-plan-gutter="slot">
                     <PlanStatusIcon tone={statusTone} styles={styles} />
