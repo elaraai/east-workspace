@@ -213,7 +213,10 @@ export function newerBuiltins(sourceFile, program) {
 export default {
     meta: {
         type: "problem",
-        docs: { description: "Name no built-in newer than ES2023 in code a browser runs: an iPhone before iOS 18.4 has few of them (docs/conventions/BROWSER_FLOOR.md)." },
+        docs: {
+            description: "Name no built-in newer than ES2023 in code a browser runs: an iPhone before iOS 18.4 has few of them (docs/conventions/BROWSER_FLOOR.md).",
+            requiresTypeChecking: true,
+        },
         schema: [],
         messages: {
             builtin: "`{{name}}` is a built-in of {{edition}}, which the oldest browser this code runs on has none of (ES2023: an iPhone's back to iOS 16.4). Do without it, or read it through a property this code types as optional — `(globalThis as { X?: … }).X` — and handle its absence. See docs/conventions/BROWSER_FLOOR.md.",

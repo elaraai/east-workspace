@@ -1,13 +1,21 @@
-import { readHookInput, writeHookOutput } from "../lib/hook-io.js";
+import { forgetDesignGate } from "../lib/design-gate.js";
+import { readHookInput, readerOf, writeHookOutput } from "../lib/hook-io.js";
 import { getEastProjectInfo } from "../lib/east-project.js";
 import { warmDaemon } from "../lib/diagnostics-client.js";
-import { eastRulesContextFor } from "../lib/east-rules-context.js";
+import { SECOND_SHEET, eastRulesSheets } from "../lib/east-rules-context.js";
 
 async function main() {
   const event = await readHookInput();
   const cwd = event.cwd || process.cwd();
-
   const { isEast, skills, languages } = await getEastProjectInfo(cwd);
+  const [sheet, second] = eastRulesSheets(languages);
+  if (process.argv[2] === SECOND_SHEET) {
+    if (isEast && second !== undefined) writeHookOutput("SessionStart", second);
+    return;
+  }
+
+  // A compacted or cleared conversation has lost what it was told once.
+  if (event.source === "compact" || event.source === "clear") forgetDesignGate(readerOf(event));
   if (!isEast) process.exit(0);
 
   // Start the diagnostics daemon early so the first edit isn't cold.
@@ -28,8 +36,9 @@ async function main() {
     "",
     "Preemptive diagnostics:",
     "- After you read or edit an East file, the plugin injects an `<east-code-review>` block listing TypeScript errors and East-specific idiom issues. Treat it as authoritative and fix what it flags — it's preemptive, so resolving it now avoids build-and-retry loops later. The rules it enforces are summarised below; write to them up front.",
+    "- After you write a file in a project that has eslint set up, an `<east-lint-review>` block lists what that project's own lint says of it. Fix those too, before you go on.",
     "",
-    eastRulesContextFor(languages),
+    sheet,
   ].join("\n");
 
   writeHookOutput("SessionStart", context);

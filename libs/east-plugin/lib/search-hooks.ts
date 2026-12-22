@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PYTHON_EAST_IMPORT } from "@elaraai/east-diagnostics";
 import { readHookInput, writeHookDecision, writeHookOutput, type HookInput } from "./hook-io.js";
 import { getEastProjectInfo } from "./east-project.js";
 import { SEARCH_TOOLS, searchedInTranscript } from "./transcript.js";
-import { GATE_TEXT, READ_TEXT, isExampleCorpusRead } from "./search-guidance.js";
+import { GATE_TEXT, READ_TEXT, REMINDED, isExampleCorpusRead } from "./search-guidance.js";
 
 // The search-first hooks (#654), Claude Code's: the gate a write of corpus
 // code meets when no example search is on record, and the reminder a read of
@@ -28,8 +28,8 @@ export interface SearchGateOptions {
   gateText: string;
   /** Whether a file's code is the corpus's: it imports the corpus's packages. */
   isCorpusCode(code: string, python: boolean): boolean;
-  /** Whether the project at `cwd` is one the gate applies in; every project when absent. */
-  isProject?(cwd: string, python: boolean): Promise<boolean>;
+  /** Whether the project a directory is in is one the gate applies in; every project when absent. It is asked of the file's own directory: a session is often started above the project, at a workspace's root. */
+  isProject?(dir: string, python: boolean): Promise<boolean>;
   /** The prefix of the per-session marker in the temporary directory that remembers a search seen. */
   markerPrefix: string;
   /** The environment variable that makes the gate refuse the write when it is `deny`. */
@@ -41,7 +41,7 @@ export const EAST_SEARCH_GATE: SearchGateOptions = {
   searchTools: SEARCH_TOOLS,
   gateText: GATE_TEXT,
   isCorpusCode: (code, python) => (python ? PYTHON_EAST_IMPORT : /@elaraai\/east/).test(code),
-  isProject: async (cwd, python) => python || (await getEastProjectInfo(cwd)).isEast,
+  isProject: async (dir, python) => python || (await getEastProjectInfo(dir)).isEast,
   markerPrefix: "east-search-seen",
   requireSearchEnv: "EAST_REQUIRE_SEARCH",
 };
@@ -58,9 +58,8 @@ export const EAST_SEARCH_GATE: SearchGateOptions = {
  * @returns The reply, or null when the write passes
  */
 export async function preWriteGate(event: HookInput, options: SearchGateOptions): Promise<SearchHookReply | null> {
-  const cwd = event.cwd || process.cwd();
-  const filePath = event.tool_input?.file_path;
-  if (!filePath) return null;
+  if (!event.tool_input?.file_path) return null;
+  const filePath = resolve(event.cwd || process.cwd(), event.tool_input.file_path);
 
   const python = filePath.endsWith(".py");
   if (!python && !filePath.endsWith(".ts") && !filePath.endsWith(".tsx") && !filePath.endsWith(".js")) return null;
@@ -78,7 +77,7 @@ export async function preWriteGate(event: HookInput, options: SearchGateOptions)
     }
   }
   if (!options.isCorpusCode(code, python)) return null;
-  if (options.isProject !== undefined && !(await options.isProject(cwd, python))) return null;
+  if (options.isProject !== undefined && !(await options.isProject(dirname(filePath), python))) return null;
 
   const marker = join(tmpdir(), `${options.markerPrefix}-${event.session_id}`);
   if (existsSync(marker)) return null;
@@ -91,7 +90,9 @@ export async function preWriteGate(event: HookInput, options: SearchGateOptions)
     return null;
   }
 
-  return { decision: process.env[options.requireSearchEnv] === "deny" ? "deny" : "context", text: options.gateText };
+  return process.env[options.requireSearchEnv] === "deny"
+    ? { decision: "deny", text: options.gateText }
+    : { decision: "context", text: `${options.gateText}\n${REMINDED}` };
 }
 
 /** The read reminder's configuration. */

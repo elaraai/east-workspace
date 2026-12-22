@@ -159,7 +159,7 @@ A near match is extended, not copied. A new capability goes in the lib that owns
 4. Grep every sibling for the same thing hand-rolled, and move each copy onto the layer in the same change.
 5. Say in the pull request what is shared, what runs on it, and what you searched.
 
-**Anything drawn goes through the design gate first.** Before designing, mocking or writing any UI in `libs/east-ui` (a mock, a renderer, a recipe, a slot), work through `docs/conventions/EAST_UI_DESIGN_GATE.md`, in order: look the thing up in the design system (`libs/east-ui/app_design_system/`: its README, `component-rules.md`, the card of each part); write a mock in the design system's own styles; find the part that already draws it in that page's **renderer reuse map**; read one sibling that already does the same thing, in full. The usual failure is not a wrong token: it is a second popover, form or banner built beside the shared one. There are no dialogs and no command palette.
+**Anything drawn goes through the design gate first.** Before designing, mocking or writing any UI in `libs/east-ui` (a mock, a renderer, a recipe, a slot), work through `docs/conventions/EAST_UI_DESIGN_GATE.md`, in order: look the thing up in the design system (`libs/east-ui/app_design_system/`: its README, `component-rules.md`, the card of each part); write a mock in the design system's own styles; find the part that already draws it in that page's **renderer reuse map**; read one sibling that already does the same thing, in full. The usual failure is not a wrong token: it is a second popover, form or banner built beside the shared one. There are no dialogs and no command palette. The plugin shows you the steps and the map with the first UI file you open, and refuses once a UI file written before that: make the lookups then, not after.
 
 ## 3. Tooling: both language servers, before and after every edit
 
@@ -173,10 +173,10 @@ Most of this monorepo is East code, or code that handles East values: an e3 reco
 | Needs | `make install`, and `make build` (it resolves `@elaraai/east` through `dist/`) | `libs/east-py/.venv`, which `make install` makes |
 | Its rules, listed | `libs/eslint-plugin-east/README.md` | `uv run east-py lint --list-rules` |
 
-Neither reviews `node_modules`, `dist`, `build` or `.venv`.
+Neither reviews `node_modules`, `dist`, `build` or `.venv`. Claude Code, Codex and Antigravity all show their findings. Codex shows none until you have trusted the plugin's hooks in `/hooks`.
 
 1. **Before the first edit**, call `mcp__plugin_east_east__east_status` with the directory of the package you will edit. It must report the TypeScript diagnostics ready (typescript resolvable, a tsconfig found, `@elaraai/east` resolvable and built) and, for a python package, `east-py lsp ok`. "`east-py` did not answer" means python files get **no review at all**: run `make install`. Fix what it names before editing.
-2. **After every edit**, read what comes back: the server's diagnostics for the file you edited, and an `<east-code-review>` block for a file you read or wrote through the shell. Fix each finding before the next edit. They arrive in e3, east-ui, east-node, east-py and every lib's examples alike.
+2. **After every edit**, read what comes back, and fix each finding before the next edit. East's review of the file arrives as the server's diagnostics or an `<east-code-review>` block, in e3, east-ui, east-node, east-py and every lib's examples alike. What the package's own `eslint.config.js` says of the file arrives as an `<east-lint-review>` block, in every lib: a dialog, a popover built by hand, a style on an element, a missing header. It leaves out the rules that read types, so `make lint` is still the word on a file.
 3. **Before committing**, call `mcp__plugin_east_east__east_lsp_diagnostics` on each changed `.ts`, `.tsx` and `.py` file. An empty list is clean only while `east_status` reports ready: no publication means unavailable or pending, never a pass.
 4. **Never silence a finding**: no `disabled` entry, no `eslint-disable`, no cast or `any` that makes it go away. Fix the code. Where a rule is wrong, say so in the pull request.
 

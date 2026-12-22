@@ -25,6 +25,15 @@ export interface InlineStyle {
 export function inlineStyles(sourceFile: ts.SourceFile, checker: ts.TypeChecker): InlineStyle[];
 
 /**
+ * The places a source file shows an element styled where it is written, with no types to go by: some of what
+ * `inlineStyles` finds, and nothing else.
+ *
+ * @param sourceFile - The file, parsed with its parents set
+ * @returns Each place, as `inlineStyles` gives it
+ */
+export function inlineStylesShown(sourceFile: ts.SourceFile): InlineStyle[];
+
+/**
  * The rule `east-ui/recipe-styles`, its messages and its options' schema as it declares them. A file's ceiling is
  * found and judged by East's `libs/east/eslint/ceilings.js`, whose spec is East's `test/lint/any-ceiling.spec.ts`.
  */

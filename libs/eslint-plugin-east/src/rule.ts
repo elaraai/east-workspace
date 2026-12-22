@@ -9,7 +9,12 @@ import { runEastRules, type EastRulesOptions, type EastTextChange } from "@elara
 export type Options = [EastRulesOptions];
 export type MessageIds = "east" | "eastFix";
 
-const createRule = ESLintUtils.RuleCreator(
+/** What the rule's docs say beyond a description: that it reads types, in typescript-eslint's own key for it, so a run without a program knows to leave it out. */
+interface RuleDocs {
+  requiresTypeChecking: boolean;
+}
+
+const createRule = ESLintUtils.RuleCreator<RuleDocs>(
   (name) => `https://github.com/elaraai/east/tree/main/libs/eslint-plugin-east#${name}`,
 );
 
@@ -48,6 +53,7 @@ export const eastRules = createRule<Options, MessageIds>({
     docs: {
       description:
         "East-specific idiom diagnostics: prefer some()/none, no redundant casts, no unexecuted East expressions, etc.",
+      requiresTypeChecking: true,
     },
     messages: { east: "{{message}}", eastFix: "{{description}}" },
     schema: [

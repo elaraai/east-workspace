@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, cpSync, rmSync, readdirSync, lstatSync, readFileSync, chmodSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdtempSync, writeFileSync, mkdirSync, cpSync, rmSync, readdirSync, lstatSync, readFileSync, chmodSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { patchFiles, shellReadPaths } from '../lib/codex-tools.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -50,6 +51,35 @@ test('Codex patch and shell-read hooks diagnose TypeScript instead of relying on
   assert.match(patch, /no-redundant-east-cast/);
   const read = hook({ ...base, session_id: `read-${Date.now()}`, tool_name: 'Bash', tool_input: { command: `cat ${fixture}` } });
   assert.match(read, /no-unexecuted-east-expression/);
+});
+
+test('the design gate: a patch of a UI file written cold is refused once, a first read shows it, and the lint of a file patched follows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'east-codex-design-'));
+  const write = (path: string, text: string): string => {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), text);
+    return join(dir, path);
+  };
+  try {
+    write('docs/conventions/EAST_UI_DESIGN_GATE.md', '# Gate\n\n<!-- design-gate-files: src/**/*.tsx -->\n\n### 1. Look it up\n\nRead the cards.\n');
+    write('package.json', JSON.stringify({ dependencies: { '@elaraai/east': '*' } }));
+    write('eslint.config.mjs', 'export default [{ files: ["**/*.tsx"], rules: { "no-alert": "error" } }];\n');
+    mkdirSync(join(dir, 'node_modules'));
+    symlinkSync(dirname(createRequire(resolve(root, '../../package.json')).resolve('eslint/package.json')), join(dir, 'node_modules/eslint'), 'junction');
+    const view = write('src/View.tsx', 'alert(1);\n');
+    const patch = { cwd: dir, tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Update File: ${view}\n@@\n alert(1);\n*** End Patch` } };
+
+    const cold = { ...patch, session_id: `${dir}-a`, hook_event_name: 'PreToolUse' };
+    assert.match(hook(cold), /permissionDecision":"deny[\s\S]*Read the cards/);
+    assert.equal(hook(cold), '');
+    assert.match(hook({ ...patch, session_id: `${dir}-a`, hook_event_name: 'PostToolUse' }), /east-lint-review[\s\S]*1:1 \(no-alert\)/);
+
+    const reading = { cwd: dir, session_id: `${dir}-b`, hook_event_name: 'PostToolUse', tool_name: 'exec_command', tool_input: { cmd: 'cat src/View.tsx' } };
+    const shown = hook(reading);
+    assert.match(shown, /Read the cards/);
+    assert.doesNotMatch(shown, /east-lint-review/, 'a file read is not linted');
+    assert.equal(hook({ ...cold, session_id: `${dir}-b` }), '');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('file reads and grep/glob preserve the shared example-search guidance', () => {
