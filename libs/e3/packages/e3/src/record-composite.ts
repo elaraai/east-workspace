@@ -38,6 +38,7 @@ import {
   type EastType,
   type ExprType,
   type FunctionExpr as EastFunctionExpr,
+  type SetType,
   type SubtypeExprOrValue,
   type ValueTypeOf,
 } from '@elaraai/east';
@@ -73,6 +74,8 @@ import type {
 } from './record-builders.js';
 import { buildParts, checkDeclaration, type RecordBeingBuilt } from './record-parts.js';
 import { LOAD_PURITY, checkPure, sameEastType, signatureOf } from './record-guards.js';
+import { heldKeys, pieceFns, type HeldKey, type PieceFns } from './record-load-piece.js';
+import { cutTypes } from './partition-cut.js';
 import { DEFAULT_RECORD_RUNNER, runnerToVariant, type FunctionRunner } from './runner.js';
 
 const compareString = compareFor(StringType);
@@ -126,7 +129,17 @@ export type SourceLoadDiffFn<K extends EastType, Delivery extends EastType, Row 
 
 /** Options for `source.load` and `source.loadDiff`. */
 export interface SourceLoadOptions extends PartRunner {
-  /** Optional Stage 1 partition grouping fields (for Dict/Set deliveries). */
+  /**
+   * Runs a load a piece at a time once it is large. `by` names leading key
+   * fields, as `e3.partition`'s does, whose rows are kept in one piece; with
+   * none, each key is on its own.
+   *
+   * A `source.load` is cut together with the rows its source holds, so the
+   * delivery is a Set or a Dict cut by the types the source's key is. Its body
+   * reaches the keys of the rows it is given, and of their groups: a `get`, a
+   * `has`, a `set` or a `delete` of a key before the first of them or after the
+   * last fails the load, whole or in pieces.
+   */
   readonly partition?: { readonly by?: readonly string[] };
 }
 
@@ -403,16 +416,20 @@ function validateLoadOptions(
       }
     } else {
       const delKey = (deliveryType as EastType & { readonly key: EastType }).key;
-      for (const field of by) {
-        const delFieldType = keyFieldAt(where, 'delivery key', delKey, field);
-        if (mode === 'patch') {
-          const srcFieldType = keyFieldAt(where, 'source key', keyType, field);
-          if (!sameEastType(delFieldType, srcFieldType)) {
-            throw new Error(
-              `${where}: partition.by '${field}' type ${printType(delFieldType)} on delivery key does not match ${printType(srcFieldType)} on source key`,
-            );
-          }
+      if (mode === 'patch') {
+        // The delivery and the source are cut at the same keys, so what each is cut by is of one type.
+        const delivered = cutTypes(`${where}: the delivery`, delKey, by);
+        const held = cutTypes(`${where}: the source`, keyType, by);
+        if (delivered.some((type, i) => !sameEastType(type, held[i]!))) {
+          const print = (types: readonly EastType[]): string => types.map((type) => printType(type)).join(', ');
+          throw new Error(
+            `${where}: \`partition\` cuts the delivery and the source at the same keys, and they have no common key — ` +
+            `the delivery is cut by (${print(delivered)}) and the source by (${print(held)}): key the delivery as the source is, ` +
+            'name leading fields of the same types in both keys in `partition.by`, or leave `partition` out',
+          );
         }
+      } else {
+        for (const field of by) keyFieldAt(where, 'delivery key', delKey, field);
       }
     }
     partition = { by: [...by] };
@@ -440,18 +457,23 @@ function sourceExtractKeyFn(
   });
 }
 
-/** Builds the lazy {@link SourceReadHandle} capability passed into a `source.load` callback. */
-// eslint-disable-next-line east/east-rules -- authoring-time capability handle (cf. index-read.ts)
-function makeSourceReadHandle<K extends EastType>(
+/**
+ * Builds the lazy {@link SourceReadHandle} and the {@link SourceLoadEmit} passed
+ * into a `source.load` callback, each key they take held by `held`: to a
+ * partitioned load's piece, and as it is with no partition.
+ */
+function makeSourceHandles<K extends EastType>(
   oldSource: ExprType<DictType<EastType, EastType>>,
+  rawEmit: ExprType<ReturnType<typeof sourceLoadEmitType>>,
   compositeKeyType: VariantType<Record<string, EastType>>,
   name: string,
   keyType: K,
-): SourceReadHandle<K, EastType> {
+  held: HeldKey<K>,
+): { readonly current: SourceReadHandle<K, EastType>; readonly emit: SourceLoadEmit<K, EastType> } {
   const extractKey = sourceExtractKeyFn(compositeKeyType, name, keyType);
-  return {
-    get: (id) => oldSource.tryGet(East.value(variant(name, id) as never, compositeKeyType)),
-    has: (id) => oldSource.has(East.value(variant(name, id) as never, compositeKeyType)),
+  const current: SourceReadHandle<K, EastType> = {
+    get: (id) => oldSource.tryGet(East.value(variant(name, held('current.get', id)) as never, compositeKeyType)),
+    has: (id) => oldSource.has(East.value(variant(name, held('current.has', id)) as never, compositeKeyType)),
     each: <Ret>(block: BlockBuilder<Ret>, body: ($: BlockBuilder<Ret>, row: ExprType<EastType>, id: ExprType<K>) => void) => {
       const extract = block.const(extractKey);
       block.for(oldSource, (b, row, compositeKey) => {
@@ -461,6 +483,13 @@ function makeSourceReadHandle<K extends EastType>(
           none: () => {},
         });
       });
+    },
+  };
+  return {
+    current,
+    emit: {
+      set: (id, row) => rawEmit.set(held('emit.set', id) as never, row as never),
+      delete: (id) => rawEmit.delete(held('emit.delete', id) as never),
     },
   };
 }
@@ -473,6 +502,7 @@ function compileSourceLoadFn<K extends EastType, D extends EastType>(
   name: string,
   keyType: K,
   loadFn: SourceLoadFn<K, D, EastType>,
+  piece: PieceFns | undefined,
 ): FunctionExpr<EastType[], NullType> {
   const oldSourceType = DictType(compositeKeyType, rowType);
   const emitType = sourceLoadEmitType(keyType, rowType);
@@ -483,11 +513,7 @@ function compileSourceLoadFn<K extends EastType, D extends EastType>(
     rawEmit: ExprType<ReturnType<typeof sourceLoadEmitType>>,
   ): void => {
     // eslint-disable-next-line east/east-rules -- constructs lazy source reader capability for author's callback
-    const current = makeSourceReadHandle(oldSource, compositeKeyType, name, keyType);
-    const emit: SourceLoadEmit<K, EastType> = {
-      set: (id, row) => rawEmit.set(id as never, row as never),
-      delete: (id) => rawEmit.delete(id as never),
-    };
+    const { current, emit } = makeSourceHandles(oldSource, rawEmit, compositeKeyType, name, keyType, heldKeys<K>($, piece, delivery, oldSource));
     // eslint-disable-next-line east/east-rules -- invokes author's source.load callback to emit East IR
     loadFn($, delivery, current, emit);
   };
@@ -556,6 +582,11 @@ const SOURCE_BUILDER: SourceBuilder<EastType> = {
             name,
             keyType,
             loadFn as SourceLoadFn<K, EastType, EastType>,
+            partition === undefined ? undefined : pieceFns({
+              where: subject, by: partition.by, source: name,
+              deliveryType: deliveryType as SetType<EastType> | DictType<EastType, EastType>,
+              rowsType: DictType(compositeKeyType, rowType),
+            }),
           );
           checkPure(`${subject} body`, compiled, LOAD_PURITY);
           return {
