@@ -19,8 +19,9 @@
  * inserts.
  *
  * A row a load wrote names its source (east-workspace#2079): its tag at the
- * end of its first cell that holds data, a line's as a row's, and after its
- * title on a group's band — the band's copy under the header among them.
+ * end of its first cell that holds data. A group a load wrote names it once,
+ * after the title on its band — the band's copy under the header among them —
+ * and its lines draw none.
  *
  * Each row and band lays its share of the grid's selection over its cells as
  * its last child (east-workspace#1915, the shared `SelectionLayer`): a range's
@@ -335,7 +336,7 @@ export interface SheetRowProps {
     first?: boolean | undefined;
     /** The real row, or `undefined` for a blank padding row. */
     row: SheetRowValue | undefined;
-    /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). */
+    /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). A line draws none. */
     sourceId: string;
     /** A line's group: its number resets within the group; membership stays in the gutter. */
     group?: LineGroup | undefined;
@@ -450,8 +451,9 @@ export const SheetRow = memo(function SheetRow(props: SheetRowProps) {
     // Why it takes no edit, said as the pointer rests on it: its cells' own words, where they have any, stand over it.
     const lockReason = rowLockReason(row);
     const lockSays = lockReason === undefined ? undefined : lockText(lockReason, m);
-    // The cell its source's tag stands in, for a row a load wrote (east-workspace#2079).
-    const tagC = lockReason === undefined ? -1 : tagColumnOf(columns);
+    // The cell its source's tag stands in, for a row a load wrote (east-workspace#2079). What a load wrote is a line's
+    // group, whose band, always drawn over its lines, names the source for them all.
+    const tagC = lockReason === undefined || group !== undefined ? -1 : tagColumnOf(columns);
     return (
         <div
             ref={rowRef}

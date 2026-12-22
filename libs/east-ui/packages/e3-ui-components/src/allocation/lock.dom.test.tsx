@@ -10,7 +10,8 @@
  * each saying why. In every layout it names the source it came from, and a
  * drag and a Delete of it are refused at the bin (east-workspace#2079); one
  * only the app's rule locks has no tag; and a read-only board names the source
- * still, and refuses nothing.
+ * still, and refuses nothing. In the Table its code starts where one's own does:
+ * its chip keeps the room of the grip it has none of, on a board that draws one.
  */
 
 import { describe, expect, test } from "vitest";
@@ -96,6 +97,11 @@ const phoneRow = (c: HTMLElement, whose: Whose) => named(c, "data-allocation-row
 const tagOf = (el: Element) => { const tag = el.querySelector('[data-slot="sourceTag"]'); return tag === null ? undefined : [tag.textContent, tag.getAttribute("title")]; };
 /** How many times a text says a loaded bin's reason. */
 const timesSaid = (text: string | null) => (text ?? "").split(LOADED_REASON).length - 1;
+/** What a row's arrival's chip draws before its code, each part by its look, and how many icons: what the code's left edge rests on. */
+function beforeCode(el: Element) {
+    const all = [...el.querySelector('[data-allocation-chip="arrival"]')!.children], parts = all.slice(0, all.findIndex((part) => / load$/.test(part.textContent ?? "")));
+    return { looks: parts.map((part) => part.className), icons: parts.filter((part) => part.querySelector("svg") !== null).length };
+}
 /** Selects what is pressed; the click that ends a drag is swallowed until the drag's own task is over. */
 async function select(el: () => HTMLElement) {
     await settle();
@@ -156,10 +162,20 @@ describe("an Allocation's bins of a source loads write", () => {
             container: c, mark: (whose) => row(c, whose), drags: (whose) => row(c, whose).querySelector('[data-allocation-chip="arrival"]'), atRow: ["delete"],
             gestures: gesturesOn(c, (whose) => row(c, whose)),
         });
+        // Its code starts where one's own does, after the room of a grip it draws none of.
+        const before = { loaded: beforeCode(row(c, "loaded")), own: beforeCode(row(c, "own")) };
+        expect(before.loaded.looks).toEqual(before.own.looks);
+        expect([before.loaded.icons, before.own.icons]).toEqual([0, 1]);
         // Its tag stands in its chip, in the place of the chevron and the × one's own has.
         const chips = (["loaded", "own"] as const).map((whose) => row(c, whose).querySelector('[data-allocation-chip="arrival"]')!);
         expect(chips.map((chip) => [chip.querySelector('[data-slot="sourceTag"]') !== null, chip.querySelectorAll("button").length])).toEqual([[true, 0], [false, 2]]);
         expect(chips.map((chip) => chip.getAttribute("title")?.includes("drag onto"))).toEqual([false, true]);
+    });
+
+    for (const [board, options] of [["read only", { readOnly: true }], ["with every bin locked", { appLocked: true }]] as const) test(`table, ${board}: no grip is drawn, and no chip keeps its room`, async () => {
+        const { container: c } = await h.mount(boardOf("table", options), { storageKey: `allocation-lock-table-${board}` });
+        await settle();
+        expect([beforeCode(row(c, "loaded")), beforeCode(row(c, "own"))]).toEqual([{ looks: [], icons: 0 }, { looks: [], icons: 0 }]);
     });
 
     for (const [layout, card] of [["timeline", phoneBin], ["table", phoneRow]] as const) test(`${layout}, on a phone: a loaded bin's card names its source, and says why a Delete of it is refused`, async () => {

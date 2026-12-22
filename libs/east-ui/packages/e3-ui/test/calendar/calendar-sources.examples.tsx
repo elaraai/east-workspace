@@ -33,7 +33,7 @@ export const calendarSources = example({
                     <Calendar
                         id="calendarSources"
                         inspector
-                        view={{ layout: "calendar", period: "week", date: new Date("2026-10-05T00:00:00Z") }}
+                        view={{ layout: "calendar", period: "day", date: new Date("2026-10-05T00:00:00Z") }}
                         now={new Date("2026-10-05T09:00:00Z")}
                         events={{ job: Calendar.events(jobs, {
                             name: "Job", icon: "print", title: "title", start: "start", end: "end",

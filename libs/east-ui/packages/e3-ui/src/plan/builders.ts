@@ -787,7 +787,7 @@ export interface PlanRunLook {
     quantity?: PlanLookOption<PlanQuantityType>;
     /** The status — `Plan.status("Over dwell", "warning")` rings the bar in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The same-status churn counter. */
     moved?: PlanLookOption<IntegerType, number>;
@@ -844,7 +844,7 @@ export interface PlanBucketEventLook {
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
     /** The status — `Plan.status("Late", "warning")` rings the tile in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** A raw colour token (`"teal.solid"`). */
     color?: PlanLookOption<StringType>;
@@ -891,7 +891,7 @@ export interface PlanChipLook {
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** The status — `Plan.status("Short", "warning")` rings the chip in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The leading glyph. */
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
@@ -911,7 +911,7 @@ export interface PlanEventMarkLook {
     kind: SubtypeExprOrValue<PlanEventMarkKindType> | "milestone" | "exception";
     /** The status — `Plan.status("Missed", "danger")` draws the glyph in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** A glyph swap (still kind-coloured). */
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
@@ -1245,7 +1245,7 @@ export interface PlanRunInput<S extends PlanInstantInput = PlanInstantInput, E e
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Over dwell", "warning")` rings the bar in its tone (a warning's is the over-dwell ring). */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional same-status churn counter (rendered `moved ×k`, never extra bars). */
     moved?: SubtypeExprOrValue<IntegerType> | number;
@@ -1369,7 +1369,7 @@ export interface PlanBucketEventInput<A extends PlanInstantInput = PlanInstantIn
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Late", "warning")` rings the tile in its tone (it keeps its state's border style). */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional raw colour token override (`"teal.solid"`). */
     color?: SubtypeExprOrValue<StringType>;
@@ -1675,7 +1675,7 @@ export interface PlanChipInput<F extends PlanInstantInput = PlanInstantInput, T 
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Short", "warning")` rings the chip in its tone. */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional leading FA glyph (shift-type etc.). */
     icon?: PlanIconInput;
@@ -1721,7 +1721,7 @@ export interface PlanEventMarkInput<A extends PlanInstantInput = PlanInstantInpu
     kind: SubtypeExprOrValue<PlanEventMarkKindType> | "milestone" | "exception";
     /** Optional status — `Plan.status("Missed", "danger")` draws the glyph in its tone, in its kind's colour's place. */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional FA glyph swap (12px, still kind-coloured). */
     icon?: PlanIconInput;

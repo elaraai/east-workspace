@@ -5,9 +5,10 @@
 
 /**
  * Where a loaded row came from, as a Sheet's rows and a Record's draw it (east-workspace#2079): its source's tag
- * (`shared/source-tag.tsx`) at the end of the row's first cell that holds data ({@link tagColumnOf}), and after a group's
- * title on its band. It stands in a room of its own (the recipes' `tagRoom`), which the cell's words come before: they
- * keep their width until the tag is at its least, and a cell with no room for both draws its words alone.
+ * (`shared/source-tag.tsx`) at the end of the row's first cell that holds data ({@link tagColumnOf}), and for a group
+ * after the title on its band alone, never again on its lines. It stands in a room of its own (the recipes' `tagRoom`),
+ * which the cell's words come before: they keep their width until the tag is at its least, and a cell with no room for
+ * both draws its words alone.
  *
  * @packageDocumentation
  */

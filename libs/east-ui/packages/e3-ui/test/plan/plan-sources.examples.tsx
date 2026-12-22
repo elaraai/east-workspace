@@ -29,7 +29,7 @@ export const planSources = example({
             }));
             const presses = $.let(Record.bind(sourcedPresses, []));
             const axis = $.let(Plan.axis({
-                window: { min: new Date("2026-10-05T00:00:00Z"), max: new Date("2026-10-08T00:00:00Z") },
+                window: { min: new Date("2026-10-05T06:00:00Z"), max: new Date("2026-10-05T18:00:00Z") },
                 resolution: "hour", now: new Date("2026-10-05T09:00:00Z"),
             }));
             return (

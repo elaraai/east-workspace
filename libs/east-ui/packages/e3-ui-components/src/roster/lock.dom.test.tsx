@@ -10,7 +10,9 @@
  * each saying why. In every layout it names the source it came from, in the
  * place of its remove button, and a drag and a Delete of it are refused at the
  * duty (east-workspace#2079); one only the app's rule locks has no tag; and a
- * read-only Roster names the source still, and refuses nothing.
+ * read-only Roster names the source still, and refuses nothing. Its name starts
+ * where one's own does: it keeps the room of the grip it has none of, on a
+ * board that draws one.
  */
 
 import { describe, expect, test } from "vitest";
@@ -81,6 +83,14 @@ const card = (c: HTMLElement, whose: Whose) => c.querySelector<HTMLElement>(`[da
 const tagOf = (el: Element) => { const tag = el.querySelector('[data-slot="sourceTag"]'); return tag === null ? undefined : [tag.textContent, tag.getAttribute("title")]; };
 /** How many times a text says a loaded duty's reason. */
 const timesSaid = (text: string | null) => (text ?? "").split(LOADED_REASON).length - 1;
+/**
+ * What a duty draws before its name, each part by its look, and how many icons: what the name's left edge rests on, which
+ * jsdom, laying out nothing, cannot measure.
+ */
+function beforeName(el: Element) {
+    const all = [...el.children], parts = all.slice(0, all.findIndex((part) => part.hasAttribute("data-roster-assignment-name")));
+    return { looks: parts.map((part) => part.className), icons: parts.filter((part) => part.querySelector("svg") !== null).length };
+}
 
 describe("a Roster's duties of a source loads write", () => {
     for (const layout of ["shifts", "people"] as const) test(`${layout}: say they are locked and take no gesture, each saying why; one's own take every one`, async () => {
@@ -108,6 +118,10 @@ describe("a Roster's duties of a source loads write", () => {
                 },
             },
         });
+        // Its name starts where one's own does: by day after the room of a grip, which it draws none of; a tile has none.
+        const before = { loaded: beforeName(duty(c, "loaded")), own: beforeName(duty(c, "own")) };
+        expect(before.loaded.looks).toEqual(before.own.looks);
+        expect([before.loaded.icons, before.own.icons]).toEqual(layout === "shifts" ? [0, 1] : [0, 0]);
         // It is carried nowhere, and its tag stands where one's own has the button that removes it.
         expect([duty(c, "loaded"), duty(c, "own")].map((el) => [el.hasAttribute("data-draggable"), el.querySelector("[data-roster-chip-action]") !== null])).toEqual([[false, false], [true, true]]);
     });
@@ -126,11 +140,24 @@ describe("a Roster's duties of a source loads write", () => {
         expect(c.querySelector('[role="alert"]')?.textContent).toBe(LOADED_REASON);
     });
 
+    test("a duty a draft removes keeps its name's place, and so does the loaded one beside it", async () => {
+        const { container: c } = await h.mount(rosterOf("shifts"), { storageKey: "roster-lock-removed" });
+        await settle();
+        const before = beforeName(duty(c, "own")).looks;
+        await select(c, "own");
+        await act(async () => { fireEvent.keyDown(duty(c, "own"), { key: "Delete" }); });
+        await settle();
+        expect(duty(c, "own").hasAttribute("data-removed")).toBe(true);
+        expect([beforeName(duty(c, "own")), beforeName(duty(c, "loaded"))]).toEqual([{ looks: before, icons: 0 }, { looks: before, icons: 0 }]);
+    });
+
     test("one only the app's rule locks has no tag, its button inert in place, and a drag of it says why at the duty", async () => {
         const { container: c } = await h.mount(rosterOf("shifts", { appLocked: true }), { storageKey: "roster-lock-app" });
         await settle();
         expect([tagOf(duty(c, "loaded")), tagOf(duty(c, "own"))]).toEqual([[LOADED, LOADED_REASON], undefined]);
         expect(duty(c, "own").querySelector<HTMLButtonElement>("[data-roster-chip-action]")?.disabled).toBe(true);
+        // With no duty to drag no grip is drawn, and none keeps its room: a badge alone stands before each name.
+        expect([duty(c, "loaded"), duty(c, "own")].map((el) => beforeName(el).looks.length)).toEqual([1, 1]);
         await pressAndCarry(duty(c, "own"));
         expect(refusedAt(duty(c, "own"))).toBe(APP_REASON);
     });
@@ -140,6 +167,7 @@ describe("a Roster's duties of a source loads write", () => {
         await settle();
         expect([tagOf(duty(c, "loaded")), tagOf(duty(c, "own"))]).toEqual([[LOADED, LOADED_REASON], undefined]);
         expect([duty(c, "loaded"), duty(c, "own")].map((el) => timesSaid(el.title))).toEqual([1, 0]);
+        expect([duty(c, "loaded"), duty(c, "own")].map((el) => beforeName(el).looks.length)).toEqual([1, 1]);
         await pressAndCarry(duty(c, "loaded"));
         expect(refusedAt(duty(c, "loaded"))).toBeUndefined();
     });

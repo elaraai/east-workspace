@@ -42,10 +42,10 @@
  *     a row's edge lies over its gutter.
  *   - A loaded row's source (east-workspace#2079): its tag, the `sourceTag`
  *     recipe's, at the end of its first cell in a room of its own (`tagRoom`),
- *     8 after the cell's words; on a band 2 clear of the title's ring. The
- *     words keep their width until the tag is at its least, 28, and end in
- *     their own ellipsis only then, never under 48; where the two have no
- *     room the tag goes.
+ *     8 after the cell's words; on a band 2 clear of the title's ring, and on
+ *     none of the band's lines. The words keep their width until the tag is at
+ *     its least, 36, and end in their own ellipsis only then, never under 48;
+ *     where the two have no room the tag goes.
  *   - Rows: density height including the 1 px bottom rule. Cells leave room
  *     for that rule, with padding 6/10 and a 1 px `border.subtle` right edge;
  *     text 13 `fg`; mono values 12; ghosts `fg.subtle`; unit mono 9.5.
@@ -272,7 +272,7 @@ const WORDS_LEAST = "48px";
  * and a Record's. The tag beside the cell's words, measured by nothing but the layout:
  *
  * - it takes what the words leave, up to half the cell (the tag's own rule), as wide as what it says and no wider;
- * - it never asks for more than its least — 28px and the gap before it — so the words keep their width until then, and
+ * - it never asks for more than its least — 36px and the gap before it — so the words keep their width until then, and
  *   only then end in their ellipsis ({@link GIVES_TO_TAG});
  * - beside words that have shortened to the least they are read by ({@link WORDS_LEAST}), or that never shorten — a date,
  *   a number, a mark's lock's — it gives way instead, and under its least room the tag drops to a line the room does not
@@ -284,8 +284,8 @@ export const TAG_ROOM_SLOTS = {
     tagRoom: {
         ...wholeOrNone("20px"), position: "relative", zIndex: "1", justifyContent: "flex-end", boxSizing: "border-box",
         /* Its least room is a pixel over its least width and its gap: what the words' shrink rounds off never drops it. */
-        flex: "1 1 37px", minWidth: "0", maxWidth: `calc(50% + ${TAG_GAP})`, marginBlock: "-6px", marginInlineStart: "auto", paddingInlineStart: TAG_GAP,
-        "& > [data-slot=sourceTag]:not([data-icon])": { flex: "1 1 28px", maxWidth: "max-content" },
+        flex: "1 1 45px", minWidth: "0", maxWidth: `calc(50% + ${TAG_GAP})`, marginBlock: "-6px", marginInlineStart: "auto", paddingInlineStart: TAG_GAP,
+        "& > [data-slot=sourceTag]:not([data-icon])": { flex: "1 1 36px", maxWidth: "max-content" },
         /* An icon is as wide as it is. */
         "&:has(> [data-icon])": { flexBasis: "40px" },
         /* After a value that stands at its cell's end — a number, a date's level's tag — it takes no more than the tag, so the value stays beside it. */

@@ -172,7 +172,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         cellHead: { textStyle: "mono.xs", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "5px", textAlign: "left", marginBottom: "2px", color: "fg.muted", "&[data-open]": { color: "fg.warning" } },
         chips: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 },
         assignment: { display: "flex", alignItems: "center", gap: "5px", minHeight: "26px", lineHeight: CARD_WORDS_LINE, padding: "0 6px", minWidth: 0, border: "1px solid", borderColor: "border.subtle", borderRadius: "3px", background: "bg.surface", cursor: "pointer",
-            "&[data-added], &[data-moved]": { borderStyle: "dashed" }, "&[data-layout=people]": { flexWrap: "wrap", gap: "3px", padding: "3px", "& [data-roster-assignment-name]": { flexBasis: "60%" }, "& [data-roster-grip]": { display: "none" } },
+            "&[data-added], &[data-moved]": { borderStyle: "dashed" }, "&[data-layout=people]": { flexWrap: "wrap", gap: "3px", padding: "3px", "& [data-roster-assignment-name]": { flexBasis: "60%" }, "& [data-roster-grip], & [data-roster-grip-room]": { display: "none" } },
             "&[data-density=compact]": { minHeight: "22px" }, "&[data-agency]": { background: "bg.panel" }, "&[data-request]": { borderStyle: "dashed", background: "transparent" },
             ...planElementDrafted, ...planElementSelected, ...planElementFocus, ...planElementConflict,
             "&[data-tone=warning]": { borderColor: "fg.warning" }, "&[data-tone=danger]": { borderColor: "fg.danger", background: "bg.danger.subtle" },
@@ -192,7 +192,8 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         flag: { "&[data-roster-card-flag]": { maxWidth: "none", whiteSpace: "normal", overflow: "visible", overflowWrap: "anywhere" }, "& svg": fontAwesomeSize("9px"), maxWidth: "70px", overflow: "hidden", textOverflow: "ellipsis", flexShrink: 1, textStyle: "mono.xs", fontSize: "label.xs", whiteSpace: "nowrap", color: "fg.warning", "&[data-tone=danger]": { color: "fg.danger" } },
         activity: { textStyle: "mono.xs", minWidth: "22px", padding: "0 3px", border: "1px solid", borderColor: "border.subtle", borderRadius: "2px", "&[data-empty]": { borderStyle: "dashed", color: "fg.faint" } },
         fit: { textStyle: "mono.xs", fontSize: "label.xs", color: "fg.subtle", whiteSpace: "nowrap" },
-        grip: { display: "inline-flex", opacity: 0, flexShrink: 0, cursor: "grab", ...fontAwesomeSize("8px"), width: "7px" },
+        // A chip's grip; one with no icon is the room a duty no drag takes keeps for it, which says nothing of a drag.
+        grip: { display: "inline-flex", opacity: 0, flexShrink: 0, cursor: "grab", ...fontAwesomeSize("8px"), width: "7px", "&[data-roster-grip-room]": { cursor: "inherit" } },
         chipAction: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: 0, color: "fg.subtle", ...fontAwesomeSize("9px"), width: "16px", height: "20px", _hover: { color: "fg" }, _focusVisible: { opacity: 1 }, _hoverNone: { opacity: 1 } },
         // A loaded duty's source's tag, in the place of its remove button: up to 45% of its chip or its tile.
         source: { ...sourceTagBox("15px", "5px", "45%"), "[data-roster-tile] &": { "--source-gap": "6px" }, "[data-density=compact] [data-roster-tile] &": { "--source-gap": "4px" } },

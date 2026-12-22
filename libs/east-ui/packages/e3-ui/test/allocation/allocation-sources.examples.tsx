@@ -56,6 +56,7 @@ const SourcedBinKey = sourcedBins.type.key;
 /** The board's fit, on e3: the built-in rules over every source's bins, each part made over the bins' key type. */
 export const sourcedFit = e3.function("yard_sourced_fit", {
     inputs: [sourcedBins, kilns, arrivals],
+    drafts: [sourcedBins],
     args: [Allocation.Types.FitRequest({ key: SourcedBinKey })],
     output: Allocation.Types.FitResult({ key: SourcedBinKey }),
 }, ($, bins, kilnRows, loadRows, request) => {

@@ -34,7 +34,9 @@
  * the place of its remove button, which it has none of: at the end of its chip
  * in Shifts by day and of its tile in People by week, where its own words leave
  * the tag room, and under its name on a phone's card. It moves nowhere, and a
- * drag of it says why at it, as a drag of one the app's own rule locks does.
+ * drag of it says why at it, as a drag of one the app's own rule locks does. By
+ * day it keeps the room of the grip it has none of, so the names in a cell share
+ * an edge, on a day that draws a grip.
  * Shifts by week counts its duties and People by month marks them a day each:
  * neither draws a duty with room for a tag, and the inspector says it there.
  *
@@ -179,6 +181,8 @@ interface ViewContext {
     readonly bounded: (id: string) => boolean;
     /** What the runs of the optimiser left on the duties (#1409), and whether the highlight is on. */
     readonly optimised: RosterOptimised | undefined; readonly lit: boolean;
+    /** Whether a duty of the day in view draws a grip: one that draws none keeps its room then ({@link dayGrips}). */
+    readonly grips: boolean;
 }
 /** The views' selection, read by what it marks. */
 const SelectionContext = createContext<Selection | undefined>(undefined);
@@ -210,13 +214,26 @@ const NO_CONFLICT = (): boolean => false;
 /** No duty's row breaks its field's bounds. */
 const NO_BREACH = (): boolean => false;
 
+/**
+ * Whether a duty of a day is one a drag takes: its chips draw a grip. One the draft removed counts, so the names beside
+ * it stay where they stand.
+ *
+ * @param props - The views' props: the week as drafted and as held, the day, the drag and the commands
+ * @returns Whether the day draws a grip; `false` where nothing of it is dragged
+ */
+function dayGrips({ week, held, day, drag, commands }: Pick<RosterViewsProps, "week" | "held" | "day" | "drag" | "commands">): boolean {
+    if (!drag.enabled || !commands.availableOn(BigInt(day))) return false;
+    const takes = ([id, a]: readonly [string, Assignment]) => Number(a.place.day) === day && commands.dutyLocked(id) === undefined;
+    return [...week.assignments].some(takes) || [...held.assignments].some(row => !week.assignments.has(row[0]) && takes(row));
+}
 /** The views' props a chip and a People row read, the same object while each of them holds. */
 function useViewContext(props: RosterViewsProps): ViewContext {
     const { value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, optimised } = props;
     const tileTimes = value.settings.tileTimes.type, letters = value.settings.letters, lit = props.lit === true;
     const conflicted = props.conflicted ?? NO_CONFLICT, bounded = props.bounded ?? NO_BREACH;
-    return useMemo(() => ({ value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded }),
-        [value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded]);
+    const grips = useMemo(() => dayGrips({ week, held, day, drag, commands }), [week, held, day, drag, commands]);
+    return useMemo(() => ({ value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips }),
+        [value, week, held, start, day, styles, format, hours, pay, domain, issues, commands, drag, select, inspect, onError, read, weeks, openWeek, opensWeek, tileTimes, letters, optimised, lit, conflicted, bounded, grips]);
 }
 
 /**
@@ -481,7 +498,9 @@ const AssignmentChipBody = memo(function AssignmentChipBody({ ctx, id, assignmen
         data-op={mark?.op} data-fill={mark === undefined ? undefined : "own"}
         data-tone={issues.some(i => i.tone.type === "danger") ? "danger" : issues.some(i => i.kind.type === "breach") ? "warning" : undefined} data-draggable={enabled ? "" : undefined}
         onClick={event => { event.stopPropagation(); ctx.select({ type: "assignment", key: id }); }} onKeyDown={event => { if (event.key === "Enter") { takeKey(event); ctx.select({ type: "assignment", key: id }); } else handle?.onKeyDown?.(event); }}>
-        {enabled && <Box as="span" css={styles.grip} data-roster-grip=""><FontAwesomeIcon icon={faGripVertical} /></Box>}
+        {/* Its grip, or the room of one where the day draws them: the names in a cell share an edge. */}
+        {enabled ? <Box as="span" css={styles.grip} data-roster-grip=""><FontAwesomeIcon icon={faGripVertical} /></Box>
+            : ctx.grips && <Box as="span" css={styles.grip} data-roster-grip-room="" aria-hidden="true" />}
         <Box as="span" css={styles.badge} data-lead={position?.lead ? "" : undefined} data-roster-agency-badge={agency ? "" : undefined}>{agency ? value.vocabulary.agencyShort : position?.code || (person?.trainer ? "T" : "")}</Box>
         <Box css={styles.assignmentName} data-roster-assignment-name="">{short ? `${value.shifts.find(s => s.key === a.place.shift)?.code ?? a.place.shift}${person?.group !== (group ?? NO_GROUP) ? ` · ${groupName(value, a.place.group)}` : ""}` : name}</Box>
         {issues.filter(i => i.flag.type === "some").map((i, n) => <Box as="span" key={n} css={styles.flag} data-tone={i.tone.type}>{i.flag.type === "some" && i.flag.value}</Box>)}

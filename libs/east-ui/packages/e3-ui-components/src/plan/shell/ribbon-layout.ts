@@ -474,7 +474,7 @@ function elementAcross(
  * the rows the body holds, with the room its bar pads it with — laid out from
  * the model as the recipe draws it (the table's widths, which a guard ties to
  * the recipe), never read from the page (#818): the run across the plot, its
- * bar down its row, its label's glyphs after its lock, cut short at the bar's
+ * bar down its row, its label's glyphs, cut short at the bar's
  * end; none where the bar is too short to show its label, or lies off the
  * window.
  *

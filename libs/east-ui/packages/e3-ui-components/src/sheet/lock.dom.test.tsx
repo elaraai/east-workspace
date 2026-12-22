@@ -9,9 +9,10 @@
  * its record in: a row loads write says why it is locked as the pointer rests
  * on it, and takes no gesture — typed, pasted, deleted alone or among others —
  * each saying why; and a group loads write takes no line dropped into it, the
- * ghost saying why. Such a row names its source in its first cell, a group in
- * its band and on its lines, and an edit tried on one of its cells says why at
- * the cell; its Details say the same, with no padlock (east-workspace#2079).
+ * ghost saying why. Such a row names its source in its first cell, a group on
+ * its band alone, never again on its lines, and an edit tried on one of its
+ * cells says why at the cell; its Details say the same, with no padlock
+ * (east-workspace#2079).
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -315,11 +316,12 @@ describe("a Sheet's rows of a source loads write", () => {
             .toEqual([`Deleted 1 line · ${LEFT_ONE}`, undefined, true, true]);
     });
 
-    test("a group of them names its source on its band, after its title, and on each of its lines; an edit of its title is refused there", async () => {
+    test("a group of them names its source on its band, after its title, and on none of its lines, which are locked all the same; an edit is refused where it is tried", async () => {
         const { container: c } = await h.mount(grouped, { storageKey: "sheet-lock-grouped-tags" });
         await settle();
         const band = (id: string) => rowOf(c, id);
-        expect([tagsOf(band('.erp "E"')), tagsOf(lineOf(c, "Loaded step"))]).toEqual([[[LOADED, "groupSummary"]], [[LOADED, "task"]]]);
+        expect([tagsOf(band('.erp "E"')), tagsOf(lineOf(c, "Loaded step"))]).toEqual([[[LOADED, "groupSummary"]], []]);
+        expect([lineOf(c, "Loaded step").hasAttribute("data-locked"), lineOf(c, "Loaded step").title]).toEqual([true, LOADED_REASON]);
         expect([tagsOf(band('.own "O"')), tagsOf(lineOf(c, "First step"))]).toEqual([[], []]);
         const title = band('.erp "E"').querySelector('[data-slot="groupSummary"] > [data-slot="cell"]')!;
         expect(title.nextElementSibling?.querySelector('[data-slot="sourceTag"]')?.textContent).toBe(LOADED);
@@ -340,6 +342,7 @@ describe("a Sheet's rows of a source loads write", () => {
             await act(async () => { frame.scrollTop = 100; fireEvent.scroll(frame); });
             await settle();
             expect(tagsOf(c.querySelector('[data-slot="stickyBand"]')!)).toEqual([[LOADED, "groupSummary"]]);
+            expect(c.querySelectorAll('[data-line] [data-slot="sourceTag"]')).toHaveLength(0);
         } finally { unstick(); }
     });
 

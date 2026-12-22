@@ -544,7 +544,7 @@ export interface PlanMessages extends EditingMessages, TimeMessages, PagedLoadin
     span: (p: { from: string; to: string }) => string;
     /** A run bar's churn, in words. */
     movedTimes: (p: { n: number; count: string }) => string;
-    /** What an element's name says of one held where it is (#1541, U9), which its lock says by look — `locked`. */
+    /** What an element's name says of one held where it is (#1541, U9), which its look says nothing of — `locked`. */
     lockedWord: () => string;
     /** What hovering a locked element says (#1815): why it does not move. */
     lockedTip: () => string;

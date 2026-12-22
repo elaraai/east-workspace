@@ -89,7 +89,7 @@ function statusWords(status: RunValue["status"]): string | undefined {
 
 /**
  * What an element's name says of one held where it is (#1541, U9), which its
- * lock says by look: that it is locked, or its lock's own reason in the canvas's
+ * look says nothing of: that it is locked, or its lock's own reason in the canvas's
  * words ({@link readLockReason}).
  *
  * @param locked - Why the element is locked

@@ -1370,7 +1370,7 @@ Each wire changed under this rule, with the kind it is.
   entries, one answer each, which the builders' shared recorder asks of the
   row a gesture finds. A locked event is not moved, resized, changed or
   removed in any builder, and an optimiser's answer that changes it is
-  refused; a Plan also draws it with a lock. Nothing is stored of it: the rule
+  refused; a Plan also says why on hover. Nothing is stored of it: the rule
   is the application's, over its own rows. A UI value encoded under either type does not decode under the
   other: packages are re-exported, and the dataflow computes each UI task's
   output again under the new type. A UI task's output is not stored state, so

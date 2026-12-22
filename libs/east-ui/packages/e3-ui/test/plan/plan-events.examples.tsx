@@ -1130,7 +1130,7 @@ export const planPrintWorks = example({
                             resource: { field: "press", of: "presses" },
                             state: "state",
                             quantity: { field: "sheets", unit: "sheets" },
-                            // A job under way is locked, by the works' own rule: it draws with a lock, and is not
+                            // A job under way is locked, by the works' own rule: it says so on hover, and is not
                             // moved, resized, changed or removed.
                             locked: (job) => job.state.hasTag("in-progress"),
                             backlog: { duration: j => variant("hours", j.sheets.divide(8000.0)), due: j => j.due },
@@ -1236,17 +1236,17 @@ export const planPrintWorks = example({
  * A lock on each way an event draws (#1541, U9): the print works' first hall
  * — its presses and its crews — with the bay and the vans, and what is done
  * or booked on them held where it is by the works' own rules — a confirmed shift, a chip; a press's service, a
- * mark; a delivery that has gone, a tile. Each draws with a lock, is not
- * moved, changed or removed, and shows its form read only; what the rules let
- * go — a proposed shift, a plate change, a delivery still queued — moves as
- * ever.
+ * mark; a delivery that has gone, a tile. Each is drawn as any other and says
+ * on hover that it is locked, is not moved, changed or removed, and shows its
+ * form read only; what the rules let go — a proposed shift, a plate change, a
+ * delivery still queued — moves as ever.
  */
 export const planLocks = example({
     keywords: [
         "Plan", "locked", "lock", "Schedule.events", "cards", "chip", "marks", "mark", "buckets", "tile", "read only", "state", "status",
         "Plan.series.kinds", "Plan.series.group", "inspector", "#1541",
     ],
-    description: "A lock on each way an event draws — the print works' crews, presses, bay and vans, with what is done or booked held where it is by the works' own rules (Schedule.events' `locked`): a confirmed shift, a chip; a press's service, a mark; a delivery that has gone, a tile. Each draws with a lock, is not moved, changed or removed, and shows its form read only",
+    description: "A lock on each way an event draws — the print works' crews, presses, bay and vans, with what is done or booked held where it is by the works' own rules (Schedule.events' `locked`): a confirmed shift, a chip; a press's service, a mark; a delivery that has gone, a tile. Each says on hover that it is locked, is not moved, changed or removed, and shows its form read only",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const works = $.let(Data.bind(planPrintWorksRows));

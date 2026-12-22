@@ -1132,7 +1132,8 @@ runs: Plan.items("jobs", { from: "start", to: "end" }, (job, id) => ({ label: jo
 
 A locked event or item:
 
-- draws with a lock, and its accessible name ends `locked`;
+- is drawn as any other and says why on hover, and its accessible name ends
+  `locked`;
 - is not moved or resized, by the pointer or the keyboard, and takes no card;
 - is not removed: a drag to the Backlog tab, Delete and the Delete key leave it;
 - shows its form read only in the inspector, under a banner that says it is

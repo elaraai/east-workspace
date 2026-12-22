@@ -1561,8 +1561,8 @@ export type PlanStatusType = typeof PlanStatusType;
  * `moved` collapses same-status churn to a `moved ×k`
  * counter. Rich click/hover surfaces resolve through the ROOT's `popover` /
  * `hover` functions with the `run` arm of {@link PlanElementRefType}.
- * `locked` holds it where it is (#1541, U9): drawn with a lock, and not moved,
- * resized or removed.
+ * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
+ * said on hover, and not moved, resized or removed.
  */
 export const PlanRunType = StructType({
     key: StringType,
@@ -1619,7 +1619,7 @@ export const PlanBucketEventType = StructType({
     stretch: OptionType(PlanStretchType),
     content: OptionType(PlanContentType),
     animation: OptionType(PlanAnimationType),
-    // Held where it is (#1541, U9): drawn with a lock, and not moved or removed.
+    // Held where it is (#1541, U9): drawn as any other, its reason said on hover, and not moved or removed.
     locked: OptionType(StringType),
 });
 /** Type alias for {@link PlanBucketEventType}. */
@@ -1632,8 +1632,8 @@ export type PlanBucketEventType = typeof PlanBucketEventType;
  * tap would accept. `status` rings the chip in its tone
  * ({@link PlanStatusType}). Chip detail resolves through the root's `popover`
  * with the `chip` arm of {@link PlanElementRefType}.
- * `locked` holds it where it is (#1541, U9): drawn with a lock, and not moved,
- * resized or removed.
+ * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
+ * said on hover, and not moved, resized or removed.
  */
 export const PlanChipType = StructType({
     key: StringType,
@@ -1656,8 +1656,8 @@ export type PlanChipType = typeof PlanChipType;
  * `status` draws the glyph in its tone, in its kind's colour's place
  * ({@link PlanStatusType}). Mark detail resolves through the root's
  * `popover` with the `mark` arm of {@link PlanElementRefType}.
- * `locked` holds it where it is (#1541, U9): drawn with a lock, and not moved,
- * resized or removed.
+ * `locked` holds it where it is (#1541, U9): drawn as any other, its reason
+ * said on hover, and not moved, resized or removed.
  */
 export const PlanEventMarkType = StructType({
     key: StringType,

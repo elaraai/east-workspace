@@ -13,9 +13,11 @@
  * - `bare` — a booking's second line, 11 tall: the words on their fill, no edge.
  *
  * What it names comes second to the row's own words. It takes the room they leave, up to half their line, and gives
- * way before they do: down to the 28px its first letters and an ellipsis take. The words beside it shrink too, in
- * proportion to a share this one's dwarfs, so what they lose while it has room to give is less than a pixel's smallest
- * step, and never an ellipsis. A tag that is an icon is as wide as the icon.
+ * way before they do: down to the least that still says something, a name of three letters whole, `ERP`, or the first
+ * two of a longer one and an ellipsis — 36px in a `row`, whose letters are 6px in 18 of padding and edge, and 28 in the
+ * smaller sizes. The words beside it shrink too, in proportion to a share this one's dwarfs, so what they lose while it
+ * has room to give is less than a pixel's smallest step, and never an ellipsis. A tag that is an icon is as wide as the
+ * icon.
  *
  * @packageDocumentation
  */
@@ -42,7 +44,7 @@ export const sourceTagSlotRecipe = defineSlotRecipe({
     },
     variants: {
         size: {
-            row: { root: { "& > svg": { height: "11px" } } },
+            row: { root: { minWidth: "36px", "& > svg": { height: "11px" } } },
             item: { root: { height: "15px", lineHeight: "13px", paddingInline: "4px", fontSize: "label.xs", "& > svg": { height: "9px" } } },
             bare: { root: { height: "11px", lineHeight: "11px", paddingInline: "3px", borderWidth: "0", fontSize: "label.xs", "& > svg": { height: "8px" } } },
         },

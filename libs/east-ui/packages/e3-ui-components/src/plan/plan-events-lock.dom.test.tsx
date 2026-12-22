@@ -8,14 +8,15 @@
  * of jobs on e3 itself, read whole and a window at a time: an event loads
  * write says why it is locked, and takes no gesture — its form, a drag, a
  * Delete, a bulk Delete — each saying why. It says which source it came from by
- * its tag on its bar and in the inspector, which draws no padlock for it
- * (east-workspace#2079), and a drag or a Delete of it is refused at its bar.
+ * its tag on its bar and in the inspector, and one the app's own rule locks has
+ * none; the inspector draws no padlock for either (east-workspace#2079). A drag
+ * or a Delete of one is refused at its bar.
  */
 
 import { describe, expect, test } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { East } from "@elaraai/east";
+import { East, some } from "@elaraai/east";
 import { Reactive, Slice, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Plan, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { layOut } from "@elaraai/east-ui-components/testing";
@@ -26,7 +27,11 @@ import "./index.js";
 
 const h = e3Harness({ "plan/events-lock": { lockFeed, lockJobs, lockPresses } }, { measure: false });
 
-const surface = (windowed: boolean): Example => ({
+/** What the app's own rule says of the jobs it locks. */
+const APP_REASON = "Signed off";
+
+/** The jobs' Plan, read whole or a window at a time; `appLocked`, the app's own rule locks every job too. */
+const surface = (windowed: boolean, appLocked = false): Example => ({
     fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
         const jobs = $.let(Record.bind(lockJobs));
         const presses = $.let(Data.bind(lockPresses));
@@ -40,6 +45,7 @@ const surface = (windowed: boolean): Example => ({
             events: { jobs: Schedule.events(jobs, {
                 name: "Job", icon: "gears", fields: { note: Schedule.field.text({ label: "Note" }) }, title: "title", start: "start", end: "end", resource: { field: "press", of: "presses" },
                 ...(windowed ? { entries: Data.bindPaged(lockJobs) } : {}),
+                ...(appLocked ? { locked: () => some(APP_REASON) } : {}),
             }) },
         });
     }))),
@@ -53,6 +59,8 @@ const xOf = (hour: number) => PLOT_LEFT + hour * HOUR_PX;
 function layOutPlots(c: HTMLElement) {
     layOut(new Map([...c.querySelectorAll<HTMLElement>("[data-plan-plot]")].map((plot, i) => [plot, { left: PLOT_LEFT, top: i * 40, width: 24 * HOUR_PX, height: 32 }])));
 }
+/** The icons drawn in an element, each by its name. */
+const icons = (el: Element | null) => [...(el?.querySelectorAll("svg[data-icon]") ?? [])].map((icon) => icon.getAttribute("data-icon"));
 async function select(c: HTMLElement, whose: Whose, shiftKey = false) {
     // The click a refused drag ends with, which selects nothing, is over first.
     await settle();
@@ -99,7 +107,6 @@ describe("a Plan's events of a source loads write", () => {
         const { container: c } = await h.mount(surface(false), { storageKey: "plan-events-lock-inspector" });
         await settle();
         const end = () => slot(c, "end");
-        const icons = (el: Element | null) => [...(el?.querySelectorAll("svg[data-icon]") ?? [])].map((icon) => icon.getAttribute("data-icon"));
         const said = () => end().querySelector("[data-inspector-locked]");
         await select(c, "loaded");
         expect([said()?.textContent, icons(said())]).toEqual([`${LOADED_REASON}It can't be moved, changed or deleted.`, []]);
@@ -110,6 +117,21 @@ describe("a Plan's events of a source loads write", () => {
         expect(listed.map((item) => [item.textContent?.includes(LOCK_JOB_TITLE.loaded), icons(item)])).toEqual([[true, ["gears"]], [false, ["gears"]]]);
         const tags = listed.map((item) => item.querySelector('[data-slot="sourceTag"]'));
         expect([tags[0]?.textContent, tags[0]?.getAttribute("title"), tags[1]]).toEqual([LOADED, LOADED_REASON, null]);
+    });
+
+    test("one the app's own rule locks is said the same way: the rule's reason in the neutral notice, its kind's icon in the list, no padlock and no tag", async () => {
+        const { container: c } = await h.mount(surface(false, true), { storageKey: "plan-events-lock-app" });
+        await settle();
+        const end = () => slot(c, "end");
+        const said = () => end().querySelector("[data-inspector-locked]");
+        await select(c, "own");
+        expect([said()?.textContent, icons(said())]).toEqual([`${APP_REASON}It can't be moved, changed or deleted.`, []]);
+        // With one a load wrote: both are locked, each by its own rule, and only the loaded one names a source.
+        await select(c, "loaded", true);
+        expect([said()?.textContent, icons(said())]).toEqual(["2 locked: left as they are", []]);
+        const listed = [...end().querySelectorAll("[data-inspector-event]")];
+        expect(listed.map((item) => [item.textContent?.includes(LOCK_JOB_TITLE.own), item.hasAttribute("data-locked"), icons(item), item.querySelector('[data-slot="sourceTag"]')?.textContent]))
+            .toEqual([[true, true, ["gears"], undefined], [false, true, ["gears"], LOADED]]);
     });
 
     test("its name and its hover say why once, and a Delete refused at it leaves the keyboard on it", async () => {
