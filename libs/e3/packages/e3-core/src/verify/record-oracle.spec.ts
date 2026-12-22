@@ -314,12 +314,11 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
   }
 
   describe('pure-data type validator, key immutability & adversarial mixer', () => {
-    it('rejects impure leaves, empty Variants, sibling recursive ID collisions, dangling refs, and mutable collection keys', () => {
+    it('rejects impure leaves, sibling recursive ID collisions, dangling refs, and mutable collection keys, and takes a Variant with no cases', () => {
       assert.notEqual(checkPureDataType(FunctionType([IntegerType], IntegerType)), null);
       assert.notEqual(checkPureDataType(AsyncFunctionType([StringType], NullType)), null);
       assert.notEqual(checkPureDataType(RefType(IntegerType)), null);
       assert.notEqual(checkPureDataType(NeverType), null);
-      assert.notEqual(checkPureDataType(VariantType({})), null);
 
       // Nested inside Struct / Array / Dict / Variant
       assert.notEqual(checkPureDataType(StructType({ ok: StringType, bad: FunctionType([], NullType) })), null);
@@ -360,7 +359,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       assert.equal(isValidCollectionKeyType(DictType(StringType, IntegerType)), false);
       assert.equal(isValidCollectionKeyType(StructType({ xs: ArrayType(StringType) })), false);
       assert.equal(isValidCollectionKeyType(RefType(StringType)), false);
-      assert.equal(isValidCollectionKeyType(VariantType({})), false);
+      assert.equal(isValidCollectionKeyType(VariantType({})), true);
       assert.equal(isValidCollectionKeyType(VariantType({ erp: StringType, own: IntegerType })), true);
       assert.equal(isValidCollectionKeyType(CompositeKeyType), true);
 
@@ -369,8 +368,14 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       assert.equal(checkPureDataType(goodRec), null);
       assert.equal(checkPureDataType(JobRowType), null);
 
+      // A Variant with no cases is a type no value is ever written of: stored data may be of it, wherever it stands
+      assert.equal(checkPureDataType(VariantType({})), null);
+      assert.equal(checkPureDataType(StructType({ ids: OptionType(VariantType({})), n: IntegerType })), null);
+
       assert.throws(() => adversarialValueFor(badRecFn, { seed: 1 }), /refused impure type/);
-      assert.throws(() => adversarialValueFor(VariantType({}), { seed: 1 }), /refused impure type/);
+      for (const caseless of [VariantType({}), DictType(StringType, OptionType(VariantType({}))), RecursiveType((self) => StructType({ next: OptionType(self), id: VariantType({}) }))]) {
+        assert.throws(() => adversarialValueFor(caseless, { seed: 1 }), /refused a type holding a variant with no cases/);
+      }
     });
 
     it('adversarialValueFor satisfies isValueOf across all pure East types and stays deterministic when interleaved', () => {
