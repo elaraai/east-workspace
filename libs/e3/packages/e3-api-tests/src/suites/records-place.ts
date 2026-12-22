@@ -16,7 +16,8 @@
  * windows a placement is read in, `within` against a search by each entry's
  * key intersected with the runs, the bounds a page holds a window to, the most
  * runs a request takes, and the refusals: a stale pin, runs that are no runs
- * of the index and a key that is no entry key.
+ * of the index and a key that is no entry key. It runs over each form a record
+ * takes, a composite one's orders held under three sources.
  */
 
 import { describe, it } from 'node:test';
@@ -24,8 +25,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ArrayType, DateTimeType, IntegerType, NullType, OptionType, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-  isTypeEqual, none, printFor, variant, type EastType, type ValueTypeOf,
+  DateTimeType, IntegerType, NullType, StringType, StructType, compareFor, encodeBeast2For, equalFor, isTypeEqual, none, printFor, variant,
+  type ValueTypeOf,
 } from '@elaraai/east';
 import {
   ApiError,
@@ -50,7 +51,8 @@ import { assertMutationCommitted } from '../assertions.js';
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
-import { createPlaceRecordPackageZip, ORDERS_FROM, OrderRowType, OrdersType } from '../fixtures.js';
+import { createPlaceRecordPackageZip, ORDERS_FROM, OrderRowType } from '../fixtures.js';
+import { indexEntries, keyLiteral, RECORD_FORMS, recordRows, type RecordForm } from '../record-forms.js';
 
 const PKG = 'place-record-pkg';
 const VERSION = '1.0.0';
@@ -61,11 +63,11 @@ const ordersPath = [variant('field', 'records'), variant('field', 'orders')];
 const ORDERS = 12_000n;
 
 type Order = ValueTypeOf<typeof OrderRowType>;
-type Orders = ValueTypeOf<typeof OrdersType>;
+/** The orders by their ids, in the record's order. */
+type Orders = ReadonlyMap<string, Order>;
 type Run = [number, number];
 
 const encodeInt = encodeBeast2For(IntegerType);
-const decodeOrders = decodeBeast2For(OrdersType);
 const printString = printFor(StringType);
 const printInteger = printFor(IntegerType);
 const printDateTime = printFor(DateTimeType);
@@ -73,23 +75,8 @@ const stringEqual = equalFor(StringType);
 const integerOrder = compareFor(IntegerType);
 const dateTimeOrder = compareFor(DateTimeType);
 
-/** An entry key of an index whose key is one String: `(ik=…, k=…)`. */
-const printStringEntry = printFor(StructType({ ik: StringType, k: StringType }));
 /** The interval index's key: an entry's node, then the order's start. */
 const IntervalKeyType = StructType({ on: StructType({}), node: IntegerType, at: DateTimeType });
-/** An entry key of the interval index: its node and start, then the order's key. */
-const printIntervalEntry = printFor(StructType({ ik: IntervalKeyType, k: StringType }));
-/**
- * A window of an index's entries as a read of its runs decodes them, unjoined:
- * e3-types' `indexWindowType` of the orders' key, the index's key, the Null
- * an index on fields carries, and the row. The membership test holds each to
- * `indexWindowType` itself.
- */
-const windowOf = <IK extends EastType>(ik: IK) => ArrayType(StructType({ ik, key: StringType, value: NullType, row: OptionType(OrderRowType) }));
-const StringWindowType = windowOf(StringType);
-const IntervalWindowType = windowOf(IntervalKeyType);
-const decodeStringWindow = decodeBeast2For(StringWindowType);
-const decodeIntervalWindow = decodeBeast2For(IntervalWindowType);
 
 /** The interval tree's leaves and bias, as the SDK files an event (`record-interval.ts`). */
 const BIAS = 1n << 53n;
@@ -155,34 +142,6 @@ interface Entry {
   flat: string[];
 }
 
-/** An order's entries in an index, as the SDK files them: one a row, one a tag, or the interval's up to three. */
-function entriesOf(index: string, key: string, order: Order): Entry[] {
-  const byString = (ik: string): Entry => ({ key: printStringEntry({ ik, k: key }), flat: [printString(ik), printString(key)] });
-  const byNode = (node: bigint, at: Date): Entry => ({
-    key: printIntervalEntry({ ik: { on: {}, node, at }, k: key }),
-    flat: [printInteger(node), printDateTime(at), printString(key)],
-  });
-  switch (index) {
-    case 'orders_by_status': return [byString(order.status)];
-    case 'orders_by_name': return [byString(order.name)];
-    case 'orders_by_tag': return [...order.tags].map(byString);
-    case 'orders_by_time': {
-      const start = BigInt(order.start.getTime());
-      const end = BigInt(order.end.getTime());
-      const entries = [byNode(0n, order.start)];
-      // A positive duration is filed at the lowest common ancestor of its first and last milliseconds, by its start and by its end.
-      if (end > start + 1n) {
-        let left = start + BIAS + LEAVES;
-        let right = end - 1n + BIAS + LEAVES;
-        while (left !== right) { left /= 2n; right /= 2n; }
-        entries.push(byNode(2n * left, order.start), byNode(2n * left + 1n, order.end));
-      }
-      return entries;
-    }
-    default: throw new Error(`no entries of ${index}`);
-  }
-}
-
 /** Adds placements up, segment by segment. */
 function sum(placements: readonly DatasetPlacedSegment[][]): DatasetPlacedSegment[] {
   const held = new Map<number, DatasetPlacedSegment>();
@@ -194,6 +153,52 @@ function sum(placements: readonly DatasetPlacedSegment[][]): DatasetPlacedSegmen
 }
 
 export function placeRecordTests(setup: TestSetup<TestContext>): void {
+  for (const form of RECORD_FORMS) placeRecordTestsOf(form, setup);
+}
+
+/** The suite over a record of orders in one form. */
+function placeRecordTestsOf(form: RecordForm, setup: TestSetup<TestContext>): void {
+  const ordersById = recordRows(form, OrderRowType);
+  // A window of an index's entries, as a read of its runs decodes them, unjoined: an index on fields carries Null. The
+  // membership test holds each one's type to e3-types' `indexWindowType`.
+  const stringWindow = indexEntries(form, StringType, NullType, OrderRowType);
+  const intervalWindow = indexEntries(form, IntervalKeyType, NullType, OrderRowType);
+  /** An order's key, by its id. */
+  const printKey = keyLiteral(form);
+  const printStringKey = printFor(StructType({ ik: StringType, k: form.KeyType }));
+  /** An entry key of an index whose key is one String: `(ik=…, k=…)`. */
+  const printStringEntry = (ik: string, id: string): string => printStringKey({ ik, k: form.keyOf(id) });
+  const printIntervalKey = printFor(StructType({ ik: IntervalKeyType, k: form.KeyType }));
+  /** An entry key of the interval index: its node and start, then the order's key. */
+  const printIntervalEntry = (ik: ValueTypeOf<typeof IntervalKeyType>, id: string): string => printIntervalKey({ ik, k: form.keyOf(id) });
+
+  /** An order's entries in an index, as the SDK files them: one a row, one a tag, or the interval's up to three. */
+  const entriesOf = (index: string, key: string, order: Order): Entry[] => {
+    const byString = (ik: string): Entry => ({ key: printStringEntry(ik, key), flat: [printString(ik), printKey(key)] });
+    const byNode = (node: bigint, at: Date): Entry => ({
+      key: printIntervalEntry({ on: {}, node, at }, key),
+      flat: [printInteger(node), printDateTime(at), printKey(key)],
+    });
+    switch (index) {
+      case 'orders_by_status': return [byString(order.status)];
+      case 'orders_by_name': return [byString(order.name)];
+      case 'orders_by_tag': return [...order.tags].map(byString);
+      case 'orders_by_time': {
+        const start = BigInt(order.start.getTime());
+        const end = BigInt(order.end.getTime());
+        const entries = [byNode(0n, order.start)];
+        // A positive duration is filed at the lowest common ancestor of its first and last milliseconds, by its start and by its end.
+        if (end > start + 1n) {
+          let left = start + BIAS + LEAVES;
+          let right = end - 1n + BIAS + LEAVES;
+          while (left !== right) { left /= 2n; right /= 2n; }
+          entries.push(byNode(2n * left, order.start), byNode(2n * left + 1n, order.end));
+        }
+        return entries;
+      }
+      default: throw new Error(`no entries of ${index}`);
+    }
+  };
 
   /** A plan's runs of its index: its searches in one request, sorted, the empty ones dropped. */
   const runsOf = async (ctx: TestContext, ws: string, plan: Plan, hash: string): Promise<Run[]> => {
@@ -217,8 +222,8 @@ export function placeRecordTests(setup: TestSetup<TestContext>): void {
     const read = await datasetGetRuns(...base, { runs: rows.map((row): Run => [row, 1]), hash, index }, opts);
     assert.equal(read.count, rows.length, 'the edges are read in one request');
     const keys = index === 'orders_by_time'
-      ? decodeIntervalWindow(read.data).map((entry) => printIntervalEntry({ ik: entry.ik, k: entry.key }))
-      : decodeStringWindow(read.data).map((entry) => printStringEntry({ ik: entry.ik, k: entry.key }));
+      ? intervalWindow.decode(read.data).map((entry) => printIntervalEntry(entry.ik, entry.key))
+      : stringWindow.decode(read.data).map((entry) => printStringEntry(entry.ik, entry.key));
     return keys.map((key, i) => ({ row: rows[i]!, key }));
   };
 
@@ -264,11 +269,11 @@ export function placeRecordTests(setup: TestSetup<TestContext>): void {
     return [...held].sort((a, b) => a[0] - b[0]).map(([at, rows]) => ({ segment: at, offset: segments[at]!.offset, count: segments[at]!.count, rows }));
   };
 
-  describe('where a narrowing\'s rows sit in a record', { concurrency: false }, () => {
+  describe(`where a narrowing's rows sit in a record: ${form.name}`, { concurrency: false }, () => {
     /** The record of {@link ORDERS} orders, deployed and seeded once for the suite. */
     const record = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
-      const zipPath = await createPlaceRecordPackageZip(ctx.tempDir, PKG, VERSION);
+      const zipPath = await createPlaceRecordPackageZip(ctx.tempDir, PKG, VERSION, form);
       await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, ws, `${PKG}@${VERSION}`, opts);
@@ -286,7 +291,7 @@ export function placeRecordTests(setup: TestSetup<TestContext>): void {
       const status = await datasetGetStatus(ctx.config.baseUrl, ctx.repoName, ws, ordersPath, opts);
       assert.ok(status.hash.type === 'some', 'the record holds a state');
       const { data } = await datasetGet(ctx.config.baseUrl, ctx.repoName, ws, ordersPath, opts);
-      return { ctx, ws, hash: status.hash.value, orders: decodeOrders(data as Uint8Array) };
+      return { ctx, ws, hash: status.hash.value, orders: ordersById.decode(data as Uint8Array) };
     };
 
     it('places each plan form\'s rows segment by segment, as the record read whole has them', async (t) => {
@@ -382,15 +387,15 @@ export function placeRecordTests(setup: TestSetup<TestContext>): void {
         assert.deepEqual(atEdges.within, edges.map((edge) => runs.some(([start, count]) => edge.row >= start && edge.row < start + count)),
           `${plan.name}: each run holds its first and last entries, and not those beside it`);
       }
-      assert.ok(isTypeEqual(StringWindowType, indexWindowType(StringType, StringType, NullType, OrderRowType)), 'a String index\'s window is e3-types\' index window');
-      assert.ok(isTypeEqual(IntervalWindowType, indexWindowType(StringType, IntervalKeyType, NullType, OrderRowType)), 'the interval index\'s window is e3-types\' index window');
+      assert.ok(isTypeEqual(stringWindow.WindowType, indexWindowType(form.KeyType, StringType, NullType, OrderRowType)), 'a String index\'s window is e3-types\' index window');
+      assert.ok(isTypeEqual(intervalWindow.WindowType, indexWindowType(form.KeyType, IntervalKeyType, NullType, OrderRowType)), 'the interval index\'s window is e3-types\' index window');
     });
 
     it('refuses a stale pin, runs that are no runs of the index, a key that is no entry key, and an index the record lacks', async (t) => {
       const { ctx, ws, hash } = await withOrders(t);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, ws, ordersPath] as const;
-      const key = printStringEntry({ ik: 'late', k: 'order-1' });
+      const key = printStringEntry('late', 'order-1');
       const stale = '0'.repeat(64);
       for (const read of [
         () => datasetPlace(...base, { index: 'orders_by_status', runs: [[0, 1]], hash: stale }, opts),
