@@ -14,9 +14,17 @@
  *   against a materialized sorted oracle across every query form, span, small gap
  *   (`< 64`), large gap (`>= 64`), covering page, joined page, `place`, `within`,
  *   and `rows` (`keysOf`).
- * - Actual accumulated entry byte budget clamping under heavily skewed source row sizes.
+ * - A page held to its budget as the same rows of a plain record are, by their
+ *   average stored size alone: covering and joined, by page and by runs.
+ * - Spans and searches of every shape over sources of every size and overlap,
+ *   drawn from a seed, held to the sorted entries: whole, and once a deadline
+ *   has passed with some of their segments in hand, from the first on.
+ * - What a read costs beside the same read of one collection: the store reads
+ *   it makes and the rounds it makes them in, the rows it decodes and the most
+ *   of them between two turns of the event loop, and what it answers once its
+ *   deadline has passed with every segment in hand.
  * - Shared `SEGMENT_READ_CONCURRENCY = 8` cap enforced across 12 sources simultaneously.
- * - Deadline discipline: `partialOnDeadline: true` on `getDatasetRuns` / `rowsOfRuns`
+ * - Deadline discipline: the entries reached on `getDatasetRuns` / `rowsOfRuns`
  *   vs strict `503 timed_out` on `placeDatasetRuns` / `withinDatasetRuns` / `findDatasetKeys`.
  * - `SegmentCorruptError` propagation (`400 dataset_not_canonical`).
  */
@@ -44,6 +52,7 @@ import {
   variant,
   type ValueTypeOf,
 } from '@elaraai/east';
+import { randomStream } from '@elaraai/east/internal';
 import {
   COMPOSITE_RECORD_STATE_KIND,
   CompositeRecordStateType,
@@ -71,12 +80,16 @@ import { InMemoryStorage } from '@elaraai/e3-core';
 import { findDatasetKey, getDatasetPage } from './datasets.js';
 import { findDatasetKeys, getDatasetRows, getDatasetRuns } from './dataset-batches.js';
 import { placeDatasetRuns, withinDatasetRuns } from './dataset-place.js';
-import { openIndexReader, VirtualCompositeIndex } from './dataset-reads.js';
-import { SEGMENT_READ_CONCURRENCY, releaseDecodedSegments } from './segments.js';
+import { cachedSegments, elementsOf, keysOf, locateAllIn, openIndexReader, VirtualCompositeIndex, type RowSpan } from './dataset-reads.js';
+import type { KeyBound } from './key-search.js';
+import {
+  STEPS_PER_TURN, SEGMENT_READ_CONCURRENCY, DeadlinePassedError, decodedSegmentStats, keepDecodedSegments, releaseDecodedSegments,
+} from './segments.js';
 
 const REPO = 'test-repo';
 const WS = 'main';
 const PATH = [variant('field', 'records'), variant('field', 'jobs')];
+const PLAIN_PATH = [variant('field', 'records'), variant('field', 'plain')];
 
 const KeyType = VariantType({ erp: StringType, own: StringType, wms: StringType });
 type CompKey = ValueTypeOf<typeof KeyType>;
@@ -114,11 +127,13 @@ const decodeRows = decodeBeast2For(datasetRowsType(KeyType, RowType));
 interface SeededComposite {
   readonly storage: InMemoryStorage;
   readonly stateHash: string;
+  /** The state of `plain`, a plain record of the same rows and index. */
+  readonly plainHash: string;
   readonly oraclePrimary: SortedMap<CompKey, RowVal>;
   readonly oracleEntries: readonly [EntryKey, string][];
 }
 
-/** Seeds a composite record `jobs` with per-source primary & covering entry index `by_group`. */
+/** Seeds a composite record `jobs` with per-source primary & covering entry index `by_group`, and a plain record `plain` of the same rows. */
 async function seedComposite(
   rowsBySource: Record<'erp' | 'own' | 'wms', readonly [string, RowVal][]>,
 ): Promise<SeededComposite> {
@@ -160,6 +175,18 @@ async function seedComposite(
     indexes: new Map([['by_group', { index: idxObjHash, sources: sourceIndexes, merged: none }]]),
   }));
 
+  const plainHash = await writeRecordState(storage, REPO, {
+    primary: await datasetWrite(storage, REPO, new SortedMap(allPrimary, primaryKeyCmp), PrimaryType),
+    indexes: new Map([['by_group', { manifest: await datasetWrite(storage, REPO, new SortedMap(allEntries, entryKeyCmp), IndexCollectionType), index: idxObjHash }]]),
+  });
+  const plainObjHash = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
+    path: 'records/plain',
+    mutations: new Map(),
+    indexes: new Map([['by_group', idxObjHash]]),
+    migrations: [],
+    sources: new Map(),
+  }));
+
   const recObjHash = await storage.objects.write(REPO, encodeBeast2For(RecordObjectType)({
     path: 'records/jobs',
     mutations: new Map(),
@@ -175,13 +202,20 @@ async function seedComposite(
   const structure = variant('struct', new Map([
     ['records', variant('struct', new Map([
       ['jobs', variant('value', { type: toEastTypeValue(PrimaryType), writable: false })],
+      ['plain', variant('value', { type: toEastTypeValue(PrimaryType), writable: false })],
     ]))],
   ]));
   const pkgHash = await storage.objects.write(REPO, encodeBeast2For(PackageObjectType)({
     tasks: new Map(),
-    data: { structure, refs: new Map([['records/jobs', variant('value', { hash: stateHash, versions: new Map() })]]) },
+    data: {
+      structure,
+      refs: new Map([
+        ['records/jobs', variant('value', { hash: stateHash, versions: new Map() })],
+        ['records/plain', variant('value', { hash: plainHash, versions: new Map() })],
+      ]),
+    },
     functions: new Map(),
-    records: new Map([['jobs', recObjHash]]),
+    records: new Map([['jobs', recObjHash], ['plain', plainObjHash]]),
     sources: new Map(),
   }));
   await storage.refs.packageWrite(REPO, 'comp', '1.0.0', pkgHash);
@@ -193,11 +227,13 @@ async function seedComposite(
     currentRunId: none,
   })));
   await storage.datasets.write(REPO, WS, 'records/jobs', variant('value', { hash: stateHash, versions: new Map() }));
+  await storage.datasets.write(REPO, WS, 'records/plain', variant('value', { hash: plainHash, versions: new Map() }));
 
   allEntries.sort((a, b) => entryKeyCmp(a[0], b[0]));
   return {
     storage,
     stateHash,
+    plainHash,
     oraclePrimary: new SortedMap(allPrimary, primaryKeyCmp),
     oracleEntries: allEntries,
   };
@@ -373,29 +409,40 @@ describe('VirtualCompositeIndex and HTTP composite index handlers', () => {
     }
   });
 
-  it('enforces actual accumulated entry byte budget under heavily skewed source row sizes', async () => {
-    // Source `erp` holds 2,000 tiny rows (~20 B each), while `own` holds 30 wide rows (16 KiB each)
-    // landing in group 'a-heavy' right at offset 0!
-    const tinyErp: [string, RowVal][] = Array.from({ length: 2_000 }, (_, i) => [
-      `e-${String(i).padStart(4, '0')}`,
-      { group: 'z-tiny', score: BigInt(i), payload: 'x' },
+  it('holds a page to its budget as a plain record of the same rows does, by their average stored size', async () => {
+    // Rows whose text the store compresses to a fraction of what it holds in
+    // memory, and one source's far wider than the other's
+    const rowsOf = (prefix: string, group: string, n: number, width: number): [string, RowVal][] => Array.from({ length: n }, (_, i) => [
+      `${prefix}-${String(i).padStart(5, '0')}`,
+      { group: `${group}-${i % 7}`, score: BigInt(i), payload: 'W'.repeat(width) },
     ]);
-    const wideOwn: [string, RowVal][] = Array.from({ length: 30 }, (_, i) => [
-      `o-${String(i).padStart(4, '0')}`,
-      { group: 'a-heavy', score: BigInt(i), payload: 'W'.repeat(16_384) },
-    ]);
-    const { storage, stateHash } = await seedComposite({ erp: tinyErp, own: wideOwn, wms: [] });
-
+    const { storage, stateHash, plainHash, oracleEntries } = await seedComposite({
+      erp: rowsOf('e', 'z', 9_000, 40), own: rowsOf('o', 'a', 3_000, 2_048), wms: [],
+    });
+    const records = [['jobs', PATH, stateHash], ['plain', PLAIN_PATH, plainHash]] as const;
     try {
-      // Request 500 rows from offset 0 with a 64 KiB byteBudget:
-      // Global avg bytes would allow hundreds of rows, but actual accumulated entry bytes caps it around ~3–4 rows!
-      const res = await getDatasetPage(storage, REPO, WS, PATH, {
-        index: 'by_group', hash: stateHash, offset: 0, limit: 500,
-      }, { byteBudget: 64 * 1024 });
-      assert.equal(res.status, 200);
-      const page = decodeWindow(new Uint8Array(await res.arrayBuffer()));
-      assert.ok(page.length >= 1, 'always emits at least 1 entry');
-      assert.ok(page.length <= 5, `actual entry byte budget clamped skewed wide rows (got ${page.length})`);
+      for (const join of [false, true]) {
+        for (const byteBudget of [undefined, 8 * 1024]) {
+          const counts: Record<string, number[]> = {};
+          for (const [name, path, hash] of records) {
+            const resolved = (await resolveRecordIndex(storage, REPO, WS, `records/${name}`, hash, 'by_group'))!;
+            const index = await openIndexReader(storage, REPO, resolved);
+            const primary = await cachedSegments(storage, REPO, resolved.primary);
+            // The rule: the entries, and a joined read's rows, by their average stored size
+            const perEntry = index.bytes / index.elementCount + (join ? primary.bytes / primary.elementCount : 0);
+            const most = Math.min(10_000, Math.floor((byteBudget ?? 4 * 1024 * 1024) / perEntry));
+            const limits = byteBudget === undefined ? {} : { byteBudget };
+            const page = await getDatasetPage(storage, REPO, WS, path, { index: 'by_group', hash, offset: 0, limit: 10_000, join }, limits);
+            const runs = await getDatasetRuns(storage, REPO, WS, path, { index: 'by_group', hash, runs: [[0, 12_000]], join }, limits);
+            counts[name] = [page, runs].map((response) => Number(response.headers.get('X-Page-Count')));
+            assert.deepEqual(counts[name], [most, most], `${name}, ${join ? 'joined' : 'covering'}, a budget of ${byteBudget ?? 'the default'}`);
+            const window = decodeWindow(new Uint8Array(await page.arrayBuffer()));
+            assert.equal(window.length, most);
+            assert.ok(equalFor(EntryKeyType)({ ik: window[most - 1]!.ik, k: window[most - 1]!.key }, oracleEntries[most - 1]![0]));
+          }
+          if (byteBudget === undefined) assert.deepEqual(counts['jobs'], [10_000, 10_000], 'the entries a page takes at most, in both records');
+        }
+      }
     } finally {
       releaseDecodedSegments(storage);
     }
@@ -469,7 +516,7 @@ describe('VirtualCompositeIndex and HTTP composite index handlers', () => {
         const target = `k-${String(i * 9 + 3).padStart(4, '0')}`;
         return (ek: unknown) => compareFor(StringType)((ek as { ik: string }).ik, target) >= 0;
       });
-      const located = await vidx.locateAll(instrumented, REPO, preds);
+      const located = await locateAllIn(instrumented, REPO, vidx, preds);
       assert.equal(located.length, 20);
       assert.ok(maxInFlight > 0, 'actually read segments from storage');
       assert.ok(
@@ -593,6 +640,254 @@ describe('VirtualCompositeIndex and HTTP composite index handlers', () => {
     } finally {
       releaseDecodedSegments(rawStorage);
       releaseDecodedSegments(instrumented);
+    }
+  });
+});
+
+/** An index's entries, each a row of one of 16 sources. */
+const SOURCES = Array.from({ length: 16 }, (_, i) => `s${String(i).padStart(2, '0')}`);
+const SourceKeyType = VariantType(Object.fromEntries(SOURCES.map((name) => [name, IntegerType])));
+const TwinEntryType = StructType({ ik: IntegerType, k: SourceKeyType });
+const TwinType = DictType(TwinEntryType, StringType);
+type TwinEntry = ValueTypeOf<typeof TwinEntryType>;
+const compareTwin = compareFor(TwinEntryType);
+
+/** The same entries over several sources and as one collection, and in order. */
+interface Twins {
+  readonly storage: StorageBackend;
+  readonly composite: VirtualCompositeIndex;
+  readonly plain: DatasetSegments;
+  readonly entries: readonly TwinEntry[];
+  /** The store reads made since {@link Twins.count} last began, and the rounds
+   *  they were made in: reads asked while others are out land with them. */
+  count(): { reads: number; rounds: number };
+}
+
+/**
+ * Sources of so many entries each, their keys drawn by `ikOf`, through a
+ * backend that lands the reads asked in one turn together, as a store far away
+ * does.
+ */
+async function twins(sizes: readonly number[], ikOf: (row: number, source: number) => bigint): Promise<Twins> {
+  const raw = new InMemoryStorage();
+  await raw.repos.create(REPO);
+  let reads = 0;
+  let rounds = 0;
+  let waiting: (() => void)[] = [];
+  const land = (): void => {
+    rounds++;
+    const landing = waiting;
+    waiting = [];
+    for (const each of landing) each();
+  };
+  const objects: StorageBackend['objects'] = new Proxy(raw.objects, {
+    get(target, prop) {
+      const member = Reflect.get(target, prop, target) as unknown;
+      if (typeof member !== 'function') return member;
+      return async (...args: unknown[]): Promise<unknown> => {
+        if (prop === 'read') {
+          reads++;
+          await new Promise<void>((resolve) => { if (waiting.push(resolve) === 1) setImmediate(land); });
+        }
+        return Reflect.apply(member, target, args) as unknown;
+      };
+    },
+  });
+  const storage = new Proxy(raw, { get: (target, prop) => (prop === 'objects' ? objects : Reflect.get(target, prop, target) as unknown) }) as StorageBackend;
+  keepDecodedSegments(storage, 512 * 1024 * 1024);
+  const entries: TwinEntry[] = [];
+  const opened: DatasetSegments[] = [];
+  const store = async (keys: readonly TwinEntry[]): Promise<DatasetSegments> => DatasetSegments.open(storage, REPO,
+    await datasetWrite(raw, REPO, new SortedMap(keys.map((key) => [key, `v${key.ik}`] as const), compareTwin), TwinType));
+  for (const [s, size] of sizes.entries()) {
+    const own = Array.from({ length: size }, (_, i): TwinEntry => ({ ik: ikOf(i, s), k: variant(SOURCES[s]!, BigInt(i)) }));
+    entries.push(...own);
+    opened.push(await store(own));
+  }
+  entries.sort(compareTwin);
+  const plain = await store(entries);
+  return {
+    storage, plain, entries, composite: new VirtualCompositeIndex(opened, toEastTypeValue(TwinType)),
+    count() {
+      const counted = { reads, rounds };
+      reads = 0;
+      rounds = 0;
+      return counted;
+    },
+  };
+}
+
+/** The steps a read took, each a row decoded or a fence compared, and the most of them between two turns of the event loop. */
+async function stepsHeld(read: () => Promise<unknown>): Promise<{ steps: number; longest: number }> {
+  const first = decodedSegmentStats().steps;
+  let last = first;
+  let longest = 0;
+  let reading = true;
+  const look = (): void => {
+    const now = decodedSegmentStats().steps;
+    longest = Math.max(longest, now - last);
+    last = now;
+    if (reading) setImmediate(look);
+  };
+  setImmediate(look);
+  await read();
+  reading = false;
+  look();
+  return { steps: last - first, longest };
+}
+
+/** Where each of some keys would fall. */
+const boundsAt = (keys: readonly TwinEntry[]): KeyBound[] => keys.map((key) => (entry: unknown) => compareTwin(entry as TwinEntry, key) >= 0);
+
+describe('a composite index read by place and by key, over sources of every size and overlap', () => {
+  it('answers any spans and searches as its entries in order do, and past a deadline the first of them', async (t) => {
+    const cases = { spans: 0, cut: 0, refused: 0, searches: 0 };
+    for (let seed = 1; seed <= 12; seed++) {
+      const random = randomStream(seed);
+      const draw = (n: number): number => Math.floor(random() * n);
+      const oneOf = <T>(of: readonly T[]): T => of[draw(of.length)]!;
+      const sizes = Array.from({ length: 2 + draw(seed % 3 === 0 ? 15 : 4) }, () => 1 + draw(oneOf([2, 400, 2_000, 7_000])));
+      // How the sources lie over one another: many rows a key; each over the whole of the others; one after another; and at random
+      const ikOf = oneOf<(row: number, source: number) => bigint>([
+        () => BigInt(draw(5)), (row) => BigInt(row), (row, s) => BigInt(s * 5_000 + row), () => BigInt(draw(100_000)),
+      ]);
+      const { storage, composite, entries } = await twins(sizes, ikOf);
+      const where = `seed ${seed}, sources of ${sizes.join(', ')}`;
+      const spansFrom = (first: number): RowSpan[] => {
+        const spans: RowSpan[] = [];
+        for (let from = first; from < entries.length && spans.length < 200;) {
+          const to = Math.min(entries.length, from + 1 + draw(oneOf([1, 5, 70, 3_000])));
+          spans.push({ from, to });
+          from = to + draw(oneOf([1, 3, 130, 2_000]));
+        }
+        return spans;
+      };
+      const assertFirst = (answer: readonly TwinEntry[], spans: readonly RowSpan[], what: string): number => {
+        const wanted = spans.flatMap(({ from, to }) => entries.slice(from, to));
+        assert.ok(answer.length <= wanted.length, `${where}, ${what}: ${answer.length} of ${wanted.length}`);
+        for (const [i, key] of answer.entries()) assert.ok(compareTwin(key, wanted[i]!) === 0, `${where}, ${what}: entry ${i} of [${spans[0]!.from}, …`);
+        return wanted.length;
+      };
+      try {
+        for (let k = 0; k < 30; k++) {
+          const spans = spansFrom(draw(entries.length));
+          // Past its deadline, with the segments of another read kept: what they reach of the spans, from the first
+          releaseDecodedSegments(storage);
+          const before = draw(3) === 0 ? draw(entries.length) : Math.max(0, spans[0]!.from - draw(300));
+          await keysOf(storage, REPO, composite, spansFrom(before).slice(0, 1 + draw(20)));
+          try {
+            const reached = await keysOf(storage, REPO, composite, spans, Date.now() - 1) as TwinEntry[];
+            assert.ok(reached.length > 0, `${where}: some, or a refusal`);
+            if (reached.length < assertFirst(reached, spans, 'past its deadline')) cases.cut++;
+          } catch (err) {
+            assert.ok(err instanceof DeadlinePassedError, String(err));
+            cases.refused++;
+          }
+          const whole = (await elementsOf(storage, REPO, composite, spans) as [TwinEntry, string][]).map(([key]) => key);
+          assert.equal(whole.length, assertFirst(whole, spans, 'whole'), where);
+          cases.spans++;
+        }
+        const asked = Array.from({ length: 100 }, (): TwinEntry => {
+          const near = oneOf(entries);
+          return draw(2) === 0 ? near : { ik: near.ik + BigInt(draw(3) - 1), k: variant(oneOf(SOURCES), BigInt(draw(7_000))) };
+        });
+        for (const [i, found] of (await locateAllIn(storage, REPO, composite, boundsAt(asked))).entries()) {
+          const row = entries.findIndex((key) => compareTwin(key, asked[i]!) >= 0);
+          assert.equal(found.row, row < 0 ? entries.length : row, `${where}: search ${i}`);
+          assert.ok(found.hasKey ? compareTwin(found.key as TwinEntry, entries[row]!) === 0 : row < 0, `${where}: search ${i}'s key`);
+          cases.searches++;
+        }
+      } finally {
+        releaseDecodedSegments(storage);
+      }
+    }
+    t.diagnostic(`${cases.spans} reads by place, ${cases.cut} cut and ${cases.refused} refused past a deadline; ${cases.searches} searches`);
+    assert.ok(cases.cut > 20 && cases.refused > 20, 'some reads past their deadline are cut, and some refused');
+  });
+});
+
+describe('what a read of a composite index costs beside the same read of one collection', () => {
+  it('reads the segments its spans need together, as many at a time as a plain read does', async (t) => {
+    for (const [sources, per] of [[4, 30_000], [16, 8_000]] as const) {
+      const { storage, composite, plain, entries, count } = await twins(new Array<number>(sources).fill(per), (row, s) => BigInt((row * 7919 + s * 131) % 50_000));
+      const middle = entries.length >> 1;
+      const spread = (n: number): RowSpan[] => Array.from({ length: n }, (_, i) => ({ from: i * Math.floor(entries.length / n), to: i * Math.floor(entries.length / n) + 1 }));
+      const reads: readonly (readonly [string, readonly RowSpan[]])[] = [
+        ['one row, deep', [{ from: middle + 777, to: middle + 778 }]],
+        ['a page of 1,000, deep', [{ from: middle, to: middle + 1_000 }]],
+        ['a page of 10,000', [{ from: 5_000, to: 15_000 }]],
+        ['a run of 40,000', [{ from: 5_000, to: 45_000 }]],
+        ['300 runs of one row', spread(300)],
+        ['10,000 runs of one row', spread(10_000)],
+      ];
+      try {
+        for (const [what, spans] of reads) {
+          const costs: Record<string, { reads: number; rounds: number }> = {};
+          for (const [name, reader] of [['composite', composite], ['plain', plain]] as const) {
+            releaseDecodedSegments(storage);
+            count();
+            const answer = await elementsOf(storage, REPO, reader, spans) as [TwinEntry, string][];
+            costs[name] = count();
+            const wanted = spans.flatMap(({ from, to }) => entries.slice(from, to));
+            assert.equal(answer.length, wanted.length, `${what}, ${name}`);
+            for (const [i, key] of wanted.entries()) assert.ok(compareTwin(answer[i]![0], key) === 0, `${what}, ${name}: row ${i}`);
+          }
+          const { composite: merged, plain: one } = costs;
+          t.diagnostic(`${sources} sources, ${what}: ${merged!.reads} reads in ${merged!.rounds} rounds; one collection ${one!.reads} in ${one!.rounds}`);
+          assert.equal(merged!.rounds, Math.ceil(merged!.reads / SEGMENT_READ_CONCURRENCY), `${what}: every round but the last is full`);
+          // A source's segment that straddles a span's end is read for each
+          // source, and so is one beside it, which may hold the end instead
+          assert.ok(merged!.reads <= one!.reads + 3 * sources, `${what}: ${merged!.reads} segments, one collection's ${one!.reads}`);
+        }
+      } finally {
+        releaseDecodedSegments(storage);
+      }
+    }
+  });
+
+  it('answers whole from the segments in hand once its deadline has passed, as a plain read does', async () => {
+    const { storage, composite, plain, entries, count } = await twins(new Array<number>(5).fill(6_000), (row, s) => BigInt((row * 7919 + s * 131) % 3_000));
+    const spread = Array.from({ length: 300 }, (_, i): RowSpan => ({ from: i * 90, to: i * 90 + 1 }));
+    const bounds = boundsAt(spread.map(({ from }) => entries[from]!));
+    try {
+      for (const [name, reader] of [['composite', composite], ['plain', plain]] as const) {
+        await keysOf(storage, REPO, reader, [{ from: 0, to: entries.length }]);
+        count();
+        const passed = Date.now() - 1;
+        const keys = await keysOf(storage, REPO, reader, spread, passed) as TwinEntry[];
+        const elements = await elementsOf(storage, REPO, reader, spread, passed) as [TwinEntry, string][];
+        const located = await locateAllIn(storage, REPO, reader, bounds, passed);
+        assert.deepEqual([keys.length, elements.length, located.length], [300, 300, 300], name);
+        for (const [i, { from }] of spread.entries()) {
+          assert.ok(compareTwin(keys[i]!, entries[from]!) === 0 && compareTwin(elements[i]![0], entries[from]!) === 0, `${name}: run ${i}`);
+          assert.equal(located[i]!.row, from, `${name}: search ${i}`);
+        }
+        assert.deepEqual(count(), { reads: 0, rounds: 0 }, `${name}: nothing was read`);
+      }
+    } finally {
+      releaseDecodedSegments(storage);
+    }
+  });
+
+  it('gives the event loop a turn every so many rows, and passes each row between its runs once', async (t) => {
+    const { storage, composite, entries } = await twins(new Array<number>(16).fill(10_000), (row, s) => BigInt(row * 11 + s * 7));
+    // The most a request may ask: 10,000 runs, or as many searches of two bounds
+    const runs = Array.from({ length: 10_000 }, (_, i): RowSpan => ({ from: i * 16, to: i * 16 + 1 }));
+    const bounds = boundsAt(Array.from({ length: 20_000 }, (_, i) => entries[(i * 7919) % entries.length]!));
+    try {
+      await keysOf(storage, REPO, composite, [{ from: 0, to: entries.length }]);
+      const found = await stepsHeld(() => keysOf(storage, REPO, composite, runs));
+      const spread = await stepsHeld(() => keysOf(storage, REPO, composite, runs.filter((_, i) => i % 80 === 0)));
+      const searched = await stepsHeld(() => locateAllIn(storage, REPO, composite, bounds));
+      t.diagnostic(`of ${entries.length} entries over 16 sources: 10,000 runs in ${found.steps} steps, at most ${found.longest} between two turns; `
+        + `125 runs in ${spread.steps}; 20,000 bounds in ${searched.steps}, at most ${searched.longest}`);
+      assert.ok(found.longest <= 2 * STEPS_PER_TURN, `runs: ${found.longest} steps between two turns of the event loop`);
+      assert.ok(searched.longest <= 2 * STEPS_PER_TURN, `searches: ${searched.longest} steps between two turns of the event loop`);
+      // Each run is reached from where the last ended: a step an entry when they are close, and few of the entries when they are not
+      assert.ok(found.steps <= entries.length + 4 * runs.length, `${found.steps} steps to find 10,000 runs among ${entries.length} entries`);
+      assert.ok(spread.steps <= entries.length / 2, `${spread.steps} steps to find 125 runs among ${entries.length} entries`);
+    } finally {
+      releaseDecodedSegments(storage);
     }
   });
 });

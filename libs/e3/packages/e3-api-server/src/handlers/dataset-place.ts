@@ -31,8 +31,7 @@ import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable'
 import { sendJsonError } from '../errors.js';
 import { DATASET_BATCH_MAX, runsRefusal, type DatasetBatchLimits } from './dataset-batches.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, indexOf, keysOf, openIndexReader, pageError, readDataset,
-  type IndexReader, type RowSpan,
+  PAGE_MAX_LIMIT, cachedSegments, corruptRefusal, indexOf, keysOf, openIndexReader, pageError, pageRows, readDataset, type IndexReader, type RowSpan,
 } from './dataset-reads.js';
 import { comparators, DeadlinePassedError, parsers, SegmentCorruptError, segmentForKey } from './segments.js';
 
@@ -128,10 +127,7 @@ export async function placeDatasetRuns(
 
     // A covering index page's bounds: the hard cap, and the byte budget by the
     // index's average entry.
-    const byteBudget = limits.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
-    const perEntry = index.elementCount > 0 ? index.bytes / index.elementCount : 1;
-    const bound = Math.max(1, Math.min(PAGE_MAX_LIMIT, Math.floor(byteBudget / Math.max(1, perEntry))));
-    const wanted = Math.max(0, Math.min(limit, bound, entries - offset));
+    const wanted = Math.max(0, Math.min(limit, pageRows([index], limits.byteBudget), entries - offset));
 
     let segments: DatasetPlacedSegment[];
     let placed: number;
@@ -140,8 +136,7 @@ export async function placeDatasetRuns(
         segments = [];
         placed = 0;
       } else {
-        const entryKeys = await keysOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted),
-          { deadline: limits.deadline, partialOnDeadline: false }) as { k: unknown }[];
+        const entryKeys = await keysOf(storage, repoPath, index, windowSpans(request.runs, offset, wanted), limits.deadline) as { k: unknown }[];
         // A window is placed whole: a caller sizes its next windows by `placed`.
         if (entryKeys.length < wanted) {
           throw new DeadlinePassedError(`the deadline passed with ${wanted - entryKeys.length} of the window's ${wanted} entries unread`);
@@ -268,7 +263,7 @@ export async function withinDatasetRuns(
         // Each run's first and last entries, every segment they lie in read once (keys only, never covering projections).
         const spans: RowSpan[] = request.runs.flatMap(([row, count]) =>
           count === 1 ? [{ from: row, to: row + 1 }] : [{ from: row, to: row + 1 }, { from: row + count - 1, to: row + count }]);
-        const bounds = await keysOf(storage, repoPath, index, spans, { deadline: limits.deadline, partialOnDeadline: false });
+        const bounds = await keysOf(storage, repoPath, index, spans, limits.deadline);
         if (bounds.length < spans.length) {
           throw new DeadlinePassedError(`the deadline passed with ${spans.length - bounds.length} of the runs' ${spans.length} bounds unread`);
         }
