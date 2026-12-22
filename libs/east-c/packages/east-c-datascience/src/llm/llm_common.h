@@ -167,10 +167,15 @@ inline std::vector<ChatMessage> parse_messages(EastValue *arr, const char *fn)
     for (size_t i = 0; i < n; i++) {
         EastValue *m = at(arr, i);
         ChatMessage cm;
-        cm.role = case_of(field(m, "role", fn), fn);
-        cm.content = std::string(as_string(field(m, "content", fn), fn));
-        if (EastValue *rv = some_value(field(m, "reasoning", fn), fn)) {
-            cm.reasoning = std::string(as_string(rv, fn));
+        cm.role = case_of(m, fn);
+        EastValue *p = payload(m);
+        if (cm.role == "assistant") {
+            cm.content = std::string(as_string(field(p, "content", fn), fn));
+            if (EastValue *rv = some_value(field(p, "reasoning", fn), fn)) {
+                cm.reasoning = std::string(as_string(rv, fn));
+            }
+        } else {
+            cm.content = std::string(as_string(p, fn));
         }
         out.push_back(std::move(cm));
     }

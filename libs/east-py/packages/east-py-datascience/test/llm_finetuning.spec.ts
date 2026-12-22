@@ -20,23 +20,13 @@ import {
     variant,
 } from "@elaraai/east";
 import { Assert, describeEast } from "@elaraai/east-node-std";
-import {
-    LlmBaseModelRefType,
-    LlmFinetuning,
-    LlmGrpoConfigType,
-    LlmInferConfigType,
-    LlmInference,
-    LlmMessageType,
-    LlmModelBlobType,
-    LlmSftConfigType,
-    llmGrpoPromptType,
-    llmSftExampleType,
-    llmTypedCandidateType,
-} from "@elaraai/east-py-datascience";
+import { LLM } from "@elaraai/east-py-datascience";
 import * as infEx from "./llm_inference.examples.js";
 import * as ftEx from "./llm_finetuning.examples.js";
 
 const FIXTURE = infEx.tinyLlamaFixturePath();
+const BASE_MODEL = infEx.baseRef(FIXTURE);
+const INFER_CFG_16 = infEx.cpuInferCfg(16n, 0.0);
 
 const AnswerType = StructType({
     ok: BooleanType,
@@ -54,29 +44,27 @@ describeEast("LLM Finetuning platform functions", (test) => {
     });
 
     test("llm_finetune_sft reduces loss on typed East targets, supports gradient checkpointing, and warm-starts overlays", ($) => {
-        const model = $.const(infEx.baseRef(FIXTURE), LlmBaseModelRefType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const train = $.const([
             {
                 id: "s1",
                 messages: [
-                    { role: variant("user", null), content: "Q1", reasoning: none },
+                    variant("user", "Q1"),
                 ],
                 target: { ok: true, score: 42n },
                 reasoning: none,
-                reasoning_effort: variant("none", null),
                 weight: 1.0,
             },
             {
                 id: "s2",
                 messages: [
-                    { role: variant("user", null), content: "Q2", reasoning: none },
+                    variant("user", "Q2"),
                 ],
                 target: { ok: false, score: 0n },
                 reasoning: none,
-                reasoning_effort: variant("none", null),
                 weight: 1.0,
             },
-        ], ArrayType(llmSftExampleType(AnswerType)));
+        ], ArrayType(LLM.Types.SftExampleType(AnswerType)));
 
         const sftCfgVal = {
             device: variant("cpu", null),
@@ -101,9 +89,9 @@ describeEast("LLM Finetuning platform functions", (test) => {
             eval_every_steps: some(2n),
             seed: 19n,
         };
-        const sftCfg = $.const(sftCfgVal, LlmSftConfigType);
+        const sftCfg = $.const(sftCfgVal, LLM.Types.SftConfigType);
 
-        const res = $.const(LlmFinetuning.sft(AnswerType, model, none, train, train, sftCfg));
+        const res = $.const(LLM.sft(AnswerType, model, none, train, train, sftCfg));
         const nSteps = $.const(res.history.size());
         $(Assert.equal(nSteps, 4n));
         const firstLoss = $.const(res.history.get(0n).loss);
@@ -111,33 +99,32 @@ describeEast("LLM Finetuning platform functions", (test) => {
         $(Assert.less(lastLoss, firstLoss));
 
         const scoreMsgs = $.const([
-            { role: variant("user", null), content: "Q1", reasoning: none },
-            { role: variant("assistant", null), content: '{"ok":true,"score":"42"}', reasoning: none },
-        ], ArrayType(LlmMessageType));
-        const inferCfg = $.const(infEx.cpuInferCfg(16n, 0.0), LlmInferConfigType);
-        const baseLps = $.const(LlmInference.scoreLogprobs(model, none, scoreMsgs, inferCfg));
-        const loraLps = $.const(LlmInference.scoreLogprobs(model, some(res.adapter), scoreMsgs, inferCfg));
+            variant("user", "Q1"),
+            variant("assistant", { content: '{"ok":true,"score":"42"}', reasoning: none }),
+        ], ArrayType(LLM.Types.MessageType));
+        const inferCfg = $.const(INFER_CFG_16, LLM.Types.InferConfigType);
+        const baseLps = $.const(LLM.scoreLogprobs(model, none, scoreMsgs, inferCfg));
+        const loraLps = $.const(LLM.scoreLogprobs(model, some(res.adapter), scoreMsgs, inferCfg));
         $(Assert.equal(baseLps.size(), loraLps.size()));
         $(Assert.greater(loraLps.sum(), baseLps.sum()));
 
-        const overlayCfg = $.const({ ...sftCfgVal, epochs: 1n }, LlmSftConfigType);
-        const overlay = $.const(LlmFinetuning.sft(AnswerType, model, some(res.adapter), train, [], overlayCfg));
+        const overlayCfg = $.const({ ...sftCfgVal, epochs: 1n }, LLM.Types.SftConfigType);
+        const overlay = $.const(LLM.sft(AnswerType, model, some(res.adapter), train, [], overlayCfg));
         $(Assert.equal(overlay.history.size(), 1n));
     });
 
     test("llm_finetune_grpo delivers decoded Option<T> on guided rollouts and parse_error diagnostics on broken JSON", ($) => {
-        const model = $.const(infEx.baseRef(FIXTURE), LlmBaseModelRefType);
+        const model = $.const(BASE_MODEL, LLM.Types.BaseModelRefType);
         const prompts = $.const([
             {
                 id: "p1",
-                messages: [{ role: variant("user", null), content: "Return JSON", reasoning: none }],
-                reasoning_effort: variant("none", null),
+                messages: [variant("user", "Return JSON")],
                 context: true,
             },
-        ], ArrayType(llmGrpoPromptType(BooleanType)));
+        ], ArrayType(LLM.Types.GrpoPromptType(BooleanType)));
 
         const guidedReward = East.function(
-            [StringType, llmTypedCandidateType(FlagOnlyType), BooleanType],
+            [StringType, LLM.Types.TypedCandidateType(FlagOnlyType), BooleanType],
             FloatType,
             ($, _id, cand, wantOk) =>
                 cand.value.match({
@@ -169,13 +156,14 @@ describeEast("LLM Finetuning platform functions", (test) => {
             clip_eps: 0.2,
             temperature: 0.7,
             top_p: 0.95,
+            reasoning_effort: none,
             guided_decoding: true,
             grammar_override: none,
             gradient_checkpointing: true,
             seed: 23n,
-        }, LlmGrpoConfigType);
+        }, LLM.Types.GrpoConfigType);
 
-        const res = $.const(LlmFinetuning.grpo(FlagOnlyType, BooleanType, model, none, prompts, guidedReward, guidedCfg));
+        const res = $.const(LLM.grpo(FlagOnlyType, BooleanType, model, none, prompts, guidedReward, guidedCfg));
         $(Assert.equal(res.history.size(), 2n));
         $(Assert.greater(res.total_tokens, 0n));
         const step0 = $.const(res.history.get(0n));
@@ -187,7 +175,7 @@ describeEast("LLM Finetuning platform functions", (test) => {
         // Unconstrained rollout on random weights produces unparseable JSON -> reward_fn receives
         // `value: none` AND non-empty `parse_error` + `parse_pointer`!
         const errorDiagReward = East.function(
-            [StringType, llmTypedCandidateType(FlagOnlyType), BooleanType],
+            [StringType, LLM.Types.TypedCandidateType(FlagOnlyType), BooleanType],
             FloatType,
             ($, _id, cand, _wantOk) =>
                 cand.value.match({
@@ -225,20 +213,21 @@ describeEast("LLM Finetuning platform functions", (test) => {
             clip_eps: 0.2,
             temperature: 0.8,
             top_p: 0.95,
+            reasoning_effort: none,
             guided_decoding: false,
             grammar_override: none,
             gradient_checkpointing: false,
             seed: 29n,
-        }, LlmGrpoConfigType);
-        const resUnguided = $.const(LlmFinetuning.grpo(FlagOnlyType, BooleanType, model, none, prompts, errorDiagReward, unguidedCfg));
+        }, LLM.Types.GrpoConfigType);
+        const resUnguided = $.const(LLM.grpo(FlagOnlyType, BooleanType, model, none, prompts, errorDiagReward, unguidedCfg));
         $(Assert.equal(resUnguided.history.get(0n).mean_reward.unwrap("some", () => 0.0), 0.25));
     });
 
     test("llm_export_gguf_lora rejects corrupt E3LLM001 adapter blobs", ($) => {
-        const bad = $.const(variant("llm_lora", new Uint8Array([1, 2, 3, 4])), LlmModelBlobType);
+        const bad = $.const(variant("llm_lora", new Uint8Array([1, 2, 3, 4])), LLM.Types.ModelBlobType);
         const threw = $.let(false);
         $.try(($) => {
-            $(LlmFinetuning.exportGgufLora(bad, 1.0));
+            $(LLM.exportGgufLora(bad, 1.0));
         }).catch(($, _err) => {
             $.assign(threw, true);
         });

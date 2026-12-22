@@ -19,15 +19,11 @@ import {
     East,
     FloatType,
     OptionType,
-    assertJsonForm,
     type EastType,
-    type ExprType,
-    type SubtypeExprOrValue,
 } from "@elaraai/east";
 import {
     LlmBaseModelRefType,
     LlmInferConfigType,
-    LlmInferenceTypes,
     LlmMessageType,
     LlmModelBlobType,
     LlmModelInfoType,
@@ -80,7 +76,7 @@ export const llm_generate_batch = East.platform(
 );
 
 /**
- * Generic batch schema-guided generation returning `Array<LlmTypedResponse<T>>`.
+ * Generic batch schema-guided generation returning `Array<TypedResponse<T>>`.
  */
 export const llm_generate_batch_typed = East.genericPlatform(
     "llm_generate_batch_typed",
@@ -102,62 +98,3 @@ export const llm_score_logprobs = East.platform(
     [LlmBaseModelRefType, OptionType(LlmModelBlobType), ArrayType(LlmMessageType), LlmInferConfigType],
     ArrayType(FloatType),
 );
-
-/**
- * Cross-runner LLM inference namespace implemented by both `east-c-datascience`
- * and `east-py-datascience`.
- */
-export const LlmInference = {
-    /** Inspect model metadata and available CPU/CUDA backends. */
-    info: llm_info,
-
-    /** Generate an unconstrained completion. */
-    generate: llm_generate,
-
-    /** Generate a schema-constrained completion strictly decoded into `Option<T>`. */
-    generateTyped<T extends EastType>(
-        type: T,
-        model: SubtypeExprOrValue<typeof LlmBaseModelRefType>,
-        adapter: SubtypeExprOrValue<ReturnType<typeof OptionType<typeof LlmModelBlobType>>>,
-        messages: SubtypeExprOrValue<ReturnType<typeof ArrayType<typeof LlmMessageType>>>,
-        config: SubtypeExprOrValue<typeof LlmInferConfigType>,
-    ): ExprType<ReturnType<typeof llmTypedResponseType<T>>> {
-        assertJsonForm(type, "LlmInference.generateTyped");
-        const call = llm_generate_typed as unknown as (
-            typeArgs: EastType[],
-            ...args: unknown[]
-        ) => unknown;
-        return call([type], model, adapter, messages, config) as ExprType<
-            ReturnType<typeof llmTypedResponseType<T>>
-        >;
-    },
-
-    /** Generate unconstrained completions for a batch of conversations. */
-    generateBatch: llm_generate_batch,
-
-    /** Generate schema-constrained typed completions for a batch of conversations. */
-    generateBatchTyped<T extends EastType>(
-        type: T,
-        model: SubtypeExprOrValue<typeof LlmBaseModelRefType>,
-        adapter: SubtypeExprOrValue<ReturnType<typeof OptionType<typeof LlmModelBlobType>>>,
-        batches: SubtypeExprOrValue<
-            ReturnType<typeof ArrayType<ReturnType<typeof ArrayType<typeof LlmMessageType>>>>
-        >,
-        config: SubtypeExprOrValue<typeof LlmInferConfigType>,
-    ): ExprType<ReturnType<typeof ArrayType<ReturnType<typeof llmTypedResponseType<T>>>>> {
-        assertJsonForm(type, "LlmInference.generateBatchTyped");
-        const call = llm_generate_batch_typed as unknown as (
-            typeArgs: EastType[],
-            ...args: unknown[]
-        ) => unknown;
-        return call([type], model, adapter, batches, config) as ExprType<
-            ReturnType<typeof ArrayType<ReturnType<typeof llmTypedResponseType<T>>>>
-        >;
-    },
-
-    /** Score teacher-forced per-token log-probabilities for a conversation. */
-    scoreLogprobs: llm_score_logprobs,
-
-    /** All `LlmInference` East types. */
-    Types: LlmInferenceTypes,
-} as const;

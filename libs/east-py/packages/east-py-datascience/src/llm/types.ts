@@ -4,12 +4,12 @@
  */
 
 /**
- * Large Language Model (LLM) East types split across:
- * - **Inference** (`LlmInference`, implemented by both `east-c-datascience` and
+ * Large Language Model (LLM) East types for {@link LLM}:
+ * - **Inference** (implemented by both `east-c-datascience` and
  *   `east-py-datascience`): model references, messages, inference decoding
  *   config, typed responses, and portable `E3LLM001` LoRA adapter blobs.
- * - **Fine-tuning** (`LlmFinetuning`, implemented by `east-py-datascience`
- *   only): LoRA config, SFT/GRPO examples & configs, and training telemetry.
+ * - **Fine-tuning** (implemented by `east-py-datascience` only): LoRA config,
+ *   SFT/GRPO examples & configs, and training telemetry.
  *
  * Reuses `NnDeviceType` (`cpu | cuda | auto`) from `nn/types.ts`.
  *
@@ -32,7 +32,7 @@ import {
 import { NnDeviceType } from "../nn/types.js";
 
 // ============================================================================
-// Chat Protocol & Model Reference (Shared by LlmInference & LlmFinetuning)
+// Chat Protocol, Messages & Model Reference (Shared by Inference & Fine-tuning)
 // ============================================================================
 
 /**
@@ -49,28 +49,37 @@ export const LlmChatProtocolType = VariantType({
     raw: NullType,
 });
 
-/** Reasoning strength / effort level for reasoning-capable protocols such as ATEM. */
+/**
+ * Reasoning strength / effort level for reasoning-capable protocols such as ATEM.
+ * Wrapped in `OptionType(LlmReasoningEffortType)` wherever reasoning is optional
+ * (`none` means no reasoning; `some(variant("low" | ...))` enables it).
+ */
 export const LlmReasoningEffortType = VariantType({
-    none: NullType,
     low: NullType,
     medium: NullType,
     high: NullType,
     xhigh: NullType,
 });
 
-/** Conversation message role. */
-export const LlmRoleType = VariantType({
-    system: NullType,
-    user: NullType,
-    assistant: NullType,
-    tool: NullType,
+/** Reasoning effort paired with its private reasoning trace text for SFT targets. */
+export const LlmReasoningType = StructType({
+    effort: LlmReasoningEffortType,
+    text: StringType,
 });
 
-/** One chat turn, optionally carrying an assistant private reasoning trace. */
-export const LlmMessageType = StructType({
-    role: LlmRoleType,
-    content: StringType,
-    reasoning: OptionType(StringType),
+/**
+ * One chat turn. Only `assistant` turns can carry a private reasoning trace,
+ * making illegal states (such as a `user` or `system` message with reasoning)
+ * unrepresentable.
+ */
+export const LlmMessageType = VariantType({
+    system: StringType,
+    user: StringType,
+    assistant: StructType({
+        content: StringType,
+        reasoning: OptionType(StringType),
+    }),
+    tool: StringType,
 });
 
 /**
@@ -115,7 +124,7 @@ export const LlmInferConfigType = StructType({
     min_p: FloatType,
     repeat_penalty: FloatType,
     seed: IntegerType,
-    reasoning_effort: LlmReasoningEffortType,
+    reasoning_effort: OptionType(LlmReasoningEffortType),
     lora_scale: FloatType,
     stop: ArrayType(StringType),
     grammar_override: OptionType(StringType),
@@ -189,15 +198,18 @@ export const LlmLoraConfigType = StructType({
 /**
  * Build the East type for a supervised fine-tuning example whose assistant
  * target is a typed East value `T` (serialized canonically via East JSON into
- * the final assistant turn during `LlmFinetuning.sft`).
+ * the final assistant turn during `LLM.sft`).
+ *
+ * `reasoning` is `none` for direct answers or `some({ effort, text })` when
+ * training private reasoning traces, keeping effort and trace text strictly
+ * coupled so mismatched states cannot be represented.
  */
 export function llmSftExampleType<T extends EastType>(T: T) {
     return StructType({
         id: StringType,
         messages: ArrayType(LlmMessageType),
         target: T,
-        reasoning: OptionType(StringType),
-        reasoning_effort: LlmReasoningEffortType,
+        reasoning: OptionType(LlmReasoningType),
         weight: FloatType,
     });
 }
@@ -247,7 +259,6 @@ export function llmGrpoPromptType<C extends EastType>(C: C) {
     return StructType({
         id: StringType,
         messages: ArrayType(LlmMessageType),
-        reasoning_effort: LlmReasoningEffortType,
         context: C,
     });
 }
@@ -270,6 +281,7 @@ export const LlmGrpoConfigType = StructType({
     clip_eps: FloatType,
     temperature: FloatType,
     top_p: FloatType,
+    reasoning_effort: OptionType(LlmReasoningEffortType),
     guided_decoding: BooleanType,
     grammar_override: OptionType(StringType),
     gradient_checkpointing: BooleanType,
@@ -298,30 +310,26 @@ export const LlmTrainResultType = StructType({
     wall_seconds: FloatType,
 });
 
-/** Inference-only East types (supported on both `east-c-datascience` and `east-py-datascience`). */
-export const LlmInferenceTypes = {
-    NnDeviceType,
-    LlmChatProtocolType,
-    LlmReasoningEffortType,
-    LlmRoleType,
-    LlmMessageType,
-    LlmBaseModelRefType,
-    LlmModelBlobType,
-    LlmInferConfigType,
-    LlmUsageType,
-    LlmTextResponseType,
-    llmTypedResponseType,
-    LlmModelInfoType,
-} as const;
-
-/** Fine-tuning East types (`east-py-datascience` only). */
-export const LlmFinetuningTypes = {
-    LlmLoraConfigType,
-    llmSftExampleType,
-    LlmSftConfigType,
-    llmTypedCandidateType,
-    llmGrpoPromptType,
-    LlmGrpoConfigType,
-    LlmTrainStepMetricType,
-    LlmTrainResultType,
+/** All LLM East types exposed under `LLM.Types`. */
+export const LlmTypes = {
+    DeviceType: NnDeviceType,
+    ChatProtocolType: LlmChatProtocolType,
+    ReasoningEffortType: LlmReasoningEffortType,
+    ReasoningType: LlmReasoningType,
+    MessageType: LlmMessageType,
+    BaseModelRefType: LlmBaseModelRefType,
+    ModelBlobType: LlmModelBlobType,
+    InferConfigType: LlmInferConfigType,
+    UsageType: LlmUsageType,
+    TextResponseType: LlmTextResponseType,
+    TypedResponseType: llmTypedResponseType,
+    ModelInfoType: LlmModelInfoType,
+    LoraConfigType: LlmLoraConfigType,
+    SftExampleType: llmSftExampleType,
+    SftConfigType: LlmSftConfigType,
+    TypedCandidateType: llmTypedCandidateType,
+    GrpoPromptType: llmGrpoPromptType,
+    GrpoConfigType: LlmGrpoConfigType,
+    TrainStepMetricType: LlmTrainStepMetricType,
+    TrainResultType: LlmTrainResultType,
 } as const;

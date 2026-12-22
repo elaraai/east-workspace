@@ -41,7 +41,6 @@ LlmChatProtocolType = VariantType(
 
 LlmReasoningEffortType = VariantType(
     [
-        ("none", NullType),
         ("low", NullType),
         ("medium", NullType),
         ("high", NullType),
@@ -49,20 +48,27 @@ LlmReasoningEffortType = VariantType(
     ]
 )
 
-LlmRoleType = VariantType(
+LlmReasoningType = StructType(
     [
-        ("system", NullType),
-        ("user", NullType),
-        ("assistant", NullType),
-        ("tool", NullType),
+        ("effort", LlmReasoningEffortType),
+        ("text", StringType),
     ]
 )
 
-LlmMessageType = StructType(
+LlmMessageType = VariantType(
     [
-        ("role", LlmRoleType),
-        ("content", StringType),
-        ("reasoning", OptionType(StringType)),
+        ("system", StringType),
+        ("user", StringType),
+        (
+            "assistant",
+            StructType(
+                [
+                    ("content", StringType),
+                    ("reasoning", OptionType(StringType)),
+                ]
+            ),
+        ),
+        ("tool", StringType),
     ]
 )
 
@@ -95,7 +101,7 @@ LlmInferConfigType = StructType(
         ("min_p", FloatType),
         ("repeat_penalty", FloatType),
         ("seed", IntegerType),
-        ("reasoning_effort", LlmReasoningEffortType),
+        ("reasoning_effort", OptionType(LlmReasoningEffortType)),
         ("lora_scale", FloatType),
         ("stop", ArrayType(StringType)),
         ("grammar_override", OptionType(StringType)),
@@ -168,8 +174,7 @@ def llm_sft_example_type(value_type: EastType | str) -> EastType:
             ("id", StringType),
             ("messages", ArrayType(LlmMessageType)),
             ("target", value_type),  # type: ignore[list-item]
-            ("reasoning", OptionType(StringType)),
-            ("reasoning_effort", LlmReasoningEffortType),
+            ("reasoning", OptionType(LlmReasoningType)),
             ("weight", FloatType),
         ]
     )
@@ -213,7 +218,6 @@ def llm_grpo_prompt_type(context_type: EastType | str) -> EastType:
         [
             ("id", StringType),
             ("messages", ArrayType(LlmMessageType)),
-            ("reasoning_effort", LlmReasoningEffortType),
             ("context", context_type),  # type: ignore[list-item]
         ]
     )
@@ -237,6 +241,7 @@ LlmGrpoConfigType = StructType(
         ("clip_eps", FloatType),
         ("temperature", FloatType),
         ("top_p", FloatType),
+        ("reasoning_effort", OptionType(LlmReasoningEffortType)),
         ("guided_decoding", BooleanType),
         ("grammar_override", OptionType(StringType)),
         ("gradient_checkpointing", BooleanType),
@@ -279,7 +284,7 @@ __all__ = [
     "LlmModelBlobType",
     "LlmModelInfoType",
     "LlmReasoningEffortType",
-    "LlmRoleType",
+    "LlmReasoningType",
     "LlmSftConfigType",
     "LlmTextResponseType",
     "LlmTrainResultType",
