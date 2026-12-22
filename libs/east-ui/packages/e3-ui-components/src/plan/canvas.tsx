@@ -99,6 +99,7 @@ import {
     PlanScaleContext, PlanDispatchContext, PlanCursorContext, PlanResolversContext, PlanGeometryContext,
     type PlanResolvers,
 } from "./context.js";
+import { NO_PLAN_COLUMNS, PlanColumnsContext, planColumnsWidth, type PlanColumn } from "./columns.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_GUTTER_VAR, planGeometry, planGeometryStyle, planGeometryVar } from "./geometry.js";
 import { brushedRange, type HeldEnd } from "../shared/time/period.js";
 import { PlanRunRow } from "./rows/RunRow.js";
@@ -106,7 +107,7 @@ import { PlanPartBoundary } from "./rows/PartBoundary.js";
 import {
     axisBounds, axisNow, axisPeriods, axisResolutions, clampPeriodAnchor, clampPeriodRange, ordinalIndexOf, periodRangeOf,
 } from "./axis.js";
-import type { PlanResolution } from "./scale.js";
+import { withTickText, type PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
@@ -266,6 +267,8 @@ const NO_ROWS_WAITING: ReadonlySet<RowKey> = new Set();
 /** No link ends read through their rows (#1438). */
 const NO_LINK_ENDS: { readonly focus: string; readonly ids: readonly string[] } = { focus: "", ids: [] };
 const NO_LINK_ROWS: ReadonlyMap<string, Uint8Array> = new Map();
+/** No row wears the links control: a canvas that always draws its links has none to gather. */
+const NO_LINKED_KEYS: ReadonlySet<string> = new Set();
 /** No run of the optimiser has left anything on the canvas. */
 const NO_OPTIMISED_MARKS: PlanOptimisedMarks = { ops: new Map(), ghosts: new Map(), lit: false };
 /** No index of an event kind's source: a kind with none. */
@@ -433,6 +436,14 @@ export interface PlanCanvasArgs {
     canConnect?: ConnectVetoFn<PlanLinkEnd> | undefined;
     /** Hidden picks for the Plan's slice-backed event sources, keyed by source name (`HideSources`, #1904). */
     eventPicks?: HiddenPicks | undefined;
+    /** When the links draw: `focused` (the default), those a links focus gathers; `always`, every one of the rows shown, with no focus and no row folded away. */
+    links?: "focused" | "always" | undefined;
+    /** The columns a host sets between the rows' names and their plots (`columns.tsx`); none, the names alone. */
+    columns?: readonly PlanColumn[] | undefined;
+    /** The ruler's caption over the names; left out, the active grain's name. */
+    caption?: string | undefined;
+    /** What an instant of the axis is said as, in the ruler and wherever the canvas says one; left out, the axis's own format. */
+    tickText?: ((at: number) => string) | undefined;
 }
 
 /** No panel tab whose cards land on the rows. */
@@ -450,6 +461,7 @@ const NO_PANEL: readonly string[] = [];
 export function usePlanCanvas({
     value: hostValue, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds = NO_KINDS,
     landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect, eventPicks,
+    links: linksDraw = "focused", columns = NO_PLAN_COLUMNS, caption, tickText,
 }: PlanCanvasArgs): PlanCanvasParts {
     planRootRenderProbe?.();
     // Changes identity on a DATA change only — read data fields through it,
@@ -508,7 +520,9 @@ export function usePlanCanvas({
     // with (#1344): the sources holding the window, the `rows` source, and
     // each event kind narrowed through its own. The canvas's rows' source, the
     // `rows` source, never holds the window.
-    const { chrome: slices, windowParts, lead: windowLead, affordances, scale, error: windowError, periodState } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
+    const { chrome: slices, windowParts, lead: windowLead, affordances, scale: axisScale, error: windowError, periodState } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
+    // Its instants said in the host's own text, where it gives one.
+    const scale = useMemo(() => (axisScale === undefined || tickText === undefined ? axisScale : withTickText(axisScale, tickText)), [axisScale, tickText]);
     // A date the time navigator picks moves the window as the brush and the keys do: the sources', else the canvas's own.
     const moveWindow = useCallback((min: number, max: number) => writePlanWindow(windowParts, min, max, windowHold, hostData.axis), [windowParts, windowHold, hostData.axis]);
     const pickPeriodDate = useCallback((dateMs: number) => {
@@ -895,7 +909,9 @@ export function usePlanCanvas({
         [index, ordinalIndex, axisKind, words, period, parentSubtotals, treeChildCounts]);
     const derived = useStableDerived(fresh);
     // The R1 link graph — rows an edge touches grow the `links` control.
-    const linkedKeys = useMemo(() => linkedRowKeys(data.links), [data.links]);
+    // With every link always drawn, none does: there is nothing for it to gather.
+    const linksAlways = linksDraw === "always";
+    const linkedKeys = useMemo(() => (linksAlways ? NO_LINKED_KEYS : linkedRowKeys(data.links)), [linksAlways, data.links]);
     // The element a link's end names, by (row, element) — where its ribbon
     // meets the row, as the element draws (#1258), and the ribbons'
     // off-window resolution: a run, or an event's element however it draws
@@ -1320,7 +1336,11 @@ export function usePlanCanvas({
     const declaredGutter = (style !== undefined && style.gutterWidth.type === "some" ? pxOf(style.gutterWidth.value) : undefined) ?? GUTTER_W;
     const gutterRange = useMemo(() => gutterBounds(declaredGutter, GUTTER_MIN, GUTTER_MAX), [declaredGutter]);
     const { state: draggedGutter, setState: keepGutter } = usePersistedState<number | null>(`${storageKey}.gutter`, null, keptGutter);
-    const gutterW = clampGutter(draggedGutter ?? declaredGutter, gutterRange);
+    // The columns a host sets stand after the names, in the gutter's own track: what is dragged, bounded and kept is the
+    // names' width, and the gutter is as much wider as they are.
+    const columnsPx = planColumnsWidth(columns);
+    const gutterW = clampGutter(draggedGutter ?? declaredGutter, gutterRange) + columnsPx;
+    const handleRange = useMemo(() => (columnsPx === 0 ? gutterRange : { min: gutterRange.min + columnsPx, max: gutterRange.max + columnsPx }), [gutterRange, columnsPx]);
     // The right axis's rail (#1750), where the Plan declares one: a column after every row's plot, which every band
     // takes — a chart row with a right axis reads its numbers in it, the ruler and every other band leave it blank — so
     // the plot is the rows' width less the gutter and the rail. The narrow layout's cards have none.
@@ -1330,7 +1350,7 @@ export function usePlanCanvas({
     const applyGutter = useCallback((width: number) => { focusBodyRef.current?.style.setProperty(PLAN_GUTTER_VAR, `${width}px`); }, []);
     // While the rule moves the links stand where it was: they go until it is let go (the `ribbons` slot).
     const dragGutter = useCallback((on: boolean) => { focusBodyRef.current?.toggleAttribute("data-plan-gutter-dragging", on); }, []);
-    const commitGutter = useCallback((width: number) => keepGutter(width), [keepGutter]);
+    const commitGutter = useCallback((width: number) => keepGutter(width - columnsPx), [keepGutter, columnsPx]);
     const height = parseCssSize(style !== undefined ? getSomeorUndefined(style.height) : undefined);
     const maxHeight = parseCssSize(style !== undefined ? getSomeorUndefined(style.maxHeight) : undefined);
     // A declared bound is the whole Plan's: it goes on the WRAPPER around its
@@ -1483,7 +1503,8 @@ export function usePlanCanvas({
     // as the links layer measures it — at the weights its ribbons draw at. A click opens the focus, and its effects run
     // before the frame paints, so the first frame has the width. The reading is kept as the focus goes, read only under
     // one: a focus that goes commits once (#815).
-    const rowsWidth = useElementWidth(frameFills ? scrollElRef : focusBodyRef, view.focus?.kind === "links", true);
+    // A canvas that always draws its links reads it as it opens.
+    const rowsWidth = useElementWidth(frameFills ? scrollElRef : focusBodyRef, view.focus?.kind === "links" || linksAlways, true);
     const plotPx = rowsWidth !== undefined ? rowsWidth - gutterW - railPx : 0;
     const laneFamily = focusCtx?.kind === "links" ? focusCtx.links?.family : undefined;
     const lanes = useMemo(() => {
@@ -1525,10 +1546,20 @@ export function usePlanCanvas({
     // Its ribbons are laid out from THIS body — the heights the frame lays the
     // rows out at — and drawn in the rows' own coordinates, so they follow a
     // collapse or a landing window in the same render as the rows do.
+    // Always drawn (`links`), they are every link whose two elements the rows hold, over the rows as they stand: none is
+    // gathered, no rule opens for a lane, and a row folded away takes its links with it. An expand focus, which strips
+    // the rows around its own, draws none.
     const linksFocus = view.focus?.kind === "links";
+    const everyLink = useMemo(() => (!linksAlways || view.focus !== null ? undefined : {
+        links: data.links.filter((link) => linkedElementOf(rowKeyOf(link.from.row), link.from.run) !== undefined
+            && linkedElementOf(rowKeyOf(link.to.row), link.to.run) !== undefined),
+        rows: new Set(index.byKey.keys()),
+    }), [linksAlways, view.focus, data.links, linkedElementOf, index]);
+    const linksDrawn = linksFocus || (everyLink !== undefined && everyLink.links.length > 0);
+    const linkRowKeys = focusVisibleKeys ?? everyLink?.rows;
     const ribbonRows = useMemo(
-        () => (linksFocus ? ribbonBody(body.items, body.heights, geometry) : undefined),
-        [linksFocus, body.items, body.heights, geometry]);
+        () => (linksDrawn ? ribbonBody(body.items, body.heights, geometry) : undefined),
+        [linksDrawn, body.items, body.heights, geometry]);
     // The links stand back from each bar's label (#1680's review): laid out from the model as the bars draw it.
     const standBack = useMemo(
         () => (ribbonRows !== undefined && scale !== undefined && plotPx > 0
@@ -2780,7 +2811,9 @@ export function usePlanCanvas({
             <FieldAskProvider value={fieldAsks}>
             <PlanBandCountsContext.Provider value={bandCounts}>
             <PlanBarStageContext.Provider value={barStage}>
+            <PlanColumnsContext.Provider value={columns}>
                 {children}
+            </PlanColumnsContext.Provider>
             </PlanBarStageContext.Provider>
             </PlanBandCountsContext.Provider>
             </FieldAskProvider>
@@ -2861,8 +2894,8 @@ export function usePlanCanvas({
             windowParts={windowParts} stated={stated} span={nestedSeam !== undefined ? nestedSpan : undefined} affordances={affordances}
             periodMode={periodMode !== undefined} now={now}
             brushed={brushed}
-            // The ruler's gutter caption is the active grain's name (the §1 mock).
-            rulerCaption={words.m.grainName({ grain })} cursorChipRef={cursorChipRef}
+            // The ruler's gutter caption is the active grain's name (the §1 mock), but where a host says its own.
+            rulerCaption={caption ?? words.m.grainName({ grain })} cursorChipRef={cursorChipRef}
             pinned={pinned.map((v) => (
                 <Box key={v.row.key} css={styles.header}>{renderPlanRow(v, rowCtx)}</Box>
             ))}
@@ -3198,9 +3231,9 @@ export function usePlanCanvas({
                     // omitted: the rows' box stays put, so no row
                     // remounts as the ribbons come and go.
                     overlay={<>
-                        {ribbonRows !== undefined && focusVisibleKeys !== undefined ? (
-                            <PlanPartBoundary part={LINKS_LAYER} resetKey={focusVisibleKeys} styles={styles}>
-                                <LinksOverlay styles={styles} links={data.links} visibleKeys={focusVisibleKeys}
+                        {ribbonRows !== undefined && linkRowKeys !== undefined ? (
+                            <PlanPartBoundary part={LINKS_LAYER} resetKey={linkRowKeys} styles={styles}>
+                                <LinksOverlay styles={styles} links={everyLink?.links ?? data.links} visibleKeys={linkRowKeys} every={everyLink !== undefined}
                                     body={ribbonRows} beyond={beyond} scale={scale} element={linkedElementOf}
                                     gutterPx={gutterW} railPx={railPx} lanes={lanes} standBack={standBack}
                                     frame={frameFills ? frameRefs : undefined} unlink={unlink} />
@@ -3225,7 +3258,7 @@ export function usePlanCanvas({
                     rootCss={styles.root}
                 />
                 {/* The gutter's right rule, a separator a drag or a key moves (#1680's review). */}
-                <GutterHandle styles={styles} width={gutterW} bounds={gutterRange} label={words.m.gutterHandle()}
+                <GutterHandle styles={styles} width={gutterW} bounds={handleRange} label={words.m.gutterHandle()}
                     apply={applyGutter} commit={commitGutter} dragging={dragGutter} />
             </>)}
             {barLegend !== undefined && <PlanBarLegend legend={barLegend} styles={styles} />}
