@@ -240,7 +240,8 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
         assert.equal(preReport.ok, true, `pre-resume verify failed: ${JSON.stringify(preReport.issues)}`);
 
         // Simulate lease expiry via a fresh worker whose clock is past the dead worker's 60s lease:
-        // `planFifoClaim` MUST mark the killed head `lost` and claim & commit the queued tail `tailJob`!
+        // it MUST take the killed head over, end it `lost` since the record does not name it, and
+        // claim & commit the queued tail `tailJob`!
         const futureClock = () => Date.now() + 120_000;
         const dispatch = new InProcessRecordLoadDispatch({
           storage,
@@ -257,7 +258,7 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
           }
           assert.equal(done.state.type, 'committed', `expected tail committed, got ${done.state.type}`);
         } finally {
-          dispatch.close();
+          await dispatch.close();
         }
 
         // Verify the killed head job was marked `lost`!
@@ -421,7 +422,7 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
       for (const m of ownDone) assert.equal(m.kind, 'committed', `own mutation ended ${m.kind}`);
       assert.equal(flowDone.success, true, `fed dataflow failed (failed=${flowDone.failed})`);
     } finally {
-      dispatch.close();
+      await dispatch.close();
     }
 
     // Verify final composite record contents:

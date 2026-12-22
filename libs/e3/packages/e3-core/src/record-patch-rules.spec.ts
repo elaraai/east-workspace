@@ -56,18 +56,15 @@ import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCopy, workspaceCreate } from './workspaces.js';
 import { workspaceDeploy, workspaceExport } from './workspace-files.js';
+import { readRecordState, writeRecordState, type RecordStateRefs } from './record-state.js';
 import {
-  readRecordState,
   recordCompact,
   recordHistory,
   recordMutate,
   recordReindex,
   recordSystemCommit,
-  writeRecordState,
-  type CompositeRecordStateRefs,
   type MutationOutcome,
   type RecordMutateOptions,
-  type RecordStateRefs,
 } from './records.js';
 import {
   DeltaConflictError,
@@ -265,7 +262,7 @@ describe('a record\'s rules, whatever applies its delta', () => {
 
   const stateOf = async (ws: string, record: string): Promise<RecordStateRefs> => readRecordState(storage, repo, (await head(ws, record)).state);
 
-  async function compositeState(ws: string): Promise<CompositeRecordStateRefs> {
+  async function compositeState(ws: string): Promise<RecordStateRefs> {
     const state = await stateOf(ws, 'jobs');
     if (state.kind !== 'composite') assert.fail('a composite record\'s state');
     return state;
@@ -392,7 +389,7 @@ describe('a record\'s rules, whatever applies its delta', () => {
       datasetWrite(storage, repo, new SortedMap(rows.map(([id, held]) => [variant(source, id), held] as [JobsKey, Row]), compareFor(jobsKey)), JobsType);
 
     /** The totals `merged` holds, in their keys' order. */
-    async function merged(state: CompositeRecordStateRefs): Promise<{ count: bigint; ms: bigint }[]> {
+    async function merged(state: RecordStateRefs): Promise<{ count: bigint; ms: bigint }[]> {
       const totals = state.indexes.get('totals')!.merged;
       if (totals.type !== 'some') assert.fail('a summary is merged');
       const manifest = (await readManifest(storage, repo, totals.value))!;

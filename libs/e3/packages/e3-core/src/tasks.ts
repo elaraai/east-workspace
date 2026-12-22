@@ -32,15 +32,15 @@ import {
   type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { hashMemo, storageMemoKey } from './memo.js';
+import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import { buildSummaryMergeTask } from './record-composite.js';
+import { indexBuildTaskHash } from './record-indexes.js';
+import type { LoadMode } from './record-load-slots.js';
 import {
   resolveLoadDeltaTask,
-  resolveLoadIndexTaskHash,
   resolveLoadStage1Task,
 } from './record-load.js';
-import { keptObject } from './records.js';
 import {
   TaskNotFoundError,
   WorkspaceNotFoundError,
@@ -259,7 +259,7 @@ export interface WorkspaceLoadTask {
   readonly recordName: string;
   readonly sourceName: string;
   readonly load: RecordSourceLoad;
-  readonly stage1: { readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject };
+  readonly stage1: { readonly taskHash: string; readonly mode: LoadMode; readonly task: TaskObject };
   readonly delta: { readonly taskHash: string; readonly task: TaskObject } | null;
   readonly allTaskHashes: readonly string[];
 }
@@ -290,7 +290,7 @@ async function resolveRecordStage23TaskHashes(
   const sourceCount = recObj.sources.size;
   for (const [, idxHash] of indexEntries) {
     const indexObj = await keptObject(storage, repo, idxHash, decodeRecordIndexObject);
-    add(resolveLoadIndexTaskHash(indexObj));
+    add(indexBuildTaskHash(indexObj));
     if (indexObj.form.type === 'summary') {
       for (let k = 2; k <= sourceCount; k++) {
         add(buildSummaryMergeTask(indexObj, k).taskHash);

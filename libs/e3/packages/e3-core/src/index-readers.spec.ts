@@ -27,7 +27,8 @@ import { DatasetSegments } from './dataset-open.js';
 import { functionCallUnkept } from './execution/functionCallUnkept.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
-import { readRecordState, recordMutate } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { at, createTempDir, createTestRepo, decodedOf, onRuntime, removeTempDir, removeTestRepo, stockRuntimesOnPath } from './test-helpers.js';
@@ -453,7 +454,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
     if (rec.kind === 'composite') assert.fail(`${record} is unexpectedly composite`);
     const held = rec.indexes.get(index);
     assert.ok(held !== undefined, `the state names ${index}`);
-    return (await DatasetSegments.open(storage, repo, held.manifest)).segmentCount;
+    return (await DatasetSegments.open(storage, repo, held.sources.get(PLAIN_SOURCE)!)).segmentCount;
   }
 
   /** A call no store keeps, of a function of the package, through the workspace: its value's bytes, and its log. */

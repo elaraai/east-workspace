@@ -132,6 +132,8 @@ import type {
   LockService,
   LogStore,
   ObjectStore,
+  RecordLoadSent,
+  RecordLoadStore,
   RefStore,
   RepoStore,
   StorageBackend,
@@ -863,12 +865,19 @@ export class FaultInjectingStorage implements StorageBackend {
     this.loads = new Proxy(inner.loads, {
       get: (target, prop, receiver) => {
         if (prop === 'enqueue') {
-          return async (repo: string, job: RecordLoadJob) => {
-            checkDynamoBytes(`record-load:${job.id}`, encodeRecordLoadJob(job).byteLength);
+          return async (repo: string, job: RecordLoadSent) => {
+            checkDynamoBytes(`record-load:${job.id}`, encodeRecordLoadJob({ ...job, place: 0n }).byteLength);
             return target.enqueue(repo, job);
           };
         }
-        if (prop === 'claimNext' || prop === 'heartbeat' || prop === 'recordExecution' || prop === 'finish' || prop === 'requestCancel') {
+        if (prop === 'claimNext') {
+          return async (...args: Parameters<RecordLoadStore['claimNext']>) => {
+            const claim = await target.claimNext(...args);
+            if (claim !== null) checkDynamoBytes(`record-load:${claim.job.id}`, encodeRecordLoadJob(claim.job).byteLength);
+            return claim;
+          };
+        }
+        if (prop === 'heartbeat' || prop === 'recordExecution' || prop === 'finish' || prop === 'requestCancel') {
           const fn = Reflect.get(target, prop, receiver) as (...args: unknown[]) => Promise<RecordLoadJob | null>;
           return async (...args: unknown[]) => {
             const updated = await fn.apply(target, args);

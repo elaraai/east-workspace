@@ -19,6 +19,7 @@ import { none, some, variant } from '@elaraai/east';
 import type { InputPlan, RecordIndexPlan, RecordPlan } from '@elaraai/e3-types';
 
 import { ExportStoppedError } from '../errors.js';
+import { recordLoadPlanLine } from '../record-deploy.js';
 import { repoGc } from '../gc.js';
 import { packageExport, packageImportFrom, type PackageExportOptions, type PackageExportResult } from '../packages.js';
 import { workspaceDeploy, workspaceExport, type WorkspaceExportOptions, type WorkspaceExportResult } from '../workspaces.js';
@@ -387,7 +388,8 @@ export interface ProcessDeployInput {
  * left unassigned, with a warning in the result, and the client completes it
  * over the dataset transfer protocol. So nothing below such an input keeps its
  * output. A keep of the task outputs cut short — its time ran out, or the
- * store failed it — is a warning in the result too, and the job completes.
+ * store failed it — is a warning in the result too, and the job completes. So
+ * is each load whose code the deploy changes, with when it takes effect.
  *
  * @param deps - Storage backend, deploy store, the runner the deploy's
  *   migrations and index builds run on, and the caller's workspace lock and
@@ -424,6 +426,9 @@ export async function handleProcessDeploy(
       ...(lock !== undefined && { lock }),
       ...(tasksLock !== undefined && { tasksLock }),
       onRecordPlan: (plan) => { records.push(plan); },
+      // When a load takes the code this deploy changes is told as a line, a
+      // plan's with it
+      onRecordLoad: (plan) => { warnings.push(recordLoadPlanLine(plan)); },
       onRecordIndex: (plan) => { indexes.push(plan); },
       onInputPlan: (plan) => { inputs.push(plan); },
       // As this call's time nears its end, the deploy keeps no more task

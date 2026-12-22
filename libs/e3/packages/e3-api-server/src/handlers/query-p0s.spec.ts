@@ -19,7 +19,7 @@ import {
   encodeBeast2SegmentsFor, none, some, toEastTypeValue, variant,
 } from '@elaraai/east';
 import {
-  DatasetPathError, InMemoryTransferBackend, PayloadTooLargeError, RecordHistoryDepthError, datasetWrite, repoInit, writeRecordState,
+  DatasetPathError, InMemoryTransferBackend, PayloadTooLargeError, RecordHistoryDepthError, datasetWrite, plainState, repoInit, writeRecordState,
 } from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
@@ -79,10 +79,7 @@ async function seedRecord(storage: InMemoryStorage, n: number, perSegment = 20):
     buildIr: '0'.repeat(64), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
     form: variant('entries', null),
   }));
-  const stateHash = await writeRecordState(storage, REPO, {
-    primary: primaryHash,
-    indexes: new Map([['by_due', { manifest: indexHash, index: decl }]]),
-  });
+  const stateHash = await writeRecordState(storage, REPO, plainState(primaryHash, [['by_due', { manifest: indexHash, index: decl }]]));
   const plain = new SortedMap<string, bigint>(
     Array.from({ length: 100 }, (_, i) => [`k-${String(i).padStart(4, '0')}`, BigInt(i)]),
     compareFor(StringType),
@@ -261,10 +258,7 @@ describe('placeDatasetRuns, withinDatasetRuns, rowsByKey & locateAll hot-path fi
         buildIr: '0'.repeat(64), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
         form: variant('entries', null),
       }));
-      const corruptProjState = await writeRecordState(storage, REPO, {
-        primary: primaryHash,
-        indexes: new Map([['by_corrupt_proj', { manifest: corruptIdxManifest, index: corruptIdxDecl }]]),
-      });
+      const corruptProjState = await writeRecordState(storage, REPO, plainState(primaryHash, [['by_corrupt_proj', { manifest: corruptIdxManifest, index: corruptIdxDecl }]]));
       await storage.datasets.write(REPO, WS, 'records/plans', variant('value', { hash: corruptProjState, versions: new Map() }));
       const placeCorrupt = await placeDatasetRuns(storage, REPO, WS, plansPath, {
         index: 'by_corrupt_proj', runs: [[0, 1]], hash: corruptProjState,
@@ -286,10 +280,7 @@ describe('placeDatasetRuns, withinDatasetRuns, rowsByKey & locateAll hot-path fi
         buildIr: '0'.repeat(64), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
         form: variant('entries', null),
       }));
-      const brokenState = await writeRecordState(storage, REPO, {
-        primary: emptyPrimary,
-        indexes: new Map([['by_due', { manifest: indexHash, index: indexDecl }]]),
-      });
+      const brokenState = await writeRecordState(storage, REPO, plainState(emptyPrimary, [['by_due', { manifest: indexHash, index: indexDecl }]]));
       await storage.datasets.write(REPO, WS, 'records/plans', variant('value', { hash: brokenState, versions: new Map() }));
       const corruptRes = await placeDatasetRuns(storage, REPO, WS, plansPath, { index: 'by_due', runs: [[0, 1]], hash: brokenState });
       assert.equal(corruptRes.status, 400);

@@ -64,14 +64,16 @@ import {
   ExternalSourceWriteError,
   SummaryIntegrityError,
   addedBy,
-  applyCompositeDelta,
-  applyDelta,
+  applyCompositeDeltaEntries,
+  applyDeltaEntries,
   checkLeadingRefusals,
   compositeWritten,
+  deltaEntries,
   readDelta,
   routeCompositeDelta,
   routeDelta,
   type CompositeDeltaRouted,
+  type DeltaEntry,
   type DeltaTargetRun,
   type DeltaTargetWriter,
 } from './record-apply.js';
@@ -382,7 +384,7 @@ export async function appliedDelta<T extends MutationTargets>(
   deltaHash: string,
   apply: MutationApply,
 ): Promise<WrittenOf<T>> {
-  if (apply.kind === 'left') return inProcess(storage, repo, targets, deltaHash);
+  if (apply.kind === 'left') return appliedEntries(storage, repo, targets, deltaEntries(storage, repo, deltaHash));
   if (apply.kind === 'refused') throw new REFUSALS[apply.refusal](apply.message);
   if (apply.written.kind !== targets.kind) {
     throw new Error(`a launch answered a ${targets.kind} record's delta with a ${apply.written.kind} record's manifests`);
@@ -397,11 +399,23 @@ const REFUSALS = {
   integrity: SummaryIntegrityError,
 } as const;
 
-/** Applies a stored delta in this process. */
-async function inProcess<T extends MutationTargets>(storage: StorageBackend, repo: string, targets: T, deltaHash: string): Promise<WrittenOf<T>> {
+/**
+ * Applies a mutation's delta in this process, given as its entries: how a
+ * caller that holds the delta applies it, whichever kind of record it is of.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param targets - What the delta is applied to
+ * @param entries - The delta's entries, in canonical order
+ * @returns The manifests of the collections it changed
+ * @throws As {@link appliedDelta} does
+ */
+export async function appliedEntries<T extends MutationTargets>(
+  storage: StorageBackend, repo: string, targets: T, entries: Iterable<DeltaEntry> | AsyncIterable<DeltaEntry>,
+): Promise<WrittenOf<T>> {
   const written: MutationWritten = targets.kind === 'plain'
-    ? { kind: 'plain', targets: await applyDelta(storage, repo, new Map(targets.targets), deltaHash) }
-    : { kind: 'composite', result: await applyCompositeDelta(storage, repo, targets.state, deltaHash, targets.allowed) };
+    ? { kind: 'plain', targets: await applyDeltaEntries(storage, repo, new Map(targets.targets), entries) }
+    : { kind: 'composite', result: await applyCompositeDeltaEntries(storage, repo, targets.state, entries, targets.allowed) };
   return written as WrittenOf<T>;
 }
 

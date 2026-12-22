@@ -542,9 +542,14 @@ export async function loadCommand(
           if (current === null) exitError(`Load ${job.id} disappeared before completing`);
         }
         renderLoadAnswer(current.id, current.state, asJson, interrupted ? 130 : 1);
+      } catch (err) {
+        // The queue could not be read, and the command says so: the load it
+        // sent is not left to run when it can be
+        await storage.loads.requestCancel(location.path, ws, job.id, { by: some(actor()), at: new Date() }).catch(() => null);
+        throw err;
       } finally {
         cancelActiveLocal = undefined;
-        dispatch.close();
+        void dispatch.close();
       }
       return;
     }

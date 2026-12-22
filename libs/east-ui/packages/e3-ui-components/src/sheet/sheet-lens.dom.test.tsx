@@ -493,33 +493,34 @@ const restedAt = (): { key: string; offset: number } | undefined => {
     }
     return undefined;
 };
+/** The frame the rows scroll in. */
+const frameOf = (ui: Awaited<ReturnType<typeof setup>>) => ui.main().querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
+/** Where a row is drawn among the rows: its virtual row's place. */
+const topOf = (ui: Awaited<ReturnType<typeof setup>>, id: string) => Number(/translateY\(([-\d.]+)px\)/.exec((ui.row(id)!.closest<HTMLElement>("[data-index]")!).style.transform)![1]);
+/** The view brought to rest with a row at its top, `px` into it. */
+async function rest(ui: Awaited<ReturnType<typeof setup>>, id: string, px: number): Promise<void> {
+    await act(async () => { frameOf(ui).scrollTop = topOf(ui, id) + px; frameOf(ui).dispatchEvent(new Event("scroll")); });
+    await waitFor(() => expect(restedAt()).toEqual({ key: `row:${id}`, offset: px }), { timeout: 5_000 });
+    await settle();
+}
 
 test("a narrowing keeps the row at the top of the view where it was, by its key — drawn already, or read where it is — when the narrowing holds it, and else starts at the top (#1398, CL8)", async () => {
     const ui = await setup();
     await waitFor(() => expect(ui.ids().slice(0, 3)).toEqual(["JOB-10000", "JOB-10003", "JOB-10006"]));
     await settle();
-    const frame = () => ui.main().querySelector<HTMLElement>('[data-virtual-rows="bounded"]')!;
-    /** Where a row is drawn among the rows: its virtual row's place. */
-    const topOf = (id: string) => Number(/translateY\(([-\d.]+)px\)/.exec((ui.row(id)!.closest<HTMLElement>("[data-index]")!).style.transform)![1]);
-    /** The view at rest with a row at its top, `px` into it. */
-    const rest = async (id: string, px: number) => {
-        await act(async () => { frame().scrollTop = topOf(id) + px; frame().dispatchEvent(new Event("scroll")); });
-        await waitFor(() => expect(restedAt()).toEqual({ key: `row:${id}`, offset: px }), { timeout: 5_000 });
-        await settle();
-    };
     // JOB-10054 is Ready and of quantity 700: at the top, 5 px into it.
-    await rest("JOB-10054", 5);
+    await rest(ui, "JOB-10054", 5);
     await narrow(QUANTITY_700);
     await waitFor(() => expect(ui.ids().slice(0, 3)).toEqual(["JOB-10006", "JOB-10030", "JOB-10054"]));
     await settle();
     // Drawn already under the new narrowing: where it was, the px into it kept.
-    await waitFor(() => expect(frame().scrollTop - topOf("JOB-10054")).toBe(5), { timeout: 5_000 });
+    await waitFor(() => expect(frameOf(ui).scrollTop - topOf(ui, "JOB-10054")).toBe(5), { timeout: 5_000 });
     expect(restedAt()).toEqual({ key: "row:JOB-10054", offset: 5 });
     // Ready again holds it too: it stays where it was, the Ready row after it — of another quantity — drawn below it.
     await narrow(READY);
     await waitFor(() => expect(ui.ids()).toContain("JOB-10057"));
     await settle();
-    await waitFor(() => expect(frame().scrollTop - topOf("JOB-10054")).toBe(5), { timeout: 5_000 });
+    await waitFor(() => expect(frameOf(ui).scrollTop - topOf(ui, "JOB-10054")).toBe(5), { timeout: 5_000 });
     // Far down, where a new narrowing's lens reads nothing at first: JOB-35014 — Ready, of quantity 700 — sought and put
     // at the top, 7 px into it.
     const search = searchRecords(ui.container);
@@ -529,21 +530,48 @@ test("a narrowing keeps the row at the top of the view where it was, by its key 
     await waitFor(() => expect(ui.row("JOB-35014")).not.toBeNull(), { timeout: 10_000 });
     await settle();
     await search.clear();
-    await rest("JOB-35014", 7);
+    await rest(ui, "JOB-35014", 7);
     const pages = h.requests("page", ORDERS).length;
     await narrow(QUANTITY_700);
     // The lens reads where the row is, and puts it back where it was.
     await waitFor(() => expect(ui.row("JOB-35014")).not.toBeNull(), { timeout: 10_000 });
     await settle();
-    await waitFor(() => expect(frame().scrollTop - topOf("JOB-35014")).toBe(7), { timeout: 5_000 });
+    await waitFor(() => expect(frameOf(ui).scrollTop - topOf(ui, "JOB-35014")).toBe(7), { timeout: 5_000 });
     expect(restedAt()).toEqual({ key: "row:JOB-35014", offset: 7 });
     expect(h.requests("page", ORDERS).length).toBeGreaterThan(pages);
     // A narrowing that does not hold it — the orders scheduled — starts at the top.
     await narrow(SCHEDULED);
     await waitFor(() => expect(ui.ids().slice(0, 2)).toEqual(["JOB-10001", "JOB-10004"]));
     await settle();
-    await waitFor(() => expect(frame().scrollTop).toBe(0));
+    await waitFor(() => expect(frameOf(ui).scrollTop).toBe(0));
     expect(h.requests("read", ORDERS)).toEqual([]);
+});
+
+test("a narrowing keeps the row at the top of the view where it was when its rows are drawn as a scroll comes to rest: the place the frame rests at in them is never taken for the viewer's", async () => {
+    const ui = await setup();
+    await waitFor(() => expect(ui.ids().slice(0, 3)).toEqual(["JOB-10000", "JOB-10003", "JOB-10006"]));
+    await settle();
+    await rest(ui, "JOB-10054", 5);
+    await narrow(QUANTITY_700);
+    await waitFor(() => expect(ui.ids().slice(0, 3)).toEqual(["JOB-10006", "JOB-10030", "JOB-10054"]));
+    await waitFor(() => expect(frameOf(ui).scrollTop - topOf(ui, "JOB-10054")).toBe(5), { timeout: 5_000 });
+    await settle();
+    // The view scrolled a pixel on and back, and once that scroll has come to rest, Ready again, its rows read already:
+    // React draws the two at once, as the act ends.
+    const part = rail().slice.parts[0]!.slice;
+    await act(async () => {
+        for (const px of [1, -1]) {
+            frameOf(ui).scrollTop += px;
+            frameOf(ui).dispatchEvent(new Event("scroll"));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        part.write({ where: READY, preset: none, resolution: none });
+    });
+    await settle();
+    await waitFor(() => expect(ui.row("JOB-10054")).not.toBeNull(), { timeout: 5_000 });
+    expect(ui.ids()).toContain("JOB-10057");
+    await waitFor(() => expect(frameOf(ui).scrollTop - topOf(ui, "JOB-10054")).toBe(5), { timeout: 5_000 });
+    expect(restedAt()).toEqual({ key: "row:JOB-10054", offset: 5 });
 });
 
 test("a window landing beside the rows in view draws none of them again: a landing draws only the rows it brings (#1398, CL9)", async () => {

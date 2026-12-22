@@ -37,7 +37,8 @@ import { functionCallUnkept } from './execution/functionCallUnkept.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { packageRead } from './packages.js';
-import { readRecordState, recordHistory, recordMutate } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordHistory, recordMutate } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { createTempDir, createTestRepo, decodedOf, onRuntime, removeTempDir, removeTestRepo, stockRuntimesOnPath } from './test-helpers.js';
@@ -200,7 +201,7 @@ describe('an index of a record as an input', { timeout: 480_000, concurrency: fa
     if (rec.kind === 'composite') assert.fail('expected plain record state');
     const held = rec.indexes.get('jobs_by_press');
     assert.ok(held !== undefined, 'the state names the index');
-    return held.manifest;
+    return held.sources.get(PLAIN_SOURCE)!;
   }
 
   /** A call no store keeps, of a function of the package deployed to the workspace. */

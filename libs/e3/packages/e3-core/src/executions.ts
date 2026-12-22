@@ -16,11 +16,11 @@
  */
 
 import { StringType, compareFor, decodeEastIR } from '@elaraai/east';
-import { treePathToRefPath, type ExecutionStatus } from '@elaraai/e3-types';
+import { pathToString, treePathToRefPath, type ExecutionStatus } from '@elaraai/e3-types';
 import type { StorageBackend, LogChunk } from './storage/interfaces.js';
 import { inputObject } from './dataset-open.js';
 import { computeHash } from './objects.js';
-import { loadExecutionSlot, loadSourceSlot } from './record-load.js';
+import { deliveryLoaded, feedDelivery, loadExecutionSlot } from './record-load-slots.js';
 import { isUuidv7, nextUuidv7 } from './uuid.js';
 
 const compareString = compareFor(StringType);
@@ -266,13 +266,11 @@ export async function executionFindCurrent(
     const refMap = await storage.datasets.readMany(repo, ws, refPaths);
     const recRef = refMap.get(recRefPath) ?? null;
     const feedRef = feedRefPath !== null ? (refMap.get(feedRefPath) ?? null) : null;
-    const feedHash = feedRef?.type === 'value' ? feedRef.value.hash : null;
-    const loadedHash = recRef?.type === 'value'
-      ? recRef.value.versions.get(loadSourceSlot(loadTask.sourceName)) ?? null
+    const feedHash = feedRef?.type === 'value' && loadTask.load.feed.type === 'some'
+      ? await feedDelivery(storage, repo, pathToString(loadTask.load.feed.value), feedRef.value.hash)
       : null;
-    const recExecId = recRef?.type === 'value'
-      ? recRef.value.versions.get(loadExecutionSlot(loadTask.sourceName)) ?? null
-      : null;
+    const given = recRef?.type === 'value' ? recRef.value.versions : new Map<string, string>();
+    const recExecId = given.get(loadExecutionSlot(loadTask.sourceName)) ?? null;
 
     let best: CurrentExecutionRef | null = null;
     const consider = (cand: CurrentExecutionRef): void => {
@@ -283,7 +281,7 @@ export async function executionFindCurrent(
     const isCurrentExec = (execId: string, status: ExecutionStatus): boolean => {
       if (status.type === 'running') return true;
       if (feedHash !== null) {
-        return loadedHash === feedHash && recExecId === execId;
+        return deliveryLoaded(given, loadTask.sourceName, feedHash) && recExecId === execId;
       }
       return recExecId !== null && recExecId === execId;
     };

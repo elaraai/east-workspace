@@ -64,8 +64,8 @@ import type { TaskRunner } from '../execution/interfaces.js';
 import { repoGc } from '../gc.js';
 import { computeHash } from '../objects.js';
 import { mergeSummaryManifests, splicePrimaryManifest } from '../record-composite.js';
+import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
 import {
-  readRecordState,
   recordCompact,
   recordHistory,
   recordMutate,
@@ -191,6 +191,25 @@ export interface AdversarialValueOptions {
 
 const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
 
+/** Whether a type holds a variant with no cases: stored data may be of one, but no value of it can be drawn. */
+function holdsCaselessVariant(node: EastTypeValue): boolean {
+  switch (node.type) {
+    case 'Variant':
+      return node.value.length === 0 || node.value.some((c) => holdsCaselessVariant(c.type));
+    case 'Struct':
+      return node.value.some((field) => holdsCaselessVariant(field.type));
+    case 'Array':
+    case 'Set':
+      return holdsCaselessVariant(node.value);
+    case 'Dict':
+      return holdsCaselessVariant(node.value.key) || holdsCaselessVariant(node.value.value);
+    case 'Recursive':
+      return node.value.type === 'wrapper' && holdsCaselessVariant(node.value.value.inner);
+    default:
+      return false;
+  }
+}
+
 /**
  * Builds a deterministic value generator for any pure East type that combines
  * `@elaraai/east/internal`'s `randomValueFor` with targeted boundary values
@@ -206,7 +225,7 @@ const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
  * @param type - Target pure East type
  * @param options - Seed and adversarial mixing knobs
  * @returns Function producing one deterministic value per call
- * @throws {Error} When `type` fails {@link checkPureDataType}
+ * @throws {Error} When `type` fails {@link checkPureDataType}, or holds a variant with no cases, which no value can be drawn of
  */
 export function adversarialValueFor<T extends EastType>(
   type: T,
@@ -216,6 +235,7 @@ export function adversarialValueFor<T extends EastType>(
   if (refusal !== null) throw new Error(`adversarialValueFor refused impure type: ${refusal}`);
 
   const typeValue = toEastTypeValue(type);
+  if (holdsCaselessVariant(typeValue)) throw new Error('adversarialValueFor refused a type holding a variant with no cases: no value of it can be drawn');
   const baseGen = randomValueFor(type, { maxDepth: options.maxDepth ?? 3 });
   const rand = randomStream(options.seed ^ 0x9e37_79b9);
   const rate = options.adversarialRate ?? 0.25;
@@ -967,16 +987,18 @@ export async function verifyRecordInvariants<K, V>(
       if (held === undefined) throw new Error(`${recordName}: missing stored index '${idxName}'`);
       if (held.index !== idxHash) throw new Error(`${recordName}: index '${idxName}' hash mismatch`);
 
-      const verifiedIdx = await verifyCollectionManifest(storage, repo, held.manifest, `${recordName}.${idxName}`);
+      const heldManifest = held.sources.get(PLAIN_SOURCE);
+      if (heldManifest === undefined) throw new Error(`${recordName}: index '${idxName}' names no manifest`);
+      const verifiedIdx = await verifyCollectionManifest(storage, repo, heldManifest, `${recordName}.${idxName}`);
       indexSegments.set(idxName, verifiedIdx.segmentCount);
 
       const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
       if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
         throw new Error(`${recordName}.${idxName}: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
       }
-      if (held.manifest !== rebuilt.outputHash) {
+      if (heldManifest !== rebuilt.outputHash) {
         throw new Error(
-          `${recordName}.${idxName}: maintained index manifest ${held.manifest} != forced rebuild ${rebuilt.outputHash} ` +
+          `${recordName}.${idxName}: maintained index manifest ${heldManifest} != forced rebuild ${rebuilt.outputHash} ` +
           `(primary segments=${verifiedPrimary.segmentCount}, index segments=${verifiedIdx.segmentCount})`,
         );
       }
@@ -1211,42 +1233,31 @@ export async function runRecordOracleFuzz<K, V>(
       if (postState.primary !== preState.primary) {
         throw new Error(`op ${op}: recordReindex unexpectedly changed primary ${preState.primary} -> ${postState.primary}`);
       }
-      if (preState.kind === 'composite' && postState.kind === 'composite') {
-        for (const [idxName, preEntry] of preState.indexes) {
-          const postEntry = postState.indexes.get(idxName);
-          if (postEntry === undefined) {
-            throw new Error(`op ${op}: incremental index '${idxName}' disappeared on recordReindex`);
-          }
-          for (const [srcName, preSrcHash] of preEntry.sources) {
-            const postSrcHash = postEntry.sources.get(srcName);
-            if (postSrcHash !== preSrcHash) {
-              throw new Error(
-                `op ${op}: incremental index '${idxName}'[${srcName}] diverged from fresh recordReindex! ` +
-                `pre=${preSrcHash}, post=${postSrcHash ?? 'missing'}`,
-              );
-            }
-          }
-          const preMerged = preEntry.merged.type === 'some' ? preEntry.merged.value : null;
-          const postMerged = postEntry.merged.type === 'some' ? postEntry.merged.value : null;
-          if (preMerged !== postMerged) {
+      if (preState.kind !== postState.kind) {
+        throw new Error(`op ${op}: recordReindex unexpectedly changed state kind ${preState.kind} -> ${postState.kind}`);
+      }
+      for (const [idxName, preEntry] of preState.indexes) {
+        const postEntry = postState.indexes.get(idxName);
+        if (postEntry === undefined) {
+          throw new Error(`op ${op}: incremental index '${idxName}' disappeared on recordReindex`);
+        }
+        for (const [srcName, preSrcHash] of preEntry.sources) {
+          const postSrcHash = postEntry.sources.get(srcName);
+          if (postSrcHash !== preSrcHash) {
             throw new Error(
-              `op ${op}: incremental summary index '${idxName}' merged diverged from fresh recordReindex! ` +
-              `pre=${preMerged ?? 'none'}, post=${postMerged ?? 'none'}`,
+              `op ${op}: incremental index '${idxName}'[${srcName}] diverged from fresh recordReindex! ` +
+              `pre=${preSrcHash}, post=${postSrcHash ?? 'missing'}`,
             );
           }
         }
-      } else if (preState.kind !== 'composite' && postState.kind !== 'composite') {
-        for (const [idxName, preEntry] of preState.indexes) {
-          const postEntry = postState.indexes.get(idxName);
-          if (postEntry === undefined || postEntry.manifest !== preEntry.manifest) {
-            throw new Error(
-              `op ${op}: incremental index '${idxName}' diverged from fresh recordReindex! ` +
-              `pre=${preEntry.manifest}, post=${postEntry?.manifest ?? 'missing'}`,
-            );
-          }
+        const preMerged = preEntry.merged.type === 'some' ? preEntry.merged.value : null;
+        const postMerged = postEntry.merged.type === 'some' ? postEntry.merged.value : null;
+        if (preMerged !== postMerged) {
+          throw new Error(
+            `op ${op}: incremental summary index '${idxName}' merged diverged from fresh recordReindex! ` +
+            `pre=${preMerged ?? 'none'}, post=${postMerged ?? 'none'}`,
+          );
         }
-      } else {
-        throw new Error(`op ${op}: recordReindex unexpectedly changed state kind ${preState.kind ?? 'plain'} -> ${postState.kind ?? 'plain'}`);
       }
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
     } else if (roll < compactProb + reindexProb + rollbackProb && rollbackChain.length >= 2) {

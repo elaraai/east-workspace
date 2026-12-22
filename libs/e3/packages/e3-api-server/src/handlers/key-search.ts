@@ -19,9 +19,11 @@
  * @packageDocumentation
  */
 
-import { equalFor, isVariant, keyAtOrPast, keyLeaves, printFor, some, StringType, toEastTypeValue, type EastTypeValue, type option, type variant } from '@elaraai/east';
+import {
+  equalFor, isVariant, keyAtOrPast, keyLeaves, printFor, segmentKeyTypeOf, some, StringType, toEastTypeValue, type EastTypeValue, type option, type variant,
+} from '@elaraai/east';
 import type { DatasetSegments, StorageBackend } from '@elaraai/e3-core/portable';
-import { comparators, DeadlinePassedError, decodedSegments, firstWhere, parsers, readFence } from './segments.js';
+import { comparators, DeadlinePassedError, decodedSegmentsAcross, firstWhere, Pace, parsers, readFence, rowsBefore, type DecodedSegment, type SegmentRef } from './segments.js';
 
 /**
  * One key search: exactly one form — `key` (a whole-key `.east` literal),
@@ -556,9 +558,37 @@ export function compileKeySearch(
 }
 
 /**
- * Where each of many monotone predicates first holds over a stored Set or
+ * Where a monotone predicate's boundary is over one collection, as far as its
+ * fences tell, which reads nothing.
+ *
+ * @param segments - The opened collection, a Set or a Dict
+ * @param pred - The predicate
+ * @returns The boundary, or the segment it lies in, to be read: the greatest
+ *   whose fence the predicate does not hold at
+ */
+function placedByFences(segments: DatasetSegments, pred: KeyBound): Located | number {
+  const { segmentCount, cumulative } = segments;
+  if (segmentCount === 0) return { row: 0, key: undefined, hasKey: false };
+  const firstFence = readFence(segments, 0);
+  if (pred(firstFence)) return { row: 0, key: firstFence, hasKey: true };
+  const segment = firstWhere(segmentCount - 1, (i) => pred(readFence(segments, i + 1)));
+  // When `exact(fence(segment + 1))` holds, every key in `segment` is strictly
+  // before the boundary: it is the next segment's first row, with no segment
+  // read.
+  if (segment + 1 < segmentCount && pred.exact !== undefined) {
+    const nextFence = readFence(segments, segment + 1);
+    if (pred.exact(nextFence)) return { row: cumulative[segment]!, key: nextFence, hasKey: true };
+  }
+  return segment;
+}
+
+/**
+ * Where each of many monotone predicates first holds over a stored Set's or
  * Dict's keys, in canonical order — each segment the predicates land in read
- * once, several at a time, and searched in by bisection.
+ * once, several at a time, and searched in by bisection. The keys may lie in
+ * one collection or, as a composite record's index holds them, across several
+ * whose keys are apart: a predicate's row is then the sum of its rows in each,
+ * and the key there the least of theirs.
  *
  * @remarks
  * A predicate's segment is found by a bisect of the manifest's fences, which
@@ -567,7 +597,8 @@ export function compileKeySearch(
  * the kept segments, and each predicate's row is a binary search of that
  * segment's keys, each decoded as the search compares it — no value is built.
  * When the boundary is the first row of a later segment,
- * that segment's fence is the key there, and nothing more is read.
+ * that segment's fence is the key there, and nothing more is read. A long batch
+ * gives the event loop its turns as it goes ({@link Pace}).
  *
  * Given a deadline (#1836), no segment read starts past it: a predicate whose
  * segment it left unread refuses the locations whole, as a search answers
@@ -576,9 +607,10 @@ export function compileKeySearch(
  * kept — go on whatever the time: refusing what is in hand would only make the
  * batch ask again for it.
  *
- * @param storage - The backend the collection is read through
- * @param repo - The repository it is in
- * @param segments - The opened collection, a Set or a Dict
+ * @param storage - The backend the collections are read through
+ * @param repo - The repository they are in
+ * @param sources - The opened collections, Sets or Dicts of one type: one, or
+ *   several no two of which hold one key
  * @param preds - The predicates, each false, then true, over the keys in order
  * @param deadline - When the searches stop, on `Date.now()`'s clock, if any
  * @returns Each predicate's location, in order
@@ -586,68 +618,53 @@ export function compileKeySearch(
  *   lands in unread, saying how many predicates are not located
  */
 export async function locateAll(
-  storage: StorageBackend, repo: string, segments: DatasetSegments, preds: readonly KeyBound[], deadline?: number,
+  storage: StorageBackend, repo: string, sources: readonly DatasetSegments[], preds: readonly KeyBound[], deadline?: number,
 ): Promise<Located[]> {
-  if (preds.length === 0) return [];
-  const located: (Located | number)[] = new Array(preds.length);
-  const segmentCount = segments.segmentCount;
-  const firstFence = segmentCount > 0 ? readFence(segments, 0) : undefined;
-  const needed: number[] = [];
-  for (let p = 0; p < preds.length; p++) {
-    const pred = preds[p]!;
-    if (segmentCount === 0) {
-      located[p] = { row: 0, key: undefined, hasKey: false };
-      continue;
+  if (preds.length === 0 || sources.length === 0) return preds.map(() => ({ row: 0, key: undefined, hasKey: false }));
+  const pace = new Pace();
+  // Where each predicate falls in each source
+  const placed: (Located | number)[][] = [];
+  const needed: SegmentRef[] = [];
+  for (const pred of preds) {
+    const places = sources.map((segments) => placedByFences(segments, pred));
+    for (const [s, place] of places.entries()) {
+      if (typeof place === 'number') needed.push({ segments: sources[s]!, index: place });
     }
-    if (pred(firstFence)) {
-      located[p] = { row: 0, key: firstFence, hasKey: true };
-      continue;
-    }
-    // Greatest segment whose fence is before the boundary.
-    let lo = 0;
-    let hi = segmentCount - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (!pred(readFence(segments, mid))) lo = mid;
-      else hi = mid - 1;
-    }
-    // When `exact(fence(lo + 1))` holds, every key in segment `lo` is strictly
-    // before the boundary — resolve at segment `lo + 1`'s first row with zero
-    // segment reads.
-    if (lo + 1 < segmentCount && pred.exact !== undefined) {
-      const nextFence = readFence(segments, lo + 1);
-      if (pred.exact(nextFence)) {
-        located[p] = { row: segments.cumulative[lo]!, key: nextFence, hasKey: true };
-        continue;
-      }
-    }
-    located[p] = lo;
-    needed.push(lo);
+    placed.push(places);
+    if (pace.due()) await pace.turn();
   }
-  const decoded = needed.length === 0 ? new Map() : await decodedSegments(storage, repo, segments, needed, deadline);
+  const decoded = await decodedSegmentsAcross(storage, repo, needed, deadline);
+  const held = sources.map((segments) => decoded.get(segments));
   // The predicates landing in a segment the deadline left unread.
-  const unread = located.filter((entry) => typeof entry === 'number' && !decoded.has(entry)).length;
+  const unread = placed.filter((places) => places.some((place, s) => typeof place === 'number' && held[s]?.has(place) !== true)).length;
   if (unread > 0) {
     throw new DeadlinePassedError(`the deadline passed with ${unread} of the batch's ${preds.length} search bounds not yet found`);
   }
-  const out: Located[] = new Array(preds.length);
-  for (let p = 0; p < preds.length; p++) {
-    const entry = located[p]!;
-    if (typeof entry !== 'number') {
-      out[p] = entry;
-      continue;
+  const cmp = comparators(segmentKeyTypeOf(sources[0]!.typeValue)!);
+  const out: Located[] = [];
+  for (const [p, pred] of preds.entries()) {
+    const total: Located = { row: 0, key: undefined, hasKey: false };
+    for (const [s, segments] of sources.entries()) {
+      const place = placed[p]![s]!;
+      const { row, key, hasKey } = typeof place === 'number' ? boundaryIn(segments, place, held[s]!.get(place)!, pred) : place;
+      total.row += row;
+      if (hasKey && (!total.hasKey || cmp(key, total.key) < 0)) {
+        total.key = key;
+        total.hasKey = true;
+      }
     }
-    const segment = decoded.get(entry)!;
-    const pred = preds[p]!;
-    const at = firstWhere(segment.count, (row) => pred(segment.key(row)));
-    const base = entry === 0 ? 0 : segments.cumulative[entry - 1]!;
-    if (at < segment.count) {
-      out[p] = { row: base + at, key: segment.key(at), hasKey: true };
-    } else if (entry + 1 < segmentCount) {
-      out[p] = { row: segments.cumulative[entry]!, key: readFence(segments, entry + 1), hasKey: true };
-    } else {
-      out[p] = { row: segments.elementCount, key: undefined, hasKey: false };
-    }
+    out.push(total);
+    if (pace.due()) await pace.turn();
   }
   return out;
+}
+
+/** Where a monotone predicate's boundary is in a collection, given the segment
+ *  its fences place it in ({@link placedByFences}), read. */
+function boundaryIn(segments: DatasetSegments, index: number, segment: DecodedSegment, pred: KeyBound): Located {
+  const at = firstWhere(segment.count, (row) => pred(segment.key(row)));
+  const base = rowsBefore(segments.cumulative, index);
+  if (at < segment.count) return { row: base + at, key: segment.key(at), hasKey: true };
+  if (index + 1 < segments.segmentCount) return { row: base + at, key: readFence(segments, index + 1), hasKey: true };
+  return { row: segments.elementCount, key: undefined, hasKey: false };
 }

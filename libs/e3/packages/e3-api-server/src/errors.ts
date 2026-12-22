@@ -21,6 +21,9 @@ import {
   DatasetPathError,
   PayloadTooLargeError,
   RecordHistoryDepthError,
+  RecordLoadIdUsedError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   DatasetTypeMismatchError,
   TaskNotFoundError,
   ExecutionNotFoundError,
@@ -61,6 +64,9 @@ export function errorToHttpStatus(err: unknown): number {
   if (err instanceof DataflowError) return 500;
   if (err instanceof DataflowAbortedError) return 500;
   if (err instanceof PermissionDeniedError) return 403;
+  if (err instanceof RecordSourceNotFoundError) return 404;
+  if (err instanceof RecordSourceNotLoadedError) return 409;
+  if (err instanceof RecordLoadIdUsedError) return 409;
   return 500;
 }
 
@@ -91,6 +97,9 @@ function errorToType(err: unknown): string {
   if (err instanceof DataflowError) return 'dataflow_error';
   if (err instanceof DataflowAbortedError) return 'dataflow_aborted';
   if (err instanceof PermissionDeniedError) return 'permission_denied';
+  if (err instanceof RecordSourceNotFoundError) return 'record_source_not_found';
+  if (err instanceof RecordSourceNotLoadedError) return 'record_source_not_loaded';
+  if (err instanceof RecordLoadIdUsedError) return 'record_load_id_used';
   return 'internal';
 }
 
@@ -135,9 +144,10 @@ export function sendUpgradePending(err: RepositoryUpgradePendingError): Response
 
 /**
  * Whether `err` is an HTTP-level request refusal (`PayloadTooLargeError` -> 413,
- * `Beast2LimitError` / `DatasetPathError` / `RecordHistoryDepthError` -> 400)
- * that routes answer with JSON error status codes rather than a 200 BEAST2
- * `internal` error envelope.
+ * `Beast2LimitError` / `DatasetPathError` / `RecordHistoryDepthError` -> 400,
+ * a load's `RecordSourceNotFoundError` -> 404, `RecordSourceNotLoadedError` /
+ * `RecordLoadIdUsedError` -> 409) that routes answer with JSON error status
+ * codes rather than a 200 BEAST2 `internal` error envelope.
  *
  * @param err - Caught error
  * @returns `true` when `err` should be answered via {@link sendJsonError}
@@ -147,13 +157,16 @@ export function isRequestRefusal(err: unknown): boolean {
     err instanceof PayloadTooLargeError ||
     err instanceof Beast2LimitError ||
     err instanceof DatasetPathError ||
-    err instanceof RecordHistoryDepthError
+    err instanceof RecordHistoryDepthError ||
+    err instanceof RecordSourceNotFoundError ||
+    err instanceof RecordSourceNotLoadedError ||
+    err instanceof RecordLoadIdUsedError
   );
 }
 
 /**
  * Answer an error from a BEAST2-envelope route: returns a JSON HTTP error
- * (`413` / `400`) for request-level refusals ({@link isRequestRefusal}), and
+ * (`413` / `400` / `404` / `409`) for request-level refusals ({@link isRequestRefusal}), and
  * otherwise encodes `errorToVariant(err)` in the route's BEAST2 `ResponseType`.
  *
  * @param type - The route's BEAST2 success payload type

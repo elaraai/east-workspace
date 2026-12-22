@@ -53,7 +53,7 @@ import {
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import {
-  LocalStorage, LocalTaskRunner, packageImport, readManifest, readRecordState, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit,
+  LocalStorage, LocalTaskRunner, PLAIN_SOURCE, packageImport, readManifest, readRecordState, recordHistory, recordMutate, recordReindex, recordSystemCommit, repoGc, repoInit,
   storeCollection, workspaceCreate, workspaceDeploy,
   type MutationOutcome, type StorageBackend, type TaskRunner,
 } from '@elaraai/e3-core';
@@ -262,8 +262,7 @@ function watched(storage: StorageBackend): { storage: StorageBackend; work: Work
 /** The collections of a state: the record's rows, and each index. */
 async function collectionsOf(storage: StorageBackend, repo: string, stateHash: string): Promise<Map<string, string>> {
   const state = await readRecordState(storage, repo, stateHash);
-  assert.ok(state.kind !== 'composite');
-  return new Map([['rows', state.primary], ...[...state.indexes].map(([name, { manifest }]): [string, string] => [name, manifest])]);
+  return new Map([['rows', state.primary], ...[...state.indexes].map(([name, { sources }]): [string, string] => [name, sources.get(PLAIN_SOURCE)!])]);
 }
 
 /** The segments of a state's collections among some objects: each by its

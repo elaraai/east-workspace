@@ -31,10 +31,9 @@
  */
 
 import {
-  ArrayType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, OptionType, SetType, compareFor, equalFor, isTypeEqual,
+  ArrayType, DateTimeType, DictType, East, Expr, FloatType, IntegerType, OptionType, SetType, StructType, compareFor, equalFor, isTypeEqual,
   none, printType, some, variant,
-  type BlockBuilder, type BooleanType, type EastType, type ExprType, type KeyBound, type StructType, type SubtypeExprOrValue, type ValueTypeOf,
-  type VariantType,
+  type BlockBuilder, type BooleanType, type EastType, type ExprType, type KeyBound, type SubtypeExprOrValue, type ValueTypeOf, type VariantType,
 } from '@elaraai/east';
 // What a reader's `on` is written as, an object literal, by the rule a key range's bound is (east's `key_range.ts`).
 import { isObjectLiteral } from '@elaraai/east/internal';
@@ -63,10 +62,8 @@ import type { IndexInputDef, RecordIndexDef } from './types.js';
 export interface IndexRead<P extends EastType = EastType, K extends EastType = EastType> {
   /**
    * Runs a body once for each row the read holds, a segment of the index in
-   * memory at a time. On a plain record (or a summary index), rows arrive in
-   * the index's global `(ik, k)` order; on a composite record's entry index,
-   * each source's matching entries are visited in canonical source order
-   * (use {@link collect} for a merged key-sorted `Dict`).
+   * memory at a time: of a composite record's index, a segment of each source,
+   * and at most a few hundred rows of each beside it.
    *
    * It takes no label and runs to its end: a body skips a row with `$.if`,
    * and leaves the function with `$.return`.
@@ -102,7 +99,11 @@ function readOf<P extends EastType, K extends EastType>(keyType: K, carriedType:
   };
 }
 
-/** An index's entries as its readers hold them: one Dict (plain/summary) or per-source Dicts (composite entry index), and the types of an entry's parts. */
+/**
+ * An index's entries as its readers hold them, and the types of an entry's
+ * parts: one Dict, or, of a composite record's entry index, one a source, a
+ * run of which is read as one ({@link walkRun}).
+ */
 interface Entries {
   /** The index, as a refusal names it: `e3.index 'jobs.jobs_by_press'`. */
   readonly name: string;
@@ -118,6 +119,131 @@ interface Entries {
   readonly k: EastType;
   /** What the index carries. */
   readonly carried: EastType;
+}
+
+/**
+ * What a row's source holds of several, one a source: a match on the row's
+ * key, whose case names its source, and the one there is where a record has
+ * no sources, or one.
+ */
+function ofSource<E extends Expr>(entries: Entries, key: Expr, each: readonly E[]): E {
+  const { sourceNames } = entries;
+  if (sourceNames === undefined || each.length === 1) return each[0]!;
+  const branches = Object.fromEntries(sourceNames.map((name, at) => [name, () => each[at]!]));
+  return (key as ExprType<VariantType<Record<string, EastType>>>).match(branches) as unknown as E;
+}
+
+/** How many rows of the leading source a merge of sources gathers at a time ({@link walkRun}): enough that finding the others' rows beside them costs a row little. */
+const WINDOW_ROWS = 64n;
+/** How many rows a source those gathered rows may come to and be given from memory; past it, the sources are read a stretch at a time. */
+const WINDOW_MOST = 256n;
+
+/**
+ * Gives the entries of one run of an index, in the index's order: the one way
+ * a reader walks a run.
+ *
+ * A composite record keeps an index a source at a time, so a run of it is a
+ * run of each source, which this gives as the one run a plain record holds: by
+ * the index's key, then the row's, whose case is its source. The source with
+ * the most rows leads. Its rows are walked once and gathered a window at a
+ * time, and the others' rows up to the window's last key are a range of each.
+ * Where those are few, as they are where the sources' rows are finely mixed,
+ * they join the window, which is given from memory. Where they are not, the
+ * window's sources are given a stretch at a time ({@link walkStretches}), and
+ * no more is held than their segments.
+ *
+ * Each source is read forwards, so a read decodes the segments its runs touch
+ * and no others, each once — but one again where a window's rows of a source
+ * span three, whose first the pager has let go by the time its end is placed —
+ * and `give` is in the program once.
+ *
+ * @param $ - The block the run is read in
+ * @param entries - The index's entries
+ * @param runs - The run, of each of the entries' Dicts
+ * @param give - Given what the index carries for an entry, and the entry's key
+ */
+function walkRun<Ret>(
+  $: BlockBuilder<Ret>, entries: Entries, runs: readonly Expr[], give: ($: BlockBuilder<Ret>, carried: Expr, entry: Expr) => void,
+): void {
+  if (runs.length === 1) {
+    // The body as it is written, whose parameters name the loop's variables: a plain record's program is its own loop.
+    $.for(runs[0] as Entries['dict'], give);
+    return;
+  }
+  const entryType = StructType({ ik: entries.ik, k: entries.k });
+  const runType = DictType(entryType, entries.carried);
+  const boundType = OptionType(entryType);
+  const between = $.const(East.function([runType, boundType, boundType], runType, (_$, run, from, to) => from.match({
+    none: () => to.match({ none: () => run, some: (_$, to) => run.range({ to }) }),
+    some: (_$, from) => to.match({ none: () => run.range({ from }), some: (_$, to) => run.range({ from, to }) }),
+  })));
+  // A run is held as a view of its entries, never put in a collection, which would read it whole.
+  const held = runs.map((run) => $.const(run as Entries['dict']));
+  const lead = $.let(0n);
+  const leading = $.let(held[0]!);
+  for (const [at, run] of [...held.entries()].slice(1)) {
+    $.if(run.size().greater(leading.size()), ($) => {
+      $.assign(lead, BigInt(at));
+      $.assign(leading, run);
+    });
+  }
+  const left = $.let(leading.size());
+  const from = $.let(none, boundType);
+  const window = $.let(new Map<never, never>(), runType);
+  $.for(leading, ($, carried, entry) => {
+    $(window.insert(entry, carried as never));
+    $.assign(left, left.subtract(1n));
+    $.if(window.size().equal(WINDOW_ROWS).or(() => left.equal(0n)), ($) => {
+      // Up to the window's last key, or, past the leading source's last row, to the run's end.
+      const to = $.const(left.equal(0n).ifElse(() => none, () => some(entry)), boundType);
+      const parts = held.map((run, at) => $.const(lead.equal(BigInt(at)).ifElse(() => window, () => between(run, from, to))));
+      const few = $.const(parts.reduce((rows, part) => rows.add(part.size()), East.value(0n)).lessEqual(WINDOW_MOST * BigInt(parts.length)));
+      for (const [at, part] of parts.entries()) {
+        $.if(few.and(() => lead.notEqual(BigInt(at))), ($) => {
+          $.for(part, ($, carried, entry) => { $(window.insert(entry, carried as never)); });
+        });
+      }
+      walkStretches($, entries, parts.map((part) => $.const(few.ifElse(() => window, () => part))), give);
+      $(window.clear());
+      $.assign(from, some(entry));
+    });
+  });
+}
+
+/**
+ * Gives the entries of a run's parts, one a source, in the index's order, a
+ * stretch at a time. The heads are the first entry of each part not yet given:
+ * the part holding the least is read up to the next, and its own head is then
+ * its first entry from there on. One Dict that holds every source's rows, given
+ * as each source's part, is one stretch.
+ *
+ * @param $ - The block the parts are read in
+ * @param entries - The index's entries
+ * @param parts - The run's entries, a source at a time
+ * @param give - Given what the index carries for an entry, and the entry's key
+ */
+function walkStretches<Ret>(
+  $: BlockBuilder<Ret>, entries: Entries, parts: readonly Entries['dict'][], give: ($: BlockBuilder<Ret>, carried: Expr, entry: Expr) => void,
+): void {
+  const entryType = StructType({ ik: entries.ik, k: entries.k });
+  const heads = $.let(new Set<never>(), SetType(entryType));
+  /** A part's head, from where it is read: its first entry there. */
+  const insertHead = <R>($: BlockBuilder<R>, part: Entries['dict']): void => {
+    $.for(part, ($, _carried, entry, label) => {
+      $(heads.tryInsert(entry));
+      $.break(label);
+    });
+  };
+  for (const part of parts) insertHead($, part);
+  $.while(heads.size().greater(0n), ($) => {
+    const head = $.const(heads.firstMap((_$, least) => some(least)).unwrap('some'));
+    $(heads.delete(head));
+    const next = $.const(heads.firstMap((_$, least) => some(least)), OptionType(entryType));
+    const part = $.const(ofSource(entries, rowKey(head), parts));
+    const stretch = $.const(next.match({ some: (_$, to) => part.range({ from: head, to }), none: () => part.range({ from: head }) }));
+    $.for(stretch, give);
+    $.match(next, { some: ($, to) => { insertHead($, part.range({ from: to })); } });
+  });
 }
 
 /** An entry's row key. */
@@ -205,28 +331,22 @@ export interface PlainReaders<IK extends EastType = EastType, P extends EastType
  * keys, so a run of more than one key may hold it more than once: the keys of
  * the rows given are then kept, and a row is given the first time it is met.
  */
-function giveRuns<Ret>(
+function giveRun<Ret>(
   $: BlockBuilder<Ret>, entries: Entries, runs: readonly Expr[], once: boolean, give: ($: BlockBuilder<Ret>, carried: Expr, key: Expr) => void,
 ): void {
   if (summedEntries(entries)) {
     // An entry that stands for every row of its key names none: the read gives its index key in a row's key's place.
-    for (const run of runs) {
-      $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, East.field(entry, 'ik')); });
-    }
+    walkRun($, entries, runs, ($, carried, entry) => { give($, carried, East.field(entry, 'ik')); });
     return;
   }
   if (!once) {
-    for (const run of runs) {
-      $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, rowKey(entry)); });
-    }
+    walkRun($, entries, runs, ($, carried, entry) => { give($, carried, rowKey(entry)); });
     return;
   }
   const given = $.let(new Set(), SetType(entries.k));
-  for (const run of runs) {
-    $.for(run as Entries['dict'], ($, carried, entry) => {
-      $.if(given.tryInsert(rowKey(entry) as never), ($) => { give($, carried, rowKey(entry)); });
-    });
-  }
+  walkRun($, entries, runs, ($, carried, entry) => {
+    $.if(given.tryInsert(rowKey(entry) as never), ($) => { give($, carried, rowKey(entry)); });
+  });
 }
 
 /** Whether an index's entry stands for every row of its key, and names none: a summary's, a nested series index's span's. */
@@ -242,7 +362,7 @@ function plainReaders(entries: Entries): PlainReaders {
       if (key === undefined) throw new Error(`${entries.name} of: the index key is left out — the key the rows are filed under, or its first fields`);
       // The run is made here, where a key that is no leading part of the index's is refused.
       const runs = entries.dicts.map((dict) => dict.prefix({ ik: key } as never));
-      return readOf(given, entries.carried, ($, give) => { giveRuns($, entries, runs, fanned && entries.ik.type === 'Struct', give); });
+      return readOf(given, entries.carried, ($, give) => { giveRun($, entries, runs, fanned && entries.ik.type === 'Struct', give); });
     },
     between: (bounds) => {
       const range = {
@@ -250,7 +370,7 @@ function plainReaders(entries: Entries): PlainReaders {
         ...(bounds.to !== undefined && { to: { ik: bounds.to } }),
       };
       const runs = entries.dicts.map((dict) => dict.range(range as never));
-      return readOf(given, entries.carried, ($, give) => { giveRuns($, entries, runs, fanned, give); });
+      return readOf(given, entries.carried, ($, give) => { giveRun($, entries, runs, fanned, give); });
     },
   };
 }
@@ -344,16 +464,14 @@ function intervalReaders(entries: Entries): IntervalReaders {
           // Node 0's run is the starts inside the window. Any other node's events all cross its centre, so to the
           // left of it they overlap the window when they start before it, and to the right — an odd node — when they
           // end after its first instant.
-          for (const dict of entries.dicts) {
-            const run = $.const(node.equal(0n).ifElse(
-              () => dict.range({ from: { ik: { on, node, at: at(fromMs) } }, to: { ik: { on, node, at: at(to.toEpochMilliseconds()) } } } as never),
-              () => node.remainder(2n).equal(1n).ifElse(
-                () => dict.range({ from: { ik: { on, node, at: at(fromMs.add(1n)) } }, to: { ik: { on, node: node.add(1n) } } } as never),
-                () => dict.range({ from: { ik: { on, node } }, to: { ik: { on, node, at: at(fromMs) } } } as never),
-              ),
-            ));
-            $.for(run as Entries['dict'], ($, carried, entry) => { give($, carried, rowKey(entry)); });
-          }
+          const runs = entries.dicts.map((dict) => $.const(node.equal(0n).ifElse(
+            () => dict.range({ from: { ik: { on, node, at: at(fromMs) } }, to: { ik: { on, node, at: at(to.toEpochMilliseconds()) } } } as never),
+            () => node.remainder(2n).equal(1n).ifElse(
+              () => dict.range({ from: { ik: { on, node, at: at(fromMs.add(1n)) } }, to: { ik: { on, node: node.add(1n) } } } as never),
+              () => dict.range({ from: { ik: { on, node } }, to: { ik: { on, node, at: at(fromMs) } } } as never),
+            ),
+          )));
+          walkRun($, entries, runs, ($, carried, entry) => { give($, carried, rowKey(entry)); });
         });
       });
       });
@@ -369,9 +487,8 @@ function intervalReaders(entries: Entries): IntervalReaders {
       return readOf(entries.k, entries.carried, ($, give) => {
         const on = $.const(written);
         const backlog = East.value(none, OptionType(DateTimeType));
-        for (const dict of entries.dicts) {
-          $.for(dict.prefix({ ik: { on, node: 0n, at: backlog } } as never), ($, carried, entry) => { give($, carried, rowKey(entry)); });
-        }
+        walkRun($, entries, entries.dicts.map((dict) => dict.prefix({ ik: { on, node: 0n, at: backlog } } as never)),
+          ($, carried, entry) => { give($, carried, rowKey(entry)); });
       });
     },
   };
@@ -599,12 +716,10 @@ function seriesEvents(entries: Entries) {
         const toMs = $.const(to.toEpochMilliseconds());
         $.for($.const(levels, ArrayType(RecordLevelType)), ($, level) => {
           const { first, after } = tilesOver($, tiles, level, from, to, true);
-          for (const dict of entries.dicts) {
-            const run = dict.range({ from: { ik: { ...led, level, tile: first } }, to: { ik: { ...led, level, tile: after } } } as never);
-            $.for(run as Entries['dict'], ($, row, entry) => {
-              $.if(spanGiven($, row, start, end, entry, { from, fromMs, toMs, first }), ($) => { give($, row, rowKey(entry)); });
-            });
-          }
+          const runs = entries.dicts.map((dict) => dict.range({ from: { ik: { ...led, level, tile: first } }, to: { ik: { ...led, level, tile: after } } } as never));
+          walkRun($, entries, runs, ($, row, entry) => {
+            $.if(spanGiven($, row, start, end, entry, { from, fromMs, toMs, first }), ($) => { give($, row, rowKey(entry)); });
+          });
         });
       });
     });
@@ -829,31 +944,28 @@ function areaReaders(entries: Entries): AreaReaders {
             $.assign(under, under.divide(4n));
           });
           $.for(runs, ($, end, start) => {
-            for (const dict of entries.dicts) {
-              const run = dict.range({ from: { ik: { on, area: start } }, to: { ik: { on, area: end } } } as never);
-              $.for(run as Entries['dict'], ($, row, entry) => {
-                // The row's box, by its corner or its centre, whichever way its sides run.
-                const x = $.const(unsigned(placeOf(row, xField)));
-                const y = $.const(unsigned(placeOf(row, yField)));
-                const w = $.const(unsigned(sizeOf(row, area.width)));
-                const h = $.const(unsigned(sizeOf(row, area.height)));
-                // Reject non-finite box coordinates/extents (NaN or ±Infinity): East Float uses
-                // total ordering (NaN > +Infinity), so raw bounds comparisons would otherwise
-                // match when e.g. x is finite and w is NaN.
-                const finiteBox = $.const(
-                  x.subtract(x).equal(0.0)
-                    .and(() => y.subtract(y).equal(0.0))
-                    .and(() => w.subtract(w).equal(0.0))
-                    .and(() => h.subtract(h).equal(0.0)),
-                );
-                const [minX, maxX, minY, maxY] = area.at === 'centre'
-                  ? [x.subtract(w.abs().divide(2.0)), x.add(w.abs().divide(2.0)), y.subtract(h.abs().divide(2.0)), y.add(h.abs().divide(2.0))]
-                  : [smaller(x, x.add(w)), larger(x, x.add(w)), smaller(y, y.add(h)), larger(y, y.add(h))];
-                $.if(finiteBox.and(() => minX.lessEqual(toX)).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
-                  give($, row, rowKey(entry));
-                });
+            walkRun($, entries, entries.dicts.map((dict) => dict.range({ from: { ik: { on, area: start } }, to: { ik: { on, area: end } } } as never)), ($, row, entry) => {
+              // The row's box, by its corner or its centre, whichever way its sides run.
+              const x = $.const(unsigned(placeOf(row, xField)));
+              const y = $.const(unsigned(placeOf(row, yField)));
+              const w = $.const(unsigned(sizeOf(row, area.width)));
+              const h = $.const(unsigned(sizeOf(row, area.height)));
+              // Reject non-finite box coordinates/extents (NaN or ±Infinity): East Float uses
+              // total ordering (NaN > +Infinity), so raw bounds comparisons would otherwise
+              // match when e.g. x is finite and w is NaN.
+              const finiteBox = $.const(
+                x.subtract(x).equal(0.0)
+                  .and(() => y.subtract(y).equal(0.0))
+                  .and(() => w.subtract(w).equal(0.0))
+                  .and(() => h.subtract(h).equal(0.0)),
+              );
+              const [minX, maxX, minY, maxY] = area.at === 'centre'
+                ? [x.subtract(w.abs().divide(2.0)), x.add(w.abs().divide(2.0)), y.subtract(h.abs().divide(2.0)), y.add(h.abs().divide(2.0))]
+                : [smaller(x, x.add(w)), larger(x, x.add(w)), smaller(y, y.add(h)), larger(y, y.add(h))];
+              $.if(finiteBox.and(() => minX.lessEqual(toX)).and(() => maxX.greaterEqual(fromX)).and(() => minY.lessEqual(toY)).and(() => maxY.greaterEqual(fromY)), ($) => {
+                give($, row, rowKey(entry));
               });
-            }
+            });
           });
         });
       });
@@ -868,9 +980,7 @@ function areaReaders(entries: Entries): AreaReaders {
       const written = leadingOn(entries, 'unplaced', (where[0] as { on?: unknown } | undefined)?.on);
       return readOf(entries.k, entries.carried, ($, give) => {
         const on = $.const(written);
-        for (const dict of entries.dicts) {
-          $.for(dict.prefix({ ik: { on, area: AREA_UNPLACED } } as never), ($, row, entry) => { give($, row, rowKey(entry)); });
-        }
+        walkRun($, entries, entries.dicts.map((dict) => dict.prefix({ ik: { on, area: AREA_UNPLACED } } as never)), ($, row, entry) => { give($, row, rowKey(entry)); });
       });
     },
   };
@@ -905,9 +1015,7 @@ function entriesReaders(entries: Entries): EntriesReaders {
       const written = East.value(key as never, entries.ik);
       return readOf(entries.k, entries.carried, ($, give) => {
         const keyVal = $.const(written);
-        for (const dict of entries.dicts) {
-          $.for(dict.prefix({ ik: keyVal } as never), ($, value, entry) => { give($, value, rowKey(entry)); });
-        }
+        walkRun($, entries, entries.dicts.map((dict) => dict.prefix({ ik: keyVal } as never)), ($, value, entry) => { give($, value, rowKey(entry)); });
       });
     },
   };
@@ -1133,6 +1241,10 @@ function nestedReaders(entries: Entries): NestedReaders {
   };
   type Written = ReturnType<typeof written>;
 
+  /** The entries a row's tree is filed among: its source's, held once by a reader's block, and the index's own where a record has no sources. */
+  const dictOfRow = <Ret>($: BlockBuilder<Ret>, row: Expr): Entries['dict'] =>
+    entries.dicts.length === 1 ? entries.dict : $.const(ofSource(entries, row, entries.dicts));
+
   /** What a collection's entry carries, out of its value: the item, or the value. */
   const itemTypeOf = (collection: NestedCollection): EastType => collection.kind === 'items' ? collection.itemType : collection.valueType;
 
@@ -1159,39 +1271,29 @@ function nestedReaders(entries: Entries): NestedReaders {
       const toMs = $.const(to.toEpochMilliseconds());
       // An item with a span is filed at the level its length fits; an instant, and a value, at the index's tile.
       const levels = spans ? levelsFrom(nested.tile) : [variant(nested.tile, null)];
-      const scanDict = (b: BlockBuilder<Ret>, dict: Entries['dict']) => {
-        b.for(b.const(levels, ArrayType(RecordLevelType)), ($, level) => {
-          const { first, after } = tilesOver($, tiles, level, from, to, spans);
-          const range = dict.range({
-            from: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: first } },
-            to: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: after } },
-          } as never);
-          $.for(range as Entries['dict'], ($, value, entry) => {
-            const item = $.const(unwrap(value));
-            const filed = indexKeyPart(entry, 'item') as ExprType<StructType<Record<string, never>>> & { unwrap(name: string): Expr };
-            // An item by its id, out of its collection's case of the index's ids; a subtree's as the key holds it.
-            const key = run === 'subtree' ? filed.unwrap('under')
-              : collection.kind === 'items' ? (filed.unwrap('id') as unknown as { unwrap(name: string): Expr }).unwrap(collection.idCase)
-                : filed.unwrap('at');
-            if (collection.kind === 'values') {
-              // A value is at its instant, which its entry's key holds.
-              const instantMs = $.const((filed.unwrap('at') as ExprType<DateTimeType>).toEpochMilliseconds());
-              $.if(instantMs.greaterEqual(fromMs).and(() => instantMs.less(toMs)), ($) => { give($, item, key); });
-              return;
-            }
-            $.if(spanGiven($, item, collection.start, collection.end, entry, { from, fromMs, toMs, first }), ($) => { give($, item, key); });
-          });
+      const filing = dictOfRow($, row);
+      $.for($.const(levels, ArrayType(RecordLevelType)), ($, level) => {
+        const { first, after } = tilesOver($, tiles, level, from, to, spans);
+        const range = filing.range({
+          from: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: first } },
+          to: { ik: { collection: place, row, path: node, run: variant(run, null), level, tile: after } },
+        } as never);
+        $.for(range as Entries['dict'], ($, value, entry) => {
+          const item = $.const(unwrap(value));
+          const filed = indexKeyPart(entry, 'item') as ExprType<StructType<Record<string, never>>> & { unwrap(name: string): Expr };
+          // An item by its id, out of its collection's case of the index's ids; a subtree's as the key holds it.
+          const key = run === 'subtree' ? filed.unwrap('under')
+            : collection.kind === 'items' ? (filed.unwrap('id') as unknown as { unwrap(name: string): Expr }).unwrap(collection.idCase)
+              : filed.unwrap('at');
+          if (collection.kind === 'values') {
+            // A value is at its instant, which its entry's key holds.
+            const instantMs = $.const((filed.unwrap('at') as ExprType<DateTimeType>).toEpochMilliseconds());
+            $.if(instantMs.greaterEqual(fromMs).and(() => instantMs.less(toMs)), ($) => { give($, item, key); });
+            return;
+          }
+          $.if(spanGiven($, item, collection.start, collection.end, entry, { from, fromMs, toMs, first }), ($) => { give($, item, key); });
         });
-      };
-      if (entries.sourceNames !== undefined) {
-        const branches: Record<string, ($: BlockBuilder<Ret>, _id: Expr) => void> = {};
-        entries.sourceNames.forEach((srcName, i) => {
-          branches[srcName] = (b) => { scanDict(b, entries.dicts[i]!); };
-        });
-        $.match(row as never, branches as never);
-      } else {
-        scanDict($, entries.dict);
-      }
+      });
     });
   };
 
@@ -1208,24 +1310,13 @@ function nestedReaders(entries: Entries): NestedReaders {
     $.if(East.less(from, to), ($) => {
       const level = $.const(variant(tile, null), RecordLevelType);
       const { first, after } = tilesOver($, tileFns($), level, from, to, false);
-      const scanDict = (b: BlockBuilder<Ret>, dict: Entries['dict']) => {
-        const range = dict.range({
-          from: { ik: { collection: place, row, path: node, run, level, tile: first } },
-          to: { ik: { collection: place, row, path: node, run, level, tile: after } },
-        } as never);
-        b.for(range as Entries['dict'], ($, value, entry) => {
-          give($, (value as unknown as { unwrap(name: string): Expr }).unwrap(held), indexKeyPart(entry, 'tile'));
-        });
-      };
-      if (entries.sourceNames !== undefined) {
-        const branches: Record<string, ($: BlockBuilder<Ret>, _id: Expr) => void> = {};
-        entries.sourceNames.forEach((srcName, i) => {
-          branches[srcName] = (b) => { scanDict(b, entries.dicts[i]!); };
-        });
-        $.match(row as never, branches as never);
-      } else {
-        scanDict($, entries.dict);
-      }
+      const range = dictOfRow($, row).range({
+        from: { ik: { collection: place, row, path: node, run, level, tile: first } },
+        to: { ik: { collection: place, row, path: node, run, level, tile: after } },
+      } as never);
+      $.for(range as Entries['dict'], ($, value, entry) => {
+        give($, (value as unknown as { unwrap(name: string): Expr }).unwrap(held), indexKeyPart(entry, 'tile'));
+      });
     });
   };
 

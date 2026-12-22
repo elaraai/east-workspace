@@ -5,36 +5,44 @@
 
 import {
   COMPOSITE_SOURCE_NAME,
-  decodeRecordLoadJob,
   encodeRecordLoadJob,
   type RecordLoadCancel,
   type RecordLoadExecutionRef,
   type RecordLoadJob,
 } from '@elaraai/e3-types';
 import type {
+  RecordLoadClaim,
   RecordLoadClaimOptions,
   RecordLoadEnd,
   RecordLoadListOptions,
   RecordLoadListPage,
+  RecordLoadSent,
   RecordLoadStore,
   StoredRecordLoad,
 } from '../interfaces.js';
 import {
-  compareLoadIds,
   loadCancelRequested,
   loadExecutionRecorded,
   loadExpired,
   loadFinished,
   loadHeartbeated,
-  loadListed,
   loadMatchesSource,
   loadOwnedBy,
+  loadPage,
+  loadPlaced,
+  loadRead,
   planFifoClaim,
 } from '../record-load-transitions.js';
 import { InvalidNameError, RecordLoadExistsError, checkHash, checkId, checkName, checkPageLimit } from '../../errors.js';
 import type { InMemoryRepositoryRecords } from './InMemoryRepoStore.js';
 
 type HeldLoad = { readonly job: RecordLoadJob } | { readonly bytes: Uint8Array };
+
+function jobOf(key: string, held: HeldLoad): RecordLoadJob {
+  if ('job' in held) return held.job;
+  const [, workspace, id] = key.split('\0');
+  return loadRead(workspace!, id!, held.bytes);
+}
 
 function checkRecordName(name: string): void {
   checkName('record', name);
@@ -85,7 +93,7 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  async enqueue(repo: string, job: RecordLoadJob): Promise<void> {
+  async enqueue(repo: string, job: RecordLoadSent): Promise<RecordLoadJob> {
     checkName('workspace', job.workspace);
     checkId('load id', job.id);
     checkRecordName(job.record);
@@ -98,7 +106,9 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
     if (this.live(key, this.now()) !== null) {
       throw new RecordLoadExistsError(job.workspace, job.id);
     }
-    this.loads.set(key, { job });
+    const placed = loadPlaced(job, this.kept(repo, job.workspace));
+    this.loads.set(key, { job: placed });
+    return placed;
   }
 
   async get(repo: string, workspace: string, id: string): Promise<RecordLoadJob | null> {
@@ -111,29 +121,15 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
     record: string,
     source: string,
     options: RecordLoadClaimOptions,
-  ): Promise<RecordLoadJob | null> {
+  ): Promise<RecordLoadClaim | null> {
     const prefix = this.prefix(repo, workspace);
     checkRecordName(record);
     checkSourceName(source);
     checkClaimOptions(options);
     const nowMs = options.now.getTime();
-    const ids = [...this.loads.keys()]
-      .filter((k) => k.startsWith(prefix))
-      .map((k) => k.slice(prefix.length))
-      .sort(compareLoadIds);
-    const sourceJobs: RecordLoadJob[] = [];
-    for (const id of ids) {
-      const job = this.live(`${prefix}${id}`, nowMs);
-      if (job !== null && loadMatchesSource(job, record, source)) {
-        sourceJobs.push(job);
-      }
-    }
-    const { lost, claim } = planFifoClaim(sourceJobs, options);
-    for (const marked of lost) {
-      this.loads.set(`${prefix}${marked.id}`, { job: marked });
-    }
-    if (claim === null) return null;
-    this.loads.set(`${prefix}${claim.id}`, { job: claim });
+    const queue = this.kept(repo, workspace).filter((job) => !loadExpired(job, nowMs) && loadMatchesSource(job, record, source));
+    const claim = planFifoClaim(queue, options);
+    if (claim !== null) this.loads.set(`${prefix}${claim.job.id}`, { job: claim.job });
     return claim;
   }
 
@@ -207,27 +203,9 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
 
   async list(repo: string, workspace: string, options: RecordLoadListOptions): Promise<RecordLoadListPage> {
     checkPageLimit(options.limit);
-    if (options.before !== undefined) checkId('load id', options.before);
     if (options.record !== undefined) checkRecordName(options.record);
     if (options.source !== undefined) checkSourceName(options.source);
-    const prefix = this.prefix(repo, workspace);
-    const nowMs = this.now();
-    const ids = [...this.loads.keys()]
-      .filter((k) => k.startsWith(prefix))
-      .map((k) => k.slice(prefix.length))
-      .filter((id) => options.before === undefined || compareLoadIds(id, options.before) < 0)
-      .sort(compareLoadIds)
-      .reverse();
-    const loads: RecordLoadJob[] = [];
-    for (const id of ids) {
-      const job = this.live(`${prefix}${id}`, nowMs);
-      if (job === null || !loadListed(job, options)) continue;
-      if (loads.length >= options.limit) {
-        return { loads, next: loads[loads.length - 1]!.id };
-      }
-      loads.push(job);
-    }
-    return { loads };
+    return loadPage(this.kept(repo, workspace), options, this.now());
   }
 
   async readStored(repo: string): Promise<StoredRecordLoad[]> {
@@ -258,7 +236,7 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
       if (!key.startsWith(repoPrefix)) continue;
       let job: RecordLoadJob;
       try {
-        job = 'job' in held ? held.job : decodeRecordLoadJob(held.bytes);
+        job = jobOf(key, held);
       } catch {
         continue;
       }
@@ -303,11 +281,17 @@ export class InMemoryRecordLoadStore implements RecordLoadStore, InMemoryReposit
     return `${repo}\0${workspace}\0${id}`;
   }
 
+  /** Every load a workspace keeps, those past their retention among them. */
+  private kept(repo: string, workspace: string): RecordLoadJob[] {
+    const prefix = this.prefix(repo, workspace);
+    return [...this.loads].filter(([key]) => key.startsWith(prefix)).map(([key, held]) => jobOf(key, held));
+  }
+
   /** Read-only: returns `null` for expired jobs without mutating the map. */
   private live(key: string, nowMs: number): RecordLoadJob | null {
     const held = this.loads.get(key);
     if (held === undefined) return null;
-    const job = 'job' in held ? held.job : decodeRecordLoadJob(held.bytes);
+    const job = jobOf(key, held);
     if (loadExpired(job, nowMs)) return null;
     return job;
   }

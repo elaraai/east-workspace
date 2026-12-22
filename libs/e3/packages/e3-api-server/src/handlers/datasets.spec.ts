@@ -29,7 +29,7 @@ import {
   type EastType,
   type ValueTypeOf,
 } from '@elaraai/east';
-import { computeHash, datasetWrite, InMemoryTransferBackend, readRecordState, writeRecordState } from '@elaraai/e3-core';
+import { computeHash, datasetWrite, InMemoryTransferBackend, PLAIN_SOURCE, plainState, readRecordState, writeRecordState } from '@elaraai/e3-core';
 import { InMemoryStorage, encodeInSegmentsOf, storeSegmentsOf } from '@elaraai/e3-core/test';
 import {
   BEAST2_CONTENT_TYPE, DatasetFindKeysAnswerType, DatasetKeyFoundType, DatasetFindKeysRequestType, DatasetPlaceRequestType, DatasetPlaceAnswerType,
@@ -892,12 +892,10 @@ async function seedIndexedRecord(
     buildIr: '0'.repeat(64), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
     form: variant('entries', null),
   }));
-  const state = await writeRecordState(storage, REPO, {
-    primary, indexes: new Map([
-      ['by_due', { manifest: index, index: declaration }],
-      ['by_status', { manifest: statusIndex, index: statusDeclaration }],
-    ]),
-  });
+  const state = await writeRecordState(storage, REPO, plainState(primary, [
+    ['by_due', { manifest: index, index: declaration }],
+    ['by_status', { manifest: statusIndex, index: statusDeclaration }],
+  ]));
   const structure = variant('struct', new Map([
     ['records', variant('struct', new Map([
       ['plans', variant('value', { type: toEastTypeValue(PlansType), writable: false })],
@@ -1012,10 +1010,8 @@ describe('a summary index (#1039)', () => {
       form: variant('summary', { mergeIr: '1'.repeat(64) }),
     }));
     const held = await readRecordState(storage, REPO, ref.value.hash);
-    assert.ok(held.kind === 'plain');
-    const state = await writeRecordState(storage, REPO, {
-      primary: held.primary, indexes: new Map([...held.indexes, ['by_press_week', { manifest, index: summary }]]),
-    });
+    const added = plainState(held.primary, [['by_press_week', { manifest, index: summary }]]);
+    const state = await writeRecordState(storage, REPO, { ...held, indexes: new Map([...held.indexes, ...added.indexes]) });
     await storage.datasets.write(REPO, WS, 'records/plans', variant('value', { hash: state, versions: new Map() }));
     return totals;
   }
@@ -2294,8 +2290,7 @@ describe('a batch read given a deadline (#1836)', () => {
   /** The rows each segment of a record index's collection ends before. */
   async function indexCumulative(storage: InMemoryStorage, state: string, index: string): Promise<number[]> {
     const read = await readRecordState(storage, REPO, state);
-    assert.ok(read.kind === 'plain');
-    return cumulativeOf(storage, read.indexes.get(index)!.manifest);
+    return cumulativeOf(storage, read.indexes.get(index)!.sources.get(PLAIN_SOURCE)!);
   }
 
   /** Every watched object read exactly once, over every request so far. */

@@ -35,7 +35,8 @@ import {
 import { RecordSummaryTotalsType } from '@elaraai/e3-types';
 import e3, { type PartRunner } from '@elaraai/e3';
 import { readDatasetWhole } from './dataset-open.js';
-import { recordHistory, recordMutate, recordReindex, readRecordState } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordHistory, recordMutate, recordReindex } from './records.js';
 import { summarizeDelta } from './record-apply.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
@@ -230,7 +231,7 @@ describe('the series and summary indexes on the real runners', () => {
     assert.ok(ref && ref.type === 'value');
     const held = await readRecordState(storage, repo, ref.value.hash);
     if (held.kind === 'composite') throw new Error(`${ws}: jobs is unexpectedly composite`);
-    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((index) => [index.name, held.indexes.get(index.name)!.manifest])) };
+    return { primary: held.primary, indexes: Object.fromEntries(INDEXES.map((index) => [index.name, held.indexes.get(index.name)!.sources.get(PLAIN_SOURCE)!])) };
   }
 
   /** Writes `next` through a workspace's patch door, from `before`. */

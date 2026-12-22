@@ -60,6 +60,15 @@ export interface RepositoryGateOptions {
    * @param upgrades - The steps it owes, in the order they apply
    */
   onUpgradePending?: (repo: string, upgrades: readonly string[]) => void | Promise<void>;
+  /**
+   * Called for each request to a repository the gate has opened, ahead of the
+   * route: where a server goes on with what an earlier process of it left the
+   * repository's queues (`RecordLoadDispatch.resume`), which takes a repository
+   * once however often it is called. It is not awaited, so it returns at once.
+   *
+   * @param repo - The repository's name, as the request names it
+   */
+  onOpened?: (repo: string) => void;
 }
 
 /**
@@ -83,7 +92,7 @@ export interface RepositoryGateOptions {
  * @param getRepoPath - A repository's identifier from its name, as the stores
  *   other than the `RepoStore` take it
  * @param options - Whether a request applies the upgrades a repository owes,
- *   and what starts the host's job when not
+ *   what starts the host's job when not, and what an opened repository starts
  * @returns The middleware
  */
 export function createRepositoryGate(
@@ -119,6 +128,7 @@ export function createRepositoryGate(
     } else {
       try {
         await repositoryOpen(storage, getRepoPath(repo), { apply, waitMs: 0 });
+        options.onOpened?.(repo);
       } catch (err) {
         if (!(err instanceof RepositoryUpgradePendingError)) return sendJsonError(err);
         if (err.job && options.onUpgradePending !== undefined) {

@@ -65,9 +65,9 @@ import {
   CompositeRecordStateType,
   RECORD_STATE_KIND,
   RecordCommitType,
-  RecordIndexObjectType,
   RecordStateType,
   decodeCollectionManifest,
+  decodeRecordIndexObject,
   indexCollectionType,
   isCollectionManifestType,
   isCollectionRoot,
@@ -146,11 +146,9 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 const compareString = compareFor(StringType);
 const STATE_DECODE_LIMITS = { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 4096, backReferences: true } as const;
 const COMMIT_DECODE_LIMITS = { maxTypeSectionBytes: 4096, maxEntries: 256, maxTotalEntries: 256, backReferences: false } as const;
-const INDEX_OBJECT_DECODE_LIMITS = { maxTypeSectionBytes: 4096, maxEntries: 1024, maxTotalEntries: 4096, backReferences: true } as const;
 const decodeRecordState = decodeBeast2For(RecordStateType, { limits: STATE_DECODE_LIMITS });
 const decodeCompositeRecordState = decodeBeast2For(CompositeRecordStateType, { limits: STATE_DECODE_LIMITS });
 const decodeRecordCommit = decodeBeast2For(RecordCommitType, { limits: COMMIT_DECODE_LIMITS });
-const decodeRecordIndexObject = decodeBeast2For(RecordIndexObjectType, { limits: INDEX_OBJECT_DECODE_LIMITS });
 
 function checkAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -557,6 +555,8 @@ export async function verifyRecord(
     const idxBytes = await readCheckedObject('structural', declaredIdxHash, `index '${idxName}' declaration`);
     if (idxBytes === null) continue;
     let indexObj: RecordIndexObject;
+    // Held to its size alone, and decoded as every reader decodes it: a row's
+    // type lists as many fields as its author gave it
     try {
       if (idxBytes.byteLength > MAX_RECORD_STATE_BYTES || readBeast2LogicalBytes(idxBytes, { maxTypeSectionBytes: 4096 }) > MAX_RECORD_STATE_BYTES) {
         push('structural', 'index_declaration_corrupt', `index '${idxName}' object ${declaredIdxHash} exceeds ${MAX_RECORD_STATE_BYTES} bytes`);

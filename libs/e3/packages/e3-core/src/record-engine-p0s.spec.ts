@@ -27,7 +27,8 @@ import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
-import { readRecordState, recordLayDraft, recordMutate, recordSystemCommit, writeRecordState } from './records.js';
+import { plainState, readRecordState, writeRecordState } from './record-state.js';
+import { recordLayDraft, recordMutate, recordSystemCommit } from './records.js';
 import { DeltaConflictError, applyDeltaEntries, type DeltaEntry } from './record-apply.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
 
@@ -70,7 +71,7 @@ describe('e3-core record engine P0s', () => {
         assert.ok(ref && ref.type === 'value');
         const state = await readRecordState(storage, repo, ref.value.hash);
         if (state.kind === 'composite') assert.fail('expected plain record state');
-        const unindexedStateHash = await writeRecordState(storage, repo, { primary: state.primary, indexes: new Map() });
+        const unindexedStateHash = await writeRecordState(storage, repo, plainState(state.primary));
         await storage.datasets.write(repo, WS, 'records/items', variant('value', {
           hash: unindexedStateHash,
           versions: ref.value.versions,
@@ -104,8 +105,8 @@ describe('e3-core record engine P0s', () => {
         // 3. Stale index hash drift must reject before running any mutation program.
         const origByOwner = state.indexes.get('by_owner')!;
         const driftedStateHash = await writeRecordState(storage, repo, {
-          primary: state.primary,
-          indexes: new Map([['by_owner', { manifest: origByOwner.manifest, index: '0'.repeat(64) }]]),
+          ...state,
+          indexes: new Map([['by_owner', { ...origByOwner, index: '0'.repeat(64) }]]),
         });
         await storage.datasets.write(repo, WS, 'records/items', variant('value', {
           hash: driftedStateHash,
@@ -118,7 +119,7 @@ describe('e3-core record engine P0s', () => {
 
         // 4. Leftover dropped index still present in stored state must reject.
         const extraIndexStateHash = await writeRecordState(storage, repo, {
-          primary: state.primary,
+          ...state,
           indexes: new Map([
             ['by_owner', origByOwner],
             ['dropped_idx', origByOwner],
@@ -137,7 +138,7 @@ describe('e3-core record engine P0s', () => {
         await assert.rejects(
           () => recordLayDraft(
             storage, runner, repo,
-            { primary: state.primary, indexes: new Map() },
+            plainState(state.primary),
             { mutation: '0'.repeat(64), args: [scoreOnlyPatch] },
             { timeoutMs: 5000, maxLogBytes: 4096, declaredIndexes: new Map([['by_owner', origByOwner.index]]) },
           ),
@@ -171,7 +172,7 @@ describe('e3-core record engine P0s', () => {
         const headRef = await base.datasets.read(repo, WS, 'records/items');
         assert.ok(headRef && headRef.type === 'value');
         const headState = await readRecordState(base, repo, headRef.value.hash);
-        const unindexedTarget = await writeRecordState(base, repo, { primary: headState.primary, indexes: new Map() });
+        const unindexedTarget = await writeRecordState(base, repo, plainState(headState.primary));
 
         // Count index build executions via Proxy, and inject 2 CAS conflicts on `datasets.writeIf`.
         let runnerCalls = 0;
