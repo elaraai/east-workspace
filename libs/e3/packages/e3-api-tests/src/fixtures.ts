@@ -21,6 +21,8 @@ import {
 import { Console, Time } from '@elaraai/east-node-std';
 import { RecordLevelType } from '@elaraai/e3-types';
 
+import { PLAIN, recordIn, type RecordForm } from './record-forms.js';
+
 /**
  * Create a simple compute package for testing.
  *
@@ -563,34 +565,38 @@ export const PlanStatusKeyType = StructType({ status: StringType, due: IntegerTy
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createKeyedRecordPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const plans = e3.record('plans', PlansType, {
-    initial: new Map(),
+  const { KeyType } = form;
+  const StateType = DictType(KeyType, PlanRowType);
+  const plans = recordIn(form, 'plans', PlanRowType, {
     indexes: (index) => ({
-      by_status: index.key(East.function([StringType, PlanRowType], PlanStatusKeyType,
-        ($, _k, v) => ({ status: v.status, due: v.due })), { value: East.function([StringType, PlanRowType], StringType, ($, _k, v) => v.title) }),
+      by_status: index.key(East.function([KeyType, PlanRowType], PlanStatusKeyType,
+        ($, _k, v) => ({ status: v.status, due: v.due })), { value: East.function([KeyType, PlanRowType], StringType, ($, _k, v) => v.title) }),
     }),
     mutations: (mutation) => ({
-      seed: mutation.reduce(East.function([PlansType, IntegerType], PlansType, ($, _state, rows) => {
-        const out = $.let(new Map(), PlansType);
+      seed: mutation.reduce(East.function([StateType, IntegerType], StateType, ($, _state, rows) => {
+        const keyFor = $.const(form.keyFor);
+        const out = $.let(new Map(), StateType);
         $.for(East.Array.range(0n, rows), ($, i) => {
           const status = $.let('ok');
           $.if(East.equal(i.remainder(3n), 0n), ($) => {
             $.assign(status, 'late');
           });
-          $(out.insert(East.str`p-${i}`, { status, due: i, title: East.str`Plan ${i}` }));
+          $(out.insert(keyFor(East.str`p-${i}`), { status, due: i, title: East.str`Plan ${i}` }));
         });
         return out;
       })),
-      retitle: mutation.edit(East.function([PlansType, StringType, e3.mutation.editType(PlansType)], NullType, ($, state, key, edit) => {
+      retitle: mutation.edit(East.function([StateType, KeyType, e3.mutation.editType(StateType)], NullType, ($, state, key, edit) => {
         const row = $.let(state.get(key));
         $(edit.set(key, { status: row.status, due: row.due, title: 'RETITLED' }));
       })),
@@ -601,8 +607,8 @@ export async function createKeyedRecordPackageZip(
   // String paths. This small companion record leaves the segmented plans
   // fixture's row type and index-count assertions unchanged.
   const Contact = StructType({ group: StringType, name: OptionType(StringType) });
-  const contacts = e3.record('contacts', DictType(StringType, Contact), {
-    initial: new Map([
+  const contacts = recordIn(form, 'contacts', Contact, {
+    rows: new Map([
       ['a', { group: 'east', name: none }],
       ['b', { group: 'east', name: some('Ada') }],
       ['c', { group: 'east', name: some('Adam') }],
@@ -625,14 +631,10 @@ export async function createKeyedRecordPackageZip(
 
 /** The row of the batch-read fixture's record. */
 export const ItemRowType = StructType({ group: StringType, rank: IntegerType, label: StringType });
-/** The batch-read fixture's record: a Dict of items. */
-export const ItemsType = DictType(StringType, ItemRowType);
 /** The `by_group` index key: a group, then a rank inside it. */
 export const ItemGroupKeyType = StructType({ group: StringType, rank: IntegerType });
 /** The row of the batch-read fixture's second record: a note on an item. */
 export const ItemNoteRowType = StructType({ note: StringType });
-/** The batch-read fixture's second record: notes, keyed as the items are. */
-export const ItemNotesType = DictType(StringType, ItemNoteRowType);
 
 /**
  * Create a package whose record a dataset's batch reads are run over (#1351):
@@ -653,38 +655,42 @@ export const ItemNotesType = DictType(StringType, ItemNoteRowType);
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createBatchReadsPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const items = e3.record('items', ItemsType, {
-    initial: new Map(),
+  const StateType = DictType(form.KeyType, ItemRowType);
+  const items = recordIn(form, 'items', ItemRowType, {
     indexes: (index) => ({
       by_group: index.on(['group', 'rank']),
     }),
     mutations: (mutation) => ({
-      seed: mutation.reduce(East.function([ItemsType, IntegerType], ItemsType, ($, _state, rows) => {
-        const out = $.let(new Map(), ItemsType);
+      seed: mutation.reduce(East.function([StateType, IntegerType], StateType, ($, _state, rows) => {
+        const keyFor = $.const(form.keyFor);
+        const out = $.let(new Map(), StateType);
         $.for(East.Array.range(0n, rows), ($, i) => {
-          $(out.insert(East.str`item-${i}`, { group: East.str`g${i.remainder(5n)}`, rank: i, label: East.str`Item ${i}` }));
+          $(out.insert(keyFor(East.str`item-${i}`), { group: East.str`g${i.remainder(5n)}`, rank: i, label: East.str`Item ${i}` }));
         });
         return out;
       })),
     }),
   });
-  const notes = e3.record('item_notes', ItemNotesType, {
-    initial: new Map(),
+  const NotesType = DictType(form.KeyType, ItemNoteRowType);
+  const notes = recordIn(form, 'item_notes', ItemNoteRowType, {
     mutations: (mutation) => ({
-      seed_notes: mutation.reduce(East.function([ItemNotesType, IntegerType], ItemNotesType, ($, _state, rows) => {
-        const out = $.let(new Map(), ItemNotesType);
+      seed_notes: mutation.reduce(East.function([NotesType, IntegerType], NotesType, ($, _state, rows) => {
+        const keyFor = $.const(form.keyFor);
+        const out = $.let(new Map(), NotesType);
         $.for(East.Array.range(0n, rows), ($, i) => {
           $.if(East.equal(i.remainder(3n), 0n), ($) => {
-            $(out.insert(East.str`item-${i}`, { note: East.str`Note ${i}` }));
+            $(out.insert(keyFor(East.str`item-${i}`), { note: East.str`Note ${i}` }));
           });
         });
         return out;
@@ -734,8 +740,6 @@ export async function createUploadNamedPackageZip(
 
 /** The row of the area fixture's record: a rack's hall, where it stands — by its centre — if anywhere yet, and its footprint. */
 export const RackRowType = StructType({ hall: StringType, x: OptionType(FloatType), y: OptionType(FloatType), w: FloatType, h: FloatType });
-/** The area fixture's record: racks by key. */
-export const RacksType = DictType(StringType, RackRowType);
 /** The finest cell of the area fixture's indexes: their declared 0.01, rounded down to a power of two. */
 export const RACK_CELL = 2 ** -7;
 /** The key of the area fixture's `racks_by_area`: led by no field, its `on` holds none, then a rack's cell and level (#1432). */
@@ -761,24 +765,27 @@ export const RackHallAreaKeyType = StructType({ on: StructType({ hall: StringTyp
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createAreaRecordPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const racks = e3.record('racks', RacksType, {
-    initial: new Map(),
+  const StateType = DictType(form.KeyType, RackRowType);
+  const racks = recordIn(form, 'racks', RackRowType, {
     indexes: (index) => ({
       racks_by_area: index.area({ x: 'x', y: 'y', width: 'w', height: 'h', at: 'centre', cell: 0.01 }),
       racks_by_hall_area: index.area({ on: ['hall'], x: 'x', y: 'y', width: 'w', height: 'h', at: 'centre', cell: 0.01 }),
     }),
     mutations: (mutation) => ({
-      seed: mutation.reduce(East.function([RacksType, IntegerType], RacksType, ($, _state, count) => {
-        const out = $.let(new Map(), RacksType);
+      seed: mutation.reduce(East.function([StateType, IntegerType], StateType, ($, _state, count) => {
+        const keyFor = $.const(form.keyFor);
+        const out = $.let(new Map(), StateType);
         $.for(East.Array.range(0n, count), ($, i) => {
           const hall = $.let(East.str`H${i.remainder(3n)}`);
           const x = $.let(i.remainder(37n).toFloat().multiply(1.7).subtract(30.0).add(i.remainder(3n).toFloat().multiply(RACK_CELL)));
@@ -786,9 +793,9 @@ export async function createAreaRecordPackageZip(
           const w = $.let(i.remainder(5n).toFloat().multiply(0.4).add(0.3));
           const h = $.let(i.remainder(7n).toFloat().multiply(0.3).add(0.2));
           $.if(East.equal(i.remainder(11n), 0n), ($) => {
-            $(out.insert(East.str`rack-${i}`, { hall, x: none, y: none, w, h }));
+            $(out.insert(keyFor(East.str`rack-${i}`), { hall, x: none, y: none, w, h }));
           }).else(($) => {
-            $(out.insert(East.str`rack-${i}`, { hall, x: some(x), y: some(y), w, h }));
+            $(out.insert(keyFor(East.str`rack-${i}`), { hall, x: some(x), y: some(y), w, h }));
           });
         });
         return out;
@@ -810,8 +817,6 @@ export const ORDERS_FROM = new Date(Date.UTC(2026, 0, 1));
 export const OrderRowType = StructType({
   status: StringType, name: StringType, due: IntegerType, tags: SetType(StringType), start: DateTimeType, end: DateTimeType,
 });
-/** The place fixture's record: orders by key. */
-export const OrdersType = DictType(StringType, OrderRowType);
 
 /**
  * Create a package whose record a narrowing's rows are placed in (#1349): in
@@ -835,17 +840,19 @@ export const OrdersType = DictType(StringType, OrderRowType);
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createPlaceRecordPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const orders = e3.record('orders', OrdersType, {
-    initial: new Map(),
+  const StateType = DictType(form.KeyType, OrderRowType);
+  const orders = recordIn(form, 'orders', OrderRowType, {
     indexes: (index) => ({
       orders_by_status: index.on(['status']),
       orders_by_name: index.on(['name']),
@@ -854,11 +861,12 @@ export async function createPlaceRecordPackageZip(
       orders_by_time: index.interval({ from: 'start', to: 'end' }),
     }),
     mutations: (mutation) => ({
-      seed: mutation.reduce(East.function([OrdersType, IntegerType], OrdersType, ($, _state, count) => {
+      seed: mutation.reduce(East.function([StateType, IntegerType], StateType, ($, _state, count) => {
+        const keyFor = $.const(form.keyFor);
         const statuses = $.const(['open', 'late', 'done', 'held'], ArrayType(StringType));
         const names = $.const(['Ash', 'Birch', 'Cedar', 'Fir'], ArrayType(StringType));
         const from = $.const(ORDERS_FROM, DateTimeType);
-        const out = $.let(new Map(), OrdersType);
+        const out = $.let(new Map(), StateType);
         $.for(East.Array.range(0n, count), ($, i) => {
           const tags = $.let(new Set<string>(), SetType(StringType));
           $(tags.tryInsert(East.str`t${i.remainder(5n)}`));
@@ -868,7 +876,7 @@ export async function createPlaceRecordPackageZip(
           $.if(East.equal(i.remainder(13n), 0n), ($) => {
             $.assign(end, start.addDays(30n));
           });
-          $(out.insert(East.str`order-${i}`, {
+          $(out.insert(keyFor(East.str`order-${i}`), {
             status: statuses.get(i.remainder(4n)),
             name: East.str`${names.get(i.divide(3n).remainder(4n))} ${i}`,
             due: i.multiply(7919n).remainder(count),
@@ -893,8 +901,6 @@ export async function createPlaceRecordPackageZip(
 export const JOBS_FROM = new Date(Date.UTC(2026, 9, 5));
 /** The row of the series fixture's record: a print job's press, when it runs, and its title. */
 export const JobRowType = StructType({ press: StringType, start: DateTimeType, end: DateTimeType, title: StringType });
-/** The series fixture's record: jobs by key. */
-export const JobsType = DictType(StringType, JobRowType);
 /**
  * The key of the series fixture's series index (#1433): led by no field, its
  * `on` holds none (#1432), then a press, the level a job is filed at and the
@@ -929,30 +935,33 @@ export const JobWeekKeyType = StructType({ on: StructType({}), tile: DateTimeTyp
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createSeriesRecordPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const jobs = e3.record('jobs', JobsType, {
-    initial: new Map(),
+  const StateType = DictType(form.KeyType, JobRowType);
+  const jobs = recordIn(form, 'jobs', JobRowType, {
     indexes: (index) => ({
       jobs_by_press_week: index.flatSeries({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
       jobs_by_press_week_totals: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'week' }),
       jobs_week_totals: index.totals({ from: 'start', to: 'end', tile: 'week' }),
     }),
     mutations: (mutation) => ({
-      seed: mutation.reduce(East.function([JobsType, IntegerType], JobsType, ($, _state, count) => {
+      seed: mutation.reduce(East.function([StateType, IntegerType], StateType, ($, _state, count) => {
+        const keyFor = $.const(form.keyFor);
         const from = $.const(JOBS_FROM, DateTimeType);
-        const out = $.let(new Map(), JobsType);
+        const out = $.let(new Map(), StateType);
         $.for(East.Array.range(0n, count), ($, i) => {
           const start = $.let(from.addHours(i.multiply(7n).remainder(1_680n)));
           const end = $.let(start.addHours(i.remainder(50n).add(1n)));
-          $(out.insert(East.str`job-${i}`, { press: East.str`P-${i.remainder(40n).add(1_001n)}`, start, end, title: East.str`Job ${i}` }));
+          $(out.insert(keyFor(East.str`job-${i}`), { press: East.str`P-${i.remainder(40n).add(1_001n)}`, start, end, title: East.str`Job ${i}` }));
         });
         return out;
       })),
@@ -973,14 +982,10 @@ export const NestedJobType = StructType({ product: StringType, start: DateTimeTy
 export const MachineType = StructType({
   name: StringType, site: StringType, status: StringType, jobs: DictType(StringType, NestedJobType), load: DictType(DateTimeType, FloatType),
 });
-/** The nested fixture's machines. */
-export const MachinesType = DictType(StringType, MachineType);
 /** A hall's member, its load a day at a time. */
 export const MemberType = StructType({ name: StringType, load: DictType(DateTimeType, FloatType) });
 /** A hall: where it stands, and its members by id. */
 export const HallType = StructType({ name: StringType, site: StringType, members: DictType(StringType, MemberType) });
-/** The nested fixture's halls. */
-export const HallsType = DictType(StringType, HallType);
 /** A part: its jobs, and more parts beneath it, to any depth. */
 export const PartType = RecursiveType((self) => StructType({ name: StringType, jobs: DictType(StringType, NestedJobType), parts: DictType(StringType, self) }));
 /** An assembly: its parts by id. */
@@ -1007,17 +1012,18 @@ export const AssembliesType = DictType(StringType, AssemblyType);
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - Package version
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createNestedSeriesPackageZip(
   tempDir: string,
   name: string,
-  version: string
+  version: string,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
-  const machines = e3.record('machines', MachinesType, {
-    initial: new Map(),
+  const machines = recordIn(form, 'machines', MachineType, {
     indexes: (index) => ({
       machines_in_time: index.nestedSeries({
         collections: { jobs: index.nestedSeries.items({ from: 'start', to: 'end' }), load: index.nestedSeries.values() }, tile: 'week', summary: ['month'],
@@ -1028,8 +1034,7 @@ export async function createNestedSeriesPackageZip(
       patch: mutation.patch(),
     }),
   });
-  const halls = e3.record('halls', HallsType, {
-    initial: new Map(),
+  const halls = recordIn(form, 'halls', HallType, {
     indexes: (index) => ({
       halls_in_time: index.nestedSeries({
         collections: { members: index.nestedSeries.rows({ load: index.nestedSeries.values({ rollup: 'mean' }) }) }, tile: 'day', summary: ['month'],
@@ -1039,8 +1044,7 @@ export async function createNestedSeriesPackageZip(
       patch: mutation.patch(),
     }),
   });
-  const assemblies = e3.record('assemblies', AssembliesType, {
-    initial: new Map(),
+  const assemblies = recordIn(form, 'assemblies', AssemblyType, {
     indexes: (index) => ({
       assemblies_in_time: index.nestedSeries({
         collections: { parts: index.nestedSeries.rows({ jobs: index.nestedSeries.items({ from: 'start', to: 'end' }, { rollup: true }), parts: index.nestedSeries.recursive() }) },
@@ -1064,8 +1068,6 @@ export async function createNestedSeriesPackageZip(
 export const StationServiceType = StructType({ parcels: IntegerType, waiting: IntegerType });
 /** A depot's station: where it stands, its parcels, and each service's own, by the service's name. */
 export const StationType = StructType({ site: StringType, parcels: IntegerType, byService: DictType(StringType, StationServiceType) });
-/** The entries fixture's stations. */
-export const StationsType = DictType(StringType, StationType);
 /** The services the entries fixture's stations hold, each by its place. */
 export const STATION_SERVICES = ['Economy', 'International', 'Priority', 'Standard'] as const;
 
@@ -1100,18 +1102,23 @@ export type EntriesFixtureVersion = '1.0.0' | '2.0.0';
  * @param tempDir - Directory to write the zip file
  * @param name - Package name
  * @param version - The version to create
+ * @param form - The form its records take: records of their own unless given
  * @returns Path to the created zip file
  */
 export async function createEntriesRecordPackageZip(
   tempDir: string,
   name: string,
-  version: EntriesFixtureVersion
+  version: EntriesFixtureVersion,
+  form: RecordForm = PLAIN,
 ): Promise<string> {
   mkdirSync(tempDir, { recursive: true });
 
+  const { KeyType } = form;
+  const StateType = DictType(KeyType, StationType);
   const ServicesType = DictType(StringType, StationServiceType);
-  const seed = East.function([StationsType, IntegerType], StationsType, ($, _state, rows) => {
-    const out = $.let(new Map(), StationsType);
+  const seed = East.function([StateType, IntegerType], StateType, ($, _state, rows) => {
+    const keyFor = $.const(form.keyFor);
+    const out = $.let(new Map(), StateType);
     const services = $.const([...STATION_SERVICES], ArrayType(StringType));
     $.for(East.Array.range(0n, rows), ($, i) => {
       const held = $.let(new Map(), ServicesType);
@@ -1126,26 +1133,25 @@ export async function createEntriesRecordPackageZip(
       $.if(East.equal(i.remainder(2n), 1n), ($) => {
         $.assign(site, 'South');
       });
-      $(out.insert(East.str`s-${i}`, { site, parcels: i, byService: held }));
+      $(out.insert(keyFor(East.str`s-${i}`), { site, parcels: i, byService: held }));
     });
     return out;
   });
-  const setService = East.function([StationsType, StringType, StringType, IntegerType, e3.mutation.editType(StationsType)], NullType,
+  const setService = East.function([StateType, KeyType, StringType, IntegerType, e3.mutation.editType(StateType)], NullType,
     ($, state, key, service, parcels, edit) => {
       const row = $.let(state.get(key));
       const held = $.let(row.byService.copy());
       $(held.insertOrUpdate(service, { parcels, waiting: 0n }));
       $(edit.set(key, { site: row.site, parcels: row.parcels, byService: held }));
     });
-  const clear = East.function([StationsType, StringType], StationsType, ($, state, key) => {
+  const clear = East.function([StateType, KeyType], StateType, ($, state, key) => {
     const next = $.let(state.copy());
     const row = $.let(next.get(key));
     $(next.insertOrUpdate(key, { site: row.site, parcels: row.parcels, byService: new Map() }));
     return next;
   });
 
-  const stations = e3.record('stations', StationsType, {
-    initial: new Map(),
+  const stations = recordIn(form, 'stations', StationType, {
     // 1.0.0 declares none: a workspace holding its rows that deploys 2.0.0 builds them all.
     indexes: (index): Readonly<Record<string, IndexDraft>> => (version === '1.0.0' ? {} : {
       by_service: index.entries('byService'),

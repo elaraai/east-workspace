@@ -244,48 +244,43 @@ sources**.
   delegate directly to that single `DatasetSegments` (zero overhead).
 - **Metadata:** `elementCount = Σ M_i.elementCount`, `bytes = Σ M_i.bytes`,
   `segmentCount = Σ M_i.segmentCount`.
+- **A page's size is a plain record's** (#2061): at most the rows asked, and no
+  more than the byte budget takes by the rows' average **stored** size, a joined
+  row's record row included. One rule, `pageRows` (`dataset-reads.ts`), for
+  every paged read of either, so a composite's page is as full as the plain
+  record's of the same rows.
 - **Shared concurrency & deadline discipline:** Every endpoint shares **one**
   per-request concurrency limiter (`SEGMENT_READ_CONCURRENCY = 8`) across all
-  $S$ sources (never `8 × S`), checks `deadline` every 256 iterations inside
-  fence-bisect / selection loops, and propagates `SegmentCorruptError` and
-  `DeadlinePassedError` identically to single-manifest reads.
-- **`?find=true` & `?findKeys=true` (`key-search.ts`):**
-  - Run `locateAll` across non-empty $M_i$ using the shared concurrency pool.
-  - Combine each bound $p$: `global_located[p].row = Σ located_i[p].row`;
-    `global_located[p].hasKey = any(hasKey)`;
-    `global_located[p].key = min_{hasKey}(located_i[p].key)` (using
-    `compareFor(entryKeyType)`).
-  - Feed `global_located` directly into
-    `search.answer(global_located, totalElementCount)` — handles 0-bound,
-    1-bound, and 2-bound queries identically and returns one exact contiguous
-    `{ found, row, count }` in global `(ik, k)` order.
-- **Synchronized Batched Multi-Rank Selection (`entriesAtRanks(ranks, deadline)`)
-  for `?page=true`, `?runs=true`, `?within=true`, `?place=true`, `?rows=true`:**
-  - **Phase 1 (0 segment reads, deadlined):** For every target rank `r` in the
-    batch (up to 20,000 bounds in `?within=true`), compute exact fence-level
-    rank intervals `LO(fence) <= RANK(fence) <= HI(fence)` over
-    `DatasetSegments.fenceSync` + `cumulative[]` to narrow each manifest $M_i$
-    to active row range `[lo_{r,i}, hi_{r,i}]`.
-  - **Phase 2 (Lockstep batched weighted-midpoint selection across all target
-    ranks):** In each round, for every unresolved rank `r`, pick the manifest
-    $p$ with the largest remaining span `hi_{r,p} - lo_{r,p}`, select midpoint
-    `mid`, collect all unique segment hashes needed across all ranks and all
-    $S$ sources, fetch them once in parallel through `decodedSegments` under
-    the single `SEGMENT_READ_CONCURRENCY = 8` pool, locate each pivot in the
-    other sources, and halve every unresolved span simultaneously. Converges in
-    $\le 12$ batched rounds total (typically 2–4 rounds) even for 20,000
-    `?within` probes.
-  - **Phase 3 (K-way min-heap merge):** For `?page` / `?runs` / `?place` /
-    `?rows`, stream entries in exact ascending `(ik, k)` order via
-    `compareFor(entryKeyType)`:
-    - Advance the active heap directly across small inter-run gaps (`< 64`
-      rows) instead of re-selecting.
-    - Enforce `PAGE_BYTE_BUDGET_DEFAULT` on **actual accumulated entry bytes**
-      during k-way merge (protecting Lambda's 6 MB limit even under skewed
-      source row sizes).
-    - Respect `partialOnDeadline: true` for `getDatasetRuns` / `rowsOfRuns`
-      (`elementsOf` contract) vs strict `DeadlinePassedError` (`503`) for
-      `placeDatasetRuns` / `withinDatasetRuns`.
+  $S$ sources (never `8 × S`). The deadline is asked before a segment read and
+  nowhere else (`decodedSegmentsAcross`): what the segments in hand hold is
+  answered whatever the time, as for a single manifest. A read of rows or of
+  runs answers the entries it reached; a search, `within` or `place` left short
+  is refused (`DeadlinePassedError`, `503`).
+- **The event loop's turns:** a read counts its steps, each a row decoded or a
+  fence compared, and gives the event loop a turn every `STEPS_PER_TURN`
+  (`Pace`, `segments.ts`), so a long batch over segments in memory holds no
+  other request up.
+- **`?find=true` & `?findKeys=true` (`locateAll`, `key-search.ts`):** one search
+  for one manifest or several. Each bound's segment in each $M_i$ is found by a
+  bisect of its fences, every segment so found is read once for all the bounds,
+  and the bound's row is the sum of its rows in each $M_i$, its key the least of
+  theirs (`compareFor(entryKeyType)`) — one exact contiguous
+  `{ found, row, count }` in global `(ik, k)` order.
+- **Rows by their place (`VirtualCompositeIndex.rowsIn`), for `?page=true`,
+  `?runs=true`, `?within=true`, `?place=true` and `?rows=true`:**
+  - **The segments, from the fences, with no read:** taking every source's
+    segments in the order of their fences, the segments begun before a fence
+    hold every row before it, and all of their rows but those of each source's
+    last are before it. So a global row lies between two fences its place says,
+    in one segment of each source or in one begun between the two. The runs,
+    ascending, are placed in one pass over the fences.
+  - **Those segments, read together**, each once, in the order the runs need
+    them. A run reads some $S$ segments past the ones that hold its rows at
+    each end, and no segment waits on another.
+  - **One merge over them**, a heap of each source's next key. Each run is
+    reached from where the one before it ended: a row at a time when it is
+    close, and otherwise by aiming some rows on in every source and passing the
+    source whose key is least, which passes many rows a step.
 - **Result:** Zero wire changes to `/datasets/*` and zero changes to `Plan`,
   `Calendar`, `Sheet`, `Record`, `Slice`, `Nested`, `Drafts`, `Schematic`, or
   `Flowchart` index readers.

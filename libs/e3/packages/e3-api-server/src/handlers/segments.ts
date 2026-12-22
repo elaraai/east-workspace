@@ -46,11 +46,15 @@
 import {
   compareFor, encodeBeast2For, fromEastTypeValue, openBeast2PagesFor, parseFor, printType, segmentKeyTypeOf, type EastTypeValue,
 } from '@elaraai/east';
-import { beast2SegmentRowsFor, decodedWeightFor, type Beast2SegmentRows } from '@elaraai/east/internal';
+import { beast2SegmentRowsFor, type Beast2SegmentRows } from '@elaraai/east/internal';
 import { eachAtMost, type DatasetSegments, type StorageBackend } from '@elaraai/e3-core/portable';
 
 /** How many segment objects one request reads at once. */
 export const SEGMENT_READ_CONCURRENCY = 8;
+
+/** How many steps a read takes, each a row decoded or a fence compared, before
+ *  it gives the event loop a turn ({@link Pace}). */
+export const STEPS_PER_TURN = 16_384;
 
 /**
  * The weight the kept segments may hold between them, in bytes, unless the
@@ -93,6 +97,7 @@ class Rows implements DecodedSegment {
   }
 
   key(row: number): unknown {
+    steps++;
     try {
       return this.rows.key(row);
     } catch (err) {
@@ -101,6 +106,7 @@ class Rows implements DecodedSegment {
   }
 
   element(row: number): unknown {
+    steps++;
     try {
       return this.rows.element(row);
     } catch (err) {
@@ -271,6 +277,8 @@ export function releaseDecodedSegments(storage: StorageBackend): void {
 /** What the cache has done, for {@link decodedSegmentStats}. */
 let decodes = 0;
 let hits = 0;
+/** The steps every read has taken: each a row decoded, or a fence compared. */
+let steps = 0;
 
 /** A backend's number in a cache key — lazily, and without keeping it alive. */
 const backendIds = new WeakMap<object, number>();
@@ -317,6 +325,7 @@ function typeKeyOf(typeValue: EastTypeValue): string {
  * @throws {SegmentCorruptError} When the fence bytes do not decode
  */
 export function readFence(segments: DatasetSegments, i: number): unknown {
+  steps++;
   try {
     return segments.fenceSync(i);
   } catch (err) {
@@ -457,14 +466,10 @@ async function checked(decoded: Promise<DecodedSegment>, segments: DatasetSegmen
 export async function decodedSegments(
   storage: StorageBackend, repo: string, segments: DatasetSegments, indices: Iterable<number>, deadline?: number,
 ): Promise<Map<number, DecodedSegment>> {
-  const named = [...new Set(indices)];
-  const wanted = deadline === undefined ? named.sort((a, b) => a - b) : named;
-  const out = new Map<number, DecodedSegment>();
-  await eachAtMost(wanted, SEGMENT_READ_CONCURRENCY, async (i) => {
-    const segment = decodedSegment(storage, repo, segments, i, !pastDeadline(deadline));
-    if (segment !== undefined) out.set(i, await segment);
-  });
-  return out;
+  const wanted = [...new Set(indices)];
+  if (deadline === undefined) wanted.sort((a, b) => a - b);
+  const read = await decodedSegmentsAcross(storage, repo, wanted.map((index) => ({ segments, index })), deadline);
+  return read.get(segments) ?? new Map<number, DecodedSegment>();
 }
 
 /** Reference to one segment of one opened collection, for a batched read across collections. */
@@ -475,12 +480,15 @@ export interface SegmentRef {
 
 /**
  * The segments of one or more collections a request touches, read under the
- * single {@link SEGMENT_READ_CONCURRENCY} limit through the kept segments.
+ * single {@link SEGMENT_READ_CONCURRENCY} limit through the kept segments: what
+ * {@link decodedSegments} reads one collection by.
  *
  * @remarks
  * Duplicate `(segments, index)` references are deduplicated in first-seen
- * order. Given a deadline, no read starts once it has passed; segments already
- * kept landed are still returned with no store read.
+ * order, which is the order they are read in. Given a deadline, no read starts
+ * once it has passed; segments already kept landed are still returned with no
+ * store read. This is the one place a read asks its deadline: what is done with
+ * the segments in hand costs no read, and goes on whatever the time.
  *
  * @param storage - The backend the collections are read through
  * @param repo - The repository they are in
@@ -526,6 +534,59 @@ export async function decodedSegmentsAcross(
 }
 
 /**
+ * A read's pace: how it gives the event loop a turn every
+ * {@link STEPS_PER_TURN} steps, so that a long batch over segments in hand,
+ * which waits on no store, holds no other request up.
+ *
+ * @remarks
+ * A step is a row decoded ({@link DecodedSegment}) or a fence compared
+ * ({@link readFence}), and each counts itself: a read only asks, as it goes,
+ * whether a turn is due.
+ *
+ * @example
+ * ```ts
+ * const pace = new Pace();
+ * for (const row of rows) {
+ *   out.push(segment.element(row));
+ *   if (pace.due()) await pace.turn();
+ * }
+ * ```
+ */
+export class Pace {
+  /** Where the count of steps stood at the read's last turn. */
+  private since = steps;
+
+  /**
+   * Whether the event loop is due a turn.
+   *
+   * @returns Whether {@link STEPS_PER_TURN} steps were taken since its last
+   */
+  due(): boolean {
+    return steps - this.since >= STEPS_PER_TURN;
+  }
+
+  /**
+   * Gives the event loop a turn, by a message to itself, which waits on no
+   * clock as a timer does: a timer's least wait is a millisecond in Node and
+   * four in a browser, hundreds of times over in the longest batches.
+   *
+   * @returns Once what was waiting on the event loop has had its turn
+   */
+  async turn(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.addEventListener('message', () => {
+        port1.close();
+        resolve();
+      });
+      port1.start();
+      port2.postMessage(null);
+    });
+    this.since = steps;
+  }
+}
+
+/**
  * Whether a batch read's deadline has passed (#1836).
  *
  * @param deadline - The deadline, on `Date.now()`'s clock; none when undefined
@@ -564,6 +625,20 @@ export class DeadlinePassedError extends Error {
     super(message);
     this.name = 'DeadlinePassedError';
   }
+}
+
+/**
+ * What a read reached before its deadline left a segment unread: its answers so
+ * far, which a batch answers as a page's bounds cut it, if there is any.
+ *
+ * @param answers - The answers so far, in order
+ * @param noun - What each answers: a row, a key
+ * @returns The answers, when there is one
+ * @throws {DeadlinePassedError} When there is none
+ */
+export function reached<T>(answers: T[], noun: string): T[] {
+  if (answers.length > 0) return answers;
+  throw new DeadlinePassedError(`the deadline passed before the segment of the first ${noun} asked was read`);
 }
 
 /**
@@ -608,24 +683,6 @@ function checkSegmentOrder(segments: DatasetSegments, i: number, segment: Decode
   if (i + 1 < segments.segmentCount && cmp(segment.key(segment.count - 1), readFence(segments, i + 1)) >= 0) {
     throw new SegmentCorruptError(`beast2 v5: segments ${i} and ${i + 1} are not disjoint ascending ${noun} ranges — the wire must hold the canonical value (corrupt or pre-contract blob)`);
   }
-}
-
-/** Each type's decoded-weight measurer, built once per EastTypeValue object. */
-const weigherCache = new WeakMap<EastTypeValue, (value: unknown) => number>();
-
-/**
- * A type's East decoded-weight measurer, built once per type object.
- *
- * @param typeValue - The East type value
- * @returns Its decoded-weight function, in bytes
- */
-export function weighers(typeValue: EastTypeValue): (value: unknown) => number {
-  let weigh = weigherCache.get(typeValue);
-  if (weigh === undefined) {
-    weigh = decodedWeightFor(typeValue);
-    weigherCache.set(typeValue, weigh);
-  }
-  return weigh;
 }
 
 /** Each key type's comparator, built once. */
@@ -685,6 +742,36 @@ export function parsers(
 }
 
 /**
+ * The segment holding row `row` of a collection: the first whose prefix sum
+ * passes it.
+ *
+ * @param cumulative - The collection's prefix sums of its segments' counts
+ * @param row - A row inside the collection
+ * @returns The segment's index
+ */
+export function segmentOfRow(cumulative: readonly number[], row: number): number {
+  let lo = 0;
+  let hi = cumulative.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumulative[mid]! <= row) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * The rows of a collection before one of its segments.
+ *
+ * @param cumulative - The collection's prefix sums of its segments' counts
+ * @param segment - The segment's index, or their count for every row
+ * @returns The segment's first row
+ */
+export function rowsBefore(cumulative: readonly number[], segment: number): number {
+  return segment === 0 ? 0 : cumulative[segment - 1]!;
+}
+
+/**
  * The first of some rows, in order, that a predicate holds at, where it is
  * false, then true, over them: a binary search, which asks of some ten rows of
  * a thousand.
@@ -732,9 +819,10 @@ export function rowUnder(
  *   to a budget of its own, or, for one given none, those every such backend
  *   shares. Unnamed, every segment the process keeps, against every budget —
  *   the shared one and each a backend that lives was given
- * @returns The segments read and walked (`decodes`) and the reads the kept
- *   segments served (`hits`), each through every backend; and the segments
- *   kept, their weight and their budget
+ * @returns The segments read and walked (`decodes`), the reads the kept
+ *   segments served (`hits`) and the steps every read has taken (`steps`: each
+ *   a row decoded, or a segment's fence compared), each through every backend;
+ *   and the segments kept, their weight and their budget
  *
  * @example
  * ```ts
@@ -742,10 +830,12 @@ export function rowUnder(
  * console.log(`${segments} segments kept, ${weight} of ${budget} bytes`);
  * ```
  */
-export function decodedSegmentStats(storage?: StorageBackend): { decodes: number; hits: number; segments: number; weight: number; budget: number } {
+export function decodedSegmentStats(
+  storage?: StorageBackend,
+): { decodes: number; hits: number; steps: number; segments: number; weight: number; budget: number } {
   if (storage !== undefined) {
     const kept = own.get(storage) ?? shared;
-    return { decodes, hits, segments: kept.entries.size, weight: kept.weight, budget: kept.budget };
+    return { decodes, hits, steps, segments: kept.entries.size, weight: kept.weight, budget: kept.budget };
   }
   let segments = shared.entries.size;
   let weight = shared.weight;
@@ -760,5 +850,5 @@ export function decodedSegmentStats(storage?: StorageBackend): { decodes: number
     weight += kept.weight;
     budget += kept.budget;
   }
-  return { decodes, hits, segments, weight, budget };
+  return { decodes, hits, steps, segments, weight, budget };
 }

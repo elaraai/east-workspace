@@ -21,7 +21,8 @@
  * section passes 1 KiB, among them — and one past the bytes a batch holds —
  * on the wire, or once its frames are inflated — 413. What a batch costs a
  * server — each segment read once — is measured in e3-api-server's own specs;
- * this suite pins what a client sees.
+ * this suite pins what a client sees. The reads of a record run over each form
+ * a record takes, a composite one's rows held under three sources.
  */
 
 import { describe, it } from 'node:test';
@@ -29,8 +30,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ArrayType, IntegerType, NullType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, printFor, some, variant,
-  type ValueTypeOf,
+  ArrayType, IntegerType, NullType, OptionType, StringType, decodeBeast2For, encodeBeast2For, equalFor, none, some, variant,
+  type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import {
   BEAST2_CONTENT_TYPE, DatasetFindKeysRequestType, DatasetKeyFoundType, datasetRowsType, indexWindowType,
@@ -58,8 +59,9 @@ import { assertMutationCommitted } from '../assertions.js';
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import {
-  CountsType, createBatchReadsPackageZip, createUploadNamedPackageZip, ItemGroupKeyType, ItemNoteRowType, ItemRowType, ItemsType,
+  CountsType, createBatchReadsPackageZip, createUploadNamedPackageZip, ItemGroupKeyType, ItemNoteRowType, ItemRowType,
 } from '../fixtures.js';
+import { indexEntries, keyLiteral, PLAIN, RECORD_FORMS, recordRows, type RecordForm } from '../record-forms.js';
 
 const PKG = 'batch-reads-pkg';
 const VERSION = '1.0.0';
@@ -100,20 +102,18 @@ const encodeCounts = encodeBeast2For(CountsType);
 const ROWS = 12_000n;
 
 const encodeInt = encodeBeast2For(IntegerType);
-const GroupWindowType = indexWindowType(StringType, ItemGroupKeyType, NullType, ItemRowType);
-const decodeGroupWindow = decodeBeast2For(GroupWindowType);
-const decodeRows = decodeBeast2For(datasetRowsType(StringType, ItemRowType));
-const decodeItems = decodeBeast2For(ItemsType);
-const NoteRowsType = datasetRowsType(StringType, ItemNoteRowType);
-const decodeNoteRows = decodeBeast2For(NoteRowsType) as
-  (bytes: Uint8Array) => { key: string; row: ValueTypeOf<OptionType<typeof ItemNoteRowType>>; position: bigint }[];
-/** The keys of the entries of a window of the items' `by_group` index, in order. */
-const keysOfWindow = (bytes: Uint8Array): string[] => (decodeGroupWindow(bytes) as { key: string }[]).map((entry) => entry.key);
-const noteRowsEqual = equalFor(NoteRowsType);
+const noteRowsEqual = equalFor(datasetRowsType(StringType, ItemNoteRowType));
 const keysEqual = equalFor(ArrayType(StringType));
-const printKey = printFor(StringType);
 const rowEqual = equalFor(OptionType(ItemRowType));
-const windowEqual = equalFor(GroupWindowType);
+/** Equal windows of the items' `by_group` index, each entry naming its item by its id. */
+const windowEqual = equalFor(indexWindowType(StringType, ItemGroupKeyType, NullType, ItemRowType));
+
+/** The answers of a read of a record's rows in a form, each naming its row by its id. */
+function rowAnswers<Row extends EastType>(form: RecordForm, rowType: Row): (bytes: Uint8Array) => { key: string; row: ValueTypeOf<OptionType<Row>>; position: bigint }[] {
+  const decode = decodeBeast2For(datasetRowsType(form.KeyType, rowType)) as
+    (bytes: Uint8Array) => { key: ValueTypeOf<EastType>; row: ValueTypeOf<OptionType<Row>>; position: bigint }[];
+  return (bytes) => decode(bytes).map((answer) => ({ ...answer, key: form.idOf(answer.key) }));
+}
 
 /** The runs named, less the first `taken` of their entries: what a read cut at a page's bounds asks again. */
 function runsAfter(runs: readonly (readonly [number, number])[], taken: number): [number, number][] {
@@ -128,11 +128,11 @@ function runsAfter(runs: readonly (readonly [number, number])[], taken: number):
 }
 
 export function datasetBatchTests(setup: TestSetup<TestContext>): void {
-  /** A deployed record of {@link ROWS} items, and the content hash it holds. */
-  const withItems = async (t: Parameters<TestSetup<TestContext>>[0]): Promise<{ ctx: TestContext; hash: string }> => {
+  /** A deployed record of {@link ROWS} items in a form, and the content hash it holds. */
+  const withItems = async (t: Parameters<TestSetup<TestContext>>[0], form: RecordForm): Promise<{ ctx: TestContext; hash: string }> => {
     const ctx = await setup(t);
     const opts = await ctx.opts();
-    const zipPath = await createBatchReadsPackageZip(ctx.tempDir, PKG, VERSION);
+    const zipPath = await createBatchReadsPackageZip(ctx.tempDir, PKG, VERSION, form);
     await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
     await workspaceCreate(ctx.config.baseUrl, ctx.repoName, WS, opts);
     await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, WS, `${PKG}@${VERSION}`, opts);
@@ -170,13 +170,22 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     return { opts, base: [ctx.config.baseUrl, ctx.repoName, UPLOAD_WS, uploadPath] as const };
   };
 
-  describe('dataset batch reads', { concurrency: false }, () => {
+  for (const form of RECORD_FORMS) describe(`dataset batch reads of ${form.name}`, { concurrency: false }, () => {
+    const items = recordRows(form, ItemRowType);
+    const byGroup = indexEntries(form, ItemGroupKeyType, NullType, ItemRowType);
+    /** The ids the entries of a window of the items' `by_group` index name, in order. */
+    const idsOfWindow = (bytes: Uint8Array): string[] => byGroup.decode(bytes).map((entry) => entry.key);
+    const decodeRows = rowAnswers(form, ItemRowType);
+    const decodeNoteRows = rowAnswers(form, ItemNoteRowType);
+    /** An item's key as a read names it, by its id. */
+    const printKey = keyLiteral(form);
+
     it('findKeys answers each query as findKey does, at one hash, and refuses a stale hash as findKey does', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
 
-      const byGroup: DatasetKeySearch[] = [
+      const searches: DatasetKeySearch[] = [
         { fields: ['"g3"'] },
         { key: '(group="g1", rank=6)' },
         { key: '(group="g1", rank=7)' },
@@ -185,17 +194,21 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
         { from: ['"g2"', '100'], to: ['"g2"', '200'] },
         { from: ['"g4"'] },
       ];
-      const batch = await datasetFindKeys(...base, { queries: byGroup, index: 'by_group', hash }, opts);
+      const batch = await datasetFindKeys(...base, { queries: searches, index: 'by_group', hash }, opts);
       assert.equal(batch.hash, hash, 'every answer is of the content pinned');
       const expected = [];
-      for (const query of byGroup) {
+      for (const query of searches) {
         const { found, row, count } = await datasetFindKey(...base, { ...query, index: 'by_group', hash }, opts);
         expected.push({ found, row, count });
       }
       assert.deepEqual(batch.results, expected);
       assert.deepEqual(batch.results[0], { found: true, row: 7200, count: 2400 }, 'g3 is the fourth fifth of the index');
 
-      const own: DatasetKeySearch[] = [{ key: '"item-42"' }, { key: '"item-42x"' }, { prefix: 'item-1' }];
+      // The record's own keys: by a prefix too where a key is its row's id, a String.
+      const own: DatasetKeySearch[] = [
+        { key: printKey('item-42') }, { key: printKey('item-42x') }, { from: [printKey('item-1')], to: [printKey('item-2')] },
+        ...(form === PLAIN ? [{ prefix: 'item-1' }] : []),
+      ];
       const ownBatch = await datasetFindKeys(...base, { queries: own }, opts);
       const ownExpected = [];
       for (const query of own) {
@@ -206,7 +219,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
 
       for (const read of [
         () => datasetFindKeys(...base, { queries: own, hash: '0'.repeat(64) }, opts),
-        () => datasetFindKey(...base, { key: '"item-42"', hash: '0'.repeat(64) }, opts),
+        () => datasetFindKey(...base, { key: printKey('item-42'), hash: '0'.repeat(64) }, opts),
       ]) {
         await assert.rejects(read, (err: unknown) => {
           assert.ok(err instanceof DatasetHashMismatchError, `expected a refused pin, got ${String(err)}`);
@@ -217,12 +230,12 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('the rows form answers each key\'s row, its absence and its position as a by-key read does, at one hash', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
       const keys = ['item-11999', 'item-0', 'item-5000x', 'item-7', 'a', 'z', 'item-7'];
 
-      const rows = await datasetGetRows(...base, { keys: keys.map((key) => JSON.stringify(key)), hash }, opts);
+      const rows = await datasetGetRows(...base, { keys: keys.map(printKey), hash }, opts);
       assert.equal(rows.hash, hash);
       assert.equal(rows.count, keys.length, 'a few rows are well inside the budget');
       assert.equal(BigInt(rows.totalElements), ROWS);
@@ -230,7 +243,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       assert.equal(answers.length, keys.length);
       for (const [i, key] of keys.entries()) {
         // A by-key read: a search by the key, then a one-row page at its row.
-        const found = await datasetFindKey(...base, { key: JSON.stringify(key), hash }, opts);
+        const found = await datasetFindKey(...base, { key: printKey(key), hash }, opts);
         const answer = answers[i]!;
         assert.equal(answer.key, key, `key ${i} answers the key asked`);
         assert.equal(answer.position, BigInt(found.row), `key ${i}'s position is its search's row`);
@@ -239,13 +252,13 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
           continue;
         }
         const page = await datasetGetPage(...base, { offset: found.row, limit: 1, hash }, opts);
-        const held = [...decodeItems(page.data)];
+        const held = [...items.decode(page.data)];
         assert.equal(held.length, 1);
         assert.equal(held[0]![0], key);
         assert.ok(rowEqual(answer.row, some(held[0]![1])), `key ${i}'s row is the one-row page's`);
       }
 
-      await assert.rejects(() => datasetGetRows(...base, { keys: ['"item-1"'], hash: '0'.repeat(64) }, opts), (err: unknown) => {
+      await assert.rejects(() => datasetGetRows(...base, { keys: [printKey('item-1')], hash: '0'.repeat(64) }, opts), (err: unknown) => {
         assert.ok(err instanceof DatasetHashMismatchError, `expected a refused pin, got ${String(err)}`);
         assert.equal(err.currentHash, hash);
         return true;
@@ -253,7 +266,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('the rows form by runs answers as a read by the keys the runs\' entries name does, pinned to both records apart', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const notesHash = await withNotes(ctx);
       const notes = [ctx.config.baseUrl, ctx.repoName, WS, notesPath] as const;
@@ -266,8 +279,8 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       assert.equal(read.runEntries, 77);
       assert.equal(BigInt(read.totalElements), ROWS / 3n, 'a note on every third item');
       // The keys the runs' entries name, and a read of the notes by them.
-      const named = keysOfWindow((await datasetGetRuns(ctx.config.baseUrl, ctx.repoName, WS, itemsPath, { runs, hash, index: 'by_group' }, opts)).data);
-      const byKeys = await datasetGetRows(...notes, { keys: named.map((key) => printKey(key)), hash: notesHash }, opts);
+      const named = idsOfWindow((await datasetGetRuns(ctx.config.baseUrl, ctx.repoName, WS, itemsPath, { runs, hash, index: 'by_group' }, opts)).data);
+      const byKeys = await datasetGetRows(...notes, { keys: named.map(printKey), hash: notesHash }, opts);
       const answers = decodeNoteRows(read.data);
       assert.ok(noteRowsEqual(answers, decodeNoteRows(byKeys.data)), 'each entry\'s key, its note or none, and its position, in the runs\' order');
       assert.ok(answers.some((answer) => answer.row.type === 'some') && answers.some((answer) => answer.row.type === 'none'),
@@ -297,7 +310,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('the rows form by runs cuts an answer at a page\'s bounds, and the rest reads on to every entry\'s key', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const notesHash = await withNotes(ctx);
       // Every run of the index: its five groups, 12,000 entries in all.
@@ -317,14 +330,14 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       const keys = [];
       for (let offset = 0; offset < Number(ROWS); offset += 5000) {
         const page = await datasetGetPage(ctx.config.baseUrl, ctx.repoName, WS, itemsPath, { offset, limit: 5000, index: 'by_group', hash }, opts);
-        keys.push(...keysOfWindow(page.data));
+        keys.push(...idsOfWindow(page.data));
       }
       assert.ok(keysEqual(answers.map((answer) => answer.key), keys), 'read on, the answers hold every entry\'s key, in the index\'s order');
       assert.equal(answers.filter((answer) => answer.row.type === 'some').length, Number(ROWS / 3n), 'and every note');
     });
 
     it('the runs form answers each run\'s entries as pages by offset do, joined or not, at one hash', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
       const runs: [number, number][] = [[10, 40], [2399, 2], [7200, 25], [11_990, 10]];
@@ -337,9 +350,9 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
         const expected = [];
         for (const [offset, limit] of runs) {
           const page = await datasetGetPage(...base, { offset, limit, index: 'by_group', join, hash }, opts);
-          expected.push(...decodeGroupWindow(page.data));
+          expected.push(...byGroup.decode(page.data));
         }
-        assert.ok(windowEqual(decodeGroupWindow(read.data), expected), `the runs' entries, in order (join ${join})`);
+        assert.ok(windowEqual(byGroup.decode(read.data), expected), `the runs' entries, in order (join ${join})`);
       }
 
       await assert.rejects(() => datasetGetRuns(...base, { runs, hash: '0'.repeat(64), index: 'by_group' }, opts), (err: unknown) => {
@@ -354,7 +367,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('the runs form cuts an answer at a page\'s bounds, and the rest reads on to the same entries', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, form);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
       // Every run of the index: its five groups, 12,000 entries in all.
@@ -367,7 +380,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
         reads++;
         assert.ok(read.count > 0 && read.count <= 10_000, `a page holds at most 10,000 entries, held ${read.count}`);
         assert.equal(read.runEntries, rest.reduce((sum, [, count]) => sum + count, 0), 'it says how many the runs hold');
-        entries.push(...decodeGroupWindow(read.data));
+        entries.push(...byGroup.decode(read.data));
         // The runs named, less the entries in hand.
         rest = runsAfter(rest, read.count);
       }
@@ -375,12 +388,14 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
       const pages = [];
       for (let offset = 0; offset < Number(ROWS); offset += 5000) {
         const page = await datasetGetPage(...base, { offset, limit: 5000, index: 'by_group', hash }, opts);
-        pages.push(...decodeGroupWindow(page.data));
+        pages.push(...byGroup.decode(page.data));
       }
       assert.equal(entries.length, Number(ROWS));
       assert.ok(windowEqual(entries, pages), 'read on, the runs hold every entry of the index, in its order');
     });
+  });
 
+  describe('dataset batch reads', { concurrency: false }, () => {
     it('a dataset named upload is read in a batch as any dataset is, and its own upload still goes through the transfer routes', async (t) => {
       const { opts, base } = await withUploadNamed(t);
       // A batch read is a POST to the dataset's own path, which here ends as
@@ -429,7 +444,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('a batch read\'s body is beast2 of its request type: a JSON body, as a client of an earlier release sends, is refused 415 for every batch, naming the fix, and one that is not beast2 of its type 400', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, PLAIN);
       const opts = await ctx.opts();
       const at = `${ctx.config.baseUrl}/api/repos/${encodeURIComponent(ctx.repoName)}/workspaces/${WS}/datasets/records/items`;
       const send = (query: string, contentType: string, body: string | Uint8Array) =>
@@ -481,7 +496,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('a single key search answers beast2 to a request that takes it, and refuses one that takes none — the JSON a client of an earlier release asks for — 406, naming the fix', async (t) => {
-      const { ctx, hash } = await withItems(t);
+      const { ctx, hash } = await withItems(t, PLAIN);
       const opts = await ctx.opts();
       const at = `${ctx.config.baseUrl}/api/repos/${encodeURIComponent(ctx.repoName)}/workspaces/${WS}/datasets/records/items?find=true&key=${encodeURIComponent('"item-1"')}&hash=${hash}`;
       const ask = (accept: string | undefined) =>
@@ -502,7 +517,7 @@ export function datasetBatchTests(setup: TestSetup<TestContext>): void {
     });
 
     it('refuses a search a single search refuses, naming its place, and more than a batch takes', async (t) => {
-      const { ctx } = await withItems(t);
+      const { ctx } = await withItems(t, PLAIN);
       const opts = await ctx.opts();
       const base = [ctx.config.baseUrl, ctx.repoName, WS, itemsPath] as const;
       for (const [queries, code, words] of [

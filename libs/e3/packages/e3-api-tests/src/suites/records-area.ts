@@ -15,7 +15,8 @@
  * under the window's searches and no other, every rack whose box meets the
  * window — its margin with it — among them, each once, each with its row, at
  * one content hash. Then the unplaced read, a rack moved out of one window
- * into another, and a stale pin refused.
+ * into another, and a stale pin refused. It runs over each form a record
+ * takes, a composite one's racks held under three sources.
  */
 
 import { describe, it } from 'node:test';
@@ -23,9 +24,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ArrayType, IntegerType, OptionType, PatchType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, diffFor,
-  encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, printFor, some, toEastTypeValue, variant,
-  type EastType, type ValueTypeOf,
+  IntegerType, OptionType, SortedMap, StringType, compareFor, encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, printFor, some,
+  toEastTypeValue, variant,
+  type ValueTypeOf,
 } from '@elaraai/east';
 import { indexWindowType } from '@elaraai/e3-types';
 import {
@@ -47,7 +48,8 @@ import { assertMutationCommitted } from '../assertions.js';
 import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
-import { createAreaRecordPackageZip, RACK_CELL, RackAreaKeyType, RackHallAreaKeyType, RackRowType, RacksType } from '../fixtures.js';
+import { createAreaRecordPackageZip, RACK_CELL, RackAreaKeyType, RackHallAreaKeyType, RackRowType } from '../fixtures.js';
+import { indexEntries, RECORD_FORMS, recordRows, type IndexEntry, type RecordForm } from '../record-forms.js';
 
 const PKG = 'area-record-pkg';
 const VERSION = '1.0.0';
@@ -58,19 +60,12 @@ const racksPath = [variant('field', 'records'), variant('field', 'racks')];
 const RACKS = 10_000n;
 
 type Rack = ValueTypeOf<typeof RackRowType>;
-type Racks = ValueTypeOf<typeof RacksType>;
+/** The floor's racks by their ids, in the record's order. */
+type Racks = ReadonlyMap<string, Rack>;
 
-/**
- * A window's entries as a read through an area index decodes them: e3-types'
- * `indexWindowType` of the racks' key, the index's key and the row, which the
- * index carries whole as its projection. The first test holds each to
- * `indexWindowType` itself.
- */
-const windowOf = <IK extends EastType>(ik: IK) => ArrayType(StructType({ ik, key: StringType, value: RackRowType, row: OptionType(RackRowType) }));
-const AreaWindowType = windowOf(RackAreaKeyType);
-const HallAreaWindowType = windowOf(RackHallAreaKeyType);
-type AreaEntry = ValueTypeOf<typeof AreaWindowType>[number];
-type HallAreaEntry = ValueTypeOf<typeof HallAreaWindowType>[number];
+/** An entry of each area index: a rack's key in it, its id, and its row, which the index carries whole. */
+type AreaEntry = IndexEntry<typeof RackAreaKeyType, typeof RackRowType, typeof RackRowType>;
+type HallAreaEntry = IndexEntry<typeof RackHallAreaKeyType, typeof RackRowType, typeof RackRowType>;
 
 /** A viewport, in world units: its minimum and maximum corners. */
 interface View { minX: number; minY: number; maxX: number; maxY: number }
@@ -78,10 +73,6 @@ interface View { minX: number; minY: number; maxX: number; maxY: number }
 type Span = { exact: bigint } | { from: bigint; to: bigint };
 
 const encodeInt = encodeBeast2For(IntegerType);
-const encodePatch = encodeBeast2For(PatchType(RacksType));
-const decodeRacks = decodeBeast2For(RacksType);
-const decodeAreaWindow = decodeBeast2For(AreaWindowType);
-const decodeHallAreaWindow = decodeBeast2For(HallAreaWindowType);
 const printInteger = printFor(IntegerType);
 const printString = printFor(StringType);
 const rackEqual = equalFor(RackRowType);
@@ -209,6 +200,16 @@ const VIEWS: readonly View[] = [
 ];
 
 export function areaRecordTests(setup: TestSetup<TestContext>): void {
+  for (const form of RECORD_FORMS) areaRecordTestsOf(form, setup);
+}
+
+/** The suite over a floor of racks in one form. */
+function areaRecordTestsOf(form: RecordForm, setup: TestSetup<TestContext>): void {
+  const rows = recordRows(form, RackRowType);
+  // Each index's windows, as a client decodes them: the first test holds each one's type to e3-types' `indexWindowType`.
+  const byArea = indexEntries(form, RackAreaKeyType, RackRowType, RackRowType);
+  const byHallArea = indexEntries(form, RackHallAreaKeyType, RackRowType, RackRowType);
+
   /** The content hash the floor holds now. */
   const hashOf = async (ctx: TestContext, ws: string): Promise<string> => {
     const status = await datasetGetStatus(ctx.config.baseUrl, ctx.repoName, ws, racksPath, await ctx.opts());
@@ -219,7 +220,7 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
   /** The floor's racks, read whole through the ordinary dataset door. */
   const racksOf = async (ctx: TestContext, ws: string): Promise<Racks> => {
     const { data } = await datasetGet(ctx.config.baseUrl, ctx.repoName, ws, racksPath, await ctx.opts());
-    return decodeRacks(data as Uint8Array);
+    return rows.decode(data as Uint8Array);
   };
 
   /**
@@ -284,11 +285,11 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
     return keys;
   };
 
-  describe('records read by area', { concurrency: false }, () => {
+  describe(`records read by area: ${form.name}`, { concurrency: false }, () => {
     /** The floor of {@link RACKS} racks, deployed and seeded once for the suite. */
     const floor = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
-      const zipPath = await createAreaRecordPackageZip(ctx.tempDir, PKG, VERSION);
+      const zipPath = await createAreaRecordPackageZip(ctx.tempDir, PKG, VERSION, form);
       await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, ws, `${PKG}@${VERSION}`, opts);
@@ -315,11 +316,11 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
       const sig = await workspaceRecordDescribe(ctx.config.baseUrl, ctx.repoName, ws, 'racks', opts);
       assert.deepEqual(sig.indexes.map(({ name, multi, built }) => [name, multi, built]),
         [['racks_by_area', false, true], ['racks_by_hall_area', false, true]]);
-      for (const [at, keyType, windowType] of [[0, RackAreaKeyType, AreaWindowType], [1, RackHallAreaKeyType, HallAreaWindowType]] as const) {
+      for (const [at, keyType, windowType] of [[0, RackAreaKeyType, byArea.WindowType], [1, RackHallAreaKeyType, byHallArea.WindowType]] as const) {
         const index = sig.indexes[at]!;
         assert.ok(isTypeValueEqual(index.keyType, toEastTypeValue(keyType)), `${index.name}'s key is its leading fields under on, then its area`);
         assert.ok(isTypeValueEqual(index.valueType, toEastTypeValue(RackRowType)), `${index.name} carries the row whole`);
-        assert.ok(isTypeEqual(windowType, indexWindowType(StringType, keyType, RackRowType, RackRowType)), `${index.name}'s window is e3-types' index window`);
+        assert.ok(isTypeEqual(windowType, indexWindowType(form.KeyType, keyType, RackRowType, RackRowType)), `${index.name}'s window is e3-types' index window`);
         const page = await datasetGetPage(...base, { offset: 0, limit: 1, index: index.name, hash }, opts);
         assert.equal(BigInt(page.totalElements), RACKS, `${index.name} files each rack once`);
         assert.ok(page.segmentCount >= 2, `${index.name} spans segments, got ${page.segmentCount}`);
@@ -329,7 +330,7 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
       for (const view of VIEWS) {
         const spans = windowSpans(view);
         assert.ok(spans.length <= 266, `a window is at most 266 searches, planned ${spans.length}`);
-        const entries = await readWindow(ctx, ws, 'racks_by_area', decodeAreaWindow, searchesOf(spans, UNLED), hash);
+        const entries = await readWindow(ctx, ws, 'racks_by_area', byArea.decode, searchesOf(spans, UNLED), hash);
         reads.push(assertWindow(entries, racks, spans, () => true, view).length);
       }
       const placed = [...racks.values()].filter((rack) => rack.x.type === 'some').length;
@@ -343,7 +344,7 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
       const view = VIEWS[0]!;
       const spans = windowSpans(view);
       for (const hall of ['H0', 'H1', 'H2']) {
-        const entries = await readWindow(ctx, ws, 'racks_by_hall_area', decodeHallAreaWindow, searchesOf(spans, ledBy(hall)), hash);
+        const entries = await readWindow(ctx, ws, 'racks_by_hall_area', byHallArea.decode, searchesOf(spans, ledBy(hall)), hash);
         assert.ok(entries.every((entry) => stringEqual(entry.ik.on.hall, hall)), `hall ${hall}'s searches read only its own entries`);
         const keys = assertWindow(entries, racks, spans, (rack) => stringEqual(rack.hall, hall), view);
         assert.ok(keys.length > 0, `hall ${hall} has racks in the window`);
@@ -355,9 +356,9 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
       const unplaced = [...racks].filter(([, rack]) => rack.x.type === 'none').map(([key]) => key).sort(stringOrder);
       assert.equal(unplaced.length, Math.ceil(Number(RACKS) / 11), 'every eleventh rack is not yet placed');
       const spans: Span[] = [{ exact: -1n }];
-      const all = await readWindow(ctx, ws, 'racks_by_area', decodeAreaWindow, searchesOf(spans, UNLED), hash);
+      const all = await readWindow(ctx, ws, 'racks_by_area', byArea.decode, searchesOf(spans, UNLED), hash);
       assert.deepEqual(assertWindow(all, racks, spans, () => true, undefined), unplaced);
-      const inHall = await readWindow(ctx, ws, 'racks_by_hall_area', decodeHallAreaWindow, searchesOf(spans, ledBy('H2')), hash);
+      const inHall = await readWindow(ctx, ws, 'racks_by_hall_area', byHallArea.decode, searchesOf(spans, ledBy('H2')), hash);
       assert.deepEqual(assertWindow(inHall, racks, spans, (rack) => stringEqual(rack.hall, 'H2'), undefined),
         unplaced.filter((key) => stringEqual(racks.get(key)!.hall, 'H2')));
     });
@@ -366,25 +367,25 @@ export function areaRecordTests(setup: TestSetup<TestContext>): void {
       const { ctx, ws, hash, racks } = await withRacks(t);
       const opts = await ctx.opts();
       const view = VIEWS[0]!;
-      const before = await readWindow(ctx, ws, 'racks_by_area', decodeAreaWindow, searchesOf(windowSpans(view), UNLED), hash);
+      const before = await readWindow(ctx, ws, 'racks_by_area', byArea.decode, searchesOf(windowSpans(view), UNLED), hash);
       const moved = before.find((entry) => meets(entry.value, view))?.key;
       assert.ok(moved !== undefined, 'a rack stands in the window');
       // Another session moves it across the floor, through the record's patch door.
       const next = new SortedMap(racks, stringOrder);
       next.set(moved, { ...racks.get(moved)!, x: some(25.5), y: some(280.25) });
       const patched = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'racks', 'patch',
-        { args: [encodePatch(diffFor(RacksType)(racks, next))], actor: none, limits: none }, opts);
+        { args: [rows.patch(racks, next)], actor: none, limits: none }, opts);
       assertMutationCommitted(patched, 'the move');
       const movedHash = await hashOf(ctx, ws);
       assert.notEqual(movedHash, hash, 'the move gives the floor another state');
       const now = await racksOf(ctx, ws);
       assert.ok(rackEqual(now.get(moved)!, next.get(moved)!), 'the floor holds the rack where it was moved to');
 
-      const after = await readWindow(ctx, ws, 'racks_by_area', decodeAreaWindow, searchesOf(windowSpans(view), UNLED), movedHash);
+      const after = await readWindow(ctx, ws, 'racks_by_area', byArea.decode, searchesOf(windowSpans(view), UNLED), movedHash);
       assert.ok(!after.some((entry) => stringEqual(entry.key, moved)), 'the moved rack has left the window');
       assertWindow(after, now, windowSpans(view), () => true, view);
       const there: View = { minX: 24, minY: 279, maxX: 27, maxY: 281 };
-      const arrived = await readWindow(ctx, ws, 'racks_by_area', decodeAreaWindow, searchesOf(windowSpans(there), UNLED), movedHash);
+      const arrived = await readWindow(ctx, ws, 'racks_by_area', byArea.decode, searchesOf(windowSpans(there), UNLED), movedHash);
       assert.ok(arrived.some((entry) => stringEqual(entry.key, moved)), 'it is read in the window it moved into');
       assertWindow(arrived, now, windowSpans(there), () => true, there);
 
