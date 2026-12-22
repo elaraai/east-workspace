@@ -17,7 +17,7 @@ import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Record, Schematic } from "@elaraai/e3-ui/internal";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
-import { LOADED_REASON, heldLocked, type Whose } from "../shared/lock.test-utils.js";
+import { LEFT_ONE, LOADED_REASON, heldLocked, type Whose } from "../shared/lock.test-utils.js";
 import { at, cameraOf, layOutCanvas } from "./schematic.test-utils.js";
 import "./index.js";
 
@@ -48,12 +48,12 @@ async function tool(c: HTMLElement, name: string) {
     await act(async () => { fireEvent.click(within(slot(c, "toolbar")).getByRole("radio", { name })); });
 }
 /** Presses a rack, and carries it by so many metres before letting go. */
-async function carry(c: HTMLElement, whose: Whose, by: number) {
+async function carry(c: HTMLElement, whose: Whose, by: number, shiftKey = false) {
     const cam = cameraOf(c);
     const { x, y } = PLACE[whose];
     canvasLayout.hits(() => rack(c, whose));
     const pointer = (type: "pointerDown" | "pointerMove" | "pointerUp", to: number) => {
-        fireEvent[type](canvasOf(c), { pointerId: 1, pointerType: "mouse", button: 0, buttons: type === "pointerUp" ? 0 : 1, ...at(cam, to, y) });
+        fireEvent[type](canvasOf(c), { pointerId: 1, pointerType: "mouse", button: 0, buttons: type === "pointerUp" ? 0 : 1, shiftKey, ...at(cam, to, y) });
     };
     await act(async () => { pointer("pointerDown", x); if (by !== 0) pointer("pointerMove", x + by); pointer("pointerUp", x + by); });
     await settle();
@@ -91,5 +91,19 @@ describe("a Schematic's items of a source loads write", () => {
                 },
             },
         });
+    });
+
+    test("a Delete of several says how many it left and why", async () => {
+        const { container: c } = await h.mount(surface, { storageKey: "schematic-lock-bulk" });
+        await settle();
+        await waitFor(() => { expect(rack(c, "own")).toBeDefined(); });
+        fireEvent.pointerEnter(canvasOf(c));
+        await tool(c, "Select");
+        await carry(c, "loaded", 0);
+        await carry(c, "own", 0, true);
+        await act(async () => { fireEvent.keyDown(window, { key: "Delete" }); });
+        await settle();
+        expect([rack(c, "loaded") !== undefined, rack(c, "own")]).toEqual([true, undefined]);
+        expect(slot(c, "footer").textContent).toContain(LEFT_ONE);
     });
 });

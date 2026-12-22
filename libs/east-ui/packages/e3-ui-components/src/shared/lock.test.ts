@@ -16,7 +16,7 @@ import { act, renderHook } from "@testing-library/react";
 import { DictType, IntegerType, NullType, StringType, StructType, VariantType, none, printFor, some, toEastTypeValue, variant, type option } from "@elaraai/east";
 import { RecordBindHandleType, externalLockMessage } from "@elaraai/e3-ui/internal";
 import { defaultRecordRuntime, type RecordApi } from "../platform/record-runtime.js";
-import { LOCK_TEXT, lockText, lockWords, readLockReason, rowLock, sourceLock, useRecordLocks, type LockReason, type LockWords, type LockedRecord } from "./lock.js";
+import { LOCK_TEXT, lockLeftText, lockRefusedText, lockText, lockWords, readLockReason, rowLock, sourceLock, useRecordLocks, type LockReason, type LockWords, type LockedRecord } from "./lock.js";
 
 const KeyType = VariantType({ erp: StringType, mes: StructType({ line: StringType, no: IntegerType }), own: StringType, root: NullType });
 const KEY = toEastTypeValue(KeyType);
@@ -147,5 +147,22 @@ describe("its reason, in words", () => {
             "Von „erp“ geführt", "Gesperrt", "Gesperrt", "Gesperrt", "Gesperrt", "Booked centrally", "Locked by the planner",
         ]);
         expect([lockWords.lockLeft({ n: 1, count: "1" }), lockWords.lockLeft({ n: 2, count: "2" })]).toEqual(["1 locked: left as they are", "2 locked: left as they are"]);
+    });
+
+    test("a gesture on several rows says how many it left for their locks and why, each reason once — and of one row alone, why", () => {
+        const erp = externalLockMessage("erp");
+        const mes = externalLockMessage("mes");
+        const count = (n: number) => `${n}`;
+        // Of one source, of two, and under the app's rule beside a source's.
+        expect(lockLeftText([erp], lockWords, count)).toBe(`1 locked: left as they are — ${erp}`);
+        expect(lockLeftText([erp, mes, erp], lockWords, count)).toBe(`3 locked: left as they are — ${erp}, ${mes}`);
+        expect(lockLeftText([erp, "Booked centrally"], lockWords, count)).toBe(`2 locked: left as they are — ${erp}, Booked centrally`);
+        // Every row locked: of one, why; of several, how many too; of none, nothing.
+        expect(lockRefusedText([erp], lockWords, count)).toBe(erp);
+        expect(lockRefusedText([erp, erp], lockWords, count)).toBe(`2 locked: left as they are — ${erp}`);
+        expect(lockRefusedText([], lockWords, count)).toBeUndefined();
+        // In a table's own words, which place the reason themselves.
+        const german: LockWords = { ...lockWords, lockReason: () => "gesperrt", lockLeft: ({ n, why }) => `${n} bleiben (${why ?? ""})` };
+        expect(lockLeftText([erp, mes], german, count)).toBe("2 bleiben (gesperrt)");
     });
 });

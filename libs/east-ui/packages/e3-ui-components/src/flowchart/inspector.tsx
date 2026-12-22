@@ -1107,7 +1107,7 @@ function SeveralView(props: ViewProps & { readonly picked: readonly string[] }) 
     const summary = m.inspectorWhat({ what: "several", n, count: words.number(n), name: value.states.name.toLocaleLowerCase(words.locale) });
     const actions = !writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
-            if (act("deleteStates", (holding) => deleteStates(holding, unlocked)) !== undefined) reveal(null);
+            if (act("deleteStates", (holding) => deleteStates(holding, picked)) !== undefined) reveal(null);
         }} />
     );
     return (

@@ -43,6 +43,14 @@ export interface CellWrite {
     force?: boolean | undefined;
 }
 
+/** What a removal of whole rows did: how many went, and of what; the band the ring goes to, where it left a group empty; and why each row it left is locked. */
+export interface SheetDeleted {
+    readonly n: number;
+    readonly what: "rows" | "lines" | "groups";
+    readonly emptiedBandR: number | undefined;
+    readonly left: readonly string[];
+}
+
 /**
  * The writes' East values, by their types' names: a value's inferred type carries East's variant brand, which the
  * declaration build cannot name (TS4058).
@@ -265,10 +273,12 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
      * leave their groups (`lineRemove`) and loose rows in it leave the sheet
      * (#846, `remove`); with neither in the range, the empty groups whose
      * bands are in it leave the sheet (`remove`) — the two-step ladder: the
-     * rows, then the group.
+     * rows, then the group. A locked row, and a line of a locked group, stays:
+     * `left` holds each one's reason — a locked group's band among them only
+     * where no line is, its lines saying it.
      */
-    const deleteRows = useCallback((r0: number, r1: number): { n: number; what: "rows" | "lines" | "groups"; emptiedBandR: number | undefined } => {
-        if (!canEdit || !editingState.available) return { n: 0, what: "rows", emptiedBandR: undefined };
+    const deleteRows = useCallback((r0: number, r1: number): SheetDeleted => {
+        if (!canEdit || !editingState.available) return { n: 0, what: "rows", emptiedBandR: undefined, left: [] };
         const base = layerRef.current;
         if (group !== undefined) {
             const currentGroup = (g: SheetRowValue): SheetRowValue => base.edits.get(g.id) ?? base.appended.find((x) => x.id === g.id) ?? g;
@@ -277,28 +287,40 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
             const looseIds: string[] = [];
             // The row-space rows this step removes, to find where an emptied band lands once they have gone.
             const removedRs: number[] = [];
+            // Why each row, and each band, the range leaves is locked.
+            const left: string[] = [];
+            const leftBands: string[] = [];
             for (let r = r0; r <= r1; r++) {
                 const it = rowAt(r);
                 if (it === undefined) continue;
                 if (it.kind === "real" && it.group !== undefined) {
-                    if (rowLockReason(currentGroup(it.group.row)) !== undefined || rowLockReason(it.row) !== undefined) continue;
+                    const lock = rowLockReason(currentGroup(it.group.row)) ?? rowLockReason(it.row);
+                    if (lock !== undefined) {
+                        left.push(lock);
+                        continue;
+                    }
                     const entry = byGroup.get(it.group.row.id) ?? { row: it.group.row, position: it.position, keys: [], addresses: [] };
                     entry.keys.push(it.group.key);
                     entry.addresses.push(lineAddress(it.group.index));
                     byGroup.set(it.group.row.id, entry);
                     removedRs.push(r);
                 } else if (it.kind === "real" && it.loose !== undefined) {
-                    if (rowLockReason(it.row) !== undefined) continue;
+                    const lock = rowLockReason(it.row);
+                    if (lock !== undefined) {
+                        left.push(lock);
+                        continue;
+                    }
                     looseIds.push(it.row.id);
                     removedRs.push(r);
                 } else if (it.kind === "group") {
-                    if (rowLockReason(currentGroup(it.row)) !== undefined) continue;
-                    bands.push({ row: it.row });
+                    const lock = rowLockReason(currentGroup(it.row));
+                    if (lock !== undefined) leftBands.push(lock);
+                    else bands.push({ row: it.row });
                 }
             }
             if (byGroup.size > 0 || looseIds.length > 0) {
                 const what = looseIds.length === 0 ? "lines" : "rows";
-                if (!capabilities.removeRows) return { n: 0, what, emptiedBandR: undefined };
+                if (!capabilities.removeRows) return { n: 0, what, emptiedBandR: undefined, left: [] };
                 const edits = new Map(base.edits);
                 const appended = [...base.appended];
                 let n = 0;
@@ -324,29 +346,34 @@ export function useSheetWrites(sheetDecode: SheetDecode, sheetSession: SheetSess
                 const next: LocalLayer = { edits, appended, removed, placements: base.placements };
                 layerRef.current = next;
                 setLayer(() => next);
-                return { n, what, emptiedBandR };
+                return { n, what, emptiedBandR, left };
             }
-            if (!capabilities.removeGroups) return { n: 0, what: "groups", emptiedBandR: undefined };
+            const stayed = left.length > 0 ? left : leftBands;
+            if (!capabilities.removeGroups) return { n: 0, what: "groups", emptiedBandR: undefined, left: capabilities.removeRows ? left : [] };
             const ids = bands.filter((b) => currentGroup(b.row).lines.length === 0).map((b) => b.row.id);
-            if (ids.length === 0) return { n: 0, what: "groups", emptiedBandR: undefined };
+            if (ids.length === 0) return { n: 0, what: "groups", emptiedBandR: undefined, left: stayed };
             const next: LocalLayer = { ...base, removed: new Set([...base.removed, ...ids]) };
             layerRef.current = next;
             setLayer(() => next);
             emitEdit(variant("remove", { rowIds: ids }));
-            return { n: ids.length, what: "groups", emptiedBandR: undefined };
+            return { n: ids.length, what: "groups", emptiedBandR: undefined, left: stayed };
         }
-        if (!capabilities.removeRows) return { n: 0, what: "rows", emptiedBandR: undefined };
+        if (!capabilities.removeRows) return { n: 0, what: "rows", emptiedBandR: undefined, left: [] };
         const ids: string[] = [];
+        const left: string[] = [];
         for (let r = r0; r <= r1; r++) {
             const it = rowAt(r);
-            if (it !== undefined && it.kind === "real" && rowLockReason(it.row) === undefined) ids.push(it.row.id);
+            if (it === undefined || it.kind !== "real") continue;
+            const lock = rowLockReason(it.row);
+            if (lock === undefined) ids.push(it.row.id);
+            else left.push(lock);
         }
-        if (ids.length === 0) return { n: 0, what: "rows", emptiedBandR: undefined };
+        if (ids.length === 0) return { n: 0, what: "rows", emptiedBandR: undefined, left };
         const next: LocalLayer = { ...base, removed: new Set([...base.removed, ...ids]) };
         layerRef.current = next;
         setLayer(() => next);
         emitEdit(variant("remove", { rowIds: ids }));
-        return { n: ids.length, what: "rows", emptiedBandR: undefined };
+        return { n: ids.length, what: "rows", emptiedBandR: undefined, left };
     }, [group, rowAt, body, rowSpace, setLayer, emitEdit, canEdit, capabilities, editingState.available, layerRef]);
     /** What a proposed row writes: its set cells under the editable columns — every declared one, the grid's hidden ones too (#1186). */
     const proposalWrites = useCallback((cells: ReadonlyMap<string, SheetCellValue>): { key: string; cell: SheetCellValue }[] => {

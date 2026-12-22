@@ -154,8 +154,11 @@ export interface LockWords {
     readonly lockReason: (why: LockReason) => string;
     /** What a lock stops, under the reason in an inspector: `It can't be moved, changed or deleted.` */
     readonly lockStops: () => string;
-    /** Of several rows a gesture is made on, how many it leaves for their locks: `2 locked: left as they are`. */
-    readonly lockLeft: (p: { readonly n: number; readonly count: string }) => string;
+    /**
+     * Of several rows a gesture is made on, how many it leaves for their locks — `2 locked: left as they are` — and why,
+     * where they are not on show with it: `why` holds each reason once, in words.
+     */
+    readonly lockLeft: (p: { readonly n: number; readonly count: string; readonly why?: string | undefined }) => string;
 }
 
 /** The English: what each builder's table starts from. */
@@ -170,7 +173,7 @@ export const lockWords: LockWords = {
         }
     },
     lockStops: () => "It can't be moved, changed or deleted.",
-    lockLeft: ({ count }) => `${count} locked: left as they are`,
+    lockLeft: ({ count, why }) => `${count} locked: left as they are${why === undefined ? "" : ` — ${why}`}`,
 };
 
 /**
@@ -182,4 +185,31 @@ export const lockWords: LockWords = {
  */
 export function lockText(reason: string, words: LockWords): string {
     return words.lockReason(readLockReason(reason));
+}
+
+/**
+ * What a gesture made on several rows says of those it left for their locks:
+ * how many, and why, each reason once in the order it met them.
+ *
+ * @param reasons - Each row left's reason
+ * @param words - The builder's message table
+ * @param count - Prints how many, in the app's locale
+ * @returns The words: `2 locked: left as they are — Managed by external source "erp"`
+ */
+export function lockLeftText(reasons: readonly string[], words: LockWords, count: (n: number) => string): string {
+    return words.lockLeft({ n: reasons.length, count: count(reasons.length), why: [...new Set(reasons.map((reason) => lockText(reason, words)))].join(", ") });
+}
+
+/**
+ * What a gesture says whose every row is locked: of one row its reason, and of
+ * several how many they are too.
+ *
+ * @param reasons - Each row's reason
+ * @param words - The builder's message table
+ * @param count - Prints how many, in the app's locale
+ * @returns The words; `undefined` for none locked
+ */
+export function lockRefusedText(reasons: readonly string[], words: LockWords, count: (n: number) => string): string | undefined {
+    const [first, ...rest] = reasons;
+    return first === undefined ? undefined : rest.length === 0 ? lockText(first, words) : lockLeftText(reasons, words, count);
 }

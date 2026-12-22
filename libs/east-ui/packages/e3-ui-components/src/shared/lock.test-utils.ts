@@ -36,6 +36,9 @@ export const LOADED = "erp";
 /** The lock's reason on a row of {@link LOADED}. */
 export const LOADED_REASON = externalLockMessage(LOADED);
 
+/** What a Delete of a row of one's own and one of {@link LOADED} says, after what it says of the one it took. */
+export const LEFT_ONE = `1 locked: left as they are — ${LOADED_REASON}`;
+
 /** Whose row a gesture is made on: the source loads write, or one of the builder's own. */
 export type Whose = "loaded" | "own";
 

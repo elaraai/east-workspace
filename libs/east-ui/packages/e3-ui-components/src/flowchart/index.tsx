@@ -81,6 +81,7 @@ import {
     type EditIssue, type FieldBreach, type HistoryAction, type Origin,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, loadingLineText, type LoadingLineValue } from "@elaraai/east-ui-components/internal";
+import { lockLeftText } from "../shared/lock.js";
 import { isBounded } from "../shared/bounds.js";
 import { pagedLoadingLine } from "../shared/loading.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
@@ -479,11 +480,12 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             setNotice(said);
             return { said };
         }
-        setNotice(undefined);
+        // Of several it was made on, what it left for their locks, and why.
+        setNotice(made.left === undefined ? undefined : lockLeftText(made.left, m, words.number));
         const follows = followMoves(picked, followed.moved);
         if (follows !== undefined) setSelected(follows);
         return { done: followed };
-    }, [record, m]);
+    }, [record, m, words.number]);
     const commit = useCallback((made: GestureEdits, origin: Origin, label: string): GestureEdits | undefined => {
         const got = recordGesture(made, origin, label);
         return got === undefined || "said" in got ? undefined : got.done;

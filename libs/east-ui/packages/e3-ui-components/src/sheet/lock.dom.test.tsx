@@ -20,7 +20,7 @@ import { layOut, pointAt } from "@elaraai/east-ui-components/testing";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record, Sheet } from "@elaraai/e3-ui/internal";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
-import { LOADED_REASON, LOCK_JOB_KEY, LOCK_JOB_TITLE, LockJob, dragCaption, heldLocked, lockFeed, lockJobs, type Whose } from "../shared/lock.test-utils.js";
+import { LEFT_ONE, LOADED_REASON, LOCK_JOB_KEY, LOCK_JOB_TITLE, LockJob, dragCaption, heldLocked, lockFeed, lockJobs, type Whose } from "../shared/lock.test-utils.js";
 import { boundFrame } from "./frame.test-utils.js";
 import "./frame/index.js";
 
@@ -108,6 +108,20 @@ describe("a Sheet's rows of a source loads write", () => {
                 },
             },
         });
+    });
+
+    test("a Delete of rows says how many it left and why, and one of locked rows alone why", async () => {
+        const { container: c } = await h.mount(FORMS["a record read whole"]!, { storageKey: "sheet-lock-bulk" });
+        await settle();
+        const remove = async (...ids: readonly string[]) => {
+            for (const [i, id] of ids.entries()) await press(rowOf(c, id).querySelector('[data-slot="gutter"]')!, i > 0);
+            await act(async () => { fireEvent.keyDown(card(c), { key: "Backspace" }); });
+            await settle();
+        };
+        await remove(LOCK_JOB_KEY.loaded);
+        expect([footer(c), rowOf(c, LOCK_JOB_KEY.loaded) !== null]).toEqual([LOADED_REASON, true]);
+        await remove(LOCK_JOB_KEY.loaded, LOCK_JOB_KEY.own);
+        expect([footer(c), rowOf(c, LOCK_JOB_KEY.loaded) !== null, rowOf(c, LOCK_JOB_KEY.own)]).toEqual([`Deleted 1 row · ${LEFT_ONE}`, true, null]);
     });
 
     test("a group of them takes no line dropped into it, and the ghost says why; one's own takes its own back", async () => {

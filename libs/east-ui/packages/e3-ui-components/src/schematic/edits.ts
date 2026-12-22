@@ -205,8 +205,7 @@ export function editKinds(value: Pick<SchematicValue, "items" | "links" | "nets"
 export type EditRefusal =
     | { readonly why: "end"; readonly kind: string; readonly end: "start" | "end"; readonly item: string }
     | { readonly why: "named"; readonly item: string; readonly kind: string; readonly key: string }
-    | { readonly why: "placeholder"; readonly kind: string; readonly item: string }
-    | { readonly why: "locked"; readonly reason: string };
+    | { readonly why: "placeholder"; readonly kind: string; readonly item: string };
 
 /** An item a gesture names: its reference, and its label for a refusal's words. */
 export interface EditItem {
@@ -721,22 +720,22 @@ export interface DeleteSelection {
     readonly link: { readonly key: string; readonly leg: NetLeg | null } | null;
 }
 
-/** What a Delete writes, or why it is refused. */
-export type DeleteResult = { readonly edits: SchematicEdit[] } | { readonly refusal: EditRefusal };
+/** What a Delete writes, and why each selected row it leaves is locked; or why it is refused. */
+export type DeleteResult = { readonly edits: SchematicEdit[]; readonly left: readonly string[] } | { readonly refusal: EditRefusal };
 
 /**
  * What a Delete writes (SC5, SC10, D7): the selected link or net deleted, or
  * a selected leg's item taken off its side; the selected items of the kinds
  * that write deleted, with every link naming one and every net leg naming
  * one — a net deleted once a side holds none. Refused when a link or a net
- * bound read only names an item it would delete, or when every row selected is
- * locked; one locked among others stays, the rest deleted.
+ * bound read only names an item it would delete. A selected row that is locked
+ * stays, the rest deleted: `left` holds each one's reason.
  *
  * @param kinds - The Schematic's kinds
  * @param drawn - What the canvas draws: the items, links and nets a Delete finds
  * @param selection - What is selected
  * @param lockOf - Why a row is locked, `undefined` for one that takes edits; none is locked unless given
- * @returns The edits, one step; or the refusal
+ * @returns The edits, one step — none where every row selected is locked — and why each it leaves is; or the refusal
  */
 export function deleteEdits(
     kinds: EditKinds,
@@ -744,11 +743,11 @@ export function deleteEdits(
     selection: DeleteSelection,
     lockOf: (ref: SchematicRef) => string | undefined = () => undefined,
 ): DeleteResult {
-    // Why the first locked row selected is: what a Delete of nothing else says.
-    let kept: string | undefined;
+    // Why each locked row selected is: what the Delete leaves, and says.
+    const left: string[] = [];
     const isLocked = (ref: SchematicRef, chosen: boolean): boolean => {
         const reason = lockOf(ref);
-        if (chosen) kept ??= reason;
+        if (chosen && reason !== undefined) left.push(reason);
         return reason !== undefined;
     };
     const items = drawn.items.filter((item) => selection.items.has(item.key) && kinds.items.has(item.ref.kind) && !isLocked(item.ref, true));
@@ -790,7 +789,7 @@ export function deleteEdits(
         const refs = (ids: readonly string[]) => ids.flatMap((id) => { const ref = refOfId(id); return ref === undefined ? [] : [ref]; });
         edits.push({ op: "sides", ref: net.ref, sides: { sources: refs(sources), destinations: refs(destinations) } });
     }
-    return edits.length === 0 && kept !== undefined ? { refusal: { why: "locked", reason: kept } } : { edits };
+    return { edits, left };
 }
 
 // ============================================================================

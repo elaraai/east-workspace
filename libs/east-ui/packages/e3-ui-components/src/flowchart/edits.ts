@@ -219,6 +219,8 @@ export interface GestureEdits {
     readonly key?: string | undefined;
     /** Why it records nothing, as the footer says it (#1549): its edits none. */
     readonly refused?: FlowchartRefusal | undefined;
+    /** Why each row it leaves among those it is made on is locked, as the footer says it (east-workspace#2063). */
+    readonly left?: readonly string[] | undefined;
     /** The rows it moves under the keys their fields now build (#1549): where what is selected follows them. */
     readonly moved?: readonly FlowchartMove[] | undefined;
 }
@@ -600,6 +602,7 @@ export function duplicateState(holding: FlowchartHolding, key: string): GestureE
  * holds naming one — drawn, or hidden with its far end; and each one's key
  * from every decision's queue. A ghost — an end no state is keyed by — takes
  * its transitions alone. A kind read only beside the states is left as it is.
+ * A locked state stays, the rest deleted: `left` holds each one's reason.
  *
  * @param holding - What the gesture reads
  * @param keys - The states' keys
@@ -609,6 +612,7 @@ export function deleteStates(holding: FlowchartHolding, keys: readonly string[])
     const gone = new Set<string>();
     const edits: FlowchartEdit[] = [];
     let firstLocked: { readonly key: string; readonly reason: string } | undefined;
+    const left: string[] = [];
     for (const key of keys) {
         const node = holding.model.nodesByKey.get(key);
         if (node === undefined || gone.has(key)) continue;
@@ -616,7 +620,8 @@ export function deleteStates(holding: FlowchartHolding, keys: readonly string[])
             if (!holding.can("states")) return undefined;
             const reason = holding.isLocked?.("states", key);
             if (reason !== undefined) {
-                if (firstLocked === undefined) firstLocked = { key, reason };
+                firstLocked ??= { key, reason };
+                left.push(reason);
                 continue;
             }
             edits.push({ op: "remove", sort: "states", key });
@@ -645,7 +650,7 @@ export function deleteStates(holding: FlowchartHolding, keys: readonly string[])
             }
         }
     }
-    return edits.length === 0 ? undefined : { edits };
+    return edits.length === 0 ? undefined : { edits, ...(left.length > 0 ? { left } : {}) };
 }
 
 // ── Transitions and decisions ────────────────────────────────────────────────

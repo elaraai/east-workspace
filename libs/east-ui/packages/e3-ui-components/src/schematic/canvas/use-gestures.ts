@@ -48,7 +48,7 @@ import { SCHEMATIC_WINDOW_ROWS } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined, takeKey, typedInto, type Origin } from "@elaraai/east-ui-components";
 import { useSurfaceGestures, type PinchStep } from "@elaraai/east-ui-components/internal";
 import { keepsSpace, keyFromPage, keyInFrame } from "../../shared/frame-keys.js";
-import { lockText } from "../../shared/lock.js";
+import { lockLeftText, lockRefusedText, lockText } from "../../shared/lock.js";
 import { unjoined } from "../../shared/links/canvas.js";
 import { densityInView } from "../area.js";
 import type { SchematicValue } from "../data.js";
@@ -380,7 +380,6 @@ export function useGestures({
             case "end": return words.m.endRefused({ kind: refusal.kind, end: refusal.end, item: refusal.item });
             case "named": return words.m.deleteRefused({ item: refusal.item, kind: refusal.kind, key: refusal.key });
             case "placeholder": return words.m.placeholderRefused({ kind: refusal.kind.toLocaleLowerCase(words.locale) });
-            case "locked": return lockText(refusal.reason, words.m);
         }
     }, [words]);
     /** A connect drag onto a target, as the edits read it: the open session, Shift, the Connect tool's kind and its items. */
@@ -639,7 +638,8 @@ export function useGestures({
     // Delete what is selected (Del / Backspace, SC5, SC10, D7): the selected link
     // or net, or a net leg's item off its side, and the selected items with every
     // link and net leg naming one — one step; refused, in its words, where a link
-    // or a net bound read only names an item it would delete.
+    // or a net bound read only names an item it would delete. What is locked stays,
+    // and the footer says how many and why.
     const deleteSelection = useCallback((): boolean => {
         if (editing === undefined) return false;
         const snap = renderSnapRef.current;
@@ -652,10 +652,15 @@ export function useGestures({
             onRefused(refusalWords(result.refusal));
             return true;
         }
+        if (result.edits.length === 0 && result.left.length > 0) {
+            onRefused(lockRefusedText(result.left, words.m, words.number));
+            return true;
+        }
         if (recordStep(result.edits, "remove", "delete", "", result.edits.length) === undefined) return false;
+        if (result.left.length > 0) onRefused(lockLeftText(result.left, words.m, words.number));
         endLinkSession();
         return true;
-    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, recordStep, endLinkSession, renderSnapRef]);
+    }, [editing, kinds, data, standing, lockedRows, onRefused, refusalWords, words, recordStep, endLinkSession, renderSnapRef]);
 
     // Keyboard traversal (#183 WS7): with the canvas focused, arrows step the
     // selection through the deterministic item order (the toolbar's steps'

@@ -11,12 +11,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, within } from "@testing-library/react";
 import { East } from "@elaraai/east";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Data, Record } from "@elaraai/e3-ui/internal";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
-import { LOADED_REASON, LOCK_JOB_KEY, LOCK_JOB_TITLE, LockJob, heldLocked, lockFeed, lockJobs, type Whose } from "../shared/lock.test-utils.js";
+import { LEFT_ONE, LOADED_REASON, LOCK_JOB_KEY, LOCK_JOB_TITLE, LockJob, heldLocked, lockFeed, lockJobs, type Whose } from "../shared/lock.test-utils.js";
 import { boundFrame } from "../sheet/frame.test-utils.js";
 import "./index.js";
 
@@ -78,5 +78,17 @@ describe("a Record's rows of a source loads write", () => {
                 },
             },
         });
+    });
+
+    test("a Delete of ticked rows says how many it left and why", async () => {
+        const { container: c } = await h.mount(FORMS.whole!, { storageKey: "record-lock-bulk" });
+        await settle();
+        for (const whose of ["loaded", "own"] as const) {
+            await act(async () => { fireEvent.click(rowOf(c, whose).querySelector('[role="checkbox"]')!); });
+            await settle();
+        }
+        await act(async () => { fireEvent.click(within(slot(c, "toolbar")).getByRole("button", { name: "Delete" })); });
+        await settle();
+        expect([status(c), rowOf(c, "loaded") !== null, rowOf(c, "own")]).toEqual([`Deleted 1 job · Apply writes it, Undo restores · ${LEFT_ONE}`, true, null]);
     });
 });

@@ -19,7 +19,7 @@ import e3 from "@elaraai/e3";
 import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
 import { Flowchart, Record } from "@elaraai/e3-ui/internal";
 import { act, e3Harness, settle, slot, type Example } from "../e3-web-mount.test-utils.js";
-import { LOADED_REASON, heldLocked, type Whose } from "../shared/lock.test-utils.js";
+import { LEFT_ONE, LOADED_REASON, heldLocked, type Whose } from "../shared/lock.test-utils.js";
 import "./index.js";
 
 const State = StructType({ code: StringType, label: StringType });
@@ -116,6 +116,21 @@ describe("a Flowchart's states of a source loads write", () => {
                 },
             },
         });
+    });
+
+    for (const from of ["canvas", "inspector"] as const) test(`a Delete of several from the ${from} says how many it left and why`, async () => {
+        const { container: c } = await h.mount(surface, { storageKey: `flowchart-lock-bulk-${from}` });
+        await settle();
+        await select(c, LABEL.loaded);
+        await act(async () => { fireEvent.click(stateOf(c, LABEL.own), { shiftKey: true }); });
+        await settle();
+        await act(async () => {
+            if (from === "canvas") fireEvent.keyDown(stateOf(c, LABEL.own), { key: "Delete" });
+            else fireEvent.click(slot(c, "end").querySelector('[data-inspector-action="delete"]')!);
+        });
+        await settle();
+        expect([stateOf(c, LABEL.loaded) !== undefined, stateOf(c, LABEL.own)]).toEqual([true, undefined]);
+        expect(slot(c, "footer").textContent).toContain(LEFT_ONE);
     });
 
     test("an edit of one's own that a transition loads write must follow is refused under its field and in the footer, saying why", async () => {

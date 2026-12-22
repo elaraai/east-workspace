@@ -148,7 +148,7 @@ import {
 import { PinnedBar, PlaceholderShape, type PlaceholderKind } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
-import { lockText, type LockWords } from "../shared/lock.js";
+import { lockLeftText, lockRefusedText, lockText, type LockWords } from "../shared/lock.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { KeySetButton, useKeyDraft } from "../shared/schedule/key-draft.js";
 import { keyFieldSpecs, kindKeys } from "../shared/schedule/kind-keys.js";
@@ -507,7 +507,6 @@ function refusalWords(refusal: EditRefusal, words: SchematicWords): string {
         case "end": return words.m.endRefused({ kind: refusal.kind, end: refusal.end, item: refusal.item });
         case "named": return words.m.deleteRefused({ item: refusal.item, kind: refusal.kind, key: refusal.key });
         case "placeholder": return words.m.placeholderRefused({ kind: refusal.kind.toLocaleLowerCase(words.locale) });
-        case "locked": return lockText(refusal.reason, words.m);
     }
 }
 
@@ -530,7 +529,13 @@ function useCommit(props: SchematicInspectorProps) {
             refuse(refusalWords(result.refusal, words));
             return false;
         }
-        return commit(result.edits, "remove", label) === true;
+        if (result.edits.length === 0) {
+            refuse(lockRefusedText(result.left, words.m, words.number));
+            return false;
+        }
+        if (commit(result.edits, "remove", label) !== true) return false;
+        if (result.left.length > 0) refuse(lockLeftText(result.left, words.m, words.number));
+        return true;
     }, [value, drawn, editing, locked, words, refuse, commit]);
     return { commit, remove };
 }
