@@ -83,12 +83,13 @@ Task → What do you need?
     │   ├─ Inspect → fs_exists · fs_is_file · fs_is_directory · fs_read_directory(path) -> Array<String>
     │   └─ Manage → fs_create_directory · fs_delete_file
     │
-    ├─ JSON too large to decode whole
+    ├─ JSON too large to decode whole, and canonical JSON Schema
     │   ├─ Open → json_open(path, pointer) · json_open_text(text, pointer) -> a handle (a String)
     │   │   (pointer is RFC 6901: "" for the whole document, "/data" for an envelope's array)
     │   ├─ Iterate → json_more(handle) then json_next(T, handle) in a body — the type FIRST;
     │   │   from python the factory: json_next(None, T)(handle)
-    │   ├─ One subtree → json_value(T, path, pointer) — the small members beside a huge array
+    │   ├─ One subtree → json_value(T, path, pointer) · json_value_text(T, text, pointer) — small members or in-memory JSON
+    │   ├─ Canonical schema → json_schema(T, draft) — compact East JSON Schema ("2020-12" | "draft-07" | "openapi-3.0")
     │   └─ Release → json_close(handle)
     │
     ├─ CSV too large to decode whole
@@ -209,9 +210,9 @@ don't hold thousands open, and don't truncate or rewrite a file under one.
 ### Read a JSON document too large to decode whole
 
 `json_open` positions a reader on the array or object an RFC 6901 pointer
-names; `json_next` reads ONE element against a type. `json_next` and
-`json_value` are generic, so they read as `fs_open_beast` does — the type
-first in a body, the factory from python.
+names; `json_next` reads ONE element against a type. `json_next`, `json_value`,
+`json_value_text`, and `json_schema` are generic, so they read as `fs_open_beast`
+does — the type first in a body, the factory `(None, T)` from python.
 
 ```python
 from east import East, IntegerType, StringType, StructType

@@ -309,6 +309,24 @@ with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as z:
     }
   });
 
+  it('flags malformed llama-pins.json entries', () => {
+    const badLlama = JSON.stringify({ tag: '', url: 'https://example.invalid/no-placeholder', sha256: 'short' });
+    const errors = cDatasciencePinErrors({
+      lockText: goodLock,
+      libtorchPinsText: goodLibtorch,
+      llamaPinsText: badLlama,
+      cmakeText: goodCmake,
+      fetchOrtoolsText: goodOrtools,
+      xgboostArchiveSha256: HEX_C,
+      lightgbmArchiveSha256: HEX_E,
+      nomadArchiveSha256: HEX_F,
+    });
+    assert.equal(errors.length, 3);
+    assert.match(errors[0], /missing or empty 'tag'/);
+    assert.match(errors[1], /'\{tag\}'/);
+    assert.match(errors[2], /missing or malformed SHA-256/);
+  });
+
   it('holds for this repository\'s own uv.lock and east-c-datascience pins', () => {
     const { errors } = cDatasciencePinErrorsFromDisk(repoRoot, C_DATASCIENCE_PINS);
     assert.deepEqual(errors, []);

@@ -365,6 +365,9 @@ export {
     MinCostAssignmentResultType,
 } from "./google_or/google_or.js";
 
+// LLM - GGUF inference (east-c-datascience & east-py-datascience) and LoRA SFT/GRPO fine-tuning (east-py-datascience)
+export { LLM } from "./llm/llm.js";
+
 // Causal - one declarative entry point: Causal.experiment
 export {
     Causal,

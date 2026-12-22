@@ -383,6 +383,13 @@ jobs:
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
       - name: Fetch libtorch (the pinned CPU build)
         run: make -C libs/east-c fetch-libtorch
+      - name: Cache llama.cpp
+        uses: actions/cache@v4
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
 
       - name: Build east-c with east-c-datascience
         run: make -C libs/east-c build EAST_C_DATASCIENCE=ON
@@ -423,6 +430,7 @@ jobs:
           cd packages/east-py-datascience
           uv run --package elaraai-east-py-datascience pytest \
             tests/test_cross_runner_interchange.py \
+            tests/test_llm_interchange.py \
             tests/test_nn_builder.py \
             tests/test_nn_rng_ema.py \
             tests/test_nn_train_perf.py \
@@ -466,6 +474,13 @@ jobs:
           key: libtorch-${{ hashFiles('libs/east-c/scripts/libtorch-pins.json') }}
       - name: Fetch libtorch (the pinned CPU build)
         run: make -C libs/east-c fetch-libtorch
+      - name: Cache llama.cpp
+        uses: actions/cache@v4
+        with:
+          path: libs/east-c/build-deps/llama.cpp
+          key: llama-almalinux9-${{ hashFiles('libs/east-c/scripts/llama-pins.json', 'libs/east-c/scripts/fetch-llama.sh') }}
+      - name: Fetch llama.cpp (the pinned CPU build)
+        run: make -C libs/east-c fetch-llama
       - name: Build east-c with east-c-datascience
         working-directory: libs/east-c
         run: |
@@ -569,8 +584,9 @@ jobs:
         run: |
           chmod +x ../packed/test_datascience_compliance
           export EAST_C_PACKAGE_PATH="$(npx east-c-datascience path)"
+          export EAST_LLM_MODEL_DIR="$PWD/../libs/east-py/packages/east-py-datascience/test/fixtures"
           echo "EAST_C_PACKAGE_PATH=$EAST_C_PACKAGE_PATH"
-          for suite in GoogleOr_platform_functions XGBoost_platform_functions LightGBM_platform_functions GP_platform_functions Scipy_platform_functions Sklearn_platform_functions PyMC_platform_functions MADS_platform_functions Optuna_platform_functions; do
+          for suite in GoogleOr_platform_functions XGBoost_platform_functions LightGBM_platform_functions GP_platform_functions Scipy_platform_functions Sklearn_platform_functions PyMC_platform_functions MADS_platform_functions Optuna_platform_functions LLM_Inference_platform_functions; do
             echo "── $suite ──"
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done

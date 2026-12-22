@@ -295,6 +295,8 @@ const EastDatasciencePackage *east_package_datascience(char *err, size_t err_len
         (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_nomad_version");
     const char *(*nn_state)(void) =
         (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_nn_state");
+    const char *(*llm_state)(void) =
+        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_llm_state");
     if (!register_all || !version || !ortools || !xgboost || !lightgbm || !nomad || !nn_state) {
         snprintf(saved_err, sizeof saved_err,
                  "%s is not an east-c-datascience library: it lacks the package's entry points",
@@ -321,6 +323,7 @@ const EastDatasciencePackage *east_package_datascience(char *err, size_t err_len
     pkg.lightgbm_version = lightgbm;
     pkg.nomad_version = nomad;
     pkg.nn_state = nn_state;
+    pkg.llm_state = llm_state;
     pkg.path = pkg_path;
     state = 1;
     return &pkg;

@@ -72,11 +72,12 @@ Task → What do you need?
     │   ├─ Directory → .createDirectory(), .readDirectory()
     │   └─ Delete → .deleteFile()
     │
-    ├─ Json (read a JSON document too large to decode whole)
+    ├─ Json (read a JSON document too large to decode whole, or emit canonical JSON Schema)
     │   ├─ Open → .open(path, pointer) / .openText(text, pointer) → an opaque handle;
     │   │   pointer is RFC 6901 ("" for the whole document, "/data" for an envelope's array)
     │   ├─ Iterate → .more(handle) then .next(T, handle) — T FIRST, one element in flight
-    │   ├─ One subtree → .value(T, path, pointer) — for the small members beside a huge array
+    │   ├─ One subtree → .value(T, path, pointer) / .valueText(T, text, pointer) — for small members or in-memory JSON strings
+    │   ├─ Canonical schema → .schema(T, draft) — compact East JSON Schema string ("2020-12" | "draft-07" | "openapi-3.0")
     │   └─ Release → .close(handle)
     │
     ├─ Csv (read a CSV file too large to decode whole)
@@ -257,13 +258,15 @@ const total = East.function([StringType], IntegerType, ($, path) => {
 - Handles are held until closed, as a database connection is. A body that can
   fail mid-document should close in a `.catch` that re-raises — a `$.try` whose
   `.catch` is left implicit swallows the error.
-- The same six functions (`json_open`, `json_open_text`, `json_more`,
-  `json_next`, `json_value`, `json_close`) exist in `east-py-std` and
-  `east-c-std`, and **accept and reject exactly the same documents with
-  exactly the same message** — pointer and sentence alike, the property the
-  shared compliance corpus pins. `east-py-std` is east-c's reader through a
-  Cython bridge, so python and C agree by construction; this Node
-  implementation is the second one, and words every refusal as the C one does.
+- The same eight functions (`json_open`, `json_open_text`, `json_more`,
+  `json_next`, `json_value`, `json_value_text`, `json_schema`, `json_close`)
+  exist in `east-py-std` and `east-c-std`, and **accept and reject exactly the
+  same documents with exactly the same message** — pointer and sentence alike,
+  and emit byte-identical JSON Schema documents for `Json.schema(T, draft)`,
+  the property the shared compliance corpus pins. `east-py-std` is east-c's
+  reader and schema emitter through a Cython bridge, so python and C agree by
+  construction; this Node implementation is the second one, and words every
+  refusal as the C one does.
 - **What is skipped is still JSON.** Navigating past a value — the members
   before a pointer target, a field the type does not model — does not
   construct it, but a fault inside it (`[1,,2]`, `trux`, `"a\q"`) is refused

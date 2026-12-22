@@ -17,6 +17,7 @@ from east.serialization.json_schema import (
     JsonSchema,
     JsonSchemaDraft,
     json_schema_for,
+    json_schema_text,
 )
 from east.serialization.json_schema_to_type import (
     JsonSchemaUnsupportedError,
@@ -36,6 +37,7 @@ __all__ = [
     "JsonSchema",
     "JsonSchemaDraft",
     "json_schema_for",
+    "json_schema_text",
     "JsonSchemaUnsupportedError",
     "type_from_json_schema",
 ]
