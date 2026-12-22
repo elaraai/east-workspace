@@ -12,11 +12,11 @@
  * sources as they are declared now.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { describe, expect, test } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { ArrayType, DictType, East, StringType, StructType, variant, type ValueTypeOf } from "@elaraai/east";
-import { Reactive, UIComponentType } from "@elaraai/east-ui/internal";
+import { Reactive, Stack, Text, UIComponentType } from "@elaraai/east-ui/internal";
 import { EastChakraComponent, getRegisteredPlatformImplementations } from "@elaraai/east-ui-components";
 import { Data, Record, Sheet } from "@elaraai/e3-ui/internal";
 import e3 from "@elaraai/e3";
@@ -60,6 +60,17 @@ const sheetOf = (record: typeof orders, paged: boolean): Example => ({
         if (!paged) return Sheet(shared);
         const window = $.let(Data.bindPaged(record));
         return Sheet({ ...shared, window });
+    }))),
+});
+
+/** A task over a declaration of the record, as one that says who saved last beside its rows: its body reads the record's commits. */
+const taskOf = (record: typeof orders): Example => ({
+    fn: East.function([], UIComponentType, (_$) => Reactive.Root(East.function([], UIComponentType, ($) => {
+        const rec = $.let(Record.bind(record));
+        const commits = $.let(rec.history());
+        const saves = $.let(commits.match({ some: (_$2, all) => East.print(all.size()), none: () => "?" }));
+        const columns = { code: Sheet.column.text(Order, { header: "Code" }), title: Sheet.column.text(Order, { header: "Title" }) };
+        return Stack.Root([Text.Root(East.str`${saves} saves`), Sheet({ record: rec, columns, name: "orders", edits: { insertRows: false } })]);
     }))),
 });
 
@@ -118,6 +129,58 @@ describe("a redeploy that makes a source a load, under an open page", () => {
             restore();
         }
     });
+
+    for (const olderFirst of [true, false]) {
+        test(`two tasks of one page, the ${olderFirst ? "first" : "second"} not yet written since the redeploy, settle: the record is described once a declaration, its readers are never told one thing and then the other, and both lock what loads write`, async () => {
+            const restore = boundFrame(400);
+            // What the record's readers are told, each time they are.
+            const told: { readonly external: readonly string[]; readonly drifts: boolean }[] = [];
+            const says = () => ({
+                external: defaultRecordRuntime.externalSourcesOf("redeploy_orders"),
+                drifts: defaultRecordRuntime.sourceDriftOf("redeploy_orders") !== null,
+            });
+            try {
+                const old = programOf(taskOf(older))(), now = programOf(taskOf(orders));
+                const written = now(), again = now();
+                let rewrite = (): void => {};
+                const Page = () => {
+                    const [late, setLate] = useState(old);
+                    rewrite = () => { setLate(again); };
+                    useEffect(() => defaultRecordRuntime.subscribeRecord("redeploy_orders", () => { told.push(says()); }), []);
+                    const tasks = [
+                        <div key="late" data-task="late"><EastChakraComponent value={late} storageKey="late" /></div>,
+                        <div key="written" data-task="written"><EastChakraComponent value={written} storageKey="written" /></div>,
+                    ];
+                    return <>{olderFirst ? tasks : tasks.reverse()}</>;
+                };
+                const described = () => h.requests("describe", "redeploy_orders").length;
+                const locked = () => ["late", "written"].map((name) => {
+                    const task = container.querySelector<HTMLElement>(`[data-task="${name}"]`)!;
+                    return [rowOf(task, "Steel Coil"), rowOf(task, "Local Draft")].map((row) => row.hasAttribute("data-locked"));
+                });
+                const { container } = await h.mount(taskOf(older), { view: <Page /> });
+                for (let i = 0; i < 5; i++) await settle();
+                const asked = described(), heard = told.length;
+                expect(asked).toBeLessThanOrEqual(2);
+                // A page left alone asks nothing more of the record, and tells its readers nothing more.
+                for (let i = 0; i < 10; i++) await settle();
+                expect({ asked: described() - asked, heard: told.length - heard }).toEqual({ asked: 0, heard: 0 });
+                // What is loaded is learned and never unlearned, and so is that a task is an older package's.
+                expect(told.map((each) => each.external)).toEqual(told.map(() => ["erp"]));
+                expect(told.map((each) => each.drifts)).toEqual([...told.map((each) => each.drifts)].sort((x, y) => Number(x) - Number(y)));
+                expect(says()).toEqual({ external: ["erp"], drifts: true });
+                expect(locked()).toEqual([[true, false], [true, false]]);
+                // The late task written again too: its old declaration goes with it, and nothing is left to reload for.
+                await act(async () => { rewrite(); });
+                for (let i = 0; i < 5; i++) await settle();
+                expect(says()).toEqual({ external: ["erp"], drifts: false });
+                expect(described()).toBe(asked);
+                expect(locked()).toEqual([[true, false], [true, false]]);
+            } finally {
+                restore();
+            }
+        });
+    }
 
     test("the declaration bound last is the page's, whichever came first, and each is held to the deployed record's", async () => {
         const stop = await h.install(sheetOf(orders, false));
