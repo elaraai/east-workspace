@@ -46,7 +46,7 @@ import { NullType, StringType, decodeBeast2For, equalFor, fromEastTypeValue, toE
 import type { DatasetPageWindow } from '@elaraai/e3-api-client';
 import { indexWindowType } from '@elaraai/e3-types';
 import { ValueTree } from '@elaraai/east-ui';
-import { expandKeyQueries, findKeyInline, findKeysInline, pruneRetainedPages, type DatasetKeyMatchRange, type DatasetKeyQuery, type ValueTreePagedRow } from '@elaraai/east-ui/internal';
+import { findKeyInline, findKeyRuns, pruneRetainedPages, type DatasetKeyMatchRange, type DatasetKeyQuery, type KeyRuns, type ValueTreePagedRow } from '@elaraai/east-ui/internal';
 import { apiCode, describeError, isApiCode, treePathOf, type Api } from '../api.js';
 import { applyAnchor, captureAnchor, collectionKeys, isCollectionType, keyTypeOf, splitSource, viewDataset } from '../model/tree.js';
 import type { DatasetData, DatasetMode } from '../state/actions.js';
@@ -228,12 +228,11 @@ const yieldToRender = (): Promise<void> => new Promise(resolve => setImmediate(r
 const chunkRows = (entry: CachedPage): number => entry.chunks.reduce((n, c) => n + c.count, 0);
 const sameList = (a: readonly number[], b: readonly number[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Combines non-empty key-search ranges sorted by row into one result, preserving disjoint runs. */
-function combineRuns(hits: readonly DatasetKeyMatchRange[], fallbackRow: number): DatasetKeyFindResult {
-    const sorted = hits.filter(h => h.found && h.count > 0).sort((a, b) => a.row - b.row);
-    if (sorted.length === 0) return { found: false, row: fallbackRow, count: 0 };
+/** A search's runs as one result: those that touch joined, the rest kept as disjoint runs. */
+function combineRuns({ runs, row }: KeyRuns<number>): DatasetKeyFindResult {
+    if (runs.length === 0) return { found: false, row, count: 0 };
     const merged: { row: number; count: number }[] = [];
-    for (const h of sorted) {
+    for (const h of runs) {
         const last = merged[merged.length - 1];
         if (last !== undefined && h.row <= last.row + last.count) {
             const end = Math.max(last.row + last.count, h.row + h.count);
@@ -605,19 +604,13 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
             const d = current(ws, path);
             if (api === null || d === undefined || d.type === null) return notFound;
             const searchKeyType = d.index?.keyType ?? keyTypeOf(d.type);
-            const parts = searchKeyType !== null ? expandKeyQueries(searchKeyType, query) : [query];
-            if (parts.length === 0) return notFound;
+            if (searchKeyType === null) return notFound;
             if (d.mode.kind === 'paged') {
                 if (d.hash === null) return notFound;
                 const datasetPath = treePathOf(splitSource(path).path);
                 const runPaged = async (pinHash: string, indexName: string | undefined): Promise<DatasetKeyFindResult> => {
                     const opts = { hash: pinHash, ...(indexName !== undefined && { index: indexName }) };
-                    if (parts.length === 1) {
-                        const r = await api.datasetFindKey(ws, datasetPath, { ...parts[0]!, ...opts });
-                        return { found: r.found, row: r.row, count: r.count };
-                    }
-                    const results = await Promise.all(parts.map(part => api.datasetFindKey(ws, datasetPath, { ...part, ...opts })));
-                    return combineRuns(results, results[0]?.row ?? 0);
+                    return combineRuns(await findKeyRuns(searchKeyType, query, part => api.datasetFindKey(ws, datasetPath, { ...part, ...opts })));
                 };
                 try {
                     return await runPaged(d.hash, d.index?.name);
@@ -636,10 +629,7 @@ export function createDatasetLoader(deps: DatasetLoaderDeps): DatasetLoader {
                 const keyType = keyTypeOf(d.type);
                 const keys = collectionKeys(d.type, d.mode.value);
                 if (keyType === null || keys === null) return notFound;
-                if (parts.length === 1) return findKeyInline(keyType, keys, parts[0]!);
-                const runs = findKeysInline(keyType, keys, query);
-                const fallbackRow = runs.length === 0 ? findKeyInline(keyType, keys, parts[0]!).row : runs[0]!.row;
-                return combineRuns(runs, fallbackRow);
+                return combineRuns(await findKeyRuns(keyType, query, part => Promise.resolve(findKeyInline(keyType, keys, part))));
             }
             return notFound;
         },

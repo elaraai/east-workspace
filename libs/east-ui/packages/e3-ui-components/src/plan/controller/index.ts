@@ -2916,12 +2916,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
-    /** Ask for the row of the element `row` under the standing search. */
+    /** Ask for the row of the standing search's match the box names by `row`: one past its last asks for none. */
     function requestSearch(row: number): void {
         const sought = seek.getSnapshot().sought;
-        if (sought !== null) {
+        const element = seek.elementAt(row);
+        if (sought !== null && element !== undefined) {
             clearSearchThrough();
-            searchRequest = { key: seek.keyAt(row) ?? sought.key, row };
+            searchRequest = { key: seek.keyAt(row) ?? sought.key, row: element };
         }
     }
 
@@ -2952,8 +2953,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // the search's row once that window lands.
         jump: (row) => batch(() => {
             const seq = ++searchJump;
-            openAtElement(row);
-            paging.jumpToElement(row);
+            const element = seek.elementAt(row);
+            if (element === undefined) return;
+            openAtElement(element);
+            paging.jumpToElement(element);
             if (seek.keyAt(row) !== undefined) requestSearch(row);
             else void seek.listRange(row, 1).then(() => batch(() => {
                 if (seq === searchJump) requestSearch(row);

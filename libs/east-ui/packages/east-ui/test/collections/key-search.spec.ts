@@ -24,8 +24,8 @@ import {
 } from "@elaraai/east";
 import { SeekQueryType } from "@elaraai/east-ui";
 import {
-    expandKeyQueries, findKeyInline, findKeysInline, keyQueryRange, parseKeyInput, toSeekQuery, variantStringCases,
-    type DatasetKeyMatchRange, type DatasetKeyQuery, type KeyQueryRange,
+    expandKeyQueries, findKeyInline, findKeyRuns, findKeysInline, keyQueryRange, parseKeyInput, seekKeyRuns, toSeekQuery, variantStringCases,
+    type DatasetKeyMatchRange, type DatasetKeyQuery, type KeyQueryRange, type KeySeekSource, type SeekQueryValue,
 } from "@elaraai/east-ui/internal";
 import { queriesOf } from "./key-queries.js";
 
@@ -382,5 +382,118 @@ describe("Variant keys (composite records): parseKeyInput, expandKeyQueries, fin
             a: StructType({ when: DateTimeType, id: StringType }),
         }));
         assert.throws(() => keyQueryRange(TimedVariant, { fields: [printString("a"), "9999-12-31T23:59:59.999"] }), /from\.\.to/);
+    });
+});
+
+describe("seekKeyRuns and findKeyRuns: the one search of a keyed paged source (#2063)", () => {
+    const One = VariantType({ erp: StringType });
+    const Two = VariantType({ erp: StringType, own: StringType });
+    const Mixed = VariantType({ erp: StringType, mes: IntegerType, own: StringType });
+    const Numbers = VariantType({ erp: IntegerType, own: IntegerType });
+
+    /** The query typed text makes at a key type. */
+    function typed(keyType: EastType, text: string): DatasetKeyQuery {
+        const parsed = parseKeyInput(toEastTypeValue(keyType), text);
+        if (parsed.kind !== "query") throw new Error(`"${text}" parsed as no query: ${parsed.hint}`);
+        return parsed.query;
+    }
+
+    /** A `seek` query as the key query it was written from. */
+    function asked(query: SeekQueryValue): DatasetKeyQuery {
+        switch (query.type) {
+            case "key": return { key: query.value };
+            case "prefix": return { prefix: query.value };
+            case "fields": return query.value.prefix.type === "some"
+                ? { fields: query.value.values, prefix: query.value.prefix.value } : { fields: query.value.values };
+            case "range": return { from: query.value.from, to: query.value.to };
+        }
+    }
+
+    /**
+     * Rows held by their keys, searched as the server searches a paged source: one run a query, and a bare prefix over
+     * Variant keys refused in its own words.
+     */
+    function served(keyType: EastType, keys: readonly unknown[]): (query: DatasetKeyQuery) => DatasetKeyMatchRange {
+        const type = toEastTypeValue(keyType);
+        return (query) => {
+            if (keyType.type === "Variant" && "prefix" in query && !("fields" in query)) {
+                throw new Error("prefix search needs String or Option<String> keys");
+            }
+            return findKeyInline(type, keys, query);
+        };
+    }
+
+    /** The same rows as a source's `seek`: its rows counted as East counts them. */
+    function seekOf(keyType: EastType, keys: readonly unknown[]): KeySeekSource["seek"] {
+        const find = served(keyType, keys);
+        return (query) => {
+            const at = find(asked(query));
+            return some({ found: at.found, row: BigInt(at.row), count: BigInt(at.count) });
+        };
+    }
+
+    const sorted = (keyType: EastType, keys: unknown[]): unknown[] => keys.sort(compareFor(keyType as never) as never);
+    const texts = (...keys: [string, string][]) => keys.map(([source, key]) => variant(source, key));
+    const cases: [string, EastType, unknown[], string, { runs: { row: number; count: number }[]; row: number }][] = [
+        ["String keys", StringType, ["A1", "E1", "E2", "Z"], "E", { runs: [{ row: 1, count: 2 }], row: 1 }],
+        ["Integer keys", IntegerType, [1n, 7n, 9n], "7", { runs: [{ row: 1, count: 1 }], row: 1 }],
+        ["one String source", One, sorted(One, texts(["erp", "A"], ["erp", "E1"], ["erp", "E2"])), "E", { runs: [{ row: 1, count: 2 }], row: 1 }],
+        ["two String sources, both holding matches", Two, sorted(Two, texts(["erp", "E1"], ["erp", "E2"], ["erp", "Z"], ["own", "E9"], ["own", "P"])), "E",
+            { runs: [{ row: 0, count: 2 }, { row: 3, count: 1 }], row: 0 }],
+        ["two String sources, the last alone holding one", Two, sorted(Two, texts(["erp", "E1"], ["own", "P1"])), "P", { runs: [{ row: 1, count: 1 }], row: 1 }],
+        ["two String sources, neither holding one", Two, sorted(Two, texts(["erp", "E1"], ["own", "P1"])), "Q", { runs: [], row: 1 }],
+        ["two String sources, one of them named", Two, sorted(Two, texts(["erp", "E1"], ["own", "E2"])), "own:E", { runs: [{ row: 1, count: 1 }], row: 1 }],
+        ["two String sources, a whole key", Two, sorted(Two, texts(["erp", "E1"], ["own", "E2"])), '.own "E2"', { runs: [{ row: 1, count: 1 }], row: 1 }],
+        ["sources keyed by String and by Integer, text", Mixed, sorted(Mixed, [variant("erp", "E1"), variant("mes", 1n), variant("mes", 2n), variant("own", "E2")]), "E",
+            { runs: [{ row: 0, count: 1 }, { row: 3, count: 1 }], row: 0 }],
+        ["sources keyed by String and by Integer, a number of one", Mixed, sorted(Mixed, [variant("erp", "E1"), variant("mes", 1n), variant("mes", 2n)]), "mes:2",
+            { runs: [{ row: 2, count: 1 }], row: 2 }],
+    ];
+    for (const [what, keyType, keys, text, expected] of cases) {
+        test(`finds every run over ${what}`, async () => {
+            const type = toEastTypeValue(keyType);
+            const query = typed(keyType, text);
+            const through = seekKeyRuns(type, query, { seek: seekOf(keyType, keys) });
+            assert.deepEqual(through, some({ runs: expected.runs.map(({ row, count }) => ({ row: BigInt(row), count: BigInt(count) })), row: BigInt(expected.row) }));
+            assert.deepEqual(await findKeyRuns(type, query, (part) => Promise.resolve(served(keyType, keys)(part))), expected);
+            // The runs are the ones the same rows held whole are searched to.
+            assert.deepEqual(findKeysInline(type, keys, query).map(({ row, count }) => ({ row, count })), expected.runs);
+        });
+    }
+
+    test("a text no key of any source starts with is asked of none: nothing found, at row 0", async () => {
+        const type = toEastTypeValue(Numbers);
+        const refuse = (): never => { throw new Error("asked"); };
+        assert.deepEqual(seekKeyRuns(type, { prefix: "E" }, { seek: refuse }), some({ runs: [], row: 0n }));
+        assert.deepEqual(await findKeyRuns(type, { prefix: "E" }, refuse), { runs: [], row: 0 });
+    });
+
+    test("asks every part in one turn, and answers once all of them have landed", () => {
+        const keys = sorted(Two, texts(["erp", "E1"], ["own", "E2"]));
+        const whole = seekOf(Two, keys);
+        const sent: SeekQueryValue[] = [];
+        const landed = new Set<number>();
+        const source: KeySeekSource = { seek: (query) => { const n = sent.push(query) - 1; return landed.has(n % 2) ? whole(query) : none; } };
+        const search = () => seekKeyRuns(toEastTypeValue(Two), { prefix: "E" }, source);
+        assert.deepEqual(search(), none);
+        assert.equal(sent.length, 2);
+        landed.add(1);
+        assert.deepEqual(search(), none);
+        landed.add(0);
+        assert.deepEqual(search(), some({ runs: [{ row: 0n, count: 1n }, { row: 1n, count: 1n }], row: 0n }));
+    });
+
+    test("answers no search whose parts were read at two snapshots, or before the source names one", () => {
+        const seek = seekOf(Two, sorted(Two, texts(["erp", "E1"], ["own", "E2"])));
+        const search = (revisions: (string | undefined)[]) => {
+            let at = 0;
+            return seekKeyRuns(toEastTypeValue(Two), { prefix: "E" }, {
+                seek, revision: () => { const read = revisions[Math.min(at++, revisions.length - 1)]; return read === undefined ? none : some(read); },
+            });
+        };
+        assert.deepEqual(search([undefined]), none);
+        assert.deepEqual(search(["r1", undefined]), none);
+        assert.deepEqual(search(["r1", "r2"]), none);
+        assert.equal(search(["r1", "r1"]).type, "some");
     });
 });
