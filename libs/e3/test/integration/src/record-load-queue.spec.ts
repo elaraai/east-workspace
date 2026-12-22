@@ -48,7 +48,7 @@ const orders = e3.recordComposite('orders', StructType({ qty: IntegerType }), {
         });
         $(emit(row.id, { qty: row.qty.add(i.subtract(i)) }));
       });
-    }, { runner: { runtime: 'east-node', platforms: [] } }),
+    }, { runner: { runtime: 'east-c', platforms: [] } }),
     own: source.mutations(StringType),
   }),
   mutations: (m) => ({ patch: m.patch() }),

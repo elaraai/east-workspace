@@ -110,7 +110,7 @@ describe('a record\'s state', () => {
       keyType: people.keyType,
       kind: variant('load', {
         deliveryType: toEastTypeValue(StringType), feed: none, bodyIr: hash('0'), primaryIr: hash('0'), deltaIr: hash('0'), partition: none,
-        runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+        runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
       }),
     };
     assert.deepEqual([...writableSources(new Map())], [PLAIN_SOURCE]);
@@ -123,7 +123,7 @@ describe('a record\'s state', () => {
     const object = (summary: boolean, value: string): Promise<string> => storage.objects.write(REPO, encodeBeast2For(RecordIndexObjectType)({
       keyIr: hash('0'), multi: false, valueIr: some(value),
       keyType: toEastTypeValue(StringType), valueType: toEastTypeValue(summary ? IntegerType : NullType),
-      buildIr: hash('0'), runner: variant('east_node', { platforms: [], decode: variant('lazy', null) }),
+      buildIr: hash('0'), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
       form: summary ? variant('summary', { mergeIr: hash('0') }) : variant('entries', null),
     }));
     const [entries, summary, other] = [await object(false, hash('1')), await object(true, hash('1')), await object(false, hash('2'))];
