@@ -111,7 +111,7 @@ Task → What do you need?
     │   ├─ A mutation as a draft, not committed → .draft.<name>(args…) · a pending Save's: Record.toDraft(record, { keyed? })
     │   ├─ Recompute what reads it  → .start()  (a mutation commits but does not run the dataflow)
     │   ├─ Its commit history       → .history()
-    │   ├─ Composite records        → Record.bind(composite) carries .binding.sources (`{ name, external }`); builders lock external-source rows automatically (fail-closed if `locked` throws) and wrap newly inserted keys under the solution source; Search Records filters Variant keys by case tag or inner key
+    │   ├─ Composite records        → Record.bind(composite) carries .binding.sources (`{ name, external }`); builders lock external-source rows automatically (fail-closed if `locked` throws), tag each with its source's name — or the label or icon given it, Record.bind(composite, { mutations?, sources: { erp: variant("label", "ERP"), depot: variant("icon", { prefix: "fas", name: "warehouse" }) } }) (e3-ui:record-sources.examples.tsx:recordBindSources) — and wrap newly inserted keys under the solution source; Search Records filters Variant keys by case tag or inner key
     │   └─ A builder's Save door    → Record.bind(record) on a record declaring mutation.patch()
     │
     ├─ Call a named package function (e3.function) from the UI — Func.bind(fn)
@@ -190,7 +190,7 @@ Task → What do you need?
     │   ├─ The app's own words for what it draws              → vocabulary={{ unassigned, backlog, rows, dueThisWeek, confirmed, … }}
     │   ├─ Its inspector pane: what is selected               → inspector (+ an event kind's own: Schedule.events(record, { inspector }))
     │   ├─ Drags of templates, backlog cards and events       → built in with event kinds (+ library); canDrop={fn(Plan.Types.Candidate) => Option<String>}, the one check of every drop, its message on the ghost
-    │   ├─ Hold one event or item where it is: a lock, no move, form read only → Schedule.events(record, { locked: (row, key) => Boolean }) · a series item's map: locked
+    │   ├─ Hold one event or item where it is: no move, its form read only, why said on hover and where an edit is refused → Schedule.events(record, { locked: (row, key) => Boolean }) · a series item's map: locked
     │   ├─ A library tab whose cards make events, as templates do → Plan.library.tab(rows, { …, create: { kind: "<slot>", duration | at, values: (row) => ({ …the kind's row less its start, end and resource }) } })
     │   ├─ The app's optimiser over the window and the backlog → optimise={Func.bind(e3.function)} from Plan.Types.OptimiseRequest (the window, the zoom's unit, the run, the rail's narrowing; no row) to Plan.Types.OptimiseResult({ job: Jobs }), a patch of each kind's record
     │   ├─ Overlap warnings, without dropping overlapping events → Schedule.events(record, { overlaps: "warn" | "allow" })
