@@ -156,7 +156,7 @@ function unreadColumns(shown: number): PlaceholderKind[] {
  * @param top - The line at the top of the view; `undefined` before the lines are placed
  * @returns The line's index; `undefined` with no placeholder row
  */
-function firstUnreadInView(lines: readonly Line[], top: number | undefined): number | undefined {
+export function firstUnreadInView(lines: readonly { readonly kind: string }[], top: number | undefined): number | undefined {
     const from = Math.max(0, top ?? 0);
     for (let i = from; i < lines.length; i++) if (lines[i]!.kind === "unread") return i;
     for (let i = Math.min(from, lines.length) - 1; i >= 0; i--) if (lines[i]!.kind === "unread") return i;
@@ -166,10 +166,12 @@ function firstUnreadInView(lines: readonly Line[], top: number | undefined): num
 /**
  * A band's placeholder row of a day not read, or whose read failed (#1398, CL2, CL11): a placeholder in each column — or,
  * the first of them in view of a failed day, the failure said across the row. It reads which line is at the top of the
- * view itself, drawn again only as it becomes or stops being the one that says it (CL9).
+ * view itself, drawn again only as it becomes or stops being the one that says it (CL9). A table with other columns than the
+ * Table's says what each holds (`kinds`: a panel's, `panel-table.tsx`).
  */
-function UnreadRow({ styles, band, index, lines, read, shown }: {
-    styles: AllocationStyles; band: TableBand; index: number; lines: readonly Line[]; read: PeriodRead; shown: number;
+export function UnreadRow({ styles, band, index, lines, read, shown, kinds = unreadColumns(shown) }: {
+    styles: AllocationStyles; band: Pick<TableBand, "key">; index: number; lines: readonly { readonly kind: string }[]; read: PeriodRead; shown: number;
+    kinds?: readonly PlaceholderKind[] | undefined;
 }) {
     const says = useRowsTop(top => read.state === "failed" && index === firstUnreadInView(lines, top));
     const failure = says && read.state === "failed" ? read : undefined;
@@ -177,7 +179,7 @@ function UnreadRow({ styles, band, index, lines, read, shown }: {
         aria-hidden={failure === undefined ? true : undefined}>
         {failure !== undefined
             ? <Box css={styles.tableReadLine} data-allocation-read-line="failed"><LoadingFailedLine message={failure.message} retry={{ onRetry: failure.retry }} /></Box>
-            : unreadColumns(shown).map((kind, i) => <Box key={i} as="span" css={styles.tableUnreadCell} data-align={kind === "number" ? "end" : undefined}>
+            : kinds.map((kind, i) => <Box key={i} as="span" css={styles.tableUnreadCell} data-align={kind === "number" ? "end" : undefined}>
                 {read.state === "pending" && <PlaceholderShape kind={kind} index={index + i} />}
             </Box>)}
     </Box>;
@@ -334,13 +336,13 @@ interface RowProps {
  * reason as its tooltip and, under the pointer, the reason itself), or — a
  * pick — a click books it there.
  */
-interface Say { state: "fits" | "refused" | "pick"; drop: string; reason: string | undefined; pick: string | undefined }
+export interface Say { state: "fits" | "refused" | "pick"; drop: string; reason: string | undefined; pick: string | undefined }
 
 /** A chip's row: what a drag of a locked booking's is refused at. */
-const rowOf = (chip: Element): Element | null => chip.closest("[data-allocation-row]");
+export const rowOf = (chip: Element): Element | null => chip.closest("[data-allocation-row]");
 
 /** A verdict as a cell says it; nothing while the fit's answer is on its way, or where nothing drops. */
-function sayOf(verdict: { allowed: boolean; pending: boolean; caption: string; reason?: string | undefined }, drop: string, pick: string | undefined): Say | undefined {
+export function sayOf(verdict: { allowed: boolean; pending: boolean; caption: string; reason?: string | undefined }, drop: string, pick: string | undefined): Say | undefined {
     if (verdict.pending || (!verdict.allowed && verdict.caption === "")) return undefined;
     if (!verdict.allowed) return { state: "refused", drop, reason: verdict.reason ?? verdict.caption, pick: undefined };
     return pick === undefined ? { state: "fits", drop, reason: undefined, pick: undefined } : { state: "pick", drop, reason: undefined, pick };
@@ -559,10 +561,13 @@ const RowBody = memo(function RowBody({ props, row, columns, shown, lines, grips
 /**
  * A dashed placeholder (A45): `no request` (`no request · reserved`) or `no
  * resource`, in the board's nouns; editable, it is its cell's Chooser's
- * button, the chevron at its end. During a drag it says what a drop does.
+ * button, the chevron at its end. During a drag it says what a drop does. A
+ * panel's table (`panel-table.tsx`) gives its own words, at rest and as its title.
  */
-function Placeholder({ props, side, reserved, open, button, say, onBook, source, ...trigger }: {
-    props: TableProps; side: "request" | "resource"; reserved: boolean; open: boolean; button: boolean;
+export function Placeholder({ props, side, reserved, open, button, say, onBook, source, words, ...trigger }: {
+    props: Pick<TableProps, "styles">; side: "request" | "resource"; reserved: boolean; open: boolean; button: boolean;
+    /** What it says at rest, and its title, in place of its own. */
+    words?: { readonly idle: string; readonly choose: string } | undefined;
     /** What it says during a drag or a pick (A45). */
     say?: Say | undefined;
     /** With a request picked, its click books it here (A11). */
@@ -572,8 +577,8 @@ function Placeholder({ props, side, reserved, open, button, say, onBook, source,
 }) {
     const { styles } = props;
     const nouns = useNouns();
-    const idle = side === "request" ? `no ${one(nouns.request)}${reserved ? ` · ${lower(nouns.reserved)}` : ""}` : `no ${one(nouns.resource)}`;
-    const choose = side === "request" ? `Choose ${a(nouns.request)}, or drag one here from ${nouns.request.other}` : `Choose ${a(nouns.resource)}, or drag one here from ${nouns.resource.other}`;
+    const idle = words?.idle ?? (side === "request" ? `no ${one(nouns.request)}${reserved ? ` · ${lower(nouns.reserved)}` : ""}` : `no ${one(nouns.resource)}`);
+    const choose = words?.choose ?? (side === "request" ? `Choose ${a(nouns.request)}, or drag one here from ${nouns.request.other}` : `Choose ${a(nouns.resource)}, or drag one here from ${nouns.resource.other}`);
     // Refused, its reason is its tooltip (A45).
     const title = say?.state === "refused" && say.reason !== undefined ? say.reason : say?.state === "pick" && say.pick !== undefined ? say.pick : choose;
     const inside = <>

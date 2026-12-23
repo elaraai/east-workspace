@@ -34,6 +34,8 @@ export interface TableRow {
     /** The booking it shows. */
     booking: string | undefined;
     kind: TableRowKind;
+    /** When a free row ends, where it stands for a run of bins (a board of panels, `panel-table-rows.ts`); left out for one slot. */
+    until?: Date | undefined;
 }
 
 /** One of the time bands: its rows and what they hold. */
