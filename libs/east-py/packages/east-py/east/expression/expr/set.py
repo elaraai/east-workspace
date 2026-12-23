@@ -171,6 +171,25 @@ class SetExpression(Expression):
                      [self.ir, bound.ir]),
             self.east_type)
 
+    def min_key(self) -> VariantExpression:
+        """Traced SetMinKey: the least element by East's order, as an Option —
+        ``none`` for an empty set (TS ``minKey``). Found at the set's end and
+        never by a walk of it; over a lazily opened set it is read from the
+        index."""
+        return self._end_key("SetMinKey")
+
+    def max_key(self) -> VariantExpression:
+        """Traced SetMaxKey: the greatest element by East's order, as an
+        Option — ``none`` for an empty set (TS ``maxKey``). Found at the set's
+        end and never by a walk of it; over a lazily opened set it reads the
+        last segment and no other."""
+        return self._end_key("SetMaxKey")
+
+    def _end_key(self, builtin: str) -> VariantExpression:
+        elem_t = self._elem()
+        out = _option_type(elem_t)
+        return self._expr(_builtin(builtin, out, [elem_t], [self.ir]), out)
+
     # ── set algebra ─────────────────────────────────────────────────────
 
     def _algebra(self, builtin: str, op: str, other: Any) -> SetExpression:

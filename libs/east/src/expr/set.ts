@@ -601,6 +601,72 @@ export class SetExpr<K extends any> extends Expr<SetType<K>> {
   }
 
   /**
+   * Returns the least element of the set, by East's order of its elements.
+   *
+   * @returns An Option of the element: `none` for an empty set
+   *
+   * @remarks
+   * Found at the set's end, never by a walk of it. Over an input a runner opened lazily it is read
+   * from the input's index.
+   *
+   * @see {@link maxKey} for the greatest element
+   * @see {@link range} for the elements from one on
+   *
+   * @example
+   * ```ts
+   * const firstDay = East.function([SetType(DateTimeType)], OptionType(DateTimeType), ($, days) => {
+   *   $.return(days.minKey());
+   * });
+   * const compiled = East.compile(firstDay, []);
+   * compiled(new SortedSet([new Date("2026-06-01T00:00:00Z"), new Date("2026-06-04T00:00:00Z")], compareFor(DateTimeType)));
+   * // some(2026-06-01T00:00:00.000)
+   * compiled(new SortedSet());  // none
+   * ```
+   */
+  minKey(): ExprType<OptionType<K>> {
+    return Expr.fromAst({
+      ast_type: "Builtin",
+      type: OptionType(this.key_type),
+      loc_id: get_location_id(),
+      builtin: "SetMinKey",
+      type_parameters: [this.key_type as EastType],
+      arguments: [this[AstSymbol]],
+    }) as ExprType<OptionType<K>>;
+  }
+
+  /**
+   * Returns the greatest element of the set, by East's order of its elements.
+   *
+   * @returns An Option of the element: `none` for an empty set
+   *
+   * @remarks
+   * Found at the set's end, never by a walk of it. Over an input a runner opened lazily it reads
+   * the input's last segment and no other.
+   *
+   * @see {@link minKey} for the least element
+   *
+   * @example
+   * ```ts
+   * const lastDay = East.function([SetType(DateTimeType)], OptionType(DateTimeType), ($, days) => {
+   *   $.return(days.maxKey());
+   * });
+   * const compiled = East.compile(lastDay, []);
+   * compiled(new SortedSet([new Date("2026-06-01T00:00:00Z"), new Date("2026-06-04T00:00:00Z")], compareFor(DateTimeType)));
+   * // some(2026-06-04T00:00:00.000)
+   * ```
+   */
+  maxKey(): ExprType<OptionType<K>> {
+    return Expr.fromAst({
+      ast_type: "Builtin",
+      type: OptionType(this.key_type),
+      loc_id: get_location_id(),
+      builtin: "SetMaxKey",
+      type_parameters: [this.key_type as EastType],
+      arguments: [this[AstSymbol]],
+    }) as ExprType<OptionType<K>>;
+  }
+
+  /**
    * Creates a shallow copy of the set.
    *
    * @returns A new SetExpr containing the same elements

@@ -20,7 +20,12 @@
  *   4. the builtins — `DictRange`, `DictPrefix`, `SetRange` and `SetPrefix`
  *      read a bound as its type cuts the key short, and refuse a bound's type
  *      that is no leading part of the key, `from` before `to`, in the words
- *      TypeScript refuses it in.
+ *      TypeScript refuses it in;
+ *   5. the ends — the least and the greatest key of a collection are its first
+ *      and its last in a walk of the whole, whatever its size and whether or
+ *      not its cache is in step, which asking leaves as it was; `DictMinKey`,
+ *      `DictMaxKey`, `SetMinKey` and `SetMaxKey` give them as options, `none`
+ *      for an empty collection.
  *
  * It counts tests of a key, not time, so it is the same on every machine. Run
  * under ASan/LSan too (scripts/run_leak_check.sh): a range holds a reference
@@ -637,6 +642,142 @@ static void test_builtins(void)
     builtin_registry_free(reg);
 }
 
+/* ---- 5: the ends ----------------------------------------------------------- */
+
+static EastValue *min_of(EastValue *collection)
+{
+    return collection->kind == EAST_VAL_DICT ? east_dict_min_key(collection)
+                                             : east_set_min(collection);
+}
+
+static EastValue *max_of(EastValue *collection)
+{
+    return collection->kind == EAST_VAL_DICT ? east_dict_max_key(collection)
+                                             : east_set_max(collection);
+}
+
+static void delete_key(EastValue *collection, int64_t n)
+{
+    EastValue *key = east_integer(n);
+    if (collection->kind == EAST_VAL_DICT)
+        east_dict_delete(collection, key);
+    else
+        east_set_delete(collection, key);
+    east_value_release(key);
+}
+
+/* The ends of a collection against its first and last keys in order. They are
+ * asked for first, and leave a changed tree's cache out of step; reading in
+ * order then puts it in step. */
+static bool ends_match(EastValue *collection)
+{
+    size_t n = length(collection);
+    bool dirty = is_dirty(collection);
+    EastValue *least = min_of(collection);
+    EastValue *greatest = max_of(collection);
+    if (is_dirty(collection) != dirty) return false;
+    if (n == 0) return least == NULL && greatest == NULL;
+    /* The collection's own keys, borrowed, not copies of them. */
+    return least == key_at(collection, 0) && greatest == key_at(collection, n - 1);
+}
+
+/* An end-key builtin's answer: the key's own value in `some`, or `none`. */
+static bool answers(BuiltinRegistry *reg, const char *name, EastType **tp, size_t ntp,
+                    EastValue *collection, EastValue *want, EastType *option_type)
+{
+    char *error;
+    EastValue *args[] = {collection};
+    EastValue *got = call(reg, name, tp, ntp, args, 1, &error);
+    bool ok = got && got->kind == EAST_VAL_VARIANT && got->data.variant.type == option_type &&
+              strcmp(east_variant_case_name(got), want ? "some" : "none") == 0 &&
+              (!want || got->data.variant.value == want);
+    if (got) east_value_release(got);
+    free(error);
+    return ok;
+}
+
+static void test_ends(void)
+{
+    static const size_t sizes[] = {0,
+                                   1,
+                                   2,
+                                   EAST_SMALL_COLLECTION_MAX - 1,
+                                   EAST_SMALL_COLLECTION_MAX,
+                                   EAST_SMALL_COLLECTION_MAX + 1,
+                                   2 * EAST_SMALL_COLLECTION_MAX + 88,
+                                   5000};
+    BuiltinRegistry *reg = builtin_registry_new();
+    east_register_all_builtins(reg);
+    EastType *opt = option_of(&east_integer_type);
+    EastType *tp[] = {&east_integer_type, &east_integer_type};
+    bool ends_ok = true;
+    bool moved_ok = true;
+    bool builtins_ok = true;
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        size_t n = sizes[s];
+        EastValue *collections[] = {dict_of(n), set_of(n)};
+        for (size_t c = 0; c < 2; c++) {
+            EastValue *collection = collections[c];
+            bool is_dict = c == 0;
+            /* As it was filled; its cache in step, as that check's read in order
+             * left it; and changed since. */
+            if (!ends_match(collection)) ends_ok = false;
+            if (is_dirty(collection) || !ends_match(collection)) ends_ok = false;
+            touch(collection);
+            if (is_dirty(collection) != is_tree(collection)) ends_ok = false;
+            if (!ends_match(collection)) ends_ok = false;
+
+            /* Through the builtins, in step and changed, and frozen. */
+            for (int state = 0; state < 3; state++) {
+                if (state == 1) touch(collection);
+                if (state == 2) east_value_set_frozen(collection);
+                size_t ntp = is_dict ? 2 : 1;
+                if (!answers(reg, is_dict ? "DictMinKey" : "SetMinKey", tp, ntp, collection,
+                             min_of(collection), opt) ||
+                    !answers(reg, is_dict ? "DictMaxKey" : "SetMaxKey", tp, ntp, collection,
+                             max_of(collection), opt))
+                    builtins_ok = false;
+            }
+
+            /* The ends taken off, twice: the next keys in are the ends. */
+            for (size_t gone = 0; gone < 2 && n >= 2 * (gone + 1); gone++) {
+                delete_key(collection, (int64_t)(3 * gone));
+                delete_key(collection, (int64_t)(3 * (n - 1 - gone)));
+                if (!ends_match(collection)) moved_ok = false;
+            }
+            /* Emptied a key at a time: a tree that holds nothing has no ends. */
+            for (size_t i = 0; i < n; i++)
+                delete_key(collection, (int64_t)(3 * i));
+            if (length(collection) != 0 || !ends_match(collection)) moved_ok = false;
+            east_value_release(collection);
+        }
+    }
+    check(ends_ok, "the least and the greatest key are the first and the last in order, whatever "
+                   "the size, and asking leaves a changed tree's cache out of step");
+    check(moved_ok, "the ends follow the keys taken off, down to an emptied collection's none");
+    check(builtins_ok, "the end-key builtins give the collection's own key as an option");
+
+    EastValue *dict = dict_of(3);
+    EastValue *set = set_of(3);
+    check(!east_dict_min_key(NULL) && !east_dict_max_key(set) && !east_set_min(dict) &&
+              !east_set_max(NULL),
+          "a Dict's ends are of a Dict, and a Set's of a Set");
+    /* A value that is neither is refused. */
+    char *error;
+    EastValue *number = east_integer(3);
+    EastValue *args[] = {number};
+    EastValue *result = call(reg, "DictMinKey", tp, 2, args, 1, &error);
+    check(result == NULL && error != NULL,
+          "an end key of a value that is no collection is refused");
+    if (result) east_value_release(result);
+    free(error);
+    east_value_release(number);
+    east_value_release(set);
+    east_value_release(dict);
+    east_type_release(opt);
+    builtin_registry_free(reg);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -646,12 +787,14 @@ int main(void)
     test_search_cost();
     test_extend_sorted();
     test_builtins();
+    test_ends();
 
     if (failures == 0) {
         printf("GATE PASS: a range is the run between its bounds, a new collection of the "
                "source's own entries, found by a search of the cache or of the tree, and the "
-               "builtins refuse a bound that is no leading part in TypeScript's words (issue "
-               "#1616)\n");
+               "builtins refuse a bound that is no leading part in TypeScript's words; a "
+               "collection's ends are its first and last keys, found without reading it in order "
+               "(issue #1616)\n");
         return 0;
     }
     printf("GATE FAIL: %d check(s) failed\n", failures);

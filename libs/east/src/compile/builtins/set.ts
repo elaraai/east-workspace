@@ -13,7 +13,7 @@ import type { Location, SourceMap } from "../../location.js";
 import type { PlatformFunction } from "../../platform.js";
 import { printFor } from "../../serialization/east.js";
 import type { EastTypeValue } from "../../type_of_type.js";
-import { keyPrefix, keyRange } from "./key_range.js";
+import { keyPrefix, keyRange, maxKey, minKey } from "./key_range.js";
 import { buildTree, treeOrder } from "./tree.js";
 
 /** The builtins for Sets. @internal */
@@ -118,6 +118,8 @@ export const set_builtins = {
   SetRange: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], K: EastTypeValue, F: EastTypeValue, T: EastTypeValue) => keyRange(loc_id, source_map, K, F, T),
   // The elements equal to the prefix on every field it gives: from the first at it up to the first past it.
   SetPrefix: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], K: EastTypeValue, P: EastTypeValue) => keyPrefix(loc_id, source_map, K, P),
+  SetMinKey: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], _K: EastTypeValue) => minKey,
+  SetMaxKey: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], _K: EastTypeValue) => maxKey,
   SetCopy: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], K: EastTypeValue) => {
     const compare = compareFor(K);
     return (s: SortedSet<any>) => {

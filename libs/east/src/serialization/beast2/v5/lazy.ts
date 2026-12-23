@@ -118,6 +118,30 @@ function* lazySetKeys<K>(pages: KeyedPages, cmp: (a: K, b: K) => number, from?: 
   }
 }
 
+/** The least key of a Set or Dict still read from its pager: its first
+ *  segment's fence, which decodes no segment. Every fence is verified to
+ *  ascend, once per pager, as a keyed read verifies them, so a corrupt blob
+ *  fails here rather than give a key that is not its least. `undefined` for an
+ *  empty one. */
+function leastKey<K>(pages: KeyedPages): K | undefined {
+  if (pages.elementCount === 0) return undefined;
+  return served(() => {
+    const key = pages.fence(0);
+    pages.segmentFor(key as never);
+    return key as K;
+  });
+}
+
+/** The greatest key of a Set or Dict still read from its pager: the last key
+ *  of its last segment, the one segment it decodes, through the cache and
+ *  checked as a keyed read checks the segment it lands in. `undefined` for an
+ *  empty one. */
+function greatestKey<K>(pages: KeyedPages): K | undefined {
+  const n = pages.segmentCount;
+  if (n === 0) return undefined;
+  return served(() => pages.segmentKept(n - 1) as SortedMap<K, unknown> | SortedSet<K>).maxKey();
+}
+
 /** The key of a lazy value's method that reads it whole — one property
  *  lookup, cheap on the eager values a constructor is given far more
  *  often. */
@@ -332,18 +356,12 @@ class LazySortedMap<K, V> extends SortedMap<K, V> {
   }
 
   override minKey(): K | undefined {
-    if (this.hydrated) return super.minKey();
-    if (this.pages.elementCount === 0) return undefined;
-    return served(() => this.pages.fence(0)) as K;
+    return this.hydrated ? super.minKey() : leastKey<K>(this.pages);
   }
 
   override maxKey(): K | undefined {
     if (this.hydrated) return super.maxKey();
-    const n = this.pages.segmentCount;
-    if (n === 0) return undefined;
-    if (this.greatest === undefined) {
-      for (const k of (served(() => this.pages.segment(n - 1)) as Map<K, V>).keys()) this.greatest = k;
-    }
+    if (this.greatest === undefined) this.greatest = greatestKey<K>(this.pages);
     return this.greatest;
   }
 
@@ -549,18 +567,12 @@ class LazySortedSet<K> extends SortedSet<K> {
   }
 
   override minKey(): K | undefined {
-    if (this.hydrated) return super.minKey();
-    if (this.pages.elementCount === 0) return undefined;
-    return served(() => this.pages.fence(0)) as K;
+    return this.hydrated ? super.minKey() : leastKey<K>(this.pages);
   }
 
   override maxKey(): K | undefined {
     if (this.hydrated) return super.maxKey();
-    const n = this.pages.segmentCount;
-    if (n === 0) return undefined;
-    if (this.greatest === undefined) {
-      for (const k of served(() => this.pages.segment(n - 1)) as Set<K>) this.greatest = k;
-    }
+    if (this.greatest === undefined) this.greatest = greatestKey<K>(this.pages);
     return this.greatest;
   }
 

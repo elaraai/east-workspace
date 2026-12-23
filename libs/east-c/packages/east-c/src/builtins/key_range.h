@@ -29,4 +29,12 @@ BuiltinImpl east_key_range_builtin(EastType *key, EastType *from, EastType *to);
  * key that is not a struct. */
 BuiltinImpl east_key_prefix_builtin(EastType *key, EastType *prefix);
 
+/* An end-key builtin — `DictMinKey`, `DictMaxKey`, `SetMinKey` and `SetMaxKey`
+ * — made from K. Its impl takes (collection) and returns Option<K>: the least
+ * key, or the `greatest`, `none` for an empty collection. It never walks the
+ * keys: one held in memory answers off its store (east_dict_min_key and its
+ * siblings), one still read from its pager by its fences and its last segment
+ * (east_beast2_pages_end_key). */
+BuiltinImpl east_end_key_builtin(EastType *key, bool greatest);
+
 #endif

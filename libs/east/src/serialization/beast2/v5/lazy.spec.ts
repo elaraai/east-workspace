@@ -655,10 +655,13 @@ describe("Beast2 v5 — what a lazy value's reads came to (beast2LazyStats)", ()
       assert.equal(tags.minKey(), "tag-0000");
       assert.equal(tags.maxKey(), "tag-0249");
     }
-    // The least is the first fence, probed once; the greatest is the last
-    // segment's last, decoded once.
-    assert.deepEqual(beast2LazyStats(table), { segments: 5, segmentsDecoded: 1, fencesProbed: 1, hydrated: false, hydratedBytes: 0 });
-    assert.deepEqual(beast2LazyStats(tags), { segments: 3, segmentsDecoded: 1, fencesProbed: 1, hydrated: false, hydratedBytes: 0 });
+    // The least is the first fence, given once every fence is verified, as for
+    // any keyed read; the greatest is the last segment's last, decoded once.
+    assert.deepEqual(beast2LazyStats(table), { segments: 5, segmentsDecoded: 1, fencesProbed: 5, hydrated: false, hydratedBytes: 0 });
+    assert.deepEqual(beast2LazyStats(tags), { segments: 3, segmentsDecoded: 1, fencesProbed: 3, hydrated: false, hydratedBytes: 0 });
+    // The segment the greatest is in is kept for the reads after it.
+    assert.equal(table.get(450n)?.name, "row-450");
+    assert.equal(beast2LazyStats(table)!.segmentsDecoded, 1);
   });
 
   test("says nothing of a value not opened lazily", () => {
@@ -713,6 +716,25 @@ describe("Beast2 v5 — lazy reads that fail", () => {
     assert.throws(() => lazy.set(5000n, { id: 5000n, name: "added" }), lazyReadError(orderMessage));
     assert.equal(lazy.size, 200, "the map is unread, not half-filled");
     assert.throws(() => lazy.set(5000n, { id: 5000n, name: "added" }), lazyReadError(orderMessage), "the next write reads again");
+  });
+
+  test("the least and the greatest key of segments out of order are refused, never a key that is not one", () => {
+    // Segments [1000, 1099] and [0, 99]: the first fence is not the least key,
+    // nor the last segment's last key the greatest.
+    const disordered = spliceBeast2([paged(TableType, makeTable(100, 1000)), paged(TableType, makeTable(100, 0))]);
+    const fenceError = (ranges: string) => lazyReadError(
+      `beast2 v5: segments 0 and 1 are not disjoint ascending ${ranges} ranges — the wire must hold the canonical value (corrupt or pre-contract blob)`);
+    const table = () => openBeast2LazyFor(TableType)(disordered) as SortedMap<bigint, unknown>;
+    assert.throws(() => table().minKey(), fenceError("key"));
+    assert.throws(() => table().maxKey(), fenceError("key"));
+    const whole = table().range();
+    assert.throws(() => whole.minKey(), fenceError("key"), "a range of the whole says the same");
+    assert.throws(() => whole.maxKey(), fenceError("key"));
+
+    const Tags = SetType(StringType);
+    const tags = () => openBeast2LazyFor(Tags)(spliceBeast2([paged(Tags, ["y", "z"]), paged(Tags, ["a", "b"])])) as SortedSet<string>;
+    assert.throws(() => tags().minKey(), fenceError("element"));
+    assert.throws(() => tags().maxKey(), fenceError("element"));
   });
 
   test("an Array whose segment cannot be read raises a LazyReadError, and a fill that fails leaves it unread", () => {

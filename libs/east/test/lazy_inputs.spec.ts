@@ -445,6 +445,26 @@ describe("lazy inputs — builtin corpus sweep (#510)", () => {
       inputs: [tags, table, runs, sheets],
     },
     {
+      // The first and the last key of a lazily opened input, and of a range of
+      // one: read from its index and its last segment, then after a change,
+      // which reads the input whole.
+      label: "corpus.keyEnds",
+      fn: East.function([Tags, Sheets], ArrayType(StringType), ($, s, sh) => {
+        const out = $.let([], ArrayType(StringType));
+        $(out.pushLast(East.print(s.minKey())));
+        $(out.pushLast(East.print(s.maxKey())));
+        $(out.pushLast(East.print(sh.minKey())));
+        $(out.pushLast(East.print(sh.maxKey())));
+        $(out.pushLast(East.print(sh.prefix({ press: "P2" }).minKey())));
+        $(out.pushLast(East.print(sh.prefix({ press: "P2" }).maxKey())));
+        $(out.pushLast(East.print(s.range({ from: "zz" }).maxKey())));
+        $(s.insert("zz"));
+        $(out.pushLast(East.print(s.maxKey())));
+        return out;
+      }),
+      inputs: [tags, sheets],
+    },
+    {
       // Each element's parent is the key below it, so every collection is
       // one chain, folded into subtree sizes; the Set and Dict walk their
       // keys in the order a lazy input serves them.
@@ -654,6 +674,18 @@ describe("lazy inputs — iteration semantics (#510)", () => {
     const lazy = compiled(openBeast2LazyFor(Tags)(blob), other) as string[];
     assert.equal(eager.length, 9);
     assert.deepEqual(lazy, eager, "mid-loop hydration must not disturb the sequence");
+  });
+
+  test("the first key is read from the index and the last from the last segment, whatever the size", () => {
+    const Ends = StructType({ first: OptionType(IntegerType), last: OptionType(IntegerType) });
+    const first = East.function([Table], OptionType(IntegerType), (_$, d) => d.minKey()).toIR().compile([]);
+    const both = East.function([Table], Ends, (_$, d) => ({ first: d.minKey(), last: d.maxKey() })).toIR().compile([]);
+    const input = openBeast2LazyFor(Table, { frozen: true })(tableBlob);
+    assert.ok(equalFor(OptionType(IntegerType))(first(input), some(0n)));
+    assert.deepEqual(beast2LazyStats(input), { segments: 5, segmentsDecoded: 0, fencesProbed: 5, hydrated: false, hydratedBytes: 0 });
+    assert.ok(equalFor(Ends)(both(input), { first: some(0n), last: some(9n) }));
+    const { segmentsDecoded, hydrated } = beast2LazyStats(input)!;
+    assert.deepEqual({ segmentsDecoded, hydrated }, { segmentsDecoded: 1, hydrated: false });
   });
 
   test("an async function's loop pages its input as a function's does, whatever the collection", async () => {

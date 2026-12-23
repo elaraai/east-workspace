@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import type { KeyTest } from "../../containers/range.js";
-import type { option } from "../../containers/variant.js";
+import { none, some, type option } from "../../containers/variant.js";
 import { EastError } from "../../error.js";
 import { compareKeyToBoundFor, keyBoundRefusal, keyLeafAt, keyLeaves, type KeyBoundName } from "../../key_bound.js";
 import type { Location, SourceMap } from "../../location.js";
@@ -95,4 +95,39 @@ export function keyRange(loc_id: bigint, source_map: SourceMap | null, K: EastTy
 export function keyPrefix(loc_id: bigint, source_map: SourceMap | null, K: EastTypeValue, P: EastTypeValue): <C>(collection: KeyRanged<C>, bound: unknown) => C {
   const prefix = boundReader(loc_id, source_map, "prefix", K, P);
   return (collection, bound) => collection.range(prefix.atOrPast(bound), prefix.past(bound));
+}
+
+/** A sorted collection whose two ends a builtin reads: a Dict's `SortedMap` or a Set's `SortedSet`. @internal */
+export interface KeyEnded {
+  minKey(): unknown;
+  maxKey(): unknown;
+}
+
+/**
+ * The least key of a sorted collection, or `none` of an empty one: a Dict's `minKey` and a Set's
+ * are this one builtin. Found at the collection's end and never by a walk — a lazily opened one
+ * answers it from its first segment's fence.
+ *
+ * @param collection - The collection
+ * @returns The key, as an option: an East value is never `undefined`, which is a collection's word for no key
+ *
+ * @internal
+ */
+export function minKey(collection: KeyEnded): option<unknown> {
+  const key = collection.minKey();
+  return key === undefined ? none : some(key);
+}
+
+/**
+ * The greatest key of a sorted collection, or `none` of an empty one, as {@link minKey} gives the
+ * least: a lazily opened one answers it from its last segment.
+ *
+ * @param collection - The collection
+ * @returns The key, as an option
+ *
+ * @internal
+ */
+export function maxKey(collection: KeyEnded): option<unknown> {
+  const key = collection.maxKey();
+  return key === undefined ? none : some(key);
 }

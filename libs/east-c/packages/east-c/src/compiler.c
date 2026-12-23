@@ -1040,12 +1040,13 @@ static inline void bind_var(Environment *frame, size_t slot, const char *name, E
 bool east_builtin_serves_paged(const char *name)
 {
     /* The range builtins among them: a range of a paged collection is a view
-     * the pager serves (#1616). */
+     * the pager serves (#1616). The end-key ones too: the least key is its
+     * first fence, and the greatest is in its last segment. */
     static const char *const served[] = {
-        "ArraySize",         "ArrayHas",         "ArrayGet", "ArrayTryGet",
-        "ArrayGetOrDefault", "DictSize",         "DictHas",  "DictGet",
-        "DictTryGet",        "DictGetOrDefault", "SetSize",  "SetHas",
-        "DictRange",         "DictPrefix",       "SetRange", "SetPrefix",
+        "ArraySize", "ArrayHas",   "ArrayGet",   "ArrayTryGet", "ArrayGetOrDefault",
+        "DictSize",  "DictHas",    "DictGet",    "DictTryGet",  "DictGetOrDefault",
+        "SetSize",   "SetHas",     "DictRange",  "DictPrefix",  "SetRange",
+        "SetPrefix", "DictMinKey", "DictMaxKey", "SetMinKey",   "SetMaxKey",
     };
     for (size_t i = 0; i < sizeof(served) / sizeof(served[0]); i++)
         if (strcmp(name, served[i]) == 0) return true;

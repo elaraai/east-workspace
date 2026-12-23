@@ -254,6 +254,8 @@ _SIGNATURES: dict[str, Any] = {
     # parameter the call carries; a range's end left out is `none`.
     "SetRange": lambda K, F, T: [SetType(K), OptionType(F), OptionType(T)],
     "SetPrefix": lambda K, P: [SetType(K), P],
+    "SetMinKey": lambda K: [SetType(K)],
+    "SetMaxKey": lambda K: [SetType(K)],
     "SetForEach": lambda K, T2: [SetType(K), FN],
     "SetMap": lambda K, T2: [SetType(K), FN],
     "SetFilter": lambda K: [SetType(K), FN],
@@ -295,6 +297,8 @@ _SIGNATURES: dict[str, Any] = {
     "DictCopy": lambda K, V: [DictType(K, V)],
     "DictRange": lambda K, V, F, T: [DictType(K, V), OptionType(F), OptionType(T)],
     "DictPrefix": lambda K, V, P: [DictType(K, V), P],
+    "DictMinKey": lambda K, V: [DictType(K, V)],
+    "DictMaxKey": lambda K, V: [DictType(K, V)],
     "DictMap": lambda K, V, V2: [DictType(K, V), FN],
     "DictFilter": lambda K, V: [DictType(K, V), FN],
     "DictFilterMap": lambda K, V, V2: [DictType(K, V), FN],

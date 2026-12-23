@@ -53,6 +53,9 @@ export interface KeyedPages {
   segment(i: number): unknown;
   /** One segment, checked against the next as a paged loop reads one. */
   segmentDisjoint(i: number): unknown;
+  /** One segment through the cache, checked against the next, as a keyed read
+   *  reads the one its key is in. */
+  segmentKept(i: number): unknown;
   /** One segment decoded to a loop's projection; throws where it cannot be. */
   segmentProjected(i: number, projection: SegmentDecoder): unknown;
   /** Whether {@link segmentProjected} can decode segment `i`, which a loop asks first. */
@@ -238,6 +241,12 @@ export class Beast2PagesView implements KeyedPages {
 
   segmentDisjoint(k: number): unknown {
     return this.read(k, null);
+  }
+
+  /** Its first and last are read through the cache already; one between them is
+   *  the source's, whole. */
+  segmentKept(k: number): unknown {
+    return this.between(k) ? this.source.segmentKept(this.place().first + k) : this.read(k, null);
   }
 
   segmentProjected(k: number, projection: SegmentDecoder): unknown {

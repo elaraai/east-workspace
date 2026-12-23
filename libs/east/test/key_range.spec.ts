@@ -13,6 +13,8 @@
  *   own order. Over a press's sheets, an index's nested key, a key of the
  *   orders that are easy to get wrong (floats with NaN, both zeros and both
  *   infinities; options; variants; booleans), and keys that are no struct.
+ * - The first and the last key (`minKey`, `maxKey`), over the same keys: of a
+ *   whole collection, of a range, of an empty one, and after a change.
  * - Open ends, empty and inverted ranges, an empty collection, a bound that is
  *   the whole key, a range of a range.
  * - A range is a new collection: changed, its source is as it was, and it is
@@ -175,6 +177,68 @@ await describeEast("Key ranges", (test) => {
         dictPrefixNested: ex.dictPrefixNested,
         setRange: ex.setRange,
         setPrefix: ex.setPrefix,
+        dictMinKey: ex.dictMinKey,
+        dictMaxKey: ex.dictMaxKey,
+        setMinKey: ex.setMinKey,
+        setMaxKey: ex.setMaxKey,
+    });
+
+    for (const kind of [...STRUCT_KINDS, ...PLAIN_KINDS]) {
+        const keys = keysOf(kind.type, kind.make, kind.count);
+
+        test(`${kind.name}: the least and the greatest key are the first and the last a walk meets, of the whole and of a range`, $ => {
+            const compare = compareFor(kind.type);
+            const set = $.let(East.value(new SortedSet(keys, compare) as never, SetType(kind.type)));
+            const dict = $.let(East.value(new SortedMap(keys.map((key): [unknown, bigint] => [key, 1n]), compare) as never, DictType(kind.type, IntegerType)));
+            const end = (index: number) => East.value(some(keys.at(index)) as never, OptionType(kind.type));
+            $(assertEast.equal(set.minKey(), end(0)));
+            $(assertEast.equal(set.maxKey(), end(-1)));
+            $(assertEast.equal(dict.minKey(), end(0)));
+            $(assertEast.equal(dict.maxKey(), end(-1)));
+            // Of a range, whose ends fall inside the whole.
+            const middle = Math.floor(keys.length / 2);
+            const bound = East.value(keys[middle] as never, kind.type) as never;
+            $(assertEast.equal(set.range({ from: bound }).minKey(), end(middle)));
+            $(assertEast.equal(dict.range({ to: bound }).maxKey(), end(middle - 1)));
+        });
+    }
+
+    test("an empty collection has no least and no greatest key, and one entry is both", $ => {
+        const Names = SetType(StringType);
+        const names = $.let(East.value(new Set<string>(), Names));
+        const sheets = $.let(East.value(sheetsOf([]), Sheets));
+        $(assertEast.equal(names.minKey(), none));
+        $(assertEast.equal(names.maxKey(), none));
+        $(assertEast.equal(sheets.minKey(), none));
+        $(assertEast.equal(sheets.maxKey(), none));
+        $(names.insert("bee"));
+        $(assertEast.equal(names.minKey(), some("bee")));
+        $(assertEast.equal(names.maxKey(), some("bee")));
+        // A range that holds nothing, of a collection that does.
+        $(assertEast.equal(names.range({ from: "c" }).minKey(), none));
+        $(assertEast.equal(names.range({ from: "c" }).maxKey(), none));
+        // A key whose value is null is a key.
+        $(assertEast.equal(East.value(new Set([null]), SetType(NullType)).maxKey(), some(null)));
+    });
+
+    test("the least and the greatest key follow what is inserted and deleted, and are read inside a loop over the collection", $ => {
+        const Stock = DictType(IntegerType, StringType);
+        const stock = $.let(East.value(new Map([[5n, "e"], [7n, "g"]]), Stock));
+        $(stock.insert(9n, "i"));
+        $(stock.insert(1n, "a"));
+        $(assertEast.equal(stock.minKey(), some(1n)));
+        $(assertEast.equal(stock.maxKey(), some(9n)));
+        $(stock.delete(9n));
+        $(stock.delete(1n));
+        $(assertEast.equal(stock.minKey(), some(5n)));
+        $(assertEast.equal(stock.maxKey(), some(7n)));
+        const last = $.let(0n);
+        $.for(stock, ($, _value, _key) => {
+            $.assign(last, last.add(stock.maxKey().unwrap("some")));
+        });
+        $(assertEast.equal(last, 14n));
+        $(stock.clear());
+        $(assertEast.equal(stock.maxKey(), none));
     });
 
     for (const kind of STRUCT_KINDS) {

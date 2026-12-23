@@ -1156,6 +1156,18 @@ static BuiltinImpl dict_prefix_factory(EastType **tp, size_t ntp)
     return east_key_prefix_builtin(ntp > 0 ? tp[0] : NULL, ntp > 2 ? tp[2] : NULL);
 }
 
+/* DictMinKey and DictMaxKey [K, V]: the ends of the key order, the same
+ * builtins a Set's are — key_range.h. */
+static BuiltinImpl dict_min_key_factory(EastType **tp, size_t ntp)
+{
+    return east_end_key_builtin(ntp > 0 ? tp[0] : NULL, false);
+}
+
+static BuiltinImpl dict_max_key_factory(EastType **tp, size_t ntp)
+{
+    return east_end_key_builtin(ntp > 0 ? tp[0] : NULL, true);
+}
+
 /* --- registration --- */
 
 void east_register_dict_builtins(BuiltinRegistry *reg)
@@ -1182,6 +1194,8 @@ void east_register_dict_builtins(BuiltinRegistry *reg)
     builtin_registry_register(reg, "DictGetKeys", dict_get_keys_factory);
     builtin_registry_register(reg, "DictRange", dict_range_factory);
     builtin_registry_register(reg, "DictPrefix", dict_prefix_factory);
+    builtin_registry_register(reg, "DictMinKey", dict_min_key_factory);
+    builtin_registry_register(reg, "DictMaxKey", dict_max_key_factory);
     builtin_registry_register(reg, "DictForEach", dict_for_each_factory);
     builtin_registry_register(reg, "DictCopy", dict_copy_factory);
     builtin_registry_register(reg, "DictMap", dict_map_factory);

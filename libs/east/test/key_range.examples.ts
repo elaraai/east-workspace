@@ -3,7 +3,8 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import {
-    DateTimeType, DictType, East, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType, compareFor, example, variant,
+    ArrayType, DateTimeType, DictType, East, IntegerType, NullType, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
+    compareFor, example, none, some, variant,
 } from "@elaraai/east";
 
 // ---------------------------------------------------------------------------
@@ -11,7 +12,8 @@ import {
 // the ones whose key begins with given fields (`prefix`). A bound is a leading
 // part of the key: the whole key or, for a struct key, its first fields. The
 // entries are found by a search, never by a walk, so a range costs what it
-// holds — the read an index is made for.
+// holds — the read an index is made for. The first key and the last (`minKey`,
+// `maxKey`) are read at the collection's two ends, the same way.
 // ---------------------------------------------------------------------------
 
 /** Sheets printed, by press, day and job. */
@@ -96,6 +98,30 @@ export const dictRangeStartsWith = example({
     returns: 6n,
 });
 
+export const dictMinKey = example({
+    keywords: ["dict", "DictType", "minKey", "first key", "least key", "smallest key", "earliest", "start", "end", "option"],
+    description: "Read the first key of a Dict, with no pass over it: the earliest day press P1 printed",
+    fn: East.function([], OptionType(DateTimeType), ($) => {
+        const sheets = $.const(SHEETS, Sheets);
+        const first = $.let(sheets.prefix({ press: "P1" }).minKey());
+        // An empty Dict has no first key.
+        return first.match({ none: () => none, some: (_$, key) => some(key.day) });
+    }),
+    inputs: [],
+    returns: some(MAY_31),
+});
+
+export const dictMaxKey = example({
+    keywords: ["dict", "DictType", "maxKey", "last key", "greatest key", "largest key", "latest", "next number", "end", "option"],
+    description: "Read the last key of a Dict, with no pass over it: the next number of a log keyed by number",
+    fn: East.function([], IntegerType, ($) => {
+        const log = $.const(new Map([[1n, "opened"], [2n, "checked"], [3n, "closed"]]), DictType(IntegerType, StringType));
+        return log.maxKey().match({ none: () => 1n, some: (_$, last) => last.add(1n) });
+    }),
+    inputs: [],
+    returns: 4n,
+});
+
 /** An index's key: what the rows are grouped by, then the row's own key. */
 const Level = VariantType({ day: NullType, week: NullType });
 const Indexed = DictType(
@@ -146,4 +172,27 @@ export const setPrefix = example({
     }),
     inputs: [],
     returns: 2n,
+});
+
+export const setMinKey = example({
+    keywords: ["set", "SetType", "minKey", "first element", "least element", "smallest element", "minimum", "option"],
+    description: "Read the first element of a Set, with no pass over it: the name first in order",
+    fn: East.function([], OptionType(StringType), ($) => {
+        const names = $.const(new Set(["ant", "bee", "cat"]), SetType(StringType));
+        return names.minKey();
+    }),
+    inputs: [],
+    returns: some("ant"),
+});
+
+export const setMaxKey = example({
+    keywords: ["set", "SetType", "maxKey", "last element", "greatest element", "largest element", "maximum", "latest", "option"],
+    description: "Read the last element of a Set, with no pass over it: none of an empty one",
+    fn: East.function([], ArrayType(OptionType(StringType)), ($) => {
+        const names = $.const(new Set(["ant", "bee", "cat"]), SetType(StringType));
+        const nobody = $.const(new Set([]), SetType(StringType));
+        return [names.maxKey(), nobody.maxKey()];
+    }),
+    inputs: [],
+    returns: [some("cat"), none],
 });
