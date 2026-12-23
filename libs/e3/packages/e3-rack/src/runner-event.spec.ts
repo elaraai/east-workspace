@@ -18,15 +18,15 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import {
-  ArrayType, DateTimeType, DictType, OptionType, PatchType, SortedMap, StringType, StructType,
+  DateTimeType, DictType, OptionType, PatchType, SortedMap, StringType, StructType,
   compareFor, diffFor, encodeBeast2For, equalFor, none, some, variant, type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
 import { CompositeRecordIndexStateType, decodeTaskObject } from '@elaraai/e3-types';
 import {
-  LocalStorage, LocalTaskRunner, ObjectNotFoundError, launchMutation, packageImport, recordMutate, taskExecute, toTaskResult, uuidv7, verifyRecord,
-  workspaceCreate, workspaceDeploy,
-  type MutationOutcome, type MutationResult, type MutationSpec, type MutationTargets, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
+  LocalStorage, LocalTaskRunner, ObjectNotFoundError, datasetWrite, launchMutation, packageImport, recordLoad, recordMutate, taskExecute, toTaskResult, uuidv7,
+  verifyRecord, workspaceCreate, workspaceDeploy,
+  type LaunchTargets, type MutationOutcome, type MutationResult, type MutationSpec, type ObjectStore, type StorageBackend, type TaskExecuteOptions, type TaskRunner,
 } from '@elaraai/e3-core';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo } from '@elaraai/e3-core/test';
 import { closeAll, event, fixture } from './hub/hub.test-utils.js';
@@ -51,10 +51,16 @@ const jobs = e3.record('jobs', JobsType, {
   mutations: (mutation) => ({ patch: mutation.patch() }),
 });
 
-/** The same rows from three sources, one of them no mutation's to write. */
+/** The same rows from three sources, one of them no mutation's to write: a load puts each job it is given on a press. */
+const LoadType = DictType(StringType, StringType);
 const shifts = e3.recordComposite('shifts', JobType, {
   sources: (source) => ({
-    erp: source.load(StringType, ArrayType(StringType), () => {}),
+    erp: source.load(StringType, LoadType, ($, presses, _held, emit) => {
+      $.for(presses, ($, press, id) => {
+        const start = $.const(new Date('2026-02-01T06:00:00.000Z'), DateTimeType);
+        $(emit.set(id, { press, start: some(start), end: some(start.addHours(4n)) }));
+      });
+    }, { runner: { runtime: 'east-c', platforms: [] } }),
     own: source.mutations(StringType),
     plan: source.mutations(StringType),
   }),
@@ -240,9 +246,37 @@ describe('a mutation\'s launch in a runner container', () => {
     assert.equal(refusal.refusal, 'external');
   });
 
+  it('applies a load\'s changes to each collection over that collection alone, to the state the process writes', async () => {
+    const load = async (first: number, count: number, press: (i: number) => string): Promise<MutationResult[]> => {
+      heard = [];
+      refused = [];
+      const given = await datasetWrite(storage, repo,
+        new SortedMap(Array.from({ length: count }, (_, i) => [jobId(first + i), press(i)] as const), compareFor(StringType)), LoadType);
+      const states: string[] = [];
+      for (const [runner, workspace] of [[launcher(), 'contained'], [new LocalTaskRunner(repo), 'process']] as const) {
+        const outcome = await recordLoad(storage, runner, repo, workspace, 'shifts', 'erp', given, { actor: 'test' });
+        assert(outcome.kind === 'committed', outcome.kind === 'failed' ? outcome.stderr : outcome.kind);
+        states.push(outcome.stateHash);
+      }
+      assert.deepEqual(refused, [], 'no launch asked for anything past its closure');
+      assert.equal(states[0], states[1]);
+      const report = await verifyRecord(storage, repo, 'contained', 'shifts', { tier: 'equivalence' });
+      assert.deepEqual(report.issues.map((issue) => issue.message), []);
+      return heard.map(({ result }) => result);
+    };
+    // Most of the source is written anew, and a few rows of it by what they change: a launch a collection
+    assert.deepEqual(await load(0, 6_000, (i) => `P${i % 40}`), []);
+    const launches = await load(2_990, 20, () => 'P50');
+    assert.deepEqual(heard.map(({ spec }) => (spec.targets.kind === 'collection' ? spec.targets.target : spec.targets.kind)).sort(),
+      ['by_press', 'press_load', 'press_load', 'primary:erp']);
+    for (const { apply } of launches) assert(apply.kind === 'applied' && apply.written.kind === 'collection');
+  });
+
   it('carries what a delta is applied to whole, a collection of any name among them', () => {
-    const through = (targets: MutationTargets): MutationTargets =>
+    const through = (targets: LaunchTargets): LaunchTargets =>
       mutationTargetsFromWire((decodeRunnerEvent(JSON.parse(JSON.stringify(eventOf(targets)))) as RunnerMutationEvent).targets);
+    const one: LaunchTargets = { kind: 'collection', target: 'by_press', base: HASH, summary: true };
+    assert.deepEqual(through(one), one);
     const names = new Map([['primary', HASH], ['__proto__', 'b'.repeat(64)], ['', 'c'.repeat(64)], ['a "b"\n', 'd'.repeat(64)]]);
     assert.deepEqual(through({ kind: 'plain', targets: names }), { kind: 'plain', targets: names });
 
@@ -274,7 +308,10 @@ describe('a mutation\'s launch in a runner container', () => {
     assert.doesNotThrow(reads(composite));
     for (const [targets, problem] of [
       [undefined, /targets is not an object/],
-      [{ kind: 'other' }, /targets\.kind is "other", not plain or composite/],
+      [{ kind: 'other' }, /targets\.kind is "other", not plain, composite or collection/],
+      [{ kind: 'collection', target: '', base: HASH, summary: false }, /targets\.target is not a string/],
+      [{ kind: 'collection', target: 'primary', base: 'no hash', summary: false }, /targets\.base is not an object hash/],
+      [{ kind: 'collection', target: 'primary', base: HASH }, /targets\.summary is not a boolean/],
       [{ kind: 'plain', targets: { primary: HASH } }, /targets\.targets is not an array/],
       [{ kind: 'plain', targets: [['primary', HASH, HASH]] }, /targets\.targets\[0\] is not a name and a manifest/],
       [{ kind: 'plain', targets: [['primary', 'no hash']] }, /targets\.targets\[0\]\[1\] is not an object hash/],
@@ -293,7 +330,7 @@ describe('a mutation\'s launch in a runner container', () => {
   });
 });
 
-/** An event of a launch whose delta is applied to the targets given. */
-function eventOf(targets: MutationTargets): RunnerMutationEvent {
+/** An event of a launch whose output is applied to the targets given. */
+function eventOf(targets: LaunchTargets): RunnerMutationEvent {
   return { mode: 'mutation', launchId: uuidv7(), repo: 'repo', timeoutMs: 1_000, taskHash: HASH, inputHashes: [HASH], targets: mutationTargetsToWire(targets) };
 }

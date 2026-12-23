@@ -7,8 +7,9 @@
  * The pieces of a task whose work is split over its inputs.
  *
  * A stream task marks each input its work may be split over with
- * `e3.partition`, and the one that weighs the most in the store is the primary
- * — the first listed of those that weigh the same — so the pieces do not
+ * `e3.partition`. The pieces are cut over those its program goes over, and the
+ * one of them that weighs the most in the store is the primary — the first
+ * listed of those that weigh the same — so the pieces do not
  * depend on the order the inputs are listed in. A piece is a run of
  * whole segments of the primary, closed by a rule over the primary's manifest
  * ({@link pieceBoundaries}) that looks only at the segments around a boundary,
@@ -16,7 +17,10 @@
  * the end of the `by` group it falls in, so rows whose `by` fields are equal
  * stay in one piece: a group usually ends inside a segment, and the boundary
  * splits that segment there. Every other partitioned input is split at the
- * same keys, and the unmarked inputs reach every piece whole.
+ * same keys, and the unmarked inputs reach every piece whole. Where the rows of
+ * another input the program goes over crowd into one piece, past the most a
+ * piece holds, the piece is cut again where the same rule closes that input's
+ * own: a table's changes may all fall after its last key.
  *
  * Each piece of an input is stored through the door as the manifest the Writer
  * writes for its rows. Its whole segments are named as they stand, and a
@@ -242,6 +246,106 @@ function findSourceSeams(segments: DatasetSegments): readonly number[] {
   return seams;
 }
 
+/** Compares two keys' tuples ({@link Cut}). */
+type CompareTuples = (a: readonly unknown[], b: readonly unknown[]) => number;
+
+/** The key of an element of a Set or a Dict. */
+const keyOf = (type: EastTypeValue, element: unknown): unknown => (type.type === 'Dict' ? (element as [unknown, unknown])[0] : element);
+
+/**
+ * Where a piece closed before a segment ends, under a `by`
+ * ({@link pieceBoundaries}' `groupEnd`): past the group of the row before the
+ * segment. Equal fences settle a segment without a read, since every row
+ * between them is in their group.
+ *
+ * @param input - The input the pieces are cut over
+ * @param cut - How its keys are cut
+ * @param compare - Compares the keys' tuples
+ * @returns The rule
+ */
+function groupEndIn(input: DatasetSegments, cut: Cut, compare: CompareTuples): (seg: number) => Promise<SplitPoint | null> {
+  const { typeValue, segmentCount: count } = input;
+  return async (seg) => {
+    const at = cut.project(await input.fence(seg));
+    const group = compare(cut.project(await input.fence(seg - 1)), at) === 0 ? at : cut.project(await input.lastKey(seg - 1));
+    if (compare(group, at) !== 0) return { seg, offset: 0 };
+    let s = seg;
+    while (s + 1 < count && compare(cut.project(await input.fence(s + 1)), group) === 0) s++;
+    let offset = 0;
+    for await (const row of decodeBeast2ElementsFor(typeValue)([await input.segment(s)])) {
+      if (compare(cut.project(keyOf(typeValue, row)), group) !== 0) return { seg: s, offset };
+      offset++;
+    }
+    return s + 1 < count ? { seg: s + 1, offset: 0 } : null;
+  };
+}
+
+/** The tuple of the row a piece of an input starts at. */
+async function tupleAt(input: DatasetSegments, cut: Cut, { seg, offset }: SplitPoint): Promise<unknown[]> {
+  if (offset > 0) {
+    let row = 0;
+    for await (const element of decodeBeast2ElementsFor(input.typeValue)([await input.segment(seg)])) {
+      if (row++ === offset) return cut.project(keyOf(input.typeValue, element));
+    }
+  }
+  return cut.project(await input.fence(seg));
+}
+
+/**
+ * Where an input splits at the keys the pieces start at: at its first row whose
+ * tuple reaches each.
+ *
+ * @param input - The input
+ * @param cut - How its keys are cut
+ * @param compare - Compares the keys' tuples
+ * @param bounds - The tuple each piece after the first starts at, ascending
+ * @returns The first row of each piece, in order, from segment 0's
+ */
+async function startsAt(input: DatasetSegments, cut: Cut, compare: CompareTuples, bounds: readonly unknown[][]): Promise<SplitPoint[]> {
+  const { typeValue, segmentCount: count } = input;
+  const starts: SplitPoint[] = [{ seg: 0, offset: 0 }];
+  // The bounds ascend, so the search walks the input's fences once, and
+  // reads a segment only when a bound falls inside it.
+  let seg = 0;
+  for (const bound of bounds) {
+    if (count === 0) {
+      starts.push({ seg: 0, offset: 0 });
+      continue;
+    }
+    while (seg + 1 < count && compare(cut.project(await input.fence(seg + 1)), bound) < 0) seg++;
+    if (compare(cut.project(await input.fence(seg)), bound) >= 0) {
+      starts.push({ seg, offset: 0 });
+      continue;
+    }
+    let offset = 0;
+    let found = false;
+    for await (const row of decodeBeast2ElementsFor(typeValue)([await input.segment(seg)])) {
+      if (compare(cut.project(keyOf(typeValue, row)), bound) >= 0) {
+        found = true;
+        break;
+      }
+      offset++;
+    }
+    if (found) {
+      starts.push({ seg, offset });
+    } else {
+      starts.push({ seg: seg + 1, offset: 0 });
+      if (seg + 1 < count) seg++;
+    }
+  }
+  return starts;
+}
+
+/** The stored bytes of the segments that rows `[from, to)` of an input lie in. */
+function bytesBetween({ manifest: { entries } }: DatasetSegments, from: SplitPoint, to: SplitPoint): number {
+  let bytes = 0;
+  for (let seg = from.seg; seg < (to.offset > 0 ? to.seg + 1 : to.seg); seg++) bytes += Number(entries[seg]!.bytes);
+  return bytes;
+}
+
+/** Whether a row of an input comes before another. */
+const before = (a: SplitPoint, b: SplitPoint): boolean => a.seg < b.seg || (a.seg === b.seg && a.offset < b.offset);
+
 /** The pieces of a task, and the input they were cut over. */
 export interface PiecePlan {
   /** Each piece's input hashes, in piece order: an unmarked input as it is,
@@ -249,7 +353,7 @@ export interface PiecePlan {
    *  task's input hashes themselves. */
   readonly pieces: string[][];
   /** The input the pieces were cut over, by its position in the task's
-   *  inputs: the partitioned input that weighs the most. */
+   *  inputs: of those they are cut over, the one that weighs the most. */
   readonly primary: number;
   /** What the primary weighs in the store, in bytes: its segments and its
    *  manifest. */
@@ -268,16 +372,20 @@ export interface PiecePlan {
  * each piece's inputs.
  *
  * @remarks
- * The primary is the partitioned input that weighs the most in the store, the
- * first listed of those that weigh the same, and every other partitioned input
- * is cut at the keys its pieces start at. So the pieces do not depend on the
- * order the inputs are listed in, and a small input listed first no longer
- * carries a large one whole into its few pieces. The primary's pieces are runs
- * of the segments its manifest names, at the sizes its weight gives
- * ({@link pieceSizes}) unless the caller fixes them. Nothing is decoded but a
- * segment where a `by` group or another input's split has to be found, and
- * each partitioned input's manifest, once, whatever the number of pieces: each
- * piece is stored from the manifest already decoded.
+ * The primary is, of the inputs the pieces are cut over (`options.over`), the
+ * one that weighs the most in the store, the first listed of those that weigh
+ * the same, and every partitioned input is cut at the keys the pieces start
+ * at. So the pieces do not depend on the order the inputs are listed in, and a
+ * small input listed first does not carry a large one whole into its few
+ * pieces. The primary's pieces are runs of the segments its manifest names, at
+ * the sizes its weight gives ({@link pieceSizes}) unless the caller fixes
+ * them. A piece that holds more than the most of another input they are cut
+ * over is cut again where that input's own pieces start, by the same rule at
+ * the same sizes: a piece holds more than the most of none of them, but for
+ * the rows of one `by` group. Nothing is decoded but a segment where a `by`
+ * group or another input's split has to be found, and each partitioned input's
+ * manifest, once, whatever the number of pieces: each piece is stored from the
+ * manifest already decoded.
  *
  * Planning checks its signal between pieces: once it has aborted, no further
  * piece is stored, and the plan throws.
@@ -288,7 +396,9 @@ export interface PiecePlan {
  * @param inputHashes - The input hashes, in the same order
  * @param sizes - The piece sizes, or the rule that gives them from the
  *   primary's stored bytes ({@link pieceSizes} by default)
- * @param options - `signal`, which stops the planning between pieces
+ * @param options - `signal`, which stops the planning between pieces; and
+ *   `over`, the partitioned inputs the pieces are cut over, by position, every
+ *   one when absent: those the task's program goes over (`planTaskPieces`)
  * @returns The pieces, the input they were cut over, and the sizes they were
  *   cut at
  * @throws {Error} When no input is partitioned, a partitioned input is not a
@@ -302,7 +412,7 @@ export async function planPieces(
   inputs: readonly TaskInput[],
   inputHashes: readonly string[],
   sizes: PieceSizes | ((bytes: number) => PieceSizes) = pieceSizes,
-  options: { readonly signal?: AbortSignal } = {},
+  options: { readonly signal?: AbortSignal; readonly over?: ReadonlySet<number> } = {},
 ): Promise<PiecePlan> {
   if (inputs.length !== inputHashes.length) {
     throw new Error(`the task reads ${inputs.length} inputs, and ${inputHashes.length} were given`);
@@ -334,114 +444,94 @@ export async function planPieces(
     }
     return { index, by, caseName, input: open.value.segs, seams: open.value.seams };
   });
-  const first = partitioned.reduce((heaviest, next) => (next.input.bytes > heaviest.input.bytes ? next : heaviest));
+  const cutOver = partitioned.filter(({ index }) => options.over === undefined || options.over.has(index));
+  if (cutOver.length === 0) throw new Error('no partitioned input is one the pieces are cut over');
+  const first = cutOver.reduce((heaviest, next) => (next.input.bytes > heaviest.input.bytes ? next : heaviest));
   const segments = first.input;
   const cutAt = typeof sizes === 'function' ? sizes(segments.bytes) : sizes;
   const plan = (pieces: string[][]): PiecePlan => ({
     pieces, primary: first.index, primaryBytes: segments.bytes, sizes: cutAt,
     opened: new Map(partitioned.map(({ index, input }) => [index, input])),
   });
-  const typeValue = segments.typeValue;
-  const primary = segments.hash;
-  const count = segments.segmentCount;
-  const keyType = segmentKeyTypeOf(typeValue);
+  const keyType = segmentKeyTypeOf(segments.typeValue);
   if (keyType === null && (first.by.length > 0 || first.caseName !== null || marked.length > 1)) {
     throw new Error(`partitioned input ${first.index + 1} is an Array, cut by position: it has no key for \`by\` to name or for other inputs to be cut at`);
   }
-  const cut = keyType === null ? null : cutOf(keyType, first.by, `partitioned input ${first.index + 1}`, first.caseName);
-  const compares = cut?.types.map((type) => compareFor(type) as (a: unknown, b: unknown) => number) ?? [];
-  const compare = (a: unknown[], b: unknown[]): number => {
-    for (let i = 0; i < compares.length; i++) {
-      const c = compares[i]!(a[i], b[i]);
-      if (c !== 0) return c;
-    }
-    return 0;
-  };
 
-  // Where a piece closed before segment `seg` ends, under a `by`: past the
-  // group of the row before `seg`. Equal fences settle a segment without a
-  // read, since every row between them is in their group.
-  const groupEnd = cut === null || first.by.length === 0 ? undefined : async (seg: number): Promise<SplitPoint | null> => {
-    const at = cut.project(await segments.fence(seg));
-    const group = compare(cut.project(await segments.fence(seg - 1)), at) === 0 ? at : cut.project(await segments.lastKey(seg - 1));
-    if (compare(group, at) !== 0) return { seg, offset: 0 };
-    let s = seg;
-    while (s + 1 < count && compare(cut.project(await segments.fence(s + 1)), group) === 0) s++;
-    let offset = 0;
-    for await (const row of decodeBeast2ElementsFor(typeValue)([await segments.segment(s)])) {
-      if (compare(cut.project(typeValue.type === 'Dict' ? (row as [unknown, unknown])[0] : row), group) !== 0) return { seg: s, offset };
-      offset++;
-    }
-    return s + 1 < count ? { seg: s + 1, offset: 0 } : null;
-  };
-  const starts = await pieceBoundaries(segments.manifest.entries, cutAt, groupEnd);
-  if (starts.length === 1) return plan([[...inputHashes]]);
-  const end: SplitPoint = { seg: count, offset: 0 };
-
-  // Every other partitioned input splits where the primary's pieces start: at
-  // its first row whose tuple reaches that of the piece's first row.
-  const others: { index: number; input: DatasetSegments; seams: readonly number[]; starts: SplitPoint[] }[] = [];
-  if (marked.length > 1) {
-    const bounds: unknown[][] = [];
-    for (const start of starts.slice(1)) {
-      options.signal?.throwIfAborted();
-      let key: unknown = await segments.fence(start.seg);
-      if (start.offset > 0) {
-        let row = 0;
-        for await (const element of decodeBeast2ElementsFor(typeValue)([await segments.segment(start.seg)])) {
-          if (row++ === start.offset) {
-            key = typeValue.type === 'Dict' ? (element as [unknown, unknown])[0] : element;
-            break;
-          }
-        }
+  // Where each input starts the pieces, at the same keys.
+  let starts: readonly SplitPoint[][];
+  if (keyType === null) {
+    // One Array, cut by position
+    const own = await pieceBoundaries(segments.manifest.entries, cutAt);
+    if (own.length === 1) return plan([[...inputHashes]]);
+    starts = [own];
+  } else {
+    const cut = cutOf(keyType, first.by, `partitioned input ${first.index + 1}`, first.caseName);
+    const compares = cut.types.map((type) => compareFor(type) as (a: unknown, b: unknown) => number);
+    const compare: CompareTuples = (a, b) => {
+      for (let i = 0; i < compares.length; i++) {
+        const c = compares[i]!(a[i], b[i]);
+        if (c !== 0) return c;
       }
-      bounds.push(cut!.project(key));
-    }
-    for (const { index, by, caseName, input, seams } of partitioned) {
-      if (index === first.index) continue;
+      return 0;
+    };
+    /** How a partitioned input is cut, which is as the primary is. */
+    const cutFor = ({ index, by, caseName, input }: typeof first): Cut => {
+      if (index === first.index) return cut;
       const inputKey = segmentKeyTypeOf(input.typeValue);
       if (inputKey === null) {
         throw new Error(`partitioned input ${index + 1} is an Array, cut by position, and inputs partitioned together are cut at the same keys`);
       }
       const inputCut = cutOf(inputKey, by, `partitioned input ${index + 1}`, caseName);
-      if (inputCut.types.length !== cut!.types.length || inputCut.types.some((type, i) => !isTypeValueEqual(type, cut!.types[i]!))) {
+      if (inputCut.types.length !== cut.types.length || inputCut.types.some((type, i) => !isTypeValueEqual(type, cut.types[i]!))) {
         throw new Error(
           `partitioned input ${index + 1} is cut by (${inputCut.types.map((type) => printType(fromEastTypeValue(type))).join(', ')}) and partitioned input ${first.index + 1} by ` +
-          `(${cut!.types.map((type) => printType(fromEastTypeValue(type))).join(', ')}): inputs partitioned together are cut by fields of the same types`
+          `(${cut.types.map((type) => printType(fromEastTypeValue(type))).join(', ')}): inputs partitioned together are cut by fields of the same types`
         );
       }
-      const inputCount = input.segmentCount;
-      const inputStarts: SplitPoint[] = [{ seg: 0, offset: 0 }];
-      // The bounds ascend, so the search walks the input's fences once, and
-      // reads a segment only when a bound falls inside it.
-      let seg = 0;
-      for (const bound of bounds) {
-        if (inputCount === 0) {
-          inputStarts.push({ seg: 0, offset: 0 });
-          continue;
-        }
-        while (seg + 1 < inputCount && compare(inputCut.project(await input.fence(seg + 1)), bound) < 0) seg++;
-        if (compare(inputCut.project(await input.fence(seg)), bound) >= 0) {
-          inputStarts.push({ seg, offset: 0 });
-          continue;
-        }
-        let offset = 0;
-        let found = false;
-        for await (const row of decodeBeast2ElementsFor(input.typeValue)([await input.segment(seg)])) {
-          if (compare(inputCut.project(input.typeValue.type === 'Dict' ? (row as [unknown, unknown])[0] : row), bound) >= 0) {
-            found = true;
-            break;
-          }
-          offset++;
-        }
-        if (found) {
-          inputStarts.push({ seg, offset });
-        } else {
-          inputStarts.push({ seg: seg + 1, offset: 0 });
-          if (seg + 1 < inputCount) seg++;
-        }
+      return inputCut;
+    };
+
+    /** Where the rule starts an input's own pieces. */
+    const piecesOf = ({ by, input }: typeof first, of: Cut): Promise<SplitPoint[]> =>
+      pieceBoundaries(input.manifest.entries, cutAt, by.length === 0 ? undefined : groupEndIn(input, of, compare));
+
+    const own = await piecesOf(first, cut);
+    // The others whose rows may crowd a piece: they hold more than one does.
+    const crowding = cutOver.filter(({ index, input }) =>
+      index !== first.index && bytesBetween(input, { seg: 0, offset: 0 }, { seg: input.segmentCount, offset: 0 }) > cutAt.max);
+    if (own.length === 1 && crowding.length === 0) return plan([[...inputHashes]]);
+    if (marked.length === 1) {
+      starts = [own];
+    } else {
+      let bounds: unknown[][] = [];
+      for (const start of own.slice(1)) {
+        options.signal?.throwIfAborted();
+        bounds.push(await tupleAt(segments, cut, start));
       }
-      others.push({ index, input, seams, starts: inputStarts });
+      for (const each of crowding) {
+        options.signal?.throwIfAborted();
+        const { input } = each;
+        const eachCut = cutFor(each);
+        const at = await startsAt(input, eachCut, compare, bounds);
+        const crowded = at.flatMap((from, p) => {
+          const to = at[p + 1] ?? { seg: input.segmentCount, offset: 0 };
+          return bytesBetween(input, from, to) > cutAt.max ? [{ from, to }] : [];
+        });
+        if (crowded.length === 0) continue;
+        const added: unknown[][] = [];
+        for (const start of await piecesOf(each, eachCut)) {
+          if (crowded.some(({ from, to }) => before(from, start) && before(start, to))) added.push(await tupleAt(input, eachCut, start));
+        }
+        bounds = [...bounds, ...added].sort(compare);
+      }
+      if (bounds.length === 0) return plan([[...inputHashes]]);
+      const found: SplitPoint[][] = [];
+      for (const each of partitioned) {
+        // The primary starts its pieces where it closed them, unless another cut them again
+        found.push(each.index === first.index && bounds.length === own.length - 1 ? own : await startsAt(each.input, cutFor(each), compare, bounds));
+      }
+      starts = found;
     }
   }
 
@@ -459,7 +549,8 @@ export async function planPieces(
    *  either end splits. When `seams` is non-empty (spliced composite primary),
    *  stored spans are broken at each source-tag seam with `omitEndNextFence`
    *  so the recutter produces canonical deterministic piece manifests. */
-  const sources = (input: DatasetSegments, hash: string, from: SplitPoint, to: SplitPoint, seams: readonly number[]): CollectionSource[] => {
+  const sources = (input: DatasetSegments, from: SplitPoint, to: SplitPoint, seams: readonly number[]): CollectionSource[] => {
+    const { hash } = input;
     const list: CollectionSource[] = [];
     if (from.seg === to.seg) {
       if (from.offset < to.offset) list.push({ elements: rows(input, from.seg, from.offset, to.offset) });
@@ -496,13 +587,12 @@ export async function planPieces(
   };
 
   const pieces: string[][] = [];
-  for (let p = 0; p < starts.length; p++) {
+  for (let p = 0; p < starts[0]!.length; p++) {
     options.signal?.throwIfAborted();
     const piece = [...inputHashes];
-    piece[first.index] = await storeCollection(storage, repo, typeValue, sources(segments, primary, starts[p]!, starts[p + 1] ?? end, first.seams));
-    for (const other of others) {
-      const to = other.starts[p + 1] ?? { seg: other.input.segmentCount, offset: 0 };
-      piece[other.index] = await storeCollection(storage, repo, other.input.typeValue, sources(other.input, other.input.hash, other.starts[p]!, to, other.seams));
+    for (const [i, { index, input, seams }] of partitioned.entries()) {
+      const to = starts[i]![p + 1] ?? { seg: input.segmentCount, offset: 0 };
+      piece[index] = await storeCollection(storage, repo, input.typeValue, sources(input, starts[i]![p]!, to, seams));
     }
     pieces.push(piece);
   }

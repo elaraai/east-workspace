@@ -1550,8 +1550,9 @@ export const SplitCallArgType = VariantType({
  * `bodyIr` is the program each piece runs, which emits into its trailing
  * parameter. At least one argument is partitioned, as a task input's
  * `e3.partition` is: the pieces are cut over the partitioned argument that
- * weighs the most, the others partitioned are cut at the same keys, and one
- * not partitioned reaches every piece whole. `output` is how the pieces'
+ * weighs the most, of those the program goes over, the others partitioned are
+ * cut at the same keys, and one not partitioned reaches every piece whole.
+ * `output` is how the pieces'
  * outputs combine, as a task's output kinds do, with its programs and its zero
  * inline. `then`, when given, runs once over the assembled output and then the
  * arguments not partitioned, in their order, and its value is the call's. The

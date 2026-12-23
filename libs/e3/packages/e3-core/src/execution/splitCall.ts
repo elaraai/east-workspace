@@ -49,12 +49,12 @@ import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { workspaceGetDatasetHash } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceGetPackage } from '../workspaces.js';
+import { planTaskPieces } from './engine.js';
 import type { TaskResult, TaskRunner } from './interfaces.js';
 import {
   invalidExecuteResult, programArity, programPlatformUse, resolveJobLimits, runnerPlatformUse,
   type ExecuteCeilings, type OneShotGrant, type ResolvedLimits,
 } from './oneShot.js';
-import { pieceSizes, planPieces } from './pieces.js';
 import { FIRST_CALL_WIDTH, runFirstPieces } from './splitFirst.js';
 
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
@@ -408,8 +408,8 @@ export async function splitCallReference(storage: StorageBackend, repo: string, 
  * What a launched split call's pieces are, with no unit run: an explain's job.
  *
  * @remarks
- * The pieces are planned as the call's run plans them (`planPieces`), so the
- * count is the run's. Nothing of the plan is kept for a run: a launch that
+ * The pieces are planned as the call's run plans them (`planTaskPieces`), so
+ * the count is the run's. Nothing of the plan is kept for a run: a launch that
  * follows plans the pieces again, which costs a read of each partitioned
  * argument's manifest, and finds the objects the explain stored. Planning
  * stores every piece's manifest, and re-cuts the segment at each boundary a
@@ -435,7 +435,7 @@ export async function splitCallExplain(
   options: { readonly signal?: AbortSignal; readonly tasksLock?: LockHandle } = {},
 ): Promise<SplitCallPlan> {
   const task = decodeTaskObject(await storage.objects.read(repo, call.task));
-  const plan = await withRunningWork(storage, repo, () => planPieces(storage, repo, task.inputs, [...call.inputs], pieceSizes, options), options.tasksLock);
+  const plan = await withRunningWork(storage, repo, () => planTaskPieces(storage, repo, task, call.inputs, options), options.tasksLock);
   return { pieces: BigInt(plan.pieces.length), over: BigInt(plan.primary), bytes: BigInt(plan.primaryBytes) };
 }
 

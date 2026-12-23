@@ -42,7 +42,7 @@ import { isObjectHash } from './objects.js';
 import { withRepositoryHeld } from './running-work.js';
 import { uuidv7, uuidv7Timestamp } from './uuid.js';
 
-export { gcObjectReaders, markReachable, touchReachable, type GcChildKind, type MarkReachableOptions } from './gc-graph.js';
+export { gcObjectReaders, markReachable, touchReachable, type GcChildKind, type MarkReachableOptions, type TouchReachableOptions } from './gc-graph.js';
 
 /**
  * Options for garbage collection

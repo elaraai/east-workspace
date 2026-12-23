@@ -72,35 +72,13 @@ function cutFn(keyType: EastType, by: readonly string[], cutType: EastType): Fun
   });
 }
 
-/**
- * `(rows) → their ends`, the rows read a segment at a time: a pass over the
- * keys is the one way to the last of them.
- */
+/** `(rows) → their ends`, found at the collection's two ends: of rows a runner opened lazily, one segment is decoded at most. */
 function endsFn(rowsType: PartitionedLoad['deliveryType'], cut: FunctionExpr<[EastType], EastType>, endsType: EndsType): FunctionExpr<[EastType], EndsType> {
-  const keyType = OptionType(rowsType.key);
   const { first: endType } = endsType.fields;
-  const cutEnds = East.function([keyType, keyType], endsType, ($, first, last) => {
-    const cutOf = $.const(cut);
-    const end = $.const(East.function([keyType], endType, (_$, key) => key.match({ none: () => none, some: (_$, key) => some(cutOf(key)) })));
-    return { first: end(first), last: end(last) };
-  });
-  if (rowsType.type === 'Set') {
-    return East.function([rowsType], endsType, ($, keys) => {
-      const first = $.let(none, keyType);
-      const last = $.let(none, keyType);
-      $.for(keys, ($, key, label) => { $.assign(first, some(key)); $.break(label); });
-      $.for(keys, ($, key) => { $.assign(last, some(key)); });
-      const endsOf = $.const(cutEnds);
-      return endsOf(first, last);
-    });
-  }
   return East.function([rowsType], endsType, ($, rows) => {
-    const first = $.let(none, keyType);
-    const last = $.let(none, keyType);
-    $.for(rows, ($, _row, key, label) => { $.assign(first, some(key)); $.break(label); });
-    $.for(rows, ($, _row, key) => { $.assign(last, some(key)); });
-    const endsOf = $.const(cutEnds);
-    return endsOf(first, last);
+    const cutOf = $.const(cut);
+    const end = $.const(East.function([OptionType(rowsType.key)], endType, (_$, key) => key.match({ none: () => none, some: (_$, key) => some(cutOf(key)) })));
+    return { first: end(rows.minKey()), last: end(rows.maxKey()) };
   });
 }
 

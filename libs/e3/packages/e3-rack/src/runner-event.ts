@@ -15,7 +15,8 @@
  * - `unit`: `taskExecuteUnit`, a piece or a merge of a split task, which its
  *   caller planned;
  * - `mutation`: `taskExecute` through `launchMutation`, a record's program
- *   and, in the same launch, the delta it emits applied to the record (#1990);
+ *   and, in the same launch, what it emits applied: a mutation's delta to the
+ *   record (#1990), or a load's changes to one of its collections;
  * - `run-detached`: `runDetached`, a function or one-shot call;
  * - `intake`: `runIntake`, a delivery the store holds, or a run of its
  *   segments.
@@ -35,10 +36,10 @@ import {
   type DetachedSpec,
   type IntakeResult,
   type IntakeSpec,
+  type LaunchTargets,
+  type LaunchWritten,
   type MutationApply,
   type MutationResult,
-  type MutationTargets,
-  type MutationWritten,
   type SplitUnit,
   type TaskResult,
 } from '@elaraai/e3-core';
@@ -71,8 +72,9 @@ export interface SplitUnitWire {
 export type NamedManifestWire = readonly [name: string, hash: string];
 
 /**
- * What a mutation's delta is applied to (e3-core's `MutationTargets`): the
- * manifest each collection of the record holds.
+ * What a launch's program's output is applied to (e3-core's `LaunchTargets`):
+ * the manifest each collection of the record holds, or the one collection it
+ * changes.
  */
 export type MutationTargetsWire =
   /** A plain record's: `primary`, and each index */
@@ -90,7 +92,10 @@ export type MutationTargetsWire =
       readonly merged: string | null;
     }[];
     readonly allowed: readonly string[];
-  };
+  }
+  /** One collection's own, whose operations the program emits: its name, as a
+   *  refusal says it, its manifest, and whether it is a summary's totals */
+  | { readonly kind: 'collection'; readonly target: string; readonly base: string; readonly summary: boolean };
 
 /**
  * A detached call (e3-core's `DetachedSpec`). The program and each value
@@ -181,7 +186,7 @@ export interface RunnerUnitEvent extends RunnerEventBase, RunnerExecutionFields 
 }
 
 /**
- * A record's program, and the delta it emits applied to the record in the same
+ * A record's program, and what it emits applied to the record in the same
  * launch: e3-core's `taskExecute`, through `launchMutation`. Its launcher
  * answers `TaskRunner.executeMutation` with what the container answers.
  *
@@ -259,15 +264,16 @@ export type RunnerIntakeResponse =
     readonly delivery: string;
   };
 
-/** The manifests a mutation's delta left (e3-core's `MutationWritten`), for the
- *  collections it changed. */
+/** The manifests a launch left (e3-core's `LaunchWritten`), for the collections
+ *  it changed. */
 export type MutationWrittenWire =
   | { readonly kind: 'plain'; readonly targets: readonly NamedManifestWire[] }
   | {
     readonly kind: 'composite';
     readonly sources: readonly NamedManifestWire[];
     readonly indexes: readonly { readonly name: string; readonly sources: readonly NamedManifestWire[]; readonly merged?: string }[];
-  };
+  }
+  | { readonly kind: 'collection'; readonly manifest: string };
 
 /**
  * A mutation's launch's answer (e3-core's `MutationResult`): its program's
@@ -326,40 +332,91 @@ export function splitUnitFromWire(wire: SplitUnitWire): SplitUnit {
 }
 
 /**
- * What a mutation's delta is applied to, as the wire carries it.
+ * What a launch's program's output is applied to, as the wire carries it.
  *
  * @param targets - What it is applied to
  * @returns Its wire form
  */
-export function mutationTargetsToWire(targets: MutationTargets): MutationTargetsWire {
-  if (targets.kind === 'plain') return { kind: 'plain', targets: [...targets.targets] };
-  const { state, allowed } = targets;
-  return {
-    kind: 'composite',
-    sources: [...state.sources],
-    indexes: [...state.indexes].map(([name, { index, sources, merged }]) =>
-      ({ name, index, sources: [...sources], merged: merged.type === 'some' ? merged.value : null })),
-    allowed: [...allowed],
-  };
+export function mutationTargetsToWire(targets: LaunchTargets): MutationTargetsWire {
+  switch (targets.kind) {
+    case 'plain':
+      return { kind: 'plain', targets: [...targets.targets] };
+    case 'composite': {
+      const { state, allowed } = targets;
+      return {
+        kind: 'composite',
+        sources: [...state.sources],
+        indexes: [...state.indexes].map(([name, { index, sources, merged }]) =>
+          ({ name, index, sources: [...sources], merged: merged.type === 'some' ? merged.value : null })),
+        allowed: [...allowed],
+      };
+    }
+    case 'collection': {
+      const { target, base, summary } = targets;
+      return { kind: 'collection', target, base, summary };
+    }
+  }
 }
 
 /**
- * What a mutation's delta is applied to, from the wire.
+ * What a launch's program's output is applied to, from the wire.
  *
  * @param wire - Its wire form
  * @returns What it is applied to
  */
-export function mutationTargetsFromWire(wire: MutationTargetsWire): MutationTargets {
-  if (wire.kind === 'plain') return { kind: 'plain', targets: new Map(wire.targets) };
-  return {
-    kind: 'composite',
-    state: {
-      sources: new Map(wire.sources),
-      indexes: new Map(wire.indexes.map(({ name, index, sources, merged }) =>
-        [name, { index, sources: new Map(sources), merged: merged === null ? none : some(merged) }])),
-    },
-    allowed: new Set(wire.allowed),
-  };
+export function mutationTargetsFromWire(wire: MutationTargetsWire): LaunchTargets {
+  switch (wire.kind) {
+    case 'plain':
+      return { kind: 'plain', targets: new Map(wire.targets) };
+    case 'composite':
+      return {
+        kind: 'composite',
+        state: {
+          sources: new Map(wire.sources),
+          indexes: new Map(wire.indexes.map(({ name, index, sources, merged }) =>
+            [name, { index, sources: new Map(sources), merged: merged === null ? none : some(merged) }])),
+        },
+        allowed: new Set(wire.allowed),
+      };
+    case 'collection': {
+      const { target, base, summary } = wire;
+      return { kind: 'collection', target, base, summary };
+    }
+  }
+}
+
+/** What a launch left, as the wire carries it. */
+function launchWrittenToWire(written: LaunchWritten): MutationWrittenWire {
+  switch (written.kind) {
+    case 'plain':
+      return { kind: 'plain', targets: [...written.targets] };
+    case 'composite':
+      return {
+        kind: 'composite',
+        sources: [...written.result.sources],
+        indexes: [...written.result.indexes].map(([name, { sources, merged }]) => ({ name, sources: [...sources], ...(merged !== undefined && { merged }) })),
+      };
+    case 'collection':
+      return { kind: 'collection', manifest: written.manifest };
+  }
+}
+
+/** What a launch left, from the wire. */
+function launchWrittenFromWire(wire: MutationWrittenWire): LaunchWritten {
+  switch (wire.kind) {
+    case 'plain':
+      return { kind: 'plain', targets: new Map(wire.targets) };
+    case 'composite':
+      return {
+        kind: 'composite',
+        result: {
+          sources: new Map(wire.sources),
+          indexes: new Map(wire.indexes.map(({ name, sources, merged }) => [name, { sources: new Map(sources), ...(merged !== undefined && { merged }) }])),
+        },
+      };
+    case 'collection':
+      return { kind: 'collection', manifest: wire.manifest };
+  }
 }
 
 /**
@@ -370,18 +427,7 @@ export function mutationTargetsFromWire(wire: MutationTargetsWire): MutationTarg
  */
 export function mutationResultToWire({ execution, apply }: MutationResult): RunnerMutationResponse {
   if (apply.kind !== 'applied') return { execution, apply };
-  const { written } = apply;
-  return {
-    execution,
-    apply: {
-      kind: 'applied',
-      written: written.kind === 'plain' ? { kind: 'plain', targets: [...written.targets] } : {
-        kind: 'composite',
-        sources: [...written.result.sources],
-        indexes: [...written.result.indexes].map(([name, { sources, merged }]) => ({ name, sources: [...sources], ...(merged !== undefined && { merged }) })),
-      },
-    },
-  };
+  return { execution, apply: { kind: 'applied', written: launchWrittenToWire(apply.written) } };
 }
 
 /**
@@ -392,15 +438,7 @@ export function mutationResultToWire({ execution, apply }: MutationResult): Runn
  */
 export function mutationResultFromWire({ execution, apply }: RunnerMutationResponse): MutationResult {
   if (apply.kind !== 'applied') return { execution, apply };
-  const { written: wire } = apply;
-  const written: MutationWritten = wire.kind === 'plain' ? { kind: 'plain', targets: new Map(wire.targets) } : {
-    kind: 'composite',
-    result: {
-      sources: new Map(wire.sources),
-      indexes: new Map(wire.indexes.map(({ name, sources, merged }) => [name, { sources: new Map(sources), ...(merged !== undefined && { merged }) }])),
-    },
-  };
-  return { execution, apply: { kind: 'applied', written } };
+  return { execution, apply: { kind: 'applied', written: launchWrittenFromWire(apply.written) } };
 }
 
 /**
@@ -626,8 +664,15 @@ function mutationTargetsWire(value: unknown): MutationTargetsWire {
         }),
         allowed: list(targets.allowed, 'targets.allowed').map((source, i) => text(source, `targets.allowed[${i}]`, true)),
       };
+    case 'collection':
+      return {
+        kind: 'collection',
+        target: text(targets.target, 'targets.target'),
+        base: objectHash(targets.base, 'targets.base'),
+        summary: flag(targets.summary, 'targets.summary'),
+      };
     default:
-      throw new RunnerEventError(`targets.kind is ${JSON.stringify(targets.kind)}, not plain or composite`);
+      throw new RunnerEventError(`targets.kind is ${JSON.stringify(targets.kind)}, not plain, composite or collection`);
   }
 }
 

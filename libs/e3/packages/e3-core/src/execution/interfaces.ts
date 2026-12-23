@@ -339,17 +339,47 @@ export type MutationTargets =
   /** A composite record's: its state, and the sources the write may change. */
   | { readonly kind: 'composite'; readonly state: CompositeDeltaState; readonly allowed: ReadonlySet<string> };
 
+/**
+ * One collection of a record alone, whose program emits its operations rather
+ * than a delta of the record's: the Dict a `patch` job takes, so nothing is
+ * routed between the launch's two units, and nothing outside its runner reads
+ * a change.
+ */
+export interface CollectionTarget {
+  readonly kind: 'collection';
+  /** The collection, as a refusal names it. */
+  readonly target: string;
+  /** The manifest it holds. */
+  readonly base: string;
+  /** Whether it is a summary's, whose operations are what each adds to a
+   *  total. */
+  readonly summary: boolean;
+}
+
+/** What a launch applies its program's output to ({@link MutationSpec}). */
+export type LaunchTargets = MutationTargets | CollectionTarget;
+
 /** The manifests a mutation's delta left, for the collections it changed. */
 export type MutationWritten =
   | { readonly kind: 'plain'; readonly targets: Map<string, string> }
   | { readonly kind: 'composite'; readonly result: CompositeDeltaResult };
+
+/** The manifest a {@link CollectionTarget}'s operations left: the one it held,
+ *  where its program emitted none. */
+export interface CollectionWritten {
+  readonly kind: 'collection';
+  readonly manifest: string;
+}
+
+/** What a launch left of what it was given ({@link LaunchTargets}). */
+export type LaunchWritten = MutationWritten | CollectionWritten;
 
 /**
  * How a launch applied the delta its program emitted.
  */
 export type MutationApply =
   /** Every collection the delta names is stored as it leaves it. */
-  | { readonly kind: 'applied'; readonly written: MutationWritten }
+  | { readonly kind: 'applied'; readonly written: LaunchWritten }
   /** The delta is refused, and nothing of it is applied. `external`: it writes
    *  a source no mutation may, and is never retried. `conflict`: the write is
    *  stale, and may be made again over the record as it now stands.
@@ -366,12 +396,13 @@ export type MutationApply =
  * (see {@link TaskRunner.executeMutation}).
  */
 export interface MutationSpec {
-  /** Hash of the program's TaskObject, whose output is the delta. */
+  /** Hash of the program's TaskObject, whose output is the delta, or one
+   *  collection's operations. */
   readonly taskHash: string;
   /** Hashes of the program's inputs. */
   readonly inputHashes: string[];
   /** What the delta is applied to. */
-  readonly targets: MutationTargets;
+  readonly targets: LaunchTargets;
 }
 
 /** What {@link TaskRunner.executeMutation} answers. */

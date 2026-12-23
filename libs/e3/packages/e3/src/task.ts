@@ -377,9 +377,12 @@ export function customTask<Name extends string, Inputs extends Array<DatasetDef>
  * `['account', 'at.day']`, whose last entry reads the first field of `at`. Two
  * or more partitioned inputs are cut at the same keys, so they must be Sets or
  * Dicts whose keys, or whose `by` fields, have the same types. Their pieces are
- * cut over the one that weighs the most in the store, whatever the order they
- * are listed in, and the task's log names it. {@link streamTask} checks all of
- * this against the dataset, naming the task.
+ * cut over those the body goes over, by the one of them that weighs the most in
+ * the store, whatever the order they are listed in, and the task's log names
+ * it: one the body only looks keys up in, or asks its size, its first or its
+ * last key, makes no pieces of its own, so a few rows joined to a large dataset
+ * by key are one piece. {@link streamTask} checks the inputs' keys and `by`
+ * against the datasets, naming the task.
  *
  * @typeParam T - The dataset's East type
  * @param dataset - The dataset

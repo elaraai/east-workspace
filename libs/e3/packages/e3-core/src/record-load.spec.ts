@@ -4,12 +4,15 @@
  */
 
 /**
- * Tests for the 3-stage composite record external load engine (`record-load.ts`):
+ * Tests for the composite record external load engine (`record-load.ts`):
  * - `encodeFeedSlot` / `decodeFeedSlot` canonical round-trip (special chars, keypaths, empty)
- * - `source.loadDiff` (`replace`) small-delivery `deltaIr` fast path (inserts, updates, deletes,
- *   entry & summary indexes, Tier 3 `verifyRecord` equivalence)
- * - `source.load` (`patch`) small-delivery `deltaIr` fast path (incremental upsert/delete via `current`)
- * - Bounded-RAM 3-stage pipeline (`partition: { by: [] }` with `cut_case` on `patch` & `none` on `replace`)
+ * - `source.loadDiff` (`replace`) and `source.load` (`patch`) by their changes (inserts, updates,
+ *   deletes, `current`, entry & summary indexes, Tier 3 `verifyRecord` equivalence), however many
+ *   changes a small delivery makes
+ * - A `source.load` of a few rows of a large source: its program and a launch a collection, no index
+ *   built, no row read in this process, `partition` or not (in pieces: `record-load-pieces.spec.ts`)
+ * - What a load re-references: what it adds to the record, and no more
+ * - The 3-stage pipeline (`partition: { by: [] }`, `none` on `replace`'s old rows)
  * - Content-identical no-op load (zero new commit, `$load.<src>*` & `$pending` updated)
  * - `recordAdvanceLoadFeed` lightweight slot bump without double-applying `patch`
  * - Concurrent `own` mutation + `erp` load CAS reconciliation (entry + summary `merged` + Tier 3 verify)
@@ -39,6 +42,7 @@ import {
   type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
+import { DatasetSegments } from './dataset-open.js';
 import { LocalStorage } from './storage/local/index.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
@@ -59,6 +63,7 @@ import {
 } from './record-load-slots.js';
 import { executionFindCurrent } from './executions.js';
 import { repoGc } from './gc.js';
+import { gcObjectReaders, markReachable } from './gc-graph.js';
 import { InProcessRecordLoadDispatch } from './transfer/in-process-loads.js';
 import { uuidv7 } from './uuid.js';
 import { verifyRecord } from './record-verify.js';
@@ -88,7 +93,7 @@ function job(status: string, hours: bigint): JobRowVal {
   return { status, hours, start: some(DAY_0), end: some(DAY_0_END) };
 }
 
-describe('recordLoad 3-stage composite load engine', () => {
+describe('recordLoad, the composite load engine', () => {
   let repo: string;
   let tempDir: string;
   let storage: LocalStorage;
@@ -395,6 +400,145 @@ describe('recordLoad 3-stage composite load engine', () => {
     assert.equal(rep.ok, true, `Tier 3 verifyRecord failed after concurrent load + own mutation: ${JSON.stringify(rep.issues)}`);
   });
 
+  /**
+   * Deploys, to a workspace of its own, a record of two sources a `source.load`
+   * writes, `plain` and, with a `partition`, `pieces`, beside an index of its
+   * rows and a summary, all on east-c.
+   *
+   * @returns Loads `count` rows of a source from `first` on, on a runner
+   */
+  async function deployLoads(ws: string): Promise<(source: string, first: number, count: number, hours: bigint, on?: Parameters<typeof recordLoad>[1]) => Promise<void>> {
+    const Delivery = DictType(IntegerType, IntegerType);
+    const onC = { runner: { runtime: 'east-c' as const, platforms: [] } };
+    const jobs = e3.recordComposite('jobs_held', JobRow, {
+      sources: (source) => {
+        const sets: Parameters<typeof source.load<typeof IntegerType, typeof Delivery>>[2] = ($, delivery, _current, emit) => {
+          $.for(delivery, ($, hours, id) => {
+            $(emit.set(id, { status: 'open', hours, start: some(DAY_0), end: some(DAY_0_END) }));
+          });
+        };
+        return {
+          plain: source.load(IntegerType, Delivery, sets, onC),
+          pieces: source.load(IntegerType, Delivery, sets, { ...onC, partition: {} }),
+          own: source.mutations(StringType),
+        };
+      },
+      initial: { own: new Map([['o-1', job('draft', 2n)]]) },
+      indexes: (index) => ({
+        by_status: index.on(['status'], onC),
+        totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }, onC),
+      }),
+      mutations: (m) => ({ patch: m.patch() }),
+    });
+
+    const pkgZip = join(tempDir, `${ws}.zip`);
+    await e3.export(e3.package(ws, '1.0.0', jobs), pkgZip);
+    await packageImport(storage, repo, pkgZip);
+    await workspaceCreate(storage, repo, ws);
+    await workspaceDeploy(storage, repo, ws, ws, '1.0.0', { runner });
+
+    return async (source, first, count, hours, on = runner) => {
+      const rows = new SortedMap(Array.from({ length: count }, (_, i) => [BigInt(first + i), hours] as const), compareFor(IntegerType));
+      const out = await recordLoad(storage, on, repo, ws, 'jobs_held', source, await datasetWrite(storage, repo, rows, Delivery), { actor: 'test:held' });
+      assert.equal(out.kind, 'committed', out.kind === 'failed' ? out.stderr : out.kind);
+    };
+  }
+
+  it('makes a load of a few rows by what it changes: its program, and a launch a collection, whatever the source holds', async () => {
+    const load = await deployLoads('ws-changes');
+    const stateOf = async (): Promise<Awaited<ReturnType<typeof readRecordState>>> => {
+      const ref = await storage.datasets.read(repo, 'ws-changes', 'records/jobs_held');
+      assert.ok(ref?.type === 'value');
+      return readRecordState(storage, repo, ref.value.hash);
+    };
+    const segmentsOf = async (manifest: string): Promise<string[]> => (await DatasetSegments.open(storage, repo, manifest)).manifest.entries.map((entry) => entry.hash);
+
+    for (const source of ['plain', 'pieces']) {
+      await load(source, 0, 20_000, 1n);
+      const [anew] = await recordHistory(storage, repo, 'ws-changes', 'jobs_held');
+      assert.equal(anew?.commit.delta.type, 'none', `${source}: most of the source is written anew`);
+      const before = await stateOf();
+      const held = new Set((await Promise.all([before.primary, ...before.sources.values(), ...[...before.indexes.values()].flatMap(({ sources, merged }) => [
+        ...sources.values(), ...(merged.type === 'some' ? [merged.value] : []),
+      ])].map(segmentsOf))).flat());
+
+      const ran: string[] = [];
+      const watched = {
+        execute: (...args: Parameters<LocalTaskRunner['execute']>) => {
+          ran.push('program');
+          return runner.execute(...args);
+        },
+        executeMutation: (...args: Parameters<LocalTaskRunner['executeMutation']>) => {
+          const { targets } = args[1];
+          ran.push(targets.kind === 'collection' ? `${targets.target}${targets.summary ? ' (summed)' : ''}` : targets.kind);
+          return runner.executeMutation(...args);
+        },
+      };
+      // A runner reads the store's files itself, so what is read through the store is read in this process
+      const { objects } = storage;
+      const [read, readRange] = [objects.read.bind(objects), objects.readRange.bind(objects)];
+      const readHere: string[] = [];
+      objects.read = (of, hash) => { readHere.push(hash); return read(of, hash); };
+      objects.readRange = (of, hash, offset, length) => { readHere.push(hash); return readRange(of, hash, offset, length); };
+      try {
+        await load(source, 19_998, 4, 2n, watched);
+      } finally {
+        Object.assign(objects, { read, readRange });
+      }
+
+      assert.deepEqual(ran.sort(), ['by_status', `primary:${source}`, 'program', 'totals (summed)', 'totals (summed)']);
+      assert.deepEqual(readHere.filter((hash) => held.has(hash)), [], `${source}: this process read rows the record held`);
+      const [byChanges] = await recordHistory(storage, repo, 'ws-changes', 'jobs_held');
+      assert.equal(byChanges?.commit.delta.type, 'some', `${source}: its commit names what it changed`);
+      const [was, is] = [await segmentsOf(before.sources.get(source)!), await segmentsOf((await stateOf()).sources.get(source)!)];
+      assert.ok(was.length > 3, `the source is held in ${was.length} segments`);
+      assert.ok(is.filter((hash) => !was.includes(hash)).length <= 2, `${source}: 4 rows at its end wrote ${is.filter((hash) => !was.includes(hash)).length} of its ${is.length} segments`);
+    }
+
+    const rep = await verifyRecord(storage, repo, 'ws-changes', 'jobs_held', { tier: 'equivalence' });
+    assert.deepEqual(rep.issues.map((issue) => issue.message), []);
+  });
+
+  it('re-references what a load adds to the record, and nothing the record holds already', async () => {
+    const load = await deployLoads('ws-held');
+    /** The record's state, and every object it names, as gc's mark finds them. */
+    const held = async (): Promise<{ state: string; objects: Set<string> }> => {
+      const ref = await storage.datasets.read(repo, 'ws-held', 'records/jobs_held');
+      assert.ok(ref?.type === 'value');
+      const { readObject, readHead } = gcObjectReaders(storage, repo);
+      return { state: ref.value.hash, objects: await markReachable(readObject, new Set([ref.value.hash]), { readHead }) };
+    };
+
+    for (const source of ['plain', 'pieces']) {
+      await load(source, 0, 20_000, 1n);
+      const before = await held();
+      assert.ok(before.objects.size > 10, `the source is held in several segments: ${before.objects.size} objects`);
+
+      const touched = new Set<string>();
+      const { objects } = storage;
+      const touch = objects.touch.bind(objects);
+      objects.touch = (of, hashes) => {
+        for (const hash of hashes) touched.add(hash);
+        return touch(of, hashes);
+      };
+      try {
+        await load(source, 10_000, 3, 2n);
+      } finally {
+        objects.touch = touch;
+      }
+
+      const after = await held();
+      const again = [...touched].filter((hash) => before.objects.has(hash));
+      assert.equal(again.length, 0, `${source}: 3 rows re-referenced ${again.length} of the ${before.objects.size} objects the record held`);
+      // The commit's own write stores the state object
+      const missed = [...after.objects].filter((hash) => !before.objects.has(hash) && !touched.has(hash) && hash !== after.state);
+      assert.deepEqual(missed, [], `${source}: every object the load added is re-referenced before the record names it`);
+    }
+
+    const rep = await verifyRecord(storage, repo, 'ws-held', 'jobs_held', { tier: 'equivalence' });
+    assert.equal(rep.ok, true, `verifyRecord failed: ${rep.issues.map((issue) => issue.message).join('; ')}`);
+  });
+
   it('propagates handed_back and refuses type mismatch, invalid actor, and non-load sources', async () => {
     const DeliveryArray = ArrayType(ErpRow);
     const jobs = e3.recordComposite('jobs_guard', JobRow, {
@@ -453,10 +597,9 @@ describe('recordLoad 3-stage composite load engine', () => {
     assert.deepEqual(handed, { kind: 'handed_back', reason: 'no-capacity' });
   });
 
-  it('falls back seamlessly from delta fast path to 3-stage pipeline when emitted delta exceeds small-delivery threshold', async () => {
-    // 1-row integer control delivery (`count = 4200`) passes small-delivery check,
-    // emits 4,200 rows (> 4,096 small-delta cap) -> triggers `isSmallManifest(deltaRes.outputHash)`
-    // fallback to the bounded-RAM 3-stage pipeline and passes Tier 3 verifyRecord!
+  it('makes a small delivery\'s load by its changes however many they are', async () => {
+    // One Integer, 5,000, is a delivery of 5,000 rows: more than a small one holds
+    const onC = { runner: { runtime: 'east-c' as const, platforms: [] } };
     const jobs = e3.recordComposite('jobs_fallback', JobRow, {
       sources: (source) => ({
         erp: source.loadDiff(IntegerType, IntegerType, ($, count, emit) => {
@@ -470,13 +613,13 @@ describe('recordLoad 3-stage composite load engine', () => {
             }));
             $.assign(i, i.add(1n));
           });
-        }),
+        }, onC),
         own: source.mutations(StringType),
       }),
       initial: { own: new Map([['o-1', job('draft', 2n)]]) },
       indexes: (index) => ({
-        by_status: index.on(['status']),
-        totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }),
+        by_status: index.on(['status'], onC),
+        totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }, onC),
       }),
       mutations: (m) => ({ patch: m.patch() }),
     });
@@ -487,16 +630,18 @@ describe('recordLoad 3-stage composite load engine', () => {
     await workspaceCreate(storage, repo, 'ws-fallback');
     await workspaceDeploy(storage, repo, 'ws-fallback', 'load_fallback', '1.0.0', { runner });
 
-    const countHash = await datasetWrite(storage, repo, 4200n, IntegerType);
+    const countHash = await datasetWrite(storage, repo, 5_000n, IntegerType);
     const out = await recordLoad(storage, runner, repo, 'ws-fallback', 'jobs_fallback', 'erp', countHash, {
       actor: 'test:fallback',
     });
-    assert.equal(out.kind, 'committed', `expected committed, got ${JSON.stringify(out)}`);
+    assert.equal(out.kind, 'committed', out.kind === 'failed' ? out.stderr : out.kind);
+    const [last] = await recordHistory(storage, repo, 'ws-fallback', 'jobs_fallback');
+    assert.equal(last?.commit.delta.type, 'some');
 
     const rep = await verifyRecord(storage, repo, 'ws-fallback', 'jobs_fallback', { tier: 'equivalence' });
-    assert.equal(rep.ok, true, `Tier 3 verifyRecord failed after delta->3-stage fallback: ${JSON.stringify(rep.issues)}`);
+    assert.deepEqual(rep.issues.map((issue) => issue.message), []);
     const finalVal = await workspaceGetDataset(storage, repo, 'ws-fallback', [variant('field', 'records'), variant('field', 'jobs_fallback')]) as SortedMap<unknown, JobRowVal>;
-    assert.equal(finalVal.size, 4201);
+    assert.equal(finalVal.size, 5_001);
   });
 
   it('names the load that landed on the record, and lands none whose worker no longer holds it', async () => {
@@ -653,7 +798,7 @@ describe('recordLoad 3-stage composite load engine', () => {
     }
   });
 
-  it('returns cancelled (not failed) on runner handover across Delta, Stage 1, Stage 2, and Stage 3', async () => {
+  it('returns cancelled (not failed) on runner handover across Delta, its launches, Stage 1, Stage 2, and Stage 3', async () => {
     const DeliveryArray = ArrayType(ErpRow);
     const jobs = e3.recordComposite('jobs_cancel_stages', JobRow, {
       sources: (source) => ({
@@ -704,11 +849,21 @@ describe('recordLoad 3-stage composite load engine', () => {
       };
     };
 
-    // Delta fast path cancelled by runner handover (without opts.signal aborted)
-    const deltaOut = await recordLoad(storage, cancelOnCall(1), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_delta', d1, {
-      actor: 'test:cancel-delta',
-    });
-    assert.equal(deltaOut.kind, 'cancelled');
+    // A load by its changes cancelled by runner handover (without opts.signal aborted): its program, call #1, or the
+    // first or the last of the launches that apply them, one a collection
+    const refOf = async () => {
+      const ref = await storage.datasets.read(repo, 'ws-cancel-stages', 'records/jobs_cancel_stages');
+      assert.ok(ref?.type === 'value');
+      return ref.value.hash;
+    };
+    const before = await refOf();
+    for (const cancelAt of [1, 2, 5]) {
+      const deltaOut = await recordLoad(storage, cancelOnCall(cancelAt), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_delta', d1, {
+        actor: 'test:cancel-delta',
+      });
+      assert.equal(deltaOut.kind, 'cancelled', `call ${cancelAt}`);
+      assert.equal(await refOf(), before, `cancelled at call ${cancelAt}, it changed nothing`);
+    }
 
     // Stage 1 (partitioned primary) cancelled by runner handover
     const stage1Out = await recordLoad(storage, cancelOnCall(1), repo, 'ws-cancel-stages', 'jobs_cancel_stages', 'erp_part', d1, {

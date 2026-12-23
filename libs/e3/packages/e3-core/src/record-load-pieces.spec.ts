@@ -7,20 +7,25 @@
  * A partitioned `source.load`, run whole and a piece at a time (#2058), on
  * every runner: the same deliveries give the rows the same body gives with no
  * `partition`, or the load is refused, naming the key a body reached for
- * outside its piece, and the source is as it was.
+ * outside its piece, and the source is as it was. A delivery that is a small
+ * part of its source is loaded by its changes and one that is most of it by
+ * writing the source anew: in pieces, either leaves the indexes a build of the
+ * rows gives.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import {
-  DictType, IntegerType, SortedMap, StringType, StructType, compareFor, equalFor, printFor, variant,
+  DateTimeType, DictType, IntegerType, OptionType, SortedMap, StringType, StructType, compareFor, equalFor, printFor, some, variant,
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type RecordDef } from '@elaraai/e3';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { recordLoad, type RecordLoadOutcome } from './record-load.js';
+import { recordHistory } from './records.js';
+import { verifyRecord } from './record-verify.js';
 import { LocalStorage } from './storage/local/index.js';
 import { datasetWrite, workspaceGetDataset } from './trees.js';
 import { createTempDir, createTestRepo, removeTempDir, removeTestRepo, stockRunners, withEnv, type StockRunner } from './test-helpers.js';
@@ -122,6 +127,33 @@ function recordOf({ runner }: StockRunner) {
   }) as RecordDef;
 }
 
+/** A job with a span, so a summary can total it: what an index of it holds. */
+const ShiftType = StructType({ status: StringType, hours: IntegerType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
+
+/** A record whose one source is loaded in pieces, with an index of its rows and a summary every piece adds to. */
+function indexedRecordOf({ runner }: StockRunner) {
+  return e3.recordComposite('shifts', ShiftType, {
+    sources: (source) => ({
+      erp: source.load(StringType, DeliveryType, ($, delivery, current, emit) => {
+        $.for(delivery, ($, item, id) => {
+          $.if(item.hours.equal(0n), ($) => { $(emit.delete(id)); }).else(($) => {
+            const held = $.const(current.get(id).match({ some: (_$, row) => row.hours, none: () => 0n }));
+            const start = $.const(new Date('2026-06-01T00:00:00.000Z'), DateTimeType);
+            const hours = $.const(held.add(item.hours));
+            $(emit.set(id, { status: item.other, hours, start: some(start), end: some(start.addHours(hours)) }));
+          });
+        });
+      }, { ...runner, partition: {} }),
+      own: source.mutations(StringType),
+    }),
+    initial: { own: new Map() },
+    indexes: (index) => ({
+      by_status: index.on(['status'], runner),
+      totals: index.totals({ on: ['status'], from: 'start', to: 'end', tile: 'day' }, runner),
+    }),
+  });
+}
+
 const idOf = (letter: string, i: number): string => `${letter}${i + 10_000}`;
 /** Jobs `letter10000` on, each naming the job at `other`'s place for it. */
 const jobsOf = (letter: string, hours: (i: number) => number, other: (i: number) => string): ValueTypeOf<typeof DeliveryType> => new SortedMap(
@@ -165,6 +197,11 @@ describe('a partitioned source.load, whole and in pieces', () => {
         await workspaceCreate(storage, repo, ws);
         await workspaceDeploy(storage, repo, ws, `loads_${runtime.ws}`, '1.0.0', { runner });
       }
+      const indexed = join(tempDir, `${runtime.ws}_indexed.zip`);
+      await e3.export(e3.package(`indexed_${runtime.ws}`, '1.0.0', indexedRecordOf(runtime)), indexed);
+      await packageImport(storage, repo, indexed);
+      await workspaceCreate(storage, repo, `${runtime.ws}_indexed`);
+      await workspaceDeploy(storage, repo, `${runtime.ws}_indexed`, `indexed_${runtime.ws}`, '1.0.0', { runner });
     }
   });
 
@@ -182,9 +219,9 @@ describe('a partitioned source.load, whole and in pieces', () => {
   }
 
   /** Loads one delivery, run anew: how it ended, and how many pieces of it were run. */
-  async function load(ws: string, source: string, type: EastType, delivery: unknown): Promise<{ outcome: RecordLoadOutcome; pieces: number }> {
+  async function load(ws: string, source: string, type: EastType, delivery: unknown, into = 'jobs'): Promise<{ outcome: RecordLoadOutcome; pieces: number }> {
     let pieces = 1;
-    const outcome = await recordLoad(storage, runner, repo, ws, 'jobs', source, await datasetWrite(storage, repo, delivery, type), {
+    const outcome = await recordLoad(storage, runner, repo, ws, into, source, await datasetWrite(storage, repo, delivery, type), {
       actor: 'test:pieces', force: true,
       onPartitionProgress: (progress) => { if (progress.phase === 'partition') pieces = Math.max(pieces, progress.total); },
     });
@@ -224,5 +261,31 @@ describe('a partitioned source.load, whole and in pieces', () => {
         }
       });
     }
+  }
+
+  for (const { ws: runtime } of runtimes) {
+    it(`indexes on ${runtime}: what a build of the rows gives, whether written anew or by what changed`, async () => {
+      const ws = `${runtime}_indexed`;
+      /** Shifts from `first` on, each with a status and its hours: one with none is taken away. */
+      const shifts = (first: number, count: number, status: (i: number) => string, hours: (i: number) => number): ValueTypeOf<typeof DeliveryType> => new SortedMap(
+        Array.from({ length: count }, (_, i) => [idOf('a', first + i), { hours: BigInt(hours(i)), other: status(i) }]), compareFor(StringType));
+      const steps = [
+        // Every row of an empty source, and then a part of it: some moved to another status, some taken away, some new
+        { way: 'anew', delivery: shifts(0, 6_000, (i) => `s${i % 5}`, (i) => 1 + (i % 30)) },
+        { way: 'by what changed', delivery: shifts(4_500, 3_000, (i) => `s${i % 7}`, (i) => i % 5) },
+      ];
+      for (const { way, delivery } of steps) {
+        const { outcome, pieces } = await withEnv(IN_PIECES, () => load(ws, 'erp', DeliveryType, delivery, 'shifts'));
+        assert.equal(outcome.kind, 'committed', `${way}: ${outcome.kind === 'failed' ? outcome.stderr : outcome.kind}`);
+        assert.ok(pieces > 1, `${way} ran in ${pieces} piece`);
+        const [last] = await recordHistory(storage, repo, ws, 'shifts');
+        assert.equal(last?.commit.delta.type, way === 'anew' ? 'none' : 'some', `${way}: a load made by its changes names them on its commit`);
+        const report = await verifyRecord(storage, repo, ws, 'shifts', { tier: 'equivalence' });
+        assert.deepEqual(report.issues.map((issue) => issue.message), [], way);
+      }
+      const rows = await workspaceGetDataset(storage, repo, ws, [variant('field', 'records'), variant('field', 'shifts')]) as Map<unknown, unknown>;
+      // 1,500 of the 3,000 were held, and a fifth of the 3,000 have no hours
+      assert.equal(rows.size, 6_000 - 300 + 1_200);
+    });
   }
 });

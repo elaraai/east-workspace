@@ -697,9 +697,11 @@ export const COMPOSITE_SOURCE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property primaryIr - Hash of the Stage 1 primary build program IR bundle
  *   (`(deliveryPiece, oldSourcePiece, emit) => Null`), emitting
  *   `(variant(source, id), row)` into the per-source primary manifest
- * @property deltaIr - Hash of the small-delivery incremental delta program IR
- *   bundle (`(delivery, oldSource, emit) => Null`), or empty string when unused
- * @property partition - Optional `cut` partition specification for Stage 1
+ * @property deltaIr - Hash of the IR bundle of the program that makes a load by
+ *   its changes (`(deliveryPiece, oldSourcePiece, emit) => Null`), emitting a
+ *   mutation's delta ({@link mutationDeltaType}), or empty string when unused
+ * @property partition - Optional `cut` partition specification of both
+ *   programs
  * @property runner - Author-chosen runtime the load runs on
  */
 export const RecordSourceLoadType = StructType({

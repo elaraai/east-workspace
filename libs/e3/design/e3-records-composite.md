@@ -293,11 +293,13 @@ materialized `merged: some(hash)`.
 - **Interactive `own` mutation:** Updates `sources[own_i]` and applies the net
   tile delta across all touched solution sources to `merged` (single
   `INTEGER_MAX` overflow check; ~2 ms).
-- **External `erp` load:** Stage 3 (`mergeSummaries` on `TaskRunner`) computes
-  `candidate_merged` in `east-c` off the server thread.
+- **External `erp` load:** a load made by its changes adds them to `merged` as
+  to its source's own totals, a launch each; one made anew merges every
+  source's in Stage 3 (`mergeSummaries` on `TaskRunner`). Either way
+  `candidate_merged` is computed in `east-c`, off the server thread (§4.2).
 - **At commit time (100% immune to `$compact`, zero S3 commit-chain walks,
   associative overflow safe):** Compare `latest.indexes[sum].sources` against
-  the manifest hashes Stage 3 used:
+  the manifest hashes the load's `candidate_merged` was made of:
   1. **Identical** → `< 1 ms` pointer swap.
   2. **Changed in `<= 8` segments of non-`source` manifests** (detected in
      $O(\text{segments})$ by comparing segment hashes — 0 commit reads) → diff
@@ -383,7 +385,7 @@ materialized `merged: some(hash)`.
   leaves the delta to `applyCompositeDelta` where the routing meets anything
   else, such as an op on a source no mutation may write, or sources' changes to
   one total whose sum no Integer holds (`e3-data-architecture.md` §3.7). A
-  load's delta (§4.2) is applied by `applyCompositeDelta` alone.
+  load's delta (§4.2) is applied by launches of its own, one a collection.
 - **The spliced primary and its commit, one batch:** a Save names its new
   primary by its content's hash and stores nothing for it (`primarySplice`,
   `record-composite.ts`), then stores it with the state object, the arguments'
@@ -403,19 +405,53 @@ materialized `merged: some(hash)`.
     linearizability while staying 100% unblocked during the entire multi-minute
     `erp` load execution).
 
-### 4.2 External Loads — 3-Stage Standard `TaskRunner` Pipeline
+### 4.2 External Loads — By Their Changes, or Anew in 3 Stages, on a `TaskRunner`
 
 ```mermaid
 flowchart LR
-  S1["Stage 1: load_primary<br/>Split TaskObject (east-c/rack/cloud)<br/>(delivery, old_source_primary) → new_source_primary"] --> S2["Stage 2: N index builds in parallel<br/>Existing buildRecordIndexes over new_source_primary<br/>→ new_source_indexes[0..N-1] + stats/delta"]
+  D["delta program<br/>Split TaskObject (east-c/rack/cloud)<br/>(delivery, old_source_primary) → delta"] --> P["a launch a collection, side by side<br/>route + patch in east-c<br/>source's rows, its part of each index, each summary's merged"]
+  P --> CAS
+  S1["Stage 1: load_primary<br/>Split TaskObject (east-c/rack/cloud)<br/>(delivery, old_source_primary) → new_source_primary"] --> S2["Stage 2: N index builds in parallel<br/>Existing buildRecordIndexes over new_source_primary<br/>→ new_source_indexes[0..N-1] + stats"]
   S2 --> S3["Stage 3 (summary indexes only):<br/>mergeSummaries(latest_sources) in east-c<br/>→ candidate_merged"]
-  S3 --> CAS["< 1 ms Stateless Commit CAS<br/>1. Check latest.sources[s] === base AND index schemas match<br/>2. touchReachable(new manifests)<br/>3. Splice primary + swap indexes[*].sources[s] + update summary merged<br/>4. writeIf + wake(repo, ws)"]
+  S3 --> CAS["< 1 ms Stateless Commit CAS<br/>1. Check latest.sources[s] === base AND index schemas match<br/>2. touchReachable(new manifests), less what the ref holds<br/>3. Splice primary + swap indexes[*].sources[s] + update summary merged<br/>4. writeIf + wake(repo, ws)"]
 ```
 
-- **Small incremental fast path:** For non-partitioned small deliveries, run a
-  single-unit delta task; if `delta.elementCount <= 4096`, apply via
-  `applyCompositeDelta` directly (~10 ms).
-- **Bulk / partitioned 3-stage pipeline:**
+Both ways leave the same manifests, byte for byte, and in both a runner reads
+and writes every row.
+
+- **Which way:** by its changes costs what the load changes, about 40 µs a
+  changed row with two indexes; anew costs what the source holds, about 10 µs a
+  held row.
+  - A `source.load` goes by its changes, over a delivery of any size and
+    whether or not it is partitioned. One of more than 4,096 rows, and of more
+    than a quarter as many as the source holds, is made anew
+    (`rewritesSource`).
+  - A `source.loadDiff` finds the rows that are gone by reading every row held,
+    so it is made anew, but for one that is not partitioned whose delivery and
+    source are both small.
+  - A load whose changes the record refuses as stale, or as leaving a total no
+    summary holds, is made anew. One that would write another source is
+    `invalid`.
+- **By its changes:**
+  - **The delta program (`deltaIr`):** a `TaskObject` with the partition Stage 1
+    has, whose body reads the rows it is asked for from `old_source_primary`.
+    It emits a mutation's delta (§4.1): each row's op as the body writes it, and
+    every index's changes for the rows written, given in lots of 1,024 rows, so
+    a unit holds no more of them than that. A summary's changes to one key come
+    in several lots, and from several pieces, so the output's `merge` adds them
+    up (`deltaMerge`, `record-delta-programs.ts`).
+  - **The apply (`patchSource`, `record-patch.ts`):** one launch
+    (`TaskRunner.executeMutation`) for each collection the delta changes: the
+    source's rows, its part of each index, and a summary's `merged`. A
+    collection it changes much of is changed in ranges of its keys, a launch
+    each, sized as a split task's pieces are by the segments the changes land
+    in, and the ranges are concatenated. A launch's program is the delta's route
+    to its collection (`deltaRoute`), East that e3-core writes and `east-c`
+    runs, and a `patch` unit beside it takes what it emits as its operations.
+    e3-core reads manifests and fences, never a row.
+  - The commit names the delta (`commit.delta`), so history shows what the load
+    changed. One made anew names none.
+- **Anew, the 3-stage pipeline:**
   - **Stage 1 (`load_primary`):** Standard split `TaskObject`
     (`output: dict(merge: none)`) over `(delivery, old_source_primary)` using
     dedicated `TaskSplitType` case
@@ -444,7 +480,10 @@ flowchart LR
     per-source summary manifests in `east-c` with exact `INTEGER_MAX` guard.
 - **Commit CAS Guards:**
   1. `touchReachable` on `new_source_primary`, all `new_source_indexes`,
-     `candidate_merged`, and `delta` (GC safety).
+     `candidate_merged`, and `delta` (GC safety), passing over what the state
+     the ref names holds already (`held`): the ref keeps that until the
+     `writeIf`, which is refused once the ref has moved. So a load of a few rows
+     re-references what it wrote, whatever the record holds.
   2. Verify both **`latest.sources.get(source) === baseSourcePrimary`** and
      **exact `(indexName -> indexObjHash)` schema match** across
      `builtIndexes`, `latest.indexes`, and `resolved.indexes`

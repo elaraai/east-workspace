@@ -15,7 +15,9 @@
  * own, whatever the store. The ones the changes land in are known from the
  * routing, so they are asked for as the manifests are staged, before the
  * runner starts, and any other, as a re-cut comes to it, when the runner asks,
- * the next few with it.
+ * the next few with it. A program that emitted one collection's operations has
+ * them patched as they lie: nothing here reads them, and the runner asks for
+ * every segment they land in at once.
  *
  * What a runner records is the answer: that it applied the jobs, that one
  * refused its changes, or that it failed, and no other runner is tried. A
@@ -39,7 +41,7 @@ import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
 import { leftToProcess, routeMutation, type LaunchDelta, type LaunchedPatch, type MutationJob } from '../record-launch.js';
 import { storePatchOutputFile } from '../store-collection-file.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import type { MutationApply, MutationTargets } from './interfaces.js';
+import type { LaunchTargets, MutationApply } from './interfaces.js';
 import { stageInput, type ProcessSettings } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
 import { clearUnitOutput, runnerCommand, stagePatchUnit, unitOutputFile, type StockRunner, type TaskUnit, type UnitInDir } from './units.js';
@@ -97,7 +99,7 @@ export async function applyInLaunch<E>(
   storage: StorageBackend,
   repo: string,
   program: TaskUnit,
-  targets: MutationTargets,
+  targets: LaunchTargets,
   host: PatchHost<E>,
 ): Promise<LaunchedPatch<E>> {
   const { dir } = program;
@@ -117,7 +119,7 @@ export async function applyInLaunch<E>(
       if ('answer' in routed) return routed.answer.kind === 'left' ? await left(routed.answer.why) : answer(routed.answer);
       await eachAtMost(routed.jobs, OBJECT_CONCURRENCY, ({ base, lands, job }) =>
         stageInput(storage, repo, { hash: base.stored, manifest: base.manifest }, path.join(dir, job.base),
-          { manifests: true, link: true, fetcher, wanted: lands, owner: host.owner }));
+          { manifests: true, link: true, fetcher, wanted: lands ?? [], owner: host.owner }));
       fetcher.start();
       unit = await stagePatchUnit(dir, routed.jobs.map(({ job }) => job), host.threads);
     } catch (err) {
@@ -155,7 +157,12 @@ const segmentFile = (manifest: string, hash: string): string => path.join(`${man
 async function emittedDelta(program: TaskUnit): Promise<LaunchDelta | null> {
   const file = await unitOutputFile(program);
   if (file === null) return null;
-  return { manifest: await fs.readFile(file), segment: (hash) => fs.readFile(segmentFile(file, hash)) };
+  return {
+    // As a unit names a file of its directory
+    file: path.relative(program.dir, file).split(path.sep).join('/'),
+    manifest: await fs.readFile(file),
+    segment: (hash) => fs.readFile(segmentFile(file, hash)),
+  };
 }
 
 /** Keeps a routing's files in the launch's directory, each manifest

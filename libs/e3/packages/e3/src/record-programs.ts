@@ -1674,10 +1674,76 @@ export function sourceLoadPrimaryProgram(rec: RecordDef, source: RecordSourceLoa
   }));
 }
 
+/** How many of the rows it changes a load's program holds before it gives what they change of the indexes. */
+const LOAD_ROWS_HELD = 1_024n;
+
 /**
- * Small-delivery incremental delta program for a composite external load source:
- * `(delivery, oldSource, emit) => Null`, emitting the exact same composite delta
- * shape consumed by `applyCompositeDelta`.
+ * One row a load changes: `(K, Option<V>, Option<V>, Changes, Emit) → Null`,
+ * the row under a key before the load and after it.
+ *
+ * @remarks
+ * The row's own op is emitted at once. What it changes of the indexes is given
+ * with the rows held beside it, once there are {@link LOAD_ROWS_HELD}, so a
+ * load holds that many rows' edits however many it changes. A summary's totals
+ * are summed over the rows held, so two lots of them may add to one: the load's
+ * delta names the merge that sums them. A row the load leaves as it was is
+ * passed over.
+ *
+ * A load reads the row it changes, where a write is checked against it: no op
+ * here can conflict.
+ */
+function loadedRow(types: DictWrite, indexed: ReturnType<typeof indexesChanges>) {
+  const { keyType, valueType, rows, changesType, emitType } = types;
+  return East.function([keyType, OptionType(valueType), OptionType(valueType), changesType, emitType], NullType, ($, key, held, next, touched, emit) => {
+    const diff = $.const(rows.diff);
+    const maintain = $.const(indexed);
+    const patched = $.let(none, OptionType(rows.patchType));
+    $.match(held, {
+      some: ($, prior) => {
+        $.match(next, {
+          some: ($, row) => {
+            $.if(East.equal<EastType>(prior, row), ($) => {
+              $.return(null);
+            });
+            const patch = $.let(diff(prior, row));
+            $.assign(patched, some(patch));
+            $(emit(variant('primary', key), variant('primary', variant('update', patch))));
+          },
+          none: ($) => {
+            $(emit(variant('primary', key), variant('primary', variant('delete', prior))));
+          },
+        });
+      },
+      none: ($) => {
+        $.match(next, {
+          some: ($, row) => {
+            $(emit(variant('primary', key), variant('primary', variant('insert', row))));
+          },
+          none: ($) => {
+            $.return(null);
+          },
+        });
+      },
+    });
+    $(touched.insert(key, { held, next, patch: patched }));
+    $.if(touched.size().greaterEqual(LOAD_ROWS_HELD), ($) => {
+      $(maintain(touched, emit));
+      $(touched.clear());
+    });
+  });
+}
+
+/**
+ * The program that emits what a composite external source's load changes:
+ * `(delivery, oldSource, emit) => Null`, the composite delta a record's Save
+ * emits, of the source's rows and of every index of them.
+ *
+ * @remarks
+ * It holds what the author's body writes, a row a key, and the edits of
+ * {@link LOAD_ROWS_HELD} rows at a time ({@link loadedRow}). A `loadDiff`
+ * reads every row the source holds, to find those the delivery leaves out; a
+ * `load` reads the rows its body asks for and those it writes, so it costs what
+ * it changes.
  */
 export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadDef) {
   const { keyType: compositeKeyType, valueType: rowType } = dictEntry(rec.type, `composite source '${rec.name}.${source.name}'`);
@@ -1686,8 +1752,9 @@ export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadD
     .sort((a, b) => compareString(a.name, b.name));
   // External load is allowed to write its own source (no externalSources refusal).
   const types = dictWrite(compositeKeyType, rowType, indexes, { externalSources: [] });
-  const { stateType: oldSourceType, rows, opsType, emitType } = types;
-  const apply = dictApply(indexes, types);
+  const { stateType: oldSourceType, changesType: touchedType, emitType } = types;
+  const indexed = indexesChanges(indexes, types);
+  const change = loadedRow(types, indexed);
   const srcName = source.name;
   const variantCompositeKey = compositeKeyType as VariantType<Record<string, EastType>>;
   const extractKey = extractSourceKeyFn(variantCompositeKey, srcName, source.keyType);
@@ -1701,19 +1768,19 @@ export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadD
       const run = $.const(body);
       const extract = $.const(extractKey);
       const tagKey = $.const(wrapKey);
-      const diff = $.const(rows.diff);
-      const applyFn = $.const(apply);
+      const changed = $.const(change);
+      const maintain = $.const(indexed);
       const nextRows = $.let(new Map(), nextMapType);
       const collect = $.const(East.function([source.keyType, rowType], NullType, ($, id, row) => {
         $(nextRows.insert(id, row));
       }));
       $(run(delivery, collect));
-      const ops = $.let(new Map(), opsType);
+      const touched = $.let(new Map(), touchedType);
       $.for(oldSource, ($, oldRow, compositeKey) => {
         $.match(extract(compositeKey as never), {
           some: ($, id) => {
             $.if(nextRows.has(id).not(), ($) => {
-              $(ops.insertOrUpdate(compositeKey, variant('delete', oldRow)));
+              $(changed(compositeKey, some(oldRow), none, touched, emit));
             });
           },
           none: () => {},
@@ -1721,18 +1788,9 @@ export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadD
       });
       $.for(nextRows, ($, row, id) => {
         const cKey = $.const(tagKey(id));
-        $.match(oldSource.tryGet(cKey), {
-          none: ($) => {
-            $(ops.insertOrUpdate(cKey, variant('insert', row)));
-          },
-          some: ($, prior) => {
-            $.if(East.notEqual<EastType>(prior, row), ($) => {
-              $(ops.insertOrUpdate(cKey, variant('update', diff(prior, row))));
-            });
-          },
-        });
+        $(changed(cKey, oldSource.tryGet(cKey), some(row), touched, emit));
       });
-      $(applyFn(oldSource, ops, emit));
+      $(maintain(touched, emit));
     }));
   }
 
@@ -1742,8 +1800,8 @@ export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadD
   return locationFree(() => East.function([source.deliveryType, oldSourceType, emitType], NullType, ($, delivery, oldSource, emit) => {
     const run = $.const(body);
     const tagKey = $.const(wrapKey);
-    const diff = $.const(rows.diff);
-    const applyFn = $.const(apply);
+    const changed = $.const(change);
+    const maintain = $.const(indexed);
     const changes = $.let(new Map(), changesType);
     const capability = $.const({
       set: East.function([source.keyType, rowType], NullType, ($, id, row) => {
@@ -1754,33 +1812,12 @@ export function sourceLoadDeltaProgram(rec: RecordDef, source: RecordSourceLoadD
       }),
     }, loadEmit);
     $(run(delivery, oldSource, capability));
-    const ops = $.let(new Map(), opsType);
+    const touched = $.let(new Map(), touchedType);
     $.for(changes, ($, next, id) => {
       const cKey = $.const(tagKey(id));
-      $.match(next, {
-        some: ($, row) => {
-          $.match(oldSource.tryGet(cKey), {
-            none: ($) => {
-              $(ops.insertOrUpdate(cKey, variant('insert', row)));
-            },
-            some: ($, prior) => {
-              $.if(East.notEqual<EastType>(prior, row), ($) => {
-                $(ops.insertOrUpdate(cKey, variant('update', diff(prior, row))));
-              });
-            },
-          });
-        },
-        none: ($) => {
-          $.match(oldSource.tryGet(cKey), {
-            some: ($, prior) => {
-              $(ops.insertOrUpdate(cKey, variant('delete', prior)));
-            },
-            none: () => {},
-          });
-        },
-      });
+      $(changed(cKey, oldSource.tryGet(cKey), next, touched, emit));
     });
-    $(applyFn(oldSource, ops, emit));
+    $(maintain(touched, emit));
   }));
 }
 

@@ -20,14 +20,15 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import {
   ArrayType, Beast2ManifestWriter, DictType, InMemoryUnitIO, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
-  compareFor, diffFor, executeUnit, none, some, toEastTypeValue, unitOutcomeReport, variant, type EastType, type ValueTypeOf,
+  compareFor, decodeCollectionManifest, dictPatchOpsType, diffFor, executeUnit, none, some, toEastTypeValue, unitOutcomeReport, variant,
+  type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { DELTA_CONFLICT, DELTA_EXTERNAL, RecordSummaryTotalsType, encodeDatasetBlob, mutationDeltaType, type DeltaTarget } from '@elaraai/e3-types';
 import { DatasetSegments } from './dataset-open.js';
-import type { MutationApply, MutationTargets } from './execution/interfaces.js';
+import type { CollectionTarget, LaunchTargets, MutationApply, MutationTargets } from './execution/interfaces.js';
 import { patchUnitOf } from './execution/unit-forms.js';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, applyCompositeDelta, applyDelta } from './record-apply.js';
-import { appliedDelta, routeMutation, type MutationJob } from './record-launch.js';
+import { appliedDelta, landingSegments, routeMutation, type LaunchDelta, type MutationJob } from './record-launch.js';
 import { storePatchOutput } from './store-collection.js';
 import { createTestRepo, encodeInSegmentsOf, removeTestRepo, storeSegmentsOf } from './test-helpers.js';
 import { datasetWrite } from './trees.js';
@@ -72,16 +73,25 @@ describe("a mutation's delta in its launch", () => {
     return storage.objects.write(repo, await encodeDatasetBlob(type, held, (objects) => storage.objects.writeMany(repo, objects)));
   }
 
+  /** A stored delta, as a program that emitted it leaves it in its launch. */
+  const launched = (manifest: Uint8Array): LaunchDelta => ({ file: 'output/0.beast2', manifest, segment: (hash) => storage.objects.read(repo, hash) });
+
+  /** A job as its unit is staged, the segments its operations land in known. */
+  type RoutedJob = MutationJob & { readonly lands: readonly string[] };
+
   /** Applies a stored delta as a launch does, with the unit run here over the
    *  files in memory: its answer, and the jobs it ran. */
-  async function inLaunch(targets: MutationTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly MutationJob[] }> {
+  async function inLaunch(targets: LaunchTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly RoutedJob[] }> {
     const files = new Map<string, Uint8Array>();
-    const routed = await routeMutation(storage, repo, targets,
-      { manifest: await storage.objects.read(repo, delta), segment: (hash) => storage.objects.read(repo, hash) },
+    const emitted = launched(await storage.objects.read(repo, delta));
+    const routed = await routeMutation(storage, repo, targets, emitted,
       // Kept as a host with a disk keeps it: a moment later
       { write: async (name, bytes) => { await Promise.resolve(); files.set(name, bytes); } });
     if ('answer' in routed) return { apply: routed.answer, jobs: [] };
-    const { jobs } = routed;
+    const jobs = await Promise.all(routed.jobs.map(async (job) => ({ ...job, lands: job.lands ?? await landingSegments(emitted, job.base.manifest) })));
+    // What the program wrote lies in the launch's directory already
+    files.set(emitted.file, emitted.manifest);
+    for (const { hash } of decodeCollectionManifest(emitted.manifest).entries) files.set(`${emitted.file}.segments/${hash}.beast2`, await emitted.segment(hash));
     for (const { base, lands, job } of jobs) {
       files.set(job.base, await storage.objects.read(repo, base.stored));
       for (const hash of lands) files.set(`${job.base}.segments/${hash}.beast2`, await storage.objects.read(repo, hash));
@@ -102,14 +112,16 @@ describe("a mutation's delta in its launch", () => {
   }
 
   /** What the process answers for the same delta, as a launch says it. */
-  async function inProcess(targets: MutationTargets, delta: string): Promise<MutationApply> {
+  async function inProcess(targets: LaunchTargets, delta: string): Promise<MutationApply> {
     try {
-      return {
-        kind: 'applied',
-        written: targets.kind === 'plain'
-          ? { kind: 'plain', targets: await applyDelta(storage, repo, new Map(targets.targets), delta) }
-          : { kind: 'composite', result: await applyCompositeDelta(storage, repo, targets.state, delta, targets.allowed) },
-      };
+      switch (targets.kind) {
+        case 'plain':
+          return { kind: 'applied', written: { kind: 'plain', targets: await applyDelta(storage, repo, new Map(targets.targets), delta) } };
+        case 'composite':
+          return { kind: 'applied', written: { kind: 'composite', result: await applyCompositeDelta(storage, repo, targets.state, delta, targets.allowed) } };
+        case 'collection':
+          return { kind: 'applied', written: await appliedDelta(storage, repo, targets, delta, { kind: 'left', why: 'a test' }) };
+      }
     } catch (err) {
       const refusal = err instanceof ExternalSourceWriteError ? 'external' : err instanceof DeltaConflictError ? 'conflict' : err instanceof SummaryIntegrityError ? 'integrity' : null;
       if (refusal === null) throw err;
@@ -118,15 +130,15 @@ describe("a mutation's delta in its launch", () => {
   }
 
   /** Applies a delta both ways, and answers what both answered. */
-  async function agreed(targets: MutationTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly MutationJob[] }> {
-    const launched = await inLaunch(targets, delta);
-    assert.deepEqual(launched.apply, await inProcess(targets, delta));
-    return launched;
+  async function agreed(targets: LaunchTargets, delta: string): Promise<{ apply: MutationApply; jobs: readonly RoutedJob[] }> {
+    const answered = await inLaunch(targets, delta);
+    assert.deepEqual(answered.apply, await inProcess(targets, delta));
+    return answered;
   }
 
   /** The launch leaves a delta the process refuses: with `why`, in words that
    *  name what stopped it. */
-  async function left(targets: MutationTargets, delta: string, why: RegExp, refused: RegExp): Promise<void> {
+  async function left(targets: LaunchTargets, delta: string, why: RegExp, refused: RegExp): Promise<void> {
     const { apply } = await inLaunch(targets, delta);
     assert.equal(apply.kind, 'left');
     assert.match((apply as Extract<MutationApply, { kind: 'left' }>).why, why);
@@ -303,7 +315,7 @@ describe("a mutation's delta in its launch", () => {
       process.on('unhandledRejection', note);
       try {
         const delta = await deltaOf(TARGETS, Array.from({ length: 30_000 }, (_, i): Entry => ['primary', idOf(N + i), variant('insert', jobOf(i))]));
-        const opened = { manifest: await storage.objects.read(repo, delta), segment: (hash: string) => storage.objects.read(repo, hash) };
+        const opened = launched(await storage.objects.read(repo, delta));
         for (const failing of [0, 1, 4]) {
           let begun = 0;
           let under = 0;
@@ -489,6 +501,96 @@ describe("a mutation's delta in its launch", () => {
         kinds.set(apply.kind, (kinds.get(apply.kind) ?? 0) + 1);
       }
       assert.ok((kinds.get('applied') ?? 0) > 5 && (kinds.get('refused') ?? 0) > 2, `both happen: ${JSON.stringify([...kinds])}`);
+    });
+  });
+
+  describe('of one collection, whose program emitted its operations', () => {
+    const JobsType = DictType(StringType, JobType);
+    const JobOps = DictType(StringType, dictPatchOpsType(JobType));
+    const LoadOps = DictType(LoadKeyType, TotalsType);
+    const N = 12_000;
+    let jobs: CollectionTarget;
+    let load: CollectionTarget;
+    before(async () => {
+      const rows = Array.from({ length: N }, (_, i): [string, Job] => [idOf(i), jobOf(i)]);
+      jobs = { kind: 'collection', target: 'primary:erp', base: await store(JobsType, sorted(StringType, rows)), summary: false };
+      load = {
+        kind: 'collection', target: 'run_load', summary: true,
+        base: await store(LoadType, sorted(LoadKeyType, Array.from({ length: 4_000 }, (_, i) => [loadKey(pressOf(i)), { count: 3n, ms: 0n }]))),
+      };
+    });
+    const jobOps = (entries: [string, unknown][]): Promise<string> => store(JobOps, sorted(StringType, entries));
+
+    it('stores the manifest the process stores, its operations the file the program wrote, read by nothing here', async () => {
+      const ops = await jobOps([
+        [idOf(7), variant('delete', jobOf(7))],
+        [idOf(9_000), variant('update', jobDiff(jobOf(9_000), { ...jobOf(9_000), hours: 99n }))],
+        [idOf(N + 4), variant('insert', jobOf(4))],
+      ]);
+      const { apply, jobs: ran } = await agreed(jobs, ops);
+      assert.ok(apply.kind === 'applied' && apply.written.kind === 'collection');
+      assert.notEqual(apply.written.manifest, jobs.base);
+      assert.equal(ran.length, 1);
+      assert.equal(ran[0]!.job.ops, 'output/0.beast2');
+      assert.equal(ran[0]!.job.fold.type, 'none');
+      assert.equal(ran[0]!.lands.length, 3, 'each lands in a segment of its own');
+
+      // The routing opens the operations' manifest, and no segment of them
+      const routed = await routeMutation(storage, repo, jobs,
+        { ...launched(await storage.objects.read(repo, ops)), segment: () => assert.fail('nothing here reads a change') },
+        { write: () => assert.fail('there is no file to write') });
+      assert.ok('jobs' in routed);
+      assert.equal(routed.jobs[0]!.lands, null);
+    });
+
+    it('adds a summary\'s changes to its totals, and leaves a program that emitted nothing its manifest', async () => {
+      const { apply, jobs: ran } = await agreed(load, await store(LoadOps, sorted(LoadKeyType, [
+        [loadKey(pressOf(7)), { count: -3n, ms: 0n }], [loadKey(pressOf(3_000)), { count: 2n, ms: 60n }], [loadKey('Q'), { count: 1n, ms: 5n }],
+      ])));
+      assert.ok(apply.kind === 'applied' && apply.written.kind === 'collection');
+      assert.equal(ran[0]!.job.fold.type, 'some');
+      const held = await DatasetSegments.open(storage, repo, apply.written.manifest);
+      assert.equal(held.elementCount, 4_000, 'one gone, and one come');
+
+      for (const targets of [jobs, load]) {
+        const nothing = await routeMutation(storage, repo, targets, null, { write: () => assert.fail('there is nothing to keep') });
+        assert.deepEqual(nothing, { answer: { kind: 'applied', written: { kind: 'collection', manifest: targets.base } } });
+      }
+      assert.deepEqual((await inProcess(jobs, await jobOps([]))), { kind: 'applied', written: { kind: 'collection', manifest: jobs.base } });
+    });
+
+    it('refuses a stale change and a total a summary cannot hold as the process does, naming the collection', async () => {
+      const stale = await agreed(jobs, await jobOps([[idOf(3), variant('insert', jobOf(3))]]));
+      assert.ok(stale.apply.kind === 'refused' && stale.apply.refusal === 'conflict');
+      assert.match(stale.apply.message, /^primary:erp: Cannot insert key "j-000003" - key already exists with value /);
+      const short = await agreed(load, await store(LoadOps, sorted(LoadKeyType, [[loadKey(pressOf(7)), { count: -4n, ms: 0n }]])));
+      assert.ok(short.apply.kind === 'refused' && short.apply.refusal === 'integrity');
+      assert.match(short.apply.message, /^run_load: the total under .* would be -1 rows covering 0 ms — fewer than no rows/);
+    });
+
+    it('leaves operations that are another collection\'s, and applies none of them', async () => {
+      const { apply } = await inLaunch(jobs, await store(LoadOps, sorted(LoadKeyType, [[loadKey(pressOf(7)), { count: 1n, ms: 0n }]])));
+      assert.ok(apply.kind === 'left');
+      assert.match(apply.why, /^the changes to 'primary:erp' are \.Dict .*, and it takes \.Dict /);
+    });
+
+    it('answers what the process does, whatever changes a fixed stream makes', async () => {
+      let state = 0x2f6e2b1;
+      const next = (below: number): number => {
+        state ^= state << 13; state >>>= 0;
+        state ^= state >>> 17;
+        state ^= state << 5; state >>>= 0;
+        return state % below;
+      };
+      for (let round = 0; round < 20; round++) {
+        const entries = new Map<string, unknown>();
+        for (let n = next(400) + 1; n > 0; n--) {
+          const i = next(N + 2_000);
+          entries.set(idOf(i), i >= N ? variant('insert', jobOf(i)) : next(2) === 0 ? variant('delete', jobOf(i))
+            : variant('update', jobDiff(jobOf(i), { press: pressOf(next(4_000)), hours: 50n })));
+        }
+        assert.equal((await agreed(jobs, await jobOps([...entries]))).apply.kind, 'applied');
+      }
     });
   });
 

@@ -24,7 +24,7 @@ import {
 import e3, { type TaskDef } from '@elaraai/e3';
 import { StopReasonType, decodeTaskObject, decodeUnitPlan, type PartitionProgress, type TaskObject } from '@elaraai/e3-types';
 import { executeSplitTask, probeExecutionCache, taskExecute, taskExecuteBody, type ExecuteOptions, type ExecutionResult } from './LocalTaskRunner.js';
-import { SplitTask, inputReads, isMergeUnitInputs } from './engine.js';
+import { SplitTask, inputReads, inputUses, isMergeUnitInputs } from './engine.js';
 import { processOwner } from './processHelpers.js';
 import { Budget } from './budget.js';
 import type { MemorySampler } from './memory.js';
@@ -326,6 +326,42 @@ describe('a task split into pieces', () => {
     const pieces = (await unitLines(taskHash, result)).filter((line) => line.startsWith('piece '));
     assert.ok(pieces.length > 4, `the heavier input ran as many pieces:\n${lines.join('\n')}`);
     assert.equal(Number(plan[1]), pieces.length, 'as many as the plan names');
+  });
+
+  it('cuts no piece over an input the program only looks keys up in, however heavy, so a few rows joined to it are one unit', async () => {
+    const TextType = DictType(IntegerType, StringType);
+    const changes = e3.input('changes', SalesType);
+    const table = e3.input('table', TextType);
+    const joined = (name: string, over: 'changes' | 'both'): TaskDef => e3.streamTask(name, {
+      inputs: [e3.partition(changes), e3.partition(table)],
+      output: e3.output.dict(IntegerType, StringType, { merge: (_$, _key, a, _b) => a }),
+    }, ($, changes, table, emit) => {
+      $.for(changes, ($, amount, key) => {
+        $(emit(key, East.str`${amount} ${table.get(key, ($, _key) => '')}`));
+      });
+      if (over === 'both') {
+        $.for(table, ($, text, key) => {
+          $.if(changes.has(key).not(), ($) => { $(emit(key, text)); });
+        });
+      }
+    });
+    const rows = new SortedMap<bigint, string>(
+      Array.from({ length: 8000 }, (_, i) => [BigInt(i), `row-${i}`] as [bigint, string]), compareFor(IntegerType));
+    const changed = new SortedMap<bigint, bigint>([[7n, 1n], [4000n, 2n], [7999n, 3n]], compareFor(IntegerType));
+    const expected = new SortedMap<bigint, string>([...changed].map(([key, amount]) => [key, `${amount} row-${key}`] as [bigint, string]), compareFor(IntegerType));
+
+    const lookups = await deploy(joined('lookups', 'changes'));
+    const one = await run(lookups, [[SalesType, changed], [TextType, rows]]);
+    await assertOutput(one, TextType, expected);
+    assert.deepEqual(await unitLines(lookups, one), [], 'the task ran as one unit, its own execution');
+    assert.equal((await storage.refs.executionGetLatest(repo, lookups, one.inputsHash))?.value.unit, false);
+
+    // Loop over the table as well, and its rows are the work: many pieces.
+    const both = await deploy(joined('both', 'both'));
+    const many = await run(both, [[SalesType, changed], [TextType, rows]]);
+    await assertOutput(many, TextType, new SortedMap<bigint, string>([...rows, ...expected], compareFor(IntegerType)));
+    assert.ok((await unitLines(both, many)).filter((line) => line.startsWith('piece ')).length > 4);
+    assert.match((await logLines(both, many))[0]!, /^plan pieces=\d+ over=\.inputs\.table /);
   });
 
   it('re-runs only the pieces an insertion touches', async () => {
@@ -755,6 +791,39 @@ describe('a task split into pieces', () => {
         return total;
       });
       assert.deepEqual(inputReads(program.toIR().ir, 5), ['keyed', 'keyed', 'keyed', 'keyed', 'whole']);
+    });
+
+    it('reads an input whose first and last keys it asks for as a loop does, a segment at a time', () => {
+      const Keys = SetType(IntegerType);
+      const program = East.function([Rows, Keys, Rows, Rows], IntegerType, ($, ended, keys, keyed, mapped) => {
+        const total = $.let(0n);
+        $.for(ended, ($, value) => { $.assign(total, total.add(value)); });
+        $.assign(total, total.add(ended.minKey().unwrap('some')).add(ended.maxKey().unwrap('some')));
+        $.assign(total, total.add(keys.minKey().unwrap('some')).add(keys.maxKey().unwrap('some')));
+        // Read by key as well, it is the most of the two; of what another builtin made, that builtin's read
+        $.assign(total, total.add(keyed.get(keyed.maxKey().unwrap('some'))));
+        $.assign(total, total.add(mapped.map(($, value) => value).minKey().unwrap('some')));
+        return total;
+      });
+      assert.deepEqual(inputReads(program.toIR().ir, 4), ['scan', 'scan', 'keyed', 'whole']);
+    });
+
+    it('says which inputs it goes over: one it loops over or uses whole, and none it only looks keys up in, or asks the size or the ends of', () => {
+      const program = East.function([Rows, Rows, Rows, Rows, Rows, Rows], IntegerType, ($, looped, keyed, asked, both, mapped, _unused) => {
+        const total = $.let(asked.size());
+        $.for(looped, ($, value, key) => {
+          $.assign(total, total.add(value).add(keyed.get(key, ($) => 0n)).add(both.get(key, ($) => 0n)));
+        });
+        $.if(asked.minKey().equals(asked.maxKey()), ($) => { $.assign(total, 0n); });
+        // One read by key, and looped over too
+        $.for(both, ($, value) => { $.assign(total, total.add(value)); });
+        $.for(mapped.map(($, value) => value), ($, value) => { $.assign(total, total.add(value)); });
+        return total;
+      });
+      assert.deepEqual(inputUses(program.toIR().ir, 6), [
+        { read: 'scan', walked: true }, { read: 'keyed', walked: false }, { read: 'scan', walked: false },
+        { read: 'keyed', walked: true }, { read: 'whole', walked: true }, { read: 'none', walked: false },
+      ]);
     });
 
     it('follows East.importFunction, immutable Let-bound helpers, nested helpers, immutable aliases, inline callees, and lexical shadowing', () => {

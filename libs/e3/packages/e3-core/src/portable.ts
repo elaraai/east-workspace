@@ -135,7 +135,11 @@ export type {
   IntakeOptions,
   IntakeResult,
   MutationTargets,
+  CollectionTarget,
+  LaunchTargets,
   MutationWritten,
+  CollectionWritten,
+  LaunchWritten,
   MutationApply,
   MutationSpec,
   MutationResult,
@@ -194,6 +198,7 @@ export {
   type GcStepOptions,
   type GcStepResult,
   type MarkReachableOptions,
+  type TouchReachableOptions,
   type SweepBatchResult,
 } from './gc.js';
 
@@ -430,9 +435,9 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
-// A mutation's delta applied in the launch that ran its program: what every
-// runner that does it shares, and the apply of one whose units' files are in
-// memory
+// What a record's program emits, applied in the launch that ran it — a
+// mutation's delta, or a load's changes to one collection: what every runner
+// that does it shares, and the apply of one whose units' files are in memory
 export {
   launchMutation,
   storedBeside,
@@ -459,7 +464,7 @@ export {
 
 export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
 
-// Composite record 3-stage external load engine
+// Composite record external load engine: by a load's changes, or anew in 3 stages
 export {
   recordLoad,
   recordAdvanceLoadFeed,
@@ -478,6 +483,7 @@ export {
   recordLoadSettle,
   recordLoadToSummary,
   recordLoadOutcomeToState,
+  type LoadDeltaTask,
   type RecordLoadOptions,
   type RecordLoadOutcome,
   type RecordLoadSubmitOptions,

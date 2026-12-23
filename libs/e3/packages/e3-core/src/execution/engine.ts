@@ -99,6 +99,7 @@ import { inputsHash } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { DatasetSegments } from '../dataset-open.js';
+import { keptObject } from '../memo.js';
 import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import { probeExecutionCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
 import type { ExecutionLiveness, ExpectedPeakWatch, MergeParts, SplitScope, SplitUnit } from './interfaces.js';
@@ -192,7 +193,8 @@ const PAGER_CACHE_BYTES = 256 * 2 ** 20;
  * lazily holds of it:
  * - `none`: nothing — the program never reads it, or only its size, which its
  *   index gives;
- * - `scan`: a segment at a time — the program only loops over it (`$.for`);
+ * - `scan`: a segment at a time — the program only loops over it (`$.for`), or
+ *   reads its first or its last key;
  * - `keyed`: the segments its reads by key or position reach (`get`, `has`,
  *   `range`, `prefix` and the like), as many as the runner's pager keeps — the
  *   program reads it so, and may loop over it too;
@@ -200,6 +202,17 @@ const PAGER_CACHE_BYTES = 256 * 2 ** 20;
  *   runner decodes it whole.
  */
 export type InputRead = 'none' | 'scan' | 'keyed' | 'whole';
+
+/** How a program uses one of its inputs ({@link inputUses}). */
+export interface InputUse {
+  /** What a runner that opens it lazily holds of it. */
+  readonly read: InputRead;
+  /** Whether the program goes over its rows: a loop over it, or a use a runner
+   *  decodes it whole for. One it only looks keys up in, or asks its size, its
+   *  first or its last key, it does not go over, and takes no longer over the
+   *  more of it there is. */
+  readonly walked: boolean;
+}
 
 /** The reads, from the least a runner holds to the most. */
 const READS: readonly InputRead[] = ['none', 'scan', 'keyed', 'whole'];
@@ -217,6 +230,19 @@ const KEYED_BUILTINS: ReadonlySet<string> = new Set([
   'ArrayHas', 'ArrayGet', 'ArrayTryGet', 'ArrayGetOrDefault',
 ]);
 
+/** The builtins that read a lazily opened input's two ends: its index gives
+ *  the first key and its last segment the last, so a runner holds no more of
+ *  it than a loop over it does. */
+const END_BUILTINS: ReadonlySet<string> = new Set(['DictMinKey', 'DictMaxKey', 'SetMinKey', 'SetMaxKey']);
+
+/** What a builtin that takes an input as its collection reads of it; none for
+ *  one a runner decodes the input whole for. */
+function builtinRead(builtin: string): InputRead | undefined {
+  if (SIZE_BUILTINS.has(builtin)) return 'none';
+  if (END_BUILTINS.has(builtin)) return 'scan';
+  return KEYED_BUILTINS.has(builtin) ? 'keyed' : undefined;
+}
+
 /** Maximum memoized call-context signatures per helper function in {@link inputReads}. */
 const MAX_FN_MEMO = 1024;
 
@@ -228,9 +254,10 @@ const compareString = compareFor(StringType);
  *
  * @remarks
  * A loop over a parameter is a scan; a builtin that takes the parameter as its
- * collection reads none of it when the index answers it (its size) and is a
- * keyed read when the input serves it by key or position — a key range among
- * them, which is how a body reads an index of a record. Analysis follows
+ * collection reads none of it when the index answers it (its size), is a scan
+ * when it reads its first or last key, and is a keyed read when the input
+ * serves it by key or position — a key range among them, which is how a body
+ * reads an index of a record. Analysis follows
  * immutable `Let` variable aliases (`$.const`), immutable `Let`-bound functions
  * (including `East.importFunction` helpers), inline `Function`/`AsyncFunction`
  * callees, and lexical shadowing across parameters, loops, `Match`, `TryCatch`,
@@ -246,17 +273,32 @@ const compareString = compareFor(StringType);
  * @returns How each input is read, in parameter order
  */
 export function inputReads(program: FunctionIR | AsyncFunctionIR, count: number): InputRead[] {
+  return inputUses(program, count).map(({ read }) => read);
+}
+
+/**
+ * How a program uses each of its first `count` parameters: how it reads each,
+ * as {@link inputReads} says, and whether it goes over its rows.
+ *
+ * @param program - The program's root function
+ * @param count - How many of its parameters are inputs
+ * @returns How each input is used, in parameter order
+ */
+export function inputUses(program: FunctionIR | AsyncFunctionIR, count: number): InputUse[] {
   type FnIR = FunctionIR | AsyncFunctionIR;
   type Binding =
     | { readonly kind: 'input'; readonly index: number; readonly sig: string }
     | { readonly kind: 'fn'; readonly node: FnIR; readonly env: ReadonlyMap<string, Binding>; readonly sig: string };
 
   const params = program.value.parameters.slice(0, Math.max(0, count));
-  const reads: InputRead[] = params.map(() => 'none');
-  if (reads.length === 0) return reads;
+  const uses: { read: InputRead; walked: boolean }[] = params.map(() => ({ read: 'none', walked: false }));
+  if (uses.length === 0) return uses;
 
-  const mark = (index: number, read: InputRead): void => {
-    if (READS.indexOf(read) > READS.indexOf(reads[index]!)) reads[index] = read;
+  /** Notes a use of an input: a loop over it, and a use of it whole, go over it. */
+  const mark = (index: number, read: InputRead, walked = read === 'scan' || read === 'whole'): void => {
+    const use = uses[index]!;
+    if (READS.indexOf(read) > READS.indexOf(use.read)) use.read = read;
+    use.walked ||= walked;
   };
 
   const fnIds = new Map<FnIR, number>();
@@ -537,11 +579,11 @@ export function inputReads(program: FunctionIR | AsyncFunctionIR, count: number)
 
       case 'Builtin': {
         const args = node.value.arguments as IR[];
-        const builtin = node.value.builtin;
-        if (args.length > 0 && (SIZE_BUILTINS.has(builtin) || KEYED_BUILTINS.has(builtin))) {
+        const read = builtinRead(node.value.builtin);
+        if (args.length > 0 && read !== undefined) {
           const target = resolveValue(args[0]!, env);
           if (target?.kind === 'input') {
-            if (KEYED_BUILTINS.has(builtin)) mark(target.index, 'keyed');
+            mark(target.index, read, false);
           } else if (target?.kind === 'fn') {
             analyzeFunction(target.node, target.env);
           }
@@ -571,7 +613,7 @@ export function inputReads(program: FunctionIR | AsyncFunctionIR, count: number)
     rootEnv.delete(program.value.parameters[i]!.value.name);
   }
   analyze(program.value.body as IR, rootEnv);
-  return reads;
+  return uses;
 }
 
 /** Sampled decoded-weight statistics for a stored collection. */
@@ -656,7 +698,7 @@ export async function piecesWeight(
   units: readonly SplitUnit[],
   planned: ReadonlyMap<number, DatasetSegments> = new Map(),
 ): Promise<number> {
-  const reads = await taskInputReads(storage, repo, task);
+  const uses = await taskInputUses(storage, repo, task);
   /** What a collection of `storedBytes` segment bytes holds as it is read. */
   const held = (read: InputRead, storedBytes: number, weight: CollectionWeight): number => {
     if (read === 'none') return 0;
@@ -670,7 +712,7 @@ export async function piecesWeight(
   const eachInputs: { index: number; read: InputRead }[] = [];
   let shared = RUNNER_BYTES + (task.output.kind.type === 'set' || task.output.kind.type === 'dict' ? SORTER_BYTES : 0);
   for (const [index, input] of task.inputs.entries()) {
-    const read = reads[index]!;
+    const { read } = uses[index]!;
     if (read === 'none') continue;
     if (input.partition.type === 'some' && input.partition.value.type === 'each') {
       eachInputs.push({ index, read });
@@ -716,23 +758,75 @@ export async function piecesWeight(
   return Math.ceil(shared + largest);
 }
 
-/** How the task's program reads each of its inputs: whole, every one, on a
+/** How a program uses each of its parameters, its inputs the first of them, from
+ *  its IR bundle: one decoder for every program, so what it finds is kept by the
+ *  program's hash ({@link keptObject}). */
+function programUses(bytes: Uint8Array): InputUse[] {
+  let program: FunctionIR | AsyncFunctionIR;
+  try {
+    program = decodeEastIR(bytes).ir;
+  } catch {
+    program = decodeAsyncEastIR(bytes).ir;
+  }
+  return inputUses(program, program.value.parameters.length);
+}
+
+/** How the task's program uses each of its inputs: whole, every one, on a
  *  runner that decodes them so, or when the program cannot be read. */
-async function taskInputReads(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputRead[]> {
-  const whole = task.inputs.map((): InputRead => 'whole');
+async function taskInputUses(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputUse[]> {
+  const whole = task.inputs.map((): InputUse => ({ read: 'whole', walked: true }));
   if (task.body.type !== 'east' || task.runner.type === 'custom' || task.runner.value.decode.type === 'whole') return whole;
   try {
-    const bytes = await storage.objects.read(repo, task.body.value.program);
-    let program: FunctionIR | AsyncFunctionIR;
-    try {
-      program = decodeEastIR(bytes).ir;
-    } catch {
-      program = decodeAsyncEastIR(bytes).ir;
-    }
-    return inputReads(program, task.inputs.length);
+    return (await keptObject(storage, repo, task.body.value.program, programUses)).slice(0, task.inputs.length);
   } catch {
     return whole;
   }
+}
+
+/** Which of a task's partitioned inputs its pieces are cut over, by position:
+ *  those its program goes over ({@link InputUse.walked}); every one, where it
+ *  has only one, or goes over none. */
+async function cutInputs(storage: StorageBackend, repo: string, task: TaskObject): Promise<ReadonlySet<number>> {
+  const partitioned = [...task.inputs.keys()].filter((index) => task.inputs[index]!.partition.type === 'some');
+  if (partitioned.length < 2) return new Set(partitioned);
+  const uses = await taskInputUses(storage, repo, task);
+  const walked = partitioned.filter((index) => uses[index]!.walked);
+  return new Set(walked.length === 0 ? partitioned : walked);
+}
+
+/**
+ * Plans the pieces of a task whose work is split over its inputs
+ * ({@link planPieces}), cut over the partitioned inputs its program goes over.
+ *
+ * @remarks
+ * Every partitioned input is cut at the same keys, but one the program only
+ * looks keys up in costs a unit what it looks up, however much it holds, so it
+ * moves no cut: a few rows joined to a large collection by key are one piece,
+ * where cutting over the heavier would start a unit for each of its pieces.
+ *
+ * Whoever plans a task's pieces plans them here — its run, a `first` split
+ * call's, and an explain — so each finds the pieces the others ran.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param task - The task, which {@link isSplitTask}, and no `e3.forEach` task
+ * @param inputHashes - Its input hashes, in input order
+ * @param options - `signal`, which stops the planning between pieces
+ * @returns The pieces, the input they were cut over, and the sizes they were
+ *   cut at
+ * @throws As {@link planPieces} does
+ */
+export async function planTaskPieces(
+  storage: StorageBackend,
+  repo: string,
+  task: TaskObject,
+  inputHashes: readonly string[],
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<PiecePlan> {
+  return planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, {
+    ...(options.signal !== undefined && { signal: options.signal }),
+    over: await cutInputs(storage, repo, task),
+  });
 }
 
 /**
@@ -1110,7 +1204,7 @@ export class SplitTask {
           // is only one item — never `own: true` over the whole collection.
           stage = variant('pieces', eachPlan.items);
         } else {
-          cut = await planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, options.signal === undefined ? {} : { signal: options.signal });
+          cut = await planTaskPieces(storage, repo, task, inputHashes, options.signal === undefined ? {} : { signal: options.signal });
           split.sizes = cut.sizes;
           split.opened = cut.opened;
           if (cut.pieces.length === 1) {
@@ -1130,7 +1224,7 @@ export class SplitTask {
 
     await split.recordRunning();
     // The log says which input the pieces/items were planned over: the heaviest
-    // partitioned input, or the forEach collection. An input with no path — a
+    // the program goes over, or the forEach collection. An input with no path — a
     // split call's, an index build's — is named by its position, 1-based, as
     // the planner's errors name it.
     if (cut !== null) {
@@ -1497,10 +1591,10 @@ export class SplitTask {
   }
 
   /** The sizes the pieces were cut at: those the planning found, or, for a
-   *  stage taken up from a plan, those the heaviest partitioned input gives,
-   *  as the planning weighed it. A task given its parts was cut from no input:
-   *  its sizes are those an input of the parts' weight together gives, so a
-   *  merge range holds about what a piece of such an input would. */
+   *  stage taken up from a plan, those the heaviest input they are cut over
+   *  gives, as the planning weighed it. A task given its parts was cut from no
+   *  input: its sizes are those an input of the parts' weight together gives,
+   *  so a merge range holds about what a piece of such an input would. */
   private async cutSizes(): Promise<PieceSizes> {
     if (this.sizes === null) {
       if (this.given !== null) {
@@ -1513,9 +1607,8 @@ export class SplitTask {
         this.sizes = pieceSizes(bytes);
         return this.sizes;
       }
-      const weights = await Promise.all(this.task.inputs.flatMap((input, index) => input.partition.type === 'some'
-        ? [DatasetSegments.open(this.storage, this.repo, this.inputHashes[index]!).then((opened) => opened.bytes)]
-        : []));
+      const weights = await Promise.all([...await cutInputs(this.storage, this.repo, this.task)]
+        .map((index) => DatasetSegments.open(this.storage, this.repo, this.inputHashes[index]!).then((opened) => opened.bytes)));
       this.sizes = pieceSizes(Math.max(0, ...weights));
     }
     return this.sizes;
