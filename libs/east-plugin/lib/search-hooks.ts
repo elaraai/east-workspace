@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { PYTHON_EAST_IMPORT } from "@elaraai/east-diagnostics";
 import { readHookInput, writeHookDecision, writeHookOutput, type HookInput } from "./hook-io.js";
 import { getEastProjectInfo } from "./east-project.js";
 import { SEARCH_TOOLS, searchedInTranscript } from "./transcript.js";
 import { GATE_TEXT, READ_TEXT, REMINDED, isExampleCorpusRead } from "./search-guidance.js";
+import { runtimeFile } from "./runtime-dir.js";
 
 // The search-first hooks (#654), Claude Code's: the gate a write of corpus
 // code meets when no example search is on record, and the reminder a read of
@@ -30,7 +30,7 @@ export interface SearchGateOptions {
   isCorpusCode(code: string, python: boolean): boolean;
   /** Whether the project a directory is in is one the gate applies in; every project when absent. It is asked of the file's own directory: a session is often started above the project, at a workspace's root. */
   isProject?(dir: string, python: boolean): Promise<boolean>;
-  /** The prefix of the per-session marker in the temporary directory that remembers a search seen. */
+  /** The prefix of the per-session marker in the plugin's per-user directory (`runtimeDir()`) that remembers a search seen. */
   markerPrefix: string;
   /** The environment variable that makes the gate refuse the write when it is `deny`. */
   requireSearchEnv: string;
@@ -79,11 +79,11 @@ export async function preWriteGate(event: HookInput, options: SearchGateOptions)
   if (!options.isCorpusCode(code, python)) return null;
   if (options.isProject !== undefined && !(await options.isProject(dirname(filePath), python))) return null;
 
-  const marker = join(tmpdir(), `${options.markerPrefix}-${event.session_id}`);
-  if (existsSync(marker)) return null;
+  const marker = runtimeFile(`${options.markerPrefix}-${event.session_id}`);
+  if (marker !== null && existsSync(marker)) return null;
   if (event.transcript_path && (await searchedInTranscript(event.transcript_path, options.searchTools))) {
     try {
-      writeFileSync(marker, options.searchTools.join("\n"));
+      if (marker !== null) writeFileSync(marker, options.searchTools.join("\n"));
     } catch {
       /* best-effort */
     }

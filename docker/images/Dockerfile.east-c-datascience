@@ -15,6 +15,10 @@
 # Usage:
 #   docker build -f Dockerfile.east-c-datascience -t ghcr.io/elaraai/east-c-datascience .
 #   docker run --rm -v $(pwd):/workspace ghcr.io/elaraai/east-c-datascience east-c run program.beast2 -p std -p datascience
+#
+# Runs as the user node (uid 1000), as the east-c image it is built FROM does. An
+# image built FROM this one that needs root for its own build steps says USER
+# root for them, and USER node after.
 
 # The base MUST be the same lockstep version this layer installs: the runner
 # refuses a package of another version. BASE_IMAGE is overridable for CI
@@ -35,7 +39,10 @@ ARG EAST_C_VERSION=latest
 # is the raw binary, not the launcher that would point it at the package (the
 # east-c image symlinks the binary for its 2 ms start), so the package is
 # linked where the binary looks on its own: /usr/local/lib/east-c. The layer
-# ends with the runner naming the package and its libtorch, or fails.
+# ends with the runner naming the package and its libtorch, or fails. The
+# global node_modules and /usr/local/lib are root's, so this layer is root's
+# and the image is node's again after it; node reads both.
+USER root
 RUN set -e; \
     if [ "$EAST_C_VERSION" = "latest" ]; then \
       npm install -g @elaraai/east-c-datascience; \
@@ -52,6 +59,7 @@ RUN set -e; \
     grep -q 'libtorch 2' /tmp/east-c-version.txt; \
     rm /tmp/east-c-version.txt; \
     npm cache clean --force
+USER node
 
 # Default command
 CMD ["bash"]

@@ -3,8 +3,7 @@
 This guide follows one run of a package whose tasks read and write very large
 collections. It covers how the data is stored and moved, how a task's work is
 split and put back together, how e3 decides what runs and when, and where
-records and functions fit. [`design/e3-execution.md`](../design/e3-execution.md)
-has the details behind each step.
+records and functions fit.
 
 ## The example
 

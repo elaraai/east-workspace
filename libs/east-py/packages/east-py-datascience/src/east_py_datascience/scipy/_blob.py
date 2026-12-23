@@ -63,6 +63,11 @@ def evaluate_interp_1d(blob: EastBlob | bytes, x_query: np.ndarray, fn: str) -> 
     if kind_id not in ID_TO_INTERP_KIND:
         raise RuntimeError(f"{fn}: unknown interpolation kind id {kind_id}")
     kind = ID_TO_INTERP_KIND[kind_id]
+    if kind == "linear" and (x_knots.size == 0 or y_knots.size != x_knots.size):
+        raise r.corrupt(f"{x_knots.size} knots and {y_knots.size} values, not one value per knot")
+    k = 2 if kind == "quadratic" else 3
+    if kind != "linear" and (c_arr.size < k + 1 or t_arr.size != c_arr.size + k + 1):
+        raise r.corrupt(f"{t_arr.size} knots and {c_arr.size} coefficients, which are no spline of degree {k}")
     xq = np.asarray(x_query, dtype=np.float64).ravel()
     if xq.size == 0:
         return np.empty(0, dtype=np.float64)
@@ -109,7 +114,7 @@ def evaluate_kde(blob: EastBlob | bytes, points: np.ndarray, fn: str) -> np.ndar
     inv_cov = r.f64()
     norm_factor = r.f64()
     dataset = r.f64_vec()
-    weights = r.f64_vec()
+    weights = r.f64_array((dataset.size,), "the weights")
     r.finish()
 
     pts = np.asarray(points, dtype=np.float64).ravel()

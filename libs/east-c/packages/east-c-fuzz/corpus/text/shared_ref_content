@@ -1,0 +1,2 @@
+.Struct [(name="r", type=.Ref .Array .Integer), (name="x", type=.Array .Integer)]
+(r=&[1, 2, 3], x=1#.r[])

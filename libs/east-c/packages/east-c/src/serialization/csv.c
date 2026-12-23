@@ -8,6 +8,7 @@
  * and a single layer of Option<primitive> (Variant { none: Null, some: T }).
  */
 
+#include "east/checked.h"
 #include "east/compat.h"
 #include "east/serialization.h"
 #include "east/types.h"
@@ -17,7 +18,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,33 +47,22 @@ static CsvBuf csvbuf_new(size_t initial_cap)
     return sb;
 }
 
+/* Room for `needed` more bytes and the terminator, grown through east_grow;
+ * false, and the buffer failed, when it cannot be had. */
 static bool csvbuf_ensure(CsvBuf *sb, size_t needed)
 {
-    if (sb->oom || !sb->data) {
+    size_t required;
+    if (sb->oom || !sb->data || !east_size_add(sb->len, needed, &required) ||
+        !east_size_add(required, 1, &required)) {
         sb->oom = true;
         return false;
     }
-    if (needed > SIZE_MAX - sb->len - 1) {
+    void *grown = sb->data;
+    if (!east_grow(&grown, &sb->cap, required, 1)) {
         sb->oom = true;
         return false;
     }
-    size_t required = sb->len + needed + 1;
-    if (required <= sb->cap) return true;
-    size_t new_cap = sb->cap;
-    while (new_cap < required) {
-        if (new_cap > SIZE_MAX / 2) {
-            new_cap = required;
-            break;
-        }
-        new_cap *= 2;
-    }
-    char *nd = realloc(sb->data, new_cap);
-    if (!nd) {
-        sb->oom = true;
-        return false;
-    }
-    sb->data = nd;
-    sb->cap = new_cap;
+    sb->data = grown;
     return true;
 }
 
@@ -103,32 +92,16 @@ static void csvbuf_append_char(CsvBuf *sb, char c)
 /*  Error formatting & UTF-8 / codepoint helpers                       */
 /* ================================================================== */
 
-static EAST_PRINTF_FMT(1, 2) char *format_csv_error(const char *fmt, ...)
-{
-    va_list ap, ap2;
-    va_start(ap, fmt);
-    va_copy(ap2, ap);
-    int len = vsnprintf(NULL, 0, fmt, ap);
-    va_end(ap);
-    char *msg = NULL;
-    if (len >= 0) {
-        msg = malloc((size_t)len + 1);
-        if (msg) vsnprintf(msg, (size_t)len + 1, fmt, ap2);
-    }
-    va_end(ap2);
-    return msg;
-}
-
 /* Format a full CSV error with location info:
  * "CSV error: {msg} at row {r}, column {c} ({name})" */
 static char *format_csv_error_with_location(const char *msg, uint64_t row, size_t col,
                                             const char *col_name)
 {
     if (col_name) {
-        return format_csv_error("CSV error: %s at row %" PRIu64 ", column %zu (%s)", msg, row, col,
-                                col_name);
+        return east_strfmt("CSV error: %s at row %" PRIu64 ", column %zu (%s)", msg, row, col,
+                           col_name);
     }
-    return format_csv_error("CSV error: %s at row %" PRIu64 ", column %zu", msg, row, col);
+    return east_strfmt("CSV error: %s at row %" PRIu64 ", column %zu", msg, row, col);
 }
 
 /* Strict RFC 3629 UTF-8 validation over explicit byte length. */
@@ -348,14 +321,14 @@ static bool validate_csv_char_opt(const char *name, const char *data, size_t len
 {
     if (len != 1) {
         if (error_out)
-            *error_out = format_csv_error(
+            *error_out = east_strfmt(
                 "CSV error: %s must be a single ASCII character other than CR, LF, or NUL", name);
         return false;
     }
     unsigned char b = (unsigned char)data[0];
     if (b < 0x01 || b > 0x7F || b == '\r' || b == '\n') {
         if (error_out)
-            *error_out = format_csv_error(
+            *error_out = east_strfmt(
                 "CSV error: %s must be a single ASCII character other than CR, LF, or NUL", name);
         return false;
     }
@@ -464,8 +437,7 @@ static bool resolve_encode_opts(EastValue *config, CsvEncodeOpts *o, char **erro
     }
 
     if (o->delimiter == o->quote_char) {
-        if (error_out)
-            *error_out = format_csv_error("CSV error: delimiter and quoteChar must differ");
+        if (error_out) *error_out = east_strfmt("CSV error: delimiter and quoteChar must differ");
         return false;
     }
 
@@ -525,8 +497,7 @@ static bool resolve_decode_opts(EastValue *config, CsvDecodeOpts *o, char **erro
     }
 
     if (o->delimiter == o->quote_char) {
-        if (error_out)
-            *error_out = format_csv_error("CSV error: delimiter and quoteChar must differ");
+        if (error_out) *error_out = east_strfmt("CSV error: delimiter and quoteChar must differ");
         return false;
     }
 
@@ -544,7 +515,7 @@ static bool resolve_decode_opts(EastValue *config, CsvDecodeOpts *o, char **erro
                 size_t n = arr->data.array.len;
                 o->null_strings = calloc(n, sizeof(CsvOwnedSlice));
                 if (!o->null_strings) {
-                    if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+                    if (error_out) *error_out = east_strfmt("CSV error: out of memory");
                     return false;
                 }
                 o->null_strings_count = n;
@@ -557,7 +528,7 @@ static bool resolve_decode_opts(EastValue *config, CsvDecodeOpts *o, char **erro
                     char *copy = malloc(ilen + 1);
                     if (!copy) {
                         decode_opts_free(o);
-                        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+                        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
                         return false;
                     }
                     if (ilen > 0) memcpy(copy, idata, ilen);
@@ -739,14 +710,13 @@ char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue
     if (len_out) *len_out = 0;
     if (error_out) *error_out = NULL;
     if (!array || !type || type->kind != EAST_TYPE_ARRAY) {
-        if (error_out) *error_out = format_csv_error("CSV error: expected Array<Struct> type");
+        if (error_out) *error_out = east_strfmt("CSV error: expected Array<Struct> type");
         return NULL;
     }
 
     EastType *elem_type = type->data.element;
     if (!elem_type || elem_type->kind != EAST_TYPE_STRUCT) {
-        if (error_out)
-            *error_out = format_csv_error("CSV error: expected Struct type for CSV rows");
+        if (error_out) *error_out = east_strfmt("CSV error: expected Struct type for CSV rows");
         return NULL;
     }
 
@@ -754,8 +724,8 @@ char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue
     for (size_t f = 0; f < nf; f++) {
         if (!is_supported_csv_field_type(elem_type->data.struct_.fields[f].type)) {
             if (error_out) {
-                *error_out = format_csv_error("CSV error: field '%s' has unsupported type",
-                                              elem_type->data.struct_.fields[f].name);
+                *error_out = east_strfmt("CSV error: field '%s' has unsupported type",
+                                         elem_type->data.struct_.fields[f].name);
             }
             return NULL;
         }
@@ -767,7 +737,7 @@ char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue
     size_t nrows = array->data.array.len;
     CsvBuf sb = csvbuf_new(1024);
     if (sb.oom) {
-        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
         return NULL;
     }
 
@@ -816,7 +786,7 @@ char *east_csv_encode_len_with_error(EastValue *array, EastType *type, EastValue
 
     if (sb.oom) {
         free(sb.data);
-        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
         return NULL;
     }
 
@@ -852,16 +822,18 @@ static bool csv_row_push(CsvRow *row, const char *str, size_t len)
 {
     if (len == SIZE_MAX) return false;
     if (row->count >= row->cap) {
-        size_t max_elem = sizeof(char *) > sizeof(size_t) ? sizeof(char *) : sizeof(size_t);
-        if (row->cap > SIZE_MAX / 2 / max_elem) return false;
-        size_t next_cap = (row->cap == 0) ? 16 : row->cap * 2;
-        char **nf = realloc(row->fields, next_cap * sizeof(char *));
-        if (!nf) return false;
-        row->fields = nf;
-        size_t *nl = realloc(row->lens, next_cap * sizeof(size_t));
-        if (!nl) return false;
-        row->lens = nl;
-        row->cap = next_cap;
+        /* Both arrays grown through east_grow; the row's capacity is what
+         * both hold, so a second growth that fails leaves it as it was. */
+        size_t need = row->count < 16 ? 16 : row->count + 1;
+        size_t fields_cap = row->cap;
+        size_t lens_cap = row->cap;
+        void *grown = row->fields;
+        if (!east_grow(&grown, &fields_cap, need, sizeof(char *))) return false;
+        row->fields = grown;
+        grown = row->lens;
+        if (!east_grow(&grown, &lens_cap, need, sizeof(size_t))) return false;
+        row->lens = grown;
+        row->cap = fields_cap < lens_cap ? fields_cap : lens_cap;
     }
     char *s = malloc(len + 1);
     if (!s) return false;
@@ -1050,8 +1022,8 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             return v;
         }
         if (error_out) {
-            *error_out = format_csv_error("null value for required field '%s'",
-                                          field_name ? field_name : "?");
+            *error_out =
+                east_strfmt("null value for required field '%s'", field_name ? field_name : "?");
         }
         return NULL;
     }
@@ -1086,7 +1058,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected null, got '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("expected null, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
         }
@@ -1101,8 +1073,8 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected 'true' or 'false', got '%s'",
-                                              clipped ? clipped : "");
+                *error_out =
+                    east_strfmt("expected 'true' or 'false', got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
         }
@@ -1120,7 +1092,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected integer, got '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("expected integer, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1151,8 +1123,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out =
-                    format_csv_error("integer out of range, got '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("integer out of range, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1183,7 +1154,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected float, got '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("expected float, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1209,7 +1180,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected float, got '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("expected float, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1227,7 +1198,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
                 *error_out =
-                    format_csv_error("expected ISO 8601 date, got '%s'", clipped ? clipped : "");
+                    east_strfmt("expected ISO 8601 date, got '%s'", clipped ? clipped : "");
                 free(clipped);
             }
         }
@@ -1239,8 +1210,8 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("expected hex string starting with '0x', got '%s'",
-                                              clipped ? clipped : "");
+                *error_out = east_strfmt("expected hex string starting with '0x', got '%s'",
+                                         clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1255,7 +1226,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
             had_parse_error = true;
             if (error_out) {
                 char *clipped = csv_clip_value(str, slen);
-                *error_out = format_csv_error("invalid hex string '%s'", clipped ? clipped : "");
+                *error_out = east_strfmt("invalid hex string '%s'", clipped ? clipped : "");
                 free(clipped);
             }
             break;
@@ -1281,7 +1252,7 @@ static EastValue *csv_parse_field(const char *str, size_t slen, EastType *type,
 
     default:
         had_parse_error = true;
-        if (error_out) *error_out = format_csv_error("unsupported field type");
+        if (error_out) *error_out = east_strfmt("unsupported field type");
         break;
     }
 
@@ -1354,12 +1325,11 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
 {
     if (error_out) *error_out = NULL;
     if (!row_type || row_type->kind != EAST_TYPE_STRUCT) {
-        if (error_out)
-            *error_out = format_csv_error("CSV error: expected Struct type for CSV rows");
+        if (error_out) *error_out = east_strfmt("CSV error: expected Struct type for CSV rows");
         return NULL;
     }
     if (!data && len > 0) {
-        if (error_out) *error_out = format_csv_error("CSV error: null input buffer");
+        if (error_out) *error_out = east_strfmt("CSV error: null input buffer");
         return NULL;
     }
 
@@ -1368,8 +1338,8 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
         EastType *ftype = row_type->data.struct_.fields[f].type;
         if (!is_supported_csv_field_type(ftype)) {
             if (error_out) {
-                *error_out = format_csv_error("CSV error: field '%s' has unsupported type",
-                                              row_type->data.struct_.fields[f].name);
+                *error_out = east_strfmt("CSV error: field '%s' has unsupported type",
+                                         row_type->data.struct_.fields[f].name);
             }
             return NULL;
         }
@@ -1377,7 +1347,7 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
 
     EastCsvReader *r = calloc(1, sizeof(EastCsvReader));
     if (!r) {
-        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
         return NULL;
     }
     r->data = data;
@@ -1404,7 +1374,7 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
         r->col_indices = malloc(nf * sizeof(ptrdiff_t));
         r->field_defaults = calloc(nf, sizeof(EastValue *));
         if (!r->col_indices || !r->field_defaults) {
-            if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+            if (error_out) *error_out = east_strfmt("CSV error: out of memory");
             east_csv_reader_free(r);
             return NULL;
         }
@@ -1427,11 +1397,11 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
             if (!r->field_defaults[f]) {
                 if (error_out) {
                     if (default_oom) {
-                        *error_out = format_csv_error("CSV error: out of memory");
+                        *error_out = east_strfmt("CSV error: out of memory");
                     } else {
                         *error_out =
-                            format_csv_error("CSV error: invalid default for column '%s': %s",
-                                             fname, default_error ? default_error : "parse failed");
+                            east_strfmt("CSV error: invalid default for column '%s': %s", fname,
+                                        default_error ? default_error : "parse failed");
                     }
                 }
                 free(default_error);
@@ -1444,7 +1414,7 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
 
     if (r->opts.has_header) {
         if (r->offset >= r->len) {
-            if (error_out) *error_out = format_csv_error("CSV error: empty input (no header row)");
+            if (error_out) *error_out = east_strfmt("CSV error: empty input (no header row)");
             east_csv_reader_free(r);
             return NULL;
         }
@@ -1455,24 +1425,22 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
         if (!csv_parse_row(r->data, r->len, &r->offset, r->opts.delimiter, r->opts.quote_char,
                            r->opts.escape_char, &header, &unclosed_quote, &header_oom)) {
             if (error_out) {
-                *error_out =
-                    format_csv_error(header_oom ? "CSV error: out of memory"
-                                                : "CSV error: empty input (no header row)");
+                *error_out = east_strfmt(header_oom ? "CSV error: out of memory"
+                                                    : "CSV error: empty input (no header row)");
             }
             east_csv_reader_free(r);
             return NULL;
         }
 
         if (unclosed_quote) {
-            if (error_out)
-                *error_out = format_csv_error("CSV error: unclosed quote at end of file");
+            if (error_out) *error_out = east_strfmt("CSV error: unclosed quote at end of file");
             csv_row_free(&header);
             east_csv_reader_free(r);
             return NULL;
         }
 
         if (csv_row_is_empty(&header)) {
-            if (error_out) *error_out = format_csv_error("CSV error: empty header row");
+            if (error_out) *error_out = east_strfmt("CSV error: empty header row");
             csv_row_free(&header);
             east_csv_reader_free(r);
             return NULL;
@@ -1481,7 +1449,7 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
         /* Validate UTF-8 on every header cell before mapping/checking. */
         for (size_t h = 0; h < header.count; h++) {
             if (!csv_is_valid_utf8(header.fields[h], header.lens[h])) {
-                if (error_out) *error_out = format_csv_error("CSV error: invalid UTF-8");
+                if (error_out) *error_out = east_strfmt("CSV error: invalid UTF-8");
                 csv_row_free(&header);
                 east_csv_reader_free(r);
                 return NULL;
@@ -1517,8 +1485,8 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
                 EastType *ftype = row_type->data.struct_.fields[f].type;
                 if (!is_option_type(ftype) && !r->field_defaults[f]) {
                     if (error_out) {
-                        *error_out = format_csv_error("CSV error: missing required column '%s'",
-                                                      row_type->data.struct_.fields[f].name);
+                        *error_out = east_strfmt("CSV error: missing required column '%s'",
+                                                 row_type->data.struct_.fields[f].name);
                     }
                     csv_row_free(&header);
                     east_csv_reader_free(r);
@@ -1550,9 +1518,8 @@ EastCsvReader *east_csv_reader_open(const char *data, size_t len, EastType *row_
                 if (!found) {
                     if (error_out) {
                         char *clipped = csv_clip_value(hname, hlen);
-                        *error_out =
-                            format_csv_error("CSV error: unexpected column '%s' in strict mode",
-                                             clipped ? clipped : "");
+                        *error_out = east_strfmt("CSV error: unexpected column '%s' in strict mode",
+                                                 clipped ? clipped : "");
                         free(clipped);
                     }
                     csv_row_free(&header);
@@ -1596,7 +1563,7 @@ bool east_csv_reader_more(EastCsvReader *r)
         if (!csv_parse_row(r->data, r->len, &r->offset, r->opts.delimiter, r->opts.quote_char,
                            r->opts.escape_char, &row, &unclosed_quote, &row_oom)) {
             if (row_oom) {
-                r->pending_error = format_csv_error("CSV error: out of memory");
+                r->pending_error = east_strfmt("CSV error: out of memory");
                 r->has_pending_error = true;
                 return true;
             }
@@ -1605,7 +1572,7 @@ bool east_csv_reader_more(EastCsvReader *r)
         }
         if (unclosed_quote) {
             csv_row_free(&row);
-            r->pending_error = format_csv_error("CSV error: unclosed quote at end of file");
+            r->pending_error = east_strfmt("CSV error: unclosed quote at end of file");
             r->has_pending_error = true;
             return true;
         }
@@ -1645,7 +1612,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
     if (r->has_pending_error) {
         if (error_out) {
             *error_out =
-                r->pending_error ? r->pending_error : format_csv_error("CSV error: out of memory");
+                r->pending_error ? r->pending_error : east_strfmt("CSV error: out of memory");
         } else {
             free(r->pending_error);
         }
@@ -1669,7 +1636,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
     if (nf == 0) {
         csv_row_free(&row);
         EastValue *empty = east_struct_new(NULL, NULL, 0, r->row_type);
-        if (!empty && error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (!empty && error_out) *error_out = east_strfmt("CSV error: out of memory");
         return empty;
     }
 
@@ -1679,7 +1646,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
         free(names);
         free(values);
         csv_row_free(&row);
-        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
         return NULL;
     }
 
@@ -1704,7 +1671,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
             if (!values[f]) {
                 if (error_out) {
                     if (field_oom) {
-                        *error_out = format_csv_error("CSV error: out of memory");
+                        *error_out = east_strfmt("CSV error: out of memory");
                     } else if (field_error) {
                         *error_out =
                             format_csv_error_with_location(field_error, row_num, (size_t)ci, fname);
@@ -1720,19 +1687,19 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
             if (is_option_type(ftype)) {
                 values[f] = east_variant_new("none", east_null(), ftype);
                 if (!values[f]) {
-                    if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+                    if (error_out) *error_out = east_strfmt("CSV error: out of memory");
                     row_ok = false;
                     for (size_t j = 0; j < f; j++)
                         east_value_release(values[j]);
                     break;
                 }
             } else {
-                char *msg = format_csv_error("row has %zu fields, expected at least %zu", row.count,
-                                             (size_t)ci + 1);
+                char *msg = east_strfmt("row has %zu fields, expected at least %zu", row.count,
+                                        (size_t)ci + 1);
                 if (error_out) {
                     *error_out =
                         msg ? format_csv_error_with_location(msg, row_num, (size_t)ci, fname)
-                            : format_csv_error("CSV error: out of memory");
+                            : east_strfmt("CSV error: out of memory");
                 }
                 free(msg);
                 row_ok = false;
@@ -1747,7 +1714,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
             } else {
                 values[f] = east_variant_new("none", east_null(), ftype);
                 if (!values[f]) {
-                    if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+                    if (error_out) *error_out = east_strfmt("CSV error: out of memory");
                     row_ok = false;
                     for (size_t j = 0; j < f; j++)
                         east_value_release(values[j]);
@@ -1760,7 +1727,7 @@ EastValue *east_csv_reader_next(EastCsvReader *r, char **error_out)
     EastValue *struct_val = NULL;
     if (row_ok) {
         struct_val = east_struct_new(names, values, nf, r->row_type);
-        if (!struct_val && error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (!struct_val && error_out) *error_out = east_strfmt("CSV error: out of memory");
         for (size_t f = 0; f < nf; f++) {
             east_value_release(values[f]);
         }
@@ -1781,7 +1748,7 @@ EastValue *east_csv_decode_len_with_error(const char *csv, size_t len, EastType 
 {
     if (error_out) *error_out = NULL;
     if (!type || type->kind != EAST_TYPE_ARRAY) {
-        if (error_out) *error_out = format_csv_error("CSV error: expected Array<Struct> type");
+        if (error_out) *error_out = east_strfmt("CSV error: expected Array<Struct> type");
         return NULL;
     }
     EastType *elem_type = type->data.element;
@@ -1791,7 +1758,7 @@ EastValue *east_csv_decode_len_with_error(const char *csv, size_t len, EastType 
     EastValue *result = east_array_new(elem_type);
     if (!result) {
         east_csv_reader_free(reader);
-        if (error_out) *error_out = format_csv_error("CSV error: out of memory");
+        if (error_out) *error_out = east_strfmt("CSV error: out of memory");
         return NULL;
     }
 
@@ -1802,8 +1769,17 @@ EastValue *east_csv_decode_len_with_error(const char *csv, size_t len, EastType 
             east_csv_reader_free(reader);
             return NULL;
         }
+        /* A push that cannot grow the array leaves it as it was: the decode
+         * fails rather than return the rows it kept. */
+        size_t rows = result->data.array.len;
         east_array_push(result, row);
         east_value_release(row);
+        if (result->data.array.len == rows) {
+            east_value_release(result);
+            east_csv_reader_free(reader);
+            if (error_out) *error_out = east_strfmt("CSV error: out of memory");
+            return NULL;
+        }
     }
 
     east_csv_reader_free(reader);
@@ -1814,7 +1790,7 @@ EastValue *east_csv_decode_with_error(const char *csv, EastType *type, EastValue
                                       char **error_out)
 {
     if (!csv) {
-        if (error_out) *error_out = format_csv_error("CSV error: null input");
+        if (error_out) *error_out = east_strfmt("CSV error: null input");
         return NULL;
     }
     return east_csv_decode_len_with_error(csv, strlen(csv), type, config, error_out);

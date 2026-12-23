@@ -162,6 +162,26 @@ const rowCount = compiled(xlsxBlob);  // 100n
 - **Zip**: `compress`, `decompress` - ZIP archive creation and extraction
 - **Tar**: `create`, `extract` - TAR archive creation and extraction
 
+## Secure connections
+
+The connectors check who they connect to, on Node and, with `east-py-io`, on
+Python:
+
+- **PostgreSQL, MySQL** — `ssl: some(true)` connects over TLS and verifies the
+  server: its certificate must chain to a CA the process trusts, and a
+  certificate that does not verify fails the connect. A server whose
+  certificate is issued by a private CA, or by a cloud provider's own CA, is
+  trusted by giving the runtime that CA: on Node,
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`; on Python, the system trust store.
+- **FTP** — `secure: true` is FTPS with implicit TLS (typically port 990),
+  verified in the same way.
+- **SFTP** — `hostKey` checks the server's host key before authenticating.
+  `some("SHA256:…")`, the fingerprint `ssh-keygen -lf` prints for the server's
+  public host key, connects only to a server whose key has it; `none` requires
+  the key to be listed for the host and port in `~/.ssh/known_hosts`. A key
+  that is not is refused with an error naming the fingerprint the server
+  presented.
+
 ## Development
 
 ```bash

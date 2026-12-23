@@ -75,7 +75,7 @@ def test_legacy_blob_is_refused_then_resaved() -> None:
     # verify full refusal -> xgboost_resave -> UBJSON prediction on every OS.
     ubjson_model = blob_value(fixture["regressor"]["model"])
     host_fields = dict(ubjson_model.value.items())
-    host_fields["data"] = serialize(load_regressor(ubjson_model.value["data"]))
+    host_fields["data"] = serialize(load_regressor(ubjson_model.value["data"], "xgboost_resave"))
     host_legacy = EastVariant("xgboost_regressor", EastStruct(host_fields))
     _assert_resaved_matches(host_legacy, X, expected)
 

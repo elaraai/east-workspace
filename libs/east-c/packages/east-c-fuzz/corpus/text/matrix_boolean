@@ -1,0 +1,2 @@
+.Matrix .Boolean
+mat[[true, false, true], [false, true, false]]

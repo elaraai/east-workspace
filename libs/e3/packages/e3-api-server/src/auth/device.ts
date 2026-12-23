@@ -8,9 +8,10 @@
  */
 
 import * as crypto from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { KeyPair, JwtPayload } from './keys.js';
 import { signJwt } from './keys.js';
+import { escapeHtml } from './html.js';
 
 /**
  * Pending device authorization.
@@ -59,17 +60,57 @@ function generateDeviceCode(): string {
   return crypto.randomBytes(32).toString('hex');
 }
 
+/** The characters a user code is made of: letters and digits, less those easily confused (I, O, 0, 1). */
+const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/** A user code as the server issues it: four of its characters, a dash, four more, in either case. */
+const USER_CODE_PATTERN = new RegExp(`^[${USER_CODE_ALPHABET}]{4}-[${USER_CODE_ALPHABET}]{4}$`, 'i');
+
 /**
- * Generate a user-friendly code (e.g., ABCD-1234).
+ * Generate a user-friendly code (e.g., ABCD-2345).
  */
 function generateUserCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Exclude confusing chars
   let code = '';
   for (let i = 0; i < 8; i++) {
     if (i === 4) code += '-';
-    code += chars[crypto.randomInt(chars.length)];
+    code += USER_CODE_ALPHABET[crypto.randomInt(USER_CODE_ALPHABET.length)];
   }
   return code;
+}
+
+/**
+ * Reads a user code from a request.
+ *
+ * @param text - The value the request gives, if any
+ * @returns The code in upper case when it has the shape the server issues
+ *   (compared case-insensitively), else `null`
+ */
+function parseUserCode(text: string | undefined): string | null {
+  return text !== undefined && USER_CODE_PATTERN.test(text) ? text.toUpperCase() : null;
+}
+
+/** The content security policy of every page below: nothing is loaded, styles
+ *  are inline, and a form posts only to this server. */
+const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/**
+ * Answers one of the device flow's HTML pages, with the headers every one of
+ * them carries.
+ *
+ * @param c - The request's context
+ * @param html - The page, every value in it from a request already escaped
+ * @param status - The status to answer
+ * @param inlineScript - Whether the page runs an inline script, which its
+ *   policy then allows
+ * @returns The response
+ */
+function page(c: Context, html: string, status: 200 | 400, inlineScript = false): Response {
+  return c.html(html, status, {
+    'Content-Security-Policy': inlineScript ? `${PAGE_POLICY}; script-src 'unsafe-inline'` : PAGE_POLICY,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+  });
 }
 
 /**
@@ -100,14 +141,15 @@ export function createDeviceRoutes(config: DeviceFlowConfig): Hono {
     });
   });
 
-  // GET /device - HTML approval page
+  // GET /device - HTML approval page. Only a code of the shape the server
+  // issues is shown; any other value is no code.
   app.get('/device', (c) => {
-    const userCode = c.req.query('user_code') || '';
+    const userCode = escapeHtml(parseUserCode(c.req.query('user_code')) ?? '');
     const autoApproveScript = config.autoApprove
       ? `<script>setTimeout(() => document.forms[0].submit(), 500);</script>`
       : '';
 
-    return c.html(`<!DOCTYPE html>
+    return page(c, `<!DOCTYPE html>
 <html>
 <head>
   <title>e3 Device Login</title>
@@ -131,7 +173,7 @@ export function createDeviceRoutes(config: DeviceFlowConfig): Hono {
   ${config.autoApprove ? '<p class="auto">Auto-approving in CI mode...</p>' : ''}
   ${autoApproveScript}
 </body>
-</html>`);
+</html>`, 200, config.autoApprove);
   });
 
   // POST /device/approve - Approve device code
@@ -143,7 +185,7 @@ export function createDeviceRoutes(config: DeviceFlowConfig): Hono {
     for (const [_deviceCode, auth] of pendingAuths) {
       if (auth.userCode === userCode && auth.expiresAt > Date.now()) {
         auth.approved = true;
-        return c.html(`<!DOCTYPE html>
+        return page(c, `<!DOCTYPE html>
 <html>
 <head>
   <title>e3 Device Login</title>
@@ -156,11 +198,11 @@ export function createDeviceRoutes(config: DeviceFlowConfig): Hono {
   <h1>✓ Approved</h1>
   <p>You can close this window and return to your terminal.</p>
 </body>
-</html>`);
+</html>`, 200);
       }
     }
 
-    return c.html(`<!DOCTYPE html>
+    return page(c, `<!DOCTYPE html>
 <html>
 <head>
   <title>e3 Device Login</title>

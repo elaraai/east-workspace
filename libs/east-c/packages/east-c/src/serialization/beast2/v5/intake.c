@@ -58,7 +58,7 @@ typedef struct {
     EastBeast2IntakeStats stats;
 } Intake;
 
-static bool intake_refuse(const char *fmt, ...)
+static EAST_PRINTF_FMT(1, 2) bool intake_refuse(const char *fmt, ...)
 {
     char msg[2048];
     int prefix = snprintf(msg, sizeof(msg), "intake: ");
@@ -197,7 +197,7 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
                            uint64_t count, size_t *end_out)
 {
     in->stats.segments++;
-    if (in->zero_rows && count > B2V5_WALK_ZERO_WIDTH_MAX)
+    if (in->zero_rows && count > BEAST2_MAX_ZERO_WIDTH_ELEMS)
         return intake_malformed(n, "its element count is more than a reader takes");
 
     size_t off = start;
@@ -211,6 +211,9 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
             canonical = false;
             break;
         }
+        /* A row that encodes to no bytes spans nothing: every one is the
+         * empty row at `start`, added below without a span each. */
+        if (in->zero_rows) continue;
         if (in->n_spans + 3 > in->spans_cap) {
             size_t cap = in->spans_cap ? in->spans_cap * 2 : 3 * 1024;
             size_t *grown = realloc(in->spans, cap * sizeof(size_t));
@@ -223,6 +226,10 @@ static bool intake_segment(Intake *in, size_t n, const uint8_t *logical, size_t 
         in->spans[in->n_spans++] = key_len;
     }
     if (canonical) {
+        if (in->zero_rows) {
+            for (uint64_t i = 0; i < count; i++)
+                if (!intake_add_bytes(in, logical + start, 0, 0)) return false;
+        }
         for (size_t i = 0; i < in->n_spans; i += 3)
             if (!intake_add_bytes(in, logical + in->spans[i], in->spans[i + 1] - in->spans[i],
                                   in->spans[i + 2]))
@@ -343,7 +350,12 @@ static bool intake_v4(Intake *in, const uint8_t *data, size_t len, bool ranged)
         return intake_refuse("the delivery is a version 4 blob that does not decode as its type");
     in->stats.segments = 1;
     in->stats.rewritten = 1;
-    bool ok = true;
+    /* The decode refused a root of any type but the declared one, so the
+     * value is a collection of that kind; its elements are read by index,
+     * their cache made whole once. */
+    bool ok = (in->type->kind != EAST_TYPE_SET || east_set_sync(value)) &&
+              (in->type->kind != EAST_TYPE_DICT || east_dict_sync(value));
+    if (!ok) intake_refuse("the delivery cannot be read: out of memory");
     switch (in->type->kind) {
     case EAST_TYPE_ARRAY:
         for (size_t i = 0; ok && i < value->data.array.len; i++)
@@ -512,6 +524,10 @@ bool east_beast2_intake(const uint8_t *data, size_t len, EastType *type, bool ra
     in.scratch = byte_buffer_new(4096);
 
     bool ok = in.scratch && intake_run(&in, data, len, ranged, from, to);
+    /* The scratch buffer rows are written again through is reused, and keeps
+     * its failed state: a row it could not hold whole leaves no manifest. */
+    if (ok && byte_buffer_failed(in.scratch))
+        ok = intake_refuse("a row cannot be written again: out of memory");
     /* An empty collection opens the writer here, for its manifest. */
     if (ok) ok = intake_open_writer(&in) && east_beast2_manifest_writer_finish(in.writer);
     if (ok && stats) *stats = in.stats;

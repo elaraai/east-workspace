@@ -37,7 +37,10 @@ e3-api-server --repo /path/to/repo --port 8080 --cors
 # Multi-repository mode (serves repos from subdirectories)
 e3-api-server --repos /path/to/repos-dir
 
-# With OIDC authentication
+# With tokens from an identity provider (the three flags together)
+e3-api-server --repo /path/to/repo --auth-key /path/to/public.pem --auth-issuer https://issuer.example --auth-audience e3
+
+# With the development login, for local use and CI (it approves any device code)
 e3-api-server --repo /path/to/repo --oidc
 
 # Custom port and host
@@ -57,11 +60,16 @@ e3-api-server --repo /path/to/repo --kept-segments 2G
 | `--repo <path>` | Single repository mode - serve one repo at `/repos/default` |
 | `--repos <dir>` | Multi-repo mode - serve repos from subdirectories |
 | `-p, --port <port>` | HTTP port (default: 3000) |
-| `-H, --host <host>` | Bind address (default: localhost) |
+| `-H, --host <host>` | Bind address (default: localhost). Bound to `localhost`, `127.0.0.1` or `::1`, the server answers only requests whose `Host` names one of those, or an `--allowed-host` ([Authentication](#authentication)) |
+| `--allowed-host <name>` | A name the server answers to as well while bound to a loopback name, such as the `Host` a proxy in front of it forwards: a host name or IP address with no port, compared with no regard to case; repeat it for each name. It has no effect on any other `--host`, which answers every `Host` |
 | `--cors` | Enable CORS for cross-origin requests |
-| `--oidc` | Enable built-in OIDC authentication provider |
-| `--token-expiry <duration>` | Access token expiry, e.g., "5s", "15m", "1h" (default: 1h) |
-| `--refresh-token-expiry <duration>` | Refresh token expiry, e.g., "7d", "90d" (default: 90d) |
+| `--auth-key <path>` | The public key, a PEM file, that the identity provider's tokens are signed with. Given with `--auth-issuer` and `--auth-audience`, never alone |
+| `--auth-issuer <iss>` | The issuer (`iss`) the tokens must name |
+| `--auth-audience <aud>` | The audience (`aud`) the tokens must name |
+| `--oidc` | Development login: a built-in provider that approves any device code for whoever can reach the server — local use and CI only |
+| `--oidc-allow-network` | Serve `--oidc` on a `--host` other than `localhost`, `127.0.0.1` or `::1`, which is otherwise refused: anyone on that network can then log in |
+| `--token-expiry <duration>` | The development login's access token expiry, e.g., "5s", "15m", "1h" (default: 1h) |
+| `--refresh-token-expiry <duration>` | The development login's refresh token expiry, e.g., "7d", "90d" (default: 90d) |
 | `-j, --jobs <n>` | Cores: runner processes in flight at once, across every run and call the server serves and every upload it takes in (default: `E3_JOBS`, else the CPUs available) |
 | `--memory <size>` | Memory those runner processes may reserve between them, as `8G` or `512M` (default: `E3_MEMORY`, else the memory available, less a reserve for e3 and the OS) |
 | `--call-deadline <duration>` | How long a one-shot call, or a function called through its sync route, may run before it answers, as `90s` or `15m` (default: 120s). A call that names no timeout of its own gets 60s within it |
@@ -72,6 +80,54 @@ e3-api-server --repo /path/to/repo --kept-segments 2G
 
 A malformed value, or one that is not positive, is refused naming its flag,
 and the server does not start.
+
+### Authentication
+
+The server runs with one kind of authentication, or none, and says which as
+it starts, in one line:
+
+- `Authentication: external tokens (issuer <iss>)`: `--auth-key`,
+  `--auth-issuer` and `--auth-audience`, all three. Every request to
+  `/api/repos` and below needs a Bearer token signed with the key whose public
+  half `--auth-key` holds, naming that issuer and audience, with an expiry
+  (`exp`). One or two of the three flags is refused, naming the ones missing,
+  and the server does not start.
+- `Authentication: development login (--oidc) — approves any device code`:
+  `--oidc`, a built-in provider that `e3 auth login <url>` logs in to. It
+  approves any device code for whoever can reach the server — at once with
+  `E3_AUTH_AUTO_APPROVE=1`, else at a click on its `/device` page — so it is
+  for local use and CI. On a `--host` other than `localhost`, `127.0.0.1` or
+  `::1` the server refuses to start with it unless `--oidc-allow-network` is
+  given too, which lets anyone on that network log in: a trusted development
+  network only. It is refused with the `--auth-*` flags.
+- `Authentication: none — anyone who can reach http://<host>:<port> has full
+  access`: none of these flags.
+
+A request refused is answered `401` with the body `Unauthorized` and a
+`WWW-Authenticate` challenge — `Bearer` when it carries no token, `Bearer
+error="invalid_token"` when its token is refused — naming nothing of why. A
+token without an expiry is refused, and so is a refresh token, which is
+exchanged at `/oauth2/token` and never accepted as a Bearer token. The upload
+and download URLs (`/api/uploads`, `/api/downloads`) are capabilities, and
+need no token.
+
+Bound to a loopback name (`localhost`, the default, `127.0.0.1` or `::1`), the
+server answers only requests whose `Host` header names one of those, or a name
+`--allowed-host` gives (`allowedHosts`), whatever its port; any other, or
+none, is answered `421 Misdirected Request`. Bound to any other address, it
+checks no `Host`, and `--allowed-host` changes nothing.
+
+The server speaks plain HTTP. Anywhere but loopback, put it behind a proxy
+that terminates TLS, so tokens and data never cross the network in the clear.
+A proxy in front of a server bound to loopback either sends it a loopback
+`Host` (`localhost:<port>`) — nginx does by default, and Caddy with
+`header_up Host {upstream_hostport}` — or forwards the name its callers use,
+which the server is then given with `--allowed-host`:
+
+```bash
+e3-api-server --repos /srv/e3 --auth-key /etc/e3/public.pem --auth-issuer https://issuer.example --auth-audience e3 \
+  --allowed-host e3.example.com
+```
 
 ## Programmatic Usage
 
@@ -117,6 +173,30 @@ await server.start();
 
 ### With Authentication
 
+Tokens from an identity provider are checked against its public key, from a
+PEM file (`publicKeyPath`) or its JWKS endpoint (`jwksUrl`):
+
+```typescript
+import { createServer } from '@elaraai/e3-api-server';
+
+const server = await createServer({
+  singleRepoPath: '/path/to/repo',
+  port: 3000,
+  auth: {
+    jwksUrl: 'https://issuer.example/.well-known/jwks.json',
+    issuer: 'https://issuer.example',
+    audience: 'e3',
+  },
+});
+```
+
+A JWKS endpoint's keys are kept for five minutes. A token naming a key they do
+not hold fetches them again at most once every 30 seconds, and is refused from
+the keys held meanwhile.
+
+The built-in provider is the development login `--oidc` runs, which approves
+any device code for whoever can reach the server: for local use and CI.
+
 ```typescript
 import { createServer } from '@elaraai/e3-api-server';
 
@@ -144,12 +224,13 @@ interface ServerConfig {
 
   // Server options
   port?: number;            // Default: 3000
-  host?: string;            // Default: 'localhost'
+  host?: string;            // Default: 'localhost'; a loopback name answers only a loopback Host, or an allowed one
+  allowedHosts?: string[];  // Names a loopback-bound server answers to as well, as --allowed-host (a proxy's Host)
   cors?: boolean;           // Enable CORS (default: false)
 
-  // Authentication (optional)
+  // Authentication (optional): one of these, or none
   auth?: AuthConfig;        // External JWT validation
-  oidc?: OidcConfig;        // Built-in OIDC provider
+  oidc?: OidcConfig;        // Built-in OIDC provider (the development login)
 
   // Dataset reads and uploads (optional)
   pageByteBudget?: number;        // Byte budget per dataset page (default: 4 MiB)
@@ -568,8 +649,7 @@ does not declare, or an object left out that the repository does not hold,
 A collection is streamed as the splice of its segments. A client whose host
 buffers responses downloads the manifest, the header it names and its segments
 through the objects route and splices them itself, as e3-api-client's
-`datasetGet` does; see
-[`design/e3-data-architecture.md`](https://github.com/elaraai/east-workspace/blob/main/libs/e3/design/e3-data-architecture.md#dataset-download).
+`datasetGet` does.
 
 A batch's body is BEAST2 of its request type, which e3-types declares
 (`dataset-batch`), a run in each a `DatasetRunType`, `{ row, count }`; the
@@ -679,8 +759,6 @@ Values too large to `PUT` inline are staged in parts and committed. The init
 and the commit name the protocol version with `?protocol=3`, and the client's
 release with `&release=`, which decides nothing. A request of another version,
 or none, is refused, naming the server's release, the request's, and the fix.
-The full protocol is in
-[`design/e3-data-architecture.md`](https://github.com/elaraai/east-workspace/blob/main/libs/e3/design/e3-data-architecture.md#dataset-transfer).
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|

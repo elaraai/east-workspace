@@ -80,7 +80,7 @@ static bool write_unit(const char *program)
     ByteBuffer *bytes = east_beast2_encode_full(unit, unit_type);
     east_value_release(unit);
     if (!bytes) return false;
-    FILE *f = fopen(LIFELINE_UNIT, "wb");
+    FILE *f = east_fopen_write(LIFELINE_UNIT, "wb");
     bool ok = f && fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     if (f) ok = fclose(f) == 0 && ok;
     byte_buffer_free(bytes);

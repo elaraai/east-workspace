@@ -91,8 +91,8 @@ ZipExtractedType = DictType(StringType, BlobType)
 """Files extracted from a ZIP archive.
 
 ``Dict<String, Blob>`` mapping each filename (as stored in the archive)
-to its uncompressed content. Directory entries (names ending in ``/``)
-are omitted.
+to its uncompressed content. Directory entries (names ending in ``/`` or
+``\\``) are omitted.
 """
 
 TarExtractedType = DictType(StringType, BlobType)

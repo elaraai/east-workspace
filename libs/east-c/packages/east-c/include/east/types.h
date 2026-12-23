@@ -132,7 +132,10 @@ extern EAST_DATA EastType east_blob_type;
 
 // Constructors. All constructed types are interned in a page-based arena and
 // immortal (ref_count = -1): east_type_retain/east_type_release are no-ops on
-// them, and they are reclaimed wholesale by east_type_registry_clear().
+// them, and they are reclaimed wholesale by east_type_registry_clear(). Each
+// returns NULL when memory cannot be had, and when a child type it is given is
+// NULL (the failure of the constructor that made it), so a type built by
+// nested calls fails as a whole.
 EastType *east_array_type(EastType *elem);
 EastType *east_set_type(EastType *elem);
 EastType *east_dict_type(EastType *key, EastType *val);
@@ -158,9 +161,30 @@ EastType *east_async_function_type(EastType **inputs, size_t num_inputs, EastTyp
 EastType *east_recursive_type_new(void);
 void east_recursive_type_set(EastType *rec, EastType *node);
 // Intern a recursive type: if a structurally identical one exists, returns
-// the canonical pointer. Otherwise registers as new canonical.
+// the canonical pointer. Otherwise registers as new canonical — or, when the
+// registry cannot grow, returns `rec` itself, uninterned.
 // Call after east_recursive_type_set at serialization boundaries.
 EastType *east_recursive_type_intern(EastType *rec);
+
+// The type a chain of Recursive wrappers stands for: `t` itself when it is no
+// wrapper, else the first node down the chain that is not one. NULL for a
+// wrapper whose node is not set, and for a chain that comes back round to a
+// wrapper on it — a wrapper whose node is itself, which a decoded type value
+// can spell, stands for no type. The chain is followed with a second cursor
+// at half speed, so a cycle is found in steps proportional to its length;
+// a plain type or a single wrapper costs what a bare loop does.
+static inline EastType *east_type_unwrap_recursive(EastType *t)
+{
+    EastType *slow = t;
+    while (t && t->kind == EAST_TYPE_RECURSIVE) {
+        t = t->data.recursive.node;
+        if (!t || t->kind != EAST_TYPE_RECURSIVE) break;
+        t = t->data.recursive.node;
+        slow = slow->data.recursive.node;
+        if (t == slow) return NULL;
+    }
+    return t;
+}
 
 // The id every runtime writes a recursive type under: the first 62 bits of the
 // SHA-256 of its canonical beast2 type table, which names a wrapper by its
@@ -193,11 +217,31 @@ bool east_type_can_cycle(EastType *t);
 // NULL type, or a recursive wrapper whose node is not yet set, holds none.
 bool east_type_holds_function(EastType *t);
 
-// Printing (writes to buffer, returns chars written)
+// Printing: writes the type into `buf`, cut short to fit and always
+// NUL-terminated (nothing is written when buf_size is 0), and returns the
+// characters written, at most buf_size - 1.
 int east_type_print(EastType *t, char *buf, size_t buf_size);
 
 // Helpers
 const char *east_type_kind_name(EastTypeKind kind);
+
+/* ---- Added by the east-c follow-ups package ---- */
+
+// The comparisons the type constructors have made in this process: a recursive
+// type against one interned before it (east_recursive_type_intern), and two
+// case names while a variant's cases are put in order (east_variant_type).
+// Read before and after a call, it counts what the call cost — what a test
+// bounds that work by, never a clock.
+size_t east_type_compares(void);
+
+// Whether `elem` is an element type a Vector (kind EAST_TYPE_VECTOR) or Matrix
+// (EAST_TYPE_MATRIX) read from data may have: Float, Integer or Boolean, the
+// element types TypeScript's VectorType and MatrixType take. False, with
+// TypeScript's refusal posted ("Vector element type must be Float, Integer,
+// or Boolean, got <type>"), for any other or none. east_vector_type and
+// east_matrix_type themselves take any element type; a reader of types from
+// data asks this first.
+bool east_tensor_element_type_ok(EastTypeKind kind, EastType *elem);
 
 #ifdef __cplusplus
 }

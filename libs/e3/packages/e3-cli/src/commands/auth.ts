@@ -25,26 +25,74 @@ import {
 import { formatError, exitError } from '../utils.js';
 
 /**
+ * A program and its arguments, run without a shell.
+ */
+export interface BrowserCommand {
+  /** The program that opens the URL */
+  file: string;
+  /** Its arguments, the URL the last of them */
+  args: string[];
+}
+
+/**
+ * Resolves how to open a URL in the default browser, as a program and its
+ * arguments that run without a shell.
+ *
+ * The URL is parsed first, and only an `http:` or `https:` one is opened: the
+ * parsed `href` is passed as a single argument, never the text as given, so no
+ * character in it is read as anything but part of the URL.
+ *
+ * @param url - The URL to open, as the server gave it
+ * @param platform - The platform to open it on (`process.platform`)
+ * @returns `open` on macOS, `rundll32 url.dll,FileProtocolHandler` on
+ *   Windows, `xdg-open` elsewhere, each given the URL; `null` when the value
+ *   is not an `http:` or `https:` URL
+ *
+ * @example
+ * ```ts
+ * browserCommand('https://e3.example/device?user_code=ABCD-2345', 'linux');
+ * // { file: 'xdg-open', args: ['https://e3.example/device?user_code=ABCD-2345'] }
+ * browserCommand('file:///etc/passwd', 'linux');
+ * // null
+ * ```
+ */
+export function browserCommand(url: string, platform: NodeJS.Platform): BrowserCommand | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  switch (platform) {
+    case 'darwin':
+      return { file: 'open', args: [parsed.href] };
+    case 'win32':
+      return { file: 'rundll32', args: ['url.dll,FileProtocolHandler', parsed.href] };
+    default:
+      return { file: 'xdg-open', args: [parsed.href] };
+  }
+}
+
+/**
  * Try to open a URL in the default browser.
+ *
+ * @param url - The URL to open
+ * @returns Whether the browser was opened: `false` for a value that is not an
+ *   `http:` or `https:` URL, which is left for the user to open by hand, or
+ *   when the program fails
  */
 async function openBrowser(url: string): Promise<boolean> {
-  const { exec } = await import('node:child_process');
-  const { platform } = await import('node:os');
+  const command = browserCommand(url, process.platform);
+  if (command === null) {
+    return false;
+  }
+  const { execFile } = await import('node:child_process');
 
   return new Promise((resolve) => {
-    let command: string;
-    switch (platform()) {
-      case 'darwin':
-        command = `open "${url}"`;
-        break;
-      case 'win32':
-        command = `start "" "${url}"`;
-        break;
-      default:
-        command = `xdg-open "${url}"`;
-    }
-
-    exec(command, (error) => {
+    execFile(command.file, command.args, (error) => {
       resolve(!error);
     });
   });

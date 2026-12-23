@@ -18,8 +18,7 @@
  * changes in the runtime — a wire format, a builtin — was invisible here until
  * a release had already shipped it.
  *
- * That inversion is not the contract the repo offers:
- * `libs/e3/design/e3-environment-granularity.md` records the stance as
+ * That inversion is not the contract the repo offers: its stance is
  * "none — lockstep upgrade", i.e. an old reader is NOT expected to decode a
  * new SDK's bytes. Cross-version behaviour is asserted deliberately and
  * narrowly in `released-runtime-compat.spec.ts`; it does not belong here as an
@@ -315,12 +314,18 @@ export function stopLocalStack(): void {
  */
 export function injectLocalPythonIndex(projectDir: string, stack: LocalStack): void {
   const pyProject = join(projectDir, 'pyproject.toml');
-  if (!existsSync(pyProject)) return;
+  // Read, not looked for and then read: a scaffold with no python half has none.
+  let toml: string;
+  try {
+    toml = readFileSync(pyProject, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
   const pins = PY_PACKAGES
     .map(name => `elaraai-${name} = { index = "east-local" }`)
     .join('\n');
   const index = `\n[[tool.uv.index]]\nname = "east-local"\nurl = ${JSON.stringify(stack.pypiIndexUrl)}\nformat = "flat"\n`;
-  const toml = readFileSync(pyProject, 'utf-8');
   const merged = toml.includes('[tool.uv.sources]')
     ? toml.replace('[tool.uv.sources]', `[tool.uv.sources]\n${pins}`)
     : `${toml}\n[tool.uv.sources]\n${pins}\n`;

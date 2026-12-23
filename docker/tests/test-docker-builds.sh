@@ -40,6 +40,12 @@ runs() {
     docker run --rm "$image" "$@" > /dev/null
 }
 
+# as_node <image>: the image runs as node (uid 1000), not root, with node's
+# home as HOME, in a /workspace it can write to
+as_node() {
+    runs "$1" sh -c 'test "$(id -u)" = 1000 && test "$HOME" = /home/node && test "$(pwd)" = /workspace && test -w /workspace'
+}
+
 # The builds print their output (--progress=plain), not just an image id
 # (--quiet): a failure inside the image is then in this job's log, which
 # v1.0.71's and v1.0.83's were not.
@@ -78,6 +84,7 @@ echo "[1/5] Building Dockerfile.east-node..."
 # shellcheck disable=SC2046 # `pin` emits whitespace-separated --build-arg pairs
 docker build -f docker/images/Dockerfile.east-node $(pin $NODE_ARGS) -t test-east-node-$$ . --progress=plain
 runs test-east-node-$$ east-node --version
+as_node test-east-node-$$
 runs test-east-node-$$ sh -c '! ls "$(npm root -g)/@elaraai" | grep -q "^e3"'
 # Its tier manifest names what it holds, for a node environment built over
 # it: East's packages, each at the release's version when one is named
@@ -92,6 +99,7 @@ echo "[2/5] Building Dockerfile.east-c..."
 # shellcheck disable=SC2046
 docker build -f docker/images/Dockerfile.east-c $(pin EAST_C_CLI_VERSION) -t test-east-c-$$ . --progress=plain
 runs test-east-c-$$ east-c version
+as_node test-east-c-$$
 echo "[OK] Dockerfile.east-c (builds + evaluator runs)"
 
 # Test 2b: east-c-datascience image, FROM the east-c image just built (as the
@@ -102,6 +110,7 @@ echo "[2b/5] Building Dockerfile.east-c-datascience (FROM the east-c image above
 docker build -f docker/images/Dockerfile.east-c-datascience --build-arg BASE_IMAGE=test-east-c-$$ $(pin EAST_C_VERSION) -t test-east-c-datascience-$$ . --progress=plain
 runs test-east-c-datascience-$$ east-c version -p east-c-datascience
 runs test-east-c-datascience-$$ sh -c 'east-c version -p east-c-datascience | grep -q "libtorch 2"'
+as_node test-east-c-datascience-$$
 docker rmi test-east-c-datascience-$$ > /dev/null
 docker rmi test-east-c-$$ > /dev/null
 echo "[OK] Dockerfile.east-c-datascience (builds + the package and libtorch load)"
@@ -113,14 +122,17 @@ echo "[3/5] Building Dockerfile.east-py..."
 # shellcheck disable=SC2046
 docker build -f docker/images/Dockerfile.east-py $(pin EAST_PY_VERSION) -t test-east-py-$$ . --progress=plain
 runs test-east-py-$$ east-py version
+as_node test-east-py-$$
 runs test-east-py-$$ python3 -c "import east, east_py_std, east_py_io"
 # Its tier manifest names what it holds, for an environment built over it
 runs test-east-py-$$ python3 -c "import json; m = json.load(open('/opt/e3/tier-manifest.json')); names = [d['name'] for d in m['distributions']]; assert m['version'] == 1 and m['python']['executable'] == '/opt/venv/bin/python' and m['python']['version'].startswith('3.12.') and m['python']['base'].startswith('/opt/python/') and isinstance(m['namespaces'], list) and 'east' not in m['namespaces'] and 'elaraai-east-py-std' in names and 'elaraai-east-py-datascience' not in names, names"
 # Its virtualenv was made without pip: it holds what was installed into it,
 # and no pip or setuptools a Python seeds a virtualenv with. An image built
-# from it adds a package with uv, which installs into that virtualenv
+# from it adds a package with uv, which installs into that virtualenv as the
+# image's user, node, without root: reinstalled, so that it is written there
+# whether or not the image already holds it
 runs test-east-py-$$ python3 -c "import json; names = [d['name'] for d in json.load(open('/opt/e3/tier-manifest.json'))['distributions']]; assert 'pip' not in names, names"
-runs test-east-py-$$ uv pip install --dry-run six
+runs test-east-py-$$ uv pip install --reinstall-package six six
 # uv finds the image's Python for a virtualenv of 3.12, and fetches none; a
 # Python it fetches for an environment of another goes where it would for the
 # user, not under /opt/python, which is root's
@@ -137,6 +149,7 @@ docker build -f docker/images/Dockerfile.east-py-datascience \
     --build-arg BASE_IMAGE=test-east-py-$$ $(pin EAST_PY_VERSION) \
     -t test-east-py-ds-$$ . --progress=plain
 runs test-east-py-ds-$$ east-py version
+as_node test-east-py-ds-$$
 runs test-east-py-ds-$$ python3 -c "import east, east_py_datascience"
 # torch and xgboost load in one process, over the one NCCL library they share
 runs test-east-py-ds-$$ python3 -c "import torch, xgboost"
@@ -158,6 +171,9 @@ docker build -f docker/images/Dockerfile.e3 \
     $(pin $NODE_ARGS $E3_ARGS EAST_C_CLI_VERSION EAST_PY_VERSION) \
     -t test-e3-$$ . --progress=plain
 runs test-e3-$$ e3 --version
+as_node test-e3-$$
+# Its e3 data directory is node's
+runs test-e3-$$ test -w /home/node/.e3
 runs test-e3-$$ east-node --version
 runs test-e3-$$ east-c version
 runs test-e3-$$ east-py version

@@ -11,7 +11,13 @@ TypeScript + Python package:
   gives (XGBoost's fit, whose floating point is the library's own); the
   east-c, east-py and east-node harnesses skip it on another architecture.
 - `tests/` — `test_compliance.py`, a pytest wrapper that replays that IR
-  (one subprocess per IR file, through east-py's core runner).
+  (one subprocess per IR file, through east-py's core runner), and the
+  model-blob specs `test_saved_globals.py`, `test_model_blob_loader.py`,
+  `test_torch_state_dict.py` (a torch state dict is read weights-only, a
+  pickle naming a global refused unrun) and `test_portable_blob_readers.py`
+  (a pickle, a cut, or counts that contradict the bytes are refused by every
+  portable reader), which `make test-east-py-datascience` and CI run after
+  the replay; `blob_payloads.py` holds the pickles they hand the readers.
 
 ## Commands
 
@@ -37,14 +43,35 @@ See [`../../../../docs/conventions/MAKEFILE_TARGETS.md`](../../../../docs/conven
 
 ### Shared helpers
 
-- `_common.py` — `serialize` / `deserialize` (cloudpickle blobs for `causal` and legacy `resave`),
+- `_common.py` — `serialize` / `deserialize` (cloudpickle blobs: the
+  `causal` DML estimator, and the XGBoost / LightGBM pickles of releases up to
+  1.0.128 that `xgboost_resave` / `lightgbm_resave` convert; `deserialize` is
+  the package's only reader of a pickle, read in those three places),
   `extra_guard` (every module builds its `_check_<lib>_support()` from it),
   `option_tag` / `expect_case` (option and model-blob readers), and
   `quiet_warnings` (scoped `UserWarning` / `FutureWarning` filter for chatty
   fits). Reuse these; do not re-implement them per module.
+- `_saved_globals.py` — `SAVED_GLOBALS`, the exact `(module, name)` pairs
+  `deserialize` rebuilds a blob from; any other is refused, in the one
+  wording every reader uses (`_blob_codec.LEGACY_RETRAIN_MESSAGE`, the
+  reason after it). `tests/test_saved_globals.py` builds every blob the
+  package reads — each `causal_dml_train` configuration, and the earlier
+  releases' XGBoost and LightGBM pickles as those releases wrote them — and
+  walks it: a pair a blob names that is not listed fails it with the lines to
+  add, and a listed pair no blob names fails it with the lines to remove.
+  Save named, importable objects only — never a lambda or closure
+  (cloudpickle would store its code, which the loader refuses). The lock pins
+  other library versions on Python 3.13+ and on Intel macOS than CI's Python
+  3.12 runs: a pair only some pinned versions save goes in
+  `SAVED_BY_SOME_VERSIONS` with those versions (none does now), and a lock
+  change that moves one of those sets means running the two specs under it
+  as well.
 - `_blob_codec.py` — portable binary model codec mirroring
   `east-c-datascience/src/blob_codec.h` (used by LightGBM, GP, Scipy, Sklearn,
-  and PyMC so models trained on either runner predict on the other).
+  and PyMC so models trained on either runner predict on the other). It
+  holds every count and shape a blob gives to the bytes it holds
+  (`BlobReader.f64_array`) and refuses a blob that contradicts itself as
+  corrupted (`BlobReader.corrupt`), naming the function.
 - `_categorical.py` — categorical column handling shared by xgboost and
   lightgbm (`categorical_config`, `prepare_categorical`, `apply_categorical`).
 

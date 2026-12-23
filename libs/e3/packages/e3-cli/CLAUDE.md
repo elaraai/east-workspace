@@ -19,8 +19,5 @@ semver-stable API: keep it to what a workspace binary needs, and never let
 - [`../../CLAUDE.md`](../../CLAUDE.md) — e3 lib-level overview with the
   concept glossary (repo, package, workspace, dataflow, …).
 - [`../../USAGE.md`](../../USAGE.md) — end-user guide.
-- [`../../design/e3-cli.md`](../../design/e3-cli.md) — CLI design spec.
-- [`../../design/e3-watch.md`](../../design/e3-watch.md) — `e3 watch`
-  workflow.
 - [`../../SKILL.md`](../../SKILL.md) — authoring cheat-sheet. **Matches
   the `east:e3` plugin skill — DO NOT EDIT casually.**

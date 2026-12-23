@@ -205,7 +205,7 @@ static size_t write_wide_table(const char *path, size_t rows)
     ByteBuffer *buf = east_beast2_encode_paged(dict, dt, EAST_BEAST2_CODEC_NONE);
     east_value_release(dict);
     if (!buf) return 0;
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     size_t written = f ? fwrite(buf->data, 1, buf->len, f) : 0;
     if (f) fclose(f);
     size_t len = buf->len;
@@ -500,7 +500,7 @@ static bool write_run_unit(const char *path, const char *program, const char *in
                               unit_fields, 5, unit_t);
     ByteBuffer *bytes = unit ? east_beast2_encode_full(unit, unit_t) : NULL;
     if (unit) east_value_release(unit);
-    FILE *f = bytes ? fopen(path, "wb") : NULL;
+    FILE *f = bytes ? east_fopen_write(path, "wb") : NULL;
     bool ok = f && fwrite(bytes->data, 1, bytes->len, f) == bytes->len;
     if (f) ok = fclose(f) == 0 && ok;
     if (bytes) byte_buffer_free(bytes);

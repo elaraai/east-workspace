@@ -31,6 +31,10 @@ export * from './routes/index.js';
 // Export auth middleware
 export { createAuthMiddleware, type AuthConfig, type Identity } from './middleware/auth.js';
 
+// The answer to a request auth refuses, as the middleware gives it: what
+// another host's auth answers with
+export { sendUnauthorized, type UnauthorizedReason } from './unauthorized.js';
+
 // A key pair and the tokens it signs, as the built-in OIDC provider issues
 // them: what a host or a test signs its callers' tokens with
 export { generateKeyPair, signJwt, type KeyPair, type JwtPayload } from './auth/keys.js';

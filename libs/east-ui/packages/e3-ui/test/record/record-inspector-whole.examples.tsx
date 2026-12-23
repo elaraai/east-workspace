@@ -46,7 +46,7 @@ export const Vehicle = StructType({
     // Service.
     odometer: IntegerType, service_interval: FloatType, last_service: OptionType(DateTimeType), next_service: DateTimeType,
     // Fuel.
-    fuel: StringType, economy: OptionType(FloatType), tank: OptionType(FloatType),
+    fuel: StringType, economy: OptionType(FloatType), capacity: OptionType(FloatType),
     // Tyres.
     tyre: StringType, tread_front: FloatType, tread_rear: FloatType, tread_condition: StringType,
     // Compliance.
@@ -64,7 +64,7 @@ export const Vehicle = StructType({
 /**
  * The fleet, keyed by fleet number. Courier van 3 is being fitted out, so it
  * has no plate yet and no change kept; the electric pool car has no economy
- * or tank; the sold ute has no insurer and no tracker.
+ * or fuel capacity; the sold ute has no insurer and no tracker.
  */
 export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(StringType, Vehicle), {
     initial: new Map([
@@ -74,7 +74,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "GPS" }), variant("identified", { key: "Dash cam" }), variant("identified", { key: "Cargo barrier" })] },
             pool_car: false, after_hours: true,
             odometer: 84210n, service_interval: 15000.0, last_service: some(new Date("2026-09-14T00:00:00Z")), next_service: new Date("2027-01-20T00:00:00Z"),
-            fuel: "diesel", economy: some(8.4), tank: some(80.0),
+            fuel: "diesel", economy: some(8.4), capacity: some(80.0),
             tyre: "Light truck", tread_front: 6.2, tread_rear: 5.8, tread_condition: "good",
             registration_due: new Date("2027-03-31T00:00:00Z"), insurer: some("Northline Cover"), policy: "NC-448120", inspection: "passed", hazardous: false,
             last_ping: some(new Date("2026-12-08T07:42:00Z")), speed_alerts: 2n, tracker: true,
@@ -88,7 +88,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "GPS" }), variant("identified", { key: "Cargo barrier" })] },
             pool_car: false, after_hours: false,
             odometer: 131870n, service_interval: 15000.0, last_service: some(new Date("2026-06-02T00:00:00Z")), next_service: new Date("2026-12-12T00:00:00Z"),
-            fuel: "diesel", economy: some(9.1), tank: some(80.0),
+            fuel: "diesel", economy: some(9.1), capacity: some(80.0),
             tyre: "Light truck", tread_front: 3.9, tread_rear: 3.1, tread_condition: "fair",
             registration_due: new Date("2027-02-28T00:00:00Z"), insurer: some("Northline Cover"), policy: "NC-448121", inspection: "due", hazardous: false,
             last_ping: some(new Date("2026-12-05T16:20:00Z")), speed_alerts: 0n, tracker: true,
@@ -102,7 +102,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Tow bar" }), variant("identified", { key: "Roof rack" }), variant("identified", { key: "GPS" })] },
             pool_car: false, after_hours: true,
             odometer: 56402n, service_interval: 10000.0, last_service: some(new Date("2026-10-21T00:00:00Z")), next_service: new Date("2027-02-15T00:00:00Z"),
-            fuel: "diesel", economy: some(9.8), tank: some(76.0),
+            fuel: "diesel", economy: some(9.8), capacity: some(76.0),
             tyre: "All-terrain", tread_front: 7.4, tread_rear: 7.1, tread_condition: "good",
             registration_due: new Date("2027-08-31T00:00:00Z"), insurer: some("Bramblewood Mutual"), policy: "BM-20931", inspection: "passed", hazardous: true,
             last_ping: some(new Date("2026-12-08T06:58:00Z")), speed_alerts: 5n, tracker: true,
@@ -116,7 +116,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Reversing camera" }), variant("identified", { key: "GPS" })] },
             pool_car: true, after_hours: false,
             odometer: 22915n, service_interval: 15000.0, last_service: some(new Date("2026-08-03T00:00:00Z")), next_service: new Date("2027-08-03T00:00:00Z"),
-            fuel: "hybrid", economy: some(4.1), tank: some(43.0),
+            fuel: "hybrid", economy: some(4.1), capacity: some(43.0),
             tyre: "Highway", tread_front: 6.8, tread_rear: 6.9, tread_condition: "good",
             registration_due: new Date("2027-05-31T00:00:00Z"), insurer: some("Saltmarsh Fleet Cover"), policy: "SF-7710-2", inspection: "passed", hazardous: false,
             last_ping: some(new Date("2026-12-07T17:45:00Z")), speed_alerts: 0n, tracker: true,
@@ -130,7 +130,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Reversing camera" })] },
             pool_car: true, after_hours: false,
             odometer: 8120n, service_interval: 25000.0, last_service: none, next_service: new Date("2027-04-30T00:00:00Z"),
-            fuel: "electric", economy: none, tank: none,
+            fuel: "electric", economy: none, capacity: none,
             tyre: "Highway", tread_front: 7.9, tread_rear: 7.9, tread_condition: "good",
             registration_due: new Date("2027-01-15T00:00:00Z"), insurer: some("Saltmarsh Fleet Cover"), policy: "SF-7710-5", inspection: "passed", hazardous: false,
             last_ping: some(new Date("2026-12-08T08:10:00Z")), speed_alerts: 1n, tracker: true,
@@ -144,7 +144,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Tow bar" }), variant("identified", { key: "Dash cam" }), variant("identified", { key: "GPS" })] },
             pool_car: false, after_hours: true,
             odometer: 241380n, service_interval: 20000.0, last_service: some(new Date("2026-03-18T00:00:00Z")), next_service: new Date("2026-11-18T00:00:00Z"),
-            fuel: "diesel", economy: some(21.5), tank: some(200.0),
+            fuel: "diesel", economy: some(21.5), capacity: some(200.0),
             tyre: "Light truck", tread_front: 2.1, tread_rear: 1.8, tread_condition: "replace",
             registration_due: new Date("2027-06-30T00:00:00Z"), insurer: some("Bramblewood Mutual"), policy: "BM-20977", inspection: "failed", hazardous: false,
             last_ping: some(new Date("2026-11-30T15:02:00Z")), speed_alerts: 7n, tracker: true,
@@ -158,7 +158,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Tow bar" })] },
             pool_car: false, after_hours: false,
             odometer: 198004n, service_interval: 10000.0, last_service: some(new Date("2026-05-11T00:00:00Z")), next_service: new Date("2026-11-11T00:00:00Z"),
-            fuel: "petrol", economy: some(11.6), tank: some(70.0),
+            fuel: "petrol", economy: some(11.6), capacity: some(70.0),
             tyre: "All-terrain", tread_front: 4.4, tread_rear: 4.0, tread_condition: "fair",
             registration_due: new Date("2026-11-30T00:00:00Z"), insurer: none, policy: "", inspection: "due", hazardous: false,
             last_ping: none, speed_alerts: 0n, tracker: false,
@@ -172,7 +172,7 @@ export const recordWholeVehicles = e3.record("record_whole_vehicles", DictType(S
             features: { from: [], to: [variant("identified", { key: "Cargo barrier" }), variant("identified", { key: "Reversing camera" }), variant("identified", { key: "Dash cam" })] },
             pool_car: false, after_hours: false,
             odometer: 12n, service_interval: 15000.0, last_service: none, next_service: new Date("2027-12-01T00:00:00Z"),
-            fuel: "diesel", economy: none, tank: some(80.0),
+            fuel: "diesel", economy: none, capacity: some(80.0),
             tyre: "Light truck", tread_front: 8.0, tread_rear: 8.0, tread_condition: "good",
             registration_due: new Date("2026-12-19T00:00:00Z"), insurer: some("Northline Cover"), policy: "NC-448139", inspection: "due", hazardous: false,
             last_ping: none, speed_alerts: 0n, tracker: false,
@@ -261,7 +261,7 @@ export const recordVehicleRegister = example({
                             // Fuel.
                             fuel:             Record.column.enum(Vehicle, "fuels", { header: "Fuel", width: "104px" }),
                             economy:          Record.column.quantity(Vehicle, { header: "Economy", width: "128px", unit: "L/100km" }),
-                            tank:             Record.column.quantity(Vehicle, { header: "Capacity", width: "96px", unit: "L" }),
+                            capacity:         Record.column.quantity(Vehicle, { header: "Capacity", width: "96px", unit: "L" }),
                             // Tyres.
                             tyre:             Record.column.reference(Vehicle, "tyres", { header: "Tyre", width: "136px" }),
                             tread_front:      Record.column.quantity(Vehicle, { header: "Front tread", width: "104px", unit: "mm" }),
@@ -286,7 +286,7 @@ export const recordVehicleRegister = example({
                         }}
                         columnGroups={[
                             { label: "Service", columnKeys: ["odometer", "service_interval", "last_service", "next_service"] },
-                            { label: "Fuel", columnKeys: ["fuel", "economy", "tank"] },
+                            { label: "Fuel", columnKeys: ["fuel", "economy", "capacity"] },
                             { label: "Tyres", columnKeys: ["tyre", "tread_front", "tread_rear", "tread_condition"] },
                             { label: "Compliance", columnKeys: ["registration_due", "insurer", "policy", "inspection", "hazardous"] },
                             { label: "Telematics", columnKeys: ["last_ping", "speed_alerts", "tracker"] },

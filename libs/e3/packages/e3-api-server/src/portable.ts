@@ -128,6 +128,9 @@ export { createRepositoryGate, createSingleRepositoryGate, type RepositoryGateOp
 // roles and the record routes read
 export type { Identity } from './identity.js';
 
+// The answer to a request a host's auth refuses, as the server's auth gives it
+export { sendUnauthorized, type UnauthorizedReason } from './unauthorized.js';
+
 // =============================================================================
 // Errors, answered as every route answers them
 // =============================================================================

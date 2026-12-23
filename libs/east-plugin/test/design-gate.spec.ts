@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -109,4 +109,32 @@ test("a repository with no page has no gate", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("where the plugin has no directory of its own to record it in, no gate is given", { skip: process.getuid === undefined && "POSIX only" }, (t) => {
+  // One given and never recorded would refuse the same write every time it was sent.
+  const dir = mkdtempSync(join(tmpdir(), "east-gate-refused-"));
+  const saved = { XDG_RUNTIME_DIR: process.env["XDG_RUNTIME_DIR"], HOME: process.env["HOME"] };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(dirname(join(dir, GATE_PAGE)), { recursive: true });
+  writeFileSync(join(dir, GATE_PAGE), "# Gate\n\n<!-- design-gate-files: src/**/*.tsx -->\n\n### 1. Look it up\n\nRead the cards.\n");
+  const view = join(dir, "src", "View.tsx");
+  // A directory others may write to is refused (runtime-dir.ts).
+  const own = join(dir, "home", ".cache", "east-plugin");
+  mkdirSync(own, { recursive: true });
+  chmodSync(own, 0o777);
+  delete process.env["XDG_RUNTIME_DIR"];
+  process.env["HOME"] = join(dir, "home");
+  assert.equal(designGate("anyone", [view]), null);
+  assert.doesNotThrow(() => forgetDesignGate("anyone"));
+  // Made the user's alone, it is recorded in, and the gate is given once.
+  chmodSync(own, 0o700);
+  assert.match(designGate("anyone", [view]) ?? "", /Read the cards/);
+  assert.equal(designGate("anyone", [view]), null);
 });

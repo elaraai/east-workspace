@@ -9,6 +9,11 @@ import { Compression } from "@elaraai/east-node-io";
 import { strToU8, zipSync } from "fflate";
 import * as ex from "./zip.examples.js";
 
+// Archives written by another tool, whose entry names are kept as given:
+// `zip_compress` itself stores every name as a relative path.
+const archive = (...names: string[]): Uint8Array =>
+    zipSync(Object.fromEntries(names.map((name) => [name, strToU8(`contents of ${name}`)])));
+
 // A stored entry whose bytes are changed after its CRC-32 was taken.
 const corrupted = (): Uint8Array => {
     const zip = zipSync({ "data.txt": [strToU8("hello world"), { level: 0 }] });
@@ -140,13 +145,29 @@ await describeEast("ZIP Platform Functions", (test) => {
         $(Assert.equal(extractedText, ""));
     });
 
-    // Every runtime refuses these archives in its own words: each pattern is
-    // what the messages share.
+    test("extracts an entry whose .. steps stay inside the archive", $ => {
+        const files = $.let(Compression.Zip.decompress(archive("dir/../inside.txt")));
+
+        $(Assert.equal(files.get("dir/../inside.txt").decodeUtf8(), "contents of dir/../inside.txt"));
+    });
+
+    test("refuses an archive with an entry that climbs out with ..", $ => {
+        $(Assert.throws(Compression.Zip.decompress(archive("ok.txt", "../evil.txt")), /ZIP entry "\.\.\/evil\.txt" is outside the archive: its name climbs out with \.\./));
+        $(Assert.throws(Compression.Zip.decompress(archive("dir/../../evil.txt")), /ZIP entry "dir\/\.\.\/\.\.\/evil\.txt" is outside the archive: its name climbs out with \.\./));
+        $(Assert.throws(Compression.Zip.decompress(archive("..\\evil.txt")), /ZIP entry "\.\.\\evil\.txt" is outside the archive: its name climbs out with \.\./));
+    });
+
+    test("refuses an archive with an entry whose name is absolute", $ => {
+        $(Assert.throws(Compression.Zip.decompress(archive("/etc/evil.txt")), /ZIP entry "\/etc\/evil\.txt" is outside the archive: its name is absolute/));
+        $(Assert.throws(Compression.Zip.decompress(archive("\\evil.txt")), /ZIP entry "\\evil\.txt" is outside the archive: its name is absolute/));
+        $(Assert.throws(Compression.Zip.decompress(archive("C:\\evil.txt")), /ZIP entry "C:\\evil\.txt" is outside the archive: its name is absolute/));
+    });
+
     test("refuses an archive whose entry does not match its CRC-32", $ => {
-        $(Assert.throws(Compression.Zip.decompress(corrupted()), /CRC-32/));
+        $(Assert.throws(Compression.Zip.decompress(corrupted()), /ZIP entry "data\.txt" is corrupted: its CRC-32 does not match/));
     });
 
     test("refuses an archive with an encrypted entry", $ => {
-        $(Assert.throws(Compression.Zip.decompress(encrypted()), /secret\.txt. is encrypted/));
+        $(Assert.throws(Compression.Zip.decompress(encrypted()), /ZIP entry "secret\.txt" is encrypted/));
     });
 }, { platformFns: [...Compression.Zip.Implementation, ...NodePlatform] });

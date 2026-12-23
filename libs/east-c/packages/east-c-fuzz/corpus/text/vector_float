@@ -1,0 +1,2 @@
+.Vector .Float
+vec[1.5, -2.25, 1e+300]

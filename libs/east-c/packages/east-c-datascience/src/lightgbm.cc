@@ -195,12 +195,25 @@ void decode_blob(std::string_view raw, uint8_t expected_kind, std::vector<int64_
     }
 }
 
+/* A booster from its model text. The text is the blob's: LightGBM sizes a
+ * prediction's rows by the classes the text states and writes as many values
+ * a row as the trees an iteration it states, so a text whose two disagree is
+ * refused before any prediction reads it. */
 LgbmBooster load_booster(const std::string &model_text, const char *fn)
 {
     LgbmBooster booster;
     int num_iter = 0;
     if (LGBM_BoosterLoadModelFromString(model_text.c_str(), &num_iter, &booster.h) != 0)
         throw Error(msg(fn, "failed to load LightGBM model: " + lgbm_last_error()));
+    int num_class = 0;
+    int per_iteration = 0;
+    if (LGBM_BoosterGetNumClasses(booster.h, &num_class) != 0 ||
+        LGBM_BoosterNumModelPerIteration(booster.h, &per_iteration) != 0)
+        throw Error(msg(fn, "failed to load LightGBM model: " + lgbm_last_error()));
+    if (per_iteration != num_class)
+        throw Error(msg(fn, "corrupted model blob (a model of " + std::to_string(num_class) +
+                                " classes that grows " + std::to_string(per_iteration) +
+                                " trees an iteration)"));
     return booster;
 }
 

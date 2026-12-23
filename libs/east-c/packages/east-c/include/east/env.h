@@ -30,7 +30,11 @@ typedef struct Environment {
 Environment *env_new(Environment *parent);
 /* A frame for `scope` (retained), its cells unbound. */
 Environment *env_new_scoped(Environment *parent, IRScope *scope);
-/* Bind cell `slot` of a scoped frame (retains value, releases the old). */
+/* Bind cell `slot` of a scoped frame (retains value, releases the old).
+ * `slot` must be below env->scope->count — unchecked, as every bind is on the
+ * evaluator's hot path. The resolver (ir_resolve.c) holds it: each slot it
+ * hands out is a cell its scope holds, and a scope it could not complete is
+ * left off its node, so that frame is built unscoped and binds by name. */
 void env_bind_slot(Environment *env, size_t slot, EastValue *value);
 /* Unbind everything in a frame. A loop resets the iteration frame nothing
  * else holds (ref_count == 1) to reuse it instead of allocating one per pass
@@ -41,7 +45,8 @@ void env_bind_slot(Environment *env, size_t slot, EastValue *value);
 void env_reset(Environment *env);
 
 /* By-name binding and lookup: a name in the frame's scope binds its cell,
- * any other name the overflow map. Lookups walk the parent chain. */
+ * any other name the overflow map. Lookups walk the parent chain. A binding
+ * into the overflow map that cannot get memory leaves the frame as it was. */
 void env_set(Environment *env, const char *name, EastValue *value);
 void env_update(Environment *env, const char *name, EastValue *value);
 EastValue *env_get(Environment *env, const char *name);

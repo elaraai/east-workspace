@@ -35,11 +35,13 @@
  *   EAST_TEST_IR_DIR when this runs through make, `make -C libs/east-c unit`;
  *   unset, the corpus is skipped)
  */
+#include <east/checked.h>
 #include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +67,20 @@ static int failures = 0;
             failures++;                                                                            \
         }                                                                                          \
     } while (0)
+
+/* Writes `fmt` formatted into out[cap]: true when the whole of it fits, and
+ * otherwise false, with a failure counted — a path cut short names another
+ * file. */
+static bool fmt_path(char *out, size_t cap, const char *fmt, ...) EAST_PRINTF_FMT(3, 4);
+static bool fmt_path(char *out, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    CHECK(n >= 0 && (size_t)n < cap, "a path does not fit in %zu bytes: %s...", cap, out);
+    return n >= 0 && (size_t)n < cap;
+}
 
 static uint8_t *read_file(const char *path, size_t *out_len)
 {
@@ -100,7 +116,7 @@ static void remove_tree(const char *path)
         while ((entry = readdir(d)) != NULL) {
             if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
             char child[4096];
-            snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+            if (!fmt_path(child, sizeof(child), "%s/%s", path, entry->d_name)) continue;
             struct stat st;
             if (stat(child, &st) == 0 && S_ISDIR(st.st_mode))
                 remove_tree(child);
@@ -123,17 +139,16 @@ static bool copy_tree(const char *from, const char *to)
     while (ok && (entry = readdir(d)) != NULL) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         char src[4096], dst[4096];
-        snprintf(src, sizeof(src), "%s/%s", from, entry->d_name);
-        snprintf(dst, sizeof(dst), "%s/%s", to, entry->d_name);
         struct stat st;
-        if (stat(src, &st) != 0) {
+        if (!fmt_path(src, sizeof(src), "%s/%s", from, entry->d_name) ||
+            !fmt_path(dst, sizeof(dst), "%s/%s", to, entry->d_name) || stat(src, &st) != 0) {
             ok = false;
         } else if (S_ISDIR(st.st_mode)) {
             ok = copy_tree(src, dst);
         } else {
             size_t len = 0;
             uint8_t *bytes = read_file(src, &len);
-            FILE *f = bytes ? fopen(dst, "wb") : NULL;
+            FILE *f = bytes ? east_fopen_write(dst, "wb") : NULL;
             ok = f && fwrite(bytes, 1, len, f) == len;
             if (f) ok = fclose(f) == 0 && ok;
             free(bytes);
@@ -151,9 +166,11 @@ static int run_exec(const char *bin, const char *unit, const char *err_path)
     char full[20000];
 #ifdef _WIN32
     /* cmd.exe strips a leading quote unless the whole line is re-quoted. */
-    snprintf(full, sizeof(full), "\"\"%s\" exec \"%s\" 2> \"%s\"\"", bin, unit, err_path);
+    if (!fmt_path(full, sizeof(full), "\"\"%s\" exec \"%s\" 2> \"%s\"\"", bin, unit, err_path))
+        return -1;
 #else
-    snprintf(full, sizeof(full), "\"%s\" exec \"%s\" 2> \"%s\"", bin, unit, err_path);
+    if (!fmt_path(full, sizeof(full), "\"%s\" exec \"%s\" 2> \"%s\"", bin, unit, err_path))
+        return -1;
 #endif
     int rc = system(full);
 #ifndef _WIN32
@@ -211,17 +228,17 @@ static char *report_of(EastValue *outcome)
     if (!report) return NULL;
     size_t at = 0;
     if (conflict)
-        at += (size_t)snprintf(report, cap, "Conflict: job %lld: %s\n",
-                               (long long)east_struct_get_field(said, "job")->data.integer,
-                               message->data.string.data);
+        east_buf_appendf(report, cap, &at, "Conflict: job %lld: %s\n",
+                         (long long)east_struct_get_field(said, "job")->data.integer,
+                         message->data.string.data);
     else
-        at += (size_t)snprintf(report, cap, "Error: %s\n", message->data.string.data);
+        east_buf_appendf(report, cap, &at, "Error: %s\n", message->data.string.data);
     for (size_t i = 0; i < locations->data.array.len; i++) {
         EastValue *location = locations->data.array.items[i];
-        at += (size_t)snprintf(report + at, cap - at, "  at %s:%lld:%lld\n",
-                               east_struct_get_field(location, "filename")->data.string.data,
-                               (long long)east_struct_get_field(location, "line")->data.integer,
-                               (long long)east_struct_get_field(location, "column")->data.integer);
+        east_buf_appendf(report, cap, &at, "  at %s:%lld:%lld\n",
+                         east_struct_get_field(location, "filename")->data.string.data,
+                         (long long)east_struct_get_field(location, "line")->data.integer,
+                         (long long)east_struct_get_field(location, "column")->data.integer);
     }
     return report;
 }
@@ -241,9 +258,9 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         /* The report ends the unit's stderr: a program's own lines may come
          * before it. */
         char *report = report_of(outcome);
-        snprintf(path, sizeof(path), "%s.stderr.txt", dir);
         size_t len = 0;
-        uint8_t *said = read_file(path, &len);
+        uint8_t *said =
+            fmt_path(path, sizeof(path), "%s.stderr.txt", dir) ? read_file(path, &len) : NULL;
 #ifdef _WIN32
         /* A runner's stderr is a text stream, which Windows ends each line of
          * with "\r\n": the gate holds the words, not the platform's line ends. */
@@ -264,7 +281,7 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         free(report);
     }
 
-    snprintf(path, sizeof(path), "%s/result.beast2", dir);
+    if (!fmt_path(path, sizeof(path), "%s/result.beast2", dir)) return;
     EastValue *result = load(path, east_unit_result_type());
     CHECK(result != NULL, "%s: no result", name);
     if (result) {
@@ -289,7 +306,7 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
         EastValue *output = outputs->data.array.items[i];
         EastValue *rel = east_struct_get_field_idx(output, 0);
         EastValue *bytes = east_struct_get_field_idx(output, 1);
-        snprintf(path, sizeof(path), "%s/%s", dir, rel->data.string.data);
+        if (!fmt_path(path, sizeof(path), "%s/%s", dir, rel->data.string.data)) continue;
         size_t len = 0;
         uint8_t *written = read_file(path, &len);
         CHECK(written != NULL, "%s: %s is not written", name, rel->data.string.data);
@@ -303,7 +320,7 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
     EastValue *absent = east_struct_get_field_idx(expected, 3);
     for (size_t i = 0; !hosted && i < absent->data.array.len; i++) {
         const char *rel = absent->data.array.items[i]->data.string.data;
-        snprintf(path, sizeof(path), "%s/%s", dir, rel);
+        if (!fmt_path(path, sizeof(path), "%s/%s", dir, rel)) continue;
         CHECK(!file_exists(path), "%s: %s is written", name, rel);
     }
 }
@@ -312,12 +329,10 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
 {
     /* A path under `dir` has room for `dir` itself and a name after it. */
     char case_dir[4096], dir[4096], path[8192];
-    if (snprintf(case_dir, sizeof(case_dir), "%s/%s", corpus, name) >= (int)sizeof(case_dir) ||
-        snprintf(dir, sizeof(dir), "%s/%s", scratch, name) >= (int)sizeof(dir)) {
-        CHECK(false, "%s: the case's path is longer than %zu bytes", name, sizeof(dir) - 1);
+    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, name) ||
+        !fmt_path(dir, sizeof(dir), "%s/%s", scratch, name) ||
+        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir))
         return;
-    }
-    snprintf(path, sizeof(path), "%s/case.beast2", case_dir);
     EastValue *expected = load(path, case_type());
     CHECK(expected != NULL, "%s: case.beast2 does not decode", name);
     if (!expected) {
@@ -327,10 +342,9 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
     CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", name, dir);
 
     char unit[8192], err[8192];
-    snprintf(unit, sizeof(unit), "%s/unit.beast2", dir);
-    snprintf(err, sizeof(err), "%s.stderr.txt", dir);
-    int rc = run_exec(bin, unit, err);
-    hold_case(name, dir, expected, rc, false);
+    if (fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) &&
+        fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        hold_case(name, dir, expected, run_exec(bin, unit, err), false);
     east_value_release(expected);
 }
 
@@ -426,7 +440,7 @@ static size_t answer_asks(const char *dir, const char *refusal, const char *only
         if (refusal && (!only || strcmp(entry->d_name, only) == 0)) {
             snprintf(answer, sizeof(answer), "%s.error", segment);
             snprintf(partial, sizeof(partial), "%s.error.partial", segment);
-            FILE *f = fopen(partial, "wb");
+            FILE *f = east_fopen_write(partial, "wb");
             if (f) {
                 fputs(refusal, f);
                 fclose(f);
@@ -462,9 +476,13 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
         snprintf(run, sizeof(run), "refused-%d", only);
     snprintf(what, sizeof(what), HOSTED_CASE " (%s)", run);
     char case_dir[4096], dir[4096], path[8192], segments[8192], unit[8192], err[8192];
-    snprintf(case_dir, sizeof(case_dir), "%s/%s", corpus, HOSTED_CASE);
-    snprintf(dir, sizeof(dir), "%s/%s-%s", scratch, HOSTED_CASE, run);
-    snprintf(path, sizeof(path), "%s/case.beast2", case_dir);
+    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, HOSTED_CASE) ||
+        !fmt_path(dir, sizeof(dir), "%s/%s-%s", scratch, HOSTED_CASE, run) ||
+        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir) ||
+        !fmt_path(segments, sizeof(segments), "%s/base.beast2.segments", dir) ||
+        !fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) ||
+        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        return 0;
     EastValue *expected = load(path, case_type());
     CHECK(expected != NULL, "%s: case.beast2 does not decode", what);
     if (!expected) {
@@ -472,14 +490,11 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
         return 0;
     }
     CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", what, dir);
-    snprintf(segments, sizeof(segments), "%s/base.beast2.segments", dir);
     rename_files(segments, ".beast2", ".beast2.held");
     size_t held = count_files(segments, ".held");
     CHECK(held >= HOSTED_OPS, "%s: the case stages %zu segments, fewer than its ops land in", what,
           held);
 
-    snprintf(unit, sizeof(unit), "%s/unit.beast2", dir);
-    snprintf(err, sizeof(err), "%s.stderr.txt", dir);
     pid_t pid = fork();
     if (pid == 0) {
         if (!freopen(err, "w", stderr)) _exit(126);
@@ -529,8 +544,9 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
         hold_case(what, dir, expected, rc, true);
     } else {
         CHECK(rc == 1, "%s: exit %d, expected 1", what, rc);
-        snprintf(path, sizeof(path), "%s/result.beast2", dir);
-        EastValue *result = load(path, east_unit_result_type());
+        EastValue *result = fmt_path(path, sizeof(path), "%s/result.beast2", dir)
+                                ? load(path, east_unit_result_type())
+                                : NULL;
         CHECK(result != NULL, "%s: no result", what);
         if (result) {
             EastValue *outcome = east_struct_get_field_idx(result, 0);
@@ -551,12 +567,13 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
             east_value_release(result);
         }
         free(east_builtin_get_error());
-        snprintf(path, sizeof(path), "%s/out.beast2", dir);
-        CHECK(!file_exists(path), "%s: a manifest is written", what);
+        if (fmt_path(path, sizeof(path), "%s/out.beast2", dir))
+            CHECK(!file_exists(path), "%s: a manifest is written", what);
     }
     east_value_release(expected);
-    snprintf(path, sizeof(path), "%s/out.beast2.segments", dir);
-    return count_files(path, ".beast2");
+    return fmt_path(path, sizeof(path), "%s/out.beast2.segments", dir)
+               ? count_files(path, ".beast2")
+               : 0;
 }
 
 #endif /* !_WIN32 */
@@ -567,15 +584,16 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
 static void test_no_platform(const char *bin, const char *scratch)
 {
     char dir[4096], unit[8192], err[8192], path[8192];
-    snprintf(dir, sizeof(dir), "%s/no_platform", scratch);
+    if (!fmt_path(dir, sizeof(dir), "%s/no_platform", scratch)) return;
     /* The unit's paths are relative: it runs beside its program. */
     CHECK(copy_tree(EAST_CLI_FIXTURES, dir), "no platform: cannot copy the fixtures to %s", dir);
-    snprintf(unit, sizeof(unit), "%s/platform_call_unit.beast2", dir);
-    snprintf(err, sizeof(err), "%s.stderr.txt", dir);
+    if (!fmt_path(unit, sizeof(unit), "%s/platform_call_unit.beast2", dir) ||
+        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        return;
     int rc = run_exec(bin, unit, err);
     CHECK(rc == 1, "no platform: exit %d, expected 1", rc);
 
-    snprintf(path, sizeof(path), "%s/platform_call_result.beast2", dir);
+    fmt_path(path, sizeof(path), "%s/platform_call_result.beast2", dir);
     EastValue *result = load(path, east_unit_result_type());
     CHECK(result != NULL, "no platform: no result");
     if (result) {
@@ -591,8 +609,8 @@ static void test_no_platform(const char *bin, const char *scratch)
         east_value_release(result);
     }
     free(east_builtin_get_error());
-    snprintf(path, sizeof(path), "%s/platform_call_output.beast2", dir);
-    CHECK(!file_exists(path), "no platform: an output is written");
+    if (fmt_path(path, sizeof(path), "%s/platform_call_output.beast2", dir))
+        CHECK(!file_exists(path), "no platform: an output is written");
 }
 
 int main(int argc, char **argv)
@@ -606,7 +624,7 @@ int main(int argc, char **argv)
     if (!corpus) {
         const char *ir = getenv("EAST_TEST_IR_DIR");
         if (ir && *ir) {
-            snprintf(default_corpus, sizeof(default_corpus), "%s/runner_corpus", ir);
+            if (!fmt_path(default_corpus, sizeof(default_corpus), "%s/runner_corpus", ir)) return 2;
             corpus = default_corpus;
         }
     }
@@ -621,7 +639,7 @@ int main(int argc, char **argv)
     test_no_platform(argv[1], scratch);
     /* A path under the corpus has room for the corpus itself and a name after it. */
     char index[8192];
-    if (corpus) snprintf(index, sizeof(index), "%s/index.beast2", corpus);
+    if (corpus && !fmt_path(index, sizeof(index), "%s/index.beast2", corpus)) return 2;
     if (!corpus || !file_exists(index)) {
         if (failures > 0) {
             fprintf(stderr, "%d failure(s); the cases ran in %s\n", failures, scratch);

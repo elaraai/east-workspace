@@ -162,8 +162,9 @@ void b2v5_write_frame(ByteBuffer *buf, const uint8_t *logical, size_t logical_le
 /*  Header: type section + source map section (v5/container.c)          */
 /* ================================================================== */
 
-/* Write the v5 type section (well-known on exact match, else structural). */
-void b2v5_write_type_section(ByteBuffer *buf, EastType *type);
+/* Write the v5 type section (well-known on exact match, else structural).
+ * False, with nothing written, when memory cannot be had for it. */
+bool b2v5_write_type_section(ByteBuffer *buf, EastType *type);
 /* Read the v5 type section; returns a retained root type or NULL (error posted). */
 EastType *b2v5_read_type_section(const uint8_t *data, size_t len, size_t *offset);
 
@@ -176,9 +177,15 @@ bool b2v5_read_source_map_section(const uint8_t *data, size_t len, size_t *offse
 
 /* Write stacks [from, to) of sm as an inline delta payload (no length prefix). */
 void b2v5_write_stacks(ByteBuffer *buf, EastSourceMap *sm, size_t from, size_t to);
-/* Append n_new stacks parsed from data to sm (grows the arrays). */
+/* Append n_new stacks parsed from data to sm (grows the arrays). On failure
+ * the stacks parsed whole stay in sm, and nothing of the one cut short. */
 bool b2v5_append_stacks(EastSourceMap *sm, const uint8_t *data, size_t len, size_t *offset,
                         uint64_t n_new);
+
+/* Whether a manifest names an object by what it is: a SHA-256 in 64
+ * lowercase hex digits, and nothing else that could reach a path (manifest.c).
+ * Every reader of a manifest's names holds them to this one rule. */
+bool b2v5_names_sha256(const EastValue *hash);
 
 /* Parsed v5 header. */
 typedef struct {
@@ -359,11 +366,23 @@ bool b2v5_cutter_starts_segment(B2V5Cutter *cut, size_t element_bytes, const uin
 
 typedef struct {
     EastValue **defs; /* decoded containers in definition order (borrowed) */
+    /* The type each definition was decoded as (parallel to `defs`): a REF
+     * resolves only to a definition of the type its site expects. NULL for
+     * one no REF may name — a placeholder, a skipped container, or one inside
+     * a Set's element or a Dict's key. */
+    EastType **def_types;
     size_t def_count;
     size_t def_cap;
+    /* Above 0 while a Set's element or a Dict's key is decoded: it orders its
+     * container, so nothing in it is named from elsewhere, nor names a
+     * container defined elsewhere. */
+    int key_depth;
     EastSourceMap *sm; /* borrowed from the entry point / reader; every decoded
                           closure takes its own reference to it */
     int depth;
+    /* The stack the decode may use, measured by its first level and again
+     * whenever a level stands outside it (stack_guard.h). */
+    EastStackRoom stack;
     /* Brand every constructed container/Ref/Vector/Matrix at construction
      * (task-input decodes). Cleared around Function subtrees — a decoded
      * closure and its captures stay mutable. */
@@ -400,6 +419,12 @@ extern const void *const B2V5_PROJ_SKIPPED;
 
 void b2v5_dec_ctx_init(B2V5DecodeCtx *ctx, EastSourceMap *sm);
 void b2v5_dec_ctx_free(B2V5DecodeCtx *ctx);
+/* Registers the next definition, decoded as `type` (a container's own type:
+ * Array, Set, Dict or Ref), for the REFs after it. False when memory cannot
+ * be had. */
+bool b2v5_dec_ctx_define(B2V5DecodeCtx *ctx, EastValue *container, EastType *type);
+/* Registers a definition no REF may name — the segment reader's root
+ * placeholder, which keeps the numbering the writer's. */
 bool b2v5_dec_ctx_push(B2V5DecodeCtx *ctx, EastValue *container);
 
 /* Decode one value from the current logical chunk. Returns a retained value
@@ -462,10 +487,24 @@ static inline size_t b2v5_container_len(const EastValue *c)
     return c->data.dict.len;
 }
 
-/* Read a container tag (v5/codec.c). Returns 1 and sets *aliased (retained)
- * for REF, 0 for NEW, -1 for corruption or a projection-shape mismatch. */
+/* Read the tag of a container whose site expects `type` (v5/codec.c).
+ * Returns 1 and sets *aliased (retained) for a REF to a definition decoded as
+ * `type`, 0 for NEW, -1 for corruption, a REF to a definition of another type
+ * or inside a key, or a projection-shape mismatch. One comparison of interned
+ * types per REF. */
 int b2v5_read_container_tag(const uint8_t *data, size_t len, size_t *offset, B2V5DecodeCtx *ctx,
-                            EastValue **aliased);
+                            EastType *type, EastValue **aliased);
+
+/* The content of a container whose elements encode to no bytes is only its
+ * run headers: varint(n) for each run, then varint(0). Reads them — no
+ * element is built — holding their total to BEAST2_MAX_ZERO_WIDTH_ELEMS from
+ * `held` elements already in the container: *total is what they add, and
+ * *ended says the varint(0) was met. A run header cut short, or a total past
+ * the bound, is refused (false, with the refusal posted for the bound). With
+ * `to_end`, the bytes may end at a run boundary instead of the varint(0) — a
+ * root's runs go on in the next frame. `kind` names the container. */
+bool b2v5_zero_width_runs(const uint8_t *data, size_t len, size_t *offset, uint64_t held,
+                          bool to_end, EastTypeKind kind, uint64_t *total, bool *ended);
 
 /* Running strict-ascent state for Set/Dict content. The wire must hold the
  * canonical value — elements/keys strictly ascending across the container's
@@ -499,10 +538,6 @@ bool b2v5_decode_elements_into(EastValue *container, EastType *container_type, u
 /*  The canonical walk (v5/canonical.c — canonical.ts)                  */
 /* ================================================================== */
 
-/* The most elements a container of zero-width elements holds, as every
- * decoder bounds it (BEAST2_MAX_ZERO_WIDTH_ELEMS). */
-#define B2V5_WALK_ZERO_WIDTH_MAX ((uint64_t)1 << 28)
-
 /* A walk over encoded values by their type, which builds none. Strict, it
  * takes the bytes the Writer writes for a value and no others; `lenient`, what
  * the decoder reads too: a varint that is not minimal, the negative NaN, a
@@ -517,7 +552,9 @@ typedef struct {
     EastType **defs;
     size_t n_defs;
     size_t cap;
-    int depth;        /* how deep the walk is in the value: 0 between walks */
+    int depth; /* how deep the walk is in the value: 0 between walks */
+    /* The stack the walk may use, as a decode's (stack_guard.h). */
+    EastStackRoom stack;
     bool oom;         /* a walk was refused for memory, not for its bytes */
     char reason[256]; /* what is wrong, once a walk is refused: TypeScript's words */
 } B2V5Walker;
@@ -528,7 +565,8 @@ typedef struct {
  * captures' types are known only once its IR is decoded, so a caller that
  * must read a collection whose type holds one (east_type_holds_function)
  * decodes its elements instead. So is a value nested deeper than the decoder
- * reads one (BEAST2_MAX_DEPTH), whatever its bytes. */
+ * reads one (BEAST2_MAX_DEPTH) or than the thread's stack holds, whatever its
+ * bytes. */
 bool b2v5_walk_value(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type);
 
 /* A Set's element or a Dict's key, decoded from its bare bytes, which it must

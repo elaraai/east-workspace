@@ -153,6 +153,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CLA.md](CLA.md). Contributors sign t
 - **Showcase & example index**: https://learning.elaraai.com/
 - **Repository**: https://github.com/elaraai/east-workspace
 - **Issues**: https://github.com/elaraai/east-workspace/issues
+- **Security**: report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes — not in an issue
 - **Email**: support@elara.ai
 
 <!-- About Elara — keep in sync with docs/snippets/ABOUT_ELARA.md -->

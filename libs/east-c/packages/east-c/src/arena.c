@@ -1,5 +1,6 @@
 #include "east/arena.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,8 +29,11 @@ char *east_strdup(const char *s)
 char *east_strndup(const char *s, size_t n)
 {
     if (!s) return NULL;
-    size_t len = strlen(s);
-    if (len > n) len = n;
+    /* Reads no further than `n` bytes: `s` need not be terminated within
+     * them (a slice of a mapped file). */
+    const char *end = memchr(s, '\0', n);
+    size_t len = end ? (size_t)(end - s) : n;
+    if (len == SIZE_MAX) return NULL;
     char *p = malloc(len + 1);
     if (p) {
         memcpy(p, s, len);

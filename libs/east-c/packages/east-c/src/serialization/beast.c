@@ -25,11 +25,22 @@
  *   Dict:     continuation byte per entry (0x01 + key + val)* + 0x00
  *   Struct:   fields in schema order, no separators
  *   Variant:  1-byte case index + case value
+ *
+ * A type beast v1 has no form for (Never, Ref, Vector, Matrix, Function,
+ * AsyncFunction, Recursive) is refused, encoding and decoding, as TypeScript
+ * refuses it. What is decoded is held to the format as TypeScript reads it:
+ * a continuation byte is 0x01 or the 0x00 that ends its collection, a field
+ * or case list ends in 0x00, and the value is the whole of the data.
  */
 
+#include "east/builtins.h"
+#include "east/checked.h"
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "beast2/internal.h" /* BEAST2_MAX_DEPTH */
+#include "binary_utils.h"
+#include "value_kind.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -66,90 +77,103 @@ static const uint8_t BEAST_MAGIC[8] = {0x45, 0x61, 0x73, 0x74, 0x00, 0xEA, 0x57,
 /* 12 is reserved */
 #define BEAST_TYPE_VARIANT 13
 
-static void beast_encode_type(ByteBuffer *buf, EastType *type)
+/* The refusal of a type beast v1 has no form for, posted as TypeScript words
+ * it; false. */
+static bool beast_unsupported(EastTypeKind kind)
 {
-    if (!type) return;
+    switch (kind) {
+    case EAST_TYPE_REF:
+        east_builtin_error("Beast v1 format does not support ref types");
+        break;
+    case EAST_TYPE_VECTOR:
+        east_builtin_error("Beast v1 format does not support Vector types");
+        break;
+    case EAST_TYPE_MATRIX:
+        east_builtin_error("Beast v1 format does not support Matrix types");
+        break;
+    case EAST_TYPE_RECURSIVE:
+        east_builtin_error("Beast v1 format does not support recursive types");
+        break;
+    case EAST_TYPE_FUNCTION:
+        east_builtin_error("Functions cannot be serialized");
+        break;
+    case EAST_TYPE_ASYNC_FUNCTION:
+        east_builtin_error("AsyncFunctions cannot be serialized");
+        break;
+    default:
+        east_builtin_error("Unsupported type for Beast v1: Never");
+        break;
+    }
+    return false;
+}
+
+/* The type's schema; false for a type beast v1 has no form for. The type is
+ * the program's, so its depth is the program's too. */
+static bool beast_encode_type(ByteBuffer *buf, EastType *type)
+{
+    if (!type) return false;
 
     switch (type->kind) {
     case EAST_TYPE_NULL:
         byte_buffer_write_u8(buf, BEAST_TYPE_NULL);
-        break;
+        return true;
 
     case EAST_TYPE_BOOLEAN:
         byte_buffer_write_u8(buf, BEAST_TYPE_BOOLEAN);
-        break;
+        return true;
 
     case EAST_TYPE_INTEGER:
         byte_buffer_write_u8(buf, BEAST_TYPE_INTEGER);
-        break;
+        return true;
 
     case EAST_TYPE_FLOAT:
         byte_buffer_write_u8(buf, BEAST_TYPE_FLOAT);
-        break;
+        return true;
 
     case EAST_TYPE_STRING:
         byte_buffer_write_u8(buf, BEAST_TYPE_STRING);
-        break;
+        return true;
 
     case EAST_TYPE_DATETIME:
         byte_buffer_write_u8(buf, BEAST_TYPE_DATETIME);
-        break;
+        return true;
 
     case EAST_TYPE_BLOB:
         byte_buffer_write_u8(buf, BEAST_TYPE_BLOB);
-        break;
+        return true;
 
     case EAST_TYPE_ARRAY:
         byte_buffer_write_u8(buf, BEAST_TYPE_ARRAY);
-        beast_encode_type(buf, type->data.element);
-        break;
+        return beast_encode_type(buf, type->data.element);
 
     case EAST_TYPE_SET:
         byte_buffer_write_u8(buf, BEAST_TYPE_SET);
-        beast_encode_type(buf, type->data.element);
-        break;
+        return beast_encode_type(buf, type->data.element);
 
     case EAST_TYPE_DICT:
         byte_buffer_write_u8(buf, BEAST_TYPE_DICT);
-        beast_encode_type(buf, type->data.dict.key);
-        beast_encode_type(buf, type->data.dict.value);
-        break;
+        return beast_encode_type(buf, type->data.dict.key) &&
+               beast_encode_type(buf, type->data.dict.value);
 
-    case EAST_TYPE_STRUCT: {
-        byte_buffer_write_u8(buf, BEAST_TYPE_STRUCT);
-        size_t nf = type->data.struct_.num_fields;
-        for (size_t i = 0; i < nf; i++) {
-            /* Field entry: 0x01 + null-terminated name + field type */
-            byte_buffer_write_u8(buf, 0x01);
-            const char *name = type->data.struct_.fields[i].name;
-            size_t name_len = strlen(name);
-            byte_buffer_write_bytes(buf, (const uint8_t *)name, name_len);
-            byte_buffer_write_u8(buf, 0x00); /* null terminator for name */
-            beast_encode_type(buf, type->data.struct_.fields[i].type);
-        }
-        /* Terminator byte */
-        byte_buffer_write_u8(buf, 0x00);
-        break;
-    }
-
+    case EAST_TYPE_STRUCT:
     case EAST_TYPE_VARIANT: {
-        byte_buffer_write_u8(buf, BEAST_TYPE_VARIANT);
-        size_t nc = type->data.variant.num_cases;
-        for (size_t i = 0; i < nc; i++) {
-            /* Case entry: 0x01 + null-terminated name + case type */
+        bool is_struct = type->kind == EAST_TYPE_STRUCT;
+        byte_buffer_write_u8(buf, is_struct ? BEAST_TYPE_STRUCT : BEAST_TYPE_VARIANT);
+        size_t n = is_struct ? type->data.struct_.num_fields : type->data.variant.num_cases;
+        EastTypeField *fields = is_struct ? type->data.struct_.fields : type->data.variant.cases;
+        for (size_t i = 0; i < n; i++) {
+            /* Entry: 0x01 + null-terminated name + its type */
             byte_buffer_write_u8(buf, 0x01);
-            const char *name = type->data.variant.cases[i].name;
-            size_t name_len = strlen(name);
-            byte_buffer_write_bytes(buf, (const uint8_t *)name, name_len);
+            const char *name = fields[i].name;
+            byte_buffer_write_bytes(buf, (const uint8_t *)name, strlen(name));
             byte_buffer_write_u8(buf, 0x00); /* null terminator for name */
-            beast_encode_type(buf, type->data.variant.cases[i].type);
+            if (!beast_encode_type(buf, fields[i].type)) return false;
         }
         /* Terminator byte */
         byte_buffer_write_u8(buf, 0x00);
-        break;
+        return true;
     }
 
-    /* Unsupported types in Beast v1: treat as Null */
     case EAST_TYPE_NEVER:
     case EAST_TYPE_REF:
     case EAST_TYPE_VECTOR:
@@ -157,293 +181,106 @@ static void beast_encode_type(ByteBuffer *buf, EastType *type)
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
     case EAST_TYPE_RECURSIVE:
-        byte_buffer_write_u8(buf, BEAST_TYPE_NULL);
-        break;
+        return beast_unsupported(type->kind);
     }
+    return false;
 }
 
-static EastType *beast_decode_type(const uint8_t *data, size_t len, size_t *offset)
+/* Frees the first `count` names and both arrays of a field or case list */
+static void beast_fields_free(void *names, void *types, size_t count)
 {
-    if (*offset >= len) return NULL;
+    for (size_t i = 0; i < count; i++)
+        free(((char **)names)[i]);
+    free(names);
+    free(types);
+}
+
+/* The type of the schema at data[*offset], `depth` levels below the root.
+ * The schema is untrusted bytes, recursed into once per level: past
+ * BEAST2_MAX_DEPTH, the bound beast2's decoders hold their own recursion to,
+ * or past what the thread's stack holds, as they are (stack_guard.h), it is
+ * refused. NULL for anything that is no schema. */
+static EastType *beast_decode_type(const uint8_t *data, size_t len, size_t *offset, size_t depth)
+{
+    if (depth >= BEAST2_MAX_DEPTH || east_stack_exhausted() || *offset >= len) return NULL;
 
     uint8_t tag = data[(*offset)++];
 
     switch (tag) {
     case BEAST_TYPE_NULL:
-        east_type_retain(&east_null_type);
         return &east_null_type;
 
     case BEAST_TYPE_BOOLEAN:
-        east_type_retain(&east_boolean_type);
         return &east_boolean_type;
 
     case BEAST_TYPE_INTEGER:
-        east_type_retain(&east_integer_type);
         return &east_integer_type;
 
     case BEAST_TYPE_FLOAT:
-        east_type_retain(&east_float_type);
         return &east_float_type;
 
     case BEAST_TYPE_STRING:
-        east_type_retain(&east_string_type);
         return &east_string_type;
 
     case BEAST_TYPE_DATETIME:
-        east_type_retain(&east_datetime_type);
         return &east_datetime_type;
 
     case BEAST_TYPE_BLOB:
-        east_type_retain(&east_blob_type);
         return &east_blob_type;
 
-    case BEAST_TYPE_ARRAY: {
-        EastType *elem = beast_decode_type(data, len, offset);
-        if (!elem) return NULL;
-        EastType *t = east_array_type(elem);
-        east_type_release(elem);
-        return t;
-    }
+    case BEAST_TYPE_ARRAY:
+        return east_array_type(beast_decode_type(data, len, offset, depth + 1));
 
-    case BEAST_TYPE_SET: {
-        EastType *elem = beast_decode_type(data, len, offset);
-        if (!elem) return NULL;
-        EastType *t = east_set_type(elem);
-        east_type_release(elem);
-        return t;
-    }
+    case BEAST_TYPE_SET:
+        return east_set_type(beast_decode_type(data, len, offset, depth + 1));
 
     case BEAST_TYPE_DICT: {
-        EastType *key = beast_decode_type(data, len, offset);
+        EastType *key = beast_decode_type(data, len, offset, depth + 1);
         if (!key) return NULL;
-        EastType *val = beast_decode_type(data, len, offset);
-        if (!val) {
-            east_type_release(key);
-            return NULL;
-        }
-        EastType *t = east_dict_type(key, val);
-        east_type_release(key);
-        east_type_release(val);
-        return t;
+        return east_dict_type(key, beast_decode_type(data, len, offset, depth + 1));
     }
 
-    case BEAST_TYPE_STRUCT: {
-        /* Read fields until we see 0x00 terminator */
-        size_t cap = 8;
-        size_t count = 0;
-        const char **names = malloc(cap * sizeof(char *));
-        EastType **types = malloc(cap * sizeof(EastType *));
-        if (!names || !types) {
-            free(names);
-            free(types);
-            return NULL;
-        }
-
+    case BEAST_TYPE_STRUCT:
+    case BEAST_TYPE_VARIANT: {
+        /* Entries until the 0x00 that ends them, as TypeScript reads them:
+         * any other byte there is no schema */
+        void *names = NULL, *types = NULL;
+        size_t count = 0, names_cap = 0, types_cap = 0;
+        EastType *t = NULL;
         while (*offset < len && data[*offset] == 0x01) {
             (*offset)++; /* consume 0x01 */
 
-            /* Read null-terminated field name */
-            size_t name_start = *offset;
-            while (*offset < len && data[*offset] != 0x00) {
-                (*offset)++;
-            }
-            if (*offset >= len) {
-                /* Unterminated name */
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
-            }
-            size_t name_len = *offset - name_start;
-            (*offset)++; /* consume null terminator */
+            /* Read null-terminated name */
+            const uint8_t *start = data + *offset;
+            const uint8_t *end = memchr(start, 0x00, len - *offset);
+            if (!end) goto done; /* Unterminated name */
+            size_t name_len = (size_t)(end - start);
+            *offset += name_len + 1;
 
+            if (!east_grow(&names, &names_cap, count + 1, sizeof(char *)) ||
+                !east_grow(&types, &types_cap, count + 1, sizeof(EastType *)))
+                goto done;
             char *name = malloc(name_len + 1);
-            if (!name) {
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
-            }
-            memcpy(name, data + name_start, name_len);
+            if (!name) goto done;
+            memcpy(name, start, name_len);
             name[name_len] = '\0';
+            ((char **)names)[count] = name;
 
-            /* Decode field type */
-            EastType *ftype = beast_decode_type(data, len, offset);
+            /* Decode the entry's type */
+            EastType *ftype = beast_decode_type(data, len, offset, depth + 1);
             if (!ftype) {
                 free(name);
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
+                goto done;
             }
-
-            /* Grow arrays if needed */
-            if (count >= cap) {
-                cap *= 2;
-                const char **new_names = realloc(names, cap * sizeof(char *));
-                if (!new_names) {
-                    free(name);
-                    east_type_release(ftype);
-                    for (size_t i = 0; i < count; i++) {
-                        free((char *)names[i]);
-                        east_type_release(types[i]);
-                    }
-                    free(names);
-                    free(types);
-                    return NULL;
-                }
-                names = new_names;
-                EastType **new_types = realloc(types, cap * sizeof(EastType *));
-                if (!new_types) {
-                    free(name);
-                    east_type_release(ftype);
-                    for (size_t i = 0; i < count; i++) {
-                        free((char *)names[i]);
-                        east_type_release(types[i]);
-                    }
-                    free(names);
-                    free(types);
-                    return NULL;
-                }
-                names = new_names;
-                types = new_types;
-            }
-
-            names[count] = name;
-            types[count] = ftype;
-            count++;
+            ((EastType **)types)[count++] = ftype;
         }
-
-        /* Consume 0x00 terminator */
-        if (*offset < len && data[*offset] == 0x00) {
-            (*offset)++;
-        }
-
-        EastType *t = east_struct_type(names, types, count);
-        for (size_t i = 0; i < count; i++) {
-            free((char *)names[i]);
-            east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
-        return t;
-    }
-
-    case BEAST_TYPE_VARIANT: {
-        /* Read cases until we see 0x00 terminator */
-        size_t cap = 8;
-        size_t count = 0;
-        const char **names = malloc(cap * sizeof(char *));
-        EastType **types = malloc(cap * sizeof(EastType *));
-        if (!names || !types) {
-            free(names);
-            free(types);
-            return NULL;
-        }
-
-        while (*offset < len && data[*offset] == 0x01) {
-            (*offset)++; /* consume 0x01 */
-
-            /* Read null-terminated case name */
-            size_t name_start = *offset;
-            while (*offset < len && data[*offset] != 0x00) {
-                (*offset)++;
-            }
-            if (*offset >= len) {
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
-            }
-            size_t name_len = *offset - name_start;
-            (*offset)++; /* consume null terminator */
-
-            char *name = malloc(name_len + 1);
-            if (!name) {
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
-            }
-            memcpy(name, data + name_start, name_len);
-            name[name_len] = '\0';
-
-            /* Decode case type */
-            EastType *ctype = beast_decode_type(data, len, offset);
-            if (!ctype) {
-                free(name);
-                for (size_t i = 0; i < count; i++) {
-                    free((char *)names[i]);
-                    east_type_release(types[i]);
-                }
-                free(names);
-                free(types);
-                return NULL;
-            }
-
-            /* Grow arrays if needed */
-            if (count >= cap) {
-                cap *= 2;
-                const char **new_names = realloc(names, cap * sizeof(char *));
-                if (!new_names) {
-                    free(name);
-                    east_type_release(ctype);
-                    for (size_t i = 0; i < count; i++) {
-                        free((char *)names[i]);
-                        east_type_release(types[i]);
-                    }
-                    free(names);
-                    free(types);
-                    return NULL;
-                }
-                names = new_names;
-                EastType **new_types = realloc(types, cap * sizeof(EastType *));
-                if (!new_types) {
-                    free(name);
-                    east_type_release(ctype);
-                    for (size_t i = 0; i < count; i++) {
-                        free((char *)names[i]);
-                        east_type_release(types[i]);
-                    }
-                    free(names);
-                    free(types);
-                    return NULL;
-                }
-                types = new_types;
-            }
-
-            names[count] = name;
-            types[count] = ctype;
-            count++;
-        }
-
-        /* Consume 0x00 terminator */
-        if (*offset < len && data[*offset] == 0x00) {
-            (*offset)++;
-        }
-
-        EastType *t = east_variant_type(names, types, count);
-        for (size_t i = 0; i < count; i++) {
-            free((char *)names[i]);
-            east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
+        if (*offset >= len || data[*offset] != 0x00) goto done;
+        (*offset)++;
+        t = tag == BEAST_TYPE_STRUCT
+                ? east_struct_type((const char **)names, (EastType **)types, count)
+                : east_variant_type((const char **)names, (EastType **)types, count);
+    done:
+        beast_fields_free(names, types, count);
         return t;
     }
 
@@ -600,117 +437,122 @@ static uint64_t read_be_uint64(const uint8_t *data, size_t *offset)
 /*  Beast v1 Value Encoding                                            */
 /* ================================================================== */
 
-static void beast_encode_value(ByteBuffer *buf, EastValue *value, EastType *type)
+/* Writes `value` as `type`, a type beast_encode_type has written the schema
+ * of. A container is read as the kind its type names only once its kind is
+ * checked — once per container — and a paged collection is read whole first;
+ * a variant's case is found by its name in `type`. A scalar is read through
+ * the arm its type names: the type is the program's, which East's compilers
+ * type. False for a value that cannot be written. */
+static bool beast_encode_value(ByteBuffer *buf, EastValue *value, EastType *type)
 {
-    if (!type) return;
+    if (!type || !value) return false;
 
     switch (type->kind) {
     case EAST_TYPE_NULL:
         /* Null encodes as 0 bytes */
-        break;
+        return true;
 
     case EAST_TYPE_BOOLEAN:
         byte_buffer_write_u8(buf, value->data.boolean ? 0x01 : 0x00);
-        break;
+        return true;
 
     case EAST_TYPE_INTEGER:
         write_twiddled_int64(buf, value->data.integer);
-        break;
+        return true;
 
     case EAST_TYPE_FLOAT:
         write_twiddled_float64(buf, value->data.float64);
-        break;
+        return true;
 
     case EAST_TYPE_STRING: {
         /* UTF-8 bytes followed by null terminator */
         size_t slen = value->data.string.len;
         byte_buffer_write_bytes(buf, (const uint8_t *)value->data.string.data, slen);
         byte_buffer_write_u8(buf, 0x00);
-        break;
+        return true;
     }
 
     case EAST_TYPE_DATETIME:
         /* Same as integer: twiddled big-endian int64 (epoch millis) */
         write_twiddled_int64(buf, value->data.datetime);
-        break;
+        return true;
 
     case EAST_TYPE_BLOB: {
         /* 8-byte big-endian length + raw bytes */
         size_t blen = value->data.blob.len;
         write_be_uint64(buf, (uint64_t)blen);
         byte_buffer_write_bytes(buf, value->data.blob.data, blen);
-        break;
+        return true;
     }
 
     case EAST_TYPE_ARRAY: {
         /* Continuation byte pattern: (0x01 + elem)* + 0x00 */
+        if (!east_codec_as_kind(&value, EAST_VAL_ARRAY)) return false;
         EastType *elem_type = type->data.element;
         size_t count = value->data.array.len;
         for (size_t i = 0; i < count; i++) {
             byte_buffer_write_u8(buf, 0x01);
-            beast_encode_value(buf, value->data.array.items[i], elem_type);
+            if (!beast_encode_value(buf, value->data.array.items[i], elem_type)) return false;
         }
         byte_buffer_write_u8(buf, 0x00);
-        break;
+        return true;
     }
 
     case EAST_TYPE_SET: {
-        /* Continuation byte pattern: (0x01 + elem)* + 0x00 */
+        /* Continuation byte pattern: (0x01 + elem)* + 0x00; in order once,
+         * so each element below is read without a sync */
+        if (!east_codec_as_kind(&value, EAST_VAL_SET) || !east_set_sync(value)) return false;
         EastType *elem_type = type->data.element;
         size_t count = value->data.set.len;
         for (size_t i = 0; i < count; i++) {
             byte_buffer_write_u8(buf, 0x01);
-            beast_encode_value(buf, east_set_at(value, i), elem_type);
+            if (!beast_encode_value(buf, east_set_at(value, i), elem_type)) return false;
         }
         byte_buffer_write_u8(buf, 0x00);
-        break;
+        return true;
     }
 
     case EAST_TYPE_DICT: {
         /* Continuation byte pattern: (0x01 + key + val)* + 0x00 */
+        if (!east_codec_as_kind(&value, EAST_VAL_DICT) || !east_dict_sync(value)) return false;
         EastType *key_type = type->data.dict.key;
         EastType *val_type = type->data.dict.value;
         size_t count = value->data.dict.len;
         for (size_t i = 0; i < count; i++) {
             byte_buffer_write_u8(buf, 0x01);
-            beast_encode_value(buf, east_dict_key_at(value, i), key_type);
-            beast_encode_value(buf, east_dict_val_at(value, i), val_type);
+            if (!beast_encode_value(buf, east_dict_key_at(value, i), key_type) ||
+                !beast_encode_value(buf, east_dict_val_at(value, i), val_type))
+                return false;
         }
         byte_buffer_write_u8(buf, 0x00);
-        break;
+        return true;
     }
 
     case EAST_TYPE_STRUCT: {
-        /* Fields encoded sequentially in schema order */
+        /* Fields encoded sequentially in schema order: a struct of the
+         * type's fields, in its order */
         size_t nf = type->data.struct_.num_fields;
-        /* Struct values always have fields in type schema order */
+        if (value->kind != EAST_VAL_STRUCT || value->data.struct_.num_fields != nf) return false;
         for (size_t i = 0; i < nf; i++) {
-            EastType *ftype = type->data.struct_.fields[i].type;
-            EastValue *fval = (value->kind == EAST_VAL_STRUCT && i < value->data.struct_.num_fields)
-                                  ? value->data.struct_.field_values[i]
-                                  : NULL;
-            if (fval) {
-                beast_encode_value(buf, fval, ftype);
-            } else {
-                /* Missing field -- encode a null placeholder */
-                EastValue *null_val = east_null();
-                beast_encode_value(buf, null_val, ftype);
-                east_value_release(null_val);
-            }
+            if (!beast_encode_value(buf, value->data.struct_.field_values[i],
+                                    type->data.struct_.fields[i].type))
+                return false;
         }
-        break;
+        return true;
     }
 
     case EAST_TYPE_VARIANT: {
-        /* 1 byte: case index (0-based), then case value */
-        size_t ci = value->data.variant.case_idx;
+        /* 1 byte: the case's index in `type` (0-based), then its value. The
+         * byte holds the index as TypeScript's writeUint8 holds it. */
+        if (value->kind != EAST_VAL_VARIANT) return false;
+        size_t ci = east_codec_variant_case(type, value);
+        if (ci == SIZE_MAX) return false;
         byte_buffer_write_u8(buf, (uint8_t)ci);
-        if (ci < type->data.variant.num_cases)
-            beast_encode_value(buf, value->data.variant.value, type->data.variant.cases[ci].type);
-        break;
+        return beast_encode_value(buf, value->data.variant.value,
+                                  type->data.variant.cases[ci].type);
     }
 
-    /* Unsupported types -- write nothing */
+    /* Unsupported types: refused by beast_encode_type before any value */
     case EAST_TYPE_NEVER:
     case EAST_TYPE_REF:
     case EAST_TYPE_VECTOR:
@@ -718,14 +560,28 @@ static void beast_encode_value(ByteBuffer *buf, EastValue *value, EastType *type
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
     case EAST_TYPE_RECURSIVE:
-        break;
+        return false;
     }
+    return false;
 }
 
 /* ================================================================== */
 /*  Beast v1 Value Decoding                                            */
 /* ================================================================== */
 
+/* The continuation byte before a collection's next element: 1 for another,
+ * 0 at its end, as TypeScript reads one; -1 for the end of the data or any
+ * other byte. */
+static int beast_next(const uint8_t *data, size_t len, size_t *offset)
+{
+    if (*offset >= len) return -1;
+    uint8_t byte = data[(*offset)++];
+    return byte == 0x01 ? 1 : byte == 0x00 ? 0 : -1;
+}
+
+/* The value at data[*offset] of `type`, the caller's: its depth is the
+ * type's, as a beast v1 type holds no Recursive. NULL for bytes that are not
+ * one, and for want of memory. */
 static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *offset,
                                      EastType *type)
 {
@@ -756,14 +612,12 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
 
     case EAST_TYPE_STRING: {
         /* Read UTF-8 bytes until null terminator */
-        size_t start = *offset;
-        while (*offset < len && data[*offset] != 0x00) {
-            (*offset)++;
-        }
-        if (*offset >= len) return NULL; /* no null terminator found */
-        size_t slen = *offset - start;
-        (*offset)++; /* consume null terminator */
-        return east_string_len((const char *)(data + start), slen);
+        const uint8_t *start = data + *offset;
+        const uint8_t *end = *offset < len ? memchr(start, 0x00, len - *offset) : NULL;
+        if (!end) return NULL; /* no null terminator found */
+        size_t slen = (size_t)(end - start);
+        *offset += slen + 1; /* and the null terminator */
+        return east_string_len((const char *)start, slen);
     }
 
     case EAST_TYPE_DATETIME: {
@@ -775,6 +629,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
     case EAST_TYPE_BLOB: {
         if (len - *offset < 8) return NULL;
         uint64_t blen = read_be_uint64(data, offset);
+        /* Against what is left, never a sum that could wrap */
         if (blen > len - *offset) return NULL;
         EastValue *val = east_blob(data + *offset, (size_t)blen);
         *offset += (size_t)blen;
@@ -786,20 +641,17 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastType *elem_type = type->data.element;
         EastValue *arr = east_array_new(elem_type);
         if (!arr) return NULL;
-
-        while (*offset < len && data[*offset] == 0x01) {
-            (*offset)++; /* consume 0x01 continuation byte */
+        int more;
+        while ((more = beast_next(data, len, offset)) == 1) {
             EastValue *elem = beast_decode_value(data, len, offset, elem_type);
-            if (!elem) {
-                east_value_release(arr);
-                return NULL;
-            }
-            east_array_push(arr, elem);
+            size_t before = arr->data.array.len;
+            if (elem) east_array_push(arr, elem);
             east_value_release(elem);
+            if (!elem || arr->data.array.len == before) break;
         }
-        /* Consume 0x00 terminator */
-        if (*offset < len && data[*offset] == 0x00) {
-            (*offset)++;
+        if (more != 0) {
+            east_value_release(arr);
+            return NULL;
         }
         return arr;
     }
@@ -809,20 +661,17 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastType *elem_type = type->data.element;
         EastValue *set = east_set_new(elem_type);
         if (!set) return NULL;
-
-        while (*offset < len && data[*offset] == 0x01) {
-            (*offset)++; /* consume 0x01 continuation byte */
+        int more;
+        while ((more = beast_next(data, len, offset)) == 1) {
             EastValue *elem = beast_decode_value(data, len, offset, elem_type);
-            if (!elem) {
-                east_value_release(set);
-                return NULL;
-            }
-            east_set_insert(set, elem);
+            if (!elem) break;
+            bool kept = east_codec_set_insert(set, elem);
             east_value_release(elem);
+            if (!kept) break;
         }
-        /* Consume 0x00 terminator */
-        if (*offset < len && data[*offset] == 0x00) {
-            (*offset)++;
+        if (more != 0) {
+            east_value_release(set);
+            return NULL;
         }
         return set;
     }
@@ -833,27 +682,18 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         EastType *val_type = type->data.dict.value;
         EastValue *dict = east_dict_new(key_type, val_type);
         if (!dict) return NULL;
-
-        while (*offset < len && data[*offset] == 0x01) {
-            (*offset)++; /* consume 0x01 continuation byte */
+        int more;
+        while ((more = beast_next(data, len, offset)) == 1) {
             EastValue *k = beast_decode_value(data, len, offset, key_type);
-            if (!k) {
-                east_value_release(dict);
-                return NULL;
-            }
-            EastValue *v = beast_decode_value(data, len, offset, val_type);
-            if (!v) {
-                east_value_release(k);
-                east_value_release(dict);
-                return NULL;
-            }
-            east_dict_set(dict, k, v);
+            EastValue *v = k ? beast_decode_value(data, len, offset, val_type) : NULL;
+            bool kept = v && east_codec_dict_set(dict, k, v);
             east_value_release(k);
             east_value_release(v);
+            if (!kept) break;
         }
-        /* Consume 0x00 terminator */
-        if (*offset < len && data[*offset] == 0x00) {
-            (*offset)++;
+        if (more != 0) {
+            east_value_release(dict);
+            return NULL;
         }
         return dict;
     }
@@ -861,32 +701,23 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
     case EAST_TYPE_STRUCT: {
         /* Fields decoded sequentially in schema order */
         size_t nf = type->data.struct_.num_fields;
-        const char **names = malloc(nf * sizeof(char *));
-        EastValue **values = malloc(nf * sizeof(EastValue *));
-        if (!names || !values) {
-            free(names);
-            free(values);
-            return NULL;
-        }
-
-        for (size_t i = 0; i < nf; i++) {
-            names[i] = type->data.struct_.fields[i].name;
-            EastType *ftype = type->data.struct_.fields[i].type;
-            values[i] = beast_decode_value(data, len, offset, ftype);
-            if (!values[i]) {
-                for (size_t j = 0; j < i; j++) {
-                    east_value_release(values[j]);
-                }
-                free(names);
-                free(values);
-                return NULL;
+        const char **names = east_alloc_array(nf, sizeof(char *));
+        EastValue **values = east_alloc_array(nf, sizeof(EastValue *));
+        EastValue *result = NULL;
+        size_t decoded = 0;
+        if (names && values) {
+            for (; decoded < nf; decoded++) {
+                names[decoded] = type->data.struct_.fields[decoded].name;
+                values[decoded] =
+                    beast_decode_value(data, len, offset, type->data.struct_.fields[decoded].type);
+                if (!values[decoded]) break;
             }
+            /* The struct takes the reference to each value */
+            if (decoded == nf) result = east_struct_new_owned(names, values, nf, type);
         }
-
-        EastValue *result = east_struct_new(names, values, nf, type);
-        for (size_t i = 0; i < nf; i++) {
-            east_value_release(values[i]);
-        }
+        if (!result)
+            for (size_t j = 0; j < decoded; j++)
+                east_value_release(values[j]);
         free(names);
         free(values);
         return result;
@@ -909,7 +740,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
         return result;
     }
 
-    /* Unsupported types -- return null */
+    /* Types beast v1 has no form for, as TypeScript refuses them */
     case EAST_TYPE_NEVER:
     case EAST_TYPE_REF:
     case EAST_TYPE_VECTOR:
@@ -917,7 +748,7 @@ static EastValue *beast_decode_value(const uint8_t *data, size_t len, size_t *of
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:
     case EAST_TYPE_RECURSIVE:
-        return east_null();
+        return NULL;
     }
 
     return NULL;
@@ -937,12 +768,13 @@ ByteBuffer *east_beast_encode(EastValue *value, EastType *type)
     /* 1. Write magic header */
     byte_buffer_write_bytes(buf, BEAST_MAGIC, 8);
 
-    /* 2. Write type schema */
-    beast_encode_type(buf, type);
-
-    /* 3. Write value data */
-    beast_encode_value(buf, value, type);
-
+    /* 2. Write type schema, 3. write value data: the encoding is had whole,
+     * or not at all */
+    if (!beast_encode_type(buf, type) || !beast_encode_value(buf, value, type) ||
+        byte_buffer_failed(buf)) {
+        byte_buffer_free(buf);
+        return NULL;
+    }
     return buf;
 }
 
@@ -957,12 +789,18 @@ EastValue *east_beast_decode(const uint8_t *data, size_t len, EastType *type)
     size_t offset = 8;
 
     /* 2. Decode type schema and verify it matches the expected type */
-    EastType *decoded_type = beast_decode_type(data, len, &offset);
+    EastType *decoded_type = beast_decode_type(data, len, &offset, 0);
     if (!decoded_type) return NULL;
     bool types_match = east_type_equal(decoded_type, type);
     east_type_release(decoded_type);
     if (!types_match) return NULL;
 
-    /* 3. Decode value using the provided type */
-    return beast_decode_value(data, len, &offset, type);
+    /* 3. Decode value using the provided type: the whole of what is left,
+     * as TypeScript refuses data after the value */
+    EastValue *value = beast_decode_value(data, len, &offset, type);
+    if (value && offset != len) {
+        east_value_release(value);
+        return NULL;
+    }
+    return value;
 }

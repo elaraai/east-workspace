@@ -17,7 +17,7 @@ services:
     image: ghcr.io/elaraai/e3:latest
     volumes:
       - ../../:/workspace
-      - e3-data:/root/.e3
+      - e3-data:/home/node/.e3
     working_dir: /workspace
 
 volumes:

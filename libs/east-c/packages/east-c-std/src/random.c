@@ -3,10 +3,13 @@
  *
  * Provides random number generation for East programs running in C.
  * Supports both /dev/urandom-backed random (default) and seedable PRNG
- * (XorShift128+) for reproducible simulations.
+ * (XorShift128+) for reproducible simulations. When the system random number
+ * generator cannot be read, the call fails, as the Node platform's does: a
+ * draw is never made up.
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
 #include <east/values.h>
 #include <east/eval_result.h>
 #include <east/compat.h>
@@ -143,28 +146,62 @@ static double rng_next_xorshift(RNGState *rng)
     return (double)upper53 / (double)(1ULL << 53);
 }
 
-static double rng_next_urandom(void)
-{
-    uint64_t val;
-    if (east_random_bytes(&val, sizeof(val)) != 0) return 0.0;
-    /* Use upper 53 bits for [0, 1) */
-    uint64_t upper53 = (val >> 11) & ((1ULL << 53) - 1);
-    return (double)upper53 / (double)(1ULL << 53);
-}
-
-static double rng_next(void)
+/* A draw in [0, 1) into *out. False when the system random number generator
+ * cannot be read: there is then no draw. */
+static bool rng_next(double *out)
 {
     if (rng_global.seeded) {
-        return rng_next_xorshift(&rng_global);
+        *out = rng_next_xorshift(&rng_global);
+        return true;
     }
-    return rng_next_urandom();
+    uint64_t val;
+    if (east_random_bytes(&val, sizeof(val)) != 0) return false;
+    /* Use upper 53 bits for [0, 1) */
+    uint64_t upper53 = (val >> 11) & ((1ULL << 53) - 1);
+    *out = (double)upper53 / (double)(1ULL << 53);
+    return true;
 }
 
-/* Seed the global state from /dev/urandom (lazy initialization for xorshift if needed) */
-static void rng_ensure_init(void)
+/* The failure of a draw for `what` ("uniform", "Poisson", ...). */
+static EvalResult rng_failed(const char *what)
 {
-    /* Nothing to do for urandom mode */
-    (void)0;
+    return east_std_errorf("Random %s generation failed: the system random number generator "
+                           "cannot be read",
+                           what);
+}
+
+/* The Marsaglia polar method's accepted pair: into *u the first of the two
+ * draws, in (-1, 1), and into *s the pair's squared length, in (0, 1) — the
+ * standard normal is u * sqrt(-2 log(s) / s), its logarithm the caller's to
+ * choose. False when a draw cannot be made. */
+static bool polar_draw(double *u, double *s)
+{
+    double v;
+    do {
+        if (!rng_next(u) || !rng_next(&v)) return false;
+        *u = 2.0 * *u - 1.0;
+        v = 2.0 * v - 1.0;
+        *s = *u * *u + v * v;
+    } while (*s <= 0.0 || *s >= 1.0);
+    return true;
+}
+
+/* Whether the double `x` is an integer an Integer holds: finite and within
+ * [-2^63, 2^63). Converting any other double to int64_t is undefined. */
+static bool fits_integer(double x)
+{
+    return x >= -9223372036854775808.0 && x < 9223372036854775808.0;
+}
+
+/* A draw that came out as no Integer, refused as Node refuses a number it
+ * cannot make a BigInt of. */
+static EvalResult not_an_integer(const char *what, double x)
+{
+    char text[32];
+    east_fmt_double(text, sizeof text, x);
+    return east_std_errorf("Random %s generation failed: the number %s cannot be converted to an "
+                           "Integer",
+                           what, text);
 }
 
 /* ========================================================================
@@ -185,8 +222,9 @@ static EvalResult random_uniform(EastValue **args, size_t num_args, EastType **i
 {
     (void)args;
     (void)num_args;
-    rng_ensure_init();
-    return eval_ok(east_float(rng_next()));
+    double u;
+    if (!rng_next(&u)) return rng_failed("uniform");
+    return east_std_ok(east_float(u));
 }
 
 static EvalResult random_normal(EastValue **args, size_t num_args, EastType **input_types,
@@ -194,200 +232,212 @@ static EvalResult random_normal(EastValue **args, size_t num_args, EastType **in
 {
     (void)args;
     (void)num_args;
-    rng_ensure_init();
-
-    /* Marsaglia polar method (Box-Muller): the first draw of the pair, its
-     * logarithm the one every runtime computes alike (fdlibm_log). */
-    double u, v, s;
-    do {
-        u = 2.0 * rng_next() - 1.0;
-        v = 2.0 * rng_next() - 1.0;
-        s = u * u + v * v;
-    } while (s <= 0.0 || s >= 1.0);
-
-    return eval_ok(east_float(u * sqrt(-2.0 * fdlibm_log(s) / s)));
+    /* The first draw of the pair, its logarithm the one every runtime computes
+     * alike (fdlibm_log). */
+    double u, s;
+    if (!polar_draw(&u, &s)) return rng_failed("normal");
+    return east_std_ok(east_float(u * sqrt(-2.0 * fdlibm_log(s) / s)));
 }
 
 static EvalResult random_range(EastValue **args, size_t num_args, EastType **input_types,
                                size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
-
     int64_t min_val = args[0]->data.integer;
     int64_t max_val = args[1]->data.integer;
 
     if (min_val > max_val) {
-        return eval_error("Invalid range");
+        return east_std_errorf("Invalid range: min (%lld) > max (%lld)", (long long)min_val,
+                               (long long)max_val);
     }
 
-    int64_t range_size = max_val - min_val + 1;
-    int64_t result = (int64_t)(rng_next() * (double)range_size) + min_val;
-    return eval_ok(east_integer(result));
+    /* The span counted without overflow: max - min + 1 of the full Integer
+     * range is 2^64, which wraps to 0 here and is taken as 2^64. */
+    uint64_t span = (uint64_t)max_val - (uint64_t)min_val + 1u;
+    double u;
+    if (!rng_next(&u)) return rng_failed("range");
+    double scaled = u * (span == 0 ? 18446744073709551616.0 : (double)span);
+    uint64_t offset = scaled < 18446744073709551616.0 ? (uint64_t)scaled : UINT64_MAX;
+    /* (double)span can round up past span: hold the offset within it. */
+    if (span != 0 && offset >= span) offset = span - 1u;
+    uint64_t result = (uint64_t)min_val + offset; /* in [min, max]: wraps back into range */
+    int64_t value;
+    memcpy(&value, &result, sizeof value);
+    return east_std_ok(east_integer(value));
 }
 
 static EvalResult random_exponential(EastValue **args, size_t num_args, EastType **input_types,
                                      size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double lambda_rate = args[0]->data.float64;
     if (lambda_rate <= 0.0) {
-        return eval_ok(east_float(0.0));
+        return east_std_ok(east_float(0.0));
     }
 
-    double u = rng_next();
-    return eval_ok(east_float(-log(1.0 - u) / lambda_rate));
+    double u;
+    if (!rng_next(&u)) return rng_failed("exponential");
+    return east_std_ok(east_float(-log(1.0 - u) / lambda_rate));
 }
 
 static EvalResult random_weibull(EastValue **args, size_t num_args, EastType **input_types,
                                  size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double shape_k = args[0]->data.float64;
     if (shape_k <= 0.0) {
-        return eval_ok(east_float(0.0));
+        return east_std_ok(east_float(0.0));
     }
 
-    double u = rng_next();
-    return eval_ok(east_float(pow(-log(1.0 - u), 1.0 / shape_k)));
+    double u;
+    if (!rng_next(&u)) return rng_failed("Weibull");
+    return east_std_ok(east_float(pow(-log(1.0 - u), 1.0 / shape_k)));
 }
 
 static EvalResult random_pareto(EastValue **args, size_t num_args, EastType **input_types,
                                 size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double alpha = args[0]->data.float64;
     if (alpha <= 0.0) {
-        return eval_ok(east_float(1.0));
+        return east_std_ok(east_float(1.0));
     }
 
-    double u = rng_next();
-    return eval_ok(east_float(pow(1.0 - u, -1.0 / alpha)));
+    double u;
+    if (!rng_next(&u)) return rng_failed("Pareto");
+    return east_std_ok(east_float(pow(1.0 - u, -1.0 / alpha)));
 }
 
 static EvalResult random_log_normal(EastValue **args, size_t num_args, EastType **input_types,
                                     size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double mu = args[0]->data.float64;
     double sigma = args[1]->data.float64;
 
     if (sigma <= 0.0) {
-        return eval_ok(east_float(exp(mu)));
+        return east_std_ok(east_float(exp(mu)));
     }
-
-    /* Generate standard normal using Marsaglia polar method */
-    double u, v, s;
-    do {
-        u = 2.0 * rng_next() - 1.0;
-        v = 2.0 * rng_next() - 1.0;
-        s = u * u + v * v;
-    } while (s <= 0.0 || s >= 1.0);
 
     /* The same normal every runtime draws (random_normal): fdlibm's log, so a
      * seeded log-normal matches the python and node runtimes' bit for bit. */
+    double u, s;
+    if (!polar_draw(&u, &s)) return rng_failed("log-normal");
     double z = u * sqrt(-2.0 * fdlibm_log(s) / s);
-    return eval_ok(east_float(exp(mu + sigma * z)));
+    return east_std_ok(east_float(exp(mu + sigma * z)));
 }
 
 static EvalResult random_irwin_hall(EastValue **args, size_t num_args, EastType **input_types,
                                     size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     int64_t n = args[0]->data.integer;
     if (n <= 0) {
-        return eval_ok(east_float(0.0));
+        return east_std_ok(east_float(0.0));
     }
 
     double sum = 0.0;
     for (int64_t i = 0; i < n; i++) {
-        sum += rng_next();
+        double u;
+        if (!rng_next(&u)) return rng_failed("Irwin-Hall");
+        sum += u;
     }
-    return eval_ok(east_float(sum));
+    return east_std_ok(east_float(sum));
 }
 
 static EvalResult random_bates(EastValue **args, size_t num_args, EastType **input_types,
                                size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     int64_t n = args[0]->data.integer;
     if (n <= 0) {
-        return eval_ok(east_float(0.0));
+        return east_std_ok(east_float(0.0));
     }
 
     double sum = 0.0;
     for (int64_t i = 0; i < n; i++) {
-        sum += rng_next();
+        double u;
+        if (!rng_next(&u)) return rng_failed("Bates");
+        sum += u;
     }
-    return eval_ok(east_float(sum / (double)n));
+    return east_std_ok(east_float(sum / (double)n));
 }
 
 static EvalResult random_bernoulli(EastValue **args, size_t num_args, EastType **input_types,
                                    size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double p = args[0]->data.float64;
-    return eval_ok(east_integer(rng_next() < p ? 1 : 0));
+    double u;
+    if (!rng_next(&u)) return rng_failed("Bernoulli");
+    return east_std_ok(east_integer(u < p ? 1 : 0));
 }
 
 static EvalResult random_binomial(EastValue **args, size_t num_args, EastType **input_types,
                                   size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     int64_t n = args[0]->data.integer;
     double p = args[1]->data.float64;
 
-    if (n < 0) return eval_ok(east_integer(0));
+    if (n < 0) return east_std_ok(east_integer(0));
 
     int64_t count = 0;
     for (int64_t i = 0; i < n; i++) {
-        if (rng_next() < p) {
+        double u;
+        if (!rng_next(&u)) return rng_failed("binomial");
+        if (u < p) {
             count++;
         }
     }
-    return eval_ok(east_integer(count));
+    return east_std_ok(east_integer(count));
 }
 
 static EvalResult random_geometric(EastValue **args, size_t num_args, EastType **input_types,
                                    size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double p = args[0]->data.float64;
-    if (p <= 0.0 || p > 1.0) {
-        return eval_ok(east_integer(1));
+    /* Node's distribution takes p in (0, 1) and refuses the rest, NaN
+     * included. */
+    if (!(p > 0.0 && p < 1.0)) {
+        char text[32];
+        east_fmt_double(text, sizeof text, p);
+        return east_std_errorf(
+            "Random geometric generation failed: Expected p to be in (0, 1), got %s", text);
     }
 
-    double u = rng_next();
-    return eval_ok(east_integer((int64_t)ceil(log(1.0 - u) / log(1.0 - p))));
+    double u;
+    if (!rng_next(&u)) return rng_failed("geometric");
+    /* A p so small that 1 - p rounds to 1 gives no finite count. */
+    double trials = ceil(log(1.0 - u) / log(1.0 - p));
+    if (!fits_integer(trials)) return not_an_integer("geometric", trials);
+    return east_std_ok(east_integer((int64_t)trials));
 }
 
 static EvalResult random_poisson(EastValue **args, size_t num_args, EastType **input_types,
                                  size_t num_input_types, EastType *output_type)
 {
     (void)num_args;
-    rng_ensure_init();
 
     double lambda_rate = args[0]->data.float64;
-    if (lambda_rate < 0.0) return eval_ok(east_integer(0));
-    if (lambda_rate == 0.0) return eval_ok(east_integer(0));
+    /* Node's distribution refuses a rate that is not positive; NaN, which
+     * it never answers for, is refused with it. */
+    if (!(lambda_rate > 0.0)) {
+        char text[32];
+        east_fmt_double(text, sizeof text, lambda_rate);
+        return east_std_errorf(
+            "Random Poisson generation failed: Expected lambda to be positive, got %s", text);
+    }
 
     if (lambda_rate < 30.0) {
         /* Knuth algorithm for small lambda */
@@ -395,40 +445,45 @@ static EvalResult random_poisson(EastValue **args, size_t num_args, EastType **i
         int64_t k = 0;
         double p = 1.0;
         do {
+            double u;
+            if (!rng_next(&u)) return rng_failed("Poisson");
             k++;
-            p *= rng_next();
+            p *= u;
         } while (p > limit_l);
-        return eval_ok(east_integer(k - 1));
+        return east_std_ok(east_integer(k - 1));
     } else {
         /* Normal approximation for large lambda */
-        double u, v, s;
-        do {
-            u = 2.0 * rng_next() - 1.0;
-            v = 2.0 * rng_next() - 1.0;
-            s = u * u + v * v;
-        } while (s <= 0.0 || s >= 1.0);
-
+        double u, s;
+        if (!polar_draw(&u, &s)) return rng_failed("Poisson");
         double z = u * sqrt(-2.0 * log(s) / s);
-        int64_t result = (int64_t)(z * sqrt(lambda_rate) + lambda_rate);
+        double count = z * sqrt(lambda_rate) + lambda_rate;
+        if (!fits_integer(count)) return not_an_integer("Poisson", count);
+        int64_t result = (int64_t)count;
         if (result < 0) result = 0;
-        return eval_ok(east_integer(result));
+        return east_std_ok(east_integer(result));
     }
 }
 
 void east_std_register_random(PlatformRegistry *reg)
 {
-    platform_registry_add(reg, "random_seed", random_seed, false);
-    platform_registry_add(reg, "random_uniform", random_uniform, false);
-    platform_registry_add(reg, "random_normal", random_normal, false);
-    platform_registry_add(reg, "random_range", random_range, false);
-    platform_registry_add(reg, "random_exponential", random_exponential, false);
-    platform_registry_add(reg, "random_weibull", random_weibull, false);
-    platform_registry_add(reg, "random_pareto", random_pareto, false);
-    platform_registry_add(reg, "random_log_normal", random_log_normal, false);
-    platform_registry_add(reg, "random_irwin_hall", random_irwin_hall, false);
-    platform_registry_add(reg, "random_bates", random_bates, false);
-    platform_registry_add(reg, "random_bernoulli", random_bernoulli, false);
-    platform_registry_add(reg, "random_binomial", random_binomial, false);
-    platform_registry_add(reg, "random_geometric", random_geometric, false);
-    platform_registry_add(reg, "random_poisson", random_poisson, false);
+    EastType *integer[] = {&east_integer_type};
+    EastType *real[] = {&east_float_type};
+    EastType *integers[] = {&east_integer_type, &east_integer_type};
+    EastType *reals[] = {&east_float_type, &east_float_type};
+    EastType *count_p[] = {&east_integer_type, &east_float_type};
+    EastType *f = &east_float_type, *i = &east_integer_type;
+    east_std_add(reg, "random_seed", random_seed, false, integer, 1, &east_null_type);
+    east_std_add(reg, "random_uniform", random_uniform, false, NULL, 0, f);
+    east_std_add(reg, "random_normal", random_normal, false, NULL, 0, f);
+    east_std_add(reg, "random_range", random_range, false, integers, 2, i);
+    east_std_add(reg, "random_exponential", random_exponential, false, real, 1, f);
+    east_std_add(reg, "random_weibull", random_weibull, false, real, 1, f);
+    east_std_add(reg, "random_pareto", random_pareto, false, real, 1, f);
+    east_std_add(reg, "random_log_normal", random_log_normal, false, reals, 2, f);
+    east_std_add(reg, "random_irwin_hall", random_irwin_hall, false, integer, 1, f);
+    east_std_add(reg, "random_bates", random_bates, false, integer, 1, f);
+    east_std_add(reg, "random_bernoulli", random_bernoulli, false, real, 1, i);
+    east_std_add(reg, "random_binomial", random_binomial, false, count_p, 2, i);
+    east_std_add(reg, "random_geometric", random_geometric, false, real, 1, i);
+    east_std_add(reg, "random_poisson", random_poisson, false, real, 1, i);
 }

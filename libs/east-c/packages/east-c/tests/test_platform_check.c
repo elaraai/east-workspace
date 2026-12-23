@@ -131,22 +131,20 @@ static size_t registered_types(const char *case_name, EastType **inputs, EastTyp
     return 1;
 }
 
-/* `dir/name` + `suffix` into `out`; false when it does not fit. */
-static bool fixture_path(char *out, size_t cap, const char *dir, const char *name,
+/* `dir`/`name``suffix` in `path`; false, said, when it does not fit there. */
+static bool fixture_path(char *path, size_t cap, const char *dir, const char *name,
                          const char *suffix)
 {
-    int n = snprintf(out, cap, "%s/%s%s", dir, name, suffix);
-    return n >= 0 && (size_t)n < cap;
+    int n = snprintf(path, cap, "%s/%s%s", dir, name, suffix);
+    if (n >= 0 && (size_t)n < cap) return true;
+    fprintf(stderr, "[x] %s: the path of its %s fixture under %s is too long\n", name, suffix, dir);
+    return false;
 }
 
 static int run_case(const char *dir, const CheckCase *c)
 {
     char path[1024];
-    if (!fixture_path(path, sizeof(path), dir, c->name, ".json")) {
-        fprintf(stderr, "[x] %s: the fixture's path is longer than %zu bytes\n", c->name,
-                sizeof(path) - 1);
-        return 1;
-    }
+    if (!fixture_path(path, sizeof(path), dir, c->name, ".json")) return 1;
     EastSourceMap *source_map = NULL;
     IRNode *body = load_ir_body(path, &source_map);
     if (!body) return 1;
@@ -171,9 +169,10 @@ static int run_case(const char *dir, const CheckCase *c)
 
     int failed = 0;
     if (c->expect_error) {
-        char *expected =
-            fixture_path(path, sizeof(path), dir, c->name, ".error.txt") ? read_file(path) : NULL;
-        if (!expected) {
+        char *expected = NULL;
+        if (!fixture_path(path, sizeof(path), dir, c->name, ".error.txt")) {
+            failed = 1;
+        } else if (!(expected = read_file(path))) {
             fprintf(stderr, "[x] %s: missing expected-error fixture %s\n", c->name, path);
             failed = 1;
         } else {

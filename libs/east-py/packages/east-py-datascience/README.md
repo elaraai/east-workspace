@@ -164,6 +164,14 @@ const optimize = East.function([], MADS.Types.ResultType, $ => {
 |--------|-------------|-----------|
 | **Causal** | One declarative causal experiment (`Causal.experiment`) over DoWhy / EconML / PyALE internals, plus `Causal.designValidation` (statsmodels power; Python-only) | Naive vs adjusted effect, confounder balance, propensity overlap, placebo/E-value robustness, and an honesty verdict (refuses when the data can't support an answer); and the real controlled-trial recipe that would confirm it — sample size, split, match-on categories, and a power curve |
 
+### Model blobs
+
+A model blob (the `data` of a trained model, explainer or fitted transformer)
+is produced by this package's train and fit functions, and only this package
+loads it, in its predict and explain functions. Loading rebuilds only the
+classes and functions those train functions save; a blob that names anything
+else is refused with an error naming it, and nothing it names is called.
+
 ## Documentation
 
 See [USAGE.md](./USAGE.md) for detailed API reference with examples.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { runtimeFile } from "./runtime-dir.js";
 
 // The design gate, shown while the work is done. A repository that draws East's
 // UI keeps a page of the lookups to make before any is drawn, with a map of the
@@ -93,15 +93,15 @@ function digest(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 24);
 }
 
-/** The file that records the gates a reader was given, a line to each. */
-function markerOf(reader: string): string {
-  return join(tmpdir(), `east-design-gate-${digest(reader)}`);
+/** The file of the plugin's per-user directory that records the gates a reader was given, a line to each; null where there is no such directory. */
+function markerOf(reader: string): string | null {
+  return runtimeFile(`east-design-gate-${digest(reader)}`);
 }
 
-/** The digests of the gates a reader was given. */
-function given(reader: string): string[] {
+/** The digests of the gates a marker records. */
+function given(marker: string): string[] {
   try {
-    return readFileSync(markerOf(reader), "utf8").split("\n");
+    return readFileSync(marker, "utf8").split("\n");
   } catch {
     return []; // it was given none
   }
@@ -111,22 +111,28 @@ function given(reader: string): string[] {
  * The gate for the files a call touches, the first time its reader touches one
  * that draws UI; after that, nothing. A session that works in two repositories
  * is given each one's, and one that works in two checkouts of a repository is
- * given their gate once: what is remembered is the text.
+ * given their gate once: what is remembered is the text. Where the plugin has
+ * no directory to remember it in, no gate is given: one never recorded would
+ * refuse the same write every time it was sent.
  *
  * @param reader - Who is told (`readerOf(event)`)
  * @param paths - The files the call reads or writes, absolute
  * @returns The gate's text, or `null`
  */
 export function designGate(reader: string, paths: readonly string[]): string | null {
+  let marker: string | null | undefined;
   for (const path of paths) {
     const root = gateRoot(path);
     if (root === undefined) continue;
     const page = readFileSync(join(root, GATE_PAGE), "utf8");
     if (!drawsUi(page, relative(root, resolve(path)).split(sep).join("/"))) continue;
     const text = gateText(page);
-    if (text === undefined || given(reader).includes(digest(text))) continue;
+    if (text === undefined) continue;
+    marker ??= markerOf(reader);
+    if (marker === null) return null;
+    if (given(marker).includes(digest(text))) continue;
     try {
-      appendFileSync(markerOf(reader), `${digest(text)}\n`);
+      appendFileSync(marker, `${digest(text)}\n`);
     } catch {
       /* unrecorded, it is shown again */
     }
@@ -153,5 +159,6 @@ export function gateRefusal(gate: string): string {
  * @param reader - Who was told
  */
 export function forgetDesignGate(reader: string): void {
-  rmSync(markerOf(reader), { force: true });
+  const marker = markerOf(reader);
+  if (marker !== null) rmSync(marker, { force: true });
 }

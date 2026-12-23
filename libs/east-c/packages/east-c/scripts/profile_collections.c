@@ -38,6 +38,10 @@ static void bench(const char *label, EastValue *value, EastType *type, int iters
     struct timespec t0, t1;
 
     ByteBuffer *blob = east_beast2_encode_full(value, type); /* warmup + size */
+    if (!blob) {
+        fprintf(stderr, "  %s: encode failed\n", label);
+        return;
+    }
     size_t bytes = blob->len;
     byte_buffer_free(blob);
 
@@ -50,6 +54,7 @@ static void bench(const char *label, EastValue *value, EastType *type, int iters
     double enc_ms = ms_since(&t0, &t1) / iters;
 
     blob = east_beast2_encode_full(value, type); /* one canonical buffer to decode */
+    if (!blob) return;
     EastValue *warm = east_beast2_decode_auto(blob->data, blob->len);
     east_value_release(warm);
 
