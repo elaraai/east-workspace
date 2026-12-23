@@ -107,13 +107,22 @@ add_library(east-c ${EAST_C_SOURCES})
 # protector, PIE, full RELRO, CET and _FORTIFY_SOURCE on by default; stating
 # them gives the library the same wherever else it is built (east-py's
 # wheels). scripts/check-hardening.mjs holds a built binary to them.
+#
+# Clang takes a flag its target has no use for and only warns that it is unused
+# (-fstack-clash-protection and -fno-semantic-interposition on macOS), a
+# warning on every file and, under EAST_C_WERROR, a failed build: each flag is
+# tried with that warning an error, so one that does nothing is left out.
 option(EAST_HARDENING "Build east-c with a stack protector, fortified libc calls, CET, PIE and full RELRO" ON)
 if(EAST_HARDENING AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     include(CheckCCompilerFlag)
-    check_c_compiler_flag(-fstack-protector-strong EAST_CC_STACK_PROTECTOR_STRONG)
-    check_c_compiler_flag(-fstack-clash-protection EAST_CC_STACK_CLASH_PROTECTION)
-    check_c_compiler_flag(-fcf-protection EAST_CC_CF_PROTECTION)
-    check_c_compiler_flag(-fno-semantic-interposition EAST_CC_NO_SEMANTIC_INTERPOSITION)
+    set(_east_used "")
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        set(_east_used "-Werror=unused-command-line-argument ")
+    endif()
+    check_c_compiler_flag("${_east_used}-fstack-protector-strong" EAST_CC_STACK_PROTECTOR_STRONG)
+    check_c_compiler_flag("${_east_used}-fstack-clash-protection" EAST_CC_STACK_CLASH_PROTECTION)
+    check_c_compiler_flag("${_east_used}-fcf-protection" EAST_CC_CF_PROTECTION)
+    check_c_compiler_flag("${_east_used}-fno-semantic-interposition" EAST_CC_NO_SEMANTIC_INTERPOSITION)
 endif()
 # A build that compiles C++ as well (east-c-datascience, EAST_C_DATASCIENCE=ON)
 # holds its C++ compiler to the same flags, each given to the sources of the
@@ -121,10 +130,14 @@ endif()
 get_property(_east_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
 if(EAST_HARDENING AND "CXX" IN_LIST _east_languages AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     include(CheckCXXCompilerFlag)
-    check_cxx_compiler_flag(-fstack-protector-strong EAST_CXX_STACK_PROTECTOR_STRONG)
-    check_cxx_compiler_flag(-fstack-clash-protection EAST_CXX_STACK_CLASH_PROTECTION)
-    check_cxx_compiler_flag(-fcf-protection EAST_CXX_CF_PROTECTION)
-    check_cxx_compiler_flag(-fno-semantic-interposition EAST_CXX_NO_SEMANTIC_INTERPOSITION)
+    set(_east_used "")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(_east_used "-Werror=unused-command-line-argument ")
+    endif()
+    check_cxx_compiler_flag("${_east_used}-fstack-protector-strong" EAST_CXX_STACK_PROTECTOR_STRONG)
+    check_cxx_compiler_flag("${_east_used}-fstack-clash-protection" EAST_CXX_STACK_CLASH_PROTECTION)
+    check_cxx_compiler_flag("${_east_used}-fcf-protection" EAST_CXX_CF_PROTECTION)
+    check_cxx_compiler_flag("${_east_used}-fno-semantic-interposition" EAST_CXX_NO_SEMANTIC_INTERPOSITION)
 endif()
 if(EAST_HARDENING AND NOT MSVC)
     include(CheckPIESupported)

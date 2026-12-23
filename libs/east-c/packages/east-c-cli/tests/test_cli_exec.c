@@ -35,6 +35,7 @@
  *   EAST_TEST_IR_DIR when this runs through make, `make -C libs/east-c unit`;
  *   unset, the corpus is skipped)
  */
+#include <east/checked.h>
 #include <east/compat.h>
 #include <east/east.h>
 #include <east/type_of_type.h>
@@ -227,17 +228,17 @@ static char *report_of(EastValue *outcome)
     if (!report) return NULL;
     size_t at = 0;
     if (conflict)
-        at += (size_t)snprintf(report, cap, "Conflict: job %lld: %s\n",
-                               (long long)east_struct_get_field(said, "job")->data.integer,
-                               message->data.string.data);
+        east_buf_appendf(report, cap, &at, "Conflict: job %lld: %s\n",
+                         (long long)east_struct_get_field(said, "job")->data.integer,
+                         message->data.string.data);
     else
-        at += (size_t)snprintf(report, cap, "Error: %s\n", message->data.string.data);
+        east_buf_appendf(report, cap, &at, "Error: %s\n", message->data.string.data);
     for (size_t i = 0; i < locations->data.array.len; i++) {
         EastValue *location = locations->data.array.items[i];
-        at += (size_t)snprintf(report + at, cap - at, "  at %s:%lld:%lld\n",
-                               east_struct_get_field(location, "filename")->data.string.data,
-                               (long long)east_struct_get_field(location, "line")->data.integer,
-                               (long long)east_struct_get_field(location, "column")->data.integer);
+        east_buf_appendf(report, cap, &at, "  at %s:%lld:%lld\n",
+                         east_struct_get_field(location, "filename")->data.string.data,
+                         (long long)east_struct_get_field(location, "line")->data.integer,
+                         (long long)east_struct_get_field(location, "column")->data.integer);
     }
     return report;
 }

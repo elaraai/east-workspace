@@ -192,7 +192,8 @@ static void stop_server(pthread_t thread)
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)g_port);
     if (fd >= 0) {
-        connect(fd, (struct sockaddr *)&addr, sizeof addr);
+        if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0)
+            fprintf(stderr, "the server's accept is not woken: the test ends at its timeout\n");
         close(fd);
     }
     pthread_join(thread, NULL);
