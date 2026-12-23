@@ -533,9 +533,10 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-kind=load] > &": { color: "bg.surface" },
             "[data-kind=load][data-draft] > &": { color: "brandPressed" },
             "[data-kind=preview] > &": { color: "brandPressed" },
-            // Receded, the load's figure in ink-4 and the jobs' names gone (A27).
+            // Receded, the load's figure in ink-4 and the jobs' names gone (A27). The figure's says its row first: nested
+            // under it, the load would be looked for outside the row, and its figure stay the solid bar's.
+            "[data-refused]:not([data-drop-invalid]) [data-kind=load] > &": { color: "fg.subtle" },
             [receded]: {
-                "[data-kind=load] > &": { color: "fg.subtle" },
                 "[data-kind=prior] > &": { visibility: "hidden" },
                 "[data-kind=next] > &": { visibility: "hidden" },
             },
