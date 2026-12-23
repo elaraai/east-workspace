@@ -7,7 +7,7 @@
  * The Allocation's tag (#1371, `Builder Interfaces Spec.md` §6.1, §2): what it
  * refuses at build, each removed prop naming the form that replaces it (B4),
  * and the examples, compiled. A payload's build reads the app's records — the
- * bin kind's session, the lanes and the resources from their accessors — so
+ * booking kind's session, the lanes and the resources from their accessors — so
  * what a payload holds is checked on e3 itself, in e3-ui-components; here,
  * what is refused before anything is read, and the board's words and bands as
  * the tag resolves them.
@@ -28,28 +28,28 @@ import {
     type AllocationProps,
 } from "@elaraai/e3-ui/internal";
 import { refusingPlatform } from "../refusing-platform.js";
-import { Bay, Delivery, Kiln, KilnBin } from "./kiln-yard.js";
+import { Bay, Delivery, Kiln, KilnBooking } from "./kiln-yard.js";
 import * as ex from "./allocation.examples.js";
 
 describeEast("Allocation — inline bound examples", test => {
     Assert.examples(test, {
         allocationMinimal: ex.allocationMinimal, allocationViews: ex.allocationViews, allocationKilnYard: ex.allocationKilnYard, allocationTable: ex.allocationTable, allocationLabels: ex.allocationLabels, allocationWording: ex.allocationWording,
         allocationPublished: ex.allocationPublished, allocationWeekly: ex.allocationWeekly, allocationNoPublish: ex.allocationNoPublish, allocationSplit: ex.allocationSplit,
-        allocationWindowed: ex.allocationWindowed, allocationMobile: ex.allocationMobile, allocationCustomBin: ex.allocationCustomBin,
+        allocationWindowed: ex.allocationWindowed, allocationMobile: ex.allocationMobile, allocationCustomBooking: ex.allocationCustomBooking,
         allocationFitRule: ex.allocationFitRule, allocationConflicts: ex.allocationConflicts, allocationDeliveries: ex.allocationDeliveries,
         allocationNoSearchRecords: ex.allocationNoSearchRecords,
     });
 }, { platformFns: TestImpl });
 
-/** The props over the kiln yard's records, its bins' row type theirs. */
-type Props = AllocationProps<typeof KilnBin>;
+/** The props over the kiln yard's records, its bookings' row type theirs. */
+type Props = AllocationProps<typeof KilnBooking>;
 
-/** What the props over the kiln yard's records hold before a test changes them: the bins, the bays, the kilns, the loads and the fit. */
+/** What the props over the kiln yard's records hold before a test changes them: the bookings, the bays, the kilns, the loads and the fit. */
 interface Base {
     /** The props. */
     readonly props: Props;
-    /** The bins, bound with their patch door. */
-    readonly bins: unknown;
+    /** The bookings, bound with their patch door. */
+    readonly bookings: unknown;
     /** The kilns, bound. */
     readonly yard: unknown;
 }
@@ -60,24 +60,24 @@ interface Base {
  */
 function payload(change: (base: Base) => Partial<Props> | Readonly<Record<string, unknown>> = () => ({})): void {
     East.function([], AllocationPayloadType, ($) => {
-        const bins = $.let(Record.bind(ex.kilnBins));
-        const loads = $.let(Data.bind(ex.arrivals));
+        const bookings = $.let(Record.bind(ex.kilnBookings));
+        const loads = $.let(Data.bind(ex.requests));
         const yard = $.let(Data.bind(ex.kilns));
         const bays = $.let(Data.bind(ex.yardBays));
         const fit = $.let(Func.bind(ex.yardFit));
         const props: Props = {
             fit,
-            events: { bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            events: { booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
             }) },
             resources: {
                 bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
                 kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max }),
             },
-            arrivals: Allocation.arrivals(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) }),
+            requests: Allocation.requests(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) }),
         };
-        return createAllocationPayload({ ...props, ...change({ props, bins, yard }) } as Props);
+        return createAllocationPayload({ ...props, ...change({ props, bookings, yard }) } as Props);
     });
 }
 
@@ -92,43 +92,55 @@ test("Allocation is one tag; BuilderFrame, Builder and View are not part of its 
 });
 
 describe("the props §2 removed, each refused naming its replacement (B4)", () => {
-    test("`days` and `window`: the app's bins, its days, and the bin kind's source of the slice", () => {
+    test("`days` and `window`: the app's bookings, its days, and the booking kind's source of the slice", () => {
         assert.throws(() => payload(() => ({ days: {} })),
-            /Allocation: `days` is gone — the Allocation writes the app's own bins, events=\{\{ bin: Schedule\.events\(.*periods=\{Schedule\.periods\(.*every: "day"/);
+            /Allocation: `days` is gone — the Allocation writes the app's own bookings, events=\{\{ booking: Schedule\.events\(.*periods=\{Schedule\.periods\(.*every: "day"/);
         assert.throws(() => payload(() => ({ window: {} })),
-            /Allocation: `window` is gone — the Allocation reads a day's bins through the bin kind's source of its slice, an interval index from `at` to `at`/);
+            /Allocation: `window` is gone — the Allocation reads a day's bookings through the booking kind's source of its slice, an interval index from `at` to `at`/);
     });
 
-    test("`events` as Allocation.events: the bins are a Schedule.events kind, and what the board books from is `arrivals`", () => {
+    test("`events` as Allocation.events: the bookings are a Schedule.events kind, and what the board books from is `requests`", () => {
         assert.throws(() => (Allocation.events as () => never)(),
-            /Allocation\.events is gone — what the board books from is arrivals=\{Allocation\.arrivals\(rows, \{ label, quantity, hold, … \}\)\}, and its `events` are its bins/);
+            /Allocation\.events is gone — what the board books from is requests=\{Allocation\.requests\(rows, \{ label, quantity, hold, … \}\)\}, and its `events` are its bookings/);
         assert.throws(() => payload(() => ({ events: East.value([], ArrayType(StringType)) as never })),
-            /Allocation: `events` holds the bins, one Schedule\.events kind — events=\{\{ bin: Schedule\.events\(.*\}\) \}\}; what the board books from is arrivals=\{Allocation\.arrivals/);
+            /Allocation: `events` holds the bookings, one Schedule\.events kind — events=\{\{ booking: Schedule\.events\(.*\}\) \}\}; what the board books from is requests=\{Allocation\.requests/);
     });
 
     test("`lanes` and `resources` as values: the lanes' and the resources' Schedule.resources kinds", () => {
         assert.throws(() => payload(() => ({ lanes: [] })), /Allocation: `lanes` moves to `resources`: resources=\{\{ <lanes>: Schedule\.resources\(.*offset/);
         assert.throws(() => payload(() => ({ resources: East.value([], ArrayType(Allocation.Types.Resource)) as never })),
-            /Allocation: `resources` holds Schedule\.resources kinds by slot — the lanes' \(the bin kind's `resource\.of`\) and the resources' \(its `parts\.of`\).* — Allocation\.resources values are gone/);
-        assert.throws(() => (Allocation.lanes as () => never)(), /Allocation\.lanes is gone — the lanes are a Schedule\.resources kind under the slot the bin kind's `resource` names/);
-        assert.throws(() => (Allocation.resources as () => never)(), /Allocation\.resources is gone — the resources are a Schedule\.resources kind under the slot the bin kind's `parts` name/);
+            /Allocation: `resources` holds Schedule\.resources kinds by slot — the lanes' \(the booking kind's `resource\.of`\) and the resources' \(its `allocations\.of`\).* — Allocation\.resources values are gone/);
+        assert.throws(() => (Allocation.lanes as () => never)(), /Allocation\.lanes is gone — the lanes are a Schedule\.resources kind under the slot the booking kind's `resource` names/);
+        assert.throws(() => (Allocation.resources as () => never)(), /Allocation\.resources is gone — the resources are a Schedule\.resources kind under the slot the booking kind's `allocations` name/);
     });
 
     test("`publish` and `quantity`: the app's days, and the quantity role's unit", () => {
         assert.throws(() => payload(() => ({ publish: false })), /Allocation: `publish` is gone — Publish is the app's own days, periods=\{Schedule\.periods\(.*leave `periods` out for no Publish/);
-        assert.throws(() => payload(() => ({ quantity: { unit: "m³" } })), /Allocation: `quantity` is gone — the unit is the bin kind's `quantity` role's: .*quantity: \{ field, unit: "m³" \}/);
+        assert.throws(() => payload(() => ({ quantity: { unit: "m³" } })), /Allocation: `quantity` is gone — the unit is the booking kind's `quantity` role's: .*quantity: \{ field, unit: "m³" \}/);
     });
 
-    test("`inspector={{ bin }}`: the bin kind's own inspector", () => {
+    test("`inspector={{ bin }}`: the booking kind's own inspector", () => {
         assert.throws(() => payload(() => ({ inspector: { bin: undefined } })),
-            /Allocation: `inspector` is true or false — a bin's own form is the bin kind's `inspector` \(Schedule\.events\(record, \{ …, inspector \}\)\)/);
+            /Allocation: `inspector` is true or false — a booking's own form is the booking kind's `inspector` \(Schedule\.events\(record, \{ …, inspector \}\)\)/);
         assert.doesNotThrow(() => payload(() => ({ inspector: true })));
     });
 
-    test("`labels.event` and the Events tab: `labels.arrival` and the Arrivals tab", () => {
-        assert.throws(() => payload(() => ({ labels: { event: "Load" } as never })), /Allocation: `labels\.event` is gone — the board's noun for what it books is `labels\.arrival`, "Arrival" by default/);
-        assert.throws(() => (Allocation.library.events as () => never)(), /Allocation\.library\.events is gone — the Arrivals tab is Allocation\.library\.arrivals\(\)/);
-        assert.doesNotThrow(() => payload(() => ({ labels: { arrival: "Load" }, library: [Allocation.library.arrivals(), Allocation.library.resources()] })));
+    test("`labels.event` and the Events tab: `labels.request` and the Requests tab", () => {
+        assert.throws(() => payload(() => ({ labels: { event: "Load" } as never })), /Allocation: `labels\.event` is gone — the board's noun for what it books is `labels\.request`, "Request" by default/);
+        assert.throws(() => (Allocation.library.events as () => never)(), /Allocation\.library\.events is gone — the Requests tab is Allocation\.library\.requests\(\)/);
+        assert.doesNotThrow(() => payload(() => ({ labels: { request: "Load" }, library: [Allocation.library.requests(), Allocation.library.resources()] })));
+    });
+
+    test("`arrivals`, Allocation.arrivals and the Arrivals tab (#2090): `requests`, Allocation.requests and the Requests tab", () => {
+        assert.throws(() => payload(() => ({ arrivals: [] })),
+            /Allocation: `arrivals` is `requests` now — what the board books from: requests=\{Allocation\.requests\(rows, \{ label, quantity, hold, … \}\)\}/);
+        assert.throws(() => (Allocation.arrivals as () => never)(), /Allocation\.arrivals is Allocation\.requests now — Allocation\.requests\(rows, \{ label, quantity, hold, … \}\)/);
+        assert.throws(() => (Allocation.library.arrivals as () => never)(), /Allocation\.library\.arrivals is Allocation\.library\.requests now/);
+    });
+
+    test("`labels.arrival` and `labels.bin` (#2090): `labels.request` and `labels.booking`", () => {
+        assert.throws(() => payload(() => ({ labels: { arrival: "Load" } as never })), /Allocation: `labels\.arrival` is `labels\.request` now/);
+        assert.throws(() => payload(() => ({ labels: { bin: "Charge" } as never })), /Allocation: `labels\.bin` is `labels\.booking` now/);
     });
 });
 
@@ -148,27 +160,27 @@ describe("the board's settings", () => {
     });
 });
 
-describe("the bins, the lanes and the resources", () => {
-    test("`events` holds one kind, the bins", () => {
-        assert.throws(() => payload((base) => ({ events: { bin: base.props.events.bin!, other: base.props.events.bin! } })),
-            /Allocation: `events` holds one kind, the bins — and it holds 2 \(bin, other\)/);
-        assert.throws(() => payload(() => ({ events: {} })), /Allocation: `events` holds the bins — events=\{\{ bin: Schedule\.events/);
+describe("the bookings, the lanes and the resources", () => {
+    test("`events` holds one kind, the bookings", () => {
+        assert.throws(() => payload((base) => ({ events: { booking: base.props.events.booking!, other: base.props.events.booking! } })),
+            /Allocation: `events` holds one kind, the bookings — and it holds 2 \(booking, other\)/);
+        assert.throws(() => payload(() => ({ events: {} })), /Allocation: `events` holds the bookings — events=\{\{ booking: Schedule\.events/);
     });
 
     test("`resources` holds the lanes' kind and the resources' kind, each read whole and keyed by String", () => {
         assert.throws(() => payload((base) => ({ resources: { ...base.props.resources, presses: base.props.resources.bays! } })),
-            /Allocation: `resources` holds the lanes' kind \(`bays`, the slot events\.bin's resource names\) and the resources' kind \(`kilns`, the slot its parts name\) — and it holds `presses`/);
+            /Allocation: `resources` holds the lanes' kind \(`bays`, the slot events\.booking's resource names\) and the resources' kind \(`kilns`, the slot its allocations name\) — and it holds `presses`/);
         assert.throws(() => payload((base) => ({ resources: { bays: base.props.resources.bays! } })),
-            /Allocation: events\.bin's parts name the slot "kilns", and `resources` has no slot of that name \(bays\)/);
+            /Allocation: events\.booking's allocations name the slot "kilns", and `resources` has no slot of that name \(bays\)/);
         assert.throws(() => payload((base) => ({ resources: { kilns: base.props.resources.kilns! } })),
-            /Allocation: events\.bin's resource names the slot "bays", and `resources` has no slot of that name \(kilns\)/);
+            /Allocation: events\.booking's resource names the slot "bays", and `resources` has no slot of that name \(kilns\)/);
         assert.throws(() => payload((base) => ({ resources: { ...base.props.resources,
             kilns: Schedule.resources(Data.bindPaged(ex.kilns), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max }) } })),
         /Allocation: resources\.kilns is read whole — fits, checks and totals read every one — so give the rows as a Dict/);
         const numbered = e3.record("allocation_spec_numbered_kilns", DictType(IntegerType, Kiln), { initial: new Map() });
         assert.throws(() => payload((base) => ({ resources: { ...base.props.resources,
             kilns: Schedule.resources(Data.bind(numbered).read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max }) } })),
-        /Allocation: events\.bin's parts hold String keys of resources\.kilns, which is keyed by \.Integer — key the resources by String/);
+        /Allocation: events\.booking's allocations hold String keys of resources\.kilns, which is keyed by \.Integer — key the resources by String/);
         assert.throws(() => payload((base) => ({ resources: { ...base.props.resources,
             bays: Schedule.resources(Data.bindPaged(ex.yardBays), { name: "Bays", icon: "warehouse", label: b => b.name }) } })),
         /Allocation: resources\.bays is read whole — the board draws every lane, and slots and checks read every one — so give the rows as a Dict/);
@@ -180,67 +192,67 @@ describe("the bins, the lanes and the resources", () => {
         assert.throws(() => payload((base) => ({ resources: { ...base.props.resources, kilns: kilnsKind(base, { min: (k: { min: unknown }) => k.min }) } })), refusal);
     });
 
-    test("a bin kind that is no Allocation kind is refused: no lane, no parts, or a role it lacks, as its build names it", () => {
-        const kind = (base: Base, config: object) => ({ events: { bin: Schedule.events(base.bins as never, {
-            name: "Bin", icon: "box", at: "at", arrival: "load", quantity: { field: "m3" }, hold: "dryFor", ...config,
+    test("a booking kind that is no Allocation kind is refused: no lane, no allocations, or a role it lacks, as its build names it", () => {
+        const kind = (base: Base, config: object) => ({ events: { booking: Schedule.events(base.bookings as never, {
+            name: "Booking", icon: "box", at: "at", request: "load", quantity: { field: "m3" }, hold: "dryFor", ...config,
         } as never) } });
-        assert.throws(() => payload((base) => kind(base, { parts: { field: "kilns", of: "kilns" } })),
-            /Allocation: events\.bin books each bin into one lane — give it a `resource`, a String field naming a key of the lanes' kind/);
+        assert.throws(() => payload((base) => kind(base, { allocations: { field: "kilns", of: "kilns" } })),
+            /Allocation: events\.booking books each booking into one lane — give it a `resource`, a String field naming a key of the lanes' kind/);
         assert.throws(() => payload((base) => kind(base, { resource: { field: "bay", of: "bays" } })),
-            /Allocation: events\.bin allocates each bin to resources — give it `parts`, a Dict of String to Float field and the resources' slot/);
-        assert.throws(() => payload((base) => kind(base, { resource: { field: "bay", of: "bays" }, parts: { field: "kilns", of: "kilns" }, arrival: undefined })),
-            /Schedule\.events: "Bin": the Allocation books a bin's `arrival` — give it/);
+            /Allocation: events\.booking allocates each booking to resources — give it `allocations`, a Dict of String to Float field and the resources' slot/);
+        assert.throws(() => payload((base) => kind(base, { resource: { field: "bay", of: "bays" }, allocations: { field: "kilns", of: "kilns" }, request: undefined })),
+            /Schedule\.events: "Booking": the Allocation books a booking's `request` — give it/);
     });
 
-    test("a bin kind whose lane field names a kind per case, or whose slots the slice would name twice, is refused", () => {
-        // A lane field with a case per kind: the board books each bin into one lane of one kind.
+    test("a booking kind whose lane field names a kind per case, or whose slots the slice would name twice, is refused", () => {
+        // A lane field with a case per kind: the board books each booking into one lane of one kind.
         const Cased = StructType({
             bay: VariantType({ north: StringType, south: StringType }), at: DateTimeType, load: OptionType(StringType), m3: FloatType,
             kilns: DictType(StringType, FloatType), dryFor: TimeStepType,
         });
-        const cased = e3.record("allocation_spec_cased_bins", DictType(StringType, Cased), {
+        const cased = e3.record("allocation_spec_cased_bookings", DictType(StringType, Cased), {
             initial: new Map(),
             mutations: (mutation) => ({
                 patch: mutation.patch(),
             }),
         });
         assert.throws(() => payload((base) => ({
-            events: { bin: Schedule.events(Record.bind(cased), {
-                name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: { north: "bays", south: "yards" } }, arrival: "load",
-                quantity: { field: "m3" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+            events: { booking: Schedule.events(Record.bind(cased), {
+                name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: { north: "bays", south: "yards" } }, request: "load",
+                quantity: { field: "m3" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
             }) },
             resources: { ...base.props.resources, yards: base.props.resources.bays! },
-        })), /Allocation: events\.bin books each bin into one lane — its `resource` is a String field naming a key of the lanes' kind, and this one names a kind per case \(bays, yards\)/);
-        // The slice names a source after the bins' slot, the lanes', the resources' and the arrivals, each once.
-        const twice = /Allocation: the slice names a source after the bins' slot \("(arrivals|bays)"\), the lanes' \("bays"\), the resources' \("kilns"\) and the arrivals/;
-        assert.throws(() => payload((base) => ({ events: { arrivals: base.props.events.bin! } })), twice);
-        assert.throws(() => payload((base) => ({ events: { bays: base.props.events.bin! } })), twice);
+        })), /Allocation: events\.booking books each booking into one lane — its `resource` is a String field naming a key of the lanes' kind, and this one names a kind per case \(bays, yards\)/);
+        // The slice names a source after the bookings' slot, the lanes', the resources' and the requests, each once.
+        const twice = /Allocation: the slice names a source after the bookings' slot \("(requests|bays)"\), the lanes' \("bays"\), the resources' \("kilns"\) and the requests/;
+        assert.throws(() => payload((base) => ({ events: { requests: base.props.events.booking! } })), twice);
+        assert.throws(() => payload((base) => ({ events: { bays: base.props.events.booking! } })), twice);
     });
 
-    test("`arrivals` is Allocation.arrivals over the app's rows", () => {
-        assert.throws(() => payload(() => ({ arrivals: East.value([], ArrayType(Allocation.Types.Arrival)) as never })),
-            /Allocation: `arrivals` is Allocation\.arrivals\(rows, \{ label, quantity, hold, … \}\) over the app's rows — every arrival the day may book/);
-        assert.throws(() => payload(() => ({ arrivals: undefined as never })), /Allocation: `arrivals` is Allocation\.arrivals/);
+    test("`requests` is Allocation.requests over the app's rows", () => {
+        assert.throws(() => payload(() => ({ requests: East.value([], ArrayType(Allocation.Types.Request)) as never })),
+            /Allocation: `requests` is Allocation\.requests\(rows, \{ label, quantity, hold, … \}\) over the app's rows — every request the day may book/);
+        assert.throws(() => payload(() => ({ requests: undefined as never })), /Allocation: `requests` is Allocation\.requests/);
     });
 
-    test("an arrival's `values` builds the bin kind's own fields, the ones no role maps, or it is refused naming both", () => {
-        const loads = () => Data.bind(ex.arrivals).read();
-        assert.doesNotThrow(() => payload(() => ({ arrivals: Allocation.arrivals(loads(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays),
+    test("a request's `values` builds the booking kind's own fields, the ones no role maps, or it is refused naming both", () => {
+        const loads = () => Data.bind(ex.requests).read();
+        assert.doesNotThrow(() => payload(() => ({ requests: Allocation.requests(loads(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays),
             values: l => ({ specBooked: l.spec, specMeasured: l.spec, gradeBooked: l.grade, gradeMeasured: l.grade, instruction: l.instruction }) }) })));
-        assert.throws(() => payload(() => ({ arrivals: Allocation.arrivals(loads(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays),
+        assert.throws(() => payload(() => ({ requests: Allocation.requests(loads(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays),
             values: l => ({ specBooked: l.spec }) }) })),
-        /Allocation\.arrivals: `values` returns a booked bin's own fields, the bin kind's fields no role maps — \.Struct \[.*gradeBooked.*\] — and this one returns/);
+        /Allocation\.requests: `values` returns a booked booking's own fields, the booking kind's fields no role maps — \.Struct \[.*gradeBooked.*\] — and this one returns/);
     });
 });
 
-describe("the fit, asked the question and the scope, and the check, over the bins' row type", () => {
+describe("the fit, asked the question and the scope, and the check, over the bookings' row type", () => {
     test("`fit` is Func.bind of an e3.function from FitRequest to FitResult, refused naming what it asks or answers (#1624)", () => {
-        // The yard's fit lists the bins it reads in `drafts`: the board passes them, and takes the handle.
+        // The yard's fit lists the bookings it reads in `drafts`: the board passes them, and takes the handle.
         assert.doesNotThrow(() => payload(() => ({ fit: Func.bind(ex.yardFit) })));
         assert.doesNotThrow(() => payload(() => ({ fit: Func.bind(ex.bulkFit) })));
         // One that asks for the day itself, as a request once carried it: refused, naming what it asks.
-        const AsksDay = StructType({ day: DateTimeType, plan: Allocation.Types.Day(KilnBin), ask: Allocation.Types.FitAsk() });
-        const nothing = { resources: new Map(), bins: new Map(), arrivals: new Map(), reserve: none, basis: "none" };
+        const AsksDay = StructType({ day: DateTimeType, plan: Allocation.Types.Day(KilnBooking), ask: Allocation.Types.FitAsk() });
+        const nothing = { resources: new Map(), bookings: new Map(), requests: new Map(), reserve: none, basis: "none" };
         const asksDay = e3.function("allocation_spec_asks_day", East.function([AsksDay], Allocation.Types.FitResult(), (_$, req) => ({ ask: req.ask, ...nothing })));
         assert.throws(() => payload(() => ({ fit: Func.bind(asksDay) as never })), {
             message: `Allocation: \`fit\` asks ${printType(AsksDay)}, not Allocation.Types.FitRequest() — ` +
@@ -248,83 +260,83 @@ describe("the fit, asked the question and the scope, and the check, over the bin
         });
         const answersText = e3.function("allocation_spec_answers_text", East.function([Allocation.Types.FitRequest()], StringType, () => "nowhere"));
         assert.throws(() => payload(() => ({ fit: Func.bind(answersText) as never })), {
-            message: "Allocation: `fit` answers .String, not Allocation.Types.FitResult() — a verdict for each resource, bin or arrival the function considered",
+            message: "Allocation: `fit` answers .String, not Allocation.Types.FitResult() — a verdict for each resource, booking or request the function considered",
         });
         const notBound = {
             message: "Allocation: `fit` is Func.bind of the app's e3.function from Allocation.Types.FitRequest() to Allocation.Types.FitResult() — " +
-                "the question and the page's scope in, a verdict for each resource, bin or arrival the function considered out",
+                "the question and the page's scope in, a verdict for each resource, booking or request the function considered out",
         };
         assert.throws(() => payload(() => ({ fit: East.value("yard_fit") as never })), notBound);
         assert.throws(() => payload(() => ({ fit: undefined as never })), notBound);
     });
 
-    test("ruling 12 — over bins keyed by number, `fit` is Func.bind of a function from FitRequest({ key }) to FitResult({ key }), the bins' key type; one that names its bins by text is refused, naming the key type", () => {
-        const numbered = e3.record("allocation_spec_numbered_bins", DictType(IntegerType, KilnBin), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+    test("ruling 12 — over bookings keyed by number, `fit` is Func.bind of a function from FitRequest({ key }) to FitResult({ key }), the bookings' key type; one that names its bookings by text is refused, naming the key type", () => {
+        const numbered = e3.record("allocation_spec_numbered_bookings", DictType(IntegerType, KilnBooking), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
         const ByNumber = { key: IntegerType };
-        const nothing = { resources: new Map(), bins: new Map(), arrivals: new Map(), reserve: none, basis: "none" };
-        /** The yard's board over the numbered bins, the fit the one given. */
-        const over = (def: unknown) => payload(() => ({ fit: Func.bind(def as never), events: { bin: Schedule.events(Record.bind(numbered), {
-            name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-            quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+        const nothing = { resources: new Map(), bookings: new Map(), requests: new Map(), reserve: none, basis: "none" };
+        /** The yard's board over the numbered bookings, the fit the one given. */
+        const over = (def: unknown) => payload(() => ({ fit: Func.bind(def as never), events: { booking: Schedule.events(Record.bind(numbered), {
+            name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+            quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
         }) } } as never));
         const byNumber = e3.function("allocation_spec_fit_by_number",
             East.function([Allocation.Types.FitRequest(ByNumber)], Allocation.Types.FitResult(ByNumber), (_$, req) => ({ ask: req.ask, ...nothing })));
         assert.doesNotThrow(() => over(byNumber));
-        // The yard's fit names its bins by text: over bins keyed by number, refused, naming the form and the bins' key type.
+        // The yard's fit names its bookings by text: over bookings keyed by number, refused, naming the form and the bookings' key type.
         assert.throws(() => over(ex.yardFit), {
-            message: `Allocation: \`fit\` asks ${printType(Allocation.Types.FitRequest())}, not Allocation.Types.FitRequest({ key: K }), K the bins' key type .Integer — ` +
+            message: `Allocation: \`fit\` asks ${printType(Allocation.Types.FitRequest())}, not Allocation.Types.FitRequest({ key: K }), K the bookings' key type .Integer — ` +
                 "a request carries the question and the page's scope, and no row: the function reads what it needs from the workspace",
         });
         // Asked by number, answering by text: the same.
         const answersText = e3.function("allocation_spec_fit_answers_by_text", East.function([Allocation.Types.FitRequest(ByNumber)], Allocation.Types.FitResult(),
             () => ({ ask: variant("take", { resource: "K-101" }), ...nothing })));
         assert.throws(() => over(answersText), {
-            message: `Allocation: \`fit\` answers ${printType(Allocation.Types.FitResult())}, not Allocation.Types.FitResult({ key: K }), K the bins' key type .Integer — ` +
-                "a verdict for each resource, bin or arrival the function considered",
+            message: `Allocation: \`fit\` answers ${printType(Allocation.Types.FitResult())}, not Allocation.Types.FitResult({ key: K }), K the bookings' key type .Integer — ` +
+                "a verdict for each resource, booking or request the function considered",
         });
     });
 
     test("a `fit` that reads a record the board edits lists it in `drafts`: one that does not fails the page as it is evaluated, naming the record (#1624, rule 4)", () => {
-        /** The fit's binding as the tag holds it, evaluated: over the bins, and the days where the board publishes. */
+        /** The fit's binding as the tag holds it, evaluated: over the bookings, and the days where the board publishes. */
         const evaluated = (def: unknown, withPeriods: boolean): ValueTypeOf<typeof FuncBindingType> =>
             East.compile(East.function([], FuncBindingType, ($) => {
-                const bins = $.let(Record.bind(ex.kilnBins));
+                const bookings = $.let(Record.bind(ex.kilnBookings));
                 const days = $.let(Record.bind(ex.yardDays));
                 const fit = $.let(Func.bind(def as never));
-                const kind = Schedule.events(bins, {
-                    name: "Bin", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                    quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+                const kind = Schedule.events(bookings, {
+                    name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                    quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 });
                 const periods = withPeriods ? Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "issued" } }) : undefined;
                 return allocationFitBinding(fit, StringType, allocationEdits(kind as never, periods));
             }), refusingPlatform)();
-        // The yard's fit reads the bins, by their index and by key, and lists them: its binding names both.
+        // The yard's fit reads the bookings, by their index and by key, and lists them: its binding names both.
         const held = evaluated(ex.yardFit, true);
-        assert.deepEqual([held.name, held.drafts, held.reads.includes("kiln_bins")], ["yard_fit", ["kiln_bins"], true]);
-        const answer = { ask: variant("take", { resource: "K-101" }), resources: new Map(), bins: new Map(), arrivals: new Map(), reserve: none, basis: "none" };
-        // One that reads the bins and lists no draft would answer around the planner's unsaved bins.
-        const undrafted = e3.function("allocation_spec_fit_undrafted", { inputs: [ex.kilnBins], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult() }, () => answer);
+        assert.deepEqual([held.name, held.drafts, held.reads.includes("kiln_bookings")], ["yard_fit", ["kiln_bookings"], true]);
+        const answer = { ask: variant("take", { resource: "K-101" }), resources: new Map(), bookings: new Map(), requests: new Map(), reserve: none, basis: "none" };
+        // One that reads the bookings and lists no draft would answer around the planner's unsaved bookings.
+        const undrafted = e3.function("allocation_spec_fit_undrafted", { inputs: [ex.kilnBookings], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult() }, () => answer);
         assert.throws(() => evaluated(undrafted, false), (error: Error) => error.message.includes(
-            "Allocation: `fit` is the function 'allocation_spec_fit_undrafted', which reads the record 'kiln_bins' that the Allocation edits " +
-            "and does not list it in `drafts` — it would answer around edits it cannot see: list it, drafts: [kiln_bins], beside the function's inputs"));
+            "Allocation: `fit` is the function 'allocation_spec_fit_undrafted', which reads the record 'kiln_bookings' that the Allocation edits " +
+            "and does not list it in `drafts` — it would answer around edits it cannot see: list it, drafts: [kiln_bookings], beside the function's inputs"));
         // By an index of it, the same.
         const byIndex = e3.function("allocation_spec_fit_by_index", {
-            inputs: [e3.index(ex.kilnBins.indexes.kiln_bins_by_time)], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult(),
+            inputs: [e3.index(ex.kilnBookings.indexes.kiln_bookings_by_time)], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult(),
         }, () => answer);
-        assert.throws(() => evaluated(byIndex, false), (error: Error) => error.message.includes("which reads the record 'kiln_bins' that the Allocation edits"));
-        // A fit over another record of bins reads none the board edits: it answers of bins the board does not show, and nothing refuses that here.
+        assert.throws(() => evaluated(byIndex, false), (error: Error) => error.message.includes("which reads the record 'kiln_bookings' that the Allocation edits"));
+        // A fit over another record of bookings reads none the board edits: it answers of bookings the board does not show, and nothing refuses that here.
         assert.doesNotThrow(() => evaluated(ex.yardHistoryFit, true));
         // The days are the board's to edit where it publishes: a function that reads them lists them.
         const readsDays = e3.function("allocation_spec_fit_reads_days", { inputs: [ex.yardDays], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult() }, () => answer);
         assert.throws(() => evaluated(readsDays, true), (error: Error) => error.message.includes("which reads the record 'yard_days' that the Allocation edits"));
         assert.doesNotThrow(() => evaluated(readsDays, false));
         // One that reads no record the board edits lists none: the kilns and the loads are not the board's to edit.
-        const readsKilns = e3.function("allocation_spec_fit_reads_kilns", { inputs: [ex.kilns, ex.arrivals], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult() }, () => answer);
+        const readsKilns = e3.function("allocation_spec_fit_reads_kilns", { inputs: [ex.kilns, ex.requests], args: [Allocation.Types.FitRequest()], output: Allocation.Types.FitResult() }, () => answer);
         assert.doesNotThrow(() => evaluated(readsKilns, true));
     });
 
     test("`check` is an East function from CheckContext(R) to Array<Issue>", () => {
-        const fine = East.function([Allocation.Types.CheckContext(KilnBin)], ArrayType(Allocation.Types.Issue), () => []);
+        const fine = East.function([Allocation.Types.CheckContext(KilnBooking)], ArrayType(Allocation.Types.Issue), () => []);
         assert.doesNotThrow(() => payload(() => ({ check: fine })));
         const otherRow = East.function([Allocation.Types.CheckContext(IntegerType)], ArrayType(Allocation.Types.Issue), () => []);
         assert.throws(() => payload(() => ({ check: otherRow as never })), /Allocation: `check` is an East function from Allocation\.Types\.CheckContext\(\.Struct \[.*\]\) to Array<Allocation\.Types\.Issue>/);
@@ -333,56 +345,56 @@ describe("the fit, asked the question and the scope, and the check, over the bin
 });
 
 describe("the narrowing, the library and the columns", () => {
-    const binSource = () => Data.bindPaged(ex.kilnBins, { indexes: ["kiln_bins_by_time"] });
+    const bookingSource = () => Data.bindPaged(ex.kilnBookings, { indexes: ["kiln_bookings_by_time"] });
     const baySource = () => Data.bindPaged(ex.yardBays, { indexes: ["yard_bays_by_area"] });
     const kilnSource = () => Data.bindPaged(ex.kilns, { indexes: ["kilns_by_group"] });
-    const loadSource = () => Data.bindPaged(ex.arrivals, { indexes: ["arrivals_by_spec"] });
-    /** The bin kind given `entries`, read by key beside its source of the slice. */
-    const withEntries = (base: Base) => ({ bin: Schedule.events(base.bins as never, {
-        name: "Bin", icon: "box", entries: Data.bindPaged(ex.kilnBins), at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-        quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+    const loadSource = () => Data.bindPaged(ex.requests, { indexes: ["requests_by_spec"] });
+    /** The booking kind given `entries`, read by key beside its source of the slice. */
+    const withEntries = (base: Base) => ({ booking: Schedule.events(base.bookings as never, {
+        name: "Booking", icon: "box", entries: Data.bindPaged(ex.kilnBookings), at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+        quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
     } as never) });
 
-    test("`slice` is Slice.bindRecords, a source named after the bin kind's slot, the lanes', the resources', `arrivals` and `reference`", () => {
+    test("`slice` is Slice.bindRecords, a source named after the booking kind's slot, the lanes', the resources', `requests` and `reference`", () => {
         assert.throws(() => payload(() => ({ slice: { slice: Slice.bind("spec.local", [{ name: "B-1" }], { fields: { name: { label: "Name" } } }) } as never })),
-            /Allocation: `slice` is Slice\.bindRecords\(key, \{ bin, bays, kilns, arrivals, reference \}\) — name each source after what it narrows/);
+            /Allocation: `slice` is Slice\.bindRecords\(key, \{ booking, bays, kilns, requests, reference \}\) — name each source after what it narrows/);
         assert.throws(() => payload(() => ({ slice: { slice: Slice.bindRecords("spec.lanes", { lanes: { source: baySource() } }) } })),
-            /Allocation: `slice` narrows its bins \(bin\), its lanes \(bays\), its resources \(kilns\), its arrivals and the reference record its check reads — its source 'lanes' is none of them; name the sources `bin`, `bays`, `kilns`, `arrivals` and `reference`/);
-        // The bins' source reads them through their interval index; without `entries` beside it, a bin is never read by its key.
-        assert.throws(() => payload(() => ({ slice: { slice: Slice.bindRecords("spec.bin", { bin: { source: binSource(), range: "at" } }) } })),
-            /the builder's source "bin" reads only its narrowing — and one event, the inspector's or its editing's, is read by its key: give `entries` beside it/);
-        // Each source alone, and every one together: the bins' source beside the kind's `entries`.
-        for (const sources of [{ bays: { source: baySource() } }, { kilns: { source: kilnSource() } }, { arrivals: { source: loadSource() } },
-            { bin: { source: binSource(), range: "at" } },
-            { bin: { source: binSource(), range: "at" }, bays: { source: baySource() }, kilns: { source: kilnSource() }, arrivals: { source: loadSource() } }]) {
-            assert.doesNotThrow(() => payload((base) => ({ ...("bin" in sources ? { events: withEntries(base) } : {}),
+            /Allocation: `slice` narrows its bookings \(booking\), its lanes \(bays\), its resources \(kilns\), its requests and the reference record its check reads — its source 'lanes' is none of them; name the sources `booking`, `bays`, `kilns`, `requests` and `reference`/);
+        // The bookings' source reads them through their interval index; without `entries` beside it, a booking is never read by its key.
+        assert.throws(() => payload(() => ({ slice: { slice: Slice.bindRecords("spec.booking", { booking: { source: bookingSource(), range: "at" } }) } })),
+            /the builder's source "booking" reads only its narrowing — and one event, the inspector's or its editing's, is read by its key: give `entries` beside it/);
+        // Each source alone, and every one together: the bookings' source beside the kind's `entries`.
+        for (const sources of [{ bays: { source: baySource() } }, { kilns: { source: kilnSource() } }, { requests: { source: loadSource() } },
+            { booking: { source: bookingSource(), range: "at" } },
+            { booking: { source: bookingSource(), range: "at" }, bays: { source: baySource() }, kilns: { source: kilnSource() }, requests: { source: loadSource() } }]) {
+            assert.doesNotThrow(() => payload((base) => ({ ...("booking" in sources ? { events: withEntries(base) } : {}),
                 slice: { slice: Slice.bindRecords("spec.yard", sources as never) } })), Object.keys(sources).join(", "));
         }
     });
 
-    test("#1696 — the bins' source over bins keyed by a struct — a composite's key is a variant — builds as one keyed by String does: the slice refuses no key type", () => {
+    test("#1696 — the bookings' source over bookings keyed by a struct — a composite's key is a variant — builds as one keyed by String does: the slice refuses no key type", () => {
         const Key = StructType({ bay: StringType, seq: IntegerType });
-        const placed = e3.record("allocation_spec_placed_bins", DictType(Key, KilnBin), {
+        const placed = e3.record("allocation_spec_placed_bookings", DictType(Key, KilnBooking), {
             initial: new Map(),
-            indexes: (index) => ({ allocation_spec_placed_bins_by_time: index.interval({ from: "at", to: "at" }) }),
+            indexes: (index) => ({ allocation_spec_placed_bookings_by_time: index.interval({ from: "at", to: "at" }) }),
             mutations: (mutation) => ({ patch: mutation.patch() }),
         });
-        // The fit asked and answered at the bins' key type (ruling 12 of #1709).
+        // The fit asked and answered at the bookings' key type (ruling 12 of #1709).
         const byPlace = e3.function("allocation_spec_fit_by_place", East.function([Allocation.Types.FitRequest({ key: Key })], Allocation.Types.FitResult({ key: Key }),
-            (_$, req) => ({ ask: req.ask, resources: new Map(), bins: new Map(), arrivals: new Map(), reserve: none, basis: "none" })));
+            (_$, req) => ({ ask: req.ask, resources: new Map(), bookings: new Map(), requests: new Map(), reserve: none, basis: "none" })));
         assert.doesNotThrow(() => payload(() => ({
             fit: Func.bind(byPlace),
-            events: { bin: Schedule.events(Record.bind(placed), {
-                name: "Bin", icon: "box", entries: Data.bindPaged(placed), at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+            events: { booking: Schedule.events(Record.bind(placed), {
+                name: "Booking", icon: "box", entries: Data.bindPaged(placed), at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
                 // A struct's key is made by the app's own rule (ruling 10 of #1709).
                 newKey: East.function([SetType(Key)], Key, (_$, taken) => ({ bay: "new", seq: taken.size() })),
             }) },
-            slice: { slice: Slice.bindRecords("spec.placed", { bin: { source: Data.bindPaged(placed, { indexes: ["allocation_spec_placed_bins_by_time"] }), range: "at" } }) },
+            slice: { slice: Slice.bindRecords("spec.placed", { booking: { source: Data.bindPaged(placed, { indexes: ["allocation_spec_placed_bookings_by_time"] }), range: "at" } }) },
         } as never)));
     });
 
-    test("#1696 — the lanes' source over bays keyed by a struct is refused by the Allocation, whose bins name a lane by a String key — never by the slice", () => {
+    test("#1696 — the lanes' source over bays keyed by a struct is refused by the Allocation, whose bookings name a lane by a String key — never by the slice", () => {
         const placed = e3.record("allocation_spec_placed_bays", DictType(StructType({ area: StringType, row: IntegerType }), Bay), {
             initial: new Map(),
             indexes: (index) => ({ allocation_spec_placed_bays_by_area: index.on(["area"]) }),
@@ -390,11 +402,11 @@ describe("the narrowing, the library and the columns", () => {
         assert.throws(() => payload((base) => ({
             resources: { ...base.props.resources, bays: Schedule.resources(Data.bind(placed).read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }) },
             slice: { slice: Slice.bindRecords("spec.placed.bays", { bays: { source: Data.bindPaged(placed, { indexes: ["allocation_spec_placed_bays_by_area"] }) } }) },
-        })), /Allocation: events\.bin's resource field holds String keys of resources\.bays, which is keyed by \.Struct .* — key the resources by String/);
+        })), /Allocation: events\.booking's resource field holds String keys of resources\.bays, which is keyed by \.Struct .* — key the resources by String/);
     });
 
     test("a library tab listed twice is refused, and so is a column key", () => {
-        assert.throws(() => payload(() => ({ library: [Allocation.library.arrivals(), Allocation.library.arrivals()] })), /Allocation: duplicate library tab arrivals/);
+        assert.throws(() => payload(() => ({ library: [Allocation.library.requests(), Allocation.library.requests()] })), /Allocation: duplicate library tab requests/);
         assert.throws(() => payload(() => ({ columns: [
             { key: "spec", label: "Spec", text: (b: { specBooked: never }) => b.specBooked }, { key: "spec", label: "Again", text: (b: { specMeasured: never }) => b.specMeasured },
         ] as never })), /Allocation: duplicate column spec/);
@@ -412,80 +424,80 @@ describe("the narrowing, the library and the columns", () => {
             every: "week", status: { field: "state", draft: "draft", published: "issued" },
         }) })));
         assert.throws(() => payload(() => ({ library: [{ kind: "events" }] as never })),
-            /Allocation: a library tab is Allocation\.library\.arrivals\(\) or Allocation\.library\.resources\(\) — and this one is events/);
+            /Allocation: a library tab is Allocation\.library\.requests\(\) or Allocation\.library\.resources\(\) — and this one is events/);
     });
 
     test("table.bands and labels are refused at build, naming what is wrong", () => {
         assert.throws(() => payload(() => ({ table: { bands: [] } })), /needs at least one band, from 0/);
         assert.throws(() => payload(() => ({ table: { bands: [{ from: 6 }] } })), /first band starts at 0/);
-        assert.throws(() => payload(() => ({ labels: { arrival: " " } })), /`labels\.arrival` must not be empty/);
+        assert.throws(() => payload(() => ({ labels: { request: " " } })), /`labels\.request` must not be empty/);
     });
 });
 
-describe("the reference record the check reads beside the bins (#1551)", () => {
-    const binSource = () => Data.bindPaged(ex.kilnBins, { indexes: ["kiln_bins_by_time"] });
+describe("the reference record the check reads beside the bookings (#1551)", () => {
+    const bookingSource = () => Data.bindPaged(ex.kilnBookings, { indexes: ["kiln_bookings_by_time"] });
     const deliverySource = () => Data.bindPaged(ex.yardDeliveries, { indexes: ["yard_deliveries_by_time"] });
-    /** The bins read through their source of the slice, with `entries` beside it, and the mills' schedule as its `reference` source — or none. */
+    /** The bookings read through their source of the slice, with `entries` beside it, and the mills' schedule as its `reference` source — or none. */
     const over = (base: Base, reference = true): Partial<Props> => ({
-        events: { bin: Schedule.events(base.bins as never, {
-            name: "Bin", icon: "box", entries: Data.bindPaged(ex.kilnBins), at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-            quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+        events: { booking: Schedule.events(base.bookings as never, {
+            name: "Booking", icon: "box", entries: Data.bindPaged(ex.kilnBookings), at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+            quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
         } as never) },
         slice: { slice: reference
-            ? Slice.bindRecords("spec.deliveries", { bin: { source: binSource(), range: "at" }, reference: { source: deliverySource(), range: "from" } })
-            : Slice.bindRecords("spec.deliveries", { bin: { source: binSource(), range: "at" } }) },
+            ? Slice.bindRecords("spec.deliveries", { booking: { source: bookingSource(), range: "at" }, reference: { source: deliverySource(), range: "from" } })
+            : Slice.bindRecords("spec.deliveries", { booking: { source: bookingSource(), range: "at" } }) },
     });
-    const binsAlone = East.function([Allocation.Types.CheckContext(KilnBin)], ArrayType(Allocation.Types.Issue), () => []);
-    const overDeliveries = East.function([Allocation.Types.CheckContext(KilnBin, Delivery)], ArrayType(Allocation.Types.Issue), () => []);
+    const bookingsAlone = East.function([Allocation.Types.CheckContext(KilnBooking)], ArrayType(Allocation.Types.Issue), () => []);
+    const overDeliveries = East.function([Allocation.Types.CheckContext(KilnBooking, Delivery)], ArrayType(Allocation.Types.Issue), () => []);
 
-    test("a check from CheckContext(R, P) reads the slice's `reference` source, P its rows; one from CheckContext(R) the bins alone", () => {
+    test("a check from CheckContext(R, P) reads the slice's `reference` source, P its rows; one from CheckContext(R) the bookings alone", () => {
         assert.doesNotThrow(() => payload((base) => ({ ...over(base), check: overDeliveries })));
-        assert.doesNotThrow(() => payload((base) => ({ ...over(base, false), check: binsAlone })));
+        assert.doesNotThrow(() => payload((base) => ({ ...over(base, false), check: bookingsAlone })));
     });
 
-    test("the `reference` source is read for the check alone: beside no check, or a check of the bins alone, it is refused", () => {
+    test("the `reference` source is read for the check alone: beside no check, or a check of the bookings alone, it is refused", () => {
         assert.throws(() => payload((base) => over(base)),
             /Allocation: the slice's `reference` source is read for the check alone — give the Allocation a `check` from Allocation\.Types\.CheckContext\(\.Struct.*, \.Struct.*\), or leave the source out/);
-        assert.throws(() => payload((base) => ({ ...over(base), check: binsAlone })),
+        assert.throws(() => payload((base) => ({ ...over(base), check: bookingsAlone })),
             /Allocation: the slice's `reference` source gives the check its rows, and `check` is from Allocation\.Types\.CheckContext\(\.Struct.*\) — make it from Allocation\.Types\.CheckContext\(/);
     });
 
     test("a check reading reference rows is refused without the source, and over rows of another type", () => {
         assert.throws(() => payload((base) => ({ ...over(base, false), check: overDeliveries })),
             /Allocation: `check` reads a reference record's rows, Allocation\.Types\.CheckContext\(\.Struct.*, \.Struct.*\), and the slice holds no `reference` source — bind the record as one: Slice\.bindRecords/);
-        const otherRows = East.function([Allocation.Types.CheckContext(KilnBin, StructType({ bay: StringType }))], ArrayType(Allocation.Types.Issue), () => []);
+        const otherRows = East.function([Allocation.Types.CheckContext(KilnBooking, StructType({ bay: StringType }))], ArrayType(Allocation.Types.Issue), () => []);
         assert.throws(() => payload((base) => ({ ...over(base), check: otherRows })),
             /Allocation: `check` reads reference rows of \.Struct.*, and the slice's `reference` source reads \.Struct.* — make it from Allocation\.Types\.CheckContext\(/);
     });
 
     test("no kind takes the reference source's name", () => {
-        assert.throws(() => payload((base) => ({ events: { reference: base.props.events.bin! } as never })),
-            /Allocation: the slice's `reference` source is the record the check reads beside the bins — name the bins' slot \("reference"\), the lanes' \("bays"\) and the resources' \("kilns"\) otherwise/);
+        assert.throws(() => payload((base) => ({ events: { reference: base.props.events.booking! } as never })),
+            /Allocation: the slice's `reference` source is the record the check reads beside the bookings — name the bookings' slot \("reference"\), the lanes' \("bays"\) and the resources' \("kilns"\) otherwise/);
     });
 });
 
-test("labels: the board's nouns, resolved — regular plurals and articles by default, given ones kept, what it books an Arrival, the quantity QTY", () => {
+test("labels: the board's nouns, resolved — regular plurals and articles by default, given ones kept, what it books a Request, the quantity QTY", () => {
     assert.deepEqual(allocationLabels(undefined), {
-        lane: { one: "Lane", other: "Lanes", article: "a" }, arrival: { one: "Arrival", other: "Arrivals", article: "an" },
+        lane: { one: "Lane", other: "Lanes", article: "a" }, request: { one: "Request", other: "Requests", article: "a" },
         resource: { one: "Resource", other: "Resources", article: "a" }, quantity: "QTY",
-        bin: { one: "Bin", other: "Bins", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
+        booking: { one: "Booking", other: "Bookings", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
         priorJob: "Prior job", nextJob: "Next job", hold: "Hold",
         groups: { overdue: "Overdue", ready: "Ready around now", removed: "Removed from plan", allocated: "Allocated", free: "Free today", loading: "Loading today", busy: "Busy today" },
     });
-    assert.deepEqual(allocationLabels({ lane: "Bay", arrival: "Order", resource: { one: "Bus", other: "Buses" }, quantity: "Volume" }), {
-        lane: { one: "Bay", other: "Bays", article: "a" }, arrival: { one: "Order", other: "Orders", article: "an" },
+    assert.deepEqual(allocationLabels({ lane: "Bay", request: "Order", resource: { one: "Bus", other: "Buses" }, quantity: "Volume" }), {
+        lane: { one: "Bay", other: "Bays", article: "a" }, request: { one: "Order", other: "Orders", article: "an" },
         resource: { one: "Bus", other: "Buses", article: "a" }, quantity: "Volume",
-        bin: { one: "Bin", other: "Bins", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
+        booking: { one: "Booking", other: "Bookings", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
         priorJob: "Prior job", nextJob: "Next job", hold: "Hold",
         groups: { overdue: "Overdue", ready: "Ready around now", removed: "Removed from plan", allocated: "Allocated", free: "Free today", loading: "Loading today", busy: "Busy today" },
     });
     // The rest of what the board draws (#1516): each given word kept, each left out its default, a group's beside it.
-    const worded = allocationLabels({ bin: { one: "Charge", other: "Charges" }, reservation: "Hold", reserved: "Held", priorJob: "Before", nextJob: "After", hold: "Dwell", groups: { overdue: "Late", busy: "Occupied" } });
-    assert.deepEqual([worded.bin, worded.reservation, worded.reserved, worded.priorJob, worded.nextJob, worded.hold],
+    const worded = allocationLabels({ booking: { one: "Charge", other: "Charges" }, reservation: "Hold", reserved: "Held", priorJob: "Before", nextJob: "After", hold: "Dwell", groups: { overdue: "Late", busy: "Occupied" } });
+    assert.deepEqual([worded.booking, worded.reservation, worded.reserved, worded.priorJob, worded.nextJob, worded.hold],
         [{ one: "Charge", other: "Charges", article: "a" }, { one: "Hold", other: "Holds", article: "a" }, "Held", "Before", "After", "Dwell"]);
     assert.deepEqual(worded.groups, { overdue: "Late", ready: "Ready around now", removed: "Removed from plan", allocated: "Allocated", free: "Free today", loading: "Loading today", busy: "Occupied" });
     assert.deepEqual(allocationLabels({ lane: { one: "Unit", article: "a" } }).lane, { one: "Unit", other: "Units", article: "a" });
-    assert.deepEqual(allocationLabels({ arrival: { one: "Delivery", other: "Deliveries" } }).arrival, { one: "Delivery", other: "Deliveries", article: "a" });
+    assert.deepEqual(allocationLabels({ request: { one: "Delivery", other: "Deliveries" } }).request, { one: "Delivery", other: "Deliveries", article: "a" });
     assert.throws(() => allocationLabels({ event: "Load" } as never), /`labels\.event` is gone/);
 });
 

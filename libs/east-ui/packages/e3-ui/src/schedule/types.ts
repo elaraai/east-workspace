@@ -379,7 +379,7 @@ export type ScheduleCellReadType = typeof ScheduleCellReadType;
  * @property quantity - The field of the quantity it books, if it books one
  * @property parts - The field of its quantity's split across resources, if it splits one: what changes with its quantity
  * @property withTimes - The fields a move writes with its times, which place it with them: a duty's shift and group (the
- *   Roster's), a bin's bay, each at its own minute (the Allocation's); none for a kind whose times stand alone. A conflict
+ *   Roster's), a booking's bay, each at its own minute (the Allocation's); none for a kind whose times stand alone. A conflict
  *   at its times is settled with them: one side's place whole, never one side's times with the other's shift
  */
 export const ScheduleRolesType = StructType({
@@ -704,23 +704,23 @@ export const ScheduleRosterKindType = StructType({
 export type ScheduleRosterKindType = typeof ScheduleRosterKindType;
 
 /**
- * A bin's roles, as the Allocation reads them from the app's row
+ * A booking's roles, as the Allocation reads them from the app's row
  * (`Builder Interfaces Spec.md` §4.1, §6.2).
  *
  * @property at - Its time
  * @property lane - Its lane's key
- * @property arrival - The arrival it books; `none` for a reservation
+ * @property request - The request it books; `none` for a reservation
  * @property quantity - Its quantity
- * @property parts - The quantity on each resource, by key
+ * @property allocations - The quantity on each resource, by key
  * @property hold - How long a resource holds it
  * @property kind - What it goes with; `none` when it has none, or the kind has no `kind` role
  */
 export const ScheduleAllocationRolesType = StructType({
     at: DateTimeType,
     lane: StringType,
-    arrival: OptionType(StringType),
+    request: OptionType(StringType),
     quantity: FloatType,
-    parts: DictType(StringType, FloatType),
+    allocations: DictType(StringType, FloatType),
     hold: TimeStepType,
     kind: OptionType(StringType),
 });
@@ -729,32 +729,32 @@ export const ScheduleAllocationRolesType = StructType({
 export type ScheduleAllocationRolesType = typeof ScheduleAllocationRolesType;
 
 /**
- * A reservation, as the Allocation makes it (#1526): a bin's roles but the
- * arrival it books, which a reservation has none of — what a bin kind's
+ * A reservation, as the Allocation makes it (#1526): a booking's roles but the
+ * request it books, which a reservation has none of — what a booking kind's
  * `values` gives the reservation's own fields from, the fields no role maps.
- * A bin booked from an arrival takes the arrival's `values` instead.
+ * A booking booked from a request takes the request's `values` instead.
  *
  * @property at - Its time
  * @property lane - Its lane's key
  * @property quantity - Its quantity
- * @property parts - The quantity on each resource, by key: the resource it is reserved on
+ * @property allocations - The quantity on each resource, by key: the resource it is reserved on
  * @property hold - How long a resource holds it
  * @property kind - What it goes with; `none` when it has none, or the kind has no `kind` role
  */
-export const ScheduleAllocationNewBinType = StructType({
+export const ScheduleAllocationNewBookingType = StructType({
     at: DateTimeType,
     lane: StringType,
     quantity: FloatType,
-    parts: DictType(StringType, FloatType),
+    allocations: DictType(StringType, FloatType),
     hold: TimeStepType,
     kind: OptionType(StringType),
 });
 
-/** Type representing {@link ScheduleAllocationNewBinType}. */
-export type ScheduleAllocationNewBinType = typeof ScheduleAllocationNewBinType;
+/** Type representing {@link ScheduleAllocationNewBookingType}. */
+export type ScheduleAllocationNewBookingType = typeof ScheduleAllocationNewBookingType;
 
 /**
- * One stored bin, as an Allocation kind's `rows` gives it: its roles, read in
+ * One stored booking, as an Allocation kind's `rows` gives it: its roles, read in
  * the same pass that reads the row, and the row as bytes at the row type.
  *
  * @property roles - Its roles
@@ -769,16 +769,16 @@ export type ScheduleAllocationEntryType = typeof ScheduleAllocationEntryType;
  * One event kind as the Allocation takes it (#1367): the Calendar's closed
  * kind, with its rows, and its roles read from a row and written into one.
  *
- * @property kind - The Calendar's closed kind: its `editing`, `entries`, `history`, `ready`, `fields` — its quantity's among them, as Plan's are, which the board draws in its Bin section (#1585) — and `inspector`
- * @property rows - Its stored bins of `[from, to)`, by key, each its roles and its row; `none` while a read is in flight
+ * @property kind - The Calendar's closed kind: its `editing`, `entries`, `history`, `ready`, `fields` — its quantity's among them, as Plan's are, which the board draws in its Booking section (#1585) — and `inspector`
+ * @property rows - Its stored bookings of `[from, to)`, by key, each its roles and its row; `none` while a read is in flight
  * @property read - A drafted row's roles, from its bytes: what `rows` gives a stored one
  * @property write - The row with every mapped field written from the roles and every other field as it was
- * @property create - A new row from the roles, and an arrival's values — the fields no role maps, as bytes at `values` — or, with none, a reservation's the kind's `values` of it (#1526) and a booked bin's every such field its type's default
+ * @property create - A new row from the roles, and a request's values — the fields no role maps, as bytes at `values` — or, with none, a reservation's the kind's `values` of it (#1526) and a booked booking's every such field its type's default
  * @property lanes - The resource slot its lanes are: what its `resource.of` names
- * @property parts - The resource slot its parts are on: what its `parts.of` names
+ * @property allocations - The resource slot its allocations are on: what its `allocations.of` names
  * @property kinded - Whether it maps a `kind`
  * @property unit - Its quantity's unit (`m³`), shown everywhere a quantity is: its `quantity.unit`
- * @property values - The fields no role maps, a struct: what an arrival's values give a booked bin
+ * @property values - The fields no role maps, a struct: what a request's values give a booked booking
  * @property rowType - The row type
  */
 export const ScheduleAllocationKindType = StructType({
@@ -788,7 +788,7 @@ export const ScheduleAllocationKindType = StructType({
     write: FunctionType([BlobType, ScheduleAllocationRolesType], BlobType),
     create: FunctionType([ScheduleAllocationRolesType, OptionType(BlobType)], BlobType),
     lanes: StringType,
-    parts: StringType,
+    allocations: StringType,
     kinded: BooleanType,
     unit: OptionType(StringType),
     values: EastTypeType,

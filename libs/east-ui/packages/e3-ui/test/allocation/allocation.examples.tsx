@@ -8,19 +8,19 @@ import e3 from "@elaraai/e3";
 import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from "@elaraai/east-ui";
 import { Allocation, Data, Func, Record, Schedule } from "@elaraai/e3-ui";
 import {
-    Bay, Delivery, Kiln, KilnBin, MinimalBin, TimberLoad, YardDay, YardWeek, yardArrivals, yardBayRows, yardBinHistoryRows, yardBinRows, yardDay, yardDayHistoryRows,
-    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBinRows, yardPublishedDay, yardSplitDay, yardWeekRows,
+    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,
+    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,
 } from "./kiln-yard.js";
 
-// The kiln yard's own records (`Builder Interfaces Spec.md` §6.5): its bins and the days of its plan, which the board
+// The kiln yard's own records (`Builder Interfaces Spec.md` §6.5): its bookings and the days of its plan, which the board
 // writes, each through its patch door; and what it reads — its kilns, its loads and its bays.
 
-/** The bins, every day's, each the yard's own row. */
-export const kilnBins = e3.record("kiln_bins", DictType(StringType, KilnBin), {
-    initial: yardBinRows,
+/** The bookings, every day's, each the yard's own row. */
+export const kilnBookings = e3.record("kiln_bookings", DictType(StringType, KilnBooking), {
+    initial: yardBookingRows,
     indexes: (index) => ({
-        // The bins by their time: what the board's slice reads a day of them through, its navigation writing the range.
-        kiln_bins_by_time: index.interval({ from: "at", to: "at" }),
+        // The bookings by their time: what the board's slice reads a day of them through, its navigation writing the range.
+        kiln_bookings_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
         patch: mutation.patch(),
@@ -40,16 +40,16 @@ export const yardWeeks = e3.record("yard_weeks", DictType(DateTimeType, YardWeek
         patch: mutation.patch(),
     }),
 });
-/** The same bins, locked for the day: their door, a checked one, refuses every change, naming why — what a Save over it is answered. */
-export const kilnLockedBins = e3.record("kiln_locked_bins", DictType(StringType, KilnBin), {
-    initial: yardBinRows,
+/** The same bookings, locked for the day: their door, a checked one, refuses every change, naming why — what a Save over it is answered. */
+export const kilnLockedBookings = e3.record("kiln_locked_bookings", DictType(StringType, KilnBooking), {
+    initial: yardBookingRows,
     indexes: (index) => ({
-        kiln_locked_bins_by_time: index.interval({ from: "at", to: "at" }),
+        kiln_locked_bookings_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
-        patch: mutation.reduce(East.function([DictType(StringType, KilnBin), PatchType(DictType(StringType, KilnBin))], DictType(StringType, KilnBin), ($, bins, _patch) => {
-            $.error("the yard's bins are locked for the day");
-            return bins;
+        patch: mutation.reduce(East.function([DictType(StringType, KilnBooking), PatchType(DictType(StringType, KilnBooking))], DictType(StringType, KilnBooking), ($, bookings, _patch) => {
+            $.error("the yard's bookings are locked for the day");
+            return bookings;
         })),
     }),
 });
@@ -63,11 +63,11 @@ export const yardLockedDays = e3.record("yard_locked_days", DictType(DateTimeTyp
         })),
     }),
 });
-/** Two years of the yard's bins, for the board read a day at a time through its slice. */
-export const kilnBinHistory = e3.record("kiln_bin_history", DictType(StringType, KilnBin), {
-    initial: yardBinHistoryRows,
+/** Two years of the yard's bookings, for the board read a day at a time through its slice. */
+export const kilnBookingHistory = e3.record("kiln_booking_history", DictType(StringType, KilnBooking), {
+    initial: yardBookingHistoryRows,
     indexes: (index) => ({
-        kiln_bin_history_by_time: index.interval({ from: "at", to: "at" }),
+        kiln_booking_history_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
         patch: mutation.patch(),
@@ -93,14 +93,14 @@ export const kilns = e3.record("kilns", DictType(StringType, Kiln), {
         patch: mutation.patch(),
     }),
 });
-// Every load the day may book: booked or not, the board tells them apart by its bins; indexed by spec for the narrowing.
-export const arrivals = e3.record("arrivals", DictType(StringType, TimberLoad), {
-    initial: yardArrivals,
+// Every load the day may book: booked or not, the board tells them apart by its bookings; indexed by spec for the narrowing.
+export const requests = e3.record("requests", DictType(StringType, TimberLoad), {
+    initial: yardRequests,
     indexes: (index) => ({
-        arrivals_by_spec: index.on(["spec"]),
+        requests_by_spec: index.on(["spec"]),
     }),
 });
-// The unloading bays, by key: each takes one bin an hour, at its offset past the hour; indexed by area, and by cover, for the narrowing.
+// The unloading bays, by key: each takes one booking an hour, at its offset past the hour; indexed by area, and by cover, for the narrowing.
 export const yardBays = e3.record("yard_bays", DictType(StringType, Bay), {
     initial: yardBayRows,
     indexes: (index) => ({
@@ -108,11 +108,11 @@ export const yardBays = e3.record("yard_bays", DictType(StringType, Bay), {
         yard_bays_by_cover: index.on(["cover"]),
     }),
 });
-// The smallest board's own bins (§6.5): the board's roles alone; by their time, which its fit reads a day of them through.
-export const minimalBins = e3.record("kiln_minimal_bins", DictType(StringType, MinimalBin), {
-    initial: yardMinimalBinRows,
+// The smallest board's own bookings (§6.5): the board's roles alone; by their time, which its fit reads a day of them through.
+export const minimalBookings = e3.record("kiln_minimal_bookings", DictType(StringType, MinimalBooking), {
+    initial: yardMinimalBookingRows,
     indexes: (index) => ({
-        kiln_minimal_bins_by_time: index.interval({ from: "at", to: "at" }),
+        kiln_minimal_bookings_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
         patch: mutation.patch(),
@@ -120,40 +120,40 @@ export const minimalBins = e3.record("kiln_minimal_bins", DictType(StringType, M
 });
 
 // The readings the board's kinds declare, written once more for the yard's functions (#1624): a fit is sent no row,
-// and reads the bins, the kilns and the loads for itself. A card's own lines (`meta`, `details`) are the page's: no
+// and reads the bookings, the kilns and the loads for itself. A card's own lines (`meta`, `details`) are the page's: no
 // rule reads them.
 
-/** The day's bins by key, each its roles: what a fit reads of the plan day. */
-const DayBins = DictType(StringType, Schedule.Types.AllocationRoles);
-/** A bin's roles, as the board's bin kind reads them. */
-export const yardBinRoles = East.function([KilnBin], Schedule.Types.AllocationRoles, (_$, b) => ({
-    at: b.at, lane: b.bay, arrival: b.load, quantity: b.m3, parts: b.kilns, hold: b.dryFor, kind: b.spec,
+/** The day's bookings by key, each its roles: what a fit reads of the plan day. */
+const DayBookings = DictType(StringType, Schedule.Types.AllocationRoles);
+/** A booking's roles, as the board's booking kind reads them. */
+export const yardBookingRoles = East.function([KilnBooking], Schedule.Types.AllocationRoles, (_$, b) => ({
+    at: b.at, lane: b.bay, request: b.load, quantity: b.m3, allocations: b.kilns, hold: b.dryFor, kind: b.spec,
 }));
 /** A kiln, as the board's kilns read it. */
 export const yardKilnOf = East.function([Kiln, StringType], Allocation.Types.Resource, (_$, k, key) => ({
     key, label: k.name, group: some(k.group), meta: none, note: k.note, min: k.min, max: k.max, hold: variant("days", k.days), jobs: k.charges,
 }));
-/** A load, as the board's arrivals read it. */
-export const yardLoadOf = East.function([TimberLoad, StringType], Allocation.Types.Arrival, (_$, l, key) => ({
+/** A load, as the board's requests read it. */
+export const yardLoadOf = East.function([TimberLoad, StringType], Allocation.Types.Request, (_$, l, key) => ({
     key, label: l.code, meta: none, quantity: l.m3, hold: variant("days", l.dryingDays), kind: some(l.spec),
     due: some(l.due), window: some({ from: l.from, to: l.to }), details: [],
 }));
 /**
- * What a yard's fit read (#1624): a day's bins as their roles, and every kiln and every load — every kiln is a
+ * What a yard's fit read (#1624): a day's bookings as their roles, and every kiln and every load — every kiln is a
  * candidate, and a look-ahead places every load, so both are read whole, as the board reads them.
  */
-export const yardRead = East.function([DayBins, DictType(StringType, Kiln), DictType(StringType, TimberLoad)], Allocation.Types.FitContext(), ($, day, kilnRows, loadRows) => {
+export const yardRead = East.function([DayBookings, DictType(StringType, Kiln), DictType(StringType, TimberLoad)], Allocation.Types.FitContext(), ($, day, kilnRows, loadRows) => {
     const kiln = $.const(yardKilnOf);
     const load = $.const(yardLoadOf);
-    return { bins: day, arrivals: loadRows.map((_$2, l, key) => load(l, key)), resources: kilnRows.map((_$2, k, key) => kiln(k, key)), rules: { under: true }, unit: "m³" };
+    return { bookings: day, requests: loadRows.map((_$2, l, key) => load(l, key)), resources: kilnRows.map((_$2, k, key) => kiln(k, key)), rules: { under: true }, unit: "m³" };
 });
 
 /**
- * The yard's verdicts over a day's bins as their roles (#1624): the built-in rules, then a greedy look-ahead over the
+ * The yard's verdicts over a day's bookings as their roles (#1624): the built-in rules, then a greedy look-ahead over the
  * day's other loads — a fit that leaves more of the day's unbooked loads with nowhere to go ranks lower. What each of
- * the yard's fits answers, once it has read its own bins.
+ * the yard's fits answers, once it has read its own bookings.
  */
-export const yardAnswer = East.function([DayBins, DictType(StringType, Kiln), DictType(StringType, TimberLoad), Allocation.Types.FitRequest()], Allocation.Types.FitResult(),
+export const yardAnswer = East.function([DayBookings, DictType(StringType, Kiln), DictType(StringType, TimberLoad), Allocation.Types.FitRequest()], Allocation.Types.FitResult(),
     ($, day, kilnRows, loadRows, request) => {
         const read = $.const(yardRead);
         const context = $.const(read(day, kilnRows, loadRows));
@@ -165,64 +165,64 @@ export const yardAnswer = East.function([DayBins, DictType(StringType, Kiln), Di
     });
 
 /**
- * The yard's fit, on e3 (#1624): the yard's verdicts ({@link yardAnswer}) over the day's bins. It is asked the day and
- * the question, and sent no row: it reads the day's bins through their interval index, the board's unsaved bins among
+ * The yard's fit, on e3 (#1624): the yard's verdicts ({@link yardAnswer}) over the day's bookings. It is asked the day and
+ * the question, and sent no row: it reads the day's bookings through their interval index, the board's unsaved bookings among
  * them.
  */
 export const yardFit = e3.function("yard_fit", {
-    inputs: [e3.index(kilnBins.indexes.kiln_bins_by_time), kilnBins, kilns, arrivals],
-    // The board's unsaved bins are laid over them, and over their index
-    drafts: [kilnBins],
+    inputs: [e3.index(kilnBookings.indexes.kiln_bookings_by_time), kilnBookings, kilns, requests],
+    // The board's unsaved bookings are laid over them, and over their index
+    drafts: [kilnBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    // The day's bins, every one: a kiln's load is every bin's part on it. The index carries no row: it gives each
-    // bin's key, and the record its row, both at the one drafted state.
-    const roles = $.const(yardBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    // The day's bookings, every one: a kiln's load is every booking's allocation on it. The index carries no row: it gives each
+    // booking's key, and the record its row, both at the one drafted state.
+    const roles = $.const(yardBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(yardAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
 
-/** The yard's fit over the two years of bins: the same rules, its day read through that record's own index. */
+/** The yard's fit over the two years of bookings: the same rules, its day read through that record's own index. */
 export const yardHistoryFit = e3.function("yard_history_fit", {
-    inputs: [e3.index(kilnBinHistory.indexes.kiln_bin_history_by_time), kilnBinHistory, kilns, arrivals],
-    drafts: [kilnBinHistory],
+    inputs: [e3.index(kilnBookingHistory.indexes.kiln_booking_history_by_time), kilnBookingHistory, kilns, requests],
+    drafts: [kilnBookingHistory],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(yardBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(yardBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(yardAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
 
-/** The yard's fit over the locked bins: the same rules, its day read through that record's own index. */
+/** The yard's fit over the locked bookings: the same rules, its day read through that record's own index. */
 export const yardLockedFit = e3.function("yard_locked_fit", {
-    inputs: [e3.index(kilnLockedBins.indexes.kiln_locked_bins_by_time), kilnLockedBins, kilns, arrivals],
-    drafts: [kilnLockedBins],
+    inputs: [e3.index(kilnLockedBookings.indexes.kiln_locked_bookings_by_time), kilnLockedBookings, kilns, requests],
+    drafts: [kilnLockedBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(yardBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(yardBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(yardAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
 
 /** A yard rule over the ready-made fit, on e3: a bulk kiln takes no load under 20 m³. */
 export const bulkFit = e3.function("yard_bulk_fit", {
-    inputs: [e3.index(kilnBins.indexes.kiln_bins_by_time), kilnBins, kilns, arrivals],
-    drafts: [kilnBins],
+    inputs: [e3.index(kilnBookings.indexes.kiln_bookings_by_time), kilnBookings, kilns, requests],
+    drafts: [kilnBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(yardBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(yardBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const read = $.const(yardRead);
     const context = $.const(read(day, kilnRows, loadRows));
     const answer = $.const(Allocation.answer());
@@ -235,71 +235,71 @@ export const bulkFit = e3.function("yard_bulk_fit", {
     }), "ranked by load, kind and spare days; bulk kilns take 20 m³ and more");
 });
 
-// The smallest board's readings (§6.5): its kinds give a bin no kind, a kiln no group, note or hold of its own, and a
+// The smallest board's readings (§6.5): its kinds give a booking no kind, a kiln no group, note or hold of its own, and a
 // load its code, its m³ and its drying time alone.
 
-/** A bin's roles, as the smallest board's bin kind reads them. */
-export const minimalBinRoles = East.function([MinimalBin], Schedule.Types.AllocationRoles, (_$, b) => ({
-    at: b.at, lane: b.bay, arrival: b.load, quantity: b.m3, parts: b.kilns, hold: b.dryFor, kind: none,
+/** A booking's roles, as the smallest board's booking kind reads them. */
+export const minimalBookingRoles = East.function([MinimalBooking], Schedule.Types.AllocationRoles, (_$, b) => ({
+    at: b.at, lane: b.bay, request: b.load, quantity: b.m3, allocations: b.kilns, hold: b.dryFor, kind: none,
 }));
 /** A kiln, as the smallest board's kilns read it. */
 export const minimalKilnOf = East.function([Kiln, StringType], Allocation.Types.Resource, (_$, k, key) => ({
     key, label: k.name, group: none, meta: none, note: none, min: k.min, max: k.max, hold: variant("days", 0.0), jobs: k.charges,
 }));
-/** A load, as the smallest board's arrivals read it. */
-export const minimalLoadOf = East.function([TimberLoad, StringType], Allocation.Types.Arrival, (_$, l, key) => ({
+/** A load, as the smallest board's requests read it. */
+export const minimalLoadOf = East.function([TimberLoad, StringType], Allocation.Types.Request, (_$, l, key) => ({
     key, label: l.code, meta: none, quantity: l.m3, hold: variant("days", l.dryingDays), kind: none, due: none, window: none, details: [],
 }));
 /**
- * The smallest board's verdicts over a day's bins as their roles (#1624): the built-in rules, over every kiln and
- * every load as that board reads them — what each of its fits answers, once it has read its own bins.
+ * The smallest board's verdicts over a day's bookings as their roles (#1624): the built-in rules, over every kiln and
+ * every load as that board reads them — what each of its fits answers, once it has read its own bookings.
  */
-export const minimalAnswer = East.function([DayBins, DictType(StringType, Kiln), DictType(StringType, TimberLoad), Allocation.Types.FitRequest()], Allocation.Types.FitResult(),
+export const minimalAnswer = East.function([DayBookings, DictType(StringType, Kiln), DictType(StringType, TimberLoad), Allocation.Types.FitRequest()], Allocation.Types.FitResult(),
     ($, day, kilnRows, loadRows, request) => {
         const kiln = $.const(minimalKilnOf);
         const load = $.const(minimalLoadOf);
         const context = $.const({
-            bins: day, arrivals: loadRows.map((_$2, l, key) => load(l, key)), resources: kilnRows.map((_$2, k, key) => kiln(k, key)), rules: { under: true }, unit: "m³",
+            bookings: day, requests: loadRows.map((_$2, l, key) => load(l, key)), resources: kilnRows.map((_$2, k, key) => kiln(k, key)), rules: { under: true }, unit: "m³",
         }, Allocation.Types.FitContext());
         const answer = $.const(Allocation.answer());
         const rule = $.const(Allocation.fit());
         return answer(request, context, rule, "ranked by load, kind and spare days");
     });
 
-/** The smallest board's fit, on e3 (§6.5): the built-in rules over its own bins, read through their interval index. */
+/** The smallest board's fit, on e3 (§6.5): the built-in rules over its own bookings, read through their interval index. */
 export const minimalFit = e3.function("yard_minimal_fit", {
-    inputs: [e3.index(minimalBins.indexes.kiln_minimal_bins_by_time), minimalBins, kilns, arrivals],
-    drafts: [minimalBins],
+    inputs: [e3.index(minimalBookings.indexes.kiln_minimal_bookings_by_time), minimalBookings, kilns, requests],
+    drafts: [minimalBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(minimalBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(minimalBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(minimalAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
 
 export const allocationMinimal = example({
-    description: "The smallest board over the app's own records: bins with only the board's roles — their bay, time, load, m³, split across kilns and drying time — the bays, the kilns and the day's loads, and the yard's fit on e3. No library, no inspector and no Publish; every gesture is still a draft until Save.",
-    keywords: ["Allocation", "Schedule.events", "Schedule.resources", "Allocation.arrivals", "Record.bind", "Func.bind", "e3.function", "fit", "minimal", "BuilderFrame", "Save"], inputs: [],
+    description: "The smallest board over the app's own records: bookings with only the board's roles — their bay, time, load, m³, split across kilns and drying time — the bays, the kilns and the day's loads, and the yard's fit on e3. No library, no inspector and no Publish; every gesture is still a draft until Save.",
+    keywords: ["Allocation", "Schedule.events", "Schedule.resources", "Allocation.requests", "Record.bind", "Func.bind", "e3.function", "fit", "minimal", "BuilderFrame", "Save"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(minimalBins));
-        const loads = $.let(Data.bind(arrivals));
+        const bookings = $.let(Record.bind(minimalBookings));
+        const loads = $.let(Data.bind(requests));
         const yard = $.let(Data.bind(kilns));
         const bays = $.let(Data.bind(yardBays));
         const fit = $.let(Func.bind(minimalFit));
         return <Box width="100%" height="760px"><Allocation id="allocationMinimal" fit={fit} view={{ date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box",
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box",
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
             }) }}
             resources={{
                 bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
                 kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max, jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
+            requests={Allocation.requests(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
         </Box>;
     }}</Reactive>),
 });
@@ -308,8 +308,8 @@ export const allocationViews = example({
     description: "Which layouts an instance offers, chosen as the page runs: a multi-select wired into `views`, an expression of an array of Allocation.Types.Layout. Choose Table alone and Timeline is gone, its button and all; with one layout left no switch shows, and with none chosen, both. `views={[\"table\"]}` writes the same choice in the code.",
     keywords: ["Allocation", "views", "Allocation.Types.Layout", "layout", "hide a view", "Timeline", "Table", "Select", "multiple", "onChangeMultiple", "State", "Reactive"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(minimalBins));
-        const loads = $.let(Data.bind(arrivals));
+        const bookings = $.let(Record.bind(minimalBookings));
+        const loads = $.let(Data.bind(requests));
         const yard = $.let(Data.bind(kilns));
         const bays = $.let(Data.bind(yardBays));
         const fit = $.let(Func.bind(minimalFit));
@@ -323,46 +323,46 @@ export const allocationViews = example({
             <HStack gap="2" align="center"><Text>Views</Text><Select value="" placeholder="Every view" multiple={true} onChangeMultiple={onViews}
                 items={[Select.Item("timeline", "Timeline"), Select.Item("table", "Table")]} /></HStack>
             <Box width="100%" height="700px"><Allocation id="allocationViews" views={views} fit={fit} view={{ date: yardDay }}
-                events={{ bin: Schedule.events(bins, {
-                    name: "Bin", icon: "box",
-                    at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                    quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+                events={{ booking: Schedule.events(bookings, {
+                    name: "Booking", icon: "box",
+                    at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                    quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
                 }) }}
                 resources={{
                     bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
                     kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max, jobs: k => k.charges }),
                 }}
-                arrivals={Allocation.arrivals(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
+                requests={Allocation.requests(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
             </Box>
         </VStack>;
     }}</Reactive>),
 });
 
 export const allocationKilnYard = example({
-    description: "The kiln yard's board over its own records: its bins, each with the yard's spec and grade beside the board's roles, read a day at a time through the slice; the days it publishes; a check over the bins' own fields; a booked bin's own fields from its load's `values`, a reservation's from the bin kind's; the rail over the bays, the kilns and the loads — each source with its icon, and each narrowing every place its rows appear, the Library's tabs included; the yard's fields as columns; the Arrivals and Resources library; the inspector; and the yard's greedy fit on e3.",
-    keywords: ["Allocation", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.arrivals", "Slice.bindRecords", "Data.bindPaged", "Func.bind", "fit", "check", "values", "reservation", "Allocation.Types.NewBin", "columns", "links", "Publish", "Library", "narrowing"], inputs: [],
+    description: "The kiln yard's board over its own records: its bookings, each with the yard's spec and grade beside the board's roles, read a day at a time through the slice; the days it publishes; a check over the bookings' own fields; a new booking's own fields from its load's `values`, a reservation's from the booking kind's; the rail over the bays, the kilns and the loads — each source with its icon, and each narrowing every place its rows appear, the Library's tabs included; the yard's fields as columns; the Requests and Resources library; the inspector; and the yard's greedy fit on e3.",
+    keywords: ["Allocation", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.requests", "Slice.bindRecords", "Data.bindPaged", "Func.bind", "fit", "check", "values", "reservation", "Allocation.Types.NewBooking", "columns", "links", "Publish", "Library", "narrowing"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        // What the board writes: the bins and the days of the plan, each through its patch door.
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        // What the board writes: the bookings and the days of the plan, each through its patch door.
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay, kiln and load is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area", "yard_bays_by_cover"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group_max", "kilns_by_name"] }));
-        const loadIndex = $.let(Data.bindPaged(arrivals, { indexes: ["arrivals_by_spec"] }));
+        const loadIndex = $.let(Data.bindPaged(requests, { indexes: ["requests_by_spec"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationKilnYard", {
-            // The day's bins: the board's navigation writes the range; no chip picks the day.
-            bin: { source: byTime, range: "at" },
+            // The day's bookings: the board's navigation writes the range; no chip picks the day.
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, icon: { prefix: "fas", name: "warehouse" },
                 fields: { area: { label: "Area", hints: ["North", "South"] }, cover: { label: "Cover", hints: ["Covered", "Open"] } } },
             // A max narrows within a group (one index on group, then max); a name is searched by its start.
             kilns: { source: kilnIndex, icon: { prefix: "fas", name: "fire" },
                 fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] }, max: { label: "Max m³" }, name: { label: "Name" } } },
-            arrivals: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
+            requests: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
         }, {
             presets: [
                 { id: "halls", name: "Halls", where: { kilns: { group: ["Hall A", "Hall B"] } } },
@@ -372,30 +372,30 @@ export const allocationKilnYard = example({
             ],
         }));
         const fit = $.let(Func.bind(yardFit));
-        // The yard's check reads its own fields: a bin measured off its booked spec is flagged, never refused.
-        const check = $.const(East.function([Allocation.Types.CheckContext(KilnBin)], ArrayType(Allocation.Types.Issue), ($2, cx) => {
+        // The yard's check reads its own fields: a booking measured off its booked spec is flagged, never refused.
+        const check = $.const(East.function([Allocation.Types.CheckContext(KilnBooking)], ArrayType(Allocation.Types.Issue), ($2, cx) => {
             const issues = $2.let([], ArrayType(Allocation.Types.Issue));
-            $2.for(cx.plan.bins, ($3, bin, id) => {
-                $3.match(bin.arrival, { some: ($4, code) => {
-                    $4.if(East.notEqual(bin.row.specBooked, bin.row.specMeasured), ($5) => {
+            $2.for(cx.plan.bookings, ($3, booking, id) => {
+                $3.match(booking.request, { some: ($4, code) => {
+                    $4.if(East.notEqual(booking.row.specBooked, booking.row.specMeasured), ($5) => {
                         $5(issues.pushLast({ kind: variant("custom", "Spec mismatch"), tone: variant("neutral", null),
-                            title: East.str`${code} · bin ${id}`,
-                            detail: East.str`Spec booked ${bin.row.specBooked} · measured ${bin.row.specMeasured} · ${bin.lane} ${bin.at.printFormatted("HH:mm")}`,
-                            bin: some(id), resource: none, flag: some("≠ spec"), fix: none }));
+                            title: East.str`${code} · booking ${id}`,
+                            detail: East.str`Spec booked ${booking.row.specBooked} · measured ${booking.row.specMeasured} · ${booking.lane} ${booking.at.printFormatted("HH:mm")}`,
+                            booking: some(id), resource: none, flag: some("≠ spec"), fix: none }));
                     });
                 } });
             });
             return issues;
         }));
         return <Box width="100%" height="900px"><Allocation id="allocationKilnYard" title="Kiln loading" fit={fit} check={check} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
                 // A reservation's own fields, the yard's: its kind's spec, booked and measured alike — empty, as a reservation holds
-                // no kind until a load comes — no grade yet, and its instruction. A bin booked from a load takes the load's `values` below.
+                // no kind until a load comes — no grade yet, and its instruction. A booking booked from a load takes the load's `values` below.
                 values: r => ({
                     specBooked: r.kind.unwrap("some", () => ""), specMeasured: r.kind.unwrap("some", () => ""),
                     gradeBooked: "", gradeMeasured: "", instruction: some("Hold for the next load"),
@@ -407,12 +407,12 @@ export const allocationKilnYard = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
                 details: l => [{ label: "Settings", value: l.schedule }],
-                // A booked bin's own fields: the ones no role maps.
+                // A new booking's own fields: the ones no role maps.
                 values: l => ({ specBooked: l.spec, specMeasured: l.spec, gradeBooked: l.grade.substring(0n, 1n), gradeMeasured: l.grade, instruction: l.instruction }),
             })}
             periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "issued" } })}
@@ -426,28 +426,28 @@ export const allocationKilnYard = example({
 });
 
 export const allocationTable = example({
-    description: "The kiln yard as a Table: one row per bay slot and one per extra bin of a batch, in four foldable time bands, narrowed by the bays' area or cover, the kilns' group, max or name, and the loads' spec; the same drafts, library and inspector as the Timeline.",
-    keywords: ["Allocation", "Table", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.arrivals", "Func.bind", "columns", "Chooser", "Slice.bindRecords"], inputs: [],
+    description: "The kiln yard as a Table: one row per bay slot and one per extra booking of a batch, in four foldable time bands, narrowed by the bays' area or cover, the kilns' group, max or name, and the loads' spec; the same drafts, library and inspector as the Timeline.",
+    keywords: ["Allocation", "Table", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.requests", "Func.bind", "columns", "Chooser", "Slice.bindRecords"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay, kiln and load is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area", "yard_bays_by_cover"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group_max", "kilns_by_name"] }));
-        const loadIndex = $.let(Data.bindPaged(arrivals, { indexes: ["arrivals_by_spec"] }));
+        const loadIndex = $.let(Data.bindPaged(requests, { indexes: ["requests_by_spec"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationTable", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, icon: { prefix: "fas", name: "warehouse" },
                 fields: { area: { label: "Area", hints: ["North", "South"] }, cover: { label: "Cover", hints: ["Covered", "Open"] } } },
             // A max narrows within a group (one index on group, then max); a name is searched by its start.
             kilns: { source: kilnIndex, icon: { prefix: "fas", name: "fire" },
                 fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] }, max: { label: "Max m³" }, name: { label: "Name" } } },
-            arrivals: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
+            requests: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
         }, {
             presets: [
                 { id: "halls", name: "Halls", where: { kilns: { group: ["Hall A", "Hall B"] } } },
@@ -458,11 +458,11 @@ export const allocationTable = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationTable" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -471,7 +471,7 @@ export const allocationTable = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -489,21 +489,21 @@ export const allocationTable = example({
 });
 
 export const allocationLabels = example({
-    description: "The kiln yard in its own words: labels={{ lane: \"Bay\", arrival: { one: \"Delivery\", other: \"Deliveries\" }, resource: \"Kiln\", quantity: \"Vol\" }} names the board's lanes, arrivals, resources and quantity everywhere it writes them — the Table's heads, the Chooser, the placeholders, the drag captions, the banners and the narrowing's summary — and table={{ bands }} sets the Table's time bands to the yard's shifts.",
-    keywords: ["Allocation", "labels", "nouns", "arrival", "Table", "bands", "Schedule.events", "Allocation.arrivals", "Func.bind"], inputs: [],
+    description: "The kiln yard in its own words: labels={{ lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" }, resource: \"Kiln\", quantity: \"Vol\" }} names the board's lanes, requests, resources and quantity everywhere it writes them — the Table's heads, the Chooser, the placeholders, the drag captions, the banners and the narrowing's summary — and table={{ bands }} sets the Table's time bands to the yard's shifts.",
+    keywords: ["Allocation", "labels", "nouns", "request", "Table", "bands", "Schedule.events", "Allocation.requests", "Func.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationLabels", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -516,13 +516,13 @@ export const allocationLabels = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationLabels" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
-            labels={{ lane: "Bay", arrival: { one: "Delivery", other: "Deliveries" }, resource: "Kiln", quantity: "Vol" }}
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
+            labels={{ lane: "Bay", request: { one: "Delivery", other: "Deliveries" }, resource: "Kiln", quantity: "Vol" }}
             table={{ bands: [{ from: 0, label: "Night" }, { from: 6, label: "Day shift" }, { from: 18, label: "Evening" }] }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -531,7 +531,7 @@ export const allocationLabels = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -549,21 +549,21 @@ export const allocationLabels = example({
 });
 
 export const allocationWording = example({
-    description: "The kiln yard in all its own words (#1516): beside the nouns, `labels` takes what the board books (`bin`), a slot held with nothing booked in it (`reservation`, `reserved`), the legend's jobs, the hold and the Library's groups, each kept in its place and its look whatever it is called.",
-    keywords: ["Allocation", "labels", "vocabulary", "bin", "reservation", "reserved", "hold", "groups", "Library", "Schedule.events", "Allocation.arrivals"], inputs: [],
+    description: "The kiln yard in all its own words (#1516): beside the nouns, `labels` takes what the board books (`booking`), a slot held with nothing booked in it (`reservation`, `reserved`), the legend's jobs, the hold and the Library's groups, each kept in its place and its look whatever it is called.",
+    keywords: ["Allocation", "labels", "vocabulary", "booking", "reservation", "reserved", "hold", "groups", "Library", "Schedule.events", "Allocation.requests"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationWording", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -576,17 +576,17 @@ export const allocationWording = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationWording" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
             labels={{
-                lane: "Bay", arrival: { one: "Delivery", other: "Deliveries" }, resource: "Kiln", quantity: "Vol",
-                bin: { one: "Charge", other: "Charges" }, reservation: "Booking", reserved: "Booked", priorJob: "Last firing", nextJob: "Next firing", hold: "Dwell",
+                lane: "Bay", request: { one: "Delivery", other: "Deliveries" }, resource: "Kiln", quantity: "Vol",
+                booking: { one: "Charge", other: "Charges" }, reservation: "Booking", reserved: "Booked", priorJob: "Last firing", nextJob: "Next firing", hold: "Dwell",
                 groups: { overdue: "Late", ready: "Due soon", removed: "Taken off", allocated: "Charged", free: "Idle", loading: "Filling", busy: "Firing" },
             }}
             table={{ bands: [{ from: 0, label: "Night" }, { from: 6, label: "Day shift" }, { from: 18, label: "Evening" }] }}
-            events={{ bin: Schedule.events(bins, {
+            events={{ booking: Schedule.events(bookings, {
                 name: "Charge", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -595,7 +595,7 @@ export const allocationWording = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -616,18 +616,18 @@ export const allocationPublished = example({
     description: "A published day, Tue 4 May, its status the yard's own day issued: read-only under its banner; navigation, the narrowing, the focus, links and the inspector still work.",
     keywords: ["Allocation", "Schedule.periods", "Publish", "published", "readOnly", "Record.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationPublished", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -640,11 +640,11 @@ export const allocationPublished = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationPublished" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardPublishedDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardPublishedDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -653,7 +653,7 @@ export const allocationPublished = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -674,29 +674,29 @@ export const allocationWeekly = example({
     description: "The kiln yard publishing a week at a time (#1550): `periods` over the yard's weeks, `Schedule.periods(weeks, { every: \"week\", status })`, each row keyed by the first day of its week, which `week={{ start }}` names — Monday here, as by default. Publish writes the week holding the day in view, after Save; every day of a published week is read-only under its banner, and the picker marks each day with its week's status. The week of Mon 3 May is issued, the plan day's week a draft.",
     keywords: ["Allocation", "Schedule.periods", "every", "week", "week.start", "Publish", "published", "readOnly", "Record.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         // What the board publishes: the yard's weeks, each through the record's patch door.
         const weeks = $.let(Record.bind(yardWeeks));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationWeekly", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationWeekly" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }} week={{ start: "monday" }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }} week={{ start: "monday" }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -705,7 +705,7 @@ export const allocationWeekly = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -717,20 +717,20 @@ export const allocationWeekly = example({
 });
 
 export const allocationNoPublish = example({
-    description: "The kiln yard with no `periods`: no status chip and no Publish; Save writes the day's bins as drafts.",
+    description: "The kiln yard with no `periods`: no status chip and no Publish; Save writes the day's bookings as drafts.",
     keywords: ["Allocation", "periods", "publish", "Save", "Schedule.events", "Record.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationNoPublish", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -743,11 +743,11 @@ export const allocationNoPublish = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationNoPublish" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -756,7 +756,7 @@ export const allocationNoPublish = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -773,21 +773,21 @@ export const allocationNoPublish = example({
 });
 
 export const allocationSplit = example({
-    description: "Loads split across kilns on Wed 12 May: each bin's parts on their kilns, one load with 4 m³ unallocated and its Partly allocated issue, and a link to each part.",
-    keywords: ["Allocation", "split", "parts", "unallocated", "Find a fit", "links", "Schedule.events"], inputs: [],
+    description: "Loads split across kilns on Wed 12 May: each booking's allocations on their kilns, one load with 4 m³ unallocated and its Partly allocated issue, and a link to each allocation.",
+    keywords: ["Allocation", "split", "allocations", "unallocated", "Find a fit", "links", "Schedule.events"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationSplit", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -800,11 +800,11 @@ export const allocationSplit = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationSplit" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardSplitDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardSplitDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -813,7 +813,7 @@ export const allocationSplit = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -831,24 +831,24 @@ export const allocationSplit = example({
 });
 
 export const allocationWindowed = example({
-    description: "Two years of bins read a day at a time through the slice's bin source — an interval index over their times, its range the board's own navigation — and the plan's days by key: only the active day and the open picker's month are requested, never a record whole.",
+    description: "Two years of bookings read a day at a time through the slice's booking source — an interval index over their times, its range the board's own navigation — and the plan's days by key: only the active day and the open picker's month are requested, never a record whole.",
     keywords: ["Allocation", "Schedule.events", "Schedule.periods", "Slice.bindRecords", "Data.bindPaged", "indexes", "interval", "history", "entries", "BuilderFrame", "Save", "Publish"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBinHistory));
-        const entries = $.let(Data.bindPaged(kilnBinHistory));
-        const byTime = $.let(Data.bindPaged(kilnBinHistory, { indexes: ["kiln_bin_history_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookingHistory));
+        const entries = $.let(Data.bindPaged(kilnBookingHistory));
+        const byTime = $.let(Data.bindPaged(kilnBookingHistory, { indexes: ["kiln_booking_history_by_time"] }));
         // The days of the plan read by key: the day, and the open picker's month.
         const days = $.let(Record.bind(yardDayHistory));
         const dayEntries = $.let(Data.bindPaged(yardDayHistory));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationWindowed", {
-            // The day's bins: the board's navigation writes the range.
-            bin: { source: byTime, range: "at" },
+            // The day's bookings: the board's navigation writes the range.
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -861,11 +861,11 @@ export const allocationWindowed = example({
         }));
         const fit = $.let(Func.bind(yardHistoryFit));
         return <Box width="100%" height="900px"><Allocation id="allocationWindowed" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -874,7 +874,7 @@ export const allocationWindowed = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -892,21 +892,21 @@ export const allocationWindowed = example({
 });
 
 export const allocationMobile = example({
-    description: "The kiln yard in a 390px container: a card per kiln (or per slot in the Table) with Book, Reserve, Allocate, Unlink and Back to Arrivals in the bottom panel over the pane strip; no drag source or target.",
+    description: "The kiln yard in a 390px container: a card per kiln (or per slot in the Table) with Book, Reserve, Allocate, Unlink and Back to Requests in the bottom panel over the pane strip; no drag source or target.",
     keywords: ["Allocation", "mobile", "narrow", "cards", "Schedule.events", "Record.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationMobile", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -919,11 +919,11 @@ export const allocationMobile = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" maxWidth="390px" height="760px"><Allocation id="allocationMobile" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -932,7 +932,7 @@ export const allocationMobile = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -949,22 +949,22 @@ export const allocationMobile = example({
     }}</Reactive>),
 });
 
-export const allocationCustomBin = example({
-    description: "The bin kind's own inspector: the yard's typed bin form — its m³ and its loading instruction, each change the bin written back whole — in place of the built-in quantity field and the row's other fields.",
-    keywords: ["Allocation", "Schedule.events", "inspector", "bin", "Field", "typed form"], inputs: [],
+export const allocationCustomBooking = example({
+    description: "The booking kind's own inspector: the yard's typed booking form — its m³ and its loading instruction, each change the booking written back whole — in place of the built-in quantity field and the row's other fields.",
+    keywords: ["Allocation", "Schedule.events", "inspector", "booking", "Field", "typed form"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
-        const slice = $.let(Slice.bindRecords("ex.allocationCustomBin", {
-            bin: { source: byTime, range: "at" },
+        const slice = $.let(Slice.bindRecords("ex.allocationCustomBooking", {
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -976,8 +976,8 @@ export const allocationCustomBin = example({
             ],
         }));
         const fit = $.let(Func.bind(yardFit));
-        // The bin's own form: its m³ and its loading instruction, each change the bin written back whole.
-        const binForm = $.const(East.function([KilnBin, FunctionType([KilnBin], NullType)], UIComponentType, (_$2, row, update) =>
+        // The booking's own form: its m³ and its loading instruction, each change the booking written back whole.
+        const bookingForm = $.const(East.function([KilnBooking, FunctionType([KilnBooking], NullType)], UIComponentType, (_$2, row, update) =>
             <VStack>
                 <Field.FloatInput label="Quantity" value={row.m3} min={0} step={1} onChange={(_$3, m3) => update({ bay: row.bay, at: row.at, load: row.load,
                     m3, spec: row.spec, dryFor: row.dryFor, kilns: row.kilns, specBooked: row.specBooked, specMeasured: row.specMeasured,
@@ -987,13 +987,13 @@ export const allocationCustomBin = example({
                     specMeasured: row.specMeasured, gradeBooked: row.gradeBooked, gradeMeasured: row.gradeMeasured,
                     instruction: East.equal(text, "").ifElse(() => none, () => some(text)) })} />
             </VStack>));
-        return <Box width="100%" height="900px"><Allocation id="allocationCustomBin" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
-                inspector: binForm,
+        return <Box width="100%" height="900px"><Allocation id="allocationCustomBooking" title="Kiln loading" fit={fit} slice={{ slice }} inspector
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+                inspector: bookingForm,
             }) }}
             resources={{
                 bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
@@ -1001,7 +1001,7 @@ export const allocationCustomBin = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -1019,21 +1019,21 @@ export const allocationCustomBin = example({
 });
 
 export const allocationFitRule = example({
-    description: "The ready-made fit with one yard rule over it, as an e3.function (#1624): a bulk kiln takes no load under 20 m³, so LD-2235 (8 m³) fits K-305 alone. The function is asked the day and the question — Allocation.Types.FitRequest(), no row — and reads the day's bins through their interval index, the board's unsaved bins laid over them (drafts: [kilnBins]), and the kilns and the loads from the yard's own records, making of them an Allocation.Types.FitContext() for Allocation.answer().",
+    description: "The ready-made fit with one yard rule over it, as an e3.function (#1624): a bulk kiln takes no load under 20 m³, so LD-2235 (8 m³) fits K-305 alone. The function is asked the day and the question — Allocation.Types.FitRequest(), no row — and reads the day's bookings through their interval index, the board's unsaved bookings laid over them (drafts: [kilnBookings]), and the kilns and the loads from the yard's own records, making of them an Allocation.Types.FitContext() for Allocation.answer().",
     keywords: ["Allocation", "fit", "e3.function", "e3.index", "drafts", "Func.bind", "Allocation.fit", "Allocation.answer", "Allocation.Types.FitRequest", "Allocation.Types.FitContext", "rule"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay and kiln is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationFitRule", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, fields: { area: { label: "Area", hints: ["North", "South"] } } },
             kilns: { source: kilnIndex, fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] } } },
         }, {
@@ -1046,11 +1046,11 @@ export const allocationFitRule = example({
         }));
         const fit = $.let(Func.bind(bulkFit));
         return <Box width="100%" height="900px"><Allocation id="allocationFitRule" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "timeline", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -1059,7 +1059,7 @@ export const allocationFitRule = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),
@@ -1076,101 +1076,101 @@ export const allocationFitRule = example({
     }}</Reactive>),
 });
 
-/** The bins the conflicts example edits, in a record of their own, so no other example's edits meet them. */
-export const conflictBins = e3.record("kiln_conflict_bins", DictType(StringType, MinimalBin), {
-    initial: yardMinimalBinRows,
+/** The bookings the conflicts example edits, in a record of their own, so no other example's edits meet them. */
+export const conflictBookings = e3.record("kiln_conflict_bookings", DictType(StringType, MinimalBooking), {
+    initial: yardMinimalBookingRows,
     indexes: (index) => ({
-        kiln_conflict_bins_by_time: index.interval({ from: "at", to: "at" }),
+        kiln_conflict_bookings_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
         patch: mutation.patch(),
-        // Someone else's save: every bin a quarter hour later, and 1 m³ more on each of its kilns, its m³ with them.
-        elsewhere: mutation.reduce(East.function([DictType(StringType, MinimalBin)], DictType(StringType, MinimalBin), (_$, bins) =>
-            bins.map((_$2, bin) => ({
-                bay: bin.bay, at: bin.at.addMinutes(15n), load: bin.load,
-                m3: bin.m3.add(bin.kilns.size().toFloat()),
-                kilns: bin.kilns.map((_$3, share) => share.add(1.0)),
-                dryFor: bin.dryFor,
+        // Someone else's save: every booking a quarter hour later, and 1 m³ more on each of its kilns, its m³ with them.
+        elsewhere: mutation.reduce(East.function([DictType(StringType, MinimalBooking)], DictType(StringType, MinimalBooking), (_$, bookings) =>
+            bookings.map((_$2, booking) => ({
+                bay: booking.bay, at: booking.at.addMinutes(15n), load: booking.load,
+                m3: booking.m3.add(booking.kilns.size().toFloat()),
+                kilns: booking.kilns.map((_$3, share) => share.add(1.0)),
+                dryFor: booking.dryFor,
             })))),
     }),
 });
-/** Their fit: the smallest board's rules over these bins, read through their own index. */
+/** Their fit: the smallest board's rules over these bookings, read through their own index. */
 export const conflictFit = e3.function("yard_conflict_fit", {
-    inputs: [e3.index(conflictBins.indexes.kiln_conflict_bins_by_time), conflictBins, kilns, arrivals],
-    drafts: [conflictBins],
+    inputs: [e3.index(conflictBookings.indexes.kiln_conflict_bookings_by_time), conflictBookings, kilns, requests],
+    drafts: [conflictBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(minimalBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(minimalBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(minimalAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
 
 /**
  * Your edits meeting someone else's save, in one window: edit, then press
- * Someone else saves, which saves another person's change to the same bins —
- * every bin a quarter hour later, and 1 m³ more on each of its kilns. A bin you
- * moved is a conflict on its time; a bin's m³ you changed is one card, its
+ * Someone else saves, which saves another person's change to the same bookings —
+ * every booking a quarter hour later, and 1 m³ more on each of its kilns. A booking you
+ * moved is a conflict on its time; a booking's m³ you changed is one card, its
  * split across kilns going with it. Each press saves their change again.
  */
 export const allocationConflicts = example({
-    description: "Your edits meeting someone else's save, in one window — move a bin or change its m³ in the panel, then press Someone else saves, which saves another person's change to the same bins (every bin a quarter hour later, 1 m³ more on each of its kilns), so yours conflict and wait to be chosen, an m³ and its split across kilns one card",
+    description: "Your edits meeting someone else's save, in one window — move a booking or change its m³ in the panel, then press Someone else saves, which saves another person's change to the same bookings (every booking a quarter hour later, 1 m³ more on each of its kilns), so yours conflict and wait to be chosen, an m³ and its split across kilns one card",
     keywords: ["Allocation", "conflict", "conflicts", "someone else", "Choose", "quantity", "split", "Schedule.events", "Record.bind", "mutate", "Button", "inspector", "Save"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(conflictBins, ["patch"]));
-        const others = $.let(Record.bind(conflictBins, ["elsewhere"]));
+        const bookings = $.let(Record.bind(conflictBookings, ["patch"]));
+        const others = $.let(Record.bind(conflictBookings, ["elsewhere"]));
         const theirs = $.const(East.function([], NullType, ($) => { $(others.mutate.elsewhere()); }));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const yard = $.let(Data.bind(kilns));
         const bays = $.let(Data.bind(yardBays));
         const fit = $.let(Func.bind(conflictFit));
         return <VStack gap="3" align="stretch">
             <HStack gap="3">
                 <Button variant="outline" onClick={theirs} loading={others.mutate.pending()}>Someone else saves</Button>
-                <Text color="fg.muted">Their change: every bin a quarter hour later, 1 m³ more on each of its kilns</Text>
+                <Text color="fg.muted">Their change: every booking a quarter hour later, 1 m³ more on each of its kilns</Text>
             </HStack>
             <Box width="100%" height="760px"><Allocation id="allocationConflicts" fit={fit} inspector view={{ date: yardDay }}
-                events={{ bin: Schedule.events(bins, {
-                    name: "Bin", icon: "box",
-                    at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                    quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+                events={{ booking: Schedule.events(bookings, {
+                    name: "Booking", icon: "box",
+                    at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                    quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
                 }) }}
                 resources={{
                     bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
                     kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max, jobs: k => k.charges }),
                 }}
-                arrivals={Allocation.arrivals(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
+                requests={Allocation.requests(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
             </Box>
         </VStack>;
     }}</Reactive>),
 });
 
-/** The smallest board's bins again, read a day at a time through the slice, for the board over its mills' delivery schedule (#1551). */
-export const kilnScheduledBins = e3.record("kiln_scheduled_bins", DictType(StringType, MinimalBin), {
-    initial: yardMinimalBinRows,
+/** The smallest board's bookings again, read a day at a time through the slice, for the board over its mills' delivery schedule (#1551). */
+export const kilnScheduledBookings = e3.record("kiln_scheduled_bookings", DictType(StringType, MinimalBooking), {
+    initial: yardMinimalBookingRows,
     indexes: (index) => ({
-        kiln_scheduled_bins_by_time: index.interval({ from: "at", to: "at" }),
+        kiln_scheduled_bookings_by_time: index.interval({ from: "at", to: "at" }),
     }),
     mutations: (mutation) => ({
         patch: mutation.patch(),
     }),
 });
-/** Their fit: the smallest board's rules over these bins, read through their own index. */
+/** Their fit: the smallest board's rules over these bookings, read through their own index. */
 export const scheduledFit = e3.function("yard_scheduled_fit", {
-    inputs: [e3.index(kilnScheduledBins.indexes.kiln_scheduled_bins_by_time), kilnScheduledBins, kilns, arrivals],
-    drafts: [kilnScheduledBins],
+    inputs: [e3.index(kilnScheduledBookings.indexes.kiln_scheduled_bookings_by_time), kilnScheduledBookings, kilns, requests],
+    drafts: [kilnScheduledBookings],
     args: [Allocation.Types.FitRequest()],
     output: Allocation.Types.FitResult(),
-}, ($, binsByTime, bins, kilnRows, loadRows, request) => {
-    const roles = $.const(minimalBinRoles);
-    const day = $.let(new Map(), DayBins);
-    binsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bins.get(key)))); });
+}, ($, bookingsByTime, bookings, kilnRows, loadRows, request) => {
+    const roles = $.const(minimalBookingRoles);
+    const day = $.let(new Map(), DayBookings);
+    bookingsByTime.overlapping({ from: request.day, to: request.day.addDays(1n) }).each($, ($2, _carried, key) => { $2(day.insert(key, roles(bookings.get(key)))); });
     const answer = $.const(minimalAnswer);
     return answer(day, kilnRows, loadRows, request);
 });
-/** The mills' delivery schedule (#1551): each load's bay and hour, by load, read through an interval index over the hour — what the board's check reads beside its bins. */
+/** The mills' delivery schedule (#1551): each load's bay and hour, by load, read through an interval index over the hour — what the board's check reads beside its bookings. */
 export const yardDeliveries = e3.record("yard_deliveries", DictType(StringType, Delivery), {
     initial: yardDeliveryRows,
     indexes: (index) => ({
@@ -1183,92 +1183,92 @@ export const yardDeliveries = e3.record("yard_deliveries", DictType(StringType, 
 });
 
 export const allocationDeliveries = example({
-    description: "A board over its mills' delivery schedule (#1551): a second record of the yard's, bound as the slice's `reference` source — a paged read through an interval index over each delivery's hour, `range: \"from\"` — which nothing draws and the rail offers no field of. The board writes its day into it as into the bins' source, and the check, from Allocation.Types.CheckContext(MinimalBin, Delivery), is given that day's deliveries by load as `reference`: it flags a bin booked off its load's bay or hour, a bin whose load the day's schedule delivers none of, and a delivery the day books no bin of. Step to Wed 12 May and LD-2214, moved there, is the delivery to book.",
-    keywords: ["Allocation", "check", "reference", "Allocation.Types.CheckContext", "Allocation.Types.Issue", "delivery schedule", "two records", "Slice.bindRecords", "Data.bindPaged", "interval", "indexes", "Schedule.events", "Allocation.arrivals"], inputs: [],
+    description: "A board over its mills' delivery schedule (#1551): a second record of the yard's, bound as the slice's `reference` source — a paged read through an interval index over each delivery's hour, `range: \"from\"` — which nothing draws and the rail offers no field of. The board writes its day into it as into the bookings' source, and the check, from Allocation.Types.CheckContext(MinimalBooking, Delivery), is given that day's deliveries by load as `reference`: it flags a booking booked off its load's bay or hour, a booking whose load the day's schedule delivers none of, and a delivery the day has no booking of. Step to Wed 12 May and LD-2214, moved there, is the delivery to book.",
+    keywords: ["Allocation", "check", "reference", "Allocation.Types.CheckContext", "Allocation.Types.Issue", "delivery schedule", "two records", "Slice.bindRecords", "Data.bindPaged", "interval", "indexes", "Schedule.events", "Allocation.requests"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnScheduledBins));
-        const entries = $.let(Data.bindPaged(kilnScheduledBins));
-        const byTime = $.let(Data.bindPaged(kilnScheduledBins, { indexes: ["kiln_scheduled_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnScheduledBookings));
+        const entries = $.let(Data.bindPaged(kilnScheduledBookings));
+        const byTime = $.let(Data.bindPaged(kilnScheduledBookings, { indexes: ["kiln_scheduled_bookings_by_time"] }));
         // The mills' schedule, read a day at a time through its interval index: the check's reference, never the record whole.
         const schedule = $.let(Data.bindPaged(yardDeliveries, { indexes: ["yard_deliveries_by_time"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationDeliveries", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             reference: { source: schedule, range: "from" },
         }));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const yard = $.let(Data.bind(kilns));
         const bays = $.let(Data.bind(yardBays));
         const fit = $.let(Func.bind(scheduledFit));
-        // The yard's check over its bins and the day's deliveries: each flagged, never refused.
-        const check = $.const(East.function([Allocation.Types.CheckContext(MinimalBin, Delivery)], ArrayType(Allocation.Types.Issue), ($2, cx) => {
+        // The yard's check over its bookings and the day's deliveries: each flagged, never refused.
+        const check = $.const(East.function([Allocation.Types.CheckContext(MinimalBooking, Delivery)], ArrayType(Allocation.Types.Issue), ($2, cx) => {
             const issues = $2.let([], ArrayType(Allocation.Types.Issue));
             const booked = $2.let(new Set([]), SetType(StringType));
-            $2.for(cx.plan.bins, ($3, bin, id) => {
-                $3.match(bin.arrival, { some: ($4, code) => {
+            $2.for(cx.plan.bookings, ($3, booking, id) => {
+                $3.match(booking.request, { some: ($4, code) => {
                     $4(booked.tryInsert(code));
                     $4.if(cx.reference.has(code).not(), ($5) => {
                         $5(issues.pushLast({ kind: variant("custom", "No delivery on the day"), tone: variant("warning", null),
-                            title: East.str`${code} · bin ${id}`, detail: East.str`The mills' schedule delivers ${code} on another day`,
-                            bin: some(id), resource: none, flag: some("no delivery"), fix: none }));
+                            title: East.str`${code} · booking ${id}`, detail: East.str`The mills' schedule delivers ${code} on another day`,
+                            booking: some(id), resource: none, flag: some("no delivery"), fix: none }));
                     }).else(($5) => {
                         const delivery = $5.const(cx.reference.get(code));
-                        $5.if(East.notEqual(delivery.bay, bin.lane).or(() => East.less(bin.at, delivery.from)).or(() => East.greaterEqual(bin.at, delivery.to)), ($6) => {
+                        $5.if(East.notEqual(delivery.bay, booking.lane).or(() => East.less(booking.at, delivery.from)).or(() => East.greaterEqual(booking.at, delivery.to)), ($6) => {
                             $6(issues.pushLast({ kind: variant("custom", "Delivery moved"), tone: variant("warning", null),
-                                title: East.str`${code} · bin ${id}`,
-                                detail: East.str`Delivered to ${delivery.bay} at ${delivery.from.printFormatted("HH:mm")} now · booked ${bin.lane} ${bin.at.printFormatted("HH:mm")}`,
-                                bin: some(id), resource: none, flag: some("≠ delivery"), fix: none }));
+                                title: East.str`${code} · booking ${id}`,
+                                detail: East.str`Delivered to ${delivery.bay} at ${delivery.from.printFormatted("HH:mm")} now · booked ${booking.lane} ${booking.at.printFormatted("HH:mm")}`,
+                                booking: some(id), resource: none, flag: some("≠ delivery"), fix: none }));
                         });
                     });
                 } });
             });
-            // The day's deliveries no bin books: the reference holds the rows overlapping the day, so a delivery starting the day before is left to it.
+            // The day's deliveries with no booking: the reference holds the rows overlapping the day, so a delivery starting the day before is left to it.
             const next = $2.const(cx.day.addDays(1n));
             $2.for(cx.reference, ($3, delivery, code) => {
                 $3.if(booked.has(code).not().and(() => East.greaterEqual(delivery.from, cx.day)).and(() => East.less(delivery.from, next)), ($4) => {
                     $4(issues.pushLast({ kind: variant("custom", "Delivery not booked"), tone: variant("warning", null),
                         title: code, detail: East.str`Delivered to ${delivery.bay} at ${delivery.from.printFormatted("HH:mm")}`,
-                        bin: none, resource: none, flag: none, fix: none }));
+                        booking: none, resource: none, flag: none, fix: none }));
                 });
             });
             return issues;
         }));
         return <Box width="100%" height="760px"><Allocation id="allocationDeliveries" fit={fit} check={check} slice={{ slice }} inspector view={{ date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
             }) }}
             resources={{
                 bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: b => b.name, offset: b => b.offset }),
                 kilns: Schedule.resources(yard.read(), { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max, jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
+            requests={Allocation.requests(loads.read(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays) })} />
         </Box>;
     }}</Reactive>),
 });
 
 export const allocationNoSearchRecords = example({
-    description: "The kiln yard's Table with Search Records left out of its toolbar (#1885): `searchRecords={false}`, so the yard's bins are found through the rail alone — the bays' area or cover, the kilns' group, max or name, the loads' spec. The box is gone at every width, a phone's included, nothing of it is asked of e3, and every other item of the toolbar stands where it stands when the bins cannot be searched. Left out, `searchRecords` is on; an expression the app's data drives may say it.",
-    keywords: ["Allocation", "searchRecords", "Search Records", "key search", "search bins by key", "toolbar", "leave out", "hide", "Slice.bindRecords", "rail", "Table"], inputs: [],
+    description: "The kiln yard's Table with Search Records left out of its toolbar (#1885): `searchRecords={false}`, so the yard's bookings are found through the rail alone — the bays' area or cover, the kilns' group, max or name, the loads' spec. The box is gone at every width, a phone's included, nothing of it is asked of e3, and every other item of the toolbar stands where it stands when the bookings cannot be searched. Left out, `searchRecords` is on; an expression the app's data drives may say it.",
+    keywords: ["Allocation", "searchRecords", "Search Records", "key search", "search bookings by key", "toolbar", "leave out", "hide", "Slice.bindRecords", "rail", "Table"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
-        const bins = $.let(Record.bind(kilnBins));
-        const entries = $.let(Data.bindPaged(kilnBins));
-        const byTime = $.let(Data.bindPaged(kilnBins, { indexes: ["kiln_bins_by_time"] }));
+        const bookings = $.let(Record.bind(kilnBookings));
+        const entries = $.let(Data.bindPaged(kilnBookings));
+        const byTime = $.let(Data.bindPaged(kilnBookings, { indexes: ["kiln_bookings_by_time"] }));
         const days = $.let(Record.bind(yardDays));
         // Every bay, kiln and load is the calculation scope; the narrowing only chooses which show.
         const yard = $.let(Data.bind(kilns));
-        const loads = $.let(Data.bind(arrivals));
+        const loads = $.let(Data.bind(requests));
         const bays = $.let(Data.bind(yardBays));
         const bayIndex = $.let(Data.bindPaged(yardBays, { indexes: ["yard_bays_by_area", "yard_bays_by_cover"] }));
         const kilnIndex = $.let(Data.bindPaged(kilns, { indexes: ["kilns_by_group_max", "kilns_by_name"] }));
-        const loadIndex = $.let(Data.bindPaged(arrivals, { indexes: ["arrivals_by_spec"] }));
+        const loadIndex = $.let(Data.bindPaged(requests, { indexes: ["requests_by_spec"] }));
         const slice = $.let(Slice.bindRecords("ex.allocationNoSearchRecords", {
-            bin: { source: byTime, range: "at" },
+            booking: { source: byTime, range: "at" },
             bays: { source: bayIndex, icon: { prefix: "fas", name: "warehouse" },
                 fields: { area: { label: "Area", hints: ["North", "South"] }, cover: { label: "Cover", hints: ["Covered", "Open"] } } },
             kilns: { source: kilnIndex, icon: { prefix: "fas", name: "fire" },
                 fields: { group: { label: "Kiln group", hints: ["Hall A", "Hall B", "Compact", "Standard", "Large", "Bulk"] }, max: { label: "Max m³" }, name: { label: "Name" } } },
-            arrivals: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
+            requests: { source: loadIndex, icon: { prefix: "fas", name: "truck" }, fields: { spec: { label: "Spec", hints: ["MC08", "MC10", "MC12", "MC14", "MC16", "MC18", "MC20", "MC22"] } } },
         }, {
             presets: [
                 { id: "halls", name: "Halls", where: { kilns: { group: ["Hall A", "Hall B"] } } },
@@ -1279,13 +1279,13 @@ export const allocationNoSearchRecords = example({
         }));
         const fit = $.let(Func.bind(yardFit));
         return <Box width="100%" height="900px"><Allocation id="allocationNoSearchRecords" title="Kiln loading" fit={fit} slice={{ slice }} inspector
-            // No Search Records in the toolbar: the rail alone finds the yard's bins.
+            // No Search Records in the toolbar: the rail alone finds the yard's bookings.
             searchRecords={false}
-            library={[Allocation.library.arrivals(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
-            events={{ bin: Schedule.events(bins, {
-                name: "Bin", icon: "box", entries,
-                at: "at", resource: { field: "bay", of: "bays" }, arrival: "load",
-                quantity: { field: "m3", unit: "m³" }, parts: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            library={[Allocation.library.requests(), Allocation.library.resources()]} view={{ layout: "table", date: yardDay }}
+            events={{ booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", entries,
+                at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
                 fields: { specMeasured: Schedule.field.text({ label: "Spec measured" }), instruction: Schedule.field.text({ label: "Loading instruction" }) },
             }) }}
             resources={{
@@ -1294,7 +1294,7 @@ export const allocationNoSearchRecords = example({
                     meta: k => some(East.str`${k.group} · ${East.Float.roundHalf(k.max)} m³`), note: k => k.note,
                     min: k => k.min, max: k => k.max, hold: k => variant("days", k.days), jobs: k => k.charges }),
             }}
-            arrivals={Allocation.arrivals(loads.read(), {
+            requests={Allocation.requests(loads.read(), {
                 label: l => l.code, meta: l => some(East.str`${l.mill} · ${l.grade} · spec ${l.spec}`),
                 quantity: l => l.m3, hold: l => variant("days", l.dryingDays), kind: l => some(l.spec),
                 due: l => some(l.due), window: l => some({ from: l.from, to: l.to }),

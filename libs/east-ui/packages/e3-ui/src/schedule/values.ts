@@ -6,7 +6,7 @@
 /**
  * A new row's own fields, from the app's `values` (#1526): an East function
  * from what a builder has decided of a row it makes — the roles it writes — to
- * the rest of the row, as a template's values, an arrival's and the Sheet's
+ * the rest of the row, as a template's values, a request's and the Sheet's
  * `newRow` give them. The Roster's duties and targets, the Allocation's
  * reservations and a builder's periods take one, giving the fields no role
  * maps; the Schematic's links and nets take one too, giving every field but

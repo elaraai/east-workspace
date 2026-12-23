@@ -80,7 +80,7 @@ export interface ScheduleResourcesConfig<K extends EastType, R extends EastType>
     trainee?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<BooleanType>;
     /** The Roster's people: a person's usual shift, a key of its `shifts`, or none. */
     usual?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<OptionType<StringType>>;
-    /** The Allocation's lanes: how far past each slot's start a lane's bins are booked (`variant("minutes", 15)`). */
+    /** The Allocation's lanes: how far past each slot's start a lane's bookings are booked (`variant("minutes", 15)`). */
     offset?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<TimeStepType>;
     /** The Allocation's resources: a resource's minimum, in the quantity's unit. The Allocation requires it. */
     min?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<FloatType>;
@@ -123,7 +123,7 @@ export interface ScheduleResourceAccessors {
     readonly trainee: ScheduleResourceAccessor<BooleanType> | undefined;
     /** The Roster's people: a person's usual shift. */
     readonly usual: ScheduleResourceAccessor<OptionType<StringType>> | undefined;
-    /** The Allocation's lanes: how far past each slot's start a lane's bins are booked. */
+    /** The Allocation's lanes: how far past each slot's start a lane's bookings are booked. */
     readonly offset: ScheduleResourceAccessor<TimeStepType> | undefined;
     /** The Allocation's resources: a resource's minimum. */
     readonly min: ScheduleResourceAccessor<FloatType> | undefined;
@@ -307,7 +307,7 @@ export function scheduleResources(rows: unknown, input: unknown): ScheduleResour
         trainer: accessor("trainer", BooleanType, "a Boolean, whether a person trains others", config.trainer),
         trainee: accessor("trainee", BooleanType, "a Boolean, whether a person needs a trainer beside them", config.trainee),
         usual: accessor("usual", optString, "an Option of a String, a person's usual shift", config.usual),
-        offset: accessor("offset", TimeStepType, "a TimeStep, how far past each slot's start a lane's bins are booked", config.offset),
+        offset: accessor("offset", TimeStepType, "a TimeStep, how far past each slot's start a lane's bookings are booked", config.offset),
         min: accessor("min", FloatType, "a Float, a resource's minimum", config.min),
         max: accessor("max", FloatType, "a Float, a resource's maximum", config.max),
         note: accessor("note", optString, "an Option of a String, a line about a resource's next job", config.note),

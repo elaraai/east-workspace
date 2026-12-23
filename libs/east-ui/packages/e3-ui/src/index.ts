@@ -280,7 +280,7 @@ export {
 export {
     Schedule, type ScheduleNamespace,
     type ScheduleBacklog, type ScheduleEventKind, type ScheduleEventsBase, type ScheduleEventsConfig, type ScheduleInstantEventsConfig,
-    type ScheduleInstantTemplate, type ScheduleOverlapsLiteral, type ScheduleParts, type SchedulePatchInput, type SchedulePatchOf,
+    type ScheduleInstantTemplate, type ScheduleOverlapsLiteral, type ScheduleAllocations, type SchedulePatchInput, type SchedulePatchOf,
     type SchedulePeriods, type SchedulePeriodsConfig, type ScheduleQuantity, type ScheduleRecordHandle, type ScheduleResourceKind,
     type ScheduleResourcesConfig, type ScheduleTemplate, type ScheduleNewValues,
 } from './schedule/index.js';
@@ -370,11 +370,11 @@ export type {
 export type { RosterTargets, RosterTargetsConfig } from "./roster/targets.js";
 export type { RosterLibraryTab } from "./roster/library.js";
 
-// The Allocation (#1371): a day's arrivals booked into lane slots and
-// allocated to resources, over the app's own bins, lanes, resources, arrivals
+// The Allocation (#1371): a day's requests booked into lane slots and
+// allocated to resources, over the app's own bookings, lanes, resources, requests
 // and days, with the app's fit on e3.
 export {
     Allocation, type AllocationNamespace, type AllocationProps, type AllocationColumn, type AllocationContextConfig, type AllocationLibraryDeclaration,
     type AllocationNoun,
 } from "./allocation/index.js";
-export type { AllocationArrivals, AllocationArrivalsConfig } from "./allocation/adapters.js";
+export type { AllocationRequests, AllocationRequestsConfig } from "./allocation/adapters.js";

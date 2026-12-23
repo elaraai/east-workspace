@@ -64,7 +64,7 @@ export type OptimisePeriodType = typeof OptimisePeriodType;
  *
  * @param options - The constructor's options, if it was given any
  * @param where - The constructor, as its refusal names it (`Allocation.Types.FitRequest`)
- * @param rows - The rows it names, as the refusal says them (`bins`)
+ * @param rows - The rows it names, as the refusal says them (`bookings`)
  * @param example - The constructor's options as the refusal suggests them (`{ key: IntegerType }`)
  * @returns The key type
  * @throws {Error} When the options are no object of options — a type given in their place among them — or `key` is no
@@ -92,7 +92,7 @@ export function optionKeyType(options: unknown, where: string, rows: string, exa
  * `OptimiseRequest` and its `OptimiseResult` over its records, and refuses
  * another, naming both. Every `Func.bind` handle has this shape; nothing else
  * does that the check would take. The Allocation takes its fit as one too, its
- * types made over its bins' key type (east-workspace#1709).
+ * types made over its bookings' key type (east-workspace#1709).
  *
  * @property call - The function's call, which a run makes once
  * @property read - Its last result, which a run reads once the call lands
