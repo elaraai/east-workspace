@@ -353,8 +353,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         card: {
             position: "absolute", zIndex: 2, left: `calc(${HOURS} + 4px + var(--card-lane) * ${LANE})`, top: "calc(4px + var(--card-row) * 36px)",
             width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", ...cardFace,
-            // Its words 8px in, down to 4 on a phone's narrowest lanes, where a mark stands beside its resource.
-            paddingInline: `clamp(4px, calc(${LANE} - 78px), 8px)`,
+            // Its words 8px in, and 4 on a phone's lanes, narrower than 96px, where a mark or its source stands beside its resource.
+            paddingInline: `clamp(4px, calc(${LANE} - 88px), 8px)`,
         },
         // On a lane, its code whole, and its quantity after it whole or not there: short of room for both, the quantity wraps
         // under the line's 12px, a row's gap clear of it.
