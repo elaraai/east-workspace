@@ -3293,6 +3293,46 @@ static EastValue *pages_view_fence(Beast2Pages *p, size_t i)
     return key;
 }
 
+int east_beast2_pages_end_key(Beast2Pages *p, bool greatest, EastValue **key_out)
+{
+    if (key_out) *key_out = NULL;
+    if (!p || !key_out) {
+        east_builtin_error("beast2 v5: an end key needs a pager and somewhere to put the key");
+        return -1;
+    }
+    if (p->type->kind == EAST_TYPE_ARRAY) {
+        east_builtin_error("beast2 v5: an end key addresses Set and Dict roots");
+        return -1;
+    }
+    Beast2Pages *source = pages_view_source(p);
+    if (!source->index.self_contained) {
+        east_builtin_error("beast2 v5: blob has cross-segment aliasing — random access needs "
+                           "self-contained segments");
+        return -1;
+    }
+    if (!east_beast2_pages_prepare(p)) return -1;
+    if (p->index.count == 0) return 0;
+    /* Out of order, the first fence is not the least key, nor the last
+     * segment's last key the greatest. */
+    if (!pages_verify_fences(source)) return -1;
+    if (!greatest) {
+        *key_out = east_beast2_pages_fence(p, 0);
+        return *key_out ? 1 : -1;
+    }
+    size_t s = p->index.count - 1;
+    size_t i0 = 0;
+    size_t i1 = p->index.counts[s];
+    if (p->view) s = pages_view_cut(p, s, &i0, &i1);
+    EastValue *seg = pages_segment_kept(source, s);
+    if (!seg) return -1;
+    EastValue *key = source->type->kind == EAST_TYPE_DICT ? east_dict_key_at(seg, i1 - 1)
+                                                          : east_set_at(seg, i1 - 1);
+    east_value_retain(key); /* borrowed from the segment, which the cache may let go */
+    east_value_release(seg);
+    *key_out = key;
+    return 1;
+}
+
 /* A batched keyed read of a view: the keys the range holds are the source's
  * read, and every other key is missing. */
 static EastValue *pages_view_get_keys(Beast2Pages *p, EastValue *keys, EastValue **missing_out)

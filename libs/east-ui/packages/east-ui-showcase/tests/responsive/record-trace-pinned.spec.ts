@@ -37,34 +37,43 @@ interface UnderBand {
 
 /**
  * Scrolls a pane's body till each field of a row's Details in turn has its control 4px under the body's top — inside the
- * 36 of the head's band, which is pinned by then — and reads, at five points across the control on the band's middle
+ * 36 of the head's band, once it has pinned — and reads, at five points across the control on the band's middle
  * line, what the page draws topmost: the band's own parts, or what stands over it.
+ *
+ * @remarks
+ * The band goes off the top with what it heads, and pins once an observer has seen it go, a drawn frame or two after
+ * the scroll. Two animation frames were not those: under the page's held clock they are timers, which run with no frame
+ * drawn, and a busy runner's read found the first field scrolled and the band not yet pinned (23 Dec 2026).
  *
  * @param body - The pane's body, the row's Details drawn in it
  * @returns Each field, in the form's order
  */
-function underBand(body: Locator): Promise<UnderBand[]> {
-    return body.evaluate(async (el) => {
-        const band = el.querySelector<HTMLElement>("[data-pinned-band]")!;
-        // The two frames the page's observer speaks in.
-        const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-        const out: UnderBand[] = [];
-        for (const field of el.querySelectorAll<HTMLElement>("[data-inspector-fields] [data-field]")) {
-            const control = field.querySelector<HTMLElement>("[data-field-line]") ?? field;
-            el.scrollTop += control.getBoundingClientRect().top - (el.getBoundingClientRect().top + el.clientTop) - 4;
-            await frames();
+async function underBand(body: Locator): Promise<UnderBand[]> {
+    const out: UnderBand[] = [];
+    const names = await body.locator("[data-inspector-fields] [data-field]").evaluateAll((fields) => fields.map((field) => field.getAttribute("data-field")!));
+    for (const [at, name] of names.entries()) {
+        const field = body.locator("[data-inspector-fields] [data-field]").nth(at);
+        await field.evaluate((el) => {
+            const pane = el.closest<HTMLElement>('[role="tabpanel"]')!;
+            const control = el.querySelector<HTMLElement>("[data-field-line]") ?? el;
+            pane.scrollTop += control.getBoundingClientRect().top - (pane.getBoundingClientRect().top + pane.clientTop) - 4;
+        });
+        await expect(body.locator("[data-pinned-band]"), `the head pins over ${name}`).toHaveAttribute("data-pinned", "");
+        out.push(await field.evaluate((el, name) => {
+            const band = el.closest('[role="tabpanel"]')!.querySelector<HTMLElement>("[data-pinned-band]")!;
+            const control = el.querySelector<HTMLElement>("[data-field-line]") ?? el;
             const b = band.getBoundingClientRect(), c = control.getBoundingClientRect();
             const y = b.top + b.height / 2;
             const hits = [0.1, 0.3, 0.5, 0.7, 0.9].map((share) => document.elementFromPoint(c.left + c.width * share, y));
-            out.push({
-                field: field.getAttribute("data-field")!,
+            return {
+                field: name,
                 pinned: band.hasAttribute("data-pinned"),
                 under: c.top < b.bottom && c.bottom > b.top,
                 over: hits.filter((hit) => hit === null || !band.contains(hit)).map((hit) => hit === null ? "nothing" : hit.outerHTML.slice(0, 96)),
-            });
-        }
-        return out;
-    });
+            };
+        }, name));
+    }
+    return out;
 }
 
 /**
@@ -121,13 +130,22 @@ test("a machine's Details scrolled by the wheel, the keyboard still in their tit
     await page.mouse.wheel(0, 120);
     await expect.poll(() => body.evaluate((el) => el.scrollTop), { message: "the wheel scrolls the Details" }).toBeGreaterThan(60);
     const read = await body.evaluate(async (el) => {
-        const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        // A frame the browser has drawn, and told its observers of: the form hears its new width in one, and in no
+        // animation frame of a page whose clock is held (`settle.ts`).
+        const drawn = () => new Promise<void>((resolve) => {
+            const observer = new IntersectionObserver(() => {
+                observer.disconnect();
+                resolve();
+            });
+            observer.observe(document.documentElement);
+        });
         const form = el.querySelector<HTMLElement>("[data-field-form]")!;
         const title = el.querySelector<HTMLElement>('[data-inspector-fields] [data-field="name"]')!;
         const before = { top: el.scrollTop, width: form.getBoundingClientRect().width, inTitle: title.contains(document.activeElement) };
         // The form at a new width, as a scrollbar's coming or the pane dragged makes it.
         el.style.paddingRight = "6px";
-        await frames();
+        await drawn();
+        await drawn();
         return { before, after: { top: el.scrollTop, width: form.getBoundingClientRect().width, inTitle: title.contains(document.activeElement) } };
     });
     expect(read.before.inTitle, "the keyboard is in the title's field").toBe(true);

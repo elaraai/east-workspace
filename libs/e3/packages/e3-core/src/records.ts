@@ -57,7 +57,7 @@ import {
   applyCompositeSummaryMergedDelta,
   type CompositeDeltaResult, type DeltaEntry,
 } from './record-apply.js';
-import { appliedDelta, appliedEntries, type WrittenOf } from './record-launch.js';
+import { appliedDelta, appliedEntries, executeLaunch, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest } from './record-composite.js';
 import { buildRecordIndexes, owedIndexes, reconciledIndexes } from './record-indexes.js';
@@ -78,7 +78,7 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
-import type { MutationResult, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
+import type { MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
  *  caller cannot mint a {@link RecordCommit} exceeding {@link MAX_COMMIT_BYTES}. */
@@ -1028,15 +1028,7 @@ async function runMutation<T extends MutationTargets>(
   targets: T,
   run: RunContext,
 ): Promise<{ delta: string; written: WrittenOf<T> } | UnitFailure> {
-  const { execution, apply } = await withinLimit(run, async (options): Promise<MutationResult> => {
-    if (runner.executeMutation !== undefined) {
-      return runner.executeMutation(storage, { taskHash, inputHashes: inputs, targets }, options);
-    }
-    return {
-      execution: await runner.execute(storage, taskHash, inputs, options),
-      apply: { kind: 'left', why: 'the program ran where no launch applies what it emits' },
-    };
-  });
+  const { execution, apply } = await withinLimit(run, (options) => executeLaunch(storage, runner, { taskHash, inputHashes: inputs, targets }, options));
   const ran = await unitAnswer(storage, repo, taskHash, inputs, execution, run);
   if ('failure' in ran) return ran;
   return { delta: ran.output, written: await appliedDelta(storage, repo, targets, ran.output, apply) };

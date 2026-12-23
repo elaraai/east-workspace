@@ -84,4 +84,7 @@ it('admits of a mutation\'s launch its program\'s objects and, whole, the collec
     },
     allowed: new Set(['own']),
   }, [primary, index, merged]);
+
+  // A launch of one collection reads it alone
+  await admits({ kind: 'collection', target: 'by_press', base: index.hash, summary: false }, [index]);
 });

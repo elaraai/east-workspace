@@ -16,9 +16,9 @@ import { decodeTaskObject, type PartitionProgress, type TaskObject } from '@elar
 import { DatasetSegments } from '../dataset-open.js';
 import { storeCollection, type CollectionSource } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import { piecesWeight, previousPeak } from './engine.js';
+import { piecesWeight, planTaskPieces, previousPeak } from './engine.js';
 import type { ExpectedPeakWatch, SplitUnit, TaskResult, TaskRunner } from './interfaces.js';
-import { pieceSizes, planPieces, type PiecePlan } from './pieces.js';
+import type { PiecePlan } from './pieces.js';
 
 /** How many units a `first` call keeps running at once when its host names
  *  no width. */
@@ -69,7 +69,7 @@ export interface FirstPiecesOptions {
  * elements.
  *
  * @remarks
- * The pieces are the ones the engine plans ({@link planPieces}), each run
+ * The pieces are the ones the engine plans ({@link planTaskPieces}), each run
  * through `runner.executeUnit` as the engine runs it, so a piece is served
  * from the execution cache when it ran before, and an `array` call of the same
  * program is served the pieces this one ran. Once a piece finishes, its
@@ -128,7 +128,7 @@ export async function runFirstPieces(
   const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
   let planned: PiecePlan;
   try {
-    planned = await planPieces(storage, repo, task.inputs, inputs, pieceSizes, { signal });
+    planned = await planTaskPieces(storage, repo, task, inputs, { signal });
   } catch (err) {
     if (signal.aborted) return ended('cancelled: the run was stopped', true);
     return ended(`Failed to plan the task's pieces: ${err instanceof Error ? err.message : String(err)}`);

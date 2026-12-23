@@ -3,7 +3,8 @@
 # Licensed under the Business Source License 1.1. See LICENSE.md for details.
 #
 """A key range of a Dict or a Set (#1616): ``range(from_=…, to=…)`` and
-``prefix(fields)`` on the python surface.
+``prefix(fields)`` on the python surface, and its two ends, ``min_key()`` and
+``max_key()``.
 
 The compliance corpus holds what a range gives, on every runtime
 (``Key_ranges.json``, replayed through this surface by
@@ -163,7 +164,44 @@ def test_a_bound_that_is_no_leading_part_is_refused_on_values():
         names.prefix("a")
 
 
+def test_the_first_and_the_last_key_on_values():
+    d, s = sheets(), sheet_set()
+    first, last = {"press": "P1", "job": 1}, {"press": "P3", "job": 6}
+    assert d.min_key() == some(first) and d.max_key() == some(last)
+    assert s.min_key() == some(first) and s.max_key() == some(last)
+    # of a range, and of what a change leaves
+    assert d.prefix({"press": "P2"}).max_key() == some({"press": "P2", "job": 5})
+    assert s.range(from_={"press": "P2"}).min_key() == some({"press": "P2", "job": 3})
+    d.delete(last)
+    assert d.max_key() == some({"press": "P2", "job": 5})
+    # none of a collection that holds nothing
+    nothing = d.range(from_={"press": "P9"})
+    assert nothing.min_key() == none and nothing.max_key() == none
+    assert EastSet(StringType).min_key() == none and EastSet(StringType).max_key() == none
+
+
 # ── in a function ────────────────────────────────────────────────────────────
+
+
+def test_the_first_and_the_last_key_in_a_function():
+    ends = East.function(
+        [Sheets, SetType(StringType)], StructType([("first", OptionType(Key)), ("last", OptionType(StringType))]),
+        lambda b, d, names: {"first": d.prefix({"press": "P2"}).min_key(), "last": names.max_key()})
+    names = EastSet(StringType)
+    assert East.compile(ends)(sheets(), names) == {"first": some({"press": "P2", "job": 3}), "last": none}
+    names.add("bee")
+    names.add("ant")
+    assert East.compile(ends)(sheets(), names)["last"] == some("bee")
+    # each is one builtin, at the key's own type, and prints as the surface writes it
+    for fn, builtin, tps, source in (
+        (East.function([Sheets], OptionType(Key), lambda b, d: d.min_key()), "DictMinKey", [Key, IntegerType], "d.min_key()"),
+        (East.function([Sheets], OptionType(Key), lambda b, d: d.max_key()), "DictMaxKey", [Key, IntegerType], "d.max_key()"),
+        (East.function([SetType(Key)], OptionType(Key), lambda b, s: s.min_key()), "SetMinKey", [Key], "s.min_key()"),
+        (East.function([SetType(Key)], OptionType(Key), lambda b, s: s.max_key()), "SetMaxKey", [Key], "s.max_key()"),
+    ):
+        assert _range_node(fn)[:2] == (builtin, tps)
+        assert source in to_python_source(fn)
+        assert diff_ir(fn._east_ir, _rebuilt(fn)._east_ir) is None
 
 
 def test_a_range_and_a_prefix_in_a_function():

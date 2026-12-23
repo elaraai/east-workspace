@@ -27,8 +27,10 @@ body receives, python's ``$``) and the builtin table's
   Struct/Variant/NewArray/NewDict as the python literal — printed by
   ``literal_for(T)``, a factory over the type (as ``compare_for`` is) under
   which a construction nested anywhere prints bare (a dict literal only
-  when python can hash its keys, i.e. they are literals; a set keeps
-  ``East.new_set`` — a python set literal loses the element order), an
+  when python can hash its keys, i.e. they are literals, and holds every
+  one of them: python folds ``-0.0`` and ``0.0``, which East keeps apart; a
+  set keeps ``East.new_set`` — a python set literal loses the element
+  order), an
   Option case as ``some(v)`` / ``none`` — bare wherever the surface types
   the position (a binding, ``x = b.let({1: 'a'}, T)``; an assignment or a
   ``b.return_``; a declared return) or the literal types itself (a method's
@@ -261,6 +263,14 @@ def _pyliteral(value: Any) -> str:
             parts.append(us)
         return f"datetime({', '.join(str(p) for p in parts)}, tzinfo=timezone.utc)"
     raise Unprintable(f"literal of python type {type(value).__name__}")
+
+
+def _folds_keys(keys: list[Any]) -> bool:
+    """Whether a python dict literal of these literal keys would hold fewer
+    entries than the IR does: python keeps one of two keys it finds equal, as
+    it finds ``-0.0`` and ``0.0``, which East keeps apart (the TypeScript
+    printer's ``foldsKey``)."""
+    return len({key.value["value"].value for key in keys}) < len(keys)
 
 
 class _Scope:
@@ -1010,8 +1020,9 @@ class _Printer:
         widening, a function) — the caller prints that as an expression. A
         Set position always yields ``None`` (a python set literal iterates in
         hash order and would lose the element order the IR carries), as does
-        a Dict keyed by expressions (python cannot hash them):
-        ``East.new_set`` / ``East.new_dict`` spell those."""
+        a Dict keyed by expressions (python cannot hash them) or by two keys
+        python folds into one: ``East.new_set`` / ``East.new_dict`` spell
+        those."""
         key = type_key(t)
         hit = self.literals.get(key)
         if hit is None:
@@ -1051,7 +1062,8 @@ class _Printer:
                 if node.type != "NewDict":
                     return None
                 entries = list(node.value["values"])
-                if not all(e["key"].type == "Value" for e in entries):
+                keys = [e["key"] for e in entries]
+                if not all(k.type == "Value" for k in keys) or _folds_keys(keys):
                     return None
                 items: list[Doc] = [
                     [key_print(e["key"], scope, pre, depth + 1), ": ", value(e["value"], scope, pre, depth + 1)]

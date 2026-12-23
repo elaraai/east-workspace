@@ -621,6 +621,9 @@ cdef extern from "east/serialization.h":
     EastValue *east_beast2_pages_range_rows(Beast2Pages *p, EastValue *from_,
                                             EastType *from_type, bint from_past,
                                             EastValue *to, EastType *to_type, bint to_past)
+    # The least key of a Set or Dict root, or the greatest: 1 with the key,
+    # the caller's, 0 for none, -1 for an error posted.
+    int east_beast2_pages_end_key(Beast2Pages *p, bint greatest, EastValue **key_out)
 
     # Segment manifests: a collection held as standalone segment blobs and a
     # manifest naming them, a manifest directory being the manifest's file

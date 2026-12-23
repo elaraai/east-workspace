@@ -1040,6 +1040,44 @@ async function writeTarget(
 }
 
 /**
+ * Applies one collection's operations to it in this process, given as the Dict
+ * a patch job takes them as: what a program that emits a collection's
+ * operations left, where its launch did not apply them.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param to - The collection, as a refusal names it, the manifest it holds,
+ *   and whether it is a summary's, whose operations are what each adds to a
+ *   total
+ * @param operations - The operations' object
+ * @returns The collection's new manifest
+ * @throws {DeltaConflictError} When an operation disagrees with the row it
+ *   lands on.
+ * @throws {SummaryIntegrityError} When a change leaves a total the summary
+ *   cannot hold.
+ * @internal
+ */
+export async function applyOperations(
+  storage: StorageBackend,
+  repo: string,
+  to: { readonly target: string; readonly base: string; readonly summary: boolean },
+  operations: string,
+): Promise<string> {
+  const { target, summary } = to;
+  const ops = await DatasetSegments.open(storage, repo, operations);
+  if (ops.segmentCount === 0) return to.base;
+  const segments = await DatasetSegments.open(storage, repo, to.base);
+  /** The operations, as a delta's entries. */
+  async function* entries(): AsyncGenerator<DeltaEntry> {
+    const decode = decodeBeast2For(ops.typeValue);
+    for await (const bytes of readInOrder(ops.segmentCount, DELTA_SEGMENTS_AHEAD, (i) => ops.segment(i))) {
+      for (const [key, op] of decode(bytes) as SortedMap<unknown, unknown>) yield { target, key, op: summary ? variant('add', op) : op };
+    }
+  }
+  return applyTarget(storage, repo, target, segments, new DeltaCursor(entries())).written;
+}
+
+/**
  * What an op of a summary's arm adds to the total under its key.
  *
  * @param target - The summary's name, for the refusal

@@ -26,9 +26,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DictType, IntegerType, StringType, StructType, none, variant, type SortedMap } from '@elaraai/east';
+import { DictType, IntegerType, StringType, StructType, diffFor, none, variant, type SortedMap, type ValueTypeOf } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import type { RecordLoadJob } from '@elaraai/e3-types';
+import { mutationDeltaType, patchOpsType, type RecordLoadJob } from '@elaraai/e3-types';
 import { DatasetRefConflictError, RecordLoadCorruptError } from '../errors.js';
 import type { TaskResult } from '../execution/interfaces.js';
 import { MockTaskRunner } from '../execution/MockTaskRunner.js';
@@ -39,7 +39,7 @@ import type { DatasetRefStore, StorageBackend } from '../storage/interfaces.js';
 import { loadIsTerminal } from '../storage/record-load-transitions.js';
 import { storeCollection } from '../store-collection.js';
 import { InProcessRecordLoadDispatch } from '../transfer/in-process-loads.js';
-import { workspaceGetDataset } from '../trees.js';
+import { datasetRead, workspaceGetDataset } from '../trees.js';
 import { uuidv7 } from '../uuid.js';
 import { workspaceDeploy } from '../workspace-files.js';
 import { workspaceCreate } from '../workspaces.js';
@@ -67,21 +67,45 @@ const orders = e3.recordComposite('orders', Row, {
 /** How far ahead of the first worker's the second's clock is: past its lease. */
 const LEASE_PASSED_MS = 120_000;
 
-/** Runs the record's load without a runner: each delivery's quantity, added to
- *  what the source holds. */
+/** What the load emits: the changes it makes of the record. */
+const Changes = mutationDeltaType([{ name: 'primary', keyType: orders.type.key, collectionType: orders.type }], { externalRefusal: true });
+/** What the source's rows take of them. */
+const Operations = DictType(orders.type.key, patchOpsType(orders.type));
+const changed = diffFor(Row);
+
+/** Runs a load's programs without a runner: the source's own, which adds each
+ *  delivery's quantity to what the source holds and emits the change, and that
+ *  change's route to the source's rows, whose operations e3 then applies. */
 class Adding extends MockTaskRunner {
   /** The deliveries it was given, in order. */
   readonly given: string[] = [];
-  /** The quantity each object this made, or each delivery, holds. */
-  readonly quantities = new Map<string, bigint>();
+  /** The operations of each change it emitted, by the change. */
+  private readonly routes = new Map<string, string>();
 
-  override async execute(storage: StorageBackend, _taskHash: string, [delivery, held]: string[]): Promise<TaskResult> {
-    this.given.push(delivery!);
-    const qty = (this.quantities.get(held!) ?? 0n) + this.quantities.get(delivery!)!;
-    const outputHash = await storeCollection(storage, this.repo, orders.type, [{ elements: [[variant('erp', 'a'), { qty }]] }]);
-    this.quantities.set(outputHash, qty);
+  override async execute(storage: StorageBackend, _taskHash: string, [first, held]: string[]): Promise<TaskResult> {
+    const operations = this.routes.get(first!);
+    if (operations !== undefined) return { state: 'success', cached: false, outputHash: operations, executionId: uuidv7() };
+
+    this.given.push(first!);
+    const [more, was] = await Promise.all([first!, held!].map((hash) => this.quantityOf(storage, hash)));
+    const qty = (was ?? 0n) + more!;
+    const key = variant('erp', 'a');
+    const op = was === undefined ? variant('insert', { qty }) : variant('update', changed({ qty: was }, { qty }));
+    const changes = qty === was ? [] : [op];
+    const [delta, routed] = await Promise.all([
+      storeCollection(storage, this.repo, Changes, [{ elements: changes.map((change) => [variant('primary', key), variant('primary', change)]) }]),
+      storeCollection(storage, this.repo, Operations, [{ elements: changes.map((change) => [key, change]) }]),
+    ]);
+    this.routes.set(delta, routed);
     await this.building?.();
-    return { state: 'success', cached: false, outputHash, executionId: uuidv7() };
+    return { state: 'success', cached: false, outputHash: delta, executionId: uuidv7() };
+  }
+
+  /** The quantity a delivery or the source's rows hold, or none where they hold no row. */
+  private async quantityOf(storage: StorageBackend, hash: string): Promise<bigint | undefined> {
+    const { value } = await datasetRead(storage, this.repo, hash);
+    const [row] = (value as SortedMap<unknown, ValueTypeOf<typeof Row>>).values();
+    return row?.qty;
   }
 
   /** What a case does while a load builds, before it reads the ref to commit. */
@@ -103,11 +127,7 @@ async function lab(t: TestContext, setup: BackendSetup) {
   const runner = new Adding(repo);
   let count = 0;
 
-  const deliver = async (qty: bigint): Promise<string> => {
-    const hash = await storeCollection(storage, repo, Rows, [{ elements: [['a', { qty }]] }]);
-    runner.quantities.set(hash, qty);
-    return hash;
-  };
+  const deliver = (qty: bigint): Promise<string> => storeCollection(storage, repo, Rows, [{ elements: [['a', { qty }]] }]);
   return {
     storage, repo, runner, deliver,
     async workspace(): Promise<string> {

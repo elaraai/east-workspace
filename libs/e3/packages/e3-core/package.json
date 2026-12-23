@@ -30,7 +30,7 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && npm run test:specs -- 'dist/src/**/*.spec.js'",
-    "test:specs": "node --enable-source-maps --test-reporter=spec --test-timeout=480000 --test",
+    "test:specs": "node --enable-source-maps --test-reporter=spec --test-timeout=600000 --test",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },

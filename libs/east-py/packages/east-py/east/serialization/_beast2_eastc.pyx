@@ -1274,6 +1274,28 @@ cdef class _Beast2PagesCore:
         finally:
             _eastc.east_value_release(c_val)
 
+    def end_key(self, bint greatest):
+        """The least key of a Set or Dict root, or the greatest, as
+        ``(found, key)`` — ``(False, None)`` for a collection that holds
+        nothing. The least is the first segment's fence; the greatest is read
+        from the last segment, through the cache, and no other is decoded.
+        Read as the wire holds it, so it is the same under a projection.
+        Raises RuntimeError with east-c's message where a keyed read
+        refuses."""
+        cdef _eastc.EastType* kt = self._type.data.element
+        if self._type.kind == _eastc.EAST_TYPE_DICT:
+            kt = self._type.data.dict.key
+        cdef _eastc.EastValue* c_key = NULL
+        cdef int rc = _eastc.east_beast2_pages_end_key(self._p, greatest, &c_key)
+        if rc < 0:
+            _consume_eastc_error("east-c beast2 v5 end key failed")
+        if rc == 0:
+            return (False, None)
+        try:
+            return (True, c_value_to_py(c_key, kt))
+        finally:
+            _eastc.east_value_release(c_key)
+
     def stats(self):
         """What the pager's reads have cost so far, as ``(segments_decoded,
         fences_probed)`` — every segment decode, cached or fresh. For tests:

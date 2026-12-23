@@ -84,8 +84,12 @@ clears. So shared code that roots an object it did not write — an import
 skipping one the store holds, an adoption the memo answers, a restored
 record's state, a split call's object argument — touches it first, with
 everything it names (`touchReachable`): a level of the graph at a time, a batch
-of objects per `touch`, which a store may settle as one request. A store whose
-delete moves an object aside for a moment, as the local one's does, may answer
+of objects per `touch`, which a store may settle as one request, or pay for each
+object of. So a caller that replaces what a ref names with much the same, by a
+write refused once the ref has moved, touches only what it adds: it names what
+the ref holds (`held`), which the ref keeps until that write and the caller's
+own roots keep from it, as a load of a few rows into a large record does. A
+store whose delete moves an object aside for a moment, as the local one's does, may answer
 a read right after a touch that found the object with nothing, so what shared
 code reads right after its touch it reads once more before it takes the object
 for gone (`readTouched`). What an
@@ -201,7 +205,13 @@ a runner whose units hold their files in memory, as e3-web's `WebTaskRunner`
 does. The local runner does the same over files, spawning each unit
 (`execution/mutation-launch.ts`), and a backend whose container runs
 `LocalTaskRunner` has it there. A launch that cannot apply a delta says `left`
-and why, and never half applies one. A launch on another host must be let read
+and why, and never half applies one. A composite record's load made by its
+changes is applied by the same method, a launch for each collection it changes
+(`patchSource`): what the launch is given then is one collection
+(`LaunchTargets`' `collection`), and its program's output is that collection's
+operations, not a delta to route. So a backend that carries a launch to another
+host carries that kind too, with its answer (`LaunchWritten`), and shares
+`launchMutation` and `applyInMemory` for it as they are. A launch on another host must be let read
 the collections the delta may change, whole, beside its program's closure,
 since which segments its changes land in is known only once the program has
 run: e3-rack's `mutationClosure` says which those are, and its runner event's

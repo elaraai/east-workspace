@@ -30,7 +30,12 @@
  *      at the read that needs them — its size never answers zero;
  *   8. a body that narrows a range in a loop, a hundred thousand times, and
  *      reads it after — or never does — on a 1 MiB stack, where placing or
- *      letting go of the ranges by a recursion would not fit.
+ *      letting go of the ranges by a recursion would not fit;
+ *   9. the ends — an input's least key is its first fence, which reads no
+ *      segment, and its greatest the last of its last segment, the one it
+ *      reads; a range's are its own rows', read as placing it is; an input
+ *      since changed answers for what it holds now; and a blob whose fences do
+ *      not ascend is refused in a keyed read's words, never answered.
  *
  * Run under ASan/LSan too (scripts/run_leak_check.sh).
  */
@@ -983,6 +988,175 @@ static void *narrow_in_a_loop(void *arg)
     return NULL;
 }
 
+/* ---- 9: the ends ------------------------------------------------------------- */
+
+/* `<of>.minKey()` or `<of>.maxKey()` of a Dict or a Set. */
+static IRNode *end_key(bool greatest, IRNode *of)
+{
+    EastType *tp[] = {t_int, t_int};
+    IRNode *args[] = {of};
+    return of->type->kind == EAST_TYPE_DICT
+               ? builtin(t_bound, greatest ? "DictMaxKey" : "DictMinKey", tp, 2, args, 1)
+               : builtin(t_bound, greatest ? "SetMaxKey" : "SetMinKey", tp, 1, args, 1);
+}
+
+/* The result is `some(want)`, or `none` for a negative `want`; it is then released. */
+static void expect_end(EvalResult r, int64_t want, const char *what)
+{
+    bool ok = r.status == EVAL_OK && r.value && r.value->kind == EAST_VAL_VARIANT &&
+              strcmp(east_variant_case_name(r.value), want >= 0 ? "some" : "none") == 0 &&
+              (want < 0 || (r.value->data.variant.value->kind == EAST_VAL_INTEGER &&
+                            r.value->data.variant.value->data.integer == want));
+    if (!ok) {
+        printf("FAIL: %s: %s, expected %lld\n", what,
+               r.error_message ? r.error_message : "another answer", (long long)want);
+        failures++;
+    }
+    done(&r);
+}
+
+/* The input's own node, and a range of it, of a Dict or of a Set. */
+static IRNode *range_of(EastType *type, int64_t from, int64_t to)
+{
+    if (type->kind == EAST_TYPE_DICT) return range(d(), from, to);
+    EastType *tp[] = {t_int, t_int, t_int};
+    IRNode *args[] = {var(type, "d"), bound(from), bound(to)};
+    return builtin(type, "SetRange", tp, 3, args, 3);
+}
+
+/* Fences that do not ascend: refused in the words a keyed read is. */
+static void test_ends_refused(ByteBuffer *blob, EastType *type)
+{
+    ByteBuffer *swapped = swap_first_two_segments(blob);
+    EastValue *source = swapped ? open_lazy(swapped, type, true) : NULL;
+    check(source != NULL, "a blob whose first two segments are in each other's place opens lazily");
+    if (!source) {
+        free(east_builtin_get_error());
+        if (swapped) byte_buffer_free(swapped);
+        return;
+    }
+    bool is_dict = type->kind == EAST_TYPE_DICT;
+    EastType *tp[] = {t_int, t_int};
+    IRNode *has_args[] = {var(type, "d"), integer(33)};
+    IRNode *has = builtin(t_bool, is_dict ? "DictHas" : "SetHas", tp, is_dict ? 2 : 1, has_args, 2);
+    EvalResult keyed_read = run(has, type, t_bool, source);
+    char *words = strdup(keyed_read.error_message ? keyed_read.error_message : "no error");
+    done(&keyed_read);
+    east_value_release(source);
+    for (int greatest = 0; greatest < 2; greatest++) {
+        /* A fresh open each time, so neither read finds the other's refusal. */
+        source = open_lazy(swapped, type, true);
+        expect_error(run(end_key(greatest != 0, var(type, "d")), type, t_bound, source), words,
+                     greatest ? "its greatest key is refused in a keyed read's words"
+                              : "its least key is refused in a keyed read's words");
+        expect_error(run(end_key(greatest != 0, range_of(type, 30, 60)), type, t_bound, source),
+                     words, "and so is a range's");
+        east_value_release(source);
+    }
+    free(words);
+    byte_buffer_free(swapped);
+}
+
+static void test_ends_of(ByteBuffer *blob, EastType *type)
+{
+    const int64_t last = 3 * (ROWS - 1);
+    bool is_dict = type->kind == EAST_TYPE_DICT;
+
+    /* An input's: the first fence, then one segment, held from then. */
+    EastValue *source = open_lazy(blob, type, true);
+    expect_end(run(end_key(false, var(type, "d")), type, t_bound, source), 0,
+               "an input's least key");
+    check_count(decoded(source), 0, "segments decoded for an input's least key");
+    expect_end(run(end_key(true, var(type, "d")), type, t_bound, source), last,
+               "an input's greatest key");
+    check_count(decoded(source), 1, "segments decoded for an input's greatest key: its last");
+    expect_end(run(end_key(true, var(type, "d")), type, t_bound, source), last,
+               "the greatest key, asked again");
+    check_count(decoded(source), 1, "segments decoded in all: the cache still holds the last");
+    check(lazy(source), "an input's ends leave it lazy");
+    east_value_release(source);
+
+    /* A range's, its bounds inside segments: the two its ends are placed by. */
+    source = open_lazy(blob, type, true);
+    expect_end(run(end_key(false, range_of(type, 31, 107)), type, t_bound, source), 33,
+               "the least key of a range that starts between two keys");
+    expect_end(run(end_key(true, range_of(type, 31, 107)), type, t_bound, source), 105,
+               "the greatest key of a range that ends between two keys");
+    check_count(decoded(source), 2, "segments decoded for a range's ends: the two that place it");
+    /* Inside one segment, which is held by now. */
+    expect_end(run(end_key(false, range_of(type, 30, 39)), type, t_bound, source), 30,
+               "the least key of a range inside one segment");
+    expect_end(run(end_key(true, range_of(type, 30, 39)), type, t_bound, source), 36,
+               "the greatest key of a range inside one segment");
+    check_count(decoded(source), 2, "segments decoded in all: that segment was held");
+    /* Holding nothing: between two keys, and past the last. */
+    for (int greatest = 0; greatest < 2; greatest++) {
+        expect_end(run(end_key(greatest != 0, range_of(type, 31, 32)), type, t_bound, source), -1,
+                   "a range between two keys has no ends");
+        expect_end(run(end_key(greatest != 0, range_of(type, last + 1, -1)), type, t_bound, source),
+                   -1, "a range past the last key has no ends");
+    }
+    check(lazy(source), "a range's ends leave its input lazy");
+    east_value_release(source);
+
+    /* A range of whole segments, its bounds fences. */
+    source = open_lazy(blob, type, true);
+    expect_end(run(end_key(false, range_of(type, 24, 72)), type, t_bound, source), 24,
+               "the least key of a range of whole segments");
+    check_count(decoded(source), 0, "segments decoded for it");
+    expect_end(run(end_key(true, range_of(type, 24, 72)), type, t_bound, source), 69,
+               "the greatest key of a range of whole segments");
+    check_count(decoded(source), 1, "segments decoded for it: the range's last");
+    east_value_release(source);
+
+    /* An input opened plain and changed: what it holds now. */
+    source = open_lazy(blob, type, false);
+    EastType *tp[] = {t_int, t_int};
+    size_t ntp = is_dict ? 2 : 1;
+    const char *drop = is_dict ? "DictDelete" : "SetDelete";
+    IRNode *drop_first[] = {var(type, "d"), integer(0)};
+    IRNode *drop_last[] = {var(type, "d"), integer(last)};
+    IRNode *changed[] = {builtin(t_null, drop, tp, ntp, drop_first, 2),
+                         builtin(t_null, drop, tp, ntp, drop_last, 2),
+                         end_key(false, var(type, "d"))};
+    expect_end(run(block(t_bound, changed, 3), type, t_bound, source), 3,
+               "the least key once the first is deleted");
+    expect_end(run(end_key(true, var(type, "d")), type, t_bound, source), last - 3,
+               "the greatest key once the last is deleted");
+    check(!lazy(source), "the input was changed");
+    east_value_release(source);
+
+    test_ends_refused(blob, type);
+}
+
+static void test_ends(ByteBuffer *blob)
+{
+    test_ends_of(blob, t_dict);
+    EastValue *set = int_set();
+    ByteBuffer *set_blob = encode_in_segments(set, t_set, PER_SEGMENT);
+    check(set_blob != NULL, "the Set fixture encodes");
+    if (set_blob) {
+        test_ends_of(set_blob, t_set);
+        byte_buffer_free(set_blob);
+    }
+    east_value_release(set);
+
+    /* An input that holds nothing. */
+    EastValue *nothing = east_dict_new(t_int, t_int);
+    ByteBuffer *empty = encode_in_segments(nothing, t_dict, PER_SEGMENT);
+    EastValue *source = empty ? open_lazy(empty, t_dict, true) : NULL;
+    check(source != NULL, "an input that holds nothing opens lazily");
+    if (source) {
+        expect_end(run(end_key(false, d()), t_dict, t_bound, source), -1,
+                   "an input that holds nothing has no least key");
+        expect_end(run(end_key(true, d()), t_dict, t_bound, source), -1,
+                   "an input that holds nothing has no greatest key");
+        east_value_release(source);
+    }
+    if (empty) byte_buffer_free(empty);
+    east_value_release(nothing);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -1009,6 +1183,7 @@ int main(void)
     test_refusals();
     if (blob) {
         on_small_stack(narrow_in_a_loop, blob);
+        test_ends(blob);
         byte_buffer_free(blob);
     }
     east_value_release(whole);
@@ -1021,9 +1196,11 @@ int main(void)
     east_gc_collect_full();
 
     if (failures == 0) {
-        printf("GATE PASS: a body reads a range of a lazily opened collection at the cost of the "
-               "range — its size by its two ends, a keyed read by the bounds, a loop by its "
-               "segments each once — and every other read by its own rows alone (issue #1616)\n");
+        printf(
+            "GATE PASS: a body reads a range of a lazily opened collection at the cost of the "
+            "range — its size by its two ends, a keyed read by the bounds, a loop by its "
+            "segments each once, its first and last keys by the segments they are in — and every "
+            "other read by its own rows alone (issue #1616)\n");
         return 0;
     }
     printf("GATE FAIL: %d check(s) failed\n", failures);

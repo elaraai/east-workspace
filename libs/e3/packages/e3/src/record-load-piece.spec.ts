@@ -181,14 +181,14 @@ describe('a partitioned source.load held to its piece', () => {
 
   it('reaches every key of a group it is given a row of, whole and in pieces', () => {
     const keys = KEYS[1]!;
-    const { program } = loadOf(keys);
+    const { program, compositeKey } = loadOf(keys);
     // The last site's other row, past every row given, and the first's, before them.
     const delivery = new SortedMap<unknown, readonly Step[]>([
       [{ site: 'n', id: 2n }, [{ what: variant('set', null), key: { site: 'n', id: 1n }, hours: 1n }]],
       [{ site: 's', id: 1n }, [{ what: variant('get', null), key: { site: 's', id: 2n }, hours: 0n }, { what: variant('delete', null), key: { site: 's', id: 9n }, hours: 0n }]],
     ], compareFor(SiteKey) as (a: unknown, b: unknown) => number);
     const out: string[] = [];
-    program(delivery, new Map(), (key, row) => { out.push(`${printFor(SiteKey)(key.value as never)} ${printFor(RowType)(row)}`); return null; });
+    program(delivery, new SortedMap([], compareFor(compositeKey) as (a: unknown, b: unknown) => number), (key, row) => { out.push(`${printFor(SiteKey)(key.value as never)} ${printFor(RowType)(row)}`); return null; });
     assert.deepEqual(out, ['(site="n", id=1) (note="set", hours=1)', '(site="s", id=1) (note="read", hours=-1)']);
   });
 
@@ -198,8 +198,10 @@ describe('a partitioned source.load held to its piece', () => {
       sources: (source) => ({ erp: source.load(StringType, DeliveryType, ($, _delivery, _current, emit) => { $(emit.set('a', { note: '', hours: 0n })); }, { partition: {} }) }),
     }) as unknown as RecordDef;
     const program = sourceLoadPrimaryProgram(jobs, jobs.sources!['erp'] as RecordSourceLoadDef).compile([]) as unknown as (...args: unknown[]) => unknown;
-    assert.throws(() => program(new Set(), new Map(), () => null), /source\.load 'erp': emit\.set of "a" is outside the rows it was given \(none\)/);
-    assert.equal(program(new Set(['a']), new Map(), () => null), null);
+    const noRows = new SortedMap([], compareFor((jobs.type as DictType).key));
+    const delivered = (...ids: string[]): SortedSet<string> => new SortedSet(ids, compareFor(StringType));
+    assert.throws(() => program(delivered(), noRows, () => null), /source\.load 'erp': emit\.set of "a" is outside the rows it was given \(none\)/);
+    assert.equal(program(delivered('a'), noRows, () => null), null);
   });
 });
 

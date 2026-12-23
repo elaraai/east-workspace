@@ -926,6 +926,18 @@ static BuiltinImpl set_prefix_factory(EastType **tp, size_t ntp)
     return east_key_prefix_builtin(ntp > 0 ? tp[0] : NULL, ntp > 1 ? tp[1] : NULL);
 }
 
+/* SetMinKey and SetMaxKey [K]: the ends of the order, the same builtins a
+ * Dict's are — key_range.h. */
+static BuiltinImpl set_min_key_factory(EastType **tp, size_t ntp)
+{
+    return east_end_key_builtin(ntp > 0 ? tp[0] : NULL, false);
+}
+
+static BuiltinImpl set_max_key_factory(EastType **tp, size_t ntp)
+{
+    return east_end_key_builtin(ntp > 0 ? tp[0] : NULL, true);
+}
+
 /* --- registration --- */
 
 void east_register_set_builtins(BuiltinRegistry *reg)
@@ -948,6 +960,8 @@ void east_register_set_builtins(BuiltinRegistry *reg)
     builtin_registry_register(reg, "SetCopy", set_copy_factory);
     builtin_registry_register(reg, "SetRange", set_range_factory);
     builtin_registry_register(reg, "SetPrefix", set_prefix_factory);
+    builtin_registry_register(reg, "SetMinKey", set_min_key_factory);
+    builtin_registry_register(reg, "SetMaxKey", set_max_key_factory);
     builtin_registry_register(reg, "SetForEach", set_for_each_factory);
     builtin_registry_register(reg, "SetMap", set_map_factory);
     builtin_registry_register(reg, "SetFilter", set_filter_factory);

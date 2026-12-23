@@ -33,8 +33,8 @@ import {
   eachAtMost,
   openDatasetObject,
   type DetachedArg,
+  type LaunchTargets,
   type MutationSpec,
-  type MutationTargets,
   type SplitUnit,
   type StorageBackend,
 } from '@elaraai/e3-core';
@@ -128,7 +128,9 @@ export async function taskClosure(
  * run, so every segment of those collections is admitted; admitting one fetches
  * nothing, and the launch downloads those its patch unit asks for. Of a
  * composite record only the sources the write may change are admitted, with
- * each summary's `merged`: a change to any other is refused unread.
+ * each summary's `merged`: a change to any other is refused unread. A launch of
+ * one collection is given the run of its segments it changes, as a manifest of
+ * their own, and no other is admitted.
  *
  * @param storage - The repository's storage
  * @param repo - Repository identifier
@@ -151,9 +153,10 @@ export async function mutationClosure(
   return [...into].sort();
 }
 
-/** The manifests of the collections a mutation's delta may change. */
-function changeable(targets: MutationTargets): string[] {
+/** The manifests of the collections a launch may change. */
+function changeable(targets: LaunchTargets): string[] {
   if (targets.kind === 'plain') return [...targets.targets.values()];
+  if (targets.kind === 'collection') return [targets.base];
   const { state, allowed } = targets;
   const ofAllowed = (sources: ReadonlyMap<string, string>): string[] => [...sources].flatMap(([source, hash]) => allowed.has(source) ? [hash] : []);
   return [

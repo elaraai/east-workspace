@@ -23,6 +23,10 @@
  * applies it from the start and so refuses the same thing it would have
  * refused first.
  *
+ * A program may instead emit one collection's operations, already told apart
+ * from every other's: its output is then the job's operations as it lies, and
+ * nothing here reads a change of it (`routeCollection`).
+ *
  * A write then takes what its delta left from one door whichever applied it
  * ({@link appliedDelta}).
  *
@@ -42,20 +46,29 @@
 import {
   Beast2ManifestWriter,
   DictType,
+  decodeBeast2ElementsFor,
   decodeCollectionManifest,
   dictPatchOpsType,
   fromEastTypeValue,
+  isTypeValueEqual,
   none,
   patchBeast2LanderFor,
   printFor,
+  printType,
   segmentKeyTypeOf,
   setPatchOpsType,
   some,
+  toEastTypeValue,
   type CollectionManifest,
   type EastType,
+  type EastTypeValue,
 } from '@elaraai/east';
 import { RecordSummaryTotalsType } from '@elaraai/e3-types';
-import type { MutationApply, MutationResult, MutationSpec, MutationTargets, MutationWritten, TaskResult } from './execution/interfaces.js';
+import { DatasetSegments } from './dataset-open.js';
+import type {
+  CollectionTarget, LaunchTargets, LaunchWritten, MutationApply, MutationResult, MutationSpec, MutationTargets, MutationWritten,
+  TaskExecuteOptions, TaskResult, TaskRunner,
+} from './execution/interfaces.js';
 import type { PatchJob } from './execution/unit-forms.js';
 import { isIntegerChange, summaryFold } from './record-fold.js';
 import {
@@ -66,6 +79,7 @@ import {
   addedBy,
   applyCompositeDeltaEntries,
   applyDeltaEntries,
+  applyOperations,
   checkLeadingRefusals,
   compositeWritten,
   deltaEntries,
@@ -99,6 +113,8 @@ export interface MutationFiles {
 
 /** The delta a mutation's program left in its launch. */
 export interface LaunchDelta {
+  /** The file its manifest is, relative to the launch's directory. */
+  readonly file: string;
   /** Its manifest's bytes. */
   readonly manifest: Uint8Array;
   /**
@@ -118,8 +134,10 @@ export interface MutationJob {
    *  at {@link PatchJob.base}, and the manifest. */
   readonly base: { readonly stored: string; readonly manifest: CollectionManifest };
   /** The segments of it the operations land in, in order: what the job reads
-   *  before anything else of it. */
-  readonly lands: readonly string[];
+   *  before anything else of it. `null` where nothing here read the operations:
+   *  a runner that can wait for a segment asks for them itself, and a host
+   *  whose units cannot finds them first ({@link landingSegments}). */
+  readonly lands: readonly string[] | null;
   /** The job, whose operations and fold are written. */
   readonly job: PatchJob;
 }
@@ -185,19 +203,19 @@ interface Routing extends MutationJob {
 export async function routeMutation(
   storage: StorageBackend,
   repo: string,
-  targets: MutationTargets,
+  targets: LaunchTargets,
   delta: LaunchDelta | null,
   files: MutationFiles,
 ): Promise<RoutedMutation> {
-  if (delta === null) {
-    return {
-      answer: {
-        kind: 'applied',
-        written: targets.kind === 'plain' ? { kind: 'plain', targets: new Map() } : { kind: 'composite', result: { sources: new Map(), indexes: new Map() } },
-      },
-    };
-  }
+  if (delta === null) return { answer: { kind: 'applied', written: unchanged(targets) } };
   const left = (err: unknown): RoutedMutation => ({ answer: { kind: 'left', why: err instanceof Error ? err.message : String(err) } });
+  if (targets.kind === 'collection') {
+    try {
+      return await routeCollection(storage, repo, targets, delta, files);
+    } catch (err) {
+      return left(err);
+    }
+  }
 
   let cursor: DeltaCursor;
   try {
@@ -259,13 +277,85 @@ export async function routeMutation(
   };
 }
 
+/** What a program that emits nothing leaves. */
+function unchanged(targets: LaunchTargets): LaunchWritten {
+  switch (targets.kind) {
+    case 'plain': return { kind: 'plain', targets: new Map() };
+    case 'composite': return { kind: 'composite', result: { sources: new Map(), indexes: new Map() } };
+    case 'collection': return { kind: 'collection', manifest: targets.base };
+  }
+}
+
+/**
+ * The one job of a program that emitted a collection's operations: its output
+ * is the job's operations as it lies, so none of it is read here but the type
+ * its manifest names.
+ *
+ * @throws {Error} When the operations are not the collection's: the launch
+ *   leaves them, and the process refuses them in its own words.
+ */
+async function routeCollection(
+  storage: StorageBackend,
+  repo: string,
+  { target, base, summary }: CollectionTarget,
+  delta: LaunchDelta,
+  files: MutationFiles,
+): Promise<RoutedMutation> {
+  const segments = await DatasetSegments.open(storage, repo, base);
+  const { keyType, opsType } = operationsOf(target, segments, summary);
+  const { type } = decodeCollectionManifest(delta.manifest);
+  if (!isTypeValueEqual(type, toEastTypeValue(opsType))) {
+    throw new Error(`the changes to '${target}' are ${printType(fromEastTypeValue(type))}, and it takes ${printType(opsType)}`);
+  }
+  let fold: PatchJob['fold'] = none;
+  if (summary) {
+    fold = some('fold-0.beast2');
+    await files.write(fold.value, summaryFold(keyType).ir);
+  }
+  return {
+    jobs: [{
+      target,
+      base: { stored: segments.hash, manifest: segments.manifest },
+      lands: null,
+      job: { base: 'base-0.beast2', ops: delta.file, fold, output: 'patched-0.beast2' },
+    }],
+    refused: (_at, message) => ({ kind: 'refused', refusal: summary ? 'integrity' : 'conflict', message: `${target}: ${message}` }),
+    stored: ([manifest]) => ({ kind: 'applied', written: { kind: 'collection', manifest: manifest! } }),
+  };
+}
+
+/**
+ * The segments of a collection a program's operations land in, in order: what
+ * a host stages before a unit that cannot wait for one runs, where the
+ * operations were not read as they were routed ({@link MutationJob.lands}).
+ *
+ * @param delta - The operations, as the program left them
+ * @param base - The collection's manifest
+ * @returns The segments
+ */
+export async function landingSegments(delta: LaunchDelta, base: CollectionManifest): Promise<string[]> {
+  const { type, entries } = decodeCollectionManifest(delta.manifest);
+  const landing = patchBeast2LanderFor(base.type)(base.entries);
+  const lands: string[] = [];
+  let landed: number | null = null;
+  for (const { hash } of entries) {
+    for await (const element of decodeBeast2ElementsFor(type)([await delta.segment(hash)])) {
+      const segment = landing((element as readonly [unknown, unknown])[0]);
+      if (segment === null || segment === landed) continue;
+      lands.push(base.entries[segment]!.hash);
+      landed = segment;
+    }
+  }
+  return lands;
+}
+
 /**
  * What a launch applies its program's delta to, and who hears how that ended:
  * what a runner gives a mutation's execution, and no other.
  */
 export interface MutationLaunch {
   /** What the delta is applied to. */
-  readonly targets: MutationTargets;
+  readonly targets: LaunchTargets;
   /**
    * Told how the delta was applied, once the execution is recorded a success.
    *
@@ -315,6 +405,31 @@ export async function launchMutation(spec: MutationSpec, execute: (launch: Mutat
 }
 
 /**
+ * Runs a program and applies what it emits, in one launch where the runner has
+ * one for it: a runner that applies nothing runs the program, and leaves what
+ * it emits.
+ *
+ * @param storage - Storage backend
+ * @param runner - The runner
+ * @param spec - The program, its inputs, and what its output is applied to
+ * @param options - The execution's options
+ * @returns The program's execution, and how what it emitted was applied, which
+ *   {@link appliedDelta} takes
+ */
+export async function executeLaunch(
+  storage: StorageBackend,
+  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
+  spec: MutationSpec,
+  options?: TaskExecuteOptions,
+): Promise<MutationResult> {
+  if (runner.executeMutation !== undefined) return runner.executeMutation(storage, spec, options);
+  return {
+    execution: await runner.execute(storage, spec.taskHash, spec.inputHashes, options),
+    apply: { kind: 'left', why: 'the program ran where no launch applies what it emits' },
+  };
+}
+
+/**
  * What an execution's log says where its launch left the delta.
  *
  * @param why - Why it did
@@ -348,7 +463,7 @@ export async function storedBeside(
 }
 
 /** The manifests a delta left of the targets it was applied to. */
-export type WrittenOf<T extends MutationTargets> = Extract<MutationWritten, { kind: T['kind'] }>;
+export type WrittenOf<T extends LaunchTargets> = Extract<LaunchWritten, { kind: T['kind'] }>;
 
 /**
  * What a mutation's delta left of its record, once its program's launch has
@@ -377,14 +492,19 @@ export type WrittenOf<T extends MutationTargets> = Extract<MutationWritten, { ki
  * const primary = written.get('primary') ?? state.primary;
  * ```
  */
-export async function appliedDelta<T extends MutationTargets>(
+export async function appliedDelta<T extends LaunchTargets>(
   storage: StorageBackend,
   repo: string,
   targets: T,
   deltaHash: string,
   apply: MutationApply,
 ): Promise<WrittenOf<T>> {
-  if (apply.kind === 'left') return appliedEntries(storage, repo, targets, deltaEntries(storage, repo, deltaHash));
+  if (apply.kind === 'left') {
+    const written: LaunchWritten = targets.kind === 'collection'
+      ? { kind: 'collection', manifest: await applyOperations(storage, repo, targets, deltaHash) }
+      : await appliedEntries<MutationTargets>(storage, repo, targets, deltaEntries(storage, repo, deltaHash));
+    return written as WrittenOf<T>;
+  }
   if (apply.kind === 'refused') throw new REFUSALS[apply.refusal](apply.message);
   if (apply.written.kind !== targets.kind) {
     throw new Error(`a launch answered a ${targets.kind} record's delta with a ${apply.written.kind} record's manifests`);
@@ -420,6 +540,35 @@ export async function appliedEntries<T extends MutationTargets>(
 }
 
 /**
+ * What a patch job takes as a collection's operations: a Dict of its keys to
+ * East's patch operations on it, or, for a summary's, to what each adds to a
+ * total.
+ *
+ * @param target - The collection, as a refusal names it
+ * @param segments - The collection, opened
+ * @param summary - Whether it is a summary's
+ * @returns The collection's key type, and the operations' type
+ * @throws {Error} When it is keyed by nothing, or was cut under another rule:
+ *   no patch changes it.
+ * @internal
+ */
+export function operationsOf(
+  target: string, segments: DatasetSegments, summary: boolean,
+): { readonly keyType: EastTypeValue; readonly opsType: DictType<EastType, EastType> } {
+  const collection = fromEastTypeValue(segments.typeValue);
+  const keyType = segmentKeyTypeOf(segments.typeValue);
+  if (keyType === null || (collection.type !== 'Dict' && collection.type !== 'Set')) {
+    throw new Error(`a patch addresses Set and Dict targets by key, and '${target}' holds ${collection.type}`);
+  }
+  const cut = manifestCutElsewhere(segments.manifest);
+  if (cut !== null) throw new Error(`'${target}' was cut ${cut}`);
+  const opType: EastType = summary ? RecordSummaryTotalsType
+    : collection.type === 'Dict' ? dictPatchOpsType(collection.value as EastType)
+      : setPatchOpsType(collection.key as EastType);
+  return { keyType, opsType: DictType(fromEastTypeValue(keyType), opType) };
+}
+
+/**
  * Writes one target's operations, taken from a cursor as far as they run, as
  * the Dict a patch job takes: East's patch operations for its collection, or,
  * for a summary's arm, what each adds to a total, with the fold that adds it.
@@ -446,26 +595,15 @@ function writeJob(
   const routing: Routing = { target, merged, base: { stored: segments.hash, manifest: segments.manifest }, lands, job };
 
   const write = async (): Promise<Routing> => {
-    const collection = fromEastTypeValue(segments.typeValue);
-    const keyType = segmentKeyTypeOf(segments.typeValue);
-    if (keyType === null || (collection.type !== 'Dict' && collection.type !== 'Set')) {
-      throw new Error(`a patch addresses Set and Dict targets by key, and '${target}' holds ${collection.type}`);
-    }
-    const cut = manifestCutElsewhere(segments.manifest);
-    if (cut !== null) throw new Error(`'${target}' was cut ${cut}`);
-
     // A summary's arm adds to its totals (#1039): told by its first op, as
     // every op of one target is the same kind.
     const first = await cursor.peek();
     const summary = first !== undefined && first.target === target && (first.op as { type: string }).type === 'add';
-    let opType: EastType;
+    const { keyType, opsType } = operationsOf(target, segments, summary);
     if (summary) {
-      opType = RecordSummaryTotalsType;
       const fold = `fold-${at}.beast2`;
       await files.write(fold, summaryFold(keyType).ir);
       job.fold = some(fold);
-    } else {
-      opType = collection.type === 'Dict' ? dictPatchOpsType(collection.value as EastType) : setPatchOpsType(collection.key as EastType);
     }
     const printKey = printFor(fromEastTypeValue(keyType));
     const landing = patchBeast2LanderFor(segments.typeValue)(segments.manifest.entries);
@@ -476,7 +614,7 @@ function writeJob(
       kept.catch(() => { /* raised where the writes are waited for, below */ });
       writing.push(kept);
     };
-    const writer = new Beast2ManifestWriter(DictType(fromEastTypeValue(keyType), opType), {
+    const writer = new Beast2ManifestWriter(opsType, {
       object: (hash, bytes) => { keep(`${job.ops}.segments/${hash}.beast2`, bytes); },
       manifest: (bytes) => { keep(job.ops, bytes); },
     });

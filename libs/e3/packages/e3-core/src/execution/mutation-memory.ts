@@ -34,10 +34,10 @@
 
 import type { Unit, UnitOutcome } from '@elaraai/east';
 import { OBJECT_CONCURRENCY, eachAtMost } from '../concurrency.js';
-import { leftToProcess, routeMutation, type LaunchDelta, type LaunchedPatch, type MutationJob, type RoutedMutation } from '../record-launch.js';
+import { landingSegments, leftToProcess, routeMutation, type LaunchDelta, type LaunchedPatch, type MutationJob, type RoutedMutation } from '../record-launch.js';
 import { SEAM_READ_AHEAD, storePatchOutput } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import type { MutationTargets } from './interfaces.js';
+import type { LaunchTargets } from './interfaces.js';
 import { patchUnitOf, unitOutputOf } from './unit-forms.js';
 
 /** The threads a unit in memory may use: it frames every output inline. */
@@ -111,7 +111,7 @@ export async function applyInMemory<E = never>(
   storage: StorageBackend,
   repo: string,
   program: ProgramInMemory,
-  targets: MutationTargets,
+  targets: LaunchTargets,
   host: MemoryPatchHost<E>,
 ): Promise<LaunchedPatch<E>> {
   const left = async (why: string): Promise<LaunchedPatch<E>> => {
@@ -123,14 +123,23 @@ export async function applyInMemory<E = never>(
   let run: MemoryPatchRun<E>;
   try {
     const files = new Map<string, Uint8Array>();
+    const delta = emittedDelta(program);
     // A copy of each: a summary's fold is one this process keeps
-    const route = await routeMutation(storage, repo, targets, emittedDelta(program), { write: (name, bytes) => { files.set(name, bytes.slice()); } });
+    const route = await routeMutation(storage, repo, targets, delta, { write: (name, bytes) => { files.set(name, bytes.slice()); } });
     if ('answer' in route) {
       const { answer } = route;
       return answer.kind === 'left' ? await left(answer.why) : { store: () => Promise.resolve(answer) };
     }
     routed = route;
-    await stageBases(storage, repo, routed.jobs, files);
+    const landing = await Promise.all(routed.jobs.map(async ({ base, lands, job }) => {
+      if (lands !== null) return lands;
+      // The job's operations are the program's own output, so its files are staged with them
+      for (const [name, bytes] of program.files) {
+        if (name === job.ops || name.startsWith(`${job.ops}.segments/`)) files.set(name, bytes.slice());
+      }
+      return landingSegments(delta!, base.manifest);
+    }));
+    await stageBases(storage, repo, routed.jobs, landing, files);
     run = await host.run(patchUnitOf(routed.jobs.map(({ job }) => job), UNIT_THREADS, false), files);
   } catch (err) {
     return left(err instanceof Error ? err.message : String(err));
@@ -167,6 +176,7 @@ function emittedDelta({ unit, runs, files }: ProgramInMemory): LaunchDelta | nul
   const place = unitOutputOf(unit, runs);
   if (!('file' in place)) return null;
   return {
+    file: place.file,
     manifest: fileOf(files, place.file),
     segment: (hash) => new Promise((resolve) => { resolve(fileOf(files, segmentFile(place.file, hash))); }),
   };
@@ -174,7 +184,7 @@ function emittedDelta({ unit, runs, files }: ProgramInMemory): LaunchDelta | nul
 
 /** The segments of a job's collection its patch is given: those its changes
  *  land in, and those beside them a re-cut may look into. */
-function segmentsStaged({ base, lands }: MutationJob): string[] {
+function segmentsStaged({ base }: MutationJob, lands: readonly string[]): string[] {
   const { entries } = base.manifest;
   const at = new Map(entries.map((entry, i) => [entry.hash, i]));
   const staged = new Set<string>();
@@ -186,11 +196,13 @@ function segmentsStaged({ base, lands }: MutationJob): string[] {
 }
 
 /** Stages each job's collection: its manifest, and the segments its patch is
- *  given. */
-async function stageBases(storage: StorageBackend, repo: string, jobs: readonly MutationJob[], files: Map<string, Uint8Array>): Promise<void> {
-  const reads = jobs.flatMap((job): Array<readonly [file: string, hash: string]> => [
+ *  given, from those its changes land in (`landing`, in the jobs' order). */
+async function stageBases(
+  storage: StorageBackend, repo: string, jobs: readonly MutationJob[], landing: ReadonlyArray<readonly string[]>, files: Map<string, Uint8Array>,
+): Promise<void> {
+  const reads = jobs.flatMap((job, i): Array<readonly [file: string, hash: string]> => [
     [job.job.base, job.base.stored],
-    ...segmentsStaged(job).map((hash) => [segmentFile(job.job.base, hash), hash] as const),
+    ...segmentsStaged(job, landing[i]!).map((hash) => [segmentFile(job.job.base, hash), hash] as const),
   ]);
   await eachAtMost(reads, OBJECT_CONCURRENCY, async ([file, hash]) => {
     files.set(file, await storage.objects.read(repo, hash));

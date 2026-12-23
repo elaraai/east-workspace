@@ -254,6 +254,25 @@ class DictExpression(Expression):
                      [self.ir, bound.ir]),
             self.east_type)
 
+    def min_key(self) -> VariantExpression:
+        """Traced DictMinKey: the least key by East's order, as an Option —
+        ``none`` for an empty dict (TS ``minKey``). Found at the dict's end
+        and never by a walk of it; over a lazily opened dict it is read from
+        the index."""
+        return self._end_key("DictMinKey")
+
+    def max_key(self) -> VariantExpression:
+        """Traced DictMaxKey: the greatest key by East's order, as an Option —
+        ``none`` for an empty dict (TS ``maxKey``). Found at the dict's end
+        and never by a walk of it; over a lazily opened dict it reads the
+        last segment and no other."""
+        return self._end_key("DictMaxKey")
+
+    def _end_key(self, builtin: str) -> VariantExpression:
+        k_t = self._key()
+        out = _option_type(k_t)
+        return self._expr(_builtin(builtin, out, [k_t, self._value()], [self.ir]), out)
+
     def keys(self) -> SetExpression:
         """Traced DictKeys: this dict's keys as a Set (TS ``keys``)."""
         out = SetType(self._key())

@@ -16,6 +16,8 @@ open file, read at the cost of the range and never of the file:
   them — placed by the keys as the wire holds them, the segments they span
   read once each, its end segments through the cache — into a collection
   frozen at every depth;
+- the first key and the last, of a file or of a range of one, are read from
+  the fences and at most the segment each is in;
 - a prefix is always written, so ``prefix(None)`` is refused, and a bound
   written in a function's body is refused — the body takes the range of the
   file passed to it, which the pager serves.
@@ -40,6 +42,8 @@ from east import (
     SetType,
     StringType,
     StructType,
+    none,
+    some,
 )
 from east.expression.errors import ExpressionError
 from east.runtime.errors import EastError
@@ -193,6 +197,31 @@ def test_a_range_and_a_prefix_of_a_set_file(tmp_path):
         r = f.prefix({"press": "P05"})
         assert [k["job"] for k in r] == list(range(PER_SEGMENT))
         del r
+
+
+def test_the_first_and_the_last_key_of_a_file_and_of_a_range(tmp_path):
+    for path, of_type in ((_counts(tmp_path), Counts), (_numbers(tmp_path), Numbers)):
+        with open_beast2_file(path, of_type) as f:
+            core = f._pages._core
+            assert f.min_key() == some(0)
+            assert core.stats()[0] == 0, "the first key is the first segment's fence"
+            assert f.max_key() == some(3 * (ROWS - 1))
+            assert core.stats()[0] == 1, "the last key is in the last segment, and no other is read"
+            r = f.range(from_=31, to=107)
+            assert r.min_key() == some(33) and r.max_key() == some(105)
+            assert _decoded(f) == 2, "a range's are in the two segments that place its ends"
+            nothing = f.range(from_=31, to=32)
+            assert nothing.min_key() == none and nothing.max_key() == none
+            assert not paged_value_is_hydrated(f._east_c_paged), "the file was never decoded whole"
+            del core, r, nothing  # they borrow the mapping the file closes
+    # Under project=, whose rows the file's own pager reads: the same keys, whole.
+    with open_beast2_file(_sheets(tmp_path), project=Narrow) as f:
+        core = f._pages._core
+        assert f.min_key() == some({"press": "P00", "job": 0})
+        assert f.max_key() == some({"press": "P11", "job": 7})
+        assert core.stats()[0] == 1
+        assert f.prefix({"press": "P03"}).max_key() == some({"press": "P03", "job": 7})
+        del core  # it borrows the mapping the file closes
 
 
 def test_a_bound_that_is_no_leading_part_of_the_key_is_refused(tmp_path):
