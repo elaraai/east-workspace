@@ -9,15 +9,18 @@ URLs too, and follows a redirect to ``ftp:``. Each of the four functions
 refuses a URL of another scheme before any request is made, with a
 ``URLError`` worded as the TypeScript runtime words a failed fetch
 (``Failed to fetch <url>: ...``), and follows a redirect only to http or
-https. A ``data:`` URL is answered as Node's fetch answers it (the values
+https, and to another origin without the headers meant for the first. A
+``data:`` URL is answered as Node's fetch answers it (the values
 below are what it gives). An ``ftp:`` URL here names a listener on 127.0.0.1
 that counts the connections it is offered: none is.
 """
 
+import json
 import socket
 import threading
 import urllib.error
 from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import override
 
@@ -75,7 +78,8 @@ class Server(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    """``/ok`` answers ``ok``; ``/to/<name>`` redirects to the URL the server holds under ``<name>``."""
+    """``/ok`` answers ``ok``, ``/headers`` the request's own headers as JSON, their names in lower
+    case; ``/to/<name>`` redirects to the URL the server holds under ``<name>``."""
 
     @override
     def do_GET(self) -> None:
@@ -90,10 +94,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:
+            asked = {name.lower(): value for name, value in self.headers.items()}
+            body = json.dumps(asked).encode() if self.path == "/headers" else b"ok"
             self.send_response(200)
-            self.send_header("Content-Length", "2")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(b"ok")
+            self.wfile.write(body)
 
     @override
     def log_message(self, format: str, *args: object) -> None:
@@ -105,22 +111,31 @@ def redirect_targets(http: str, ftp: Listener) -> dict[str, str]:
     return {"ok": f"{http}/ok", "ftp": f"ftp://127.0.0.1:{ftp.port}/secret.txt", "data": "data:,secret"}
 
 
-@pytest.fixture
-def http(ftp: Listener) -> Iterator[str]:
+@contextmanager
+def serving() -> Iterator[tuple[Server, str]]:
+    """A server on 127.0.0.1, on a port and so an origin of its own, and its URL."""
     server = Server(("127.0.0.1", 0), Handler)
-    url = f"http://127.0.0.1:{server.server_address[1]}"
-    server.targets = redirect_targets(url, ftp)
+    server.targets = {}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield url
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    try:
+        yield server, f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
-def get_config(url: str):
+@pytest.fixture
+def http(ftp: Listener) -> Iterator[str]:
+    with serving() as (server, url):
+        server.targets = redirect_targets(url, ftp)
+        yield url
+
+
+def get_config(url: str, headers: dict[str, str] | None = None):
     return coerce_to(
-        {"url": url, "method": variant("GET", None), "headers": {}, "body": none},
+        {"url": url, "method": variant("GET", None), "headers": headers or {}, "body": none},
         FetchRequestConfigType,
     )
 
@@ -189,3 +204,32 @@ async def test_a_redirect_is_followed_only_to_http_or_https(http, ftp, scheme):
             f"and only http and https URLs are fetched, not {scheme}"
         )
     assert ftp.connections == 0
+
+
+async def test_a_redirect_to_another_origin_is_followed_without_the_headers_meant_for_the_first():
+    meant = {
+        "authorization": "Bearer t",
+        "proxy-authorization": "Basic cDpw",
+        "cookie": "a=1",
+        "host": "named.example",
+    }
+    sent = {"Authorization": "Bearer t", "PROXY-AUTHORIZATION": "Basic cDpw", "cookie": "a=1"}
+    config_headers = {**sent, "Host": "named.example", "X-Kept": "yes"}
+    with serving() as (first, first_url), serving() as (second, second_url):
+        first.targets = {
+            "same": f"{first_url}/headers",
+            "other": f"{second_url}/headers",
+            "back": f"{second_url}/to/first",
+        }
+        second.targets = {"first": f"{first_url}/headers"}
+
+        async def asked(name: str) -> dict[str, str]:
+            """The headers the last request of ``/to/<name>`` carried, of those meant for the first origin or kept."""
+            response = await fetch_request(get_config(f"{first_url}/to/{name}", config_headers))
+            headers = json.loads(response["body"])
+            return {k: v for k, v in headers.items() if k in meant or k == "x-kept"}
+
+        assert await asked("same") == {**meant, "x-kept": "yes"}
+        assert await asked("other") == {"host": second_url.removeprefix("http://"), "x-kept": "yes"}
+        # Dropped once, they stay dropped, whoever the next redirect names
+        assert await asked("back") == {"host": first_url.removeprefix("http://"), "x-kept": "yes"}

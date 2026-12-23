@@ -164,13 +164,44 @@ def _answer(request: urllib.request.Request, response: Any) -> tuple[int, str, d
     return response.status, response.msg, {k.lower(): v for k, v in dict(response.headers).items()}
 
 
-class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to an http or https URL, as the TypeScript runtime's fetch does.
+# The headers meant for the origin a request names alone, as urllib keeps their
+# names: a redirect to another origin is followed without them
+_ORIGIN_HEADERS = ("Authorization", "Proxy-authorization", "Cookie", "Host")
 
-    urllib would follow one to ftp, and answers one to another scheme with an
-    ``HTTPError``, which ``fetch_request`` would take for a response; any
-    redirect elsewhere than http or https is refused here, with a ``URLError``.
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    """A URL's origin: its scheme, host and port (its scheme's own where it names none)."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port if parts.port is not None else {"http": 80, "https": 443}.get(scheme)
+    return scheme, parts.hostname, port
+
+
+class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect as the TypeScript runtime's fetch does.
+
+    Only to an http or https URL: urllib would follow one to ftp, and answers
+    one to another scheme with an ``HTTPError``, which ``fetch_request`` would
+    take for a response; any redirect elsewhere than http or https is refused
+    here, with a ``URLError``. And to another origin without the
+    ``Authorization``, ``Proxy-Authorization``, ``Cookie`` and ``Host``
+    headers, which urllib would send on.
     """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _origin(redirected.full_url) != _origin(req.full_url):
+            for name in _ORIGIN_HEADERS:
+                redirected.remove_header(name)
+        return redirected
 
     def http_error_302(
         self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: Any
@@ -190,7 +221,7 @@ class _HttpRedirectHandler(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-# urllib's default handlers, its redirects held to http and https
+# urllib's default handlers, its redirects followed as above
 _opener = urllib.request.build_opener(_HttpRedirectHandler)
 
 
@@ -305,6 +336,9 @@ async def fetch_request(config: EastStruct[FetchRequestConfig]) -> EastStruct[Fe
             - ``method`` (``FetchMethodType``): HTTP verb (``GET``, ``POST``,
               ``PUT``, ``DELETE``, ``PATCH``, ``HEAD``, ``OPTIONS``).
             - ``headers`` (``Dict<String, String>``): additional request headers.
+              A redirect to another origin is followed without
+              ``Authorization``, ``Proxy-Authorization``, ``Cookie`` and
+              ``Host``.
             - ``body`` (``Option<String>``): request body encoded as UTF-8;
               use ``none`` for bodyless methods.
 
