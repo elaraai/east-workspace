@@ -31,6 +31,11 @@
  * - `statSub`, `note` — a count's line, and the narrowing's note (A63).
  * - `issues`, `issueGroup`, `issueHead`, `issueCount`, `issue`, `issueTop`, `issueDetail`, `issueActions`, `emptyIcon` — the
  *   Issues tab (A64): an issue's fixes in a row (`Choose a resource`, `Find a fit`, A74).
+ * - On a board of panels (#2095), a booking's allocations, and a resource's: `allocations`; one, a card of its own,
+ *   `allocation` (`data-draft`), its first row `allocationMain` — the resource field, or the booking's `allocationCode`; its
+ *   `allocationAmount`, its unit inside it (`allocationUnit`); its × `allocationRemove` — why an amount is refused,
+ *   `allocationRefusal`; its second row, `allocationSub`; its `allocationMeter`; what is unallocated, the resource field at
+ *   the full width, `allocationRest`; and where there are none, `allocationNone`. `divideRest` is what `Divide…` leaves.
  *
  * @packageDocumentation
  */
@@ -54,6 +59,8 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         "line", "absent", "parts", "remainder", "split", "rows", "rowLabel", "rowValue", "mates", "mate", "option", "optionText", "optionName", "optionLine",
         "rank", "dropRow", "dropRank", "was", "statSub", "note", "error", "issues", "issueGroup", "issueHead", "issueCount", "issue", "issueTop", "issueTitle",
         "issueDetail", "issueActions", "emptyIcon",
+        "allocations", "allocation", "allocationMain", "allocationCode", "allocationAmount", "allocationUnit", "allocationRemove", "allocationSub", "allocationRefusal",
+        "allocationMeter", "allocationRest", "allocationNone", "divideRest",
     ],
     base: {
         ...plan,
@@ -216,5 +223,46 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         // An issue's fixes, in a row that wraps: its own, then Find a fit (A74).
         issueActions: { display: "flex", flexWrap: "wrap", gap: "8px", minWidth: 0 },
         emptyIcon: { ...fontAwesomeSize("22px"), color: "border.strong" },
+        // ── A board of panels (#2095) ── one card an allocation, its three rows 8px apart.
+        allocations: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
+        allocation: {
+            display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, boxSizing: "border-box", padding: "8px 8px 12px 12px",
+            borderWidth: "1px", borderColor: "border.strong", borderRadius: "md", background: "bg.surface",
+            "&[data-draft]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+        },
+        allocationMain: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, "& > :first-child": { flex: "1 1 0", minWidth: 0, justifyContent: "space-between" } },
+        allocationCode: {
+            ...mono, fontSize: "14px", fontWeight: "semibold", lineHeight: "32px", textAlign: "left", cursor: "pointer", color: "fg",
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            _hover: { textDecoration: "underline", textUnderlineOffset: "3px" }, _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+        },
+        allocationAmount: { flex: "none", width: "96px", "& input": { paddingInline: "8px 4px" }, "&[data-refused]": { borderColor: "status.neg" } },
+        allocationUnit: { flex: "none", alignSelf: "center", paddingRight: "8px", fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", color: "fg.muted" },
+        allocationRemove: {
+            flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", width: "24px", height: "24px", marginLeft: "-4px", padding: 0,
+            borderRadius: "sm", color: "fg.muted", cursor: "pointer", "& svg": fontAwesomeSize("12px"), _hover: { background: "bg.subtle", color: "fg" },
+            _disabled: { opacity: 0.5, cursor: "not-allowed", _hover: { background: "transparent", color: "fg.muted" } },
+            _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+        },
+        allocationSub: {
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", minWidth: 0, paddingRight: "4px", whiteSpace: "nowrap",
+            fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", fontVariantNumeric: "tabular-nums", color: "fg.muted",
+            "& button": {
+                display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: "medium", color: "fg", cursor: "pointer", "& svg": { ...fontAwesomeSize("10px"), color: "fg.muted" },
+                _hover: { "& > span": { textDecoration: "underline", textUnderlineOffset: "3px" } }, _disabled: { cursor: "default", _hover: { "& > span": { textDecoration: "none" } } },
+                _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+            },
+            "& [data-tone=danger], & [data-tone=danger] button": { fontWeight: "semibold", color: "fg.danger" },
+        },
+        allocationRefusal: { fontFamily: "body", fontSize: "12.5px", lineHeight: "18px", color: "fg.danger", textWrap: "pretty" },
+        // What else is there, then its own; the resource's most the whole track.
+        allocationMeter: {
+            marginRight: "4px",
+            "& [data-part=rest]": { background: "border.strong", borderRadius: 0 }, "& [data-part=own]": { background: "brand.solid", borderRadius: 0 },
+            "&[data-tone=danger] [data-part=own]": { background: "status.neg" },
+        },
+        allocationRest: { width: "100%", justifyContent: "space-between", "& > :last-child": { flex: "none", fontFamily: "body", fontSize: "12.5px", fontWeight: "medium" } },
+        allocationNone: { fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", color: "fg.subtle" },
+        divideRest: { fontFamily: "body", fontSize: "12.5px", lineHeight: "20px", fontVariantNumeric: "tabular-nums", color: "fg.muted" },
     },
 });

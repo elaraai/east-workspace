@@ -23,20 +23,28 @@
  * and so does one on a locked booking (east-workspace#2063), naming the booking, so the
  * board says it there too (east-workspace#2079).
  *
+ * A board of several booking kinds (#2095) has these a kind, over the one
+ * session. A booking of a kind with an end takes whole bins of its lane: it
+ * keeps its length as it moves, a lane takes one at a time, and it may be cut
+ * in two at a bin's edge. An allocation lands as its booking starts, unless it
+ * was set to land later: its row holds only a landing after the start.
+ *
  * @packageDocumentation
  */
 
 import { SortedMap, StringType, equalFor, none, some, variant, type option } from "@elaraai/east";
 import type { Origin } from "@elaraai/east-ui-components";
+import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { lockText, rowOrigin, sourceLock, type LockedRecord, type RowOrigin } from "../shared/lock.js";
 import type { ScheduleChange } from "../shared/schedule/editing.js";
 import { fieldChange, madeFromValues, periodPublishChange } from "../shared/schedule/records.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
 import { PERIODS, type AllocationEditing } from "./editing.js";
+import { binLength, binsIn, binsOf, endOf, laneTaken } from "./lane-time.js";
 import { allocationMessages } from "./messages.js";
 import { one } from "./nouns.js";
 import {
-    compareFloat, compareString, dayKey, editableStatus, allocationsOf, rolesOf, sameRowBytes, type AllocationDomain, type AllocationValue, type Booking, type Day,
+    allocationWords, compareDate, compareFloat, compareString, dayKey, editableStatus, allocationsOf, rolesOf, sameRowBytes, type AllocationDomain, type AllocationValue, type Booking, type Day,
     type PlacedPeriod, type Roles, type Selection, type StoredBooking,
 } from "./model.js";
 
@@ -47,7 +55,7 @@ import {
  * @param booking - The booking
  * @returns The remainder, never below zero
  */
-export function remainderOf(booking: Booking): number {
+export function remainderOf(booking: Pick<Booking, "allocations" | "quantity" | "request">): number {
     if (booking.request.type === "none") return 0;
     const left = booking.quantity - [...booking.allocations.values()].reduce((n, q) => n + q, 0);
     return compareFloat(left, 0) > 0 ? left : 0;
@@ -105,6 +113,37 @@ export function linkedQuantity(booking: Booking, from: string | undefined): { qu
     return { quantity: largest.quantity, from: largest.key };
 }
 
+/** How a booking cut in two shares out (#2095): what the part after the cut takes of each allocation, and where each lands. */
+export interface DividedAllocations {
+    /** What stays with the booking, by resource; one left with nothing is not among them. */
+    readonly stays: ReadonlyMap<string, number>;
+    /** What goes with the part after the cut, by resource. */
+    readonly goes: ReadonlyMap<string, number>;
+}
+
+/**
+ * Shares a booking's allocations between the two parts it is cut into: each in proportion to the quantity that goes, to a
+ * whole number where the booking's own are whole, the last of a wholly allocated booking taking the remainder — so both
+ * parts of it are wholly allocated too.
+ *
+ * @param booking - The booking, whole
+ * @param quantity - What goes with the part after the cut
+ * @returns What stays and what goes, by resource
+ */
+export function divideAllocations(booking: Pick<Booking, "allocations" | "quantity" | "request">, quantity: number): DividedAllocations {
+    const parts = [...booking.allocations], whole = compareFloat(remainderOf(booking), 0) === 0;
+    const round = Number.isInteger(quantity) && parts.every(([, held]) => Number.isInteger(held)) ? Math.round : (n: number) => n;
+    const stays = new Map<string, number>(), goes = new Map<string, number>();
+    let left = quantity;
+    parts.forEach(([resource, held], i) => {
+        const take = Math.max(0, Math.min(held, left, whole && i === parts.length - 1 ? left : round(held * quantity / booking.quantity)));
+        left -= take;
+        if (compareFloat(take, 0) > 0) goes.set(resource, take);
+        if (compareFloat(held - take, 0) > 0) stays.set(resource, held - take);
+    });
+    return { stays, goes };
+}
+
 /** What the commands read: the day as drafted and as stored, its rows, and the editing they record through. */
 export interface AllocationState {
     readonly value: AllocationValue;
@@ -131,14 +170,19 @@ export interface AllocationState {
      * selectable, its controls in place, and every gesture refused until it lands.
      */
     readonly retained?: boolean | undefined;
+    /**
+     * Whether the period holding a moment takes edits (#2095): a board that shows more than its plan day asks it of a
+     * booking's own start, and of where one would go. The plan day's own period where it is not given.
+     */
+    readonly editableAt?: ((at: Date) => boolean) | undefined;
 }
 
 /** The board's commands. */
 export interface AllocationCommands {
     /** Whether the day takes a gesture now: editable, its reads landed, its records' sessions writable. */
     readonly available: boolean;
-    /** The same, as the board's parts ask it. */
-    canEdit: () => boolean;
+    /** The same, as the board's parts ask it: of the plan day, or of a booking by its own start (#2095). */
+    canEdit: (id?: string) => boolean;
     /** Whether a booking row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
     bookingLocked: (id: string) => string | undefined;
     /**
@@ -179,8 +223,17 @@ export interface AllocationCommands {
      * it held unallocated again. The booking's quantity never changes.
      */
     setAllocation(id: string, resource: string, quantity: number): boolean;
-    /** Moves a booking to a lane slot, after the slot's bookings by a minute each (A37); its resource never changes. */
+    /** Moves a booking to a lane slot, after the slot's bookings by a minute each (A37); its resource never changes, nor its length. */
     move(id: string, lane: string, at: Date): boolean;
+    /** Sets when an allocation lands (#2095): refused before its booking starts. */
+    land(id: string, resource: string, at: Date): boolean;
+    /**
+     * Cuts a booking in two at a bin's edge (#2095): what is before it keeps the booking's key, and what is after is a new
+     * booking of the same request, its row a copy, its allocations in proportion ({@link divideAllocations}). One step.
+     */
+    divide(id: string, at: Date, quantity: number): boolean;
+    /** Sets how many bins a booking takes (#2095), from its start: refused where its lane is not free for all of them. */
+    resize(id: string, bins: number): boolean;
     /**
      * Links a booking on a resource (A39): a link's allocation moves there (`from`), or a
      * connector's quantity goes there — its remainder, or, with none, its
@@ -221,10 +274,15 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     const { value, domain, day, plan, held, editing } = state;
     const schedule = editing?.schedule;
     const bookings = value.booking.kind.key;
-    const available = editing !== undefined && schedule !== undefined && state.ready && !value.settings.readOnly
-        && editableStatus(state.heldPeriod.status) && editableStatus(state.period.status) && schedule.available(bookings);
+    const writable = editing !== undefined && schedule !== undefined && state.ready && !value.settings.readOnly && schedule.available(bookings);
+    const planDay = editableStatus(state.heldPeriod.status) && editableStatus(state.period.status);
+    const editableAt = state.editableAt ?? (() => planDay);
+    const available = writable && planDay;
     // Retained, the board keeps its controls and takes no gesture (#1398, CL8).
-    const takes = available && state.retained !== true;
+    const takes = writable && state.retained !== true;
+    /** Whether a gesture on a booking, or on where one would go, is taken: the period holding it is open to edits (#2095). */
+    const opens = (at: Date | undefined): boolean => takes && (at === undefined ? planDay : editableAt(at));
+    const spans = value.booking.span, bin = spans ? binLength(value.every) : 0;
     /** Says why the key just asked for, or the gesture just refused, made no row: its key's refusal, in the shared words. */
     const sayKeyRefused = (): void => {
         const refusal = schedule?.keyRefusal();
@@ -254,13 +312,48 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         }
         return changes;
     };
-    /** One gesture, one transaction (A75): on a copy of the day as drafted, never what the board read; its bookings recorded as one step. */
+    /**
+     * One gesture, one transaction (A75): on a copy of the day as drafted, never what the board read; its bookings recorded as
+     * one step. None where a booking it changes, adds or takes away is of a period closed to edits, as it was or as it would be.
+     */
     const write = (label: string, origin: Origin, change: (next: Day) => void): boolean => {
         if (!takes) return false;
         const next = domain.copyDay(plan);
         change(next);
-        return record(changesOf(next), origin, label);
+        const changes = changesOf(next);
+        if (changes.some(({ id }) => [plan.bookings.get(id), next.bookings.get(id)].some(booking => booking !== undefined && !opens(booking.at)))) return false;
+        return record(changes, origin, label);
     };
+    /** Puts a booking on a lane at a time: its length as it was (#2095), and a landing no longer after its start back at the start. */
+    const placeOn = (booking: Booking, lane: string, at: Date): void => {
+        if (booking.end.type === "some") booking.end = some(new Date(at.getTime() + booking.end.value.getTime() - booking.at.getTime()));
+        booking.lane = lane; booking.at = at;
+        for (const [resource, lands] of [...booking.lands]) if (compareDate(lands, at) <= 0) booking.lands.delete(resource);
+    };
+    /** Puts all of a booking on one resource, or on none, landing as it starts. */
+    const allocateWhole = (booking: Booking, resource: string | undefined): void => {
+        booking.allocations.clear(); booking.lands.clear();
+        if (resource !== undefined) booking.allocations.set(resource, booking.quantity);
+    };
+    /** Takes a booking off a resource: what it held there, and when it landed. */
+    const deallocate = (booking: Booking, resource: string): void => { booking.allocations.delete(resource); booking.lands.delete(resource); };
+    /**
+     * Whether a lane is free for a booking of a kind with an end over a stretch (#2095), saying who has it where it is not:
+     * `D-12 is there until 10:30`. An instant kind's bins take any number.
+     */
+    const laneFree = (lane: string, from: Date, to: Date, except: readonly string[]): boolean => {
+        if (!spans) return true;
+        const there = laneTaken(plan.bookings, lane, from, to, bin, new Set(except));
+        if (there === undefined) return true;
+        const booking = plan.bookings.get(there.id)!;
+        const name = booking.request.type === "some" ? requestLabel(booking.request.value) : `The ${one(value.labels.reservation)}`;
+        refused(`${name} is there until ${formatDatePattern("HH:mm", there.until)}`);
+        return false;
+    };
+    const requestLabel = (request: string): string => value.requests.find(of => equalFor(StringType)(of.key, request))?.label ?? request;
+    /** Whether the lane is free for a booking where it would be put, its length as it is. */
+    const freeFor = (booking: Booking, lane: string, at: Date, except: readonly string[]): boolean =>
+        laneFree(lane, at, new Date(at.getTime() + endOf(booking, bin).getTime() - booking.at.getTime()), except);
     /**
      * A new booking of the day: its row the kind's `create` of its roles and the values given, its roles as the kind reads
      * them back; its key its session's to make (#1583), past those this gesture has made. `undefined` where the app's
@@ -269,18 +362,27 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     const created = (roles: Roles, values: option<Uint8Array>, minted: Set<string>): { id: string; booking: Booking } | undefined => {
         const bytes = madeFromValues("Allocation", `a new ${one(value.labels.booking)}`, () => value.booking.create(roles, values));
         if (bytes === undefined) return undefined;
-        const booking = domain.bookingOf(value.booking.read(bytes), domain.decodeRow(bytes), day);
+        const read = value.booking.read(bytes), row = domain.decodeRow(bytes);
+        // A board that shows more than its plan day (#2095) books on the day pressed; else only on the plan day.
+        const booking = state.editableAt === undefined ? domain.bookingOf(read, row, day) : some(domain.booking(read, row));
         if (booking.type !== "some") return undefined;
         const id = schedule?.mint(bookings, "", minted);
         if (id === undefined) { sayKeyRefused(); return undefined; }
         minted.add(id);
         return { id, booking: booking.value };
     };
+    /** When a new booking ends (#2095): its request's `duration` after its start, in whole bins, or one bin after; none for an instant kind. */
+    const newEnd = (request: string | undefined, at: Date): Roles["end"] => {
+        if (!spans) return none;
+        const duration = request === undefined ? undefined : value.durations.get(request);
+        return some(new Date(at.getTime() + bin * (duration === undefined ? 1 : binsIn(Number(allocationWords().ms(duration)), bin))));
+    };
+    const noLandings = (): Roles["lands"] => new SortedMap<string, Date>([], compareString);
     /** A booking of a request (§6.4): its key, quantity, kind and hold, on a resource or not linked yet, its row's other fields its `values`. */
     const booking = (request: string, lane: string, at: Date, resource: string | undefined) => {
         const of = value.requests.find(a => a.key === request);
         if (of === undefined) return undefined;
-        return created({ at, lane, request: some(request), quantity: of.quantity, kind: of.kind, hold: of.hold,
+        return created({ at, end: newEnd(request, at), lane, request: some(request), quantity: of.quantity, kind: of.kind, hold: of.hold, lands: noLandings(),
             allocations: new SortedMap<string, number>(resource === undefined ? [] : [[resource, of.quantity]], compareString) }, value.initial(request), new Set());
     };
     const bookingLockReason = (id: string): string | undefined => {
@@ -300,8 +402,20 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         const reason = sourceLock(bookingRecord, id);
         return reason === undefined ? undefined : lockText(reason, allocationMessages);
     };
+    /**
+     * The bookings cut from one since the last Save (#2095): those of its request the record does not hold yet, while it has
+     * less than the record says. Reverting it takes them off, or its request would be booked twice over.
+     */
+    const cutFrom = (id: string): string[] => {
+        const booking = plan.bookings.get(id), stored = held.bookings.get(id);
+        if (!spans || booking === undefined || stored === undefined || booking.request.type === "none" || compareFloat(booking.quantity, stored.quantity) >= 0) return [];
+        const request = booking.request.value;
+        return [...plan.bookings].flatMap(([other, b]) => !held.bookings.has(other) && b.request.type === "some" && equalFor(StringType)(b.request.value, request)
+            && bookingLockReason(other) === undefined ? [other] : []);
+    };
     return {
-        available, canEdit: () => available, bookingLocked: bookingLockReason,
+        available, bookingLocked: bookingLockReason,
+        canEdit: id => { const at = id === undefined ? undefined : plan.bookings.get(id)?.at; return writable && (at === undefined ? planDay : editableAt(at)); },
         bookingOrigin: id => rowOrigin(bookingRecord, id), bookingSays: id => bookingLockReason(id) ?? bookingSourceReason(id),
         remove(id) {
             if (!plan.bookings.has(id) || heldLocked(id)) return;
@@ -321,16 +435,21 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const home = schedule?.movedFrom(bookings).get(id);
             if (home !== undefined) {
                 const stored = state.read.get(id)?.bytes;
-                if (takes && stored !== undefined && record([{ kind: bookings, id, remove: true }, { kind: bookings, id: home, row: stored }], "typed", "Revert")) {
+                if (stored !== undefined && opens(plan.bookings.get(id)?.at) && record([{ kind: bookings, id, remove: true }, { kind: bookings, id: home, row: stored }], "typed", "Revert")) {
                     select({ type: "booking", id: home });
                 }
                 return;
             }
-            if (write("Revert", "typed", next => { next.bookings.set(id, domain.copyDay(held).bookings.get(id)!); })) select({ type: "booking", id });
+            const cut = cutFrom(id);
+            if (write("Revert", "typed", next => {
+                for (const other of cut) next.bookings.delete(other);
+                next.bookings.set(id, domain.copyDay(held).bookings.get(id)!);
+            })) select({ type: "booking", id });
         },
         move(id, lane, at) {
-            if (!plan.bookings.has(id) || heldLocked(id)) return false;
-            const done = write("Move", "move", next => { const booking = next.bookings.get(id)!; booking.lane = lane; booking.at = at; });
+            const was = plan.bookings.get(id);
+            if (was === undefined || heldLocked(id) || !freeFor(was, lane, at, [id])) return false;
+            const done = write("Move", "move", next => { placeOn(next.bookings.get(id)!, lane, at); });
             // A selection a command makes follows softly: the row stays where it is when it is in view (A12).
             if (done) select({ type: "booking", id }, true);
             return done;
@@ -341,9 +460,12 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const moved = linkedQuantity(booking, from);
             if (moved === undefined || moved.from === resource) return false;
             const done = write("Link", "drop", next => {
-                const allocations = next.bookings.get(id)!.allocations;
-                if (moved.from !== undefined) allocations.delete(moved.from);
-                allocations.set(resource, (allocations.get(resource) ?? 0) + moved.quantity);
+                const into = next.bookings.get(id)!, lands = moved.from === undefined ? undefined : into.lands.get(moved.from);
+                const there = into.allocations.get(resource), landed = into.lands.get(resource);
+                if (moved.from !== undefined) deallocate(into, moved.from);
+                into.allocations.set(resource, (there ?? 0) + moved.quantity);
+                // It lands there when it did where it was (#2095); two that become one land with the later.
+                if (lands !== undefined && (landed === undefined || compareDate(lands, landed) > 0)) into.lands.set(resource, lands);
             });
             if (done) select({ type: "booking", id }, true);
             return done;
@@ -353,11 +475,11 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             if (booking === undefined || into === undefined || into.request.type !== "none"
                 || heldLocked(id) || heldLocked(reservation)) return false;
             const resource = [...into.allocations.keys()][0];
+            if (!freeFor(booking, into.lane, into.at, [id, reservation])) return false;
             const done = write(`Fill the ${one(value.labels.reservation)}`, "drop", next => {
                 const moved = next.bookings.get(id)!;
-                moved.lane = into.lane; moved.at = into.at;
-                moved.allocations.clear();
-                if (resource !== undefined) moved.allocations.set(resource, moved.quantity);
+                placeOn(moved, into.lane, into.at);
+                allocateWhole(moved, resource);
                 next.bookings.delete(reservation);
             });
             if (done) select({ type: "booking", id }, true);
@@ -365,7 +487,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         book(request, lane, at, resource) {
             const made = booking(request, lane, at, resource);
-            if (made === undefined) return false;
+            if (made === undefined || !freeFor(made.booking, lane, at, [])) return false;
             const done = write("Book", "drop", next => { next.bookings.set(made.id, made.booking); });
             if (done) select({ type: "booking", id: made.id }, true);
             return done;
@@ -374,7 +496,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const was = plan.bookings.get(id);
             if (was === undefined || was.request.type === "none" || heldLocked(id)) return false;
             const made = booking(request, was.lane, was.at, allocationsOf(was)[0]?.key);
-            if (made === undefined) return false;
+            if (made === undefined || !freeFor(made.booking, was.lane, was.at, [id])) return false;
             const done = write("Replace", "typed", next => { next.bookings.delete(id); next.bookings.set(made.id, made.booking); });
             if (done) select({ type: "booking", id: made.id }, true);
             return done;
@@ -383,16 +505,16 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const into = plan.bookings.get(reservation);
             if (into === undefined || into.request.type !== "none" || heldLocked(reservation)) return false;
             const made = booking(request, into.lane, into.at, [...into.allocations.keys()][0]);
-            if (made === undefined) return false;
+            if (made === undefined || !freeFor(made.booking, into.lane, into.at, [reservation])) return false;
             const done = write(`Book into the ${one(value.labels.reservation)}`, "drop", next => { next.bookings.delete(reservation); next.bookings.set(made.id, made.booking); });
             if (done) select({ type: "booking", id: made.id }, true);
             return done;
         },
         reserve(lane, at, resource) {
             // A reservation's row: no request, no quantity, no hold, its other fields the booking kind's `values` of it, or their defaults (B13, #1526).
-            const made = created({ at, lane, request: none, quantity: 0, kind: none, hold: variant("days", 0), allocations: new SortedMap<string, number>([[resource, 0]], compareString) },
-                none, new Set());
-            if (made === undefined) return false;
+            const made = created({ at, end: newEnd(undefined, at), lane, request: none, quantity: 0, kind: none, hold: variant("days", 0), lands: noLandings(),
+                allocations: new SortedMap<string, number>([[resource, 0]], compareString) }, none, new Set());
+            if (made === undefined || !freeFor(made.booking, lane, at, [])) return false;
             const done = write("Reserve", "drop", next => { next.bookings.set(made.id, made.booking); });
             if (done) select({ type: "booking", id: made.id }, true);
             return done;
@@ -401,8 +523,8 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const booking = plan.bookings.get(id);
             if (booking === undefined || heldLocked(id) || (resource === undefined ? booking.allocations.size === 0 : !booking.allocations.has(resource))) return;
             if (write("Unlink", "remove", next => {
-                const allocations = next.bookings.get(id)!.allocations;
-                if (resource === undefined) allocations.clear(); else allocations.delete(resource);
+                const into = next.bookings.get(id)!;
+                if (resource === undefined) allocateWhole(into, undefined); else deallocate(into, resource);
             })) select({ type: "booking", id });
         },
         setQuantity(id, quantity) {
@@ -419,11 +541,12 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         row(id, bytes) {
             const was = plan.bookings.get(id);
-            if (!takes || was === undefined || heldLocked(id) || sameRowBytes(bytes, domain.encodeRow(was.row))) return false;
+            if (was === undefined || !opens(was.at) || heldLocked(id) || sameRowBytes(bytes, domain.encodeRow(was.row))) return false;
             return record([{ kind: bookings, id, row: bytes }], "typed", `Edit ${one(value.labels.booking)}`);
         },
         field(id, path, next) {
-            if (!takes || !plan.bookings.has(id) || heldLocked(id)) return false;
+            const was = plan.bookings.get(id);
+            if (was === undefined || !opens(was.at) || heldLocked(id)) return false;
             const change = fieldChange(value.booking.kind, id, path, next);
             return change !== undefined && record([change], "typed", `Edit ${one(value.labels.booking)}`);
         },
@@ -446,31 +569,68 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             if (booking === undefined || heldLocked(id) || part === undefined || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0
                 || compareFloat(quantity, part) === 0 || compareFloat(quantity, part + remainderOf(booking)) > 0) return false;
             // Nothing on it unlinks it (A71): what it held is unallocated again.
-            if (compareFloat(quantity, 0) === 0) return write("Unlink", "remove", next => { next.bookings.get(id)!.allocations.delete(resource); });
+            if (compareFloat(quantity, 0) === 0) return write("Unlink", "remove", next => { deallocate(next.bookings.get(id)!, resource); });
             return write(`Edit ${one(value.labels.booking)}`, "typed", next => { next.bookings.get(id)!.allocations.set(resource, quantity); });
         },
+        land(id, resource, at) {
+            const booking = plan.bookings.get(id);
+            if (booking === undefined || !value.booking.landing || !booking.allocations.has(resource) || heldLocked(id) || compareDate(at, booking.at) < 0) return false;
+            return write("Land", "typed", next => {
+                const { lands } = next.bookings.get(id)!;
+                // Landing as it starts is what one with no landing of its own does.
+                if (compareDate(at, booking.at) === 0) lands.delete(resource); else lands.set(resource, at);
+            });
+        },
+        divide(id, at, quantity) {
+            const booking = plan.bookings.get(id);
+            if (booking === undefined || booking.end.type !== "some" || booking.request.type === "none" || heldLocked(id) || compareDate(at, booking.at) <= 0 || compareDate(at, booking.end.value) >= 0
+                || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0 || compareFloat(quantity, booking.quantity) >= 0) return false;
+            const { stays, goes } = divideAllocations(booking, quantity);
+            // The part after the cut is a copy of the row, so every field no role maps goes with both.
+            const cut = domain.copyDay(plan).bookings.get(id)!;
+            cut.at = at; cut.quantity = quantity;
+            cut.allocations = new SortedMap<string, number>(goes, compareString);
+            cut.lands = new SortedMap<string, Date>([...booking.lands].filter(([resource, lands]) => goes.has(resource) && compareDate(lands, at) > 0), compareString);
+            const made = schedule?.mint(bookings, "", new Set());
+            if (made === undefined) { sayKeyRefused(); return false; }
+            const done = write("Divide", "typed", next => {
+                const kept = next.bookings.get(id)!;
+                kept.end = some(at); kept.quantity = booking.quantity - quantity;
+                kept.allocations = new SortedMap<string, number>(stays, compareString);
+                for (const resource of [...kept.lands.keys()]) if (!stays.has(resource)) kept.lands.delete(resource);
+                next.bookings.set(made, cut);
+            });
+            if (done) select({ type: "booking", id }, true);
+            return done;
+        },
+        resize(id, bins) {
+            const booking = plan.bookings.get(id);
+            if (booking === undefined || !spans || heldLocked(id) || !Number.isInteger(bins) || bins < 1 || bins === binsOf(booking, bin)) return false;
+            const end = new Date(booking.at.getTime() + bins * bin);
+            if (!laneFree(booking.lane, booking.at, end, [id])) return false;
+            return write(`Edit ${one(value.labels.booking)}`, "typed", next => { next.bookings.get(id)!.end = some(end); });
+        },
         restore(id, lane, at, resource) {
-            if (!held.bookings.has(id) || plan.bookings.has(id) || heldLocked(id)) return false;
+            const was = held.bookings.get(id);
+            if (was === undefined || plan.bookings.has(id) || heldLocked(id) || !freeFor(was, lane, at, [])) return false;
             const done = write("Book", "drop", next => {
                 const booking = domain.copyDay(held).bookings.get(id)!;
-                booking.lane = lane; booking.at = at;
-                booking.allocations.clear();
-                if (resource !== undefined) booking.allocations.set(resource, booking.quantity);
+                placeOn(booking, lane, at);
+                allocateWhole(booking, resource);
                 next.bookings.set(id, booking);
             });
             if (done) select({ type: "booking", id }, true);
             return done;
         },
         restoreInto(id, reservation) {
-            const into = plan.bookings.get(reservation);
-            if (!held.bookings.has(id) || plan.bookings.has(id) || into === undefined || into.request.type !== "none"
-                || heldLocked(id) || heldLocked(reservation)) return false;
+            const into = plan.bookings.get(reservation), was = held.bookings.get(id);
+            if (was === undefined || plan.bookings.has(id) || into === undefined || into.request.type !== "none"
+                || heldLocked(id) || heldLocked(reservation) || !freeFor(was, into.lane, into.at, [reservation])) return false;
             const resource = [...into.allocations.keys()][0];
             const done = write(`Book into the ${one(value.labels.reservation)}`, "drop", next => {
                 const booking = domain.copyDay(held).bookings.get(id)!;
-                booking.lane = into.lane; booking.at = into.at;
-                booking.allocations.clear();
-                if (resource !== undefined) booking.allocations.set(resource, booking.quantity);
+                placeOn(booking, into.lane, into.at);
+                allocateWhole(booking, resource);
                 next.bookings.delete(reservation);
                 next.bookings.set(id, booking);
             });
@@ -496,7 +656,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
  * @param at - When it is published
  * @returns The change; `undefined` without periods
  */
-export function publishChange(value: AllocationValue, start: Date, at: Date): ScheduleChange | undefined {
+export function publishChange(value: Pick<AllocationValue, "periods">, start: Date, at: Date): ScheduleChange | undefined {
     if (value.periods.type !== "some") return undefined;
     return periodPublishChange(value.periods.value, PERIODS, dayKey(start), start, at, "Allocation");
 }

@@ -76,7 +76,7 @@ import type { PeriodRead } from "../shared/loading.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
 import { editedKeysOf } from "../shared/schedule/kind-keys.js";
-import { NO_REFUSED_FIELDS, refusalsOfEntry, refusalsText, refusedFields, type RefusedFields } from "../shared/schedule/refusals.js";
+import { NO_REFUSED_FIELDS, refusalsOfEntry, refusalsText, refusedFields, type RefusedFields, type ScheduleRefusal } from "../shared/schedule/refusals.js";
 import { drawnStatus, type DrawnStatus } from "../shared/status.js";
 import { Seg } from "../shared/schedule/segments.js";
 import { linkedQuantity, remainderOf, splitOf, type AllocationCommands } from "./actions.js";
@@ -190,6 +190,9 @@ export interface InspectorArgs {
     onRefusal: (refusal: AllocationRefusal) => void;
 }
 
+/** What a part a board of panels draws too (#2095) reads of the board: only what it names. */
+type Shared<K extends keyof InspectorArgs> = { args: Pick<InspectorArgs, K> };
+
 /** What every part reads. */
 interface Part { args: InspectorArgs; styles: Styles; words: InspectorWords; horizonEnd: Date }
 
@@ -200,7 +203,7 @@ const dayLong = (at: Date) => formatDatePattern("ddd D MMM", at);
 const keyEqual = equalFor(StringType);
 
 /** A booking's refusals holding Save, as its Details show them. */
-interface BookingRefusals {
+export interface BookingRefusals {
     /** Its Details' first banner, over its form. */
     readonly banners: InspectorBanner[];
     /** The fields they name, which its forms ring, each with the app's words for it, said under it. */
@@ -216,7 +219,7 @@ interface BookingRefusals {
  * A booking's refusals holding Save (#1525), as its Details' first banner — over its form, as the Calendar's shows an
  * event's — the fields they name, which its form rings, and the tone its forms say a bound it breaks in.
  */
-function refusalsOf(args: InspectorArgs, id: string): BookingRefusals {
+export function refusalsOf(args: Pick<InspectorArgs, "value"> & { readonly refusals: readonly ScheduleRefusal[] }, id: string): BookingRefusals {
     const own = refusalsOfEntry(args.refusals, args.value.booking.kind.key, id).map(r => r.issue);
     if (own.length === 0) return { banners: [], fields: NO_REFUSED_FIELDS, breaches: "warn" };
     return {
@@ -227,7 +230,7 @@ function refusalsOf(args: InspectorArgs, id: string): BookingRefusals {
 }
 
 /** A booking's notice of why it takes no edit: its lock's reason and what it stops — a loaded booking's read only too (east-workspace#2079). */
-function lockBannerOf({ commands, m }: InspectorArgs, id: string): InspectorBanner[] {
+export function lockBannerOf({ commands, m }: Pick<InspectorArgs, "commands" | "m">, id: string): InspectorBanner[] {
     const says = commands.bookingSays(id);
     return says === undefined ? [] : [{ status: "neutral", title: lockText(says, m), text: m.lockStops() }];
 }
@@ -317,10 +320,10 @@ function resourcesAt(args: InspectorArgs, keys: readonly string[]): ResourceAt[]
 }
 
 /** A head's status, as the shared head draws it. */
-const statusOf = (status: InspectorStatus): DrawnStatus => drawnStatus(status.word, status.tone, status.ring);
+export const statusOf = (status: InspectorStatus): DrawnStatus => drawnStatus(status.word, status.tone, status.ring);
 
 /** The banners, each the shared banner in its section (A56, A62): a warning's or an error's with its mark, a lock's neutral notice as every builder says it. */
-function Banners({ styles, banners }: { styles: Styles; banners: readonly InspectorBanner[] }) {
+export function Banners({ styles, banners }: { styles: Styles; banners: readonly InspectorBanner[] }) {
     return <>{banners.map((banner, i) => <Box key={i} css={styles.banner} data-allocation-banner={banner.title}>
         <BannerView status={banner.status} title={banner.title} description={banner.text}
             {...(banner.status === "neutral" ? {} : { icon: { prefix: "fas", name: banner.status === "error" ? "circle-exclamation" : "triangle-exclamation" } as const })} />
@@ -558,7 +561,7 @@ function BookingSection({ id, booking, committed, refused, breaches, ...part }: 
  * number outside its bounds said in the
  * tone the booking's Save stands in (`breaches`).
  */
-function RowFields({ args, id, booking, committed, refused, breaches }: Part & {
+export function RowFields({ args, id, booking, committed, refused, breaches }: Shared<"value" | "commands"> & {
     id: string; booking: Booking; committed: Booking | undefined; refused: RefusedFields; breaches: "warn" | "error";
 }) {
     const { value, commands } = args;
@@ -575,7 +578,7 @@ function RowFields({ args, id, booking, committed, refused, breaches }: Part & {
 }
 
 /** The app's columns as rows (A57): each column's text, in warn-text 600 when its tone warns; read through the app's callbacks over the booking's row. */
-function ValueRows({ args, styles, booking }: Part & { booking: Booking }) {
+export function ValueRows({ args, styles, booking }: Shared<"value" | "domain"> & { styles: Styles; booking: Booking }) {
     const { value, domain } = args;
     const read = useCallback(() => {
         const bytes = domain.encodeRow(booking.row);
@@ -594,7 +597,7 @@ function ValueRows({ args, styles, booking }: Part & { booking: Booking }) {
 }
 
 /** The booking kind's own form (`Schedule.events(record, { …, inspector })`): over the booking's row, its writer one command of the bookings' session — a draft until Save, never a write of the record. */
-function CustomBooking({ args, styles, id, booking, form, words }: Part & { id: string; booking: Booking; form: Extract<InspectorArgs["value"]["booking"]["kind"]["inspector"], { type: "some" }>["value"] }) {
+export function CustomBooking({ args, styles, id, booking, form, words }: Shared<"domain" | "commands" | "storageKey"> & { styles: Styles; words: InspectorWords; id: string; booking: Booking; form: Extract<InspectorArgs["value"]["booking"]["kind"]["inspector"], { type: "some" }>["value"] }) {
     const { domain, commands, storageKey } = args;
     // The writer stays the same function while the booking does: the latest commands run it.
     const live = useRef(commands);
@@ -610,7 +613,7 @@ function CustomBooking({ args, styles, id, booking, form, words }: Part & { id: 
 }
 
 /** The shared meter's track, its fill in the load's tone, and the min tick (A58). */
-function Meter({ styles, at, tone }: { styles: Styles; at: ResourceAt; tone: "brand" | "warning" | "danger" }) {
+export function Meter({ styles, at, tone }: { styles: Styles; at: ResourceAt; tone: "brand" | "warning" | "danger" }) {
     const meter = useSlotRecipe({ key: "meter" })({ thickness: "md", tone }) as unknown as Styles;
     const { row, load } = at;
     const fill = row.max > 0 ? Math.min(100, load.fill / row.max * 100) : 0, tick = row.max > 0 ? Math.min(100, row.min / row.max * 100) : 0;
@@ -634,7 +637,7 @@ function Facts({ styles, at, words, day, horizonEnd }: { styles: Styles; at: Res
 }
 
 /** A resource's bookings today (A58, A62): a click selects one; the inspected one bold. */
-function Mates({ args, styles, words, resource, current }: Part & { resource: string; current: string | undefined }) {
+export function Mates({ args, styles, words, resource, current }: Shared<"plan" | "held" | "context" | "inspect"> & { styles: Styles; words: InspectorWords; resource: string; current: string | undefined }) {
     const mates = matesOf(args.plan, args.held, resource, args.context, words);
     if (mates.length === 0) return <Box css={styles.absent}>no {other(words.nouns.booking)} today</Box>;
     return <Box css={styles.mates} data-allocation-mates="">{mates.map(mate => <chakra.button key={mate.id} type="button" css={styles.mate} title={mate.tip}
@@ -1023,7 +1026,7 @@ function IssuesTab(part: Part) {
 }
 
 /** One issue (A64): its title and `Show →`, which selects its booking or resource; its detail; its fix. */
-function IssueItem({ args, styles, words, issue }: Part & { issue: Issue }) {
+export function IssueItem({ args, styles, words, issue }: Shared<"plan" | "held" | "context" | "commands" | "inspect" | "setChooser" | "onFind" | "finding"> & { styles: Styles; words: InspectorWords; issue: Issue }) {
     const { plan, held, context, commands } = args;
     const codeOfBooking = (booking: string) => { const b = plan.bookings.get(booking) ?? held?.bookings.get(booking); return b === undefined ? booking : bookingCode(context, b, words.nouns); };
     const label = fixLabel(issue, codeOfBooking, words.nouns);

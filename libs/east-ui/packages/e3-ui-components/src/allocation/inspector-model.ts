@@ -131,11 +131,12 @@ export interface ResourceAt { row: ResourceRow; load: Load; line: ResourceLine }
  * max`, `Under min`, `Overlaps the next job`, the app's); the built-in ones in
  * the mock's sentences, the app's its title's kind and its detail.
  *
- * @param args - The issues, the booking if one is inspected, its resources, the plan day and the words
+ * @param args - The issues, the booking if one is inspected, its resources, the plan day and the words; and what a booking not
+ *   linked is linked to, a gap where it is not said
  * @returns The banners, in order
  */
-export function bannersOf(args: { issues: readonly Issue[]; booking?: { id: string; code: string } | undefined; resources: readonly ResourceAt[]; day: Date; words: InspectorWords }): InspectorBanner[] {
-    const { booking, resources, day, words } = args;
+export function bannersOf(args: { issues: readonly Issue[]; booking?: { id: string; code: string } | undefined; resources: readonly ResourceAt[]; day: Date; words: InspectorWords; links?: string | undefined }): InspectorBanner[] {
+    const { booking, resources, day, words, links = "a gap" } = args;
     const { nouns } = words;
     const issues = countedIssues(args.issues);
     const status = (issue: Issue) => issue.tone.type === "danger" ? "error" as const : "warning" as const;
@@ -148,7 +149,7 @@ export function bannersOf(args: { issues: readonly Issue[]; booking?: { id: stri
         for (const issue of about) {
             taken.add(issue);
             if (issue.kind.type === "unlinked") {
-                out.push({ status: status(issue), title: "Not linked", text: `${booking.code} has no ${one(nouns.resource)}. Link it to a gap that fits, or it stays unplaced.` });
+                out.push({ status: status(issue), title: "Not linked", text: `${booking.code} has no ${one(nouns.resource)}. Link it to ${links} that fits, or it stays unplaced.` });
             } else plain(issue);
         }
     }
@@ -464,7 +465,7 @@ export interface IssueGroup { key: string; label: string; tone: "warning" | "dan
 
 /** The built-in groups, in order (A64). */
 const BUILT_IN = [
-    ["unlinked", "Not linked"], ["unallocated", "Partly allocated"], ["overlap", "Overlaps the next job"], ["over", "Over max"], ["under", "Under minimum"],
+    ["unlinked", "Not linked"], ["unallocated", "Partly allocated"], ["overlap", "Overlaps the next job"], ["over", "Over max"], ["under", "Under minimum"], ["short", "Not enough there"],
 ] as const;
 
 /** An issue's kind as its group names it (A64): the built-in kinds' words, the app's own name. */
@@ -476,7 +477,7 @@ export function kindLabel(issue: Issue): string {
 
 /**
  * The Issues tab's groups (A64): Not linked, Partly allocated, Overlaps the
- * next job, Over max and Under minimum, then the app's by their kind's name,
+ * next job, Over max, Under minimum and, where the resources keep stock (#2095), Not enough there, then the app's by their kind's name,
  * as they come — each with every issue of it, counted or not; marked danger,
  * warning, or not at all.
  *

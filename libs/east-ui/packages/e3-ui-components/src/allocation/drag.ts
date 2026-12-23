@@ -59,35 +59,39 @@ export function targetKey(target: Target): string {
 }
 
 /** Where a drag rests, as the board's drop targets report it: the target, and whether it takes the drop there. */
-export interface DragRest { target: Target; allowed: boolean }
+export interface DragRest<T = Target> { target: T; allowed: boolean }
 
 /**
  * Where a drag rests, held outside React's state (A35): the drop targets set
  * it as the drag rests on them and clear it as it leaves them, and the parts
  * that mark or draw it — a row's bookings and its run's label (A29), the links
- * (A65) — subscribe; nothing else renders as the pointer moves.
+ * (A65) — subscribe; nothing else renders as the pointer moves. A board of
+ * panels keeps one over its own targets (`panels-drag.ts`).
  */
-export class DragRestStore {
-    private value: DragRest | undefined = undefined;
+export class DragRestStore<T = Target> {
+    private value: DragRest<T> | undefined = undefined;
     private readonly listeners = new Set<() => void>();
+
+    /** @param keyOf - A target's identity: two targets of one key are the same place */
+    constructor(private readonly keyOf: (target: T) => string) {}
 
     readonly subscribe = (listener: () => void): (() => void) => {
         this.listeners.add(listener);
         return () => { this.listeners.delete(listener); };
     };
 
-    readonly get = (): DragRest | undefined => this.value;
+    readonly get = (): DragRest<T> | undefined => this.value;
 
     /** The drag rests on a target, which takes the drop there or refuses it. */
-    rest(target: Target, allowed: boolean): void {
+    rest(target: T, allowed: boolean): void {
         const was = this.value;
-        if (was !== undefined && was.allowed === allowed && targetKey(was.target) === targetKey(target)) return;
+        if (was !== undefined && was.allowed === allowed && this.keyOf(was.target) === this.keyOf(target)) return;
         this.set({ target, allowed });
     }
 
     /** The drag left a target: it rests on nothing, unless another has taken it already. */
-    leave(target: Target): void {
-        if (this.value !== undefined && targetKey(this.value.target) === targetKey(target)) this.set(undefined);
+    leave(target: T): void {
+        if (this.value !== undefined && this.keyOf(this.value.target) === this.keyOf(target)) this.set(undefined);
     }
 
     /** The drag ended. */
@@ -95,7 +99,7 @@ export class DragRestStore {
         if (this.value !== undefined) this.set(undefined);
     }
 
-    private set(next: DragRest | undefined): void {
+    private set(next: DragRest<T> | undefined): void {
         this.value = next;
         for (const listener of this.listeners) listener();
     }
@@ -709,7 +713,7 @@ export function useAllocationDrag(surface: string, enabled: boolean, scene: Drop
     }, [surface, libraries, gripOfEvent]);
     useDragTarget(enabled ? config : null);
     // Where the drag rests: one store for the board's life, empty once no drag is under way.
-    const [rest] = useState(() => new DragRestStore());
+    const [rest] = useState(() => new DragRestStore(targetKey));
     useEffect(() => { if (grip === undefined) rest.clear(); }, [grip, rest]);
     return { surface, libraries, enabled, grip, subject, asked, arm: setArmed, answer, unavailable: unavailableNow, ranks, verdict: judge(true), peek: judge(false),
         gripOfPayload, gripOfEvent, rest, name };

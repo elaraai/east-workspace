@@ -121,6 +121,8 @@ describe("banners (A56, A62)", () => {
             { status: "warning", title: "Under min", text: "K-601 holds 21 m³ against a 40 m³ minimum · 19 m³ short. Another request can top it up; Save still works." },
             { status: "error", title: "Hall", text: "K-601's hall is closed on Tue 11" },
         ]);
+        // Resources that keep stock have no gaps: it is linked to one of them.
+        expect(bannersOf({ issues, booking: { id: "N1", code: "LD-2231" }, resources: [], day: DAY, words, links: "a shelf" })[0]!.text).toBe("LD-2231 has no resource. Link it to a shelf that fits, or it stays unplaced.");
         // A resource inspected alone: its own issues, none of a booking's.
         expect(bannersOf({ issues, resources: [k207], day: DAY, words }).map(b => b.title)).toEqual(["Over max", "Moisture"]);
     });
