@@ -193,13 +193,19 @@ for (const theme of LAYOUT_THEMES) {
             await expect(line).toHaveAttribute("data-allocation-read-line", "failed");
             await settled(page, { holding: true });
             // Across the lane cells of the first row in view: from the hour column's rule to the lanes' end, its row's height but the rule.
-            const at = await line.evaluate((el) => {
+            const placed = () => line.evaluate((el) => {
                 const box = el.getBoundingClientRect(), grid = el.closest("[data-allocation-grid]")!.getBoundingClientRect();
                 const pane = el.closest("[data-allocation-lanes]")!, head = pane.querySelector("[data-allocation-lane]")!.parentElement!.getBoundingClientRect();
                 const lanes = [...pane.querySelectorAll("[data-allocation-lane]")].map((lane) => lane.getBoundingClientRect());
                 return { left: Math.round(box.left - grid.left), right: Math.round(lanes[lanes.length - 1]!.right - box.right), top: Math.round(box.top - head.bottom), height: Math.round(box.height) };
             });
-            expect(at).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            expect(await placed()).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            // Scrolled down the day, it is still over the first row in view.
+            const lanes = frame.locator("[data-allocation-lanes]");
+            expect(await lanes.evaluate((el) => { el.scrollTop = 72; return el.scrollTop; })).toBe(72);
+            await settled(page, { holding: true });
+            expect(await placed()).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            await lanes.evaluate((el) => { el.scrollTop = 0; });
             expect(await lineIn(line, "[data-allocation-grid]")).toMatchObject({ lines: 1, height: 35, inside: true, retry: true });
             expect((await lineIn(line, "[data-allocation-grid]")).inner).toBeLessThanOrEqual(35);
             // The Table says it once, across its first placeholder row.

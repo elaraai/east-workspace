@@ -26,10 +26,9 @@ import {
     memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject,
 } from "react";
 import { Box, chakra } from "@chakra-ui/react";
-import { faInbox } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDragEventEdge, useDropCell, type CellCoord, type DragPayload } from "@elaraai/east-ui-components";
-import { LoadingEmptyLine, LoadingFailedLine, VirtualRows, useRefusedDrag } from "@elaraai/east-ui-components/internal";
+import { VirtualRows, useRefusedDrag } from "@elaraai/east-ui-components/internal";
 import type { CellFieldMove } from "../shared/cell-field.js";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { SourceTag } from "../shared/source-tag.js";
@@ -53,6 +52,7 @@ import { acrossRows, acrossSpan, freeStack, type AcrossCard, type AcrossRow } fr
 import { binNoun, bookingFocusId, mostText, opOf, quantityText, runMark, runTitle, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { binsOfRequest, panelDropTarget, panelGripCoord, panelLaneCoord, panelLaneDrop, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { CardBar } from "./panels-over.js";
+import { ReadLine } from "./read-line.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -118,10 +118,8 @@ export function RowPanel({ board, kind, holder, shown, says, root, places }: Row
     return <VirtualRows fillParent height={undefined} maxHeight={undefined} rootCss={styles.resourcePane} minWidth={`calc(${LABEL_W}px + ${bins.length * ROW_BIN_LEAST}px)`} scrollElRef={pane} headerZIndex={6}
         count={rows.length} getItemKey={getItemKey} sizes={sizes} measureRows={false}
         header={<AcrossHead board={board} slot={kind.lanes} bins={bins} scale={scale} start={start} captions={[under || period === "day" ? "Day" : "Week", labels.lane.one]} units={under || period === "day" ? "day" : "week"} />}
-        overlay={says && (read.state === "failed" || nothing) ? <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-across="" data-allocation-read-line={read.state === "failed" ? "failed" : "empty"}>
-            {read.state === "failed" ? <LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} />
-                : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} here yet`} hint={board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined} />}
-        </Box> : undefined}
+        overlay={says ? <ReadLine board={board} pane={pane} across empty={!nothing ? undefined : { message: `No ${labels.booking.other.toLowerCase()} here yet`,
+            hint: board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined }} /> : undefined}
         renderRow={index => <LaneRow scope={scope} row={rows[index]!} ghosts={shown.run.ghosts} />} />;
 }
 

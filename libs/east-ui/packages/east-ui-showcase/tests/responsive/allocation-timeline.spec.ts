@@ -284,6 +284,33 @@ for (const theme of LAYOUT_THEMES) {
         expect(await k602.evaluate(el => { const b = el.getBoundingClientRect(), p = el.closest("[data-virtual-rows]")!.getBoundingClientRect(); return b.top >= p.top + 48 && b.bottom <= p.bottom; })).toBe(true);
     });
 
+    test(`the hour at the top of the bays stays there on the day before and the day after, and back (${theme}) @desktop`, async ({ page }) => {
+        await page.setViewportSize({ width: 2160, height: 1200 });
+        const entry = await open(page, "allocationKilnYard", theme);
+        // Low enough for every day to scroll past that hour: a day that fits its pane has no room to hold one.
+        await entry.locator("[data-allocation-frame]").first().locator("xpath=..").evaluate((el) => { (el as HTMLElement).style.height = "760px"; });
+        await size(page, entry, 1440);
+        const pane = entry.locator("[data-allocation-lanes]").first();
+        /** The hours named at the pane's top, under its head, and how many rows the day draws. */
+        const topHour = () => pane.evaluate((el) => {
+            const under = el.getBoundingClientRect().top + 48;
+            const band = [...el.querySelectorAll("[data-allocation-band]")].find(b => b.getBoundingClientRect().bottom > under + 1)!;
+            return band.textContent;
+        });
+        const rows = () => pane.evaluate(el => el.scrollHeight);
+        await pane.evaluate((el) => { const band = [...el.querySelectorAll<HTMLElement>("[data-allocation-band]")].find(b => b.textContent === "05:00")!; el.scrollTop = band.offsetTop; });
+        await settled(page);
+        expect(await topHour()).toBe("05:00");
+        const seen = [await rows()];
+        for (const step of ["Previous day", "Next day", "Next day", "Previous day"]) {
+            await entry.locator('[data-frame-slot="toolbar"]').getByRole("button", { name: step }).click(); await settled(page);
+            expect(await topHour(), step).toBe("05:00");
+            seen.push(await rows());
+        }
+        // The days differ in height: the hour was held, not the scroll.
+        expect(new Set(seen).size).toBeGreaterThan(1);
+    });
+
     test(`A65–A68 — the focus's links: Plan's look, its routes through the channel, lit, selected and unlinked (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);

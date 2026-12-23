@@ -12,7 +12,7 @@
 import { describe, expect, test } from "vitest";
 import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking } from "./model.js";
-import { acrossRows, acrossSpan, barStretches, binsInView, freeStack, holderRows, moveStretch, panelLanes, type PanelLanesArgs } from "./panel-rows.js";
+import { acrossRows, acrossSpan, barStretches, binsInView, freeStack, heldScroll, holderRows, moveStretch, panelLanes, type PanelLanesArgs } from "./panel-rows.js";
 import { stockView, type StockMove } from "./stock.js";
 
 const byString = compareFor(StringType), byDate = compareFor(DateTimeType), HALF = 30 * 60_000, DAY = new Date("2027-05-11T00:00:00Z");
@@ -59,6 +59,32 @@ describe("a panel that books", () => {
         expect(drawn.bands.slice(0, 4).map(({ row, span }) => [row, span])).toEqual([[0, 1], [1, 2], [3, 1], [4, 1]]);
         expect(drawn.cards.map(({ id, lane, row, bins }) => [id, lane, row, bins])).toEqual([["a", 0, 1, 1], ["c", 1, 1, 1], ["b", 0, 2, 1], ["d", 1, 3, 1]]);
         expect(drawn.rows).toBe(10);
+    });
+});
+
+describe("the hour at the top of a panel that books, as its bins change (#1398, CL8)", () => {
+    const ROW = 36, NEXT = new Date(DAY.getTime() + 86_400_000);
+    /** A day of hourly batches, so many bookings in each hour named. */
+    const batches = (counts: Readonly<Record<number, number>>, day = DAY, hours = { from: 6, to: 15 }) => ({ day, bands: lanes({ day, hours, bin: 3_600_000, span: false,
+        bookings: new Map(Object.entries(counts).flatMap(([hour, n]) => Array.from({ length: n }, (_, i): [string, Booking] => {
+            const placed = booking("L1", Number(hour));
+            return [`${hour}:${i}`, { ...placed, at: new Date(placed.at.getTime() + day.getTime() - DAY.getTime()) } as Booking];
+        }))) }).bands });
+    const topOf = (at: ReturnType<typeof batches>, hour: number) => at.bands.find(band => band.at.getTime() === at.day.getTime() + hour * 3_600_000)!.row * ROW;
+    const DAYS = [batches({}), batches({ 7: 3 }), batches({ 7: 1, 9: 4, 12: 2 }), batches({ 8: 2 }, NEXT), batches({ 4: 1, 9: 2 }), batches({}, NEXT, { from: 6, to: 15 })];
+    test("every hour both draw stands at the top after, however the bins above it changed, and on another day", () => {
+        for (const was of DAYS) for (const now of DAYS) for (let hour = 6; hour < 15; hour++) expect(heldScroll(was, now, topOf(was, hour), ROW)).toBe(topOf(now, hour));
+    });
+    test("part way into a batch it stays as far in, and never past the batch's last row", () => {
+        const four = batches({ 7: 1, 9: 4 }), two = batches({ 7: 3, 9: 2 });
+        expect(heldScroll(four, two, topOf(four, 9) + ROW, ROW)).toBe(topOf(two, 9) + ROW);
+        expect(heldScroll(four, two, topOf(four, 9) + 3 * ROW, ROW)).toBe(topOf(two, 9) + ROW);
+    });
+    test("nothing moves where its bins stand where they stood, or its hour is no longer drawn", () => {
+        const early = batches({ 4: 1 }), plain = batches({});
+        expect(heldScroll(plain, batches({ 12: 3 }), 100, ROW)).toBe(100);
+        expect(heldScroll(early, plain, 0, ROW)).toBe(0);
+        expect(heldScroll({ day: DAY, bands: [] }, plain, 50, ROW)).toBe(50);
     });
 });
 

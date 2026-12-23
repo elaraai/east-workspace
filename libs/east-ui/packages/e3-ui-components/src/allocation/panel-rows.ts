@@ -127,6 +127,28 @@ export function panelLanes({ day, hours, bin, span, lanes, bookings, shows, ghos
     return { rows: row, bands, cards, ...(ghosts.length === 0 ? {} : { ghosts: left }), heads, free: (lane, band) => taken[lane]?.has(band) !== true };
 }
 
+/** A day's bins as a panel that books draws them. */
+export interface DayBands { readonly day: Date; readonly bands: readonly PanelBand[] }
+
+/**
+ * Where a panel that books stands scrolled once its bins have changed, so the hour at its top stays there (#1398, CL8): a batch
+ * above it grew or shrank, another day is shown, or the hours were stretched for a booking outside them.
+ *
+ * @param was - The bins as they were scrolled over
+ * @param now - The bins as they are
+ * @param top - How far they were scrolled (px)
+ * @param row - A row's height (px)
+ * @returns How far to scroll them; `top` itself where that hour stands where it stood, or is not drawn
+ */
+export function heldScroll(was: DayBands, now: DayBands, top: number, row: number): number {
+    const anchor = was.bands.findLast(band => band.row * row <= top);
+    if (anchor === undefined) return top;
+    const hour = anchor.at.getTime() - was.day.getTime(), same = now.bands.find(band => band.at.getTime() - now.day.getTime() === hour);
+    if (same === undefined || same.row === anchor.row) return top;
+    // As far into it as it was, but never past its last row.
+    return same.row * row + Math.min(top - anchor.row * row, (same.span - 1) * row);
+}
+
 /** One 36px row of a panel that holds: a resource, or, of an open one, what was there and each move on it. */
 export type HolderRow =
     | { readonly type: "resource"; readonly key: string }

@@ -8,7 +8,7 @@
  * booking over its whole bins — ticked at each — or a batch's rows where its
  * bookings have no end. To the right of the panel its allocations are on it is
  * mirrored: its hours at its right edge, its cards and their connectors
- * pointing left.
+ * pointing left. The hour at its top stays there as the day's bins change.
  *
  * Its parts — the lane pane, its cells, its cards — are the
  * `allocationBuilder` recipe's, its lanes as wide as the board gives them.
@@ -19,10 +19,10 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faArrowDown, faArrowLeft, faArrowRight, faCircleExclamation, faInbox, faLinkSlash, faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
+import { faArrowDown, faArrowLeft, faArrowRight, faCircleExclamation, faLinkSlash, faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDropCell } from "@elaraai/east-ui-components";
-import { LoadingEmptyLine, LoadingFailedLine, LoadingWash, PlaceholderShape, useRefusedDrag } from "@elaraai/east-ui-components/internal";
+import { LoadingWash, PlaceholderShape, useRefusedDrag } from "@elaraai/east-ui-components/internal";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { remainderOf } from "./actions.js";
@@ -34,9 +34,10 @@ import { NarrowedEmpty } from "./narrowed.js";
 import { a, counted, one } from "./nouns.js";
 import type { AllocationGhost } from "./optimise.js";
 import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
-import type { PanelCard, PanelGhost, PanelLanes } from "./panel-rows.js";
+import { heldScroll, type DayBands, type PanelCard, type PanelGhost, type PanelLanes } from "./panel-rows.js";
 import { binNoun, bookingFocusId, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
+import { ReadLine } from "./read-line.js";
 import { ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -84,6 +85,15 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
     const card = wanted === undefined ? undefined : lanes.cards.find(({ id }) => sameKey(id, wanted));
     const at = useRef(card);
     at.current = card;
+    // The hour at the top of the view holds as the bins change (#1398, CL8); what is followed, after it, wins.
+    const drawn = useRef<DayBands | undefined>(undefined);
+    useLayoutEffect(() => {
+        const el = pane.current, was = drawn.current, now = { day, bands: lanes.bands };
+        drawn.current = now;
+        if (el === null || was === undefined) return;
+        const held = heldScroll(was, now, el.scrollTop, ROW_H);
+        if (held !== el.scrollTop) el.scrollTop = held;
+    }, [day, lanes.bands]);
     const found = card !== undefined;
     useLayoutEffect(() => {
         const el = pane.current, to = at.current;
@@ -122,10 +132,8 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
                 </Box>)}
                 {lanes.ghosts?.map(place => <GhostCard key={`ghost:${run.ghosts[place.ghost]!.id}`} board={board} ghost={run.ghosts[place.ghost]!} place={place} />)}
                 {lanes.cards.map(placed => <BookingCard key={placed.id} board={board} kind={kind} card={placed} mirrored={mirrored} />)}
-                {says && (read.state === "failed" || nothing) && <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-allocation-read-line={read.state === "failed" ? "failed" : "empty"}>
-                    {read.state === "failed" ? <LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} />
-                        : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} on ${board.words.weekdayDate(day)}`} hint={board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)} ${one(binNoun(kind.bin))}` : undefined} />}
-                </Box>}
+                {says && <ReadLine board={board} pane={pane} across={false} empty={!nothing ? undefined : { message: `No ${labels.booking.other.toLowerCase()} on ${board.words.weekdayDate(day)}`,
+                    hint: board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)} ${one(binNoun(kind.bin))}` : undefined }} />}
             </Box>
         </Box>
     </Box>;

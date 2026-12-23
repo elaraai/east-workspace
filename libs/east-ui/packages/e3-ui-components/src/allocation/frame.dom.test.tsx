@@ -273,6 +273,12 @@ describe("the board's frame", () => {
         expect(said()[0]!.getAttribute("data-allocation-read-line")).toBe("failed");
         expect(said()[0]!.textContent).toMatch(/^Couldn't read .+Retry$/);
         expect(said()[0]!.style.getPropertyValue("--band-row")).toBe("0");
+        // Scrolled, it is over the first row whole in view, its Retry with it.
+        const pane = main().querySelector<HTMLElement>("[data-allocation-lanes]")!;
+        for (const [top, row] of [[180, "5"], [200, "6"], [0, "0"]] as const) {
+            await act(async () => { pane.scrollTop = top; fireEvent.scroll(pane); });
+            expect(said()[0]!.style.getPropertyValue("--band-row")).toBe(row);
+        }
         expect(container.textContent).not.toContain("Allocation unavailable");
         // Its lanes, hours and resources stay; its lane heads' figures, its lane hours and today's loads blank.
         expect([main().querySelectorAll("[data-allocation-band]").length, main().querySelectorAll("[data-allocation-resource]").length].every(n => n > 0)).toBe(true);

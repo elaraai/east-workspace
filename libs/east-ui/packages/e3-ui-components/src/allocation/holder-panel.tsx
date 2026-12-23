@@ -29,7 +29,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faCaretRight, faXmark } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDropCell } from "@elaraai/east-ui-components";
-import { LoadingFailedLine, VirtualRows } from "@elaraai/east-ui-components/internal";
+import { VirtualRows } from "@elaraai/east-ui-components/internal";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { sameDay } from "../shared/schedule/window.js";
 import { NowLine } from "../shared/time/now-line.js";
@@ -48,6 +48,7 @@ import type { PanelPlaces } from "./panel-places.js";
 import { barStretches, moveStretch, type BinWindow, type HolderRow, type HolderRows } from "./panel-rows.js";
 import { dayText, loadLine, opOf, quantityText, resourceRun, runMark, severalDays, signed, timeText, troubleText, type HolderBoard, type PanelsBoard } from "./panels-board.js";
 import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
+import { ReadLine } from "./read-line.js";
 import { binAt, landsOn } from "./stock.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
@@ -92,7 +93,7 @@ function draftedOn(holder: HolderBoard): Set<string> {
 
 /** The panel (see the module docs). */
 export function HolderPanel({ board, holder, rows, says, root, places }: HolderPanelProps) {
-    const { styles, read, follow, selection } = board, { bins, scale } = holder;
+    const { styles, follow, selection } = board, { bins, scale } = holder;
     const drafted = useMemo(() => draftedOn(holder), [holder]);
 
     // What is followed into view (A12): the booking selected's own row under its resource, else the resource's.
@@ -134,7 +135,7 @@ export function HolderPanel({ board, holder, rows, says, root, places }: HolderP
         header={<AcrossHead board={board} slot={holder.slot} bins={bins} scale={scale} start={start} captions={[several ? "Week" : "Day", holder.noun.one ?? nouns.resource.one]} units={several ? "week" : "day"}
             wide={plot / Math.max(1, bins.length)} marked={several && hold !== undefined ? { from: board.day, to: hold.to } : undefined} />}
         overlay={<>
-            {says && read.state === "failed" && <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-across="" data-allocation-read-line="failed"><LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} /></Box>}
+            {says && <ReadLine board={board} pane={pane} across />}
             <FitMarks board={board} holder={holder} rows={rows} pane={pane} across={across} end={reason} />
         </>}
         renderRow={index => {
