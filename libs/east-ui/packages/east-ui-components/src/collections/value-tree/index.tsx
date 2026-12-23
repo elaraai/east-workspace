@@ -579,14 +579,15 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
 
     // What the view shows, as the frame reports it. Its first row, at rest, is
     // the place kept. Paged, the rows are translated into a root-row range the
-    // host is asked for (the host dedupes), one page of margin each side so
-    // scrolling never quite catches the placeholders.
+    // host is asked for (the host dedupes), one page of margin each side, once
+    // the scroll slows, as the frame says and the Sheet and the Plan ask: a
+    // drag reads none of the pages it flies past.
     const onRangeChange = useCallback<NonNullable<VirtualRowsProps["onRangeChange"]>>((range, isScrolling, _center, shown) => {
         // Nothing is shown while the tree is out of the layout, and its place stays.
         if (frameFills && !isScrolling && shown !== undefined) {
             setPersisted(prev => (prev.topRow === shown.startIndex ? prev : { ...prev, topRow: shown.startIndex }));
         }
-        if (paging === undefined || pagedFlat === undefined || paging.totalRows === 0) return;
+        if (isScrolling || paging === undefined || pagedFlat === undefined || paging.totalRows === 0) return;
         const { startIndex, endIndex } = shown ?? range;
         const firstPage = Math.max(0, pageOfFlat(pagedFlat.prefix, startIndex) - 1);
         const lastPage = Math.min(pagedFlat.pageCount - 1, pageOfFlat(pagedFlat.prefix, Math.min(pagedFlat.totalFlat - 1, endIndex)) + 1);

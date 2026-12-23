@@ -606,6 +606,24 @@ describe("EastChakraValueTree — remote paging", () => {
             expect(askedFor(onNeedRows, 500), "the destination window was requested").toBe(true);
         });
 
+        test("a scroll asks for nothing it flies past, and for what it comes to rest on", () => {
+            const onNeedRows = vi.fn();
+            const paging = { totalRows: 100_000, pageSize: 500, pages: new Map<number, ValueTreePagedRow[]>(), onNeedRows };
+            const view = renderPaged(paging, { height: `${VIEW_H}px` });
+            const el = scrollElOf(view);
+            expect(askedFor(onNeedRows, 0), "at rest, as it opens").toBe(true);
+            onNeedRows.mockClear();
+            // The thumb dragged down, 5,000 rows a frame; a page read before it lands on the way.
+            for (let i = 1; i <= 16; i++) {
+                page.scroll(el, i * 5_000 * ROW_H);
+                if (i === 8) view.rerenderPaging({ ...paging, pages: new Map([[0, [pagedItem("Press", 0)]]]) });
+            }
+            expect(onNeedRows, "while it is dragged").not.toHaveBeenCalled();
+            page.rest();
+            expect(askedFor(onNeedRows, 80_000), "where it rests").toBe(true);
+            expect(askedFor(onNeedRows, 40_000), "what it flew past").toBe(false);
+        });
+
         // A browser lays no element out past 33,554,432 px: 1,048,576 of these rows.
         test("a value of more entries than a browser lays out as rows scrolls to its last, asks for it, and is found there again", () => {
             const LAST = 2_049_999;
