@@ -297,7 +297,7 @@ export function useScheduleEditing<I extends Item = Item>({
         const key = historyKeyOf(storageKey, editing);
         const entryType = fromEastTypeValue(kind.editing.entryType) as EastType;
         // An event's start and end read as one, its dates: a conflict at either is one card of the popover, settled with the
-        // fields that place it with them — a duty's shift and group, a bin's bay. So do a quantity and its split across
+        // fields that place it with them — a duty's shift and group, a booking's bay. So do a quantity and its split across
         // resources, which change together. A record whose kinds are its cases' reads them as a kind of it that runs from
         // a start to an end does, where one does (#1769).
         const roles = (group.find((part) => part.kind !== undefined && !stringEqual(part.kind.schedule.start, part.kind.schedule.end)) ?? kind).kind?.schedule;

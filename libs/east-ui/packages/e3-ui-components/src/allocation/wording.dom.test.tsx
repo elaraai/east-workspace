@@ -14,7 +14,7 @@ import { act, allocationHarness, settle, slot } from "./harness.test-utils.js";
 const h = allocationHarness();
 async function press(node: Element | null | undefined) { expect(node).toBeTruthy(); await act(async () => { fireEvent.click(node!); }); await settle(); }
 /** The default words `labels` replaces, none of which may show once the app gives its own. */
-const DEFAULTS = /\b[Bb]ins?\b|\b[Rr]eservations?\b|\b[Rr]eserved\b|Prior job|Next job|\b[Oo]verdue\b|Ready around now|Removed from plan|\bAllocated\b|Free today|Loading today|Busy today|\bHold\b/u;
+const DEFAULTS = /\b[Bb]ookings?\b|\b[Rr]eservations?\b|\b[Rr]eserved\b|Prior job|Next job|\b[Oo]verdue\b|Ready around now|Removed from plan|\bAllocated\b|Free today|Loading today|Busy today|\bHold\b/u;
 /** Everything the board says of its own: its text, its tooltips and what it tells a screen reader. */
 function said(root: HTMLElement): string {
     const named = [...root.querySelectorAll("[title], [aria-label]")].flatMap(el => [el.getAttribute("title") ?? "", el.getAttribute("aria-label") ?? ""]);
@@ -26,10 +26,10 @@ const found = (root: HTMLElement) => said(root).split("\n").filter(line => DEFAU
 describe("an Allocation's words", () => {
     test("the Timeline, its footer and its Library say the app's words, the groups in their own order", async () => {
         const { container: c } = await h.mount(ex.allocationWording);
-        expect(c.querySelector("[data-allocation-legend=bin]")!.textContent).toBe("Charge");
+        expect(c.querySelector("[data-allocation-legend=booking]")!.textContent).toBe("Charge");
         expect(c.querySelector("[data-allocation-legend=prior]")!.textContent).toBe("Last firing");
         expect(c.querySelector("[data-allocation-legend=next]")!.textContent).toBe("Next firing");
-        const heads = [...c.querySelectorAll('[data-allocation-library="arrivals"] [data-library-head]')].map(el => el.textContent ?? "");
+        const heads = [...c.querySelectorAll('[data-allocation-library="requests"] [data-library-head]')].map(el => el.textContent ?? "");
         const order = ["Late", "Due soon", "Taken off", "Charged"];
         const ranks = heads.map(head => order.findIndex(word => head.startsWith(word)));
         expect(ranks.length).toBeGreaterThan(0);
@@ -39,7 +39,7 @@ describe("an Allocation's words", () => {
     });
     test("a kiln's Details and the summary say them too", async () => {
         const { container: c } = await h.mount(ex.allocationWording);
-        const stat = c.querySelector('[data-allocation-stat="Bins"]');
+        const stat = c.querySelector('[data-allocation-stat="Bookings"]');
         expect(stat!.textContent).toContain("Charges");
         await press(c.querySelector('[data-allocation-resource="K-105"]'));
         await waitFor(() => expect(slot(c, "end").querySelector("[data-allocation-facts]")).toBeTruthy());
@@ -49,6 +49,6 @@ describe("an Allocation's words", () => {
     test("the Search box and the Late mark keep their look under the app's word", async () => {
         const { container: c } = await h.mount(ex.allocationWording);
         expect(slot(c, "toolbar").querySelector('input[placeholder="Search charges by key"], [aria-label="Search charges by key"]')).toBeTruthy();
-        expect(c.querySelector('[data-allocation-library="arrivals"] [data-library-head] svg')).toBeTruthy();
+        expect(c.querySelector('[data-allocation-library="requests"] [data-library-head] svg')).toBeTruthy();
     });
 });

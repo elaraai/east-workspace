@@ -5,12 +5,12 @@
 /**
  * The Allocation's Inspector (#1331) on the real in-page e3: the end pane,
  * 320px beside main where it has room and over main where it has not, its
- * tabs and its rail (A55); a bin's head, its Bin section's stepper and rows,
- * Assigned to's field, meter and bins, and the field's Chooser laid in the
+ * tabs and its rail (A55); a booking's head, its Booking section's stepper and rows,
+ * Assigned to's field, meter and bookings, and the field's Chooser laid in the
  * pane (A56–A59); a resource's banner (A62); the summary's counts (A63); the
  * Issues tab (A64); the drop list's rows under a pick (A34) and a refused
  * drop's note (A40) — the shared inspector's parts, measured in the page (§8).
- * And the small boxes each opens — the resource field, the bins, the ranks, the
+ * And the small boxes each opens — the resource field, the bookings, the ranks, the
  * issues' count — their words on whole pixels (#1638, `box-words.ts`).
  */
 import { expect, type Locator, type Page } from "playwright/test";
@@ -64,7 +64,7 @@ async function bring(page: Page, el: Locator) {
 }
 
 for (const theme of LAYOUT_THEMES) {
-    test(`A55–A59 — the Inspector, 320px beside main: its tabs; a bin's head, Bin section and Assigned to on the shared parts, its Chooser laid in the pane (${theme}) @desktop`, async ({ page }) => {
+    test(`A55–A59 — the Inspector, 320px beside main: its tabs; a booking's head, Booking section and Assigned to on the shared parts, its Chooser laid in the pane (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         await size(page, entry, 1440);
@@ -92,8 +92,8 @@ for (const theme of LAYOUT_THEMES) {
             const lanes = pick('[data-allocation-seg="inspector-lane"]'), cells = [...lanes.querySelectorAll('[role="radio"]')].map(c => c.getBoundingClientRect());
             const line = lanes.closest("[data-field-line]")!.getBoundingClientRect();
             return {
-                head: section(head), tile: [tile.width, tile.height], actions: head.querySelector("[data-allocation-bin-actions]") !== null,
-                bin: section(pick("[data-allocation-bin-section]")), assigned: section(pick("[data-allocation-assigned]")), alternatives: section(pick("[data-allocation-alternatives]")),
+                head: section(head), tile: [tile.width, tile.height], actions: head.querySelector("[data-allocation-booking-actions]") !== null,
+                booking: section(pick("[data-allocation-booking-section]")), assigned: section(pick("[data-allocation-assigned]")), alternatives: section(pick("[data-allocation-alternatives]")),
                 stepper: { h: Math.round(stepper.getBoundingClientRect().height), buttons: [...stepper.querySelectorAll("button")].map(b => Math.round(b.getBoundingClientRect().width)),
                     value: getComputedStyle(pick("[data-allocation-time]")).paddingLeft, border: getComputedStyle(stepper).borderTopColor },
                 lanes: { count: cells.length, spread: Math.max(...cells.map(c => c.width)) - Math.min(...cells.map(c => c.width)), fills: Math.abs(lanes.getBoundingClientRect().width - line.width) <= 0.5 },
@@ -107,13 +107,13 @@ for (const theme of LAYOUT_THEMES) {
         });
         const [subtle, strong, ink, paper3] = [await token(page, "border-subtle"), await token(page, "border-strong"), await token(page, "fg"), await token(page, "bg-subtle")];
         // Each section the shared one: 16px in, a rule under it.
-        for (const key of ["head", "bin", "assigned", "alternatives"] as const) expect(parts[key], key).toEqual({ padding: "16px 16px 16px 16px", rule: `1px solid ${subtle}` });
+        for (const key of ["head", "booking", "assigned", "alternatives"] as const) expect(parts[key], key).toEqual({ padding: "16px 16px 16px 16px", rule: `1px solid ${subtle}` });
         expect([parts.tile, parts.actions]).toEqual([[30, 30], true]);
-        // The Bin section: the lanes in the shared full-width segments, the time in the shared stepper at md, the app's values on 88px.
+        // The Booking section: the lanes in the shared full-width segments, the time in the shared stepper at md, the app's values on 88px.
         expect(parts.lanes.count).toBe(3); expect(parts.lanes.spread).toBeLessThanOrEqual(1); expect(parts.lanes.fills).toBe(true);
         expect(parts.stepper).toEqual({ h: 28, buttons: [28, 28], value: "10px", border: strong });
         expect(parts.rows).toEqual(["88px", "88px"]);
-        // Assigned to: the 32px field, the shared meter's 6px track, the min tick 1px of ink 4px past it each side at min / max (16 of 32), the bins 28px rows on 44px 32px.
+        // Assigned to: the 32px field, the shared meter's 6px track, the min tick 1px of ink 4px past it each side at min / max (16 of 32), the bookings 28px rows on 44px 32px.
         expect([parts.field, parts.track]).toEqual([32, 6]);
         expect(parts.tick).toEqual({ w: 1, above: 4, below: 4, at: 50, color: ink });
         expect(parts.mates).toEqual([28]);
@@ -122,8 +122,8 @@ for (const theme of LAYOUT_THEMES) {
         expect(parts.alternative).toBeGreaterThanOrEqual(36);
         expect(parts.rank).toEqual([16, 16, paper3]);
         expect(await end.locator(":scope > *").first().evaluate(leaves)).toEqual([]);
-        // Its small boxes — the resource field, the bins, the ranks — their words on whole pixels (#1646's review).
-        await expectWholeBoxWords(body, "a bin's Details");
+        // Its small boxes — the resource field, the bookings, the ranks — their words on whole pixels (#1646's review).
+        await expectWholeBoxWords(body, "a booking's Details");
 
         // The field's Chooser, laid in the pane under it: its own border, the popover's sizes, nothing past the section.
         await body.locator("[data-allocation-resource-field]").click(); await settled(page);
@@ -207,7 +207,7 @@ for (const theme of LAYOUT_THEMES) {
         const brand = await token(page, "brand-solid");
         // A pick: its best fits as rows — the fit's, at most three (the DOM spec holds which) — each a dashed brand target 48px at
         // least, its rank a 16px brand badge, a Book on it.
-        const picked = frame.locator('[data-allocation-library="arrivals"] [data-library-item="arrival:LD-2235"]');
+        const picked = frame.locator('[data-allocation-library="requests"] [data-library-item="request:LD-2235"]');
         await picked.scrollIntoViewIfNeeded();
         await picked.click(); await settled(page);
         const rows = body.locator("[data-allocation-drop-row]");
@@ -264,7 +264,7 @@ for (const theme of LAYOUT_THEMES) {
         const card = frame.locator('[data-allocation-timeline] [data-allocation-card="3113"]');
         await card.scrollIntoViewIfNeeded();
         await card.click(); await settled(page);
-        /** The field's Chooser, opened in the pane: nothing of it leaves the pane; Esc closes it and keeps the bin. */
+        /** The field's Chooser, opened in the pane: nothing of it leaves the pane; Esc closes it and keeps the booking. */
         const chooserFits = async (width: number) => {
             const body = details(frame);
             await body.locator("[data-allocation-resource-field]").click(); await settled(page);
@@ -290,7 +290,7 @@ for (const theme of LAYOUT_THEMES) {
                 await chooserFits(width);
                 continue;
             }
-            // Short of room, it overlays main: opened, it floats over it, a 48px strip of main beside it, the bin's sections inside it.
+            // Short of room, it overlays main: opened, it floats over it, a 48px strip of main beside it, the booking's sections inside it.
             expect(fit.mode, `${width}px`).toBe("overlay");
             await end.getByRole("button", { name: "Expand Inspector" }).click(); await settled(page);
             const opened = await frame.evaluate((root) => {

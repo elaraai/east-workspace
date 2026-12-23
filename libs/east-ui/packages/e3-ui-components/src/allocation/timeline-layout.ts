@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import type { Bin, Day, Slot } from "./model.js";
+import type { Booking, Day, Slot } from "./model.js";
 import { DAY, compareDate } from "./model.js";
 
 /** A grid row's height, the recipe's: what the resource rows are virtualised and the panes scroll by. */
@@ -29,11 +29,11 @@ export const SHORT_DAY = 36;
 /** The resource label column's width, the recipe's: the plot starts after it. */
 export const LABEL_W = 152;
 
-/** One bin's card in the lane grid. */
+/** One booking's card in the lane grid. */
 export interface LaneCard {
-    /** The bin's id. */
+    /** The booking's id. */
     id: string;
-    bin: Bin;
+    booking: Booking;
     /** Its lane's index. */
     lane: number;
     /** Its slot's index in the day. */
@@ -64,7 +64,7 @@ export interface LaneBand {
     at: Date;
 }
 
-/** A ghost's place in the lane grid (#1409): where a bin a run moved or removed stood, as a lane slot and a time. */
+/** A ghost's place in the lane grid (#1409): where a booking a run moved or removed stood, as a lane slot and a time. */
 export interface LaneGhost {
     lane: string;
     at: Date;
@@ -85,39 +85,39 @@ export interface LaneGrid {
     cards: LaneCard[];
     /** Every grid row. */
     rows: number;
-    /** Each lane's bins with an arrival, and their quantity (A15). */
-    heads: { bins: number; quantity: number; first: Date | undefined }[];
+    /** Each lane's bookings with a request, and their quantity (A15). */
+    heads: { bookings: number; quantity: number; first: Date | undefined }[];
     /** Each ghost's place (#1409): a row of its slot's band after the slot's cards. */
     ghosts: LaneGhostPlace[];
 }
 
 /**
  * The lane grid from the day's slots (A14): a band per slot index, its rows
- * its largest batch's; a cell per lane slot; a card per bin at its lane, its
- * slot's band, and its place in the batch. A bin the narrowing hides (#1339)
+ * its largest batch's; a cell per lane slot; a card per booking at its lane, its
+ * slot's band, and its place in the batch. A booking the narrowing hides (#1339)
  * takes no card and no row of its batch, and its slot is still booked; each
- * lane's head counts every bin, hidden or not.
+ * lane's head counts every booking, hidden or not.
  *
- * A ghost of a bin a run of the optimiser moved or removed (#1409, R15)
+ * A ghost of a booking a run of the optimiser moved or removed (#1409, R15)
  * takes a row of its slot's band after the slot's cards: the slot of its
- * lane whose time is the latest at or before where the bin stood.
+ * lane whose time is the latest at or before where the booking stood.
  *
  * @param lanes - The lanes' keys, in order
  * @param slots - The day's slots (`Allocation.slots`), in time then lane order
  * @param plan - The day's plan
- * @param shows - Whether a bin shows; every one by default
- * @param ghosts - Where the bins the runs moved or removed stood, for the highlight; none by default
+ * @param shows - Whether a booking shows; every one by default
+ * @param ghosts - Where the bookings the runs moved or removed stood, for the highlight; none by default
  * @returns The grid
  */
-export function laneGrid(lanes: readonly string[], slots: readonly Slot[], plan: Day, shows: (bin: Bin) => boolean = () => true, ghosts: readonly LaneGhost[] = []): LaneGrid {
+export function laneGrid(lanes: readonly string[], slots: readonly Slot[], plan: Day, shows: (booking: Booking) => boolean = () => true, ghosts: readonly LaneGhost[] = []): LaneGrid {
     const index = new Map(lanes.map((key, i) => [key, i] as const));
     const byLane = lanes.map(() => [] as Slot[]);
     for (const slot of slots) { const i = index.get(slot.lane); if (i !== undefined) byLane[i]!.push(slot); }
     const count = Math.max(0, ...byLane.map(list => list.length));
     const bands: LaneBand[] = [];
     let row = 0;
-    // The bins of a slot that show, in its batch's order.
-    const shown = (slot: Slot | undefined) => slot === undefined ? [] : slot.bins.filter(id => { const bin = plan.bins.get(id); return bin !== undefined && shows(bin); });
+    // The bookings of a slot that show, in its batch's order.
+    const shown = (slot: Slot | undefined) => slot === undefined ? [] : slot.bookings.filter(id => { const booking = plan.bookings.get(id); return booking !== undefined && shows(booking); });
     // Each ghost's lane and slot: the lane's slot whose time is the latest at or before where it stood, else its first; none of a lane the grid has not.
     const ghostAt = ghosts.map(ghost => {
         const lane = index.get(ghost.lane);
@@ -135,15 +135,15 @@ export function laneGrid(lanes: readonly string[], slots: readonly Slot[], plan:
         row += span;
     }
     const cells: LaneCell[] = [], cards: LaneCard[] = [];
-    const heads = lanes.map(() => ({ bins: 0, quantity: 0, first: undefined as Date | undefined }));
+    const heads = lanes.map(() => ({ bookings: 0, quantity: 0, first: undefined as Date | undefined }));
     byLane.forEach((list, lane) => {
         heads[lane]!.first = list[0]?.at;
         list.forEach((slot, k) => {
-            cells.push({ lane, slot: k, at: slot.at, free: slot.bins.length === 0 });
-            shown(slot).forEach((id, place) => cards.push({ id, bin: plan.bins.get(id)!, lane, slot: k, slotAt: slot.at, row: bands[k]!.row + place }));
-            for (const id of slot.bins) {
-                const bin = plan.bins.get(id);
-                if (bin?.arrival.type === "some") { heads[lane]!.bins += 1; heads[lane]!.quantity += bin.quantity; }
+            cells.push({ lane, slot: k, at: slot.at, free: slot.bookings.length === 0 });
+            shown(slot).forEach((id, place) => cards.push({ id, booking: plan.bookings.get(id)!, lane, slot: k, slotAt: slot.at, row: bands[k]!.row + place }));
+            for (const id of slot.bookings) {
+                const booking = plan.bookings.get(id);
+                if (booking?.request.type === "some") { heads[lane]!.bookings += 1; heads[lane]!.quantity += booking.quantity; }
             }
         });
     });

@@ -55,7 +55,7 @@ const cardLook = (card: Locator) => card.evaluate(el => {
 const mainWidth = (frame: Locator) => frame.locator("[data-allocation-main]").evaluate(el => el.getBoundingClientRect().width);
 
 for (const theme of LAYOUT_THEMES) {
-    test(`A78 — the Timeline's cards at 390/360 and in a 294px parent: each inside main and its parts inside it, the shared agenda's look, their actions whole, Book an arrival… in the phone's bottom panel, a popover past it, nothing to drag (${theme}) @desktop`, async ({ page }) => {
+    test(`A78 — the Timeline's cards at 390/360 and in a 294px parent: each inside main and its parts inside it, the shared agenda's look, their actions whole, Book a request… in the phone's bottom panel, a popover past it, nothing to drag (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1080 });
         const entry = await open(page, "allocationKilnYard", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -76,8 +76,8 @@ for (const theme of LAYOUT_THEMES) {
                 .toEqual({ padding: "12px", border: `1px solid ${subtle}`, radius: "4px", background: surface, title: ["15px", "600"] });
             // The cards 8px apart, as the shared agenda's cards in a group are.
             expect(await cards.locator("[data-allocation-resource-card]").evaluateAll(els => Math.round(els[1]!.getBoundingClientRect().top - els[0]!.getBoundingClientRect().bottom)), `${width}px gap`).toBe(8);
-            // A card's actions are reachable: Book an arrival…'s Chooser opens in the bottom panel.
-            await frame.locator('[data-allocation-resource-card="K-101"]').getByRole("button", { name: "Book an arrival…" }).click(); await settled(page);
+            // A card's actions are reachable: Book a request…'s Chooser opens in the bottom panel.
+            await frame.locator('[data-allocation-resource-card="K-101"]').getByRole("button", { name: "Book a request…" }).click(); await settled(page);
             const popover = page.locator('[data-allocation-choices="resource:K-101|book"]');
             await expect(popover.getByRole("option").first(), `${width}px`).toBeVisible();
             expect(await bottomPanelFaults(frame), `${width}px panel`).toEqual([]);
@@ -88,7 +88,7 @@ for (const theme of LAYOUT_THEMES) {
         // Past a phone's frame the same action is the popover it always was, though main's cards still show.
         await size(page, entry, 565);
         await expect(frame.locator('[data-allocation-cards="timeline"]')).toBeVisible();
-        await frame.locator('[data-allocation-resource-card="K-101"]').getByRole("button", { name: "Book an arrival…" }).click(); await settled(page);
+        await frame.locator('[data-allocation-resource-card="K-101"]').getByRole("button", { name: "Book a request…" }).click(); await settled(page);
         await expect(page.locator('[data-scope="popover"][data-part="content"]').filter({ has: page.locator('[data-allocation-choices="resource:K-101|book"]') })).toBeVisible();
         await expect(frame.locator("[data-frame-panel]")).toHaveCount(0);
         await page.keyboard.press("Escape"); await settled(page);
@@ -112,7 +112,7 @@ for (const theme of LAYOUT_THEMES) {
             const status = await free.locator("[data-status]").evaluate(el => { const s = getComputedStyle(el); return [el.textContent, s.fontSize, s.fontWeight, s.textTransform, s.color]; });
             expect(status, `${width}px`).toEqual(["Free", "10.5px", "600", "uppercase", muted]);
             await free.getByRole("button", { name: "Book…" }).click(); await settled(page);
-            const popover = page.locator(`[data-allocation-choices="${await free.getAttribute("data-allocation-row-card")}|arrival"]`);
+            const popover = page.locator(`[data-allocation-choices="${await free.getAttribute("data-allocation-row-card")}|request"]`);
             await expect(popover.getByRole("option").first(), `${width}px`).toBeVisible();
             expect(await bottomPanelFaults(frame), `${width}px panel`).toEqual([]);
             await page.keyboard.press("Escape"); await settled(page);
@@ -120,7 +120,7 @@ for (const theme of LAYOUT_THEMES) {
         }
     });
 
-    test(`A78 — resizing across 480px of main keeps the layout, the selection and the drafts: bin 3113 an hour later, selected, on its card and back on the Timeline (${theme}) @desktop`, async ({ page }) => {
+    test(`A78 — resizing across 480px of main keeps the layout, the selection and the drafts: booking 3113 an hour later, selected, on its card and back on the Timeline (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1080 });
         const entry = await open(page, "allocationKilnYard", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -129,7 +129,7 @@ for (const theme of LAYOUT_THEMES) {
         await card.scrollIntoViewIfNeeded(); await card.click(); await settled(page);
         await frame.locator('[data-frame-slot="end"]').getByRole("button", { name: "One hour later" }).click(); await settled(page);
         await size(page, entry, 294);
-        const line = frame.locator('[data-allocation-resource-card="K-108"] [data-allocation-card-bin="3113"]');
+        const line = frame.locator('[data-allocation-resource-card="K-108"] [data-allocation-card-booking="3113"]');
         await expect(line).toBeVisible();
         expect(await line.evaluate(el => [el.hasAttribute("data-selected"), el.hasAttribute("data-draft"), el.querySelector("button")!.textContent])).toEqual([true, true, "11:35 · B-2LD-221032 m³"]);
         await size(page, entry, 1440);
@@ -144,13 +144,13 @@ for (const theme of LAYOUT_THEMES) {
         await expect(frame.locator('[data-allocation-cards="timeline"]')).toBeVisible();
         await expect(frame.locator(DRAG)).toHaveCount(0);
         expect(await cardFaults(frame, "[data-allocation-resource-card]")).toEqual([]);
-        // K-101's card: bin 3125's Unlink, Move, Split… and Back to Arrivals, and Book an arrival….
+        // K-101's card: booking 3125's Unlink, Move, Split… and Back to Requests, and Book a request….
         const k101 = frame.locator('[data-allocation-resource-card="K-101"]');
-        await expect(k101.locator('[data-allocation-card-bin="3125"]').getByRole("button")).toHaveText(["22:35 · B-2LD-222031 m³", "Unlink", "Move", "Split…", "Back to Arrivals"]);
-        await expect(k101.getByRole("button", { name: "Book an arrival…" })).toBeVisible();
+        await expect(k101.locator('[data-allocation-card-booking="3125"]').getByRole("button")).toHaveText(["22:35 · B-2LD-222031 m³", "Unlink", "Move", "Split…", "Back to Requests"]);
+        await expect(k101.getByRole("button", { name: "Book a request…" })).toBeVisible();
         expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
         // Its actions open the bottom panel over the pane strip: ⌄ closes it, a press elsewhere does too, and tapping the trigger again.
-        const book = k101.getByRole("button", { name: "Book an arrival…" });
+        const book = k101.getByRole("button", { name: "Book a request…" });
         await book.click(); await settled(page);
         expect(await bottomPanelFaults(frame)).toEqual([]);
         await frame.locator("[data-frame-panel-close]").click(); await settled(page);
@@ -162,9 +162,9 @@ for (const theme of LAYOUT_THEMES) {
         await book.click(); await settled(page);
         await frame.locator('[data-frame-slot="main"]').click({ position: { x: 2, y: 2 } }); await settled(page);
         await expect(frame.locator("[data-frame-panel]")).toHaveCount(0);
-        // One at a time: Split… on bin 3125 closes what Book an arrival… opened.
+        // One at a time: Split… on booking 3125 closes what Book a request… opened.
         await book.click(); await settled(page);
-        await k101.locator('[data-allocation-card-bin="3125"]').getByRole("button", { name: "Split…" }).click(); await settled(page);
+        await k101.locator('[data-allocation-card-booking="3125"]').getByRole("button", { name: "Split…" }).click(); await settled(page);
         expect(await bottomPanelFaults(frame)).toEqual([]);
         await page.keyboard.press("Escape"); await settled(page);
     });

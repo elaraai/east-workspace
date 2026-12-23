@@ -5,14 +5,14 @@
 
 /**
  * The Timeline's links (`Allocation Spec.md` §11, A65–A69, A30), pure: which
- * links the focus draws — its family, each part of each bin on it — and which a
- * drag draws instead — the dragged bin's resource's family and the target's —
- * and where each runs, routed by Plan's grammar (`shared/links/`) from the bin
+ * links the focus draws — its family, each allocation of each booking on it — and which a
+ * drag draws instead — the dragged booking's resource's family and the target's —
+ * and where each runs, routed by Plan's grammar (`shared/links/`) from the booking
  * card's right edge to its resource row's leading edge, through the link
  * channel. Nothing of a link leaves the lane grid's card columns or crosses
  * into the resource pane; an end out of its pane's view meets the view's edge
  * in Plan's stub. A link drag's new line runs from its card to the pointer, and
- * an arrival's drag over the lane grid draws thin lines from the pointer into
+ * a request's drag over the lane grid draws thin lines from the pointer into
  * its three best fits' rows. For a run of the optimiser's highlight (#1409)
  * the links the runs added or changed draw over the focus's family in the
  * Elara look.
@@ -25,7 +25,7 @@ import { RIBBON_CORNER, RIBBON_RISER, rounded, routeRibbon, type RibbonEnd } fro
 import type { LinkLine, LinkRibbon } from "../shared/links/layer.js";
 import { routeLinks } from "../shared/links/route.js";
 import { CARD_H, CARD_INSET, CARD_W, HOUR_W, LANE_W, ROW_H, type LaneCard } from "./timeline-layout.js";
-import { compareDate, compareFloat, compareString, partsOf, type Day } from "./model.js";
+import { compareDate, compareFloat, compareString, allocationsOf, type Day } from "./model.js";
 
 /**
  * How a drag draws a link of its families (A65, A69): the link it moves, faded to its `was` line, or the target's verdict
@@ -33,15 +33,15 @@ import { compareDate, compareFloat, compareString, partsOf, type Day } from "./m
  */
 export type LinkLook = "was" | "fits" | "refused" | "elara";
 
-/** One link of the family: a bin's part on a resource. */
+/** One link of the family: a booking's allocation on a resource. */
 export interface FamilyLink {
     /** Its identity in the layer: the same for the same link in a focus's family and a drag's (`linkIds`). */
     id: number;
-    bin: string;
+    booking: string;
     resource: string;
     /** Its quantity; `undefined` for a reservation's, which draws thin and has no caption. */
     quantity: number | undefined;
-    /** Whether the drafts changed it: its bin new, or this part not as the day holds it. */
+    /** Whether the drafts changed it: its booking new, or this allocation not as the day holds it. */
     draft: boolean;
     /** How a drag draws it; at rest, plain. */
     look?: LinkLook | undefined;
@@ -49,30 +49,30 @@ export interface FamilyLink {
     family: string;
 }
 
-/** Every link of the day, by its bin and then its resource: its identity in the layer. */
+/** Every link of the day, by its booking and then its resource: its identity in the layer. */
 export type LinkIds = ReadonlyMap<string, ReadonlyMap<string, number>>;
 
 /**
- * Every link of the day, numbered once — its bins by time, each bin's parts
+ * Every link of the day, numbered once — its bookings by time, each booking's allocations
  * largest first — so a link keeps its identity in the layer, and the grip the
  * layer draws for it, whichever family it is drawn in: a drag that starts on a
  * focus's link goes on drawing it as the drag's (A69).
  *
  * @param plan - The day as drafted
- * @returns Each link's id, by its bin and its resource
+ * @returns Each link's id, by its booking and its resource
  */
 export function linkIds(plan: Day): LinkIds {
     const ids = new Map<string, Map<string, number>>();
     let next = 0;
-    for (const [id, bin] of [...plan.bins].sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b))) {
-        ids.set(id, new Map(partsOf(bin).map(part => [part.key, next++] as const)));
+    for (const [id, booking] of [...plan.bookings].sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b))) {
+        ids.set(id, new Map(allocationsOf(booking).map(part => [part.key, next++] as const)));
     }
     return ids;
 }
 
 /**
- * The focus's family (A65, A72): every bin with a part on the focus, by time,
- * and each of its parts — a split bin shows a link to each of its resources.
+ * The focus's family (A65, A72): every booking with an allocation on the focus, by time,
+ * and each of its allocations — a split booking shows a link to each of its resources.
  *
  * @param plan - The day as drafted
  * @param held - The day as the record holds it
@@ -81,16 +81,16 @@ export function linkIds(plan: Day): LinkIds {
  * @returns The links, in drawing order
  */
 export function familyOf(plan: Day, held: Day | undefined, focus: string, ids: LinkIds = linkIds(plan)): FamilyLink[] {
-    const bins = [...plan.bins].filter(([, bin]) => bin.parts.has(focus))
+    const bookings = [...plan.bookings].filter(([, booking]) => booking.allocations.has(focus))
         .sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b));
     const links: FamilyLink[] = [];
-    for (const [id, bin] of bins) {
-        const committed = held?.bins.get(id);
-        for (const part of partsOf(bin)) {
-            const was = committed?.parts.get(part.key);
+    for (const [id, booking] of bookings) {
+        const committed = held?.bookings.get(id);
+        for (const part of allocationsOf(booking)) {
+            const was = committed?.allocations.get(part.key);
             links.push({
-                id: ids.get(id)?.get(part.key) ?? -1, bin: id, resource: part.key,
-                quantity: bin.arrival.type === "none" ? undefined : part.quantity,
+                id: ids.get(id)?.get(part.key) ?? -1, booking: id, resource: part.key,
+                quantity: booking.request.type === "none" ? undefined : part.quantity,
                 draft: was === undefined || compareFloat(was, part.quantity) !== 0, family: focus,
             });
         }
@@ -100,39 +100,39 @@ export function familyOf(plan: Day, held: Day | undefined, focus: string, ids: L
 
 /**
  * The links the runs of the optimiser added or changed (#1409), for the
- * highlight: each bin's touched parts, the bins by time and each bin's parts
+ * highlight: each booking's touched allocations, the bookings by time and each booking's allocations
  * largest first, every one a draft in the Elara look, weighed in its
  * resource's family.
  *
  * @param plan - The day as drafted
- * @param touched - The parts the runs added or changed, by bin: the kilns
+ * @param touched - The allocations the runs added or changed, by booking: the kilns
  * @param ids - Every link's identity
- * @returns The links, in drawing order; none of a bin the day no longer holds
+ * @returns The links, in drawing order; none of a booking the day no longer holds
  */
 export function runLinks(plan: Day, touched: ReadonlyMap<string, ReadonlySet<string>>, ids: LinkIds): FamilyLink[] {
-    const bins = [...plan.bins].filter(([id]) => touched.has(id)).sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b));
+    const bookings = [...plan.bookings].filter(([id]) => touched.has(id)).sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b));
     const links: FamilyLink[] = [];
-    for (const [id, bin] of bins) {
+    for (const [id, booking] of bookings) {
         const kilns = touched.get(id)!;
-        for (const part of partsOf(bin)) {
+        for (const part of allocationsOf(booking)) {
             if (!kilns.has(part.key)) continue;
             links.push({
-                id: ids.get(id)?.get(part.key) ?? -1, bin: id, resource: part.key,
-                quantity: bin.arrival.type === "none" ? undefined : part.quantity, draft: true, look: "elara", family: part.key,
+                id: ids.get(id)?.get(part.key) ?? -1, booking: id, resource: part.key,
+                quantity: booking.request.type === "none" ? undefined : part.quantity, draft: true, look: "elara", family: part.key,
             });
         }
     }
     return links;
 }
 
-/** A link a drag moves: its bin's part on a resource. */
-export interface MovedLink { bin: string; resource: string }
+/** A link a drag moves: its booking's allocation on a resource. */
+export interface MovedLink { booking: string; resource: string }
 
-/** Where a drag rests, for its links: a resource other than the dragged bin's, and the drop's verdict there — `undefined` while the fit's answer is on its way. */
+/** Where a drag rests, for its links: a resource other than the dragged booking's, and the drop's verdict there — `undefined` while the fit's answer is on its way. */
 export interface DragTarget { resource: string; verdict: "fits" | "refused" | undefined }
 
 /**
- * The links a drag draws in the focus's place (A65): the dragged bin's
+ * The links a drag draws in the focus's place (A65): the dragged booking's
  * resource's family, the link it moves faded to its `was` line (A69), and the
  * family of the resource the drag rests on, its links there in the drop's
  * verdict — ink-2 where it fits, warn where it refuses; a draft link keeps its
@@ -142,7 +142,7 @@ export interface DragTarget { resource: string; verdict: "fits" | "refused" | un
  * @param plan - The day as drafted
  * @param held - The day as the record holds it
  * @param ids - Every link's identity
- * @param current - The dragged bin's resource; `undefined` for a drag of no bin's (a Library card)
+ * @param current - The dragged booking's resource; `undefined` for a drag of no booking's (a Library card)
  * @param moved - The link the drag moves, if it moves one
  * @param target - The resource the drag rests on, if it is not `current`, and the verdict there
  * @returns The links, in drawing order
@@ -156,7 +156,7 @@ export function dragFamilies(plan: Day, held: Day | undefined, ids: LinkIds, cur
     const looked = [...links.values()].map((link): FamilyLink => {
         // A link into either resource is weighed in that resource's family, whichever family found it first.
         const own = link.resource === current || link.resource === target?.resource ? { ...link, family: link.resource } : link;
-        if (moved !== undefined && link.bin === moved.bin && link.resource === moved.resource) return { ...own, look: "was" };
+        if (moved !== undefined && link.booking === moved.booking && link.resource === moved.resource) return { ...own, look: "was" };
         return target !== undefined && target.verdict !== undefined && link.resource === target.resource ? { ...own, look: target.verdict } : own;
     });
     const layer = (link: FamilyLink) => link.look === "was" ? 2 : link.look === undefined ? 0 : 1;
@@ -183,7 +183,7 @@ function inView(end: RibbonEnd, height: number): RibbonEnd {
     return end;
 }
 
-/** A bin's card, in the layer's px, as its lane grid has scrolled. */
+/** A booking's card, in the layer's px, as its lane grid has scrolled. */
 export function cardEnd(card: LaneCard, view: LinkView): RibbonEnd {
     const leftX = view.gridLeft + HOUR_W + card.lane * LANE_W + CARD_INSET, top = card.row * ROW_H + CARD_INSET - view.laneTop;
     return { leftX, rightX: leftX + CARD_W, top, bottom: top + CARD_H };
@@ -201,12 +201,12 @@ function rowEnd(row: number, view: LinkView): RibbonEnd {
  * drag's families (A65) the link it moves carries no tone of its own, a draft
  * keeps the brand's, and a link into the target takes the verdict's; a run's
  * link takes the Elara tone over its draft's (#1409). The family is laid out
- * by the shared links layer (`routeLinks`): a split bin's links leave its card
+ * by the shared links layer (`routeLinks`): a split booking's links leave its card
  * from ports stacked about its middle, and links into one row arrive at
  * ports stacked about its, each drawn apart (#1680's review).
  *
  * @param family - The links
- * @param cards - Each bin's card, by bin
+ * @param cards - Each booking's card, by booking
  * @param rows - Each shown resource row's index, by key: a link to a row the narrowing hides is not drawn
  * @param view - Where the links run
  * @param label - A link's caption
@@ -223,7 +223,7 @@ export function layoutLinks(
     const bounds = { left: view.gridLeft + HOUR_W, right: view.channelRight };
     const kept: { link: FamilyLink; from: RibbonEnd; to: RibbonEnd; width: number }[] = [];
     for (const link of family) {
-        const card = cards.get(link.bin), row = rows.get(link.resource);
+        const card = cards.get(link.booking), row = rows.get(link.resource);
         if (card === undefined || row === undefined) continue;
         const from = inView(cardEnd(card, view), view.height);
         const to = inView(rowEnd(row, view), view.height);
@@ -231,9 +231,9 @@ export function layoutLinks(
         if (from.off !== undefined && from.off === to.off) continue;
         kept.push({ link, from, to, width: ribbonWeight(link.quantity, largest.get(link.family) ?? 0) + (link.id === selected ? 1 : 0) });
     }
-    // A link leaves its bin's card and enters its resource's row: links sharing either spread there.
+    // A link leaves its booking's card and enters its resource's row: links sharing either spread there.
     return routeLinks(kept.map(({ link, from, to, width }) => ({
-        from, to, fromAt: link.bin, toAt: link.resource, weight: width, label: link.quantity === undefined ? undefined : label(link),
+        from, to, fromAt: link.booking, toAt: link.resource, weight: width, label: link.quantity === undefined ? undefined : label(link),
     })), bounds).map((r, i) => {
         const { link } = kept[i]!;
         return { ...r, id: link.id, link, tone: link.look === "was" ? undefined : link.look === "elara" ? "elara" : link.draft ? "draft" : link.look };
@@ -244,7 +244,7 @@ export function layoutLinks(
 const LINE_CLEAR = 16;
 /** The least a new line runs out of its card before it turns (px). */
 const LINE_OUT = 12;
-/** How far short of the riser an arrival's drag still draws its guides (px). */
+/** How far short of the riser a request's drag still draws its guides (px). */
 const GUIDE_CLEAR = 12;
 const f = (n: number) => n.toFixed(1);
 
@@ -256,7 +256,7 @@ const f = (n: number) => n.toFixed(1);
  * long and 12 across at the pointer. Nothing while the pointer is within 16px
  * of the card, or outside the panes under their head.
  *
- * @param from - The dragged bin's card, in the layer's px (`cardEnd`)
+ * @param from - The dragged booking's card, in the layer's px (`cardEnd`)
  * @param x - The pointer, across the layer
  * @param y - The pointer, down the layer
  * @param view - Where the links run
@@ -278,7 +278,7 @@ export function dragLine(from: RibbonEnd, x: number, y: number, view: Pick<LinkV
 
 /**
  * The thin lines from the pointer into the three best fits' rows while an
- * arrival is dragged over the lane grid (A30): each Plan's metro-S out of the
+ * request is dragged over the lane grid (A30): each Plan's metro-S out of the
  * pointer to its row's leading edge, 1.5 wide, or its stub toward a row out of
  * the rows' view; none once the pointer is within 12px of the riser or outside
  * the panes under their head, and none into a row the narrowing hides.

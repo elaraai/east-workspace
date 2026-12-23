@@ -8,7 +8,7 @@
  * board at every width with nothing overflowing; the scrolls that follow a
  * selection (A12); and what a drag draws (#1328, A24–A31), as the mock draws
  * LD-2201's; a link's drag — its `was` line, the new line to the pointer and
- * the drag's families (A69, A65) — and an arrival's lines into its best fits
+ * the drag's families (A69, A65) — and a request's lines into its best fits
  * (A30), at the widths that drag.
  */
 import { expect, type Locator, type Page } from "playwright/test";
@@ -29,7 +29,7 @@ const mix = (page: Page, a: string, pct: number, b: string) => page.evaluate(([a
     return value;
 }, [a, pct, b] as const);
 /** Picks an element up with the mouse, past the 5px a drag waits for, and waits for the board to draw the drag. */
-async function pickUp(page: Page, el: Locator, timeline: Locator, kind: "body" | "port" | "link" | "arrival", at?: { x: number; y: number }) {
+async function pickUp(page: Page, el: Locator, timeline: Locator, kind: "body" | "port" | "link" | "request", at?: { x: number; y: number }) {
     const box = (await el.boundingBox())!;
     const from = at ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     await page.mouse.move(from.x, from.y);
@@ -60,7 +60,7 @@ async function moveTo(page: Page, [x, y]: readonly number[]) {
     await page.mouse.move(x!, y!);
     await settled(page);
 }
-/** Each link the board's links layer draws: its bin and resource, its tone, and its band's and head's ink. */
+/** Each link the board's links layer draws: its booking and resource, its tone, and its band's and head's ink. */
 const linksDrawn = (layer: Locator) => layer.evaluate(el => [...el.querySelectorAll("[data-plan-link]")].map(g => {
     const band = getComputedStyle(g.querySelector("[data-plan-ribbon-band]")!), head = getComputedStyle(g.querySelector("[data-plan-ribbon-head]")!);
     return { link: g.querySelector("[data-link]")!.getAttribute("data-allocation-link"), tone: g.getAttribute("data-tone"), stroke: band.stroke, width: band.strokeWidth, head: head.fill };
@@ -118,7 +118,7 @@ for (const theme of LAYOUT_THEMES) {
         expect(geometry.laneCaption).toBe(48);
         expect(geometry.lanes).toEqual([96, 96, 96]);
         expect(geometry.channel).toBe(48);
-        // LD-2201 is B-3's 01:55 bin: 88 × 28 at 52 + 96 × 2, the hour of 01's top + 4.
+        // LD-2201 is B-3's 01:55 booking: 88 × 28 at 52 + 96 × 2, the hour of 01's top + 4.
         expect(geometry.card).toEqual({ w: 88, h: 28, left: 244, top: 40 });
         expect(geometry.rowH).toBe(36);
         expect(geometry.label).toEqual({ w: 152, left: "20px", right: "12px" });
@@ -256,12 +256,12 @@ for (const theme of LAYOUT_THEMES) {
         expect(lanes).toEqual({ selected: true, fault: null });
     });
 
-    test(`A12 — selecting follows the selection: a bin scrolls its lane hour into view and levels its resource row with it (${theme}) @desktop`, async ({ page }) => {
+    test(`A12 — selecting follows the selection: a booking scrolls its lane hour into view and levels its resource row with it (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         await size(page, entry, 1440);
         const timeline = entry.locator("[data-allocation-timeline]").first();
-        // A bin's resource row levels with its card, snapped to rows: LD-2216 (B-3 17:56) on K-205, LD-2213 (B-3 16:55) on K-303.
+        // A booking's resource row levels with its card, snapped to rows: LD-2216 (B-3 17:56) on K-205, LD-2213 (B-3 16:55) on K-303.
         for (const [id, resource] of [["3119", "K-205"], ["3116", "K-303"]] as const) {
             const card = timeline.locator(`[data-allocation-card="${id}"]`);
             await card.scrollIntoViewIfNeeded();
@@ -379,7 +379,7 @@ for (const theme of LAYOUT_THEMES) {
         expect(await marker.evaluate(el => { const s = getComputedStyle(el), b = el.getBoundingClientRect(), pane = el.closest("[data-virtual-rows]")!.getBoundingClientRect();
             return [s.borderTopStyle, s.borderTopColor, s.borderTopLeftRadius, s.backgroundColor, s.color, s.fontSize, s.fontWeight, b.height, Math.round(pane.bottom - b.bottom), Math.round(b.left - pane.left)]; }))
             .toEqual(["dashed", await token(page, "brand-solid"), "6px", await token(page, "bg-surface"), await token(page, "brand-pressed"), "10.5px", "600", 28, 12, 164]);
-        // A29: the row under the pointer refuses — warn 6% on the paper, its reason `✕ over max by 34 m³` in warn-text, its bin outlined warn, its run's label aside.
+        // A29: the row under the pointer refuses — warn 6% on the paper, its reason `✕ over max by 34 m³` in warn-text, its booking outlined warn, its run's label aside.
         await bring(page, k101);
         await expect(k101).toHaveAttribute("data-drop-invalid", "");
         expect(await k101.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(await mix(page, "status-warn", 6, "bg-surface"));
@@ -469,7 +469,7 @@ for (const theme of LAYOUT_THEMES) {
             }
             await caption.hover(); await settled(page);
             await pickUp(page, caption, timeline, "link");
-            // Over K-302, which takes LD-2208's part: LD-2217's link into it ink-2.
+            // Over K-302, which takes LD-2208's allocation: LD-2217's link into it ink-2.
             const pointer = await rowPoint(timeline.locator('[data-allocation-resource="K-302"]'));
             await moveTo(page, pointer);
             const drawn = await linksDrawn(layer);
@@ -499,7 +499,7 @@ for (const theme of LAYOUT_THEMES) {
             // Nothing of a link takes the pointer during a drag, its line or its caption; the captions stay, in ink-3.
             expect(await layer.evaluate(el => [...new Set([...el.querySelectorAll("[data-link], [data-plan-ribbon-label]")].map(n => getComputedStyle(n).pointerEvents))]), `${width}px pointer`).toEqual(["none"]);
             expect(await layer.evaluate(el => [...new Set([...el.querySelectorAll("[data-plan-ribbon-caption]")].map(n => getComputedStyle(n).fill))]), `${width}px captions`).toEqual([ink.muted]);
-            // The ghost says the part it carries, set 12 right of and 8 below the pointer.
+            // The ghost says the allocation it carries, set 12 right of and 8 below the pointer.
             expect(await ghostAt(page, pointer), `${width}px ghost`).toEqual({ text: "LD-2208 · 1 m³", beside: true });
             // Over K-301, which refuses it: LD-2214's link warn.
             await moveTo(page, await rowPoint(timeline.locator('[data-allocation-resource="K-301"]')));
@@ -540,7 +540,7 @@ for (const theme of LAYOUT_THEMES) {
         await page.keyboard.press("Escape"); await page.mouse.up(); await settled(page);
     });
 
-    test(`A30 — an arrival dragged over the lane grid wherever main takes drags: a brand 1.5 line from the pointer into each of its three best fits' rows, over the Library too; over the rows, none; narrower, none — at 1440/768 and in a 294px parent (${theme}) @desktop`, async ({ page }) => {
+    test(`A30 — a request dragged over the lane grid wherever main takes drags: a brand 1.5 line from the pointer into each of its three best fits' rows, over the Library too; over the rows, none; narrower, none — at 1440/768 and in a 294px parent (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -553,11 +553,11 @@ for (const theme of LAYOUT_THEMES) {
                 expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px page`).toBeLessThanOrEqual(0);
                 continue;
             }
-            const arrival = frame.locator('[data-allocation-library="arrivals"] [data-library-item="arrival:LD-2236"]');
-            if (!(await arrival.isVisible())) { await frame.getByRole("button", { name: "Expand Library", exact: true }).click(); await settled(page); }
+            const request = frame.locator('[data-allocation-library="requests"] [data-library-item="request:LD-2236"]');
+            if (!(await request.isVisible())) { await frame.getByRole("button", { name: "Expand Library", exact: true }).click(); await settled(page); }
             await timeline.evaluate(el => el.scrollIntoView({ block: "center" })); await settled(page);
-            await arrival.scrollIntoViewIfNeeded(); await arrival.hover();
-            await pickUp(page, arrival, timeline, "arrival");
+            await request.scrollIntoViewIfNeeded(); await request.hover();
+            await pickUp(page, request, timeline, "request");
             // Still over the Library, left of the board: three lines out of the drag point, cut at the board's edge.
             const lines = timeline.locator("[data-allocation-link-lines] [data-plan-link-guide]");
             await expect(lines, `${width}px over the Library`).toHaveCount(3);

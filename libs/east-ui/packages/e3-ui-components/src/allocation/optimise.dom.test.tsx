@@ -7,31 +7,31 @@
  * Spec.md` §9) on e3: the yard's optimiser is the example's own `e3.function`,
  * called by name on e3 once per run. The eye shows only with an optimiser
  * (R6); a click sends one call over the day — the day, the run's number and
- * the rail's narrowing, and no row (R1, R26): the function reads the bins, the
+ * the rail's narrowing, and no row (R1, R26): the function reads the bookings, the
  * loads and the kilns itself, the board's unsaved edits laid over them as
  * drafts — and while it is out the eye runs, the footer counts, the
  * history is locked and nothing drags (R2); the answer's patch lands as one edit
  * (R7, R8): every load not yet booked booked into a free bay slot and onto
  * the kilns the fit ranks best, the kiln over its maximum relieved — each new
- * bin marked and named for the run, the relinked one marked with where it
+ * booking marked and named for the run, the relinked one marked with where it
  * was, the links the run added or changed drawn outlined in the Elara tone
  * with the kilns' loads glowing, the banner saying what changed, the lane
- * heads and the Arrivals count flashing — and one Undo reverts it all, Redo
+ * heads and the Requests count flashing — and one Undo reverts it all, Redo
  * replays the landing without the banner, Save commits it with everything
  * else (R9, R11). Stop and a day change ignore a late answer (R3, R4);
  * nothing to change and a failed call say so (R10). A run over a day not read
  * yet that turns out to take no edit — published — has its answer wait for
- * the day's read, then refused whole, naming the bin (rule 11). Below 480px the eye is
+ * the day's read, then refused whole, naming the booking (rule 11). Below 480px the eye is
  * in the toolbar still, and the landing is on the cards; at a phone's toolbar
  * floor it is the View's entry — named for the day, a run and its Stop from
  * there, and on while a day's reads are in flight, which it waits on none of
  * (ruled 27 Oct 2026, "Into the View menu"). What it does with any answer —
  * one that inserts, updates and deletes, one that replaces the whole Dict, one
- * that moves a bin out of the day, another page's save while the call is out,
- * a key another page takes, a bin whose measured spec builds its key
- * (east-workspace#1709, ruling 14), and the run's mark on a bin a person then
+ * that moves a booking out of the day, another page's save while the call is out,
+ * a key another page takes, a booking whose measured spec builds its key
+ * (east-workspace#1709, ruling 14), and the run's mark on a booking a person then
  * measures anew (ruling 16) — is the builders' shared cases
- * (`optimise-cases.test-utils.ts`), over the day's bins.
+ * (`optimise-cases.test-utils.ts`), over the day's bookings.
  */
 
 import { describe, expect, test } from "vitest";
@@ -49,12 +49,12 @@ import { kilnYard, stubLinkGeometry } from "./harness.test-utils.js";
 import "./index.js";
 
 const h = e3Harness({ "allocation/allocation": ex, "allocation/optimise": opt }, { main: "data-allocation-main" });
-const calls = fitCalls(h, { request: Allocation.Types.OptimiseRequest, result: Allocation.Types.OptimiseResult(opt.KilnBins) });
+const calls = fitCalls(h, { request: Allocation.Types.OptimiseRequest, result: Allocation.Types.OptimiseResult(opt.KilnBookings) });
 /** The yard's plan day, Tue 11 May 2027. */
 const TUE = new Date("2027-05-11T00:00:00Z");
 /** The loads the day has not booked, which the optimiser books into its free bay slots, under keys of the run's own. */
 const WAITING = ["LD-2231", "LD-2232", "LD-2233", "LD-2234", "LD-2235", "LD-2236"];
-/** The bin on the kiln over its maximum, K-207, whose 4 m³ over the optimiser moves to another kiln: a change, in its slot. */
+/** The booking on the kiln over its maximum, K-207, whose 4 m³ over the optimiser moves to another kiln: a change, in its slot. */
 const RELINKED = "3109";
 
 async function press(node: Element | null) { expect(node).toBeTruthy(); await act(async () => { fireEvent.click(node!); }); await settle(); }
@@ -75,10 +75,10 @@ const glowingLoads = (c: HTMLElement) => c.querySelectorAll<HTMLElement>("[data-
 const lit = (c: HTMLElement) => c.querySelector("[data-allocation-frame]")!.hasAttribute("data-optimise-lit");
 /** The day, as the eye names it: `Optimise {period}`. */
 const period = (c: HTMLElement) => eye(c)!.getAttribute("aria-label")!.replace(/^Optimise /, "");
-/** What a day not read yet waits on: a page, a key search, or runs or rows by key, of the bins or of the days. */
+/** What a day not read yet waits on: a page, a key search, or runs or rows by key, of the bookings or of the days. */
 const DAY_READS = new Set(["page", "find", "runs", "rows"]);
 const dayRead = (request: E3Request) => DAY_READS.has(request.kind)
-    && (request.dataset === `records.${ex.kilnBins.name}` || request.dataset === `records.${ex.yardDays.name}`);
+    && (request.dataset === `records.${ex.kilnBookings.name}` || request.dataset === `records.${ex.yardDays.name}`);
 /** Presses a key on the board, as the frame hears it: `]` steps the day. */
 async function key(c: HTMLElement, k: string) { await act(async () => { fireEvent.keyDown(slot(c, "main"), { key: k }); }); await settle(); }
 /** Opens the toolbar's View, and finds the eye's entry in it, as it is drawn at each look. */
@@ -89,10 +89,10 @@ async function viewEntry(c: HTMLElement): Promise<() => HTMLButtonElement> {
     expect(entry()).not.toBeNull();
     return entry;
 }
-const commits = async () => (await h.history(ex.kilnBins)).commits.map(commit => commit.mutation);
-/** A bin's card on the board, by its key. */
-const binCard = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-card="${key}"]`);
-/** The board with its optimiser, its day read: the eye is enabled once the day's bins have landed. */
+const commits = async () => (await h.history(ex.kilnBookings)).commits.map(commit => commit.mutation);
+/** A booking's card on the board, by its key. */
+const bookingCard = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-card="${key}"]`);
+/** The board with its optimiser, its day read: the eye is enabled once the day's bookings have landed. */
 async function mounted() {
     const { container } = await h.mount(opt.allocationOptimise);
     await waitFor(() => expect(eye(container)?.disabled).toBe(false), { timeout: 10_000 });
@@ -125,19 +125,19 @@ describe("the eye in the Allocation", () => {
         expect([container.querySelector("[data-draggable]"), container.querySelector("[data-allocation-connector]")]).toEqual([null, null]);
         expect(calls.requests()).toHaveLength(1);
         const asked = calls.requests()[0]!;
-        // The request names the day and carries no row: no bin, no arrival, nothing of the board's context.
+        // The request names the day and carries no row: no booking, no request, nothing of the board's context.
         expect(Object.keys(asked).sort()).toEqual(["day", "run", "slice"]);
         expect([asked.run, asked.day.getTime()]).toEqual([1n, TUE.getTime()]);
-        // The rail's narrowing, by source: each of the rail's four, nothing chosen — the bins' their date window alone, the day's.
+        // The rail's narrowing, by source: each of the rail's four, nothing chosen — the bookings' their date window alone, the day's.
         expect([...asked.slice].map(([source, where]) => [source, [...where].map(([field, by]) => [field, by.type])]))
-            .toEqual([["arrivals", []], ["bays", []], ["bin", [["at", "range"]]], ["kilns", []]]);
+            .toEqual([["bays", []], ["booking", [["at", "range"]]], ["kilns", []], ["requests", []]]);
         hold.release();
         await landed(container, WAITING.length);
         expect([eye(container)!.hasAttribute("data-running"), line(container).hasAttribute("data-idle")]).toEqual([false, true]);
         expect([container.querySelector("[data-draggable]"), container.querySelector("[data-allocation-connector]")]).not.toEqual([null, null]);
     });
 
-    test("R7–R9, R11 — the result lands as one edit: the loads booked and marked, the relinked bin marked with where it was, the run's links outlined in the Elara tone and their kilns' loads glowing, the banner and the legend for the highlight, the lane heads and the Arrivals count flashing; one Undo reverts it, Redo replays it without the banner, Save commits it as one patch", async () => {
+    test("R7–R9, R11 — the result lands as one edit: the loads booked and marked, the relinked booking marked with where it was, the run's links outlined in the Elara tone and their kilns' loads glowing, the banner and the legend for the highlight, the lane heads and the Requests count flashing; one Undo reverts it, Redo replays it without the banner, Save commits it as one patch", async () => {
         stubLinkGeometry();
         const container = await mounted();
         const deployed = await commits();
@@ -146,11 +146,11 @@ describe("the eye in the Allocation", () => {
         await landed(container, WAITING.length);
         const at = period(container);
         expect([...added(container)].every(el => el.getAttribute("title")!.startsWith("Added by Elara · run #1"))).toBe(true);
-        // The bin relinked in its slot: a change with no ghost, its provenance saying where it was.
+        // The booking relinked in its slot: a change with no ghost, its provenance saying where it was.
         const relinked = container.querySelector<HTMLElement>(`[data-allocation-card="${RELINKED}"]`)!;
         expect([relinked.getAttribute("data-op"), relinked.getAttribute("title")!.startsWith("Was B-2 06:36 on K-207 · Elara run #1"), container.querySelector("[data-allocation-ghost]")]).toEqual(["chg", true, null]);
-        // The links the run added or changed draw with nothing selected, outlined in the Elara tone — the six loads' nine parts and the
-        // relinked bin's two (its part on K-207 changed, the 4 m³ new on K-401) — each with its casing and its caption in the tone; the
+        // The links the run added or changed draw with nothing selected, outlined in the Elara tone — the six loads' nine allocations and the
+        // relinked booking's two (its allocation on K-207 changed, the 4 m³ new on K-401) — each with its casing and its caption in the tone; the
         // kilns they land on take the landing and the glow on their loads, their own fill kept.
         expect([elaraLinks(container).length, elaraLinks(container, "[data-plan-ribbon-casing]").length, elaraLinks(container, "[data-plan-ribbon-label]").length]).toEqual([11, 11, 11]);
         // The layer runs behind the cards while they show: the links pass under the cards they cross, never over their words.
@@ -159,11 +159,11 @@ describe("the eye in the Allocation", () => {
         expect([...glowingLoads(container)].every(el => el.getAttribute("data-op") === "chg" && el.getAttribute("data-fill") === "own")).toBe(true);
         expect(words(banner(container, "done")!)).toEqual([`Elara optimised ${at}`, `${WAITING.length + 1} changes: ${WAITING.length} added, 1 changed. Undo or apply them like any edit.`]);
         expect([lit(container), container.querySelector("[data-allocation-footer] [data-optimise-legend]")?.textContent]).toEqual([true, "Elara change"]);
-        // Every lane took a load: each head's figures flash; the loads left the Arrivals to book, whose count flashes.
+        // Every lane took a load: each head's figures flash; the loads left the Requests to book, whose count flashes.
         expect(container.querySelectorAll("[data-allocation-lane] [data-opn]")).toHaveLength(3);
         expect(slot(container, "start").querySelector("[data-tab-count][data-opn]")).not.toBeNull();
-        const arrivals = within(slot(container, "start"));
-        expect(arrivals.queryByRole("button", { name: /Overdue/ })).toBeNull();
+        const requests = within(slot(container, "start"));
+        expect(requests.queryByRole("button", { name: /Overdue/ })).toBeNull();
         // One step: one Undo takes the whole run back, and ends its highlight and its banner.
         await press(history(container, editingMessages.undo()));
         expect([added(container).length, lit(container), container.querySelectorAll("[data-allocation-card]").length]).toEqual([0, false, 26]);
@@ -178,9 +178,9 @@ describe("the eye in the Allocation", () => {
         await press(history(container, editingMessages.apply()));
         await waitFor(async () => expect(await commits()).toEqual(["patch", ...deployed]));
         await waitFor(() => expect(container.querySelectorAll("[data-op]")).toHaveLength(0));
-        const bins = await h.read(ex.kilnBins);
-        expect(WAITING.map(load => { const bin = bins.get(`elara-1-${load}`); return bin?.load.type === "some" && bin.load.value === load && bin.kilns.size > 0; })).toEqual(WAITING.map(() => true));
-        expect(bins.get(RELINKED)!.kilns.get("K-207")).toBe(40);
+        const bookings = await h.read(ex.kilnBookings);
+        expect(WAITING.map(load => { const booking = bookings.get(`elara-1-${load}`); return booking?.load.type === "some" && booking.load.value === load && booking.kilns.size > 0; })).toEqual(WAITING.map(() => true));
+        expect(bookings.get(RELINKED)!.kilns.get("K-207")).toBe(40);
         expect([lit(container), container.querySelector("[data-optimise-banner]")]).toEqual([false, null]);
     });
 
@@ -210,7 +210,7 @@ describe("the eye in the Allocation", () => {
         expect([calls.requests().length, container.querySelectorAll("[data-op]").length]).toEqual([1, 0]);
     });
 
-    test("rule 11 — a run over a day not read yet that turns out published: the answer waits for the day's read, then is refused whole, naming the bin, and nothing is recorded on the published day", async () => {
+    test("rule 11 — a run over a day not read yet that turns out published: the answer waits for the day's read, then is refused whole, naming the booking, and nothing is recorded on the published day", async () => {
         const container = await mounted();
         const deployed = await commits();
         // A week back, to Tue 4 May, published, its reads held: the eye is on, as it waits on none of the day's reads.
@@ -218,12 +218,12 @@ describe("the eye in the Allocation", () => {
         for (let i = 0; i < 7; i++) await key(container, "[");
         await waitFor(() => expect(eye(container)?.disabled).toBe(false), { timeout: 10_000 });
         const at = period(container);
-        // An answer that changes one of Tue 4's bins, LD-2201's: its loading instruction.
-        const Bins = ex.kilnBins.type;
-        const before = await h.read(ex.kilnBins);
-        const after = decodeBeast2For(Bins)(encodeBeast2For(Bins)(before));
+        // An answer that changes one of Tue 4's bookings, LD-2201's: its loading instruction.
+        const Bookings = ex.kilnBookings.type;
+        const before = await h.read(ex.kilnBookings);
+        const after = decodeBeast2For(Bookings)(encodeBeast2For(Bookings)(before));
         after.set("3001", { ...before.get("3001")!, instruction: some("Stack on bearers") });
-        calls.answer({ bins: diffFor(Bins)(before, after) as never });
+        calls.answer({ bookings: diffFor(Bookings)(before, after) as never });
         await press(eye(container));
         await waitFor(() => expect(calls.answers()).toHaveLength(1), { timeout: 10_000 });
         await settle();
@@ -305,34 +305,34 @@ describe("the eye in the Allocation", () => {
     });
 });
 
-// The plan day in view, Tue 11 May 2027: its bins, and one the optimiser adds — a load's second bin, later in Bay 1.
-optimiseCases<typeof ex.kilnBins.type.value>({
+// The plan day in view, Tue 11 May 2027: its bookings, and one the optimiser adds — a load's second booking, later in Bay 1.
+optimiseCases<typeof ex.kilnBookings.type.value>({
     builder: "the Allocation", h,
     mounted,
-    record: ex.kilnBins,
-    answer: (patch) => { calls.answer({ bins: patch as never }); },
-    add: ["elara-second-bin", (bins) => ({ ...bins.get("3101")!, bay: "B-1", at: new Date("2027-05-11T09:15:00Z") })],
-    change: ["3102", (bin) => ({ ...bin, specMeasured: "MC20" })],
+    record: ex.kilnBookings,
+    answer: (patch) => { calls.answer({ bookings: patch as never }); },
+    add: ["elara-second-booking", (bookings) => ({ ...bookings.get("3101")!, bay: "B-1", at: new Date("2027-05-11T09:15:00Z") })],
+    change: ["3102", (booking) => ({ ...booking, specMeasured: "MC20" })],
     remove: "3109",
-    other: ["3101", (bin) => ({ ...bin, instruction: some("Stack on bearers") })],
+    other: ["3101", (booking) => ({ ...booking, instruction: some("Stack on bearers") })],
     // The same slot a day on.
-    outside: { to: (bin) => ({ ...bin, at: new Date("2027-05-12T01:56:00Z") }), named: "LD-2202" },
-    // Each bin keyed by its measured spec: one the answer measures anew stands under it; one measured as another bin's key, refused.
+    outside: { to: (booking) => ({ ...booking, at: new Date("2027-05-12T01:56:00Z") }), named: "LD-2202" },
+    // Each booking keyed by its measured spec: one the answer measures anew stands under it; one measured as another booking's key, refused.
     keyed: {
         mounted: async () => {
-            const { container } = await h.mount(kilnYard({ rowKey: (bin) => bin.specMeasured, optimise: true }));
+            const { container } = await h.mount(kilnYard({ rowKey: (booking) => booking.specMeasured, optimise: true }));
             await waitFor(() => expect(eye(container)?.disabled).toBe(false), { timeout: 10_000 });
             return container;
         },
-        move: ["3102", (bin) => ({ ...bin, specMeasured: "MC-3102" }), "MC-3102"],
-        taken: [(bin) => ({ ...bin, specMeasured: "3101" }), 'Another bin is keyed "3101" already'],
-        op: (c, key) => binCard(c, key)?.getAttribute("data-op") ?? undefined,
-        // A bin's loading instruction, its measured spec — and so its key — as it was.
-        mark: ["3102", (bin) => ({ ...bin, instruction: some("Kiln-dry slowly") })],
-        // Another bin of the day.
+        move: ["3102", (booking) => ({ ...booking, specMeasured: "MC-3102" }), "MC-3102"],
+        taken: [(booking) => ({ ...booking, specMeasured: "3101" }), 'Another booking is keyed "3101" already'],
+        op: (c, key) => bookingCard(c, key)?.getAttribute("data-op") ?? undefined,
+        // A booking's loading instruction, its measured spec — and so its key — as it was.
+        mark: ["3102", (booking) => ({ ...booking, instruction: some("Kiln-dry slowly") })],
+        // Another booking of the day.
         another: "3101",
-        drawn: (c, key) => binCard(c, key) !== null,
-        // The bin's measured spec typed in the inspector.
-        rename: (c, key, to) => typeInInspector(c, binCard(c, key), "specMeasured", to),
+        drawn: (c, key) => bookingCard(c, key) !== null,
+        // The booking's measured spec typed in the inspector.
+        rename: (c, key, to) => typeInInspector(c, bookingCard(c, key), "specMeasured", to),
     },
 });

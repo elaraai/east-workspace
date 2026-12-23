@@ -6,8 +6,8 @@
 /**
  * The Allocation's reads of the app's records (#1372, `Builder Interfaces
  * Spec.md` §7.5, §9), in a component of its own, as the Roster's week is
- * (#1343): the day's bins through the bin kind's `rows` — over the day, the
- * range the board's navigation writes into the bins' source of the slice — the
+ * (#1343): the day's bookings through the booking kind's `rows` — over the day, the
+ * range the board's navigation writes into the bookings' source of the slice — the
  * own row of the period holding the day, the day's or its week's (#1550),
  * through the periods' `rows`, and the open picker's month's rows through the
  * same, as one span, a week's row marking each of its days; and, beside a
@@ -20,8 +20,8 @@
  * ahead (`shared/schedule/read-ahead.ts`, #1398, CL7), in a read of their own,
  * so a step to one shows it at once and a page of theirs landing runs the
  * day's read no more; a step further drops their reads. A read of the day the
- * board already holds, under a new narrowing of the bins' own source, is the
- * bins being filtered (`Filtering bins…`), never a day being loaded.
+ * board already holds, under a new narrowing of the bookings' own source, is the
+ * bookings being filtered (`Filtering bookings…`), never a day being loaded.
  *
  * @packageDocumentation
  */
@@ -33,7 +33,7 @@ import { RecordSliceWhereType, type RecordSliceBindType } from "@elaraai/east-ui
 import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { keptReference, referenceDecoder, type ReferenceRows } from "../shared/schedule/reference.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
-import { DAY, allocationDomain, byWeek, compareDate, compareString, periodSpan, type AllocationValue, type Day, type StoredBin } from "./model.js";
+import { DAY, allocationDomain, byWeek, compareDate, compareString, periodSpan, type AllocationValue, type Day, type StoredBooking } from "./model.js";
 
 const sameBytes = equalFor(BlobType);
 const samePicker = equalFor(DictType(DateTimeType, SchedulePeriodStatusType));
@@ -41,14 +41,14 @@ const printWhere = printFor(RecordSliceWhereType);
 const sameText = equalFor(StringType);
 
 /**
- * The bins' own source's narrowing, apart from the day the board writes into
+ * The bookings' own source's narrowing, apart from the day the board writes into
  * its range (#1398): what a read of the day is filtered by. The board's
  * navigation moves the range alone, so a day step leaves it as it is.
  *
- * @param part - The bins' source's part of the slice; `undefined` with none
+ * @param part - The bookings' source's part of the slice; `undefined` with none
  * @returns The narrowing's choices, printed; `""` with no part
  */
-export function binChoicesOf(part: ValueTypeOf<RecordSliceBindType> | undefined): string {
+export function bookingChoicesOf(part: ValueTypeOf<RecordSliceBindType> | undefined): string {
     if (part === undefined) return "";
     const range = part.config.range.type === "some" ? part.config.range.value : undefined;
     const choices = new SortedMap([...part.read().where].filter(([field]) => field !== range), compareString);
@@ -56,18 +56,18 @@ export function binChoicesOf(part: ValueTypeOf<RecordSliceBindType> | undefined)
 }
 
 /**
- * Whether the read in flight is the day's bins under a new narrowing of their
+ * Whether the read in flight is the day's bookings under a new narrowing of their
  * own source (#1398): the board holds a complete read of the day it shows,
- * made under other choices, which stands in — `Filtering bins…` — rather than
+ * made under other choices, which stands in — `Filtering bookings…` — rather than
  * a day it has not read — `Loading Wed 12 May`.
  *
  * @param loading - Whether a read the day needs is in flight
  * @param landed - The day and the choices of the last complete read; `undefined` before one
  * @param day - The day the board shows
- * @param choices - The bins' source's choices now ({@link binChoicesOf})
- * @returns Whether the read in flight is a filtering of the day's bins
+ * @param choices - The bookings' source's choices now ({@link bookingChoicesOf})
+ * @returns Whether the read in flight is a filtering of the day's bookings
  */
-export function filteringBins(loading: boolean, landed: { readonly day: Date; readonly choices: string } | undefined, day: Date, choices: string): boolean {
+export function filteringBookings(loading: boolean, landed: { readonly day: Date; readonly choices: string } | undefined, day: Date, choices: string): boolean {
     return loading && landed !== undefined && compareDate(landed.day, day) === 0 && !sameText(landed.choices, choices);
 }
 
@@ -78,8 +78,8 @@ type Status = Day["status"];
 export interface AllocationData {
     /** The day it is of. */
     readonly day: Date;
-    /** The day's stored bins, by key: what its window read. */
-    readonly bins: ReadonlyMap<string, StoredBin>;
+    /** The day's stored bookings, by key: what its window read. */
+    readonly bookings: ReadonlyMap<string, StoredBooking>;
     /** The own row's bytes of the period holding the day — the day's, or its week's (#1550); `undefined` for one with no row, or a board with no periods. */
     readonly period: Uint8Array | undefined;
     /** The open picker's days' statuses, by day — each day of a week its week's (#1550): a day whose period has no row is not among them. */
@@ -89,9 +89,9 @@ export interface AllocationData {
      * slice holds; `undefined` without one.
      */
     readonly reference: ReferenceRows | undefined;
-    /** Whether a read the day needs — its bins, its row or its reference rows — is in flight. */
+    /** Whether a read the day needs — its bookings, its row or its reference rows — is in flight. */
     readonly loading: boolean;
-    /** Whether the read in flight is the day's bins under a new narrowing of their own source, the last narrowing's standing in ({@link filteringBins}). */
+    /** Whether the read in flight is the day's bookings under a new narrowing of their own source, the last narrowing's standing in ({@link filteringBookings}). */
     readonly filtering: boolean;
     /** Whether a complete read of the day has landed. */
     readonly ready: boolean;
@@ -105,7 +105,7 @@ export interface AllocationData {
     readonly error: string | undefined;
 }
 
-const NO_BINS: ReadonlyMap<string, StoredBin> = new Map();
+const NO_BOOKINGS: ReadonlyMap<string, StoredBooking> = new Map();
 const NO_STATUSES = new SortedMap<Date, Status>([], compareDate);
 
 /**
@@ -115,13 +115,13 @@ const NO_STATUSES = new SortedMap<Date, Status>([], compareDate);
  * @returns The state
  */
 export function initialAllocationData(day: Date): AllocationData {
-    return { day, bins: NO_BINS, period: undefined, picker: NO_STATUSES, reference: undefined, loading: true, filtering: false, ready: false, landed: false, error: undefined };
+    return { day, bookings: NO_BOOKINGS, period: undefined, picker: NO_STATUSES, reference: undefined, loading: true, filtering: false, ready: false, landed: false, error: undefined };
 }
 
-/** Bins read again, each kept as it was where its bytes are: the same object, its row not decoded again. */
-function keptBins(read: ReadonlyMap<string, { roles: StoredBin["roles"]; row: Uint8Array }>, held: ReadonlyMap<string, StoredBin> | undefined,
-    decode: (bytes: Uint8Array) => unknown): ReadonlyMap<string, StoredBin> {
-    const out = new SortedMap<string, StoredBin>([], compareString);
+/** Bookings read again, each kept as it was where its bytes are: the same object, its row not decoded again. */
+function keptBookings(read: ReadonlyMap<string, { roles: StoredBooking["roles"]; row: Uint8Array }>, held: ReadonlyMap<string, StoredBooking> | undefined,
+    decode: (bytes: Uint8Array) => unknown): ReadonlyMap<string, StoredBooking> {
+    const out = new SortedMap<string, StoredBooking>([], compareString);
     let same = held !== undefined && held.size === read.size;
     for (const [key, entry] of read) {
         const was = held?.get(key);
@@ -138,21 +138,21 @@ function keptBins(read: ReadonlyMap<string, { roles: StoredBin["roles"]; row: Ui
  * @param value - The payload
  * @param day - The plan day, at UTC midnight
  * @param pickerDays - The open picker's days, in order
- * @param choices - The bins' own source's narrowing, apart from the day ({@link binChoicesOf})
+ * @param choices - The bookings' own source's narrowing, apart from the day ({@link bookingChoicesOf})
  * @returns What the board has read of the day
  */
 export function useAllocationData(value: AllocationValue, day: Date, pickerDays: readonly Date[], choices: string): AllocationData {
     // What was read last, kept by its bytes across reads.
-    const held = useRef<{ bins?: ReadonlyMap<string, StoredBin>; picker?: SortedMap<Date, Status>; reference?: ReferenceRows }>({});
-    // The day and the bins' choices the last complete read was made under.
+    const held = useRef<{ bookings?: ReadonlyMap<string, StoredBooking>; picker?: SortedMap<Date, Status>; reference?: ReferenceRows }>({});
+    // The day and the bookings' choices the last complete read was made under.
     const landed = useRef<{ day: Date; choices: string } | undefined>(undefined);
     const read = useCallback(() => {
-        const domain = allocationDomain(value.bin.rowType);
+        const domain = allocationDomain(value.booking.rowType);
         let loading = false;
         const next = new Date(day.getTime() + DAY);
-        const rows = value.bin.rows(day, next);
-        let bins: ReadonlyMap<string, StoredBin> | undefined;
-        if (rows.type === "some") bins = keptBins(rows.value, held.current.bins, domain.decodeRow);
+        const rows = value.booking.rows(day, next);
+        let bookings: ReadonlyMap<string, StoredBooking> | undefined;
+        if (rows.type === "some") bookings = keptBookings(rows.value, held.current.bookings, domain.decodeRow);
         else loading = true;
         // The own row of the period holding the day, by its start — the day's, or its week's (#1550); and the open picker's
         // days, one span from its first day to the day after its last.
@@ -188,7 +188,7 @@ export function useAllocationData(value: AllocationValue, day: Date, pickerDays:
             if (got.type === "some") reference = keptReference(got.value, held.current.reference, referenceDecoder(value.reference.value.rowType));
             else loading = true;
         }
-        return { bins, period, picker, reference, loading };
+        return { bookings, period, picker, reference, loading };
     }, [value, day, pickerDays]);
     const { result } = useTrackedEvaluation(read);
     // Once the day has landed, the days either side are read ahead (#1398, CL7) — in a read of their own, so a page of
@@ -196,24 +196,24 @@ export function useAllocationData(value: AllocationValue, day: Date, pickerDays:
     const at = day.getTime();
     const neighbours = useMemo(() => [new Date(at + DAY), new Date(at - DAY)], [at]);
     const readNext = useCallback((from: Date) => {
-        value.bin.rows(from, new Date(from.getTime() + DAY));
+        value.booking.rows(from, new Date(from.getTime() + DAY));
         // Its period's row, the day's or its week's (#1550): a day of the same week reads the read in hand.
         if (value.periods.type === "some") { const own = periodSpan(value, from); value.periods.value.rows(own.from, own.to); }
         if (value.reference.type === "some") value.reference.value.rows(from, new Date(from.getTime() + DAY));
     }, [value]);
-    useReadAhead(result.ok && !result.value.loading && result.value.bins !== undefined, neighbours, readNext);
+    useReadAhead(result.ok && !result.value.loading && result.value.bookings !== undefined, neighbours, readNext);
     // The last complete read of a day: a newer one in flight keeps it, so a page landing redraws nothing until the read is whole.
     const complete = useRef<AllocationData | undefined>(undefined);
     if (result.ok) {
         const got = result.value;
-        held.current = { ...(got.bins === undefined ? {} : { bins: got.bins }), ...(Object.is(got.picker, NO_STATUSES) ? {} : { picker: got.picker }),
+        held.current = { ...(got.bookings === undefined ? {} : { bookings: got.bookings }), ...(Object.is(got.picker, NO_STATUSES) ? {} : { picker: got.picker }),
             ...(got.reference === undefined ? {} : { reference: got.reference }) };
         const was = complete.current;
-        if (!got.loading && got.bins !== undefined) {
+        if (!got.loading && got.bookings !== undefined) {
             landed.current = { day, choices };
-            if (was === undefined || compareDate(was.day, day) !== 0 || !Object.is(was.bins, got.bins) || !Object.is(was.reference, got.reference)
+            if (was === undefined || compareDate(was.day, day) !== 0 || !Object.is(was.bookings, got.bookings) || !Object.is(was.reference, got.reference)
                 || !Object.is(was.picker, got.picker) || (was.period === undefined ? got.period !== undefined : got.period === undefined || !sameBytes(was.period, got.period))) {
-                complete.current = { day, bins: got.bins, period: got.period, picker: got.picker, reference: got.reference, loading: false, filtering: false, ready: true, landed: true,
+                complete.current = { day, bookings: got.bookings, period: got.period, picker: got.picker, reference: got.reference, loading: false, filtering: false, ready: true, landed: true,
                     error: undefined };
             }
         }
@@ -223,7 +223,7 @@ export function useAllocationData(value: AllocationValue, day: Date, pickerDays:
     const current = last !== undefined && compareDate(last.day, day) === 0 ? last : undefined;
     const everLanded = last !== undefined;
     const loading = result.ok ? result.value.loading || current === undefined : false;
-    const filtering = filteringBins(loading, landed.current, day, choices);
+    const filtering = filteringBookings(loading, landed.current, day, choices);
     const error = result.ok ? undefined : result.error instanceof Error ? result.error.message : String(result.error);
     return useMemo(() => current === undefined ? { ...initialAllocationData(day), loading, landed: everLanded, error }
         : current.loading === loading && current.filtering === filtering && current.error === error ? current : { ...current, loading, filtering, error },
@@ -235,7 +235,7 @@ export function useAllocationData(value: AllocationValue, day: Date, pickerDays:
  * that lands re-runs it alone, and it hands the frame what it read only when
  * what the frame shows moves.
  *
- * @param props - The payload, the day, the open picker's days, the bins' source's choices, and where the data goes
+ * @param props - The payload, the day, the open picker's days, the bookings' source's choices, and where the data goes
  * @returns Nothing: it reads
  */
 export function AllocationDataReader({ value, day, pickerDays, choices, onData }: {

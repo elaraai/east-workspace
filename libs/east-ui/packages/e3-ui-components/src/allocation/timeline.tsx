@@ -5,21 +5,21 @@
 
 /**
  * The Timeline (`Allocation Spec.md` §8, §9.2–§9.3, #1326): one head row over
- * three panes — the lane grid with a card per bin, the link channel, and the
+ * three panes — the lane grid with a card per booking, the link channel, and the
  * resources in their fixed order, each row's plot on the resource axis — and
  * the focus; during a drag, the drag's links in the focus's place — its
- * families, a link drag's new line to the pointer, an arrival's lines into
+ * families, a link drag's new line to the pointer, a request's lines into
  * its best rows (A65, A69, A30). Every figure and word is e3-ui's (the slots, the
  * loads, each resource's line); the layout's indices are `timeline-layout.ts`'s,
  * and every size is the `allocationBuilder` recipe's. A day not read yet
  * draws its lanes, slot times, hours, the link channel and its resources at
  * once — each lane-hour cell washed, each lane head's figures and today's load
  * placeholders (#1398, CL2) — a day whose read failed says so once, across the
- * lane cells of the first row in view (CL11), and a started day with no bins
+ * lane cells of the first row in view (CL11), and a started day with no bookings
  * says so there too (CL13). The hour in view holds as the day's bands grow or
- * the day changes (CL8). A bin a load wrote ends its card's second line with
+ * the day changes (CL8). A booking a load wrote ends its card's second line with
  * the source it came from, where the resource and the marks before it leave
- * the tag room (east-workspace#2079); a drag of a locked bin, by its card or
+ * the tag room (east-workspace#2079); a drag of a locked booking, by its card or
  * by its link, says why at its card.
  *
  * @packageDocumentation
@@ -53,17 +53,17 @@ import type { HiddenWhy } from "../shared/schedule/hidden.js";
 import { meetsWindow } from "../shared/schedule/window.js";
 import { notOnPageText } from "../shared/schedule/words.js";
 import { remainderOf } from "./actions.js";
-import { useBinFocusTarget } from "./bin-focus.js";
+import { useBookingFocusTarget } from "./bin-focus.js";
 import { currentOf, dropTarget, gripCoord, laneCoord, movedLinkOf, rowCoord, type AllocationDrag, type BoardGrip, type Target } from "./drag.js";
 import { cardEnd, dragFamilies, dragLine, familyOf, guideLines, layoutLinks, linkIds, runLinks, type DragTarget, type FamilyLink, type LinkIds, type LinkView } from "./links.js";
 import { NarrowedEmpty, type AllocationNarrowed } from "./narrowed.js";
 import { a, counted, lower, one, useNouns, type Nouns } from "./nouns.js";
-import type { AllocationBinOp, AllocationGhost, AllocationOptimised } from "./optimise.js";
+import type { AllocationBookingOp, AllocationGhost, AllocationOptimised } from "./optimise.js";
 import {
     CARD_H, HOUR_W, LABEL_W, MIN_DAY, ROW_H, SHORT_DAY, axisFraction, axisSpan, laneGrid, resourceAxis, type LaneBand, type LaneCard, type ResourceAxis,
 } from "./timeline-layout.js";
 import {
-    DAY, allocationWords, compareDate, compareFloat, partsOf, sameParts, type AllocationDomain, type AllocationStyles, type AllocationValue, type Bin, type Context,
+    DAY, allocationWords, compareDate, compareFloat, allocationsOf, sameAllocations, type AllocationDomain, type AllocationStyles, type AllocationValue, type Booking, type Context,
     type Day, type Fit, type Issue, type Load, type ResourceLine, type ResourceRow, type Selection, type Slot,
 } from "./model.js";
 
@@ -77,8 +77,8 @@ const keyEqual = equalFor(StringType);
 /** How a selection asks to be followed (A12): `soft` leaves the resource pane where it is when the row is in view. */
 export interface TimelineFollow { nonce: number; soft: boolean }
 
-/** A selected link (A68): its bin's part on a resource. */
-export interface SelectedLink { bin: string; resource: string }
+/** A selected link (A68): its booking's allocation on a resource. */
+export interface SelectedLink { booking: string; resource: string }
 
 /** The Timeline's props. */
 export interface TimelineProps {
@@ -91,46 +91,46 @@ export interface TimelineProps {
     /** The day as drafted, and as the record holds it. */
     plan: Day;
     held: Day | undefined;
-    /** Whether two bins are the same: one unlike the record's is a draft. */
-    sameBin: (a: Bin, b: Bin) => boolean;
-    /** Whether a bin holds a conflict not yet chosen: it wears the warn ring. None by default. */
+    /** Whether two bookings are the same: one unlike the record's is a draft. */
+    sameBooking: (a: Booking, b: Booking) => boolean;
+    /** Whether a booking holds a conflict not yet chosen: it wears the warn ring. None by default. */
     conflicted?: ((id: string) => boolean) | undefined;
-    /** Whether a bin's row breaks its form's bounds (#1585), stored or changed: it wears the warn ring too. None by default. */
+    /** Whether a booking's row breaks its form's bounds (#1585), stored or changed: it wears the warn ring too. None by default. */
     bounded?: ((id: string) => boolean) | undefined;
     /** Every resource's load. */
     loads: SortedMap<string, Load>;
     /** The day's slots. */
     slots: readonly Slot[];
-    /** Every issue: the app's flags on its bins. */
+    /** Every issue: the app's flags on its bookings. */
     issues: readonly Issue[];
     /** The resources the narrowing shows, by key; `none` for every one. */
     visible: option<Set<string>>;
     /** The lanes the narrowing shows, by key; `none` for every one (#1336). */
     visibleLanes: option<Set<string>>;
-    /** The arrivals the narrowing shows, by key; `none` for every one: a bin of a hidden arrival has no card (#1339). */
-    visibleArrivals: option<Set<string>>;
+    /** The requests the narrowing shows, by key; `none` for every one: a booking of a hidden request has no card (#1339). */
+    visibleRequests: option<Set<string>>;
     /** The sources a choice of the viewer's narrows, and its Clear filters, where nothing shows; `undefined` with no choice (#1621). */
     narrowed: AllocationNarrowed | undefined;
     selection: Selection | undefined;
     /** The focus (A13). */
     focus: string | undefined;
-    /** The arrival whose every bin the Library's Allocated card highlights (A10). */
+    /** The request whose every booking the Library's Allocated card highlights (A10). */
     highlight: string | undefined;
-    /** Whether a Library arrival is picked (A11): its free lane hours show, and a click there or on a ranked resource books it. */
+    /** Whether a Library request is picked (A11): its free lane hours show, and a click there or on a ranked resource books it. */
     picked: boolean;
-    /** Books the picked arrival where a click lands, as its drop would (A11). */
+    /** Books the picked request where a click lands, as its drop would (A11). */
     book: (target: Target) => void;
     /** Whether the day takes edits. */
     editable: boolean;
     select: (next: Selection | undefined) => void;
-    /** A connector clicked: its bin's resource Chooser, in the inspector (A21). */
-    choose: (bin: string) => void;
+    /** A connector clicked: its booking's resource Chooser, in the inspector (A21). */
+    choose: (booking: string) => void;
     follow: TimelineFollow;
-    /** The selected link (A68), and selecting one: its bin and the link. */
+    /** The selected link (A68), and selecting one: its booking and the link. */
     link: SelectedLink | undefined;
     selectLink: (link: SelectedLink) => void;
-    /** Unlinks a bin's part on a resource: the selected link's ×. */
-    unlink: (bin: string, resource: string) => void;
+    /** Unlinks a booking's allocation on a resource: the selected link's ×. */
+    unlink: (booking: string, resource: string) => void;
     /** The board's drags (#1328). */
     drag: AllocationDrag;
     /** A question's candidates: what a ranked fit's preview bar shows (A28), e3-ui's own arithmetic. */
@@ -141,24 +141,24 @@ export interface TimelineProps {
      */
     whyResource: (resource: string) => HiddenWhy | undefined;
     /**
-     * What it draws of the day's read (#1398): the day as read; a day not read yet — the day without its bins handed in
+     * What it draws of the day's read (#1398): the day as read; a day not read yet — the day without its bookings handed in
      * as `plan`, its lane-hour cells washed and its figures placeholders once the reveal says so; or one whose read
      * failed — its geometry, the failure said once across the lane cells of the first row in view.
      */
     read: PeriodRead;
-    /** A started day with no bins, once read (CL13): what the first row in view says — `No bins on Wed 12 May` — and how to book one. */
+    /** A started day with no bookings, once read (CL13): what the first row in view says — `No bookings on Wed 12 May` — and how to book one. */
     empty: { message: string; hint: string | undefined } | undefined;
     /**
-     * What the runs of the app's optimiser left on the day's bins (#1409): each bin's operation, drawn on its card with
-     * its provenance on hover; the ghosts where the bins a run moved or removed stood; the lanes the latest run changed;
+     * What the runs of the app's optimiser left on the day's bookings (#1409): each booking's operation, drawn on its card with
+     * its provenance on hover; the ghosts where the bookings a run moved or removed stood; the lanes the latest run changed;
      * and the links the runs added or changed, with the kilns they land on.
      */
     optimised?: AllocationOptimised | undefined;
-    /** Whether a bin row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
-    binLocked?: ((id: string) => string | undefined) | undefined;
-    /** Where a bin came from, if a load wrote it (east-workspace#2079), and what its tag says of it. */
-    binOrigin?: ((id: string) => RowOrigin | undefined) | undefined;
-    binSays?: ((id: string) => string | undefined) | undefined;
+    /** Whether a booking row is locked (composite external source or `locked` rule): reason string, or `undefined`. */
+    bookingLocked?: ((id: string) => string | undefined) | undefined;
+    /** Where a booking came from, if a load wrote it (east-workspace#2079), and what its tag says of it. */
+    bookingOrigin?: ((id: string) => RowOrigin | undefined) | undefined;
+    bookingSays?: ((id: string) => string | undefined) | undefined;
     /**
      * Whether a run's highlight is on (#1409): the ghosts show, the lane heads the run changed flash, the runs' links
      * draw outlined in the Elara tone over the focus's family, and the loads they land on glow with the cards.
@@ -233,7 +233,7 @@ function fitsMarker(ranks: readonly string[], rowIndex: ReadonlyMap<string, numb
 }
 
 /**
- * A lane hour: a drop target for a bin's body (A14, A37). A day not read yet washes it (#1398): where its bins go is
+ * A lane hour: a drop target for a booking's body (A14, A37). A day not read yet washes it (#1398): where its bookings go is
  * not known, so no shape of one implies a time or a place.
  */
 function LaneCellView({ props, lane, at, free, wash, style }: { props: TimelineProps; lane: string; at: Date; free: boolean; wash: boolean; style: CSSProperties }) {
@@ -269,7 +269,7 @@ function FitsMarker({ props, marker, top }: { props: TimelineProps; marker: Mark
     </Box>;
 }
 
-/** `1 bin`, `9 bins`. */
+/** `1 booking`, `9 bookings`. */
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /**
  * Scrolls a virtualised pane to a row's offset, already on the rows' grid. Its
@@ -296,43 +296,43 @@ const onActivate = (act: () => void) => (event: KeyboardEvent) => {
  */
 export function AllocationTimeline(props: TimelineProps) {
     const { value, context, styles, plan, day, loads, slots } = props;
-    // A day not read yet, or whose read failed (#1398): `plan` is the day without its bins, so its grid has a band one
+    // A day not read yet, or whose read failed (#1398): `plan` is the day without its bookings, so its grid has a band one
     // row each and no card; not read yet, its lane-hour cells are washed and its figures placeholders, each unseen until
     // the frame's reveal says so, which each reads itself (CL2, CL4).
     const { read, empty } = props;
     const unread = read.state !== "held";
     const pending = read.state === "pending";
-    // What the first row in view says, once: why the day could not be read (CL11), or that a started day has no bins (CL13).
+    // What the first row in view says, once: why the day could not be read (CL11), or that a started day has no bookings (CL13).
     const saying = read.state === "failed" || empty !== undefined;
     const words = allocationWords();
     const nouns = useNouns();
     const unit = context.unit;
     // The lanes the narrowing shows, in their order: a hidden lane's column goes, with its cards and its slots (#1336).
     const lanes = useMemo(() => value.lanes.filter(lane => props.visibleLanes.type === "none" || props.visibleLanes.value.has(lane.key)), [value.lanes, props.visibleLanes]);
-    // A bin of an arrival the narrowing hides has no card; a reservation, which has no arrival, stays (#1339).
-    const { visibleArrivals } = props;
-    // The ghosts of the bins the runs of the optimiser moved or removed, where they stood, for the highlight (#1409, R15):
+    // A booking of a request the narrowing hides has no card; a reservation, which has no request, stays (#1339).
+    const { visibleRequests } = props;
+    // The ghosts of the bookings the runs of the optimiser moved or removed, where they stood, for the highlight (#1409, R15):
     // each a row of its slot's band after the slot's cards, and none once the highlight ends.
     const optimised = props.optimised, lit = props.lit === true;
     const ghosts = lit && optimised !== undefined ? optimised.ghosts : NO_GHOSTS;
     const grid = useMemo(() => laneGrid(lanes.map(lane => lane.key), slots, plan,
-        bin => visibleArrivals.type === "none" || bin.arrival.type === "none" || visibleArrivals.value.has(bin.arrival.value), ghosts), [lanes, slots, plan, visibleArrivals, ghosts]);
+        booking => visibleRequests.type === "none" || booking.request.type === "none" || visibleRequests.value.has(booking.request.value), ghosts), [lanes, slots, plan, visibleRequests, ghosts]);
     const axis = useMemo(() => resourceAxis(day, Number(words.ms(value.settings.horizon.before)), Number(words.ms(value.settings.horizon.after))),
         [day, value.settings.horizon, words]);
     const lines = useMemo(() => new Map(value.resources.map(r => [r.key, words.line(day, r, loads.get(r.key)!, unit, lower(nouns.reserved))] as const)), [value.resources, loads, day, unit, words, nouns.reserved]);
     // The rows: the resources in key order; the narrowing hides rows, never reorders them (A18).
     const rows = useMemo(() => value.resources.filter(r => props.visible.type === "none" || props.visible.value.has(r.key)), [value.resources, props.visible]);
     const rowIndex = useMemo(() => new Map(rows.map((r, i) => [r.key, i] as const)), [rows]);
-    // A resource holding a draft bin draws its load as a draft.
-    const { held, sameBin } = props;
+    // A resource holding a draft booking draws its load as a draft.
+    const { held, sameBooking } = props;
     const drafted = useMemo(() => {
         const keys = new Set<string>();
-        for (const [id, bin] of plan.bins) {
-            const committed = held?.bins.get(id);
-            if (committed === undefined || !sameBin(committed, bin)) for (const key of bin.parts.keys()) keys.add(key);
+        for (const [id, booking] of plan.bookings) {
+            const committed = held?.bookings.get(id);
+            if (committed === undefined || !sameBooking(committed, booking)) for (const key of booking.allocations.keys()) keys.add(key);
         }
         return keys;
-    }, [plan, held, sameBin]);
+    }, [plan, held, sameBooking]);
     const sizes = useMemo(() => rows.map(() => ROW_H), [rows]);
     const getItemKey = useCallback((index: number) => rows[index]!.key, [rows]);
     // The focus's hold, banded across the plot, its days in ink (A13).
@@ -346,7 +346,7 @@ export function AllocationTimeline(props: TimelineProps) {
     // A drag near a pane's top or bottom scrolls it a row at a time, on the rows' grid (A25): the shared edge scroller's row step.
     useLayoutEffect(() => { rscPane.current?.setAttribute("data-edge-scroll-row", String(ROW_H)); });
 
-    // A drag (#1328, #1330): what is dragged; for a connector's, a link's, a Library arrival's or a removed bin's — or the pick's,
+    // A drag (#1328, #1330): what is dragged; for a connector's, a link's, a Library request's or a removed booking's — or the pick's,
     // with no drag under way (A11) — every resource's verdict, the fit's (A27–A29).
     const { drag } = props;
     const grip = drag.grip, subject = drag.subject;
@@ -354,7 +354,7 @@ export function AllocationTimeline(props: TimelineProps) {
     const marking = ranking && grip !== undefined;
     const verdicts = ranking ? drag.answer?.resources : undefined;
     const dragged = ranking ? drag.asked : undefined;
-    // A resource card's drag (A32): the bins that refuse it, and whether a free lane hour would take a reservation of it.
+    // A resource card's drag (A32): the bookings that refuse it, and whether a free lane hour would take a reservation of it.
     const taking = grip?.kind === "resource" ? grip.resource : undefined;
     const takes = taking === undefined ? undefined : drag.answer;
     const reserveRefused = takes?.reserve.type === "some" && takes.reserve.value.type === "refused";
@@ -390,7 +390,7 @@ export function AllocationTimeline(props: TimelineProps) {
     const [rowsView, setRowsView] = useState(0);
     useLayoutEffect(() => { if (marking && rscPane.current !== null) setRowsView(rscPane.current.clientHeight - HEAD); }, [marking]);
     const marker = marking ? fitsMarker(drag.ranks, rowIndex, rowsTop, rowsView, key => context.resources.get(key)?.label ?? key, props.whyResource) : undefined;
-    // While a drag rests on a resource — its row, the fits marker, a fit in the inspector's list — its bins outline for the
+    // While a drag rests on a resource — its row, the fits marker, a fit in the inspector's list — its bookings outline for the
     // verdict and its run's label steps aside (A27, A29); they let go as the drag leaves it, for the channel, the head or
     // nothing. Marked on the elements as the drag's rest moves, so pointer motion repaints no card (A35).
     const rowIndexNow = useRef(rowIndex);
@@ -435,14 +435,14 @@ export function AllocationTimeline(props: TimelineProps) {
     // Each link's words, once for the day as drafted: a drag's pointer motion says no quantity again (A35).
     const linkWords = useMemo(() => {
         const out = new Map<string, Map<string, LinkWords>>();
-        for (const [id, bin] of plan.bins) {
-            const code = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value)?.label ?? bin.arrival.value : "";
-            out.set(id, new Map(partsOf(bin).map(part => [part.key, linkWordsOf(code, bin.arrival.type === "none" ? undefined : words.quantity(part.quantity, unit), nouns)] as const)));
+        for (const [id, booking] of plan.bookings) {
+            const code = booking.request.type === "some" ? context.requests.get(booking.request.value)?.label ?? booking.request.value : "";
+            out.set(id, new Map(allocationsOf(booking).map(part => [part.key, linkWordsOf(code, booking.request.type === "none" ? undefined : words.quantity(part.quantity, unit), nouns)] as const)));
         }
         return out;
-    }, [plan, context.arrivals, words, unit, nouns]);
-    const wordsOf = useCallback((link: FamilyLink): LinkWords => linkWords.get(link.bin)?.get(link.resource) ?? linkWordsOf("", undefined, nouns), [linkWords, nouns]);
-    // The link under the pointer (A67): its bin's card and its resource's load bar ring.
+    }, [plan, context.requests, words, unit, nouns]);
+    const wordsOf = useCallback((link: FamilyLink): LinkWords => linkWords.get(link.booking)?.get(link.resource) ?? linkWordsOf("", undefined, nouns), [linkWords, nouns]);
+    // The link under the pointer (A67): its booking's card and its resource's load bar ring.
     const [linkLit, setLinkLit] = useState<FamilyLink>();
     // Under 36px a day, its tick shows its number only.
     const short = useContainerBelow(ruler, axis.days.length * SHORT_DAY);
@@ -454,7 +454,7 @@ export function AllocationTimeline(props: TimelineProps) {
         return { ...units, buckets: units.buckets.map(b => ({ ...b, label: `${time.m.rulerWeek({ week: time.number(isoWeekUTC(b.start)) })}${compareDate(b.start, axis.from) >= 0 ? ` · ${props.format.monthDay(b.start)}` : ""}` })) };
     }, [ticks, time, axis, props.format]);
 
-    // The hour at the top of the lane pane's view holds as the bands change (#1398, CL8): a day's bins landing grow its
+    // The hour at the top of the lane pane's view holds as the bands change (#1398, CL8): a day's bookings landing grow its
     // bands below the row in view, and a step to another day keeps the hour in view. A selection's follow, after it, wins.
     const bandsWere = useRef<readonly LaneBand[] | undefined>(undefined);
     useLayoutEffect(() => {
@@ -467,7 +467,7 @@ export function AllocationTimeline(props: TimelineProps) {
         pane.scrollTop = now.row * ROW_H + Math.min(Math.max(0, top - anchor.row * ROW_H), (now.span - 1) * ROW_H);
     }, [grid.bands]);
 
-    // Selecting follows the selection (A12): a bin scrolls the lane grid to it, a third from the top, and the resource
+    // Selecting follows the selection (A12): a booking scrolls the lane grid to it, a third from the top, and the resource
     // pane so its row sits level with it, snapped to rows; a resource scrolls its row into view.
     const selectionRef = useRef(props.selection);
     selectionRef.current = props.selection;
@@ -482,12 +482,12 @@ export function AllocationTimeline(props: TimelineProps) {
             if (y < top || y + ROW_H > top + rowsView) scrollRowsTo(rsc, Math.max(0, Math.round((y - rowsView / 3) / ROW_H) * ROW_H));
             return;
         }
-        if (selection.type !== "bin") return;
+        if (selection.type !== "booking") return;
         const card = grid.cards.find(c => c.id === selection.id);
         if (card === undefined) return;
         const y = card.row * ROW_H + 4, laneView = lane.clientHeight - HEAD;
         if (y < lane.scrollTop || y + CARD_H > lane.scrollTop + laneView) lane.scrollTop = Math.max(0, Math.round((y - 4 - laneView / 3) / ROW_H) * ROW_H);
-        const resource = partsOf(card.bin)[0]?.key, at = resource === undefined ? undefined : rowIndex.get(resource);
+        const resource = allocationsOf(card.booking)[0]?.key, at = resource === undefined ? undefined : rowIndex.get(resource);
         if (at === undefined) return;
         if (props.follow.soft && at * ROW_H >= rsc.scrollTop && at * ROW_H + ROW_H <= rsc.scrollTop + rowsView) return;
         const level = y + CARD_H / 2 - lane.scrollTop;
@@ -518,13 +518,13 @@ export function AllocationTimeline(props: TimelineProps) {
                         const head = grid.heads[i]!;
                         const minute = head.first === undefined ? "" : formatDatePattern("mm", head.first);
                         return <Box key={lane.key} css={styles.laneHeadCell} data-allocation-lane={lane.key}>
-                            <Box as="span" css={styles.laneName} title={`${lane.label} takes one ${one(nouns.bin)} at :${minute} past each ${value.every.type === "hours" ? "hour" : "slot"}`}>
+                            <Box as="span" css={styles.laneName} title={`${lane.label} takes one ${one(nouns.booking)} at :${minute} past each ${value.every.type === "hours" ? "hour" : "slot"}`}>
                                 {lane.label}<Box as="span" css={styles.laneOffset}>at :{minute}</Box>
                             </Box>
-                            {/* A day not read yet: its figures a placeholder; failed, blank (#1398). A run of the optimiser that changed the lane's bins flashes them (#1409). */}
-                            <Box as="span" css={styles.laneMeta} title={`${nouns.bin.other} booked in this ${one(nouns.lane)} today${unit === "" ? "" : ` · ${unit}`}`}
+                            {/* A day not read yet: its figures a placeholder; failed, blank (#1398). A run of the optimiser that changed the lane's bookings flashes them (#1409). */}
+                            <Box as="span" css={styles.laneMeta} title={`${unread ? nouns.booking.other : counted(head.bookings, nouns.booking)} in this ${one(nouns.lane)} today${unit === "" ? "" : ` · ${unit}`}`}
                                 data-pending={unread ? "" : undefined} data-opn={lit && optimised?.lanes.has(lane.key) === true ? "" : undefined}>
-                                {unread ? pending && <PlaceholderShape kind="aggregate" index={i} /> : <>{counted(head.bins, nouns.bin)} · {words.quantity(head.quantity, unit)}</>}
+                                {unread ? pending && <PlaceholderShape kind="aggregate" index={i} /> : <>{head.bookings} · {words.quantity(head.quantity, unit)}</>}
                             </Box>
                         </Box>;
                     })}
@@ -536,9 +536,9 @@ export function AllocationTimeline(props: TimelineProps) {
                     {grid.bands.map(band => <Box key={band.slot} css={styles.laneBand} style={{ "--band-row": band.row, "--band-span": band.span } as CSSProperties} data-allocation-band={band.slot}>
                         <Box as="span" css={styles.laneHour}>{formatDatePattern(value.every.type === "hours" ? "HH" : "HH:mm", band.at)}</Box>
                     </Box>)}
-                    {grid.cards.map(card => <Card key={card.id} card={card} props={props} lines={lines} flags={flags} lit={linkLit?.bin === card.id}
-                        refuses={taking !== undefined && !card.bin.parts.has(taking) && takes?.bins.get(card.id)?.type === "refused"} op={optimised?.ops.get(card.id)} />)}
-                    {/* The ghosts (#1409, R15): where a bin a run moved or removed stood, a dashed card of its words for the highlight, which nothing drags or selects. */}
+                    {grid.cards.map(card => <Card key={card.id} card={card} props={props} lines={lines} flags={flags} lit={linkLit?.booking === card.id}
+                        refuses={taking !== undefined && !card.booking.allocations.has(taking) && takes?.bookings.get(card.id)?.type === "refused"} op={optimised?.ops.get(card.id)} />)}
+                    {/* The ghosts (#1409, R15): where a booking a run moved or removed stood, a dashed card of its words for the highlight, which nothing drags or selects. */}
                     {grid.ghosts.map(place => {
                         const ghost = ghosts[place.ghost]!;
                         return <Box key={`ghost:${ghost.id}`} css={styles.card} data-allocation-ghost={ghost.id} data-op={ghost.op} aria-hidden="true" title={`${ghost.title} · ${ghost.where}`}
@@ -548,7 +548,7 @@ export function AllocationTimeline(props: TimelineProps) {
                         </Box>;
                     })}
                     {/* Said once, across the lane cells of the first row in view (#1398): why the day could not be read, with
-                        Retry (CL11), or that a started day has no bins, and how to book one (CL13). */}
+                        Retry (CL11), or that a started day has no bookings, and how to book one (CL13). */}
                     {lineBand !== undefined && <Box css={styles.readLine} style={{ "--band-row": lineBand.row } as CSSProperties} data-allocation-read-line={read.state === "failed" ? "failed" : "empty"}>
                         {read.state === "failed" ? <LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} />
                             : empty !== undefined && <LoadingEmptyLine icon={faInbox} message={empty.message} hint={empty.hint} />}
@@ -591,10 +591,10 @@ export function AllocationTimeline(props: TimelineProps) {
     </Box>;
 }
 
-/** A link's words (A67, A68): its bin's code, its quantity, its name (`LD-2232, 4 m³`) and its ghost's (`LD-2232 · 4 m³`). */
+/** A link's words (A67, A68): its booking's code, its quantity, its name (`LD-2232, 4 m³`) and its ghost's (`LD-2232 · 4 m³`). */
 interface LinkWords { code: string; quantity: string | undefined; name: string; ghost: string }
 
-/** A link's words from its bin's code and its quantity; a reservation's has none: `the reservation`, `Reserved`. */
+/** A link's words from its booking's code and its quantity; a reservation's has none: `the reservation`, `Reserved`. */
 function linkWordsOf(code: string, quantity: string | undefined, nouns: Nouns): LinkWords {
     return quantity === undefined ? { code, quantity, name: `the ${one(nouns.reservation)}`, ghost: nouns.reserved } : { code, quantity, name: `${code}, ${quantity}`, ghost: `${code} · ${quantity}` };
 }
@@ -622,7 +622,7 @@ interface TimelineLinksProps {
 /**
  * The links over the panes (A65–A69): the focus's family at rest — lit,
  * selected, unlinked by its ×; during a drag, the drag's families in its
- * place: the dragged bin's resource's, the link it moves faded to its `was`
+ * place: the dragged booking's resource's, the link it moves faded to its `was`
  * line, and the family of the resource the drag rests on, in the drop's
  * verdict. It reads where the drag rests itself, so nothing else of the board
  * renders as the drag moves (A35). Each link's line and caption is a grip.
@@ -634,7 +634,7 @@ function TimelineLinks({ props, family, ids, cards, rows, view, words, onLit, un
     const rest = useSyncExternalStore(drag.rest.subscribe, drag.rest.get, drag.rest.get);
     const current = grip === undefined ? undefined : currentOf(plan, grip);
     const moved = grip === undefined ? undefined : movedLinkOf(plan, grip);
-    // The resource the drag rests on, unless it is the dragged bin's own, and the drop's verdict there; a body's drag draws its own family alone.
+    // The resource the drag rests on, unless it is the dragged booking's own, and the drop's verdict there; a body's drag draws its own family alone.
     let target: DragTarget | undefined;
     if (grip !== undefined && grip.kind !== "body" && rest !== undefined && rest.target.kind === "resource" && rest.target.resource !== current) {
         const verdict = drag.peek(grip, rest.target);
@@ -642,34 +642,34 @@ function TimelineLinks({ props, family, ids, cards, rows, view, words, onLit, un
     }
     const atRest = grip === undefined;
     const links = atRest ? family : dragFamilies(plan, held, ids, current, moved, target);
-    const selected = props.link === undefined ? undefined : ids.get(props.link.bin)?.get(props.link.resource);
-    const was = moved === undefined ? undefined : ids.get(moved.bin)?.get(moved.resource);
+    const selected = props.link === undefined ? undefined : ids.get(props.link.booking)?.get(props.link.resource);
+    const was = moved === undefined ? undefined : ids.get(moved.booking)?.get(moved.resource);
     // The selected link is drawn a px heavier, in the ink, at rest only: during a drag its caption keeps its outline alone.
     const ribbons = layoutLinks(links, cards, rows, view, link => words(link).quantity, atRest ? selected : undefined);
-    const scope: GripScope = { drag, styles, words, select: link => props.selectLink({ bin: link.bin, resource: link.resource }), binLocked: props.binLocked };
+    const scope: GripScope = { drag, styles, words, select: link => props.selectLink({ booking: link.booking, resource: link.resource }), bookingLocked: props.bookingLocked };
     if (ribbons.length === 0) return null;
     const isSelected = (ribbon: LinkRibbon) => selected === ribbon.id;
     const selectedLink = selected === undefined ? undefined : links.find(l => l.id === selected);
-    const selectedLocked = selectedLink !== undefined && props.binLocked?.(selectedLink.bin) !== undefined;
+    const selectedLocked = selectedLink !== undefined && props.bookingLocked?.(selectedLink.booking) !== undefined;
     return <GripContext.Provider value={scope}>
         <Box css={styles.links} data-allocation-links="" data-under={under ? "" : undefined} style={{ height: view.height }}>
             <LinksLayer ribbons={ribbons} width={view.channelRight} height={view.height} halo={false} lights={atRest}
                 onLit={id => onLit(id === null ? undefined : links.find(link => link.id === id))}
                 clip={{ left: view.gridLeft + HOUR_W, width: Math.max(0, view.channelRight - view.gridLeft - HOUR_W) }}
                 selected={selected} preview={was === undefined ? undefined : { was, line: undefined }}
-                onUnlink={atRest && props.editable && !selectedLocked ? id => { const link = links.find(l => l.id === id); if (link !== undefined && props.binLocked?.(link.bin) === undefined) props.unlink(link.bin, link.resource); } : undefined}
+                onUnlink={atRest && props.editable && !selectedLocked ? id => { const link = links.find(l => l.id === id); if (link !== undefined && props.bookingLocked?.(link.booking) === undefined) props.unlink(link.booking, link.resource); } : undefined}
                 unlinkLabel={ribbon => `Unlink ${words(linkOf(ribbon)).code} · Delete`}
                 grip={drag.enabled ? LinkGrip : undefined}
                 hit={ribbon => {
                     const link = linkOf(ribbon), name = words(link).name;
-                    return { "data-allocation-link": `${link.bin}|${link.resource}`, "aria-label": `${isSelected(ribbon) ? "Selected link" : "Link"} of ${name}`,
-                        children: <title>{`Link of ${name} · click to select`}</title>, onClick: () => props.selectLink({ bin: link.bin, resource: link.resource }) };
+                    return { "data-allocation-link": `${link.booking}|${link.resource}`, "aria-label": `${isSelected(ribbon) ? "Selected link" : "Link"} of ${name}`,
+                        children: <title>{`Link of ${name} · click to select`}</title>, onClick: () => props.selectLink({ booking: link.booking, resource: link.resource }) };
                 }}
                 caption={ribbon => {
-                    const link = linkOf(ribbon), name = words(link).name, chosen = isSelected(ribbon), lockReason = props.binLocked?.(link.bin);
-                    return { role: "button", "aria-label": `${chosen ? "Selected link" : "Link"} of ${name}`, "data-allocation-caption": `${link.bin}|${link.resource}`,
+                    const link = linkOf(ribbon), name = words(link).name, chosen = isSelected(ribbon), lockReason = props.bookingLocked?.(link.booking);
+                    return { role: "button", "aria-label": `${chosen ? "Selected link" : "Link"} of ${name}`, "data-allocation-caption": `${link.booking}|${link.resource}`,
                         title: lockReason !== undefined ? lockReason : !props.editable ? `Link of ${name}` : chosen ? "Selected · × or Delete removes the link" : `Click to select the link, then Delete · drag onto ${a(nouns.resource)} row to move it`,
-                        onClick: () => props.selectLink({ bin: link.bin, resource: link.resource }) };
+                        onClick: () => props.selectLink({ booking: link.booking, resource: link.resource }) };
                 }} />
         </Box>
     </GripContext.Provider>;
@@ -681,14 +681,14 @@ interface GripScope {
     styles: AllocationStyles;
     words: (link: FamilyLink) => LinkWords;
     select: (link: FamilyLink) => void;
-    binLocked?: ((id: string) => string | undefined) | undefined;
+    bookingLocked?: ((id: string) => string | undefined) | undefined;
 }
 const GripContext = createContext<GripScope | null>(null);
 
 /**
- * A link's grip (A69): its line, or its caption, picks the link's part up as
+ * A link's grip (A69): its line, or its caption, picks the link's allocation up as
  * the board's drag of it — the shared drag's handle spread on it, its ghost
- * the part's words, `LD-2232 · 4 m³` — as a card's body or its connector does.
+ * the allocation's words, `LD-2232 · 4 m³` — as a card's body or its connector does.
  * One component the layer keeps, so a drag it starts outlives the families the
  * drag draws in the focus's place. A link with a caption is one control, its
  * caption — its line holds the drag for the pointer alone — and a reservation's
@@ -697,20 +697,20 @@ const GripContext = createContext<GripScope | null>(null);
 function LinkGrip({ ribbon, part, render }: LinkGripProps) {
     const scope = useContext(GripContext);
     const link = linkOf(ribbon);
-    const { bin, resource } = link;
-    const enabled = scope?.drag.enabled === true && scope.binLocked?.(bin) === undefined, surface = scope?.drag.surface ?? "";
-    const at = useMemo(() => enabled ? gripCoord(surface, { kind: "link", bin, resource }) : null, [enabled, surface, bin, resource]);
+    const { booking, resource } = link;
+    const enabled = scope?.drag.enabled === true && scope.bookingLocked?.(booking) === undefined, surface = scope?.drag.surface ?? "";
+    const at = useMemo(() => enabled ? gripCoord(surface, { kind: "link", booking, resource }) : null, [enabled, surface, booking, resource]);
     const label = scope === null ? "" : scope.words(link).ghost;
     const styles = scope?.styles;
     const ghost = useMemo(() => styles === undefined ? null : <MoveGhost styles={styles} label={label} />, [styles, label]);
     const handle = useDragEventChip(at, ghost, false, label);
-    // A locked bin's link goes nowhere: a drag of it says why at the bin's card.
+    // A locked booking's link goes nowhere: a drag of it says why at the booking's card.
     const cardOf = useCallback((pressed: Element) => [...(pressed.closest("[data-allocation-timeline]")?.querySelectorAll("[data-allocation-card]") ?? [])]
-        .find(card => keyEqual(card.getAttribute("data-allocation-card") ?? "", bin)) ?? null, [bin]);
-    const refused = useRefusedDrag(scope?.drag.enabled === true ? scope.binLocked?.(bin) : undefined, cardOf);
+        .find(card => keyEqual(card.getAttribute("data-allocation-card") ?? "", booking)) ?? null, [booking]);
+    const refused = useRefusedDrag(scope?.drag.enabled === true ? scope.bookingLocked?.(booking) : undefined, cardOf);
     if (scope === null || handle === undefined) return <>{render({ ...refused })}</>;
     const { ref, onPointerDown, onKeyDown, ...control } = handle;
-    const grip: BoardGrip = { kind: "link", bin, resource };
+    const grip: BoardGrip = { kind: "link", booking, resource };
     const pointer = { ref, "data-scope": "allocation", "data-allocation-grip": "", onPointerDown: (event: ReactPointerEvent<SVGElement>) => { scope.drag.arm(grip); onPointerDown?.(event); } };
     if (part === "line" && ribbon.label !== undefined) return <>{render(pointer)}</>;
     return <>{render({
@@ -731,7 +731,7 @@ const NO_HIT = () => ({});
 
 /**
  * What follows the pointer through a drag (A69, A30): a link's or a
- * connector's new line from its card to the pointer, or an arrival's lines
+ * connector's new line from its card to the pointer, or a request's lines
  * from the pointer into its three best fits' rows — the only part of the board
  * drawn again as the pointer moves (A35). A keyboard's drag has no pointer to
  * follow, and draws neither.
@@ -741,8 +741,8 @@ function PointerLines({ props, root, cards, rows, view }: {
 }) {
     const { drag, styles } = props;
     const { grip } = drag;
-    const card = grip !== undefined && (grip.kind === "link" || grip.kind === "port") ? cards.get(grip.bin) : undefined;
-    const ranking = grip !== undefined && (grip.kind === "arrival" || grip.kind === "removed");
+    const card = grip !== undefined && (grip.kind === "link" || grip.kind === "port") ? cards.get(grip.booking) : undefined;
+    const ranking = grip !== undefined && (grip.kind === "request" || grip.kind === "removed");
     const at = useDragPointer(root, card !== undefined || ranking);
     if (at === undefined) return null;
     const line = card === undefined ? undefined : dragLine(cardEnd(card, view), at.x, at.y, view);
@@ -777,41 +777,41 @@ function useDragPointer(root: RefObject<HTMLDivElement | null>, on: boolean): { 
 
 interface CardProps {
     card: LaneCard; props: TimelineProps; lines: ReadonlyMap<string, ResourceLine>; flags: readonly Issue[]; lit: boolean;
-    /** During a resource card's drag, whether the fit refuses this bin on it (A32). */
+    /** During a resource card's drag, whether the fit refuses this booking on it (A32). */
     refuses: boolean;
-    /** What a run of the optimiser did to the bin (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover. */
-    op: AllocationBinOp | undefined;
+    /** What a run of the optimiser did to the booking (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover. */
+    op: AllocationBookingOp | undefined;
 }
 type DragHandle = ReturnType<typeof useDragEventChip>;
 
 /**
- * A bin's card (A16, A21): the shared drag hooks here, outside the card's
+ * A booking's card (A16, A21): the shared drag hooks here, outside the card's
  * body, so pointer motion repaints nothing in it (A35, the Roster's chips).
  */
 function Card(args: CardProps) {
     const { card, props } = args;
     const { styles, context, drag } = props;
-    const { id, bin } = card;
+    const { id, booking } = card;
     const words = allocationWords();
-    const arrival = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value) : undefined;
-    const code = bin.arrival.type === "none" ? undefined : arrival?.label ?? bin.arrival.value;
+    const request = booking.request.type === "some" ? context.requests.get(booking.request.value) : undefined;
+    const code = booking.request.type === "none" ? undefined : request?.label ?? booking.request.value;
     const nouns = useNouns();
-    const label = useMemo(() => code === undefined ? nouns.reserved : `${code} · ${words.quantity(bin.quantity, context.unit)}`, [code, nouns.reserved, words, bin.quantity, context.unit]);
-    const binLock = props.binLocked?.(id);
-    const canDrag = drag.enabled && binLock === undefined;
-    // The card body drags the bin between lane hours (A24); its connector drags what it carries onto a resource (A21).
+    const label = useMemo(() => code === undefined ? nouns.reserved : `${code} · ${words.quantity(booking.quantity, context.unit)}`, [code, nouns.reserved, words, booking.quantity, context.unit]);
+    const bookingLock = props.bookingLocked?.(id);
+    const canDrag = drag.enabled && bookingLock === undefined;
+    // The card body drags the booking between lane hours (A24); its connector drags what it carries onto a resource (A21).
     const ghost = useMemo(() => <MoveGhost styles={styles} label={label} />, [styles, label]);
-    const bodyAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "body", bin: id }) : null, [canDrag, drag.surface, id]);
-    const portAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "port", bin: id }) : null, [canDrag, drag.surface, id]);
+    const bodyAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "body", booking: id }) : null, [canDrag, drag.surface, id]);
+    const portAt = useMemo(() => canDrag ? gripCoord(drag.surface, { kind: "port", booking: id }) : null, [canDrag, drag.surface, id]);
     const body = useDragEventChip(bodyAt, ghost, false, label);
     const port = useDragEventChip(portAt, ghost, false, label);
-    // Where nothing but its lock stops a drag, a drag of the card says so at it; a locked bin's has no connector.
-    const refused = useRefusedDrag(drag.enabled ? binLock : undefined);
-    // A card is its lane hour's drop target too, and a reservation's a bin fills (A38).
-    const { veto, options } = dropTarget(drag, { kind: "lane", lane: bin.lane, at: card.slotAt, card: id });
-    const drop = useDropCell(drag.enabled ? laneCoord(drag.surface, bin.lane, card.slotAt, id) : null, false, veto, undefined, options);
-    // The card takes the keyboard a pick in Search Records gives its bin (#1398).
-    const given = useBinFocusTarget<HTMLElement>(id);
+    // Where nothing but its lock stops a drag, a drag of the card says so at it; a locked booking's has no connector.
+    const refused = useRefusedDrag(drag.enabled ? bookingLock : undefined);
+    // A card is its lane hour's drop target too, and a reservation's a booking fills (A38).
+    const { veto, options } = dropTarget(drag, { kind: "lane", lane: booking.lane, at: card.slotAt, card: id });
+    const drop = useDropCell(drag.enabled ? laneCoord(drag.surface, booking.lane, card.slotAt, id) : null, false, veto, undefined, options);
+    // The card takes the keyboard a pick in Search Records gives its booking (#1398).
+    const given = useBookingFocusTarget<HTMLElement>(id);
     const bodyRef = body?.ref;
     const attach = useCallback((el: HTMLElement | null) => { bodyRef?.(el); drop(el); given.current = el; }, [bodyRef, drop, given]);
     return <CardBody {...args} body={body} port={port} refused={refused} attach={attach} />;
@@ -820,40 +820,40 @@ function Card(args: CardProps) {
 /** A card's body: what it says, from the drafts and the issues. */
 const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuses, op: marked, body, port, refused, attach }: CardProps & { body: DragHandle; port: DragHandle; refused: RefusedDragHandle | undefined; attach: (el: HTMLElement | null) => void }) {
     const { styles, context, value, drag } = props;
-    const { id, bin } = card;
+    const { id, booking } = card;
     const words = allocationWords();
     const nouns = useNouns();
-    const reserved = bin.arrival.type === "none";
-    const arrival = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value) : undefined;
-    const code = reserved ? nouns.reserved : arrival?.label ?? (bin.arrival.type === "some" ? bin.arrival.value : "");
-    const parts = partsOf(bin);
-    const resource = parts[0] === undefined ? undefined : context.resources.get(parts[0].key);
+    const reserved = booking.request.type === "none";
+    const request = booking.request.type === "some" ? context.requests.get(booking.request.value) : undefined;
+    const code = reserved ? nouns.reserved : request?.label ?? (booking.request.type === "some" ? booking.request.value : "");
+    const allocations = allocationsOf(booking);
+    const resource = allocations[0] === undefined ? undefined : context.resources.get(allocations[0].key);
     const line = resource === undefined ? undefined : lines.get(resource.key);
-    const committed = props.held?.bins.get(id);
-    const draft = committed === undefined || !props.sameBin(committed, bin);
-    const linkDraft = draft && (committed === undefined || !sameParts(committed.parts, bin.parts));
-    // A run's mark holds while the bin is still the run's draft (R17): an Undo that takes the run back leaves none.
+    const committed = props.held?.bookings.get(id);
+    const draft = committed === undefined || !props.sameBooking(committed, booking);
+    const linkDraft = draft && (committed === undefined || !sameAllocations(committed.allocations, booking.allocations));
+    // A run's mark holds while the booking is still the run's draft (R17): an Undo that takes the run back leaves none.
     const op = draft ? marked : undefined;
-    // Selected, or one of the bins the Library's Allocated card highlights (A10).
-    const selected = (props.selection?.type === "bin" && props.selection.id === id) || (props.highlight !== undefined && bin.arrival.type === "some" && bin.arrival.value === props.highlight);
+    // Selected, or one of the bookings the Library's Allocated card highlights (A10).
+    const selected = (props.selection?.type === "booking" && props.selection.id === id) || (props.highlight !== undefined && booking.request.type === "some" && booking.request.value === props.highlight);
     // Outside the focus, a card dims (A13): any but the selected one and the focus's own.
-    const dimming = props.selection?.type === "bin" || props.selection?.type === "resource";
-    const dim = dimming && !selected && (props.focus === undefined || !bin.parts.has(props.focus));
-    const lane = value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane;
-    const at = `${lane} ${formatDatePattern("HH:mm", bin.at)}`;
-    const qty = words.quantity(bin.quantity, context.unit);
-    const to = resource === undefined ? "" : `${resource.label}${parts.length > 1 ? ` + ${parts.length - 1}` : ""}`;
-    // What its parts leave unallocated (A70): after where it is, in warn-text, cut with the line where the card cuts it; the tooltip says it whole.
-    const remainder = reserved ? 0 : remainderOf(bin);
+    const dimming = props.selection?.type === "booking" || props.selection?.type === "resource";
+    const dim = dimming && !selected && (props.focus === undefined || !booking.allocations.has(props.focus));
+    const lane = value.lanes.find(l => l.key === booking.lane)?.label ?? booking.lane;
+    const at = `${lane} ${formatDatePattern("HH:mm", booking.at)}`;
+    const qty = words.quantity(booking.quantity, context.unit);
+    const to = resource === undefined ? "" : `${resource.label}${allocations.length > 1 ? ` + ${allocations.length - 1}` : ""}`;
+    // What its allocations leave unallocated (A70): after where it is, in warn-text, cut with the line where the card cuts it; the tooltip says it whole.
+    const remainder = reserved ? 0 : remainderOf(booking);
     const left = resource !== undefined && compareFloat(remainder, 0) > 0 ? `${words.quantity(remainder, context.unit)} unallocated` : undefined;
-    const binLock = props.binLocked?.(id), origin = props.binOrigin?.(id), says = props.binSays?.(id) ?? binLock;
-    const moves = props.editable && binLock === undefined ? ` · drag to another ${one(nouns.lane)} hour to move it` : says !== undefined ? ` · ${says}` : "";
+    const bookingLock = props.bookingLocked?.(id), origin = props.bookingOrigin?.(id), says = props.bookingSays?.(id) ?? bookingLock;
+    const moves = props.editable && bookingLock === undefined ? ` · drag to another ${one(nouns.lane)} hour to move it` : says !== undefined ? ` · ${says}` : "";
     const tip = reserved
-        ? `${nouns.reserved} · ${at}${resource === undefined ? "" : ` on ${resource.label}`} · no ${one(nouns.arrival)} yet${moves}`
-        : `${code}${arrival?.meta.type === "some" ? ` · ${arrival.meta.value}` : ""} · ${qty} · ${at}${resource === undefined ? " · not linked" : ` on ${to}`}${left === undefined ? "" : ` · ${left}`}${moves}`;
+        ? `${nouns.reserved} · ${at}${resource === undefined ? "" : ` on ${resource.label}`} · no ${one(nouns.request)} yet${moves}`
+        : `${code}${request?.meta.type === "some" ? ` · ${request.meta.value}` : ""} · ${qty} · ${at}${resource === undefined ? " · not linked" : ` on ${to}`}${left === undefined ? "" : ` · ${left}`}${moves}`;
     const marks: ReactNode[] = [];
     for (const issue of flags) {
-        if (issue.bin.type === "some" && issue.bin.value === id && issue.flag.type === "some") {
+        if (issue.booking.type === "some" && issue.booking.value === id && issue.flag.type === "some") {
             marks.push(<Box key={`flag:${marks.length}`} as="span" css={styles.cardMark} data-mark="flag" title={issue.title}>{issue.flag.value}</Box>);
         }
     }
@@ -868,15 +868,15 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
         ? `Drag the connector onto ${a(nouns.resource)} to allocate ${reserved ? `this ${one(nouns.reservation)}` : code} · click to choose one`
         : `${nouns.groups.allocated} to ${to} · drag the connector onto ${a(nouns.resource)} to move it · click to choose another`;
     return <Box {...body} ref={attach} css={styles.card} role="button" tabIndex={0} title={op === undefined ? tip : `${op.provenance} · ${tip}`} aria-label={tip} aria-pressed={selected}
-        data-scope="allocation" data-allocation-card={id} data-resources={parts.map(p => p.key).join(" ")} data-reserved={reserved ? "" : undefined}
+        data-scope="allocation" data-allocation-card={id} data-resources={allocations.map(p => p.key).join(" ")} data-reserved={reserved ? "" : undefined}
         data-locked={says !== undefined ? "" : undefined}
         data-draft={draft ? "" : undefined} data-conflict={props.conflicted?.(id) === true ? "" : undefined} data-bounds={props.bounded?.(id) === true ? "" : undefined}
         data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-link-lit={lit ? "" : undefined}
         data-refuses={refuses ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"}
         data-draggable={body !== undefined ? "" : undefined} style={{ "--card-lane": card.lane, "--card-row": card.row } as CSSProperties}
-        onPointerDown={event => { drag.arm({ kind: "body", bin: id }); body?.onPointerDown?.(event); refused?.onPointerDown(event); }}
-        onClick={() => props.select({ type: "bin", id })}
-        onKeyDown={event => { if (event.key === "Enter") { takeKey(event); props.select({ type: "bin", id }); } else { if (event.key === " ") drag.arm({ kind: "body", bin: id }); body?.onKeyDown?.(event); } }}>
+        onPointerDown={event => { drag.arm({ kind: "body", booking: id }); body?.onPointerDown?.(event); refused?.onPointerDown(event); }}
+        onClick={() => props.select({ type: "booking", id })}
+        onKeyDown={event => { if (event.key === "Enter") { takeKey(event); props.select({ type: "booking", id }); } else { if (event.key === " ") drag.arm({ kind: "body", booking: id }); body?.onKeyDown?.(event); } }}>
         <Box as="span" css={styles.cardTop}>
             <Box as="span" css={styles.cardCode} data-allocation-code="">{code}</Box>
             {!reserved && <Box as="span" css={styles.cardQty}>{qty}</Box>}
@@ -890,9 +890,9 @@ const CardBody = memo(function CardBody({ card, props, lines, flags, lit, refuse
             {marks}
             {origin !== undefined && <Box as="span" css={styles.cardSource} data-allocation-source=""><SourceTag origin={origin} says={says} size="bare" /></Box>}
         </Box>
-        {props.editable && binLock === undefined && <chakra.button type="button" {...port} css={styles.connector} aria-label={connector} title={connector} data-allocation-connector={id}
-            onPointerDown={event => { event.stopPropagation(); drag.arm({ kind: "port", bin: id }); port?.onPointerDown?.(event); }}
-            onKeyDown={event => { event.stopPropagation(); if (event.key === " ") { drag.arm({ kind: "port", bin: id }); port?.onKeyDown?.(event); } }}
+        {props.editable && bookingLock === undefined && <chakra.button type="button" {...port} css={styles.connector} aria-label={connector} title={connector} data-allocation-connector={id}
+            onPointerDown={event => { event.stopPropagation(); drag.arm({ kind: "port", booking: id }); port?.onPointerDown?.(event); }}
+            onKeyDown={event => { event.stopPropagation(); if (event.key === " ") { drag.arm({ kind: "port", booking: id }); port?.onKeyDown?.(event); } }}
             onClick={event => { event.stopPropagation(); props.choose(id); }}>
             <Box as="span" css={styles.connectorMark} data-state={resource === undefined ? "unlinked" : linkDraft ? "draft" : undefined} />
         </chakra.button>}
@@ -936,7 +936,7 @@ const ResourceRowBody = memo(function ResourceRowBody({ resource, line, load, ax
     const words = allocationWords();
     const reservedWord = useNouns().reserved;
     const focus = props.focus === resource.key;
-    // With an arrival picked, a click on a ranked resource books it onto it (A11, A36).
+    // With a request picked, a click on a ranked resource books it onto it (A11, A36).
     const select = () => { if (props.picked && rank !== undefined && props.editable) props.book({ kind: "resource", resource: resource.key }); else props.select({ type: "resource", key: resource.key }); };
     const shades = useMemo(() => shadeBands({ min: axis.from, max: axis.to }, {}), [axis]);
     const mondays = useMemo(() => axis.days.filter((d, i) => i > 0 && d.getUTCDay() === 1), [axis]);

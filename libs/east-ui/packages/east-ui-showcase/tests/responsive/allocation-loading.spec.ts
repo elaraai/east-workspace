@@ -14,14 +14,14 @@
  *   to edge between its rules, the bands' rules drawn over it, the ink at 6%;
  *   each lane head's figures an 8px bar on its line's middle; each today's load
  *   a 20px rect where the load starts, the plan day's column, 8px down its
- *   36px row; no bin. The Table: each band's count the Count's 24 × 16 rect,
+ *   36px row; no booking. The Table: each band's count the Count's 24 × 16 rect,
  *   and one 36px placeholder row in it, its shapes on the row's middle.
  * - A day whose read failed says so once (CL11): across the lane cells of the
  *   first row in view — from the hour column's rule to the lanes' end, the
  *   row's height but its rule — one line, its Retry whole inside it; in the
  *   Table across its first placeholder row; and on a phone inside the first
  *   card.
- * - A started day with no bins — every bin of the day taken off — says so
+ * - A started day with no bookings — every booking of the day taken off — says so
  *   once its read has landed (CL13), in the failed line's slot: one line, its
  *   words whole, its hint after them whole or dropped whole, never cut.
  */
@@ -137,7 +137,7 @@ function lineIn(line: Locator, slot: string) {
 }
 
 for (const theme of LAYOUT_THEMES) {
-    test(`a day not read yet draws at once with its placeholders, the toolbar's slots held; a day whose read failed says so once, in the first row in view; a started day with no bins says so once its read lands (#1398, CL1, CL2, CL5, CL11, CL13) (${theme}) @desktop`, async ({ page }) => {
+    test(`a day not read yet draws at once with its placeholders, the toolbar's slots held; a day whose read failed says so once, in the first row in view; a started day with no bookings says so once its read lands (#1398, CL1, CL2, CL5, CL11, CL13) (${theme}) @desktop`, async ({ page }) => {
         await installE3Faults(page);
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
@@ -226,8 +226,8 @@ for (const theme of LAYOUT_THEMES) {
             await settled(page);
         });
 
-        await test.step("a started day with no bins", async () => {
-            // Back to Wed 12, its row a draft, and each of its three bins taken off.
+        await test.step("a started day with no bookings", async () => {
+            // Back to Wed 12, its row a draft, and each of its three bookings taken off.
             const previous = toolbar.getByRole("button", { name: "Previous day", exact: true });
             for (let i = 0; i < 3; i++) await previous.click();
             await settled(page);
@@ -243,7 +243,7 @@ for (const theme of LAYOUT_THEMES) {
             const said = await lineIn(line, "[data-allocation-grid]");
             expect(said).toMatchObject({ lines: 1, height: 35, inside: true, whole: true, inner: 20 });
             expect(["whole", "dropped"], `its hint ${said.hint}`).toContain(said.hint);
-            await expect(line.locator("[data-loading-empty-message]")).toHaveText(/^No bins on \S/);
+            await expect(line.locator("[data-loading-empty-message]")).toHaveText(/^No bookings on \S/);
             // Its glyph the rule's strong ink, its words the ink.
             const inks = await line.locator("[data-loading-empty]").evaluate((el) => ({
                 glyph: getComputedStyle(el.querySelector("svg")!).color, words: getComputedStyle(el.querySelector("[data-loading-empty-message]")!).color }));

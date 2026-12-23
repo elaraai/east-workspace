@@ -6,9 +6,9 @@
  * The narrow layout (#1333, `Allocation Spec.md` §9.12, A78) over the kiln
  * yard's Tue 11, through the dispatcher and the yard's fit served by name:
  * below 480px of main the Timeline is a card per resource — its load line, its
- * bins with Unlink, Move, `Split…` and Back to Arrivals, and `Book an arrival…` —
+ * bookings with Unlink, Move, `Split…` and Back to Requests, and `Book a request…` —
  * and the Table a card per row — `Book…`, `Reserve…`, `Allocate…`, a whole
- * bin's `Split…`, `Unlink`, `Back to Arrivals` — each action one of the board's
+ * booking's `Split…`, `Unlink`, `Back to Requests` — each action one of the board's
  * commands, nothing registered to drag; resizing keeps the layout, the
  * selection and the drafts.
  */
@@ -46,22 +46,22 @@ const save = (c: HTMLElement) => toolbar(c).getByRole("button", { name: editingM
 const text = (el: Element | null | undefined) => el?.textContent ?? null;
 async function press(node: Element | null | undefined) { expect(node).toBeTruthy(); await act(async () => { fireEvent.click(node!); }); await settle(); }
 const button = (root: HTMLElement, name: string | RegExp) => within(root).getByRole("button", { name });
-/** A resource's card, and a bin's line on it. */
+/** A resource's card, and a booking's line on it. */
 const resourceCard = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-resource-card="${key}"]`);
-const binLine = (c: HTMLElement, resource: string, bin: string) => resourceCard(c, resource)?.querySelector<HTMLElement>(`[data-allocation-card-bin="${bin}"]`) ?? null;
+const bookingLine = (c: HTMLElement, resource: string, booking: string) => resourceCard(c, resource)?.querySelector<HTMLElement>(`[data-allocation-card-booking="${booking}"]`) ?? null;
 /** A Table row's card. */
 const rowCard = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row-card="${key}"]`);
-/** A Chooser's popover, portaled out of main, by its cell; `Split…`'s, by its bin. */
+/** A Chooser's popover, portaled out of main, by its cell; `Split…`'s, by its booking. */
 const choices = (id: string) => document.querySelector<HTMLElement>(`[data-allocation-choices="${id}"]`);
-const splitBox = (bin: string) => document.querySelector<HTMLElement>(`[data-allocation-split="${bin}"]`);
+const splitBox = (booking: string) => document.querySelector<HTMLElement>(`[data-allocation-split="${booking}"]`);
 const options = (root: HTMLElement, section: string) => [...root.querySelectorAll(`[role=group][aria-label="${section}"] [role=option]`)]
     .map(o => o.querySelector("span:nth-child(2) > span:first-child")!.textContent);
-/** The yard's bins, as Save wrote them. */
-const saved = () => h.read(ex.kilnBins);
-/** The yard fit's latest answer to placing a bin with a quantity, or to taking a resource. */
-const placed = (bin: string, quantity: number) => [...h.fits.answers()].reverse().find(a => {
+/** The yard's bookings, as Save wrote them. */
+const saved = () => h.read(ex.kilnBookings);
+/** The yard fit's latest answer to placing a booking with a quantity, or to taking a resource. */
+const placed = (booking: string, quantity: number) => [...h.fits.answers()].reverse().find(a => {
     const ask = (a as FitResult).ask;
-    return ask.type === "place" && ask.value.subject.type === "bin" && ask.value.subject.value === bin && ask.value.quantity === quantity;
+    return ask.type === "place" && ask.value.subject.type === "booking" && ask.value.subject.value === booking && ask.value.quantity === quantity;
 }) as FitResult | undefined;
 const taken = (resource: string) => [...h.fits.answers()].reverse().find(a => { const ask = (a as FitResult).ask; return ask.type === "take" && ask.value.resource === resource; }) as FitResult | undefined;
 /** An answer's fitting resources, best first. */
@@ -71,7 +71,7 @@ const fitsOf = (a: FitResult, except: readonly string[] = []) => [...a.resources
 const DRAG = "[data-draggable], [data-drag-cell], [data-allocation-grip], [data-allocation-connector], [data-allocation-timeline], [data-allocation-table]";
 
 describe("the Timeline's cards (A78)", () => {
-    test("A78 — below 480px of main the Timeline is a card per resource, in key order: its load line, its bins today, each with Unlink, Move, Split… and Back to Arrivals, and Book an arrival…; nothing registered to drag", async () => {
+    test("A78 — below 480px of main the Timeline is a card per resource, in key order: its load line, its bookings today, each with Unlink, Move, Split… and Back to Requests, and Book a request…; nothing registered to drag", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         expect(c.querySelector("[data-allocation-timeline]")).not.toBeNull();
         await width(479);
@@ -80,23 +80,23 @@ describe("the Timeline's cards (A78)", () => {
         // The first cards, in the resources' key order, as the Timeline's rows are (A18).
         const keys = [...c.querySelectorAll("[data-allocation-resource-card]")].map(card => card.getAttribute("data-allocation-resource-card"));
         expect(keys.slice(0, 4)).toEqual(["K-101", "K-102", "K-103", "K-104"]);
-        // K-108's card: its name, its load line, bin 3113 (LD-2210, 32 m³) with its four actions, and Book an arrival….
+        // K-108's card: its name, its load line, booking 3113 (LD-2210, 32 m³) with its four actions, and Book a request….
         const card = resourceCard(c, "K-108")!;
         expect(text(card.querySelector("[data-allocation-card-line]"))).toMatch(/32 m³/);
-        expect(text(binLine(c, "K-108", "3113")!.querySelector("button"))).toContain("LD-2210");
-        expect(within(binLine(c, "K-108", "3113")!).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Unlink", "Move", "Split…", "Back to Arrivals"]);
-        expect(button(card, "Book an arrival…")).toBeTruthy();
+        expect(text(bookingLine(c, "K-108", "3113")!.querySelector("button"))).toContain("LD-2210");
+        expect(within(bookingLine(c, "K-108", "3113")!).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Unlink", "Move", "Split…", "Back to Requests"]);
+        expect(button(card, "Book a request…")).toBeTruthy();
     });
 
-    test("A78 — a bin's Unlink unlinks its part there and Back to Arrivals removes it, each at once, one draft Undo puts back; a card's head selects its resource", async () => {
+    test("A78 — a booking's Unlink unlinks its allocation there and Back to Requests removes it, each at once, one draft Undo puts back; a card's head selects its resource", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         await width(479);
-        await press(button(binLine(c, "K-108", "3113")!, "Unlink"));
-        expect(binLine(c, "K-108", "3113")).toBeNull();
+        await press(button(bookingLine(c, "K-108", "3113")!, "Unlink"));
+        expect(bookingLine(c, "K-108", "3113")).toBeNull();
         await press(undo(c));
-        expect(binLine(c, "K-108", "3113")).not.toBeNull();
-        await press(button(binLine(c, "K-108", "3113")!, "Back to Arrivals"));
-        expect(binLine(c, "K-108", "3113")).toBeNull();
+        expect(bookingLine(c, "K-108", "3113")).not.toBeNull();
+        await press(button(bookingLine(c, "K-108", "3113")!, "Back to Requests"));
+        expect(bookingLine(c, "K-108", "3113")).toBeNull();
         await press(save(c));
         expect((await saved()).has("3113")).toBe(false);
         // The head selects the resource: its card is selected, and the Inspector shows it.
@@ -104,26 +104,26 @@ describe("the Timeline's cards (A78)", () => {
         expect(resourceCard(c, "K-108")!.hasAttribute("data-selected")).toBe(true);
     });
 
-    test("A78, A73 — a bin's Move is its part's Chooser, the fit asked for its 32 m³: a choice moves it to another resource, one draft that Saves", async () => {
+    test("A78, A73 — a booking's Move is its allocation's Chooser, the fit asked for its 32 m³: a choice moves it to another resource, one draft that Saves", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         await width(479);
-        await press(button(binLine(c, "K-108", "3113")!, "Move"));
-        const box = choices("bin:3113|resource:K-108")!;
+        await press(button(bookingLine(c, "K-108", "3113")!, "Move"));
+        const box = choices("booking:3113|resource:K-108")!;
         const answer = placed("3113", 32)!;
         expect(answer).toBeDefined();
         const offered = options(box, "Gaps that fit");
         expect(offered).toEqual(fitsOf(answer, ["K-108"]));
         await press(within(box).getByRole("option", { name: new RegExp(offered[0]!) }));
-        expect(binLine(c, "K-108", "3113")).toBeNull();
-        expect(binLine(c, offered[0]!, "3113")).not.toBeNull();
+        expect(bookingLine(c, "K-108", "3113")).toBeNull();
+        expect(bookingLine(c, offered[0]!, "3113")).not.toBeNull();
         await press(save(c));
         expect([...(await saved()).get("3113")!.kilns]).toEqual([[offered[0]!, 32]]);
     });
 
-    test("A78, A71, A73 — a bin's Split… is the Inspector's popover: half its part there by default, the fit asked for that half, its own resource left out; a choice puts it on another resource, one draft that Saves (#1362)", async () => {
+    test("A78, A71, A73 — a booking's Split… is the Inspector's popover: half its allocation there by default, the fit asked for that half, its own resource left out; a choice puts it on another resource, one draft that Saves (#1362)", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         await width(479);
-        await press(button(binLine(c, "K-108", "3113")!, "Split…"));
+        await press(button(bookingLine(c, "K-108", "3113")!, "Split…"));
         const box = splitBox("3113")!;
         expect(box.closest("[role=dialog]")!.textContent).toContain("Split LD-2210 · 32 m³ on K-108");
         expect(Number((within(box).getByRole("spinbutton") as HTMLInputElement).value)).toBe(16);
@@ -134,29 +134,29 @@ describe("the Timeline's cards (A78)", () => {
         expect(offered).toEqual(fitsOf(answer, ["K-108"]));
         await press(within(box).getByRole("option", { name: new RegExp(offered[0]!) }));
         // K-108 keeps half: its line says the 16 m³ it holds now, as the other kiln's card does.
-        expect(text(binLine(c, "K-108", "3113")!.querySelector("button"))).toContain("16 m³");
-        await scrollTo(c, () => binLine(c, offered[0]!, "3113"));
-        expect(text(binLine(c, offered[0]!, "3113")!.querySelector("button"))).toContain("16 m³");
+        expect(text(bookingLine(c, "K-108", "3113")!.querySelector("button"))).toContain("16 m³");
+        await scrollTo(c, () => bookingLine(c, offered[0]!, "3113"));
+        expect(text(bookingLine(c, offered[0]!, "3113")!.querySelector("button"))).toContain("16 m³");
         await press(save(c));
         expect([...(await saved()).get("3113")!.kilns]).toEqual([["K-108", 16], [offered[0]!, 16]].sort((x, y) => byKey(x[0] as string, y[0] as string)));
     });
 
-    test("A78, A36 — Book an arrival… lists the arrivals the fit takes on the resource; a choice books it there at the day's first free slot, B-1 00:15", async () => {
+    test("A78, A36 — Book a request… lists the requests the fit takes on the resource; a choice books it there at the day's first free slot, B-1 00:15", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         await width(479);
-        await press(button(resourceCard(c, "K-107")!, "Book an arrival…"));
+        await press(button(resourceCard(c, "K-107")!, "Book a request…"));
         const box = choices("resource:K-107|book")!;
         const answer = taken("K-107")!;
         expect(answer).toBeDefined();
         const fits = options(box, "Fits K-107");
         expect(fits.length).toBeGreaterThan(0);
         // Every one the fit says fits (F4): the yard's loads are keyed by their codes.
-        for (const code of fits) expect(answer.arrivals.get(code)?.type).toBe("fits");
+        for (const code of fits) expect(answer.requests.get(code)?.type).toBe("fits");
         await press(within(box).getByRole("option", { name: new RegExp(fits[0]!) }));
-        const line = [...resourceCard(c, "K-107")!.querySelectorAll("[data-allocation-card-bin]")].find(l => l.textContent!.includes(fits[0]!))!;
+        const line = [...resourceCard(c, "K-107")!.querySelectorAll("[data-allocation-card-booking]")].find(l => l.textContent!.includes(fits[0]!))!;
         expect(text(line.querySelector("button"))).toContain("00:15 · B-1");
         await press(save(c));
-        const booked = [...(await saved()).values()].find(bin => bin.load.type === "some" && bin.load.value === fits[0])!;
+        const booked = [...(await saved()).values()].find(booking => booking.load.type === "some" && booking.load.value === fits[0])!;
         expect([booked.bay, booked.at.getTime(), [...booked.kilns.keys()]]).toEqual(["B-1", Date.UTC(2027, 4, 11, 0, 15), ["K-107"]]);
     });
 });
@@ -174,33 +174,33 @@ describe("the Table's cards (A78)", () => {
         expect(first.querySelector("[data-status]")!.getAttribute("data-status")).toBe("Free");
     });
 
-    test("A78 — a free row's Book… books an arrival there; its card's Allocate… links it, Unlink unlinks it and Back to Arrivals removes it, each one draft", async () => {
+    test("A78 — a free row's Book… books a request there; its card's Allocate… links it, Unlink unlinks it and Back to Requests removes it, each one draft", async () => {
         const { container: c } = await h.mount(ex.allocationTable);
         await width(479);
         const first = c.querySelector<HTMLElement>('[data-allocation-row-card][data-kind="free"]')!;
         const key = first.getAttribute("data-allocation-row-card")!;
         await press(button(first, "Book…"));
-        const book = choices(`${key}|arrival`)!;
+        const book = choices(`${key}|request`)!;
         const code = options(book, "Book here")[0]!;
         await press(within(book).getByRole("option", { name: new RegExp(code) }));
-        // A new bin there, not linked yet: its card a bin's.
-        const id = [...c.querySelectorAll<HTMLElement>('[data-allocation-row-card][data-kind="bin"]')].find(card => card.textContent!.includes(code))!.getAttribute("data-allocation-row-card")!;
+        // A new booking there, not linked yet: its card a booking's.
+        const id = [...c.querySelectorAll<HTMLElement>('[data-allocation-row-card][data-kind="booking"]')].find(card => card.textContent!.includes(code))!.getAttribute("data-allocation-row-card")!;
         const card = () => rowCard(c, id)!;
         expect(card().querySelector("[data-status]")!.getAttribute("data-status")).toBe("Not linked");
-        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Back to Arrivals"]);
+        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Back to Requests"]);
         // Allocate…: the fit's answer for its whole quantity.
         await press(button(card(), "Allocate…"));
         const allocate = choices(`${id}|resource`)!;
-        const bin = id.slice("bin:".length);
-        const quantity = (await h.read(ex.arrivals)).get(code)!.m3;
+        const booking = id.slice("booking:".length);
+        const quantity = (await h.read(ex.requests)).get(code)!.m3;
         const offered = options(allocate, "Gaps that fit");
-        expect(offered).toEqual(fitsOf(placed(bin, quantity)!));
+        expect(offered).toEqual(fitsOf(placed(booking, quantity)!));
         await press(within(allocate).getByRole("option", { name: new RegExp(offered[0]!) }));
         expect(card().querySelector("[data-status]")!.getAttribute("data-status")).toBe("Unsaved");
-        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Split…", "Unlink", "Back to Arrivals"]);
+        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Split…", "Unlink", "Back to Requests"]);
         await press(button(card(), "Unlink"));
         expect(card().querySelector("[data-status]")!.getAttribute("data-status")).toBe("Not linked");
-        await press(button(card(), "Back to Arrivals"));
+        await press(button(card(), "Back to Requests"));
         expect(rowCard(c, id)).toBeNull();
         expect(rowCard(c, key)).not.toBeNull();
     });
@@ -223,46 +223,46 @@ describe("the Table's cards (A78)", () => {
     });
 });
 
-describe("a split bin's cards (A78, A71, A73)", () => {
-    test("A78, A73 — on its resource's card a split bin's Move asks the fit for that part's 6 m³, and its Unlink unlinks that part alone", async () => {
+describe("a split booking's cards (A78, A71, A73)", () => {
+    test("A78, A73 — on its resource's card a split booking's Move asks the fit for that allocation's 6 m³, and its Unlink unlinks that allocation alone", async () => {
         const { container: c } = await h.mount(ex.allocationSplit);
         await width(479);
         // 3201 (LD-2232, 30 m³): 20 on K-601, 6 on K-208, 4 unallocated.
-        await scrollTo(c, () => binLine(c, "K-208", "3201"));
-        await press(button(binLine(c, "K-208", "3201")!, "Move"));
-        expect(choices("bin:3201|resource:K-208")).not.toBeNull();
+        await scrollTo(c, () => bookingLine(c, "K-208", "3201"));
+        await press(button(bookingLine(c, "K-208", "3201")!, "Move"));
+        expect(choices("booking:3201|resource:K-208")).not.toBeNull();
         expect(placed("3201", 6)).toBeDefined();
-        await press(button(binLine(c, "K-208", "3201")!, "Unlink"));
-        expect(binLine(c, "K-208", "3201")).toBeNull();
+        await press(button(bookingLine(c, "K-208", "3201")!, "Unlink"));
+        expect(bookingLine(c, "K-208", "3201")).toBeNull();
         await press(save(c));
         expect([...(await saved()).get("3201")!.kilns]).toEqual([["K-601", 20]]);
     });
 
-    test("A78, A71, A73 — the Table's card of a split bin: where its parts are and what they leave; Allocate… links the remainder, asked for 4 m³, its own resources left out", async () => {
+    test("A78, A71, A73 — the Table's card of a split booking: where its allocations are and what they leave; Allocate… links the remainder, asked for 4 m³, its own resources left out", async () => {
         const { container: c } = await h.mount(ex.allocationTable);
         await key(c, "]");
         await width(479);
-        await scrollTo(c, () => rowCard(c, "bin:3201"));
-        const card = rowCard(c, "bin:3201")!;
+        await scrollTo(c, () => rowCard(c, "booking:3201"));
+        const card = rowCard(c, "booking:3201")!;
         expect(card.textContent).toContain("K-601 20 m³ · K-208 6 m³");
         expect(text(card.querySelector('[data-tone="warning"]'))).toBe("4 m³ unallocated");
         // Its Allocate… places what is left, so it offers no Split… (#1362).
-        expect(within(card).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Unlink", "Back to Arrivals"]);
+        expect(within(card).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Unlink", "Back to Requests"]);
         await press(button(card, "Allocate…"));
         expect(placed("3201", 4)).toBeDefined();
-        const offered = options(choices("bin:3201|resource:+")!, "Gaps that fit");
+        const offered = options(choices("booking:3201|resource:+")!, "Gaps that fit");
         expect(offered.length).toBeGreaterThan(0);
         expect(offered.some(k => k === "K-601" || k === "K-208")).toBe(false);
     });
 });
 
-describe("a whole bin's Split… on the Table's card (A78, A71, #1362)", () => {
-    test("A78, A71, A73 — a bin wholly on its resources: Split… beside Allocate…, half its largest part by default; a choice splits it there, one draft that Saves", async () => {
+describe("a whole booking's Split… on the Table's card (A78, A71, #1362)", () => {
+    test("A78, A71, A73 — a booking wholly on its resources: Split… beside Allocate…, half its largest allocation by default; a choice splits it there, one draft that Saves", async () => {
         const { container: c } = await h.mount(ex.allocationTable);
         await width(479);
-        await scrollTo(c, () => rowCard(c, "bin:3113"));
-        const card = () => rowCard(c, "bin:3113")!;
-        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Split…", "Unlink", "Back to Arrivals"]);
+        await scrollTo(c, () => rowCard(c, "booking:3113"));
+        const card = () => rowCard(c, "booking:3113")!;
+        expect(within(card()).getAllByRole("button").slice(1).map(b => b.textContent)).toEqual(["Allocate…", "Split…", "Unlink", "Back to Requests"]);
         await press(button(card(), "Split…"));
         const box = splitBox("3113")!;
         expect(box.closest("[role=dialog]")!.textContent).toContain("Split LD-2210 · 32 m³ on K-108");
@@ -303,20 +303,20 @@ describe("resizing and a published day (A78)", () => {
         await width(479);
         const start = slot(c, "start");
         if (start.hasAttribute("data-collapsed")) await press(button(start, "Expand Library"));
-        await press(start.querySelector('[data-library-item="arrival:LD-2235"]'));
+        await press(start.querySelector('[data-library-item="request:LD-2235"]'));
         const end = slot(c, "end");
         if (end.hasAttribute("data-collapsed")) await press(button(end, "Expand Inspector"));
         expect(within(end).getAllByRole("button", { name: "Book" }).length).toBeGreaterThan(0);
         expect(c.querySelector(DRAG)).toBeNull();
     });
 
-    test("A78 — resizing keeps the layout, the selection and the drafts: a bin moved on the Timeline is selected and drafted on its card, and back", async () => {
+    test("A78 — resizing keeps the layout, the selection and the drafts: a booking moved on the Timeline is selected and drafted on its card, and back", async () => {
         const { container: c } = await h.mount(ex.allocationKilnYard);
         await press(c.querySelector('[data-allocation-card="3113"]'));
-        // A draft: the bin an hour later, from the Inspector.
+        // A draft: the booking an hour later, from the Inspector.
         await press(button(slot(c, "end"), "One hour later"));
         await width(479);
-        const line = binLine(c, "K-108", "3113")!;
+        const line = bookingLine(c, "K-108", "3113")!;
         expect([line.hasAttribute("data-selected"), line.hasAttribute("data-draft")]).toEqual([true, true]);
         await width(900);
         const card = c.querySelector<HTMLElement>('[data-allocation-card="3113"]')!;
@@ -331,7 +331,7 @@ describe("resizing and a published day (A78)", () => {
         expect(c.querySelector('[data-allocation-main]')!.getAttribute("data-allocation-day")).toBe(String(TUE_4.getTime()));
         const cards = [...c.querySelectorAll<HTMLElement>("[data-allocation-resource-card]")];
         expect(cards.length).toBeGreaterThan(0);
-        // Each card's head and its bins' heads select; nothing edits.
+        // Each card's head and its bookings' heads select; nothing edits.
         for (const card of cards) for (const b of within(card).getAllByRole("button")) expect(b.hasAttribute("aria-pressed")).toBe(true);
     });
 });

@@ -9,19 +9,19 @@
  * banners, the panes, the footer's legend and its loading line (#1398), and
  * the cold load's cover at the board's own row pitch, the footer live under
  * it — over the
- * app's own records: its bins and its days, a session each of one history,
+ * app's own records: its bookings and its days, a session each of one history,
  * read a day at a time and assembled into the day the Timeline, the Table, the
  * cards, the Library and the Inspector draw, drafts in place; Publish saving
- * the day, then writing its status. The bins' source of the slice holds the
+ * the day, then writing its status. The bookings' source of the slice holds the
  * day, which the board's own navigation writes. Below 480px of main, the
  * Timeline and the Table are cards with explicit actions, and nothing takes a
  * drag (#1333). After its cold load nothing covers the board (#1398, CL5): a
  * day not read yet draws its lanes, slots and resources at once and a
- * placeholder where its bins and figures go, and one whose read failed says so
+ * placeholder where its bookings and figures go, and one whose read failed says so
  * once, in its first row in view, with Retry (CL11). With an optimiser bound,
  * the Elara eye (#1409): one run over the day in view, its result landed on
- * the day's bins as one step of the history, and what it left on them marked
- * until Apply. A bin whose row holds a number outside its form's bounds
+ * the day's bookings as one step of the history, and what it left on them marked
+ * until Apply. A booking whose row holds a number outside its form's bounds
  * (#1585) wears the warn ring, stored or changed; a stored one's breach is a
  * warning in Issues, holding no Save, and a changed one's the refusal its
  * session raises, which holds it.
@@ -69,23 +69,23 @@ import { useSourceWindow } from "../shared/schedule/source-window.js";
 import { sourcePart } from "../shared/schedule/visibility.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
 import { allocationCommands, publishChange, remainderOf } from "./actions.js";
-import { BinFocusContext, type BinFocus } from "./bin-focus.js";
+import { BookingFocusContext, type BookingFocus } from "./bin-focus.js";
 import { AllocationCards } from "./cards.js";
-import { AllocationDataReader, binChoicesOf, initialAllocationData, type AllocationData } from "./data.js";
+import { AllocationDataReader, bookingChoicesOf, initialAllocationData, type AllocationData } from "./data.js";
 import { bookOnto, placeAsk, useAllocationDrag, type DropScene, type LibraryGrip, type Refusal, type Target, type Verdict } from "./drag.js";
-import { PERIODS, binBounds, useAllocationEditing, useAllocationStanding, type AllocationEditing } from "./editing.js";
-import { useAllocationFind, type FoundBin } from "./find.js";
+import { PERIODS, bookingBounds, useAllocationEditing, useAllocationStanding, type AllocationEditing } from "./editing.js";
+import { useAllocationFind, type FoundBooking } from "./find.js";
 import { useAllocationFit } from "./fit.js";
 import { AllocationFooter } from "./footer.js";
-import { useHiddenBins, type BinShown } from "./hidden.js";
+import { useHiddenBookings, type BookingShown } from "./hidden.js";
 import { useAllocationInspector, type AllocationRefusal } from "./inspector.js";
-import { binCode } from "./inspector-model.js";
+import { bookingCode } from "./inspector-model.js";
 import { useAllocationLibrary, type Pick, type ResourceFind } from "./library.js";
 import { allocationMessages, type AllocationWords } from "./messages.js";
 import {
     DAY, NARROW_WIDTH, NO_PERIOD, allocationContext, allocationDomain, allocationReferenceCheckEncoder, allocationWords, byWeek, compareDate, compareFloat, compareString, configError, dayKey, dayStart, rolesOf,
-    editableStatus, focusOf, periodSpan, placeDrafted, placeStored, started, statusText, type AllocationStyles, type AllocationValue, type Bin, type Day, type DraftedBin,
-    type Issue, type PlacedPeriod, type Selection, type StoredBin,
+    editableStatus, focusOf, periodSpan, placeDrafted, placeStored, started, statusText, type AllocationStyles, type AllocationValue, type Booking, type Day, type DraftedBooking,
+    type Issue, type PlacedPeriod, type Selection, type StoredBooking,
 } from "./model.js";
 import { allocationNarrowed, narrowingPart, narrowingText, useNarrowed } from "./narrowed.js";
 import { NounsContext, a, lower, one, other } from "./nouns.js";
@@ -113,8 +113,8 @@ export type { AllocationValue } from "./model.js";
 /** Props of the record-backed Allocation extension. */
 export interface EastChakraAllocationProps { value: AllocationValue; storageKey: string }
 const NO_DATES: readonly Date[] = [];
-const NO_STORED: ReadonlyMap<string, StoredBin> = new Map();
-const NO_BIN_DRAFTS: ReadonlyMap<string, DraftedBin | undefined> = new Map();
+const NO_STORED: ReadonlyMap<string, StoredBooking> = new Map();
+const NO_BOOKING_DRAFTS: ReadonlyMap<string, DraftedBooking | undefined> = new Map();
 const NO_PERIOD_DRAFTS: ReadonlyMap<string, Uint8Array | undefined> = new Map();
 const NO_ISSUES: Issue[] = [];
 /** A board that takes no edit holds no draft: the one object its fit's answers are kept for. */
@@ -134,7 +134,7 @@ const CLICK_FOCUS: Readonly<Record<string, string>> = { tabIndex: "-1" };
 /** What the frame takes from the board around it: the payload, its key, the day, and the editing. */
 interface FrameProps {
     value: AllocationValue; storageKey: string; window: AllocationWindow;
-    /** Why the day could not be written to the bins' source. */
+    /** Why the day could not be written to the bookings' source. */
     rangeError: string | undefined;
     editing: AllocationEditing | undefined;
 }
@@ -148,9 +148,9 @@ function periodOf(value: AllocationValue, bytes: Uint8Array | undefined): Placed
 /** The sole editable wrapper: a read-only board never creates a record session. */
 function EditableAllocation(props: Omit<FrameProps, "editing">) {
     const { value } = props;
-    // The bins' Save notice counts what leaves their own source's narrowing.
+    // The bookings' Save notice counts what leaves their own source's narrowing.
     const recordSlices = useMemo(() => {
-        const part = sourcePart(value.slice.type === "some" ? value.slice.value : undefined, value.bin.kind.key);
+        const part = sourcePart(value.slice.type === "some" ? value.slice.value : undefined, value.booking.kind.key);
         return part === undefined ? [] : [part];
     }, [value]);
     const editing = useAllocationEditing(value, props.storageKey, props.window.day, recordSlices);
@@ -158,27 +158,27 @@ function EditableAllocation(props: Omit<FrameProps, "editing">) {
 }
 
 function AllocationFrame({ value, storageKey: key, window, rangeError, editing }: FrameProps) {
-    const domain = allocationDomain(value.bin.rowType);
+    const domain = allocationDomain(value.booking.rowType);
     const { day } = window;
     const [pickerWeeks, setPickerWeeks] = useState(NO_DATES);
     const picker = useMemo(() => pickerDays(pickerWeeks), [pickerWeeks]);
     const [data, setData] = useState<AllocationData>(() => initialAllocationData(day));
     const current = data.ready && compareDate(data.day, day) === 0;
-    // The bins' own source of the slice: its narrowing, apart from the day the board writes into it, is what a read of
+    // The bookings' own source of the slice: its narrowing, apart from the day the board writes into it, is what a read of
     // the day it holds is filtered by (#1398).
-    const binsPart = sourcePart(value.slice.type === "some" ? value.slice.value : undefined, value.bin.kind.key);
-    useSliceReactivity(binsPart?.key);
-    const binChoices = binChoicesOf(binsPart);
-    // The day assembled from the records' rows (§9): the bins its window read, every day's drafts in place, and its own row.
-    // A bin an edit moved under the key its fields build is filed under it, as the drafts key it (east-workspace#1709): the
-    // bin it was, edited — its Details name it, and Revert brings it back — never one removed and one new.
-    const movedBins = editing?.schedule.movedFrom(value.bin.kind.key);
-    const stored = useMemo(() => heldUnderMoves(current ? data.bins : NO_STORED, movedBins), [current, data.bins, movedBins]);
-    const heldBins = useMemo(() => placeStored(domain, stored, day), [domain, stored, day]);
-    // A day not read yet draws none of its bins, its drafts included: they wait in their session, and draw beside its
-    // stored bins once those land — never a day of drafts alone (#1398, CL13).
-    const planBins = useMemo(() => current ? placeDrafted(domain, heldBins, editing?.bins ?? NO_BIN_DRAFTS, day) : heldBins,
-        [current, domain, heldBins, editing?.bins, day]);
+    const bookingsPart = sourcePart(value.slice.type === "some" ? value.slice.value : undefined, value.booking.kind.key);
+    useSliceReactivity(bookingsPart?.key);
+    const bookingChoices = bookingChoicesOf(bookingsPart);
+    // The day assembled from the records' rows (§9): the bookings its window read, every day's drafts in place, and its own row.
+    // A booking an edit moved under the key its fields build is filed under it, as the drafts key it (east-workspace#1709): the
+    // booking it was, edited — its Details name it, and Revert brings it back — never one removed and one new.
+    const movedBookings = editing?.schedule.movedFrom(value.booking.kind.key);
+    const stored = useMemo(() => heldUnderMoves(current ? data.bookings : NO_STORED, movedBookings), [current, data.bookings, movedBookings]);
+    const heldBookings = useMemo(() => placeStored(domain, stored, day), [domain, stored, day]);
+    // A day not read yet draws none of its bookings, its drafts included: they wait in their session, and draw beside its
+    // stored bookings once those land — never a day of drafts alone (#1398, CL13).
+    const planBookings = useMemo(() => current ? placeDrafted(domain, heldBookings, editing?.bookings ?? NO_BOOKING_DRAFTS, day) : heldBookings,
+        [current, domain, heldBookings, editing?.bookings, day]);
     const dayId = dayKey(day);
     // The period the board publishes that holds the day — the day, or its week (#1550): its row's drafts are its start's,
     // its status the day's, and Publish writes it.
@@ -187,14 +187,14 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const periodId = dayKey(periodFrom);
     // What the board draws stands while its records are read again — after a Save, or another session's: a gesture finds
     // the row it changes there, so it is taken at once (a Save never stops the editing).
-    useAllocationStanding(editing, current ? data.bins : undefined, current ? data.period : undefined, periodId);
+    useAllocationStanding(editing, current ? data.bookings : undefined, current ? data.period : undefined, periodId);
     const periodDrafts = editing?.periods ?? NO_PERIOD_DRAFTS;
     const heldPeriod = useMemo(() => periodOf(value, current ? data.period : undefined), [value, current, data.period]);
     const period = useMemo(() => periodDrafts.has(periodId) ? periodOf(value, periodDrafts.get(periodId)) : heldPeriod, [periodDrafts, periodId, value, heldPeriod]);
-    const plan = useMemo((): Day => ({ status: period.status, bins: planBins }), [period.status, planBins]);
-    const held = useMemo((): Day => ({ status: heldPeriod.status, bins: heldBins }), [heldPeriod.status, heldBins]);
+    const plan = useMemo((): Day => ({ status: period.status, bookings: planBookings }), [period.status, planBookings]);
+    const held = useMemo((): Day => ({ status: heldPeriod.status, bookings: heldBookings }), [heldPeriod.status, heldBookings]);
     const [selection, setSelection] = useState<Selection>();
-    // A selected link (A68) is its bin's part on a resource; any other selection lets it go.
+    // A selected link (A68) is its booking's allocation on a resource; any other selection lets it go.
     const [link, setLink] = useState<SelectedLink>();
     // What the viewer picked in the Library (A9, A10): a selection, or a command, lets it go, as the mock's does.
     const [pick, setPick] = useState<Pick>();
@@ -202,9 +202,9 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const [notice, setNotice] = useState<Refusal>();
     // A refused drop's reason (A40): it adds no banner; the inspector shows it at its top until the next action.
     const [refusal, setRefusal] = useState<Refusal>();
-    // The bin whose resource Chooser is open in the inspector (A8, A21, A64).
+    // The booking whose resource Chooser is open in the inspector (A8, A21, A64).
     const [chooser, setChooser] = useState<string>();
-    // Find a fit (A74): the bin whose unallocated quantity the Library's Resources tab shows the fits for, until its chip clears it —
+    // Find a fit (A74): the booking whose unallocated quantity the Library's Resources tab shows the fits for, until its chip clears it —
     // the tab's, not a filter, so neither a selection nor the rail lets it go.
     const [find, setFind] = useState<string>();
     // Selecting follows the selection (A12); a selection a command makes after a drop follows it softly.
@@ -218,52 +218,52 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         setChooser(undefined);
         if (next !== undefined) setFollow(before => ({ nonce: before.nonce + 1, soft }));
     }, []);
-    // A bin that goes on under another key — one a gesture moved under the key its fields build (east-workspace#1709), a
+    // A booking that goes on under another key — one a gesture moved under the key its fields build (east-workspace#1709), a
     // new one's from the key made for it — stays selected under it, its link with it: each move followed once.
     const selectionNow = useRef(selection); selectionNow.current = selection;
-    const renumbered = editing?.schedule.renumbered, binSlot = value.bin.kind.key;
+    const renumbered = editing?.schedule.renumbered, bookingSlot = value.booking.kind.key;
     useLayoutEffect(() => {
-        const under = renumbered?.get(binSlot);
+        const under = renumbered?.get(bookingSlot);
         const held = selectionNow.current;
-        const to = held?.type === "bin" ? under?.get(held.id) : undefined;
-        if (to !== undefined) setSelection({ type: "bin", id: to });
-        setLink(was => { const bin = was === undefined ? undefined : under?.get(was.bin); return was === undefined || bin === undefined ? was : { ...was, bin }; });
-    }, [renumbered, binSlot]);
+        const to = held?.type === "booking" ? under?.get(held.id) : undefined;
+        if (to !== undefined) setSelection({ type: "booking", id: to });
+        setLink(was => { const booking = was === undefined ? undefined : under?.get(was.booking); return was === undefined || booking === undefined ? was : { ...was, booking }; });
+    }, [renumbered, bookingSlot]);
     // The inspector's open tab (A55): an explicit inspection opens Details; a selection a command makes keeps it (A8).
     const { state: inspectorTab, setState: setInspectorTab } = usePersistedState<{ tab: string }>(`${key}.inspector.tab`, { tab: "details" }, readTab);
     const inspect = useCallback((next: Selection | undefined, soft = false) => {
         select(next, soft);
         if (next !== undefined) setInspectorTab({ tab: "details" });
     }, [select, setInspectorTab]);
-    const selectLink = useCallback((next: SelectedLink) => { inspect({ type: "bin", id: next.bin }); setLink(next); }, [inspect]);
+    const selectLink = useCallback((next: SelectedLink) => { inspect({ type: "booking", id: next.booking }); setLink(next); }, [inspect]);
     const [error, setError] = useState<string>();
-    // The narrowing chooses which lanes, resources and arrivals show, read from the slice itself (#1336, #1339); fits, checks and totals read every one.
+    // The narrowing chooses which lanes, resources and requests show, read from the slice itself (#1336, #1339); fits, checks and totals read every one.
     const lanesShown = useNarrowed(value, "lanes", value.lanes);
     const resourcesShown = useNarrowed(value, "resources", value.resources);
-    const arrivalsShown = useNarrowed(value, "arrivals", value.arrivals);
-    const narrowing = [lanesShown, resourcesShown, arrivalsShown];
+    const requestsShown = useNarrowed(value, "requests", value.requests);
+    const narrowing = [lanesShown, resourcesShown, requestsShown];
     // What the rail shows of each Library tab's source, and how that source alone clears (A98).
-    const arrivalsSource = useSourceShown(arrivalsShown, narrowingPart(value, "arrivals"));
+    const requestsSource = useSourceShown(requestsShown, narrowingPart(value, "requests"));
     const resourcesSource = useSourceShown(resourcesShown, narrowingPart(value, "resources"));
     const narrowingLoading = narrowing.some(n => n.loading), narrowingFailed = narrowing.some(n => n.error !== undefined);
     // The sources a choice of the viewer's narrows, which an empty board's Clear filters clears (#1621: a page's scope is no choice).
-    const lanesChosen = lanesShown.chosen, resourcesChosen = resourcesShown.chosen, arrivalsChosen = arrivalsShown.chosen;
-    const narrowed = useMemo(() => allocationNarrowed(value, { lanes: lanesChosen, resources: resourcesChosen, arrivals: arrivalsChosen }),
-        [value, lanesChosen, resourcesChosen, arrivalsChosen]);
+    const lanesChosen = lanesShown.chosen, resourcesChosen = resourcesShown.chosen, requestsChosen = requestsShown.chosen;
+    const narrowed = useMemo(() => allocationNarrowed(value, { lanes: lanesChosen, resources: resourcesChosen, requests: requestsChosen }),
+        [value, lanesChosen, resourcesChosen, requestsChosen]);
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null);
-    // The bin a gesture was refused on for its lock, and why (east-workspace#2079): said at its card or its row, whichever
+    // The booking a gesture was refused on for its lock, and why (east-workspace#2079): said at its card or its row, whichever
     // the layout draws, once the line that says it too is drawn, which moves the board down.
     const [refusedAt, setRefusedAt] = useState<{ readonly id: string; readonly why: string }>();
     useLayoutEffect(() => {
         if (refusedAt === undefined) return;
-        refuseRow(main.current, ["data-allocation-card", "data-allocation-card-bin"], refusedAt.id, refusedAt.why);
-        refuseRow(main.current, ["data-allocation-row", "data-allocation-row-card"], `bin:${refusedAt.id}`, refusedAt.why);
+        refuseRow(main.current, ["data-allocation-card", "data-allocation-card-booking"], refusedAt.id, refusedAt.why);
+        refuseRow(main.current, ["data-allocation-row", "data-allocation-row-card"], `booking:${refusedAt.id}`, refusedAt.why);
     }, [refusedAt]);
     const onRefused = useCallback((why: string, id?: string) => { setError(why); if (id !== undefined) setRefusedAt({ id, why }); }, []);
-    // The frame's panes, as the board's own controls open them: a bin's Chooser, the issues chip's Issues, Find a fit's Resources.
+    // The frame's panes, as the board's own controls open them: a booking's Chooser, the issues chip's Issues, Find a fit's Resources.
     const panes = useRef<BuilderFramePanes>(null);
     const narrow = useContainerBelow(main, NARROW_WIDTH);
-    // Another day: its own selection, pick and refusal, and no find — a find is its bin's, on the day it was asked of.
+    // Another day: its own selection, pick and refusal, and no find — a find is its booking's, on the day it was asked of.
     const dayEpoch = day.getTime();
     useEffect(() => {
         setSelection(undefined); setLink(undefined); setPick(undefined); setNotice(undefined); setError(undefined); setRefusal(undefined); setChooser(undefined); setFind(undefined);
@@ -280,49 +280,49 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const format = useFormatters(), words = useMemo((): AllocationWords => ({ ...format, m: allocationMessages }), [format]);
     // The day, as the footer's line, the eye and the banner name it (#1398, CL3; #1409).
     const dayWords = format.weekdayDate(day);
-    // What each source the rail narrows shows, as the layout shown draws a bin (#1398): the Table — on a phone its cards too —
-    // hides a bin by its lane, its arrival and every one of its resources; the Timeline's lanes by its lane and its arrival;
+    // What each source the rail narrows shows, as the layout shown draws a booking (#1398): the Table — on a phone its cards too —
+    // hides a booking by its lane, its request and every one of its resources; the Timeline's lanes by its lane and its request;
     // a phone's Timeline, a card per resource, by its resources.
     const table = window.view.layout === "table";
-    const shownKeys = useMemo((): BinShown => ({
+    const shownKeys = useMemo((): BookingShown => ({
         lanes: table || !narrow ? lanesShown.keys : none,
         resources: table || narrow ? resourcesShown.keys : none,
-        arrivals: table || !narrow ? arrivalsShown.keys : none,
-    }), [table, narrow, lanesShown.keys, resourcesShown.keys, arrivalsShown.keys]);
-    const hiddenBins = useHiddenBins(value, shownKeys);
-    // Search Records (#1398): a bin found by its key steps the board to its day, where — once the day is read, after the
+        requests: table || !narrow ? requestsShown.keys : none,
+    }), [table, narrow, lanesShown.keys, resourcesShown.keys, requestsShown.keys]);
+    const hiddenBookings = useHiddenBookings(value, shownKeys);
+    // Search Records (#1398): a booking found by its key steps the board to its day, where — once the day is read, after the
     // step's own clearing above, and once the narrowing draws it — it is selected, and the board follows it into view, at
     // its time; a pick gives it the keyboard there, once the box has let it go: the element that stands for it in the
-    // layout shown takes the focus (`bin-focus.ts`). A bin the rail's narrowing hides is drawn by clearing just the
+    // layout shown takes the focus (`bin-focus.ts`). A booking the rail's narrowing hides is drawn by clearing just the
     // choices that hide it, each source's (the shared hidden pick).
-    const [binFocus, setBinFocus] = useState<string>();
+    const [bookingFocus, setBookingFocus] = useState<string>();
     const hiddenPick = useHiddenPick<string>({
-        onError: setError, uncleared: `The filters hiding the ${one(value.labels.bin)} could not be cleared`,
+        onError: setError, uncleared: `The filters hiding the ${one(value.labels.booking)} could not be cleared`,
         landing: {
             drawn: (key) => {
-                const bin = current ? plan.bins.get(key) : undefined;
-                if (bin === undefined || narrowingLoading) return false;
-                const hides = rowHiding(bin.lane, { arrival: bin.arrival.type === "some" ? bin.arrival.value : undefined, parts: bin.parts.keys() },
-                    shownKeys.lanes, shownKeys.resources, shownKeys.arrivals);
-                return !hides.lanes && !hides.resources && !hides.arrivals;
+                const booking = current ? plan.bookings.get(key) : undefined;
+                if (booking === undefined || narrowingLoading) return false;
+                const hides = rowHiding(booking.lane, { request: booking.request.type === "some" ? booking.request.value : undefined, allocations: booking.allocations.keys() },
+                    shownKeys.lanes, shownKeys.resources, shownKeys.requests);
+                return !hides.lanes && !hides.resources && !hides.requests;
             },
-            selects: (key) => inspect({ type: "bin", id: key }),
-            focus: setBinFocus,
+            selects: (key) => inspect({ type: "booking", id: key }),
+            focus: setBookingFocus,
         },
     });
-    // Where the author leaves Search Records out of the toolbar (#1885) it seeks no bin, so nothing of it is read or asked of
-    // e3: the toolbar stands as a board's with no bins to seek.
-    const finder = useAllocationFind({ value, domain, part: value.settings.searchRecords ? binsPart : undefined, words, hidden: hiddenBins, onPick: (bin: FoundBin, hidden) => {
-        hiddenPick.pick(hidden, bin.key, () => { window.setView({ ...window.view, date: dayStart(bin.at).getTime() }); });
+    // Where the author leaves Search Records out of the toolbar (#1885) it seeks no booking, so nothing of it is read or asked of
+    // e3: the toolbar stands as a board's with no bookings to seek.
+    const finder = useAllocationFind({ value, domain, part: value.settings.searchRecords ? bookingsPart : undefined, words, hidden: hiddenBookings, onPick: (booking: FoundBooking, hidden) => {
+        hiddenPick.pick(hidden, booking.key, () => { window.setView({ ...window.view, date: dayStart(booking.at).getTime() }); });
     } });
     const search = useMemo(() => (finder === undefined ? undefined : hiddenPick.search(finder)), [finder, hiddenPick]);
-    // The bin given the keyboard waits for its element only while it is the one selected (`useBinFocusTarget`), and until
+    // The booking given the keyboard waits for its element only while it is the one selected (`useBookingFocusTarget`), and until
     // the viewer does something else (the root's captures below).
     useEffect(() => {
-        if (binFocus !== undefined && !(selection?.type === "bin" && keyEqual(selection.id, binFocus))) setBinFocus(undefined);
-    }, [selection, binFocus]);
-    const binFocused = useMemo<BinFocus>(() => ({ id: binFocus, done: () => setBinFocus(undefined) }), [binFocus]);
-    const dropBinFocus = binFocus === undefined ? undefined : () => setBinFocus(undefined);
+        if (bookingFocus !== undefined && !(selection?.type === "booking" && keyEqual(selection.id, bookingFocus))) setBookingFocus(undefined);
+    }, [selection, bookingFocus]);
+    const bookingFocused = useMemo<BookingFocus>(() => ({ id: bookingFocus, done: () => setBookingFocus(undefined) }), [bookingFocus]);
+    const dropBookingFocus = bookingFocus === undefined ? undefined : () => setBookingFocus(undefined);
     // Where the Table's view rests (#1398): saved under the board's key, so the Table comes back to it as it mounts.
     const { state: anchor, setState: setAnchor } = usePersistedState<{ table?: RowAnchor | undefined }>(`${key}.anchor`, NO_ANCHOR, readAnchor);
     const onTableAnchor = useCallback((at: RowAnchor) => setAnchor(was => ({ ...was, table: at })), [setAnchor]);
@@ -331,38 +331,38 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const builtIn = useMemo(() => domain.check(day, plan, context), [domain, day, plan, context]);
     const slots = useMemo(() => domain.slots(day, plan, context), [domain, day, plan, context]);
     const focus = focusOf(selection, plan);
-    // Each bin's row checked against its form's bounds (#1585) — those its Save holds it to, a reservation's quantity none
-    // of them (`binBounds`) — once a row's bytes, a draft's as it holds it, else the stored row: a bin breaking one wears the
-    // warn ring, stored or changed, and a stored bin's breach is a warning among the day's issues, holding no Save — a
-    // changed bin's is the refusal its session's readiness raises, which holds Save.
-    const binKind = value.bin.kind.key, binFields = value.bin.kind.fields;
-    const breachesOf = useMemo(() => rowBreaches(binFields, domain.rowType, binBounds(value.bin)), [binFields, domain, value.bin]);
-    const draftedBins = editing?.bins;
-    const binBreaches = useMemo(() => {
+    // Each booking's row checked against its form's bounds (#1585) — those its Save holds it to, a reservation's quantity none
+    // of them (`bookingBounds`) — once a row's bytes, a draft's as it holds it, else the stored row: a booking breaking one wears the
+    // warn ring, stored or changed, and a stored booking's breach is a warning among the day's issues, holding no Save — a
+    // changed booking's is the refusal its session's readiness raises, which holds Save.
+    const bookingKind = value.booking.kind.key, bookingFields = value.booking.kind.fields;
+    const breachesOf = useMemo(() => rowBreaches(bookingFields, domain.rowType, bookingBounds(value.booking)), [bookingFields, domain, value.booking]);
+    const draftedBookings = editing?.bookings;
+    const bookingBreaches = useMemo(() => {
         const out = new Map<string, readonly FieldBreach[]>();
-        for (const id of plan.bins.keys()) {
-            const bytes = draftedBins?.get(id)?.bytes ?? stored.get(id)?.bytes;
+        for (const id of plan.bookings.keys()) {
+            const bytes = draftedBookings?.get(id)?.bytes ?? stored.get(id)?.bytes;
             const found = bytes === undefined ? [] : breachesOf(bytes);
             if (found.length > 0) out.set(id, found);
         }
         return out;
-    }, [plan.bins, draftedBins, stored, breachesOf]);
-    const bounded = useCallback((id: string) => binBreaches.has(id), [binBreaches]);
+    }, [plan.bookings, draftedBookings, stored, breachesOf]);
+    const bounded = useCallback((id: string) => bookingBreaches.has(id), [bookingBreaches]);
     const refused = scheduleRefusals(editing?.schedule.sessions ?? []);
-    const storedBreaches = useDataStable([...binBreaches].flatMap(([id, breaches]): Issue[] => {
-        const bin = plan.bins.get(id)!;
-        return breaches.flatMap((breach): Issue[] => refused.some(({ kind, issue }) => keyEqual(kind, binKind) && keyEqual(issue.entry, id)
+    const storedBreaches = useDataStable([...bookingBreaches].flatMap(([id, breaches]): Issue[] => {
+        const booking = plan.bookings.get(id)!;
+        return breaches.flatMap((breach): Issue[] => refused.some(({ kind, issue }) => keyEqual(kind, bookingKind) && keyEqual(issue.entry, id)
             && issue.field.type === "some" && keyEqual(issue.field.value, breach.key)) ? [] : [{
-            kind: variant("custom", "Out of range"), tone: variant("warning", null), title: binCode(context, bin, value.labels),
-            detail: refusalText(fieldBreachIssue(breach, { entry: id }), binFields), bin: some(id), resource: none, flag: none, fix: none,
+            kind: variant("custom", "Out of range"), tone: variant("warning", null), title: bookingCode(context, booking, value.labels),
+            detail: refusalText(fieldBreachIssue(breach, { entry: id }), bookingFields), booking: some(id), resource: none, flag: none, fix: none,
         }]);
     }), sameIssues);
-    // The app's check, after the built-in ones and the stored bins' breaches wherever issues show; a check that fails leaves
-    // them shown. A day not read yet has no issue: what its bins break is not known until they land (#1398, CL13). Over a
+    // The app's check, after the built-in ones and the stored bookings' breaches wherever issues show; a check that fails leaves
+    // them shown. A day not read yet has no issue: what its bookings break is not known until they land (#1398, CL13). Over a
     // reference record (#1551), it is given the record's rows overlapping the day, read with the day.
     const referenceType = value.reference.type === "some" ? value.reference.value.rowType : undefined;
-    const encodeReference = useMemo(() => referenceType === undefined ? undefined : allocationReferenceCheckEncoder(value.bin.rowType, referenceType),
-        [value.bin.rowType, referenceType]);
+    const encodeReference = useMemo(() => referenceType === undefined ? undefined : allocationReferenceCheckEncoder(value.booking.rowType, referenceType),
+        [value.booking.rowType, referenceType]);
     const referenceRows = current ? data.reference : undefined;
     const readCheck = useCallback((): Issue[] => {
         if (!current || value.check.type !== "some") return NO_ISSUES;
@@ -387,8 +387,8 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             changes => editing.schedule.record(changes, "typed", `Publish ${unit}`))
             .finally(() => { publishingNow.current = false; setPublishing(false); });
     }, [editing, unit]);
-    // A narrowing read while the day it filters stands in — the bins' own, the lanes', the resources' or the arrivals' —
-    // keeps the day's bins in their cells, stale (#1398, CL5): their words in the third ink, the cells' rules dashed. While a
+    // A narrowing read while the day it filters stands in — the bookings' own, the lanes', the resources' or the requests' —
+    // keeps the day's bookings in their cells, stale (#1398, CL5): their words in the third ink, the cells' rules dashed. While a
     // narrowing is read or failed, what main shows is retained (CL8): readable, focusable and selectable, aria-disabled,
     // its controls in place and every gesture refused until it lands.
     const stale = current && (data.filtering || narrowingLoading);
@@ -396,28 +396,28 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     // Commands update what is selected without changing the panes or their tabs.
     const unlocked = allocationCommands({ value, domain, day, plan, held, period, heldPeriod, read: stored, editing, ready: current && !publishing, retained }, select, publish, onRefused);
     // The app's optimiser (#1409, #1420, east-workspace#1622): one run over the day in view — asked the day and the rail's
-    // narrowing, the board's unsaved edits sent as drafts — its answer's patch landed on the bins as one edit, and what it
+    // narrowing, the board's unsaved edits sent as drafts — its answer's patch landed on the bookings as one edit, and what it
     // left on them until Apply — the landing and the highlight over the whole frame.
     const landing = useLanding(root);
     const landingStyles = useLandingStyles();
-    // The bins' own key type: the optimiser's answer's patch is read at it, and the fit asked in it (east-workspace#1709) — a
+    // The bookings' own key type: the optimiser's answer's patch is read at it, and the fit asked in it (east-workspace#1709) — a
     // number key as a number.
-    const binKeys = value.bin.kind.editing.keyType;
-    const binKeyType = useMemo(() => binKeys.type === "some" ? fromEastTypeValue(binKeys.value) as EastType : StringType, [binKeys]);
-    const optimiseTypes = useMemo(() => allocationOptimiseTypes(binKeyType, domain.rowType), [binKeyType, domain]);
-    // What the runs left on the bins (R17), each mark under the key its bin stands under now, whoever moved it there — a
+    const bookingKeys = value.booking.kind.editing.keyType;
+    const bookingKeyType = useMemo(() => bookingKeys.type === "some" ? fromEastTypeValue(bookingKeys.value) as EastType : StringType, [bookingKeys]);
+    const optimiseTypes = useMemo(() => allocationOptimiseTypes(bookingKeyType, domain.rowType), [bookingKeyType, domain]);
+    // What the runs left on the bookings (R17), each mark under the key its booking stands under now, whoever moved it there — a
     // gesture since, its Undo or its Redo, or the run's own (ruling 16 of east-workspace#1709).
-    const binMarksUnder = useCallback((marks: AllocationOptimised, follow: OptimiseFollow) => allocationMarksUnder(marks, follow, binSlot), [binSlot]);
-    const { marks: optimised, keep: keepOptimised, clear: clearOptimised } = useOptimiseMarks<AllocationOptimised, SchedulePoint>(editing?.schedule, editing?.schedule.version ?? 0, binMarksUnder);
+    const bookingMarksUnder = useCallback((marks: AllocationOptimised, follow: OptimiseFollow) => allocationMarksUnder(marks, follow, bookingSlot), [bookingSlot]);
+    const { marks: optimised, keep: keepOptimised, clear: clearOptimised } = useOptimiseMarks<AllocationOptimised, SchedulePoint>(editing?.schedule, editing?.schedule.version ?? 0, bookingMarksUnder);
     const landAfter = useRef<(run: number) => void>(() => undefined);
     // Whether the day takes edits: its period's status, stored and drafted (rule 11).
     const dayOpen = editableStatus(heldPeriod.status) && editableStatus(period.status);
     const latestRun = useRef({ plan, context, editing, optimised, dayWords, current, dayOpen });
     latestRun.current = { plan, context, editing, optimised, dayWords, current, dayOpen };
-    // Each record's session, by the record it edits — the bins' and the periods': what the run takes its drafts from, and
+    // Each record's session, by the record it edits — the bookings' and the periods': what the run takes its drafts from, and
     // waits on before its answer lands.
     const optimiseSessions = useMemo(() => {
-        const records = new Map([[value.bin.kind.key, value.bin.kind.editing.sourceId] as const,
+        const records = new Map([[value.booking.kind.key, value.booking.kind.editing.sourceId] as const,
             ...(value.periods.type === "some" ? [[PERIODS, value.periods.value.editing.sourceId] as const] : [])]);
         return scheduleOptimiseSessions(() => latestRun.current.editing?.schedule, kind => records.get(kind), words);
     }, [value, words]);
@@ -426,20 +426,20 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         binding: value.optimise.type === "some" ? value.optimise.value : PLAIN_FUNC_BINDING,
         // The day's read moves it too: an answer waits for the day, as the page holds it, before it lands.
         sessions: optimiseSessions, settleKey: `${editing?.schedule.version ?? 0}\u0000${current ? "read" : "reading"}`,
-        // The bins an answer touches that the page does not hold, read by their keys before it lands (rule 8).
+        // The bookings an answer touches that the page does not hold, read by their keys before it lands (rule 8).
         rowsByKey: editing?.schedule.rowsByKey ?? NO_OPTIMISE_ROWS,
         requestType: optimiseTypes.request, resultType: optimiseTypes.result, scope: dayId, storageKey: key,
         onLanded: (result, request, n, read) => {
             const now = latestRun.current;
             if (now.editing === undefined) return undefined;
-            // The day not read yet: neither its bins nor whether it takes edits is known, and the answer waits for it (rule 11).
+            // The day not read yet: neither its bookings nor whether it takes edits is known, and the answer waits for it (rule 11).
             if (!now.current) return { waiting: true };
             const runText = format.number(n);
             const schedule = now.editing.schedule;
             const landed = landAllocationOptimise({ value, domain, types: optimiseTypes, editing: now.editing,
                 held: (kind, id) => schedule.row(kind, id) ?? read(kind, id), request, result, label: optimiseMessages.step({ run: runText }),
                 runText, period: now.dayWords, plan: now.plan, context: now.context, before: now.optimised, open: now.dayOpen, unit, m: words.m });
-            // Bins the page does not hold are read by their keys, and the answer lands once they are (rule 8).
+            // Bookings the page does not hold are read by their keys, and the answer lands once they are (rule 8).
             return optimiseLandedCounts(landed, (left) => { keepOptimised(left); landAfter.current(n); });
         },
     });
@@ -448,14 +448,14 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const commands = locked ? lockAllocationCommands(unlocked) : unlocked;
     // The eye is listed only where the day can be optimised (ruled 25 Oct 2026): never read only, never over a published
     // day; while a Publish is under way it waits, disabled, in its place. It waits on none of the day's reads: the
-    // function reads the bins itself, and its answer lands on what the page holds then.
+    // function reads the bookings itself, and its answer lands on what the page holds then.
     const optimiseParts = useOptimiseParts<AllocationOptimiseRequest>({
         run, landing, period: dayWords,
         readOnly: value.settings.readOnly || editing === undefined || (current && (!editableStatus(heldPeriod.status) || !editableStatus(period.status))), busy: publishing,
         request: n => allocationOptimiseRequest(day, optimiseSlice(value.slice.type === "some" ? value.slice.value : undefined), n), landKey: plan,
     });
     landAfter.current = optimiseParts.landAfter;
-    // What a run left on the bins goes with the drafts (R17): once nothing is pending — Save, Discard — nothing is
+    // What a run left on the bookings goes with the drafts (R17): once nothing is pending — Save, Discard — nothing is
     // marked. An Undo leaves nothing pending too, but its Redo brings the run's step back (R9): what the run left is
     // kept while that step is the next to redo.
     const pendingSteps = editing?.history.pending ?? 0;
@@ -464,27 +464,27 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     }, [pendingSteps, editing?.schedule.version, editing, clearOptimised]);
     // The app's fit (§12, east-workspace#1624): every verdict a drag or a pick shows is its answer — asked the day, the
     // question and the page's scope, the board's unsaved edits sent as drafts.
-    const fit = useAllocationFit(value, domain, binKeyType, day, plan, context, { sessions: optimiseSessions, drafts: editing?.schedule.drafts ?? NO_FIT_DRAFTS });
+    const fit = useAllocationFit(value, domain, bookingKeyType, day, plan, context, { sessions: optimiseSessions, drafts: editing?.schedule.drafts ?? NO_FIT_DRAFTS });
     const { ask: askFit } = fit;
     // The day without a reservation, one per reservation for these drafts: what a fill asks the fit of (A38). Each derived
-    // day goes to the fit as one more draft of the bins' record, laid after the pending Save (rule 10): its change from
-    // the drafts, so each of its bins holds the row the record would. The drafts are the cache's key: new drafts, a new cache.
+    // day goes to the fit as one more draft of the bookings' record, laid after the pending Save (rule 10): its change from
+    // the drafts, so each of its bookings holds the row the record would. The drafts are the cache's key: new drafts, a new cache.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const withouts = useMemo(() => new Map<string, Day>(), [plan]);
-    const without = (bin: string) => {
-        let derived = withouts.get(bin);
-        if (derived === undefined) { derived = domain.copyDay(plan); derived.bins.delete(bin); withouts.set(bin, derived); }
+    const without = (booking: string) => {
+        let derived = withouts.get(booking);
+        if (derived === undefined) { derived = domain.copyDay(plan); derived.bookings.delete(booking); withouts.set(booking, derived); }
         return derived;
     };
     // A free slot's question of a probe reservation in it, its row made as a reservation's is (B13), and the day with it on:
-    // what a free slot's Reserve list and a free Table row's resource Chooser ask the fit (A48, A60). Over bins keyed by
-    // String it stands under a text no bin holds. Over bins keyed by any other type it stands under the key Reserve there
-    // would make (east-workspace#1709, ruling 13), so the fit answers for it as for any bin: the key its row builds, where
-    // the bins' kind builds keys from rows; else the one the kind's rule makes, made once for the drafts and what a key is
+    // what a free slot's Reserve list and a free Table row's resource Chooser ask the fit (A48, A60). Over bookings keyed by
+    // String it stands under a text no booking holds. Over bookings keyed by any other type it stands under the key Reserve there
+    // would make (east-workspace#1709, ruling 13), so the fit answers for it as for any booking: the key its row builds, where
+    // the bookings' kind builds keys from rows; else the one the kind's rule makes, made once for the drafts and what a key is
     // made past — the record as its session holds it, and its largest key as last read, which another session's Save
     // moves — however often a list draws; a record read a window at a time makes its first once its largest key is read.
     // None made yet, it is asked once one is; none to be made — the rule refuses, the key its row builds fails or is
-    // another bin's of the day, or the board is read only — the lists say so. The drafts are the probes' key: new drafts,
+    // another booking's of the day, or the board is read only — the lists say so. The drafts are the probes' key: new drafts,
     // new probes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const reservings = useMemo(() => new Map<string, ReserveProbe>(), [plan]);
@@ -494,8 +494,8 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const reservation = value.labels.reservation;
     const unkeyed = useMemo(() => ({ unkeyed: `${a(reservation)} here has no key until it is made` }), [reservation]);
     const reserving = (lane: string, at: Date): ReserveProbe => {
-        const kind = value.bin.kind;
-        let id: string | undefined = binKeyType.type === "String" ? RESERVE_PROBE : undefined;
+        const kind = value.booking.kind;
+        let id: string | undefined = bookingKeyType.type === "String" ? RESERVE_PROBE : undefined;
         if (id === undefined && kind.rowKey.type !== "some") {
             if (probeKeys.made === undefined) {
                 const schedule = editing?.schedule;
@@ -510,42 +510,42 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         const kept = reservings.get(slot);
         if (kept !== undefined) return kept;
         // A probe the app's `values` fail to make draws none, as the Reserve it stands for makes none.
-        const bytes = madeFromValues("Allocation", `a probe ${one(reservation)}`, () => value.bin.create({ at, lane, arrival: none, quantity: 0, kind: none,
-            hold: variant("days", 0), parts: new SortedMap<string, number>([], compareString) }, none));
+        const bytes = madeFromValues("Allocation", `a probe ${one(reservation)}`, () => value.booking.create({ at, lane, request: none, quantity: 0, kind: none,
+            hold: variant("days", 0), allocations: new SortedMap<string, number>([], compareString) }, none));
         if (id === undefined && bytes !== undefined && kind.rowKey.type === "some") {
             try {
                 id = kind.rowKey.value(bytes);
             } catch (error) {
                 console.error(`[Allocation] a probe ${one(reservation)}'s key could not be built from its row:`, error);
             }
-            if (id !== undefined && plan.bins.has(id)) id = undefined;
+            if (id !== undefined && plan.bookings.has(id)) id = undefined;
         }
         let probe: ReserveProbe = unkeyed;
         if (id !== undefined) {
             const derived = domain.copyDay(plan);
-            const made = bytes === undefined ? none : domain.binOf(value.bin.read(bytes), domain.decodeRow(bytes), day);
-            if (made.type === "some") derived.bins.set(id, made.value);
-            probe = { ask: variant("place", { subject: variant("bin", id), quantity: 0 }), of: derived };
+            const made = bytes === undefined ? none : domain.bookingOf(value.booking.read(bytes), domain.decodeRow(bytes), day);
+            if (made.type === "some") derived.bookings.set(id, made.value);
+            probe = { ask: variant("place", { subject: variant("booking", id), quantity: 0 }), of: derived };
         }
         reservings.set(slot, probe);
         return probe;
     };
-    // The day with a committed bin the drafts removed back on it, unlinked (and without a reservation it fills): what booking it
+    // The day with a committed booking the drafts removed back on it, unlinked (and without a reservation it fills): what booking it
     // again asks the fit of (A51). The drafts are the cache's key: new drafts, a new cache.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const restorings = useMemo(() => new Map<string, Day | undefined>(), [plan, held]);
-    const restoring = (bin: string, reservation?: string) => {
-        const at = `${bin}|${reservation ?? ""}`;
+    const restoring = (booking: string, reservation?: string) => {
+        const at = `${booking}|${reservation ?? ""}`;
         if (restorings.has(at)) return restorings.get(at);
         let derived: Day | undefined;
-        if (held.bins.has(bin) && !plan.bins.has(bin)) {
+        if (held.bookings.has(booking) && !plan.bookings.has(booking)) {
             derived = domain.copyDay(reservation === undefined ? plan : without(reservation));
-            // The bin as it was saved, unlinked: its row written with no parts, as unlinking it writes it — the row the
-            // fit's function reads of the bins' record.
-            const was = held.bins.get(bin)!;
-            const bytes = value.bin.write(domain.encodeRow(was.row), { ...rolesOf(was), parts: new SortedMap<string, number>([], compareString) });
-            const back = domain.binOf(value.bin.read(bytes), domain.decodeRow(bytes), day);
-            if (back.type === "some") derived.bins.set(bin, back.value);
+            // The booking as it was saved, unlinked: its row written with no allocations, as unlinking it writes it — the row the
+            // fit's function reads of the bookings' record.
+            const was = held.bookings.get(booking)!;
+            const bytes = value.booking.write(domain.encodeRow(was.row), { ...rolesOf(was), allocations: new SortedMap<string, number>([], compareString) });
+            const back = domain.bookingOf(value.booking.read(bytes), domain.decodeRow(bytes), day);
+            if (back.type === "some") derived.bookings.set(booking, back.value);
         }
         restorings.set(at, derived);
         return derived;
@@ -559,7 +559,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const scene: DropScene = { day, plan, held, context, slots, fit, commands, without, restoring, firstFree, notice: setNotice,
         laneLabel: lane => value.lanes.find(l => l.key === lane)?.label ?? lane, nouns };
     // The picked card's grip: its fits show as a drag's do, and its click books as its drop would (A11).
-    const pickGrip: LibraryGrip | undefined = pick?.kind === "arrival" || pick?.kind === "removed" ? pick : undefined;
+    const pickGrip: LibraryGrip | undefined = pick?.kind === "request" || pick?.kind === "removed" ? pick : undefined;
     const drag = useAllocationDrag(key, commands.canEdit() && !narrow, scene, setRefusal, pickGrip);
     // A resource the board names on its own that the narrowing leaves out — its focus, the fit it ranks first — says why
     // (#1621): beyond the page's scope, or hidden by the filters; e3 is asked which as the board names it.
@@ -567,7 +567,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     const leftOut = useCallback((resource: string | undefined): resource is string =>
         resource !== undefined && resourcesLeft.type === "some" && !resourcesLeft.value.has(resource), [resourcesLeft]);
     const bestFit = drag.ranks[0];
-    const { askResources, whyResource } = hiddenBins;
+    const { askResources, whyResource } = hiddenBookings;
     useEffect(() => { askResources([focus, bestFit].filter(leftOut)); }, [focus, bestFit, leftOut, askResources]);
     // A verdict a click ran (A11, A53): its refusal shown as a drop's is, else its command.
     const runVerdict = useCallback((verdict: Verdict) => {
@@ -577,43 +577,43 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         verdict.run?.();
     }, []);
     const bookPicked = (target: Target) => { if (pickGrip !== undefined && commands.canEdit()) runVerdict(drag.verdict(pickGrip, target)); };
-    const highlight = pick?.kind === "bins" ? pick.arrival : undefined;
+    const highlight = pick?.kind === "bookings" ? pick.request : undefined;
     // The Library (A50–A54): its open tab kept, as the pane keeps its own.
-    const { state: libraryTab, setState: setLibraryTab } = usePersistedState<{ tab: string }>(`${key}.library.tab`, { tab: "arrivals" }, readTab);
+    const { state: libraryTab, setState: setLibraryTab } = usePersistedState<{ tab: string }>(`${key}.library.tab`, { tab: "requests" }, readTab);
     const lines = useMemo(() => new Map(value.resources.map(r => [r.key, allocationWords().line(day, r, loads.get(r.key)!, context.unit, lower(nouns.reserved))] as const)),
         [value.resources, loads, day, context.unit, nouns.reserved]);
-    // A find's question (A73, A74): the bin's unallocated quantity placed, asked of the drafts as they are and again as they change (F1).
-    // A find whose bin is gone, or wholly allocated, is done.
-    const findBin = find === undefined ? undefined : plan.bins.get(find);
-    const findAsk = find === undefined || findBin === undefined || compareFloat(remainderOf(findBin), 0) <= 0 ? undefined : placeAsk(plan, { kind: "port", bin: find });
+    // A find's question (A73, A74): the booking's unallocated quantity placed, asked of the drafts as they are and again as they change (F1).
+    // A find whose booking is gone, or wholly allocated, is done.
+    const findBooking = find === undefined ? undefined : plan.bookings.get(find);
+    const findAsk = find === undefined || findBooking === undefined || compareFloat(remainderOf(findBooking), 0) <= 0 ? undefined : placeAsk(plan, { kind: "port", booking: find });
     const findKey = findAsk === undefined ? "" : `${find}|${findAsk.quantity}`;
     useEffect(() => { if (findAsk !== undefined) askFit(findAsk.ask); },
-        // The question stands for its bin, its quantity and the drafts.
+        // The question stands for its booking, its quantity and the drafts.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [findKey, plan, askFit]);
     useEffect(() => { if (find !== undefined && findKey === "") setFind(undefined); }, [find, findKey]);
     const findAnswer = findAsk === undefined ? undefined : fit.answer(findAsk.ask);
     // While its answer for the drafts as they are is on its way, the find's buttons read `Finding…` and its tab is busy (F2).
-    const finding = useCallback((bin: string) => bin === find && findKey !== "" && findAnswer === undefined && fit.error === undefined,
+    const finding = useCallback((booking: string) => booking === find && findKey !== "" && findAnswer === undefined && fit.error === undefined,
         [find, findKey, findAnswer, fit.error]);
-    const libraryFind: ResourceFind | undefined = find === undefined || findAsk === undefined || findBin === undefined ? undefined
-        : { bin: find, label: `${binCode(context, findBin, nouns)} · ${allocationWords().quantity(findAsk.quantity, context.unit)}`, shown: findAnswer, busy: finding(find) };
+    const libraryFind: ResourceFind | undefined = find === undefined || findAsk === undefined || findBooking === undefined ? undefined
+        : { booking: find, label: `${bookingCode(context, findBooking, nouns)} · ${allocationWords().quantity(findAsk.quantity, context.unit)}`, shown: findAnswer, busy: finding(find) };
     // Find a fit opens the Library's Resources tab, where its result is: with no such tab, nothing offers it.
     const findable = value.library.some(tab => tab.type === "resources");
-    const onFind = (bin: string) => {
-        setFind(bin); setLibraryTab({ tab: "resources" }); panes.current?.open("start");
+    const onFind = (booking: string) => {
+        setFind(booking); setLibraryTab({ tab: "resources" }); panes.current?.open("start");
         // Pressed again after the fit failed, a find is asked again.
         if (fit.error !== undefined) fit.retry();
     };
     const start = useAllocationLibrary({
         value, context, day, plan, held, loads, lines, styles, layout: window.view.layout, narrow, drag, commands, selection, pick,
         tab: libraryTab.tab, onTab: tab => setLibraryTab({ tab }), onVerdict: runVerdict,
-        shown: { arrivals: arrivalsSource, resources: resourcesSource }, find: libraryFind, onClearFind: () => setFind(undefined),
-        arrivalsFlash: landing.lit && optimised?.arrivalsChanged === true,
-        // A9: an arrival's card picks it, again unpicks it; a selected free slot or reservation stays selected. A pick's fits are Details' (A34).
-        onArrival: grip => {
-            const same = pick !== undefined && pick.kind === grip.kind && (grip.kind === "arrival" ? pick.kind === "arrival" && pick.arrival === grip.arrival : pick.kind === "removed" && pick.bin === grip.bin);
-            const keep = selection?.type === "slot" || (selection?.type === "bin" && plan.bins.get(selection.id)?.arrival.type === "none") ? selection : undefined;
+        shown: { requests: requestsSource, resources: resourcesSource }, find: libraryFind, onClearFind: () => setFind(undefined),
+        requestsFlash: landing.lit && optimised?.requestsChanged === true,
+        // A9: a request's card picks it, again unpicks it; a selected free slot or reservation stays selected. A pick's fits are Details' (A34).
+        onRequest: grip => {
+            const same = pick !== undefined && pick.kind === grip.kind && (grip.kind === "request" ? pick.kind === "request" && pick.request === grip.request : pick.kind === "removed" && pick.booking === grip.booking);
+            const keep = selection?.type === "slot" || (selection?.type === "booking" && plan.bookings.get(selection.id)?.request.type === "none") ? selection : undefined;
             setSelection(keep); setLink(undefined); setNotice(undefined); setRefusal(undefined); setChooser(undefined);
             setPick(same ? undefined : grip);
             if (!same) setInspectorTab({ tab: "details" });
@@ -623,28 +623,28 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             if (selection?.type === "slot") { setPick(pick?.kind === "resource" && pick.resource === resource ? undefined : { kind: "resource", resource }); return; }
             inspect(selection?.type === "resource" && selection.key === resource ? undefined : { type: "resource", key: resource });
         },
-        // A10: an Allocated card selects the arrival's first bin, and highlights every bin of it; again, it clears.
-        onAllocated: (arrival, bins) => {
-            if (pick?.kind === "bins" && pick.arrival === arrival) { select(undefined); return; }
-            inspect({ type: "bin", id: bins[0]! });
-            if (bins.length > 1) setPick({ kind: "bins", arrival });
+        // A10: an Allocated card selects the request's first booking, and highlights every booking of it; again, it clears.
+        onAllocated: (request, bookings) => {
+            if (pick?.kind === "bookings" && pick.request === request) { select(undefined); return; }
+            inspect({ type: "booking", id: bookings[0]! });
+            if (bookings.length > 1) setPick({ kind: "bookings", request });
         },
     });
     // Nothing above the board comes or goes during a drag (A22): a failed fit's banner waits for the drop.
     const [fitError, setFitError] = useState<string>();
     useEffect(() => { if (drag.grip === undefined) setFitError(fit.error); }, [drag.grip, fit.error]);
-    // The selected bin is the board's subject at rest: its connector's question is asked before a drag needs it (A23, F1).
-    const selectedBin = selection?.type === "bin" ? selection.id : undefined;
+    // The selected booking is the board's subject at rest: its connector's question is asked before a drag needs it (A23, F1).
+    const selectedBooking = selection?.type === "booking" ? selection.id : undefined;
     useEffect(() => {
-        const asked = selectedBin === undefined ? undefined : placeAsk(plan, { kind: "port", bin: selectedBin });
+        const asked = selectedBooking === undefined ? undefined : placeAsk(plan, { kind: "port", booking: selectedBooking });
         if (asked !== undefined) askFit(asked.ask);
-    }, [selectedBin, plan, askFit]);
+    }, [selectedBooking, plan, askFit]);
     // The issues chip opens Inspector › Issues (A64).
     const onIssues = () => { setInspectorTab({ tab: "issues" }); panes.current?.open("end"); };
     const history = editing?.history;
     const { acted } = optimiseParts;
     // The history's acts: a field typed into lets go first, committing what it holds — the history's buttons take no
-    // focus from it. Anything else keeps the focus, the board or a bin on it, so the next key — a Redo after an Undo —
+    // focus from it. Anything else keeps the focus, the board or a booking on it, so the next key — a Redo after an Undo —
     // reaches the frame too, never the page.
     const onAction = useCallback((action: HistoryAction) => {
         if (locked) return;
@@ -653,63 +653,63 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         acted(action, history?.redoOrigin);
         history?.act(action);
     }, [history, locked, acted]);
-    // The keyboard stays on the board as the bin it was on goes, as the Calendar's does: Delete takes away the bin the focus
+    // The keyboard stays on the board as the booking it was on goes, as the Calendar's does: Delete takes away the booking the focus
     // is on — its card, its Table row or its narrow card — and the board takes the focus, never the page's body, where the
-    // history's keys, the Undo that brings the bin back, go unheard.
-    const keepOnBoard = (bin: string) => {
+    // history's keys, the Undo that brings the booking back, go unheard.
+    const keepOnBoard = (booking: string) => {
         const board = main.current;
         const active = board?.ownerDocument.activeElement;
         if (board === null || !(active instanceof HTMLElement) || !board.contains(active)) return;
         const card = active.closest("[data-allocation-card]")?.getAttribute("data-allocation-card");
         const row = active.closest("[data-allocation-row], [data-allocation-row-card]");
         const rowKey = row?.getAttribute("data-allocation-row") ?? row?.getAttribute("data-allocation-row-card");
-        if ((card !== null && card !== undefined && keyEqual(card, bin)) || (rowKey !== null && rowKey !== undefined && keyEqual(rowKey, `bin:${bin}`))) {
+        if ((card !== null && card !== undefined && keyEqual(card, booking)) || (rowKey !== null && rowKey !== undefined && keyEqual(rowKey, `booking:${booking}`))) {
             board.focus({ preventScroll: true });
         }
     };
-    // What the footer's loading line says (#1398, CL3): the day being read; a new narrowing — the bins' own, the lanes',
-    // the resources' or the arrivals' — which is the board waiting for which of its bins show, so `Filtering bins…`
+    // What the footer's loading line says (#1398, CL3): the day being read; a new narrowing — the bookings' own, the lanes',
+    // the resources' or the requests' — which is the board waiting for which of its bookings show, so `Filtering bookings…`
     // whichever it is, the coordinator's word for them (23 Oct 2026); or why one could not be read, by its source, with
     // Retry — the day's asking again each record the day reads.
     const retryDay = useCallback(() => retryPeriod([
-        { entries: value.bin.kind.entries, part: binsPart },
+        { entries: value.booking.kind.entries, part: bookingsPart },
         ...(value.periods.type === "some" ? [{ entries: value.periods.value.entries }] : []),
         // The reference record the check reads (#1551), through its source of the slice.
         ...(value.reference.type === "some" ? [{ entries: none, part: sourcePart(value.slice.type === "some" ? value.slice.value : undefined, SCHEDULE_REFERENCE) }] : [])]),
-        [value, binsPart]);
+        [value, bookingsPart]);
     const line = useMemo(() => {
         const state = periodLoading({ loading: data.loading && !data.filtering, error: data.error, retry: retryDay }, [
-            { noun: other(nouns.bin), ready: true, loading: data.filtering, error: undefined, retry: retryDay },
-            { noun: other(nouns.lane), ...lanesShown }, { noun: other(nouns.resource), ...resourcesShown }, { noun: other(nouns.arrival), ...arrivalsShown },
+            { noun: other(nouns.booking), ready: true, loading: data.filtering, error: undefined, retry: retryDay },
+            { noun: other(nouns.lane), ...lanesShown }, { noun: other(nouns.resource), ...resourcesShown }, { noun: other(nouns.request), ...requestsShown },
         ]);
-        return periodLoadingLine(state?.kind === "filtering" ? { kind: "filtering", noun: other(nouns.bin) } : state, dayWords);
-    }, [data.loading, data.filtering, data.error, retryDay, nouns, lanesShown, resourcesShown, arrivalsShown, dayWords]);
+        return periodLoadingLine(state?.kind === "filtering" ? { kind: "filtering", noun: other(nouns.booking) } : state, dayWords);
+    }, [data.loading, data.filtering, data.error, retryDay, nouns, lanesShown, resourcesShown, requestsShown, dayWords]);
     // What the views draw of the day (#1398): the day as read; a day not read yet, its lanes, slots and resources at once
     // and its placeholders, unseen until the frame's one reveal clock says so (CL5, CL2, CL4: `LoadingReveal` below, which
     // the footer's line and each placeholder read where they show, so its flip renders them and never this frame); or one
     // whose read failed, its geometry and the failure said once in its first row in view (CL11) — never "Allocation
     // unavailable" over the board.
     const read = useMemo(() => periodRead({ current, error: data.error, name: dayWords, retry: retryDay }), [current, data.error, dayWords, retryDay]);
-    // A bin of a day not in view, as its draft holds it — its draft removing it, as their save left it — read on its own
+    // A booking of a day not in view, as its draft holds it — its draft removing it, as their save left it — read on its own
     // day: what a conflict's card names it by, and where its Go to goes.
-    const elsewhere = (id: string): Bin | undefined => {
-        let bin = editing?.bins.get(id);
-        if (bin === undefined) {
-            const theirs = editing?.schedule.sessions.find((held) => held.kind === value.bin.kind.key)?.session.conflicts.get(id)?.source;
+    const elsewhere = (id: string): Booking | undefined => {
+        let booking = editing?.bookings.get(id);
+        if (booking === undefined) {
+            const theirs = editing?.schedule.sessions.find((held) => held.kind === value.booking.kind.key)?.session.conflicts.get(id)?.source;
             const row = theirs?.type === "some" && isVariant(theirs.value) && theirs.value.type === "value" ? theirs.value.value : undefined;
             if (row === undefined) return undefined;
             const bytes = domain.encodeRow(row);
-            bin = { bytes, roles: value.bin.read(bytes), row };
+            booking = { bytes, roles: value.booking.read(bytes), row };
         }
-        const read = domain.binOf(bin.roles, bin.row, dayStart(bin.roles.at));
+        const read = domain.bookingOf(booking.roles, booking.row, dayStart(booking.roles.at));
         return read.type === "some" ? read.value : undefined;
     };
     /** An entry's key as its kind's rows draw it, never as East prints it (east-workspace#2079). */
     const drawnKey = (kind: string, id: string): string => editing?.schedule.drawnKey(kind, id) ?? id;
-    /** A session's issue's place: a bin by its arrival and its slot, a day's row by its key. */
+    /** A session's issue's place: a booking by its request and its slot, a day's row by its key. */
     const where = (kind: string) => (issue: { entry: string }) => {
-        const bin = binOf(kind, issue.entry)?.bin;
-        return bin === undefined ? drawnKey(kind, issue.entry) : `${binCode(context, bin, nouns)} · ${value.lanes.find(l => l.key === bin.lane)?.label ?? bin.lane} ${formatDatePattern("HH:mm", bin.at)}`;
+        const booking = bookingOf(kind, issue.entry)?.booking;
+        return booking === undefined ? drawnKey(kind, issue.entry) : `${bookingCode(context, booking, nouns)} · ${value.lanes.find(l => l.key === booking.lane)?.label ?? booking.lane} ${formatDatePattern("HH:mm", booking.at)}`;
     };
     // A conflict's item in the history bar's popover, named as its session's banners name its issues.
     const historyWhere = (issue: EditIssue) => {
@@ -717,14 +717,14 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         const part = key === undefined ? undefined : editing?.schedule.sessions.find((held) => keyEqual(held.key, key));
         return part === undefined ? issue.entry : where(part.kind)(issue);
     };
-    // A bin holding a conflict not yet chosen wears the warn ring: asked again as the history moves, which every choice and
+    // A booking holding a conflict not yet chosen wears the warn ring: asked again as the history moves, which every choice and
     // every carry-over moves.
     const scheduleSessions = editing?.schedule.sessions;
     const scheduleVersion = editing?.schedule.version;
     const conflicted = useCallback((id: string) => scheduleSessions?.some((held) => held.kind !== PERIODS && held.session.conflicts.has(id)) === true,
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
         [scheduleSessions, scheduleVersion]);
-    // A Go to onto another day: its bin, inspected once that day's bins are read — another day clears a selection. The
+    // A Go to onto another day: its booking, inspected once that day's bookings are read — another day clears a selection. The
     // reader moving to another day drops it.
     const [going, setGoing] = useState<{ readonly id: string; readonly day: number }>();
     useEffect(() => {
@@ -732,37 +732,37 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         if (going.day !== dayEpoch) { setGoing(undefined); return; }
         if (!current) return;
         setGoing(undefined);
-        inspect({ type: "bin", id: going.id });
+        inspect({ type: "booking", id: going.id });
     }, [going, dayEpoch, current, inspect]);
     /**
-     * A bin of a session's, where its draft places it: on the day in view (`here`), else on its own day — a bin its draft
+     * A booking of a session's, where its draft places it: on the day in view (`here`), else on its own day — a booking its draft
      * moved off the day is named, and gone to, where it now stands. One its draft removes, or holds where the board can't
      * read it, is where the record holds it. `undefined` for none of these.
      */
-    const binOf = (kind: string | undefined, entry: string): { readonly bin: Bin; readonly here: boolean } | undefined => {
+    const bookingOf = (kind: string | undefined, entry: string): { readonly booking: Booking; readonly here: boolean } | undefined => {
         if (kind === undefined || keyEqual(kind, PERIODS)) return undefined;
-        const here = plan.bins.get(entry);
-        if (here !== undefined) return { bin: here, here: true };
-        const moved = editing?.bins.get(entry) === undefined ? undefined : elsewhere(entry);
-        if (moved !== undefined) return { bin: moved, here: false };
-        const stored = held.bins.get(entry);
-        if (stored !== undefined) return { bin: stored, here: true };
+        const here = plan.bookings.get(entry);
+        if (here !== undefined) return { booking: here, here: true };
+        const moved = editing?.bookings.get(entry) === undefined ? undefined : elsewhere(entry);
+        if (moved !== undefined) return { booking: moved, here: false };
+        const stored = held.bookings.get(entry);
+        if (stored !== undefined) return { booking: stored, here: true };
         const there = elsewhere(entry);
-        return there === undefined ? undefined : { bin: there, here: false };
+        return there === undefined ? undefined : { booking: there, here: false };
     };
-    // The field a refusal gone to names, asked of its bin's form: ringed there, it takes the keyboard as the form draws
+    // The field a refusal gone to names, asked of its booking's form: ringed there, it takes the keyboard as the form draws
     // it, and so comes into view (`../shared/schedule/field-ask.tsx`).
     const fieldAsks = useFieldAsks();
-    // A bin shown on its day and selected, as its issue's Show does — on its own day, where it is a bin of another: a
+    // A booking shown on its day and selected, as its issue's Show does — on its own day, where it is a booking of another: a
     // conflict's Go to, a refusal's Show, and the warning button's first issue (#1525), whose field (`field`) its form
-    // gives the keyboard. A day's, or a bin the board can't read, opens the Issues tab.
+    // gives the keyboard. A day's, or a booking the board can't read, opens the Issues tab.
     const goTo = (kind: string | undefined, entry: string, field: option<string> = none) => {
-        const found = binOf(kind, entry);
+        const found = bookingOf(kind, entry);
         if (found === undefined) { onIssues(); return; }
-        const on = dayStart(found.bin.at).getTime();
+        const on = dayStart(found.booking.at).getTime();
         window.setView({ ...window.view, date: on });
-        fieldAsks.request(value.bin.kind.key, entry, field);
-        if (found.here) inspect({ type: "bin", id: entry });
+        fieldAsks.request(value.booking.kind.key, entry, field);
+        if (found.here) inspect({ type: "booking", id: entry });
         else setGoing({ id: entry, day: on });
     };
     const onConflict = (issue: EditIssue) => {
@@ -773,17 +773,17 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
         const key = history?.sourceOf(issue);
         goTo(key === undefined ? undefined : editing?.schedule.sessions.find((held) => keyEqual(held.key, key))?.kind, issue.entry, issue.field);
     };
-    // Each refusal holding Save, of every day's drafts, in the board's words (#1525): a bin by its code, or by its key for
+    // Each refusal holding Save, of every day's drafts, in the board's words (#1525): a booking by its code, or by its key for
     // one the board can't read, and its field by its form's label.
     const refusals = refused.map(({ kind, issue }): AllocationRefusal => {
-        const found = binOf(kind, issue.entry);
-        return { kind, issue, title: found === undefined ? drawnKey(kind, issue.entry) : binCode(context, found.bin, nouns),
-            text: refusalText(issue, keyEqual(kind, value.bin.kind.key) ? value.bin.kind.fields : []) };
+        const found = bookingOf(kind, issue.entry);
+        return { kind, issue, title: found === undefined ? drawnKey(kind, issue.entry) : bookingCode(context, found.booking, nouns),
+            text: refusalText(issue, keyEqual(kind, value.booking.kind.key) ? value.booking.kind.fields : []) };
     });
     // The Inspector (A55–A64): the end pane, its edits the same commands, its fits the same answers.
     const end = useAllocationInspector({
         value, domain, context, day, plan, held, loads, lines, slots, issues, layout: window.view.layout, selection, inspect, drag, fit, commands, retained,
-        without, reserving, shown: { lanes: lanesShown.keys, resources: resourcesShown.keys, arrivals: arrivalsShown.keys },
+        without, reserving, shown: { lanes: lanesShown.keys, resources: resourcesShown.keys, requests: requestsShown.keys },
         refusal, dismissRefusal: () => setRefusal(undefined), chooser, setChooser, book: bookPicked, firstFree,
         tab: inspectorTab.tab, onTab: tab => setInspectorTab({ tab }), storageKey: key, onFind: findable ? onFind : undefined, finding, m: words.m,
         refusals, onRefusal: refusal => goTo(refusal.kind, refusal.issue.entry, refusal.issue.field), read,
@@ -799,12 +799,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     // The board's own items themselves while the app gives none.
     const row = useAppToolbar(toolbar, value.toolbarItems, `${key}.frame`);
     const readOnly = value.settings.readOnly || (current && !editableStatus(heldPeriod.status));
-    const notStarted = current && plan.bins.size === 0 && (value.periods.type === "none" || !started(period));
-    // A started day with no bins, once read (#1398, CL13): said once, in the Timeline's first row in view — with how to
+    const notStarted = current && plan.bookings.size === 0 && (value.periods.type === "none" || !started(period));
+    // A started day with no bookings, once read (#1398, CL13): said once, in the Timeline's first row in view — with how to
     // book one where the day takes edits — never before its read lands, and never as the narrowing's empty state.
-    const empty = current && plan.bins.size === 0 && !notStarted
-        ? { message: `No ${other(nouns.bin)} on ${dayWords}`, hint: commands.canEdit() ? `Drag ${a(nouns.arrival)} onto ${a(nouns.lane)} hour` : undefined } : undefined;
-    const sessionName = (kind: string) => kind === PERIODS ? (weekly ? "Weeks" : "Days") : value.bin.kind.name;
+    const empty = current && plan.bookings.size === 0 && !notStarted
+        ? { message: `No ${other(nouns.booking)} on ${dayWords}`, hint: commands.canEdit() ? `Drag ${a(nouns.request)} onto ${a(nouns.lane)} hour` : undefined } : undefined;
+    const sessionName = (kind: string) => kind === PERIODS ? (weekly ? "Weeks" : "Days") : value.booking.kind.name;
     // Cold load (#1398, CL5): no day read yet, nor a narrowing's first membership — the frame's skeleton covers it, at the
     // board's own row pitch. After it nothing covers: a day step, a narrowing or a new revision leave the frame live.
     const cold = (!data.landed && data.error === undefined) || narrowing.some(n => !n.ready && n.loading);
@@ -813,12 +813,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
     // The board's narrowing, and whether its rows are in (#1398): across a new one the Table keeps the line at the top of
     // its view where the narrowing holds it — by its key, and the px into it — and else starts at its top, as the Sheet
     // keeps its own.
-    const narrowingQuery = narrowingText(value, binChoices);
+    const narrowingQuery = narrowingText(value, bookingChoices);
     const narrowingSettled = !data.filtering && !narrowingLoading && !narrowingFailed;
     const tableNarrowing = useMemo(() => ({ query: narrowingQuery, settled: narrowingSettled }), [narrowingQuery, narrowingSettled]);
-    return <NounsContext.Provider value={nouns}><BinFocusContext.Provider value={binFocused}><FieldAskProvider value={fieldAsks.asks}><Box ref={root} css={[styles.root, landingStyles.main]} data-allocation-frame=""
-        data-allocation-readonly={readOnly ? "" : undefined} onPointerDownCapture={dropBinFocus} onKeyDownCapture={dropBinFocus} {...landing.attributes}>
-        <AllocationDataReader value={value} day={day} pickerDays={picker} choices={binChoices} onData={setData} />
+    return <NounsContext.Provider value={nouns}><BookingFocusContext.Provider value={bookingFocused}><FieldAskProvider value={fieldAsks.asks}><Box ref={root} css={[styles.root, landingStyles.main]} data-allocation-frame=""
+        data-allocation-readonly={readOnly ? "" : undefined} onPointerDownCapture={dropBookingFocus} onKeyDownCapture={dropBookingFocus} {...landing.attributes}>
+        <AllocationDataReader value={value} day={day} pickerDays={picker} choices={bookingChoices} onData={setData} />
         <LoadingReveal waiting={line?.kind === "loading"}>
         <BuilderFrame storageKey={`${key}.frame`} label={value.settings.title} loading={cold} loadingPitch={ROW_H} busy={busy} liveFooter phonePanel toolbar={row}
             start={start} end={end} panesRef={panes} onKeyDown={event => {
@@ -834,12 +834,12 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
                 takeKey(event);
                 setSelection(undefined); setLink(undefined); setNotice(undefined); setError(undefined); setRefusal(undefined);
             }
-            // Delete unlinks the selected link, else removes the selected bin (A6, A68).
-            else if ((event.key === "Delete" || event.key === "Backspace") && link !== undefined && commands.canEdit()) { takeKey(event); commands.unlink(link.bin, link.resource); }
-            else if ((event.key === "Delete" || event.key === "Backspace") && selection?.type === "bin" && commands.canEdit()) {
+            // Delete unlinks the selected link, else removes the selected booking (A6, A68).
+            else if ((event.key === "Delete" || event.key === "Backspace") && link !== undefined && commands.canEdit()) { takeKey(event); commands.unlink(link.booking, link.resource); }
+            else if ((event.key === "Delete" || event.key === "Backspace") && selection?.type === "booking" && commands.canEdit()) {
                 takeKey(event);
-                // A locked bin stays, and keeps the keyboard.
-                if (commands.binLocked(selection.id) === undefined) keepOnBoard(selection.id);
+                // A locked booking stays, and keeps the keyboard.
+                if (commands.bookingLocked(selection.id) === undefined) keepOnBoard(selection.id);
                 commands.remove(selection.id);
             }
         }} rootProps={CLICK_FOCUS} banners={<>
@@ -849,13 +849,13 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             {/* A published period — the day, or its week (#1550): every day of a published week is read-only. */}
             {current && heldPeriod.status.type === "published" && <BannerView status="info" title={`Published ${unit}`} description="Read-only view of the published plan." />}
             {current && heldPeriod.status.type === "other" && <BannerView status="info" title={`${heldPeriod.status.value} ${unit}`} description={`This ${unit} is read-only.`} />}
-            {notStarted && <BannerView status="info" title="Day not started" description={`Book ${a(nouns.arrival)} or reserve a slot to start this day's plan.`} />}
+            {notStarted && <BannerView status="info" title="Day not started" description={`Book ${a(nouns.request)} or reserve a slot to start this day's plan.`} />}
             {/* A booking onto a resource with no free slot left (A36). */}
             {notice !== undefined && <BannerView status="warning" title={notice.word} description={notice.text} dismissible onDismiss={() => setNotice(undefined)} />}
             {!custom.result.ok && <BannerView status="warning" title="Additional checks unavailable" description="The plan's additional checks could not run. Built-in checks are still shown." />}
             {lanesShown.error !== undefined && <BannerView status="error" title={`${nouns.lane.one} results unavailable`} description={lanesShown.error} actions={<Button size="xs" variant="outline" onClick={lanesShown.retry}>Retry</Button>} />}
             {resourcesShown.error !== undefined && <BannerView status="error" title={`${nouns.resource.one} results unavailable`} description={resourcesShown.error} actions={<Button size="xs" variant="outline" onClick={resourcesShown.retry}>Retry</Button>} />}
-            {arrivalsShown.error !== undefined && <BannerView status="error" title={`${nouns.arrival.one} results unavailable`} description={arrivalsShown.error} actions={<Button size="xs" variant="outline" onClick={arrivalsShown.retry}>Retry</Button>} />}
+            {requestsShown.error !== undefined && <BannerView status="error" title={`${nouns.request.one} results unavailable`} description={requestsShown.error} actions={<Button size="xs" variant="outline" onClick={requestsShown.retry}>Retry</Button>} />}
             {/* A fit that failed (F3): its message, and Retry; a drop meanwhile is refused with `fits unavailable`. */}
             {fitError !== undefined && <BannerView status="error" title="Fits couldn't be checked" description={fitError} actions={<Button size="xs" variant="outline" onClick={fit.retry}>Retry</Button>} />}
             {rangeError !== undefined && <BannerView status="error" title="Day unavailable" description={rangeError} />}
@@ -863,7 +863,7 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
             {error !== undefined && <Box css={styles.error} role="alert">{error}</Box>}
         </>} footer={<AllocationFooter styles={styles} layout={window.view.layout} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} />}>
             {/* The board: the keyboard's surface and its anchor, never a tab stop, as the Calendar's is — a click on a part of
-                it that holds nothing focusable puts the keyboard here, where `[` and `]` step the day, and a bin Delete takes
+                it that holds nothing focusable puts the keyboard here, where `[` and `]` step the day, and a booking Delete takes
                 away leaves it here. */}
             <Box ref={main} css={styles.main} data-allocation-main="" tabIndex={-1} data-allocation-layout={window.view.layout} data-allocation-day={dayEpoch}
                 aria-disabled={retained && read.state !== "failed" ? true : undefined} data-allocation-stale={stale ? "" : undefined}
@@ -871,41 +871,41 @@ function AllocationFrame({ value, storageKey: key, window, rangeError, editing }
                 {/* Below 480px of main, cards with explicit actions, each one of the board's commands (A78); resizing keeps the layout, the
                     selection and the drafts, which are the frame's. */}
                 {narrow ? <AllocationCards value={value} context={context} styles={styles} day={day} plan={plan} held={held}
-                        sameBin={domain.sameBin} conflicted={conflicted} bounded={bounded} loads={loads} lines={lines} slots={slots} layout={window.view.layout} surface={drag.surface}
+                        sameBooking={domain.sameBooking} conflicted={conflicted} bounded={bounded} loads={loads} lines={lines} slots={slots} layout={window.view.layout} surface={drag.surface}
                         selection={selection} select={inspect} follow={follow} editable={commands.canEdit()} commands={commands} fit={fit}
                         without={without} reserving={reserving} visibleLanes={lanesShown.keys} visibleResources={resourcesShown.keys}
-                        visibleArrivals={arrivalsShown.keys} narrowed={narrowed} read={read} optimised={optimised} lit={landing.lit}
-                        bookOnto={(arrival, resource) => { setRefusal(undefined); bookOnto(scene, { kind: "arrival", arrival }, resource); }} />
+                        visibleRequests={requestsShown.keys} narrowed={narrowed} read={read} optimised={optimised} lit={landing.lit}
+                        bookOnto={(request, resource) => { setRefusal(undefined); bookOnto(scene, { kind: "request", request }, resource); }} />
                     : window.view.layout === "timeline" ? <AllocationTimeline value={value} context={context} styles={styles} format={format} day={day} plan={plan}
-                        held={held} sameBin={domain.sameBin} conflicted={conflicted} bounded={bounded} loads={loads} slots={slots} issues={issues} visible={resourcesShown.keys} visibleLanes={lanesShown.keys}
-                        visibleArrivals={arrivalsShown.keys} read={read} empty={empty} optimised={optimised} lit={landing.lit}
+                        held={held} sameBooking={domain.sameBooking} conflicted={conflicted} bounded={bounded} loads={loads} slots={slots} issues={issues} visible={resourcesShown.keys} visibleLanes={lanesShown.keys}
+                        visibleRequests={requestsShown.keys} read={read} empty={empty} optimised={optimised} lit={landing.lit}
                         narrowed={narrowed} selection={selection} focus={focus} highlight={highlight} picked={pickGrip !== undefined} book={bookPicked}
-                        editable={commands.canEdit()} binLocked={commands.binLocked} binOrigin={commands.binOrigin} binSays={commands.binSays} select={inspect} choose={id => { inspect({ type: "bin", id }); setChooser(id); panes.current?.reveal("end"); }} follow={follow}
-                        link={link} selectLink={selectLink} unlink={(bin, resource) => commands.unlink(bin, resource)} drag={drag} candidates={domain.candidates}
+                        editable={commands.canEdit()} bookingLocked={commands.bookingLocked} bookingOrigin={commands.bookingOrigin} bookingSays={commands.bookingSays} select={inspect} choose={id => { inspect({ type: "booking", id }); setChooser(id); panes.current?.reveal("end"); }} follow={follow}
+                        link={link} selectLink={selectLink} unlink={(booking, resource) => commands.unlink(booking, resource)} drag={drag} candidates={domain.candidates}
                         whyResource={whyResource} />
                     : <AllocationTable value={value} domain={domain} context={context} styles={styles} format={format} day={day} plan={plan} held={held}
-                        sameBin={domain.sameBin} conflicted={conflicted} bounded={bounded} loads={loads} slots={slots} selection={selection} editable={commands.canEdit()} select={inspect} follow={follow}
+                        sameBooking={domain.sameBooking} conflicted={conflicted} bounded={bounded} loads={loads} slots={slots} selection={selection} editable={commands.canEdit()} select={inspect} follow={follow}
                         drag={drag} commands={commands} fit={fit} without={without} reserving={reserving} highlight={highlight} book={bookPicked} read={read}
-                        visibleLanes={lanesShown.keys} visibleResources={resourcesShown.keys} visibleArrivals={arrivalsShown.keys} narrowed={narrowed}
+                        visibleLanes={lanesShown.keys} visibleResources={resourcesShown.keys} visibleRequests={requestsShown.keys} narrowed={narrowed}
                         anchor={anchor.table} onAnchor={onTableAnchor} narrowing={tableNarrowing} optimised={optimised} lit={landing.lit} />}
             </Box>
         </BuilderFrame>
         </LoadingReveal>
-    </Box></FieldAskProvider></BinFocusContext.Provider></NounsContext.Provider>;
+    </Box></FieldAskProvider></BookingFocusContext.Provider></NounsContext.Provider>;
 }
 
-/** The board over the app's records: its key, its day — written into the bins' source — and its editing, around the frame. */
+/** The board over the app's records: its key, its day — written into the bookings' source — and its editing, around the frame. */
 function AllocationRoot({ value, storageKey }: EastChakraAllocationProps) {
     const key = `${storageKey}.${value.id.type === "some" ? value.id.value : "allocation"}`;
     const window = useAllocationWindow(value, key);
-    // The bins' source of the slice holds the day, which the board's own navigation writes (D9), so the rail's count and a Save's notice
+    // The bookings' source of the slice holds the day, which the board's own navigation writes (D9), so the rail's count and a Save's notice
     // read the window it reads.
     const chrome = value.slice.type === "some" ? value.slice.value : undefined;
     const next = new Date(window.day.getTime() + DAY);
-    const binError = useSourceWindow(chrome, value.bin.kind.key, window.day, next, "The day could not be applied");
-    // The reference record's source (#1551) holds the day too, as the bins' does: the check reads the day's rows of it beside them.
+    const bookingError = useSourceWindow(chrome, value.booking.kind.key, window.day, next, "The day could not be applied");
+    // The reference record's source (#1551) holds the day too, as the bookings' does: the check reads the day's rows of it beside them.
     const referenceError = useSourceWindow(chrome, SCHEDULE_REFERENCE, window.day, next, "The day could not be applied to the reference record");
-    const rangeError = binError ?? referenceError;
+    const rangeError = bookingError ?? referenceError;
     const frame = { value, storageKey: key, window, rangeError };
     return value.settings.readOnly ? <AllocationFrame {...frame} editing={undefined} /> : <EditableAllocation {...frame} />;
 }

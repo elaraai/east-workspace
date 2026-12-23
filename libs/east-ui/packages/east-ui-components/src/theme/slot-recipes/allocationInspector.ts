@@ -17,14 +17,14 @@
  * - `section` — one section; `sectionRow` its head with its actions at its end (`sectionActions`: `Split…`, `Open resource →`).
  * - `link` — a brand text action (`Split…`, `Open resource →`, `Show →`); faint while it is off — `Split…` while the board
  *   takes no edit.
- * - `parts` — a bin's parts in Assigned to (A70, A71): each part's quantity a field of the shared form; `remainder` what they
+ * - `parts` — a booking's allocations in Assigned to (A70, A71): each allocation's quantity a field of the shared form; `remainder` what they
  *   leave unallocated, in warn-text; `split` the `Split…` popover's body: its quantity over the Chooser.
  * - `resourceField` — the resource field (A58): 32px, its name in mono, `+ Choose a resource` in warn; off as the fields
  *   around it are while the board takes no edit; `fill` the fill beside it, in its tone; `meter`, `meterTick` the shared
  *   meter's track with the min tick.
  * - `line` — a mono line in ink-4: the group line, the batch line, a hint; `absent` — what is not there
- *   (`no bins today`), italic.
- * - `mates` and `mate` — a resource's bins today, 28px rows on `44px 32px 1fr auto`, the current one bold (A58).
+ *   (`no bookings today`), italic.
+ * - `mates` and `mate` — a resource's bookings today, 28px rows on `44px 32px 1fr auto`, the current one bold (A58).
  * - `option` — a fit or a booking in a list, its rank (`rank`, or the drop list's `dropRank`), its name and line,
  *   and its button (A59–A61); `dropRow` — a fit in the drop list, a dashed brand target at least 48px (A34).
  * - `was` — a draft's `was` line on paper-2 (A59, A61).
@@ -59,7 +59,7 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         ...plan,
         // A count in its tone (A63): the issues' in warn-text, the drafts' in the brand's.
         statValue: { ...plan?.statValue, "&[data-tone=warning]": { color: "fg.warning" }, "&[data-tone=brand]": { color: "brandPressed" } },
-        // A bin's actions under its head (A56): Unlink, Revert, Back to Arrivals.
+        // A booking's actions under its head (A56): Unlink, Revert, Back to Requests.
         headActions: { display: "flex", flexWrap: "wrap", gap: "8px", paddingTop: "4px", minWidth: 0 },
         refusal: { margin: "12px 16px 0", minWidth: 0 },
         banner: { ...INSPECTOR_SECTION, paddingY: "12px" },
@@ -106,13 +106,13 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         meterTick: { position: "absolute", top: "-4px", bottom: "-4px", width: "1px", background: "fg", pointerEvents: "none" },
         line: { ...mono, fontSize: "label.sm", color: "fg.subtle", overflowWrap: "anywhere", textWrap: "pretty" },
         absent: { textStyle: "absent", fontSize: "label.lg" },
-        // A bin's parts (A71): under their head, the shared form's fields, then the remainder; 8px apart, as the section's parts are.
+        // A booking's allocations (A71): under their head, the shared form's fields, then the remainder; 8px apart, as the section's parts are.
         parts: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
-        // What the parts leave unallocated (A70): `4 m³ unallocated`, warn-text 600.
+        // What the allocations leave unallocated (A70): `4 m³ unallocated`, warn-text 600.
         remainder: { ...mono, fontSize: "label.lg", fontWeight: "semibold", color: "fg.warning", overflowWrap: "anywhere" },
         // `Split…`'s popover (A71): its quantity over the Chooser, 12px apart, as the popover's body spaces its parts.
         split: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 },
-        // Rows on `88px 1fr` (A57–A59): the app's columns, Before · Hold · Next fill, the arrival's details — a mono caps label, a mono value.
+        // Rows on `88px 1fr` (A57–A59): the app's columns, Before · Hold · Next fill, the request's details — a mono caps label, a mono value.
         rows: { display: "grid", gridTemplateColumns: "88px minmax(0, 1fr)", alignItems: "baseline", rowGap: "8px", columnGap: "12px", margin: 0, minWidth: 0 },
         rowLabel: {
             ...mono, fontSize: "label.sm", fontWeight: "semibold", letterSpacing: "widest", textTransform: "uppercase", color: "fg.subtle",
@@ -122,11 +122,11 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
             margin: 0, minWidth: 0, ...mono, fontSize: "label.lg", fontWeight: "medium", color: "fg", overflowWrap: "anywhere", textWrap: "pretty",
             "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
             "&[data-absent]": { fontStyle: "italic", fontWeight: "normal", color: "fg.subtle" },
-            // A detail of the arrival's (`Settings`): running text.
+            // A detail of the request's (`Settings`): running text.
             "&[data-text]": { fontFamily: "body", textStyle: "body.sm", fontWeight: "normal" },
         },
         mates: { display: "flex", flexDirection: "column", minWidth: 0 },
-        // A bin on the resource today: its time, lane, code and quantity; the inspected one bold on paper-3. Its words of two
+        // A booking on the resource today: its time, lane, code and quantity; the inspected one bold on paper-3. Its words of two
         // sizes on one whole line of 16px (#1638), 6px under the row's edge: 1.5 of each face — 16.5px, 15px — was centred
         // at a fraction.
         mate: {

@@ -3,8 +3,8 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  * @vitest-environment jsdom
  *
- * The board finds its bins and keeps its place (#1398) on e3 itself: Search
- * Records seeks the bins' record by key through e3 — a bin of the day shown
+ * The board finds its bookings and keeps its place (#1398) on e3 itself: Search
+ * Records seeks the bookings' record by key through e3 — a booking of the day shown
  * selected where it is, one of another day stepped to and selected there —
  * and where the Table's rows rest comes back after a remount: the line at the
  * top, and the px into it.
@@ -38,22 +38,22 @@ const lines = (c: HTMLElement) => {
     const list = document.getElementById(searchBox(c).querySelector("input")!.getAttribute("aria-controls") ?? "");
     return list === null ? [] : [...list.querySelectorAll('[role="option"]')].map(option => option.textContent);
 };
-/** The bins' record, as its dataset's requests name it. */
-const BINS = "records.kiln_bins";
+/** The bookings' record, as its dataset's requests name it. */
+const BOOKINGS = "records.kiln_bookings";
 
-test("Search Records seeks the bins' record by key through e3: a bin of the day shown is selected where it is, its card given the keyboard; one of another day is stepped to, selected and given it there (#1398)", async () => {
+test("Search Records seeks the bookings' record by key through e3: a booking of the day shown is selected where it is, its card given the keyboard; one of another day is stepped to, selected and given it there (#1398)", async () => {
     const { container } = await open(ex.allocationKilnYard);
     await waitFor(() => expect(card(container, "3101")).not.toBeNull());
     await settle();
-    const finds = h.requests("find", BINS).length;
+    const finds = h.requests("find", BOOKINGS).length;
     await typeIntoSearch(container, "3101");
     await waitFor(() => expect(lines(container)).toEqual(["3101 · LD-2201 · B-3 01:55 · Tue, May 11, 2027"]), { timeout: 5_000 });
-    expect(h.requests("find", BINS).length).toBeGreaterThan(finds);
+    expect(h.requests("find", BOOKINGS).length).toBeGreaterThan(finds);
     fireEvent.keyDown(searchBox(container).querySelector("input")!, { key: "Enter" });
     await settle();
     await waitFor(() => expect(card(container, "3101")?.getAttribute("aria-pressed")).toBe("true"));
     await waitFor(() => expect(document.activeElement).toBe(card(container, "3101")));
-    // Another day's: Wednesday's split load, its day stepped to and the bin selected there.
+    // Another day's: Wednesday's split load, its day stepped to and the booking selected there.
     await act(async () => { fireEvent.click(searchBox(container).querySelector("button[aria-label='Clear search']")!); });
     await typeIntoSearch(container, "3201");
     await waitFor(() => expect(lines(container)).toEqual(["3201 · LD-2232 · B-1 06:15 · Wed, May 12, 2027"]), { timeout: 5_000 });
@@ -63,12 +63,12 @@ test("Search Records seeks the bins' record by key through e3: a bin of the day 
     expect(card(container, "3101")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(card(container, "3201")));
     // Nothing read the record whole.
-    expect(h.requests("read", BINS)).toEqual([]);
+    expect(h.requests("read", BOOKINGS)).toEqual([]);
 });
 
-test("in the Table, a pick's bin's row takes the keyboard — its row selected, the focus on it (#1398)", async () => {
+test("in the Table, a pick's booking's row takes the keyboard — its row selected, the focus on it (#1398)", async () => {
     const { container } = await open(ex.allocationTable);
-    const row = () => container.querySelector<HTMLElement>('[data-allocation-table] [data-allocation-row="bin:3101"]');
+    const row = () => container.querySelector<HTMLElement>('[data-allocation-table] [data-allocation-row="booking:3101"]');
     await waitFor(() => expect(row()).not.toBeNull());
     await settle();
     await typeIntoSearch(container, "3101");
@@ -79,15 +79,15 @@ test("in the Table, a pick's bin's row takes the keyboard — its row selected, 
     await waitFor(() => expect(document.activeElement).toBe(row()));
 });
 
-test("Search Records says what it searches — its box `Search bins by key` — and a query no bin's key matches, whatever is typed of what the board shows, says so and where a bin's key is (#1398)", async () => {
+test("Search Records says what it searches — its box `Search bookings by key` — and a query no booking's key matches, whatever is typed of what the board shows, says so and where a booking's key is (#1398)", async () => {
     const { container } = await open(ex.allocationTable);
     await waitFor(() => expect(searchBox(container)).not.toBeNull());
     await settle();
-    expect(searchBox(container).querySelector("input")!.placeholder).toBe("Search bins by key");
-    // A lane, a time and a load's code, each as the Table shows it: none is a bin's key.
+    expect(searchBox(container).querySelector("input")!.placeholder).toBe("Search bookings by key");
+    // A lane, a time and a load's code, each as the Table shows it: none is a booking's key.
     for (const typed of ["B-3", "03:55", "LD-2201"]) {
         await typeIntoSearch(container, typed);
-        await waitFor(() => expect(within(document.body).getByText("No bin's key matches. Select a bin to see its key in Details.")).toBeTruthy(), { timeout: 5_000 });
+        await waitFor(() => expect(within(document.body).getByText("No booking's key matches. Select a booking to see its key in Details.")).toBeTruthy(), { timeout: 5_000 });
         await act(async () => { fireEvent.click(searchBox(container).querySelector("button[aria-label='Clear search']")!); });
     }
 });
@@ -119,7 +119,7 @@ test("where the Table's rows rest comes back after a remount: the line at the to
     await settle();
     const rested = scroller(first.container).scrollTop;
     // The scroll settles — the frame says so once it has rested — and is saved: a line by its key, a row's or a band's.
-    await waitFor(() => expect(saved()?.key).toMatch(/^(bin:|slot:|band:)/));
+    await waitFor(() => expect(saved()?.key).toMatch(/^(booking:|slot:|band:)/));
     const at = saved()!;
     first.unmount();
     const again = await open(ex.allocationTable);

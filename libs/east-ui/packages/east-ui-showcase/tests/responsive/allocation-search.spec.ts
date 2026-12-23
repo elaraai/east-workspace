@@ -3,10 +3,10 @@
  * Licensed under AGPL-3.0. See LICENSE for details.
  */
 /**
- * Search Records over the Allocation's bins (#1398) on the real in-page e3: a
- * bin the rail's narrowing hides says which choice hides it, as the rail words
- * it, and a pick of it clears just that choice and goes to the bin — every
- * lane's rows drawn again, the bin's row at its time, selected and brought
+ * Search Records over the Allocation's bookings (#1398) on the real in-page e3: a
+ * booking the rail's narrowing hides says which choice hides it, as the rail words
+ * it, and a pick of it clears just that choice and goes to the booking — every
+ * lane's rows drawn again, the booking's row at its time, selected and brought
  * into the Table's view below its sticky head —.
  */
 import { expect, type Locator, type Page } from "playwright/test";
@@ -34,7 +34,7 @@ const lines = (input: Locator) => input.evaluate((el) => {
 });
 
 for (const theme of LAYOUT_THEMES) {
-    test(`a bin the narrowing hides says which choice hides it; a pick clears just that choice and brings its row into view, selected (${theme}) @desktop`, async ({ page }) => {
+    test(`a booking the narrowing hides says which choice hides it; a pick clears just that choice and brings its row into view, selected (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 900 });
         const entry = await open(page, "allocationTable", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -55,8 +55,8 @@ for (const theme of LAYOUT_THEMES) {
             .toEqual(["3001 · LD-2201 · B-1 06:15 · Tue, May 4, 2027 · hidden by Area: South — picking it clears that filter"]);
         await input.press("Enter");
         await settled(page);
-        // The Area cleared — every lane's rows drawn again — and the bin's row at its time, selected and in the Table's view.
-        const row = table.locator('[data-allocation-row="bin:3001"]');
+        // The Area cleared — every lane's rows drawn again — and the booking's row at its time, selected and in the Table's view.
+        const row = table.locator('[data-allocation-row="booking:3001"]');
         await expect(row).toHaveAttribute("data-selected", "");
         await expect(row).toContainText("06:15");
         expect([...await lanes()].sort()).toEqual(["B-1", "B-2", "B-3"]);

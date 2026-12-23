@@ -5,10 +5,10 @@
 
 /**
  * The board's one toolbar (§7, A1): the date, the layout, the day's status,
- * the narrowing's one rail over its bins, its lanes, its resources and its
- * arrivals, and each one's count, in both layouts (#1336, #1339) — the bins'
+ * the narrowing's one rail over its bookings, its lanes, its resources and its
+ * requests, and each one's count, in both layouts (#1336, #1339) — the bookings'
  * day the board's own navigation, never a chip of the rail (#1372) — the
- * issues chip, Search Records over the bins' keys (#1398), worded so — its box the first
+ * issues chip, Search Records over the bookings' keys (#1398), worded so — its box the first
  * thing the row folds, to its icon (ruled 25 Oct 2026) — the shared history
  * and Publish — each folding by its rank, the history last of the ladder, and
  * in the narrowest frame the date, the layout, Save and Publish reachable
@@ -121,7 +121,7 @@ interface ToolbarArgs extends AllocationWindow {
     onIssues: () => void;
     /** How many refusals hold Save (#1525): the issues chip counts them with the counted issues. */
     refused: number;
-    /** The history's warning button pressed: its first issue's bin shown and selected (#1525). */
+    /** The history's warning button pressed: its first issue's booking shown and selected (#1525). */
     onIssue: (issue: EditIssue) => void;
     /** Where an issue of the history's is, in the board's words — its banners' — what the history item's conflicts name their items by. */
     where?: ((issue: EditIssue) => string) | undefined;
@@ -137,7 +137,7 @@ interface ToolbarArgs extends AllocationWindow {
     onClearFocus: () => void;
     /** The board's nouns: what the narrowing's summary counts each source in, and what heads each source's fields, folded. */
     nouns: Nouns;
-    /** Search Records over the bins' keys (#1398); `undefined` without a source of the bins to seek. */
+    /** Search Records over the bookings' keys (#1398); `undefined` without a source of the bookings to seek. */
     search?: KeySearchSource | undefined;
     /** The Elara eye (#1409): the run's toolbar item, listed immediately before the history item; `undefined` with no optimiser. */
     optimise?: ToolbarItem | undefined;
@@ -159,25 +159,25 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     // The layouts this board offers: its switch, in every form, only where there is a choice to make.
     const layouts = LAYOUTS.filter(item => args.layouts.includes(item.key));
     const switches = layouts.length > 1;
-    // The narrowing: one rail over the bins, the lanes, the resources and the arrivals, in both layouts, each source counted in the board's noun
-    // under the slot the app names it by (#1336, #1339); the bins' range is the board's own navigation, never a chip of the rail (#1372),
+    // The narrowing: one rail over the bookings, the lanes, the resources and the requests, in both layouts, each source counted in the board's noun
+    // under the slot the app names it by (#1336, #1339); the bookings' range is the board's own navigation, never a chip of the rail (#1372),
     // and the reference record the check reads narrows nothing, so the rail leaves its source out (#1551).
     const chrome = value.slice.type === "some" ? value.slice.value : undefined;
-    const bins = value.bin.kind;
-    const binRange = chrome?.slice.parts.find(part => part.source === bins.key)?.slice.config.range;
+    const bookings = value.booking.kind;
+    const bookingRange = chrome?.slice.parts.find(part => part.source === bookings.key)?.slice.config.range;
     const railSources = useRailSources(chrome?.slice);
     const rail = useRecordSlicesToolbarItems(railSources, {
-        nouns: { [bins.key]: `${bins.name.toLocaleLowerCase(words.locale)} events`, [value.bin.lanes]: other(args.nouns.lane),
-            [value.bin.parts]: other(args.nouns.resource), arrivals: other(args.nouns.arrival) },
-        ...(binRange?.type === "some" ? { excludeFields: [`${bins.key}.${binRange.value}`] } : {}),
+        nouns: { [bookings.key]: `${bookings.name.toLocaleLowerCase(words.locale)} events`, [value.booking.lanes]: other(args.nouns.lane),
+            [value.booking.allocations]: other(args.nouns.resource), requests: other(args.nouns.request) },
+        ...(bookingRange?.type === "some" ? { excludeFields: [`${bookings.key}.${bookingRange.value}`] } : {}),
         ...(chrome === undefined ? {} : { affordances: chrome.affordances.map(a => a.type) }),
         ...(chrome?.persist.type === "some" ? { persist: chrome.persist.value.type } : {}),
     });
     const chip = useRecipe({ key: "chip" });
-    // Search Records (#1398): primary-key navigation over the bins' record, at the row's end, its words saying so — `Search
-    // bins by key`. Its box is the first thing the row folds, to its icon, before the rail and the day's steps (ruled 25 Oct
+    // Search Records (#1398): primary-key navigation over the bookings' record, at the row's end, its words saying so — `Search
+    // bookings by key`. Its box is the first thing the row folds, to its icon, before the rail and the day's steps (ruled 25 Oct
     // 2026); at the row's last step it goes into the View, beside the date and the controls.
-    const search = useKeySearchToolbarItem(args.search, { side: "end", rank: SEARCH_BOX_RANK, label: words.m.keySearch({ bins: other(value.labels.bin) }) });
+    const search = useKeySearchToolbarItem(args.search, { side: "end", rank: SEARCH_BOX_RANK, label: words.m.keySearch({ bookings: other(value.labels.booking) }) });
     const summary = issueSummary(issues, args.refused);
     const status = args.publishing ? "Publishing" : args.status;
     const unread = args.unread;
@@ -219,13 +219,13 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
         {value.inspector && summary.count > 0 && <ChakraMenu.Item value="issues">{summary.label}</ChakraMenu.Item>}
         {heldPublish && <><ChakraMenu.Separator /><ChakraMenu.Item value="publish" disabled={!canPublish}>Publish</ChakraMenu.Item></>}
     </ChipMenu>;
-    // The focus chip (A13, A81): `K-203 · 3 bins · 31 m³`, `· hidden by Filters` when a choice narrows its row out, and
+    // The focus chip (A13, A81): `K-203 · 3 bookings · 31 m³`, `· hidden by Filters` when a choice narrows its row out, and
     // `· not on this page` when the page's scope does not hold it (#1621) — no filter hides it; × or Esc clears it.
     function focusChip(compact: boolean) {
         if (focus === undefined) return null;
-        const unit = value.bin.unit.type === "some" ? value.bin.unit.value : "";
+        const unit = value.booking.unit.type === "some" ? value.booking.unit.value : "";
         const why = focus.hidden === "filters" ? " · hidden by Filters" : focus.hidden === "page" ? ` · ${notOnPageText([])}` : "";
-        const meta = `${counted(Number(focus.load.bins), value.labels.bin)} · ${allocationWords().quantity(focus.load.fill, unit)}${why}`;
+        const meta = `${counted(Number(focus.load.bookings), value.labels.booking)} · ${allocationWords().quantity(focus.load.fill, unit)}${why}`;
         return <chakra.span css={chip({ tone: "brand" })} title="The focus: its links are drawn · Esc returns to all" data-allocation-focus=""
             aria-label={`Focus ${focus.resource.label}, ${meta}`}>
             <span data-chip-icon=""><FontAwesomeIcon icon={faLink} /></span>

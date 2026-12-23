@@ -4,14 +4,14 @@
  */
 /**
  * Split loads and Find a fit (#1332, `Allocation Spec.md` §9.10) on the real
- * in-page e3, over the kiln yard's Wed 12: a split bin's card line, its
- * remainder in warn-text and cut where the card cuts it (A70); its parts in
+ * in-page e3, over the kiln yard's Wed 12: a split booking's card line, its
+ * remainder in warn-text and cut where the card cuts it (A70); its allocations in
  * Assigned to, the shared form's fields, and `Split…`'s anchored popover
- * (A71); the Table's part chips and `+ resource` inside their cell at the
+ * (A71); the Table's allocation chips and `+ resource` inside their cell at the
  * Table's least width (A71); and Find a fit's chip and found cards in the
  * Library's Resources tab (A74) — measured in the page, from
  * 1440px to a 600px frame, nothing leaving the frame (a phone's frame is
- * `builder-frame-phone.spec.ts`'s). And a bin wholly on one
+ * `builder-frame-phone.spec.ts`'s). And a booking wholly on one
  * kiln split onto a second (#1362), saved to e3 and read back.
  */
 import { expect, type Locator, type Page } from "playwright/test";
@@ -59,7 +59,7 @@ async function openInspector(page: Page, frame: Locator): Promise<void> {
 const pageOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 for (const theme of LAYOUT_THEMES) {
-    test(`A70, A71 — a split bin: its card's line cut where the card cuts it, the remainder in warn-text and whole in its tooltip; its parts in Assigned to, the shared form's 32px lines, the remainder in warn-text; Split…'s popover, its quantity over the Chooser laid in it (${theme}) @desktop`, async ({ page }) => {
+    test(`A70, A71 — a split booking: its card's line cut where the card cuts it, the remainder in warn-text and whole in its tooltip; its allocations in Assigned to, the shared form's 32px lines, the remainder in warn-text; Split…'s popover, its quantity over the Chooser laid in it (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationSplit", theme);
         await size(page, entry, 1440);
@@ -75,16 +75,16 @@ for (const theme of LAYOUT_THEMES) {
         });
         expect(line).toMatchObject({ text: "K-601 + 1 · 4 m³ unallocated", inside: true, cut: true, ellipsis: "ellipsis", wrap: "nowrap", left: [warnText, "600"] });
         expect(line.title).toContain("on K-601 + 1 · 4 m³ unallocated");
-        // Assigned to: a field per part, each the shared form's 32px line, every part of it inside the pane; the remainder in warn-text 600.
+        // Assigned to: a field per allocation, each the shared form's 32px line, every part of it inside the pane; the remainder in warn-text 600.
         await card.click(); await settled(page);
         const body = details(frame);
         await expect(body.locator("[data-inspector-title]")).toHaveText("LD-2232 · 30 m³");
-        const parts = await body.locator("[data-allocation-parts]").evaluate((root) => {
+        const allocations = await body.locator("[data-allocation-parts]").evaluate((root) => {
             const lines = [...root.querySelectorAll("[data-field] [data-field-line]")].map(l => Math.round(l.getBoundingClientRect().height));
             const rest = root.querySelector("[data-allocation-remainder]")!, s = getComputedStyle(rest);
             return { fields: [...root.querySelectorAll("[data-field]")].map(f => f.getAttribute("data-field")), lines, remainder: [rest.textContent, s.color, s.fontWeight] };
         });
-        expect(parts).toEqual({ fields: ["K-208", "K-601"], lines: [32, 32], remainder: ["4 m³ unallocated", warnText, "600"] });
+        expect(allocations).toEqual({ fields: ["K-208", "K-601"], lines: [32, 32], remainder: ["4 m³ unallocated", warnText, "600"] });
         expect(await endPane(frame).locator(":scope > *").first().evaluate(leaves)).toEqual([]);
         // `Split…`: a brand text action at the head's end; its popover anchored, 320px, its quantity's 32px line over the Chooser in its own border.
         const opener = body.locator("[data-allocation-split-open]");
@@ -111,13 +111,13 @@ for (const theme of LAYOUT_THEMES) {
         expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
     });
 
-    test(`A71 — the Table's split row: each part a 28px chip on the rule-strong border, its resource and its quantity in ink-2 one button that gives way to the cell, and its ×; \`+ resource\` a dashed 28px placeholder taking what is left, its words whole; every part of it inside its cell at the Table's least width (${theme}) @desktop`, async ({ page }) => {
+    test(`A71 — the Table's split row: each allocation a 28px chip on the rule-strong border, its resource and its quantity in ink-2 one button that gives way to the cell, and its ×; \`+ resource\` a dashed 28px placeholder taking what is left, its words whole; every part of it inside its cell at the Table's least width (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationTable", theme);
         await size(page, entry, 1440);
         const frame = entry.locator("[data-allocation-frame]").first();
         await frame.getByRole("button", { name: "Next day", exact: true }).click(); await settled(page);
-        const row = frame.locator('[data-allocation-row="bin:3201"]');
+        const row = frame.locator('[data-allocation-row="booking:3201"]');
         await row.scrollIntoViewIfNeeded(); await settled(page);
         const [strong, ink2] = [await token(page, "border-strong"), await token(page, "fg-strong")];
         const cell = await row.locator("[data-allocation-parts]").evaluate((root) => {
@@ -203,7 +203,7 @@ for (const theme of LAYOUT_THEMES) {
         }
     });
 
-    test(`the split bin at 1440/768/600 and in a phone's frames of 390 and 294: its parts and Split… inside the Inspector, beside main or over it; Split…'s popover inside the window; nothing leaves the frame (${theme}) @desktop`, async ({ page }) => {
+    test(`the split booking at 1440/768/600 and in a phone's frames of 390 and 294: its allocations and Split… inside the Inspector, beside main or over it; Split…'s popover inside the window; nothing leaves the frame (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1080 });
         const entry = await open(page, "allocationSplit", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -230,7 +230,7 @@ for (const theme of LAYOUT_THEMES) {
     });
 }
 
-test(`#1362, A71 — a bin wholly on one kiln splits onto a second on e3: Split… takes half of LD-2210's 32 m³ off K-108 onto the kiln the fit offers first; Save writes both parts, and the board remounted reads them back (light) @desktop`, async ({ page }) => {
+test(`#1362, A71 — a booking wholly on one kiln splits onto a second on e3: Split… takes half of LD-2210's 32 m³ off K-108 onto the kiln the fit offers first; Save writes both allocations, and the board remounted reads them back (light) @desktop`, async ({ page }) => {
     await page.setViewportSize({ width: 2160, height: 1200 });
     const entry = await open(page, "allocationKilnYard");
     await size(page, entry, 1440);
@@ -249,9 +249,9 @@ test(`#1362, A71 — a bin wholly on one kiln splits onto a second on e3: Split�
     const to = await fits.first().evaluate(o => o.querySelector("span:nth-child(2) > span:first-child")!.textContent!);
     expect(to).not.toBe("K-108");
     await fits.first().click(); await settled(page);
-    const parts = (at: Locator) => details(at).locator("[data-allocation-parts] [data-field]")
+    const allocations = (at: Locator) => details(at).locator("[data-allocation-parts] [data-field]")
         .evaluateAll(fields => Object.fromEntries(fields.map(f => [f.getAttribute("data-field"), Number(f.querySelector("input")!.value)])));
-    expect(await parts(frame)).toEqual({ "K-108": 16, [to]: 16 });
+    expect(await allocations(frame)).toEqual({ "K-108": 16, [to]: 16 });
     await expect(card).toHaveAttribute("data-draft", "");
     await frame.getByRole("button", { name: "Save", exact: true }).click();
     await expect(card).not.toHaveAttribute("data-draft", "");
@@ -267,6 +267,6 @@ test(`#1362, A71 — a bin wholly on one kiln splits onto a second on e3: Split�
     const saved = again.locator('[data-allocation-timeline] [data-allocation-card="3113"]');
     await saved.scrollIntoViewIfNeeded();
     await saved.click(); await settled(page);
-    expect(await parts(again)).toEqual({ "K-108": 16, [to]: 16 });
+    expect(await allocations(again)).toEqual({ "K-108": 16, [to]: 16 });
     await expect(saved).not.toHaveAttribute("data-draft", "");
 });

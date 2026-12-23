@@ -28,7 +28,7 @@ async function key(c: HTMLElement, k: string) { await act(async () => { fireEven
 async function open(example: { fn: { toIR(): unknown } } = ex.allocationKilnYard) { const r = await h.mount(example); return r.container; }
 
 describe("the lane grid", () => {
-    test("A14 — a card per bin at its lane and its hour; an hour's batch stacks a 36px row per bin; free lane hours are cells of their own", async () => {
+    test("A14 — a card per booking at its lane and its hour; an hour's batch stacks a 36px row per booking; free lane hours are cells of their own", async () => {
         const c = await open();
         expect(c.querySelectorAll("[data-allocation-card]")).toHaveLength(26);
         // LD-2201 and LD-2202 are B-3's 01:55 batch: rows 1 and 2, the band of hour 01 two rows high.
@@ -43,20 +43,20 @@ describe("the lane grid", () => {
         expect(c.querySelectorAll("[data-allocation-cell][data-free]")).toHaveLength(54);
     });
 
-    test("A15 — each lane's head: the lane, `at :15` and its tooltip, and `N bins · Q m³` over its bins", async () => {
+    test("A15 — each lane's head: the lane, `at :15` and its tooltip, and `N · Q m³` over its bookings, its tooltip saying what each is", async () => {
         const c = await open();
         const heads = [...c.querySelectorAll("[data-allocation-lane]")].map(head => {
             const [name, meta] = [...head.children] as HTMLElement[];
             return [name!.textContent, name!.title, meta!.textContent, meta!.title];
         });
         expect(heads).toEqual([
-            ["B-1at :15", "B-1 takes one bin at :15 past each hour", "7 bins · 131 m³", "Bins booked in this lane today · m³"],
-            ["B-2at :35", "B-2 takes one bin at :35 past each hour", "11 bins · 242 m³", "Bins booked in this lane today · m³"],
-            ["B-3at :55", "B-3 takes one bin at :55 past each hour", "8 bins · 183 m³", "Bins booked in this lane today · m³"],
+            ["B-1at :15", "B-1 takes one booking at :15 past each hour", "7 · 131 m³", "7 bookings in this lane today · m³"],
+            ["B-2at :35", "B-2 takes one booking at :35 past each hour", "11 · 242 m³", "11 bookings in this lane today · m³"],
+            ["B-3at :55", "B-3 takes one booking at :55 past each hour", "8 · 183 m³", "8 bookings in this lane today · m³"],
         ]);
     });
 
-    test("A16 — a card's lines: its code and quantity, `→ K-209`; its tooltip names its arrival, its slot and its resource", async () => {
+    test("A16 — a card's lines: its code and quantity, `→ K-209`; its tooltip names its request, its slot and its resource", async () => {
         const c = await open();
         const ld2201 = card(c, "3101")!;
         expect(ld2201.querySelector("[data-allocation-code]")!.textContent).toBe("LD-2201");
@@ -71,7 +71,7 @@ describe("the lane grid", () => {
         const flagged = [...c.querySelectorAll("[data-allocation-card]")].filter(el => el.querySelector("[data-mark=flag]") !== null).map(el => el.getAttribute("data-allocation-card")).sort();
         expect(flagged).toEqual(["3102", "3105", "3106", "3108", "3112", "3113", "3115", "3116", "3117", "3119", "3121"]);
         expect(card(c, "3102")!.querySelector("[data-mark=flag]")!.textContent).toBe("≠ spec");
-        expect(card(c, "3102")!.querySelector<HTMLElement>("[data-mark=flag]")!.title).toBe("LD-2202 · bin 3102");
+        expect(card(c, "3102")!.querySelector<HTMLElement>("[data-mark=flag]")!.title).toBe("LD-2202 · booking 3102");
         expect(marks("3109")).toEqual(["over"]);
         expect(marks("3117")).toEqual(["flag", "overlap"]);
         expect(marks("3124")).toEqual(["overlap"]);
@@ -81,27 +81,27 @@ describe("the lane grid", () => {
 
     test("A16 — a card under its resource's minimum carries ↓, its tooltip the load it leaves", async () => {
         const c = await open(ex.allocationMinimal);
-        const bins = await h.read(ex.minimalBins);
-        bins.set("3113", { ...bins.get("3113")!, m3: 10, kilns: new SortedMap([["K-108", 10]], byString) });
-        await h.patch(ex.minimalBins, bins);
+        const bookings = await h.read(ex.minimalBookings);
+        bookings.set("3113", { ...bookings.get("3113")!, m3: 10, kilns: new SortedMap([["K-108", 10]], byString) });
+        await h.patch(ex.minimalBookings, bookings);
         const under = card(c, "3113")!.querySelector<HTMLElement>("[data-mark=under]")!;
         expect(under.title).toBe("K-108 is under its minimum: 10 m³ · min 16 · 6 short");
     });
 
-    test("A16 — a reservation: dashed, `Reserved`, no quantity, and its own tooltip; an unlinked bin reads `not linked`", async () => {
+    test("A16 — a reservation: dashed, `Reserved`, no quantity, and its own tooltip; an unlinked booking reads `not linked`", async () => {
         const c = await open(ex.allocationMinimal);
-        const bins = await h.read(ex.minimalBins);
-        bins.set("R1", { bay: "B-1", at: new Date(Date.UTC(2027, 4, 11, 0, 15)), load: none, m3: 0, kilns: new SortedMap([["K-601", 0]], byString), dryFor: variant("days", 0) });
-        bins.set("3101", { ...bins.get("3101")!, kilns: new SortedMap([], byString) });
-        await h.patch(ex.minimalBins, bins);
+        const bookings = await h.read(ex.minimalBookings);
+        bookings.set("R1", { bay: "B-1", at: new Date(Date.UTC(2027, 4, 11, 0, 15)), load: none, m3: 0, kilns: new SortedMap([["K-601", 0]], byString), dryFor: variant("days", 0) });
+        bookings.set("3101", { ...bookings.get("3101")!, kilns: new SortedMap([], byString) });
+        await h.patch(ex.minimalBookings, bookings);
         const reserved = card(c, "R1")!;
         expect(reserved.hasAttribute("data-reserved")).toBe(true);
         expect(reserved.querySelector("[data-allocation-code]")!.textContent).toBe("Reserved");
         expect(reserved.textContent).not.toContain("m³");
-        expect(reserved.title).toBe("Reserved · B-1 00:15 on K-601 · no arrival yet · drag to another lane hour to move it");
+        expect(reserved.title).toBe("Reserved · B-1 00:15 on K-601 · no request yet · drag to another lane hour to move it");
         const unlinked = card(c, "3101")!;
         expect(unlinked.querySelector("[data-unlinked]")!.textContent).toBe("not linked");
-        // The smallest board's arrivals carry no meta.
+        // The smallest board's requests carry no meta.
         expect(unlinked.title).toBe("LD-2201 · 35 m³ · B-3 01:55 · not linked · drag to another lane hour to move it");
     });
 
@@ -112,15 +112,15 @@ describe("the lane grid", () => {
         }
     });
 
-    test("A21 — the connector's words: allocated, or not; a click selects its bin; a published day has none", async () => {
+    test("A21 — the connector's words: allocated, or not; a click selects its booking; a published day has none", async () => {
         const c = await open();
         const connector = (id: string) => card(c, id)!.querySelector<HTMLElement>("[data-allocation-connector]")!;
         expect(connector("3101").getAttribute("aria-label")).toBe("Allocated to K-209 · drag the connector onto a resource to move it · click to choose another");
         await press(connector("3101"));
         expect(card(c, "3101")!.getAttribute("aria-pressed")).toBe("true");
-        const bins = await h.read(ex.kilnBins);
-        bins.set("3102", { ...bins.get("3102")!, kilns: new SortedMap([], byString) });
-        await h.patch(ex.kilnBins, bins);
+        const bookings = await h.read(ex.kilnBookings);
+        bookings.set("3102", { ...bookings.get("3102")!, kilns: new SortedMap([], byString) });
+        await h.patch(ex.kilnBookings, bookings);
         expect(connector("3102").getAttribute("aria-label")).toBe("Drag the connector onto a resource to allocate LD-2202 · click to choose one");
         expect(card(c, "3102")!.querySelector("[data-allocation-connector] [data-state]")!.getAttribute("data-state")).toBe("unlinked");
         await key(c, "["); for (let i = 0; i < 6; i++) await key(c, "[");
@@ -149,13 +149,13 @@ describe("the resource rows", () => {
         await waitFor(() => expect(order().length).toBeGreaterThan(0));
         await press(card(c, "3101")!);
         const chip = () => toolbar(c).getByTitle("The focus: its links are drawn · Esc returns to all").textContent;
-        expect(chip()).toBe("K-2091 bin · 35 m³");
+        expect(chip()).toBe("K-2091 booking · 35 m³");
         const key = "ex.allocationKilnYard.kilns";
         const state = decodeBeast2For(RecordSliceStateType)(store.read(key)!);
         await act(async () => { store.write(key, encodeBeast2For(RecordSliceStateType)({ ...state, where: new Map([["group", variant("values", [printFor(StringType)("Hall A")])]]), preset: none })); });
         await waitFor(() => expect(order()).toEqual(["K-101", "K-102", "K-103", "K-104", "K-105", "K-106", "K-107", "K-108", "K-109", "K-110"]));
-        expect(chip()).toBe("K-2091 bin · 35 m³ · hidden by Filters");
-        // A resource narrowing hides no lane: every bin still has its card.
+        expect(chip()).toBe("K-2091 booking · 35 m³ · hidden by Filters");
+        // A resource narrowing hides no lane: every booking still has its card.
         expect(c.querySelectorAll("[data-allocation-card]")).toHaveLength(26);
     });
 
@@ -163,10 +163,10 @@ describe("the resource rows", () => {
         const c = await open(kilnYard({ halls: ["Hall A"] }));
         const order = () => [...c.querySelectorAll("[data-allocation-resource]")].map(r => r.getAttribute("data-allocation-resource"));
         await waitFor(() => expect(order()).toEqual(["K-101", "K-102", "K-103", "K-104", "K-105", "K-106", "K-107", "K-108", "K-109", "K-110"]));
-        // LD-2201's bin is on K-209, of Hall B.
+        // LD-2201's booking is on K-209, of Hall B.
         await press(card(c, "3101")!);
         const chip = () => toolbar(c).getByTitle("The focus: its links are drawn · Esc returns to all").textContent;
-        await waitFor(() => expect(chip()).toBe("K-2091 bin · 35 m³ · not on this page"));
+        await waitFor(() => expect(chip()).toBe("K-2091 booking · 35 m³ · not on this page"));
     });
 
     test("A19 — a row's line: its load, `· 2 d into next job` in warn-text, over max in neg-text, busy, or free", async () => {
@@ -205,7 +205,7 @@ describe("the resource rows", () => {
 });
 
 describe("selection and the focus", () => {
-    test("A8 — a click on a card selects its bin; on a resource row, the resource", async () => {
+    test("A8 — a click on a card selects its booking; on a resource row, the resource", async () => {
         const c = await open(ex.allocationMinimal);
         await press(card(c, "3101")!);
         expect(card(c, "3101")!.getAttribute("aria-pressed")).toBe("true");
@@ -229,7 +229,7 @@ describe("selection and the focus", () => {
         const marked = [...c.querySelectorAll("[data-time-ruler=ticks] > [data-marked]")];
         expect(marked).toHaveLength(8);
         const chip = toolbar(c).getByTitle("The focus: its links are drawn · Esc returns to all");
-        expect(chip.textContent).toBe("K-1051 bin · 32 m³");
+        expect(chip.textContent).toBe("K-1051 booking · 32 m³");
         await press(within(chip).getByRole("button", { name: "Show all" }));
         expect(c.querySelectorAll("[data-allocation-card][data-dim]")).toHaveLength(0);
         expect(toolbar(c).queryByTitle("The focus: its links are drawn · Esc returns to all")).toBeNull();
@@ -239,7 +239,7 @@ describe("selection and the focus", () => {
         expect(c.querySelectorAll("[data-allocation-card][data-dim]")).toHaveLength(0);
     });
 
-    test("the Inspector collapsed, a connector's click opens it on its bin's Chooser, and the issues chip on Issues, the keyboard left on the chip (#1585)", async () => {
+    test("the Inspector collapsed, a connector's click opens it on its booking's Chooser, and the issues chip on Issues, the keyboard left on the chip (#1585)", async () => {
         const c = await open();
         const pane = slot(c, "end");
         await press(within(pane).getByRole("button", { name: "Collapse Inspector" }));
@@ -256,7 +256,7 @@ describe("selection and the focus", () => {
 
 describe("the day's sessions, through the Timeline (#1325)", () => {
     test("A5 — each day keeps its own drafts and history while the viewer moves between days", async () => {
-        // The kiln yard's bins: Wed 12 holds bins of its own, as the smallest board's record — the plan day's alone — does not.
+        // The kiln yard's bookings: Wed 12 holds bookings of its own, as the smallest board's record — the plan day's alone — does not.
         const c = await open(ex.allocationKilnYard);
         await press(card(c, "3101")!); await key(c, "Delete");
         expect(card(c, "3101")).toBeNull();
@@ -267,7 +267,7 @@ describe("the day's sessions, through the Timeline (#1325)", () => {
         expect(toolbar(c).getByRole("button", { name: editingMessages.undo() })).toHaveProperty("disabled", false);
     });
 
-    test("A6 — Delete or Backspace removes the selected bin; Esc clears the selection", async () => {
+    test("A6 — Delete or Backspace removes the selected booking; Esc clears the selection", async () => {
         const c = await open(ex.allocationMinimal);
         await press(card(c, "3101")!); await key(c, "Delete");
         expect(card(c, "3101")).toBeNull();
@@ -312,18 +312,18 @@ describe("the day's sessions, through the Timeline (#1325)", () => {
         await press(card(c, "3101")!); await key(c, "Delete");
         await press(card(c, "3102")!); await key(c, "Delete");
         await press(toolbar(c).getByRole("button", { name: editingMessages.apply() }));
-        const saved = await h.read(ex.minimalBins);
+        const saved = await h.read(ex.minimalBookings);
         expect(saved.size).toBe(24);
         expect([saved.has("3101"), saved.has("3102")]).toEqual([false, false]);
     });
 });
 
 const links = (c: HTMLElement) => [...c.querySelectorAll("[data-allocation-links] [data-plan-link]")];
-const hitOf = (c: HTMLElement, bin: string, resource: string) => c.querySelector<SVGPathElement>(`[data-allocation-link="${bin}|${resource}"]`)!;
-const captionOf = (c: HTMLElement, bin: string, resource: string) => c.querySelector<SVGGElement>(`[data-allocation-caption="${bin}|${resource}"]`)!;
+const hitOf = (c: HTMLElement, booking: string, resource: string) => c.querySelector<SVGPathElement>(`[data-allocation-link="${booking}|${resource}"]`)!;
+const captionOf = (c: HTMLElement, booking: string, resource: string) => c.querySelector<SVGGElement>(`[data-allocation-caption="${booking}|${resource}"]`)!;
 
 describe("the focus's links (#1327)", () => {
-    test("A65 — links draw only for the focus: none at rest; the selected bin's resource's family; the selected resource's", async () => {
+    test("A65 — links draw only for the focus: none at rest; the selected booking's resource's family; the selected resource's", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         expect(c.querySelector("[data-allocation-links]")).toBeNull();
@@ -336,7 +336,7 @@ describe("the focus's links (#1327)", () => {
         expect(c.querySelector("[data-allocation-links]")).toBeNull();
     });
 
-    test("A66 — each link is weighted by its share of the family's largest: K-304's 1 m³ bins at 4, its 2 m³ bins at 6 (the heaviest, ruled 17 Nov 2026 over §15's 8)", async () => {
+    test("A66 — each link is weighted by its share of the family's largest: K-304's 1 m³ bookings at 4, its 2 m³ bookings at 6 (the heaviest, ruled 17 Nov 2026 over §15's 8)", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         await press(row(c, "K-304")!);
@@ -363,7 +363,7 @@ describe("the focus's links (#1327)", () => {
         }
     });
 
-    test("A67 — a link under the pointer lights, its bin card and its resource's load haloed; its line's label and tooltip name it", async () => {
+    test("A67 — a link under the pointer lights, its booking card and its resource's load haloed; its line's label and tooltip name it", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         await press(row(c, "K-202")!);
@@ -382,7 +382,7 @@ describe("the focus's links (#1327)", () => {
         expect(card(c, "3126")!.hasAttribute("data-link-lit")).toBe(true);
     });
 
-    test("A68 — a click selects a link and its bin; its caption carries a × that unlinks; Delete unlinks too", async () => {
+    test("A68 — a click selects a link and its booking; its caption carries a × that unlinks; Delete unlinks too", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         await press(row(c, "K-202")!);
@@ -409,9 +409,9 @@ describe("the focus's links (#1327)", () => {
     test("A68 — a reservation's link has no caption: selected by its line, Delete unlinks it", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
-        const bins = await h.read(ex.minimalBins);
-        bins.set("R1", { bay: "B-1", at: new Date(Date.UTC(2027, 4, 11, 0, 15)), load: none, m3: 0, kilns: new SortedMap([["K-202", 0]], byString), dryFor: variant("days", 0) });
-        await h.patch(ex.minimalBins, bins);
+        const bookings = await h.read(ex.minimalBookings);
+        bookings.set("R1", { bay: "B-1", at: new Date(Date.UTC(2027, 4, 11, 0, 15)), load: none, m3: 0, kilns: new SortedMap([["K-202", 0]], byString), dryFor: variant("days", 0) });
+        await h.patch(ex.minimalBookings, bookings);
         await press(row(c, "K-202")!);
         expect(links(c)).toHaveLength(3);
         expect(captionOf(c, "R1", "K-202")).toBeNull();
@@ -421,7 +421,7 @@ describe("the focus's links (#1327)", () => {
         expect(card(c, "R1")!.querySelector("[data-unlinked]")).not.toBeNull();
     });
 
-    test("A7 — another layout closes the selected link; the bin stays selected", async () => {
+    test("A7 — another layout closes the selected link; the booking stays selected", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         await press(row(c, "K-202")!);

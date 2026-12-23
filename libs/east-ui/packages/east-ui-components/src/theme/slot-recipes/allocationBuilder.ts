@@ -26,7 +26,7 @@
  *   narrowing leaves nothing to show (#1336).
  * - The Timeline (A14–A21): `timeline`; the panes' one head row, `head`, `headCaption`; the lane pane, `lanePane`,
  *   `laneContent`, `laneHead`, `laneHeadCell`, `laneName`, `laneOffset`, `laneMeta`, `laneGrid`, `laneBand`, `laneHour`,
- *   `laneCell`; a bin's card, `card`, `cardTop`, `cardCode`, `cardQty`, `cardLine`, `cardTo` with what a split bin's parts
+ *   `laneCell`; a booking's card, `card`, `cardTop`, `cardCode`, `cardQty`, `cardLine`, `cardTo` with what a split booking's allocations
  *   leave, `cardLeft` (A70), `cardMark`, the source a loaded one came from at its second line's end, `cardSource`
  *   (east-workspace#2079), and its connector, `connector`, `connectorMark`; the link channel, `channel`, `channelHead`; the resource pane,
  *   `resourcePane`, `resourceHead`, `resourceCaption`, `ruler` and the shared ruler's `rulerRow`, `rulerTick`,
@@ -37,28 +37,28 @@
  *   families, a link into the target ink-2 where the drop fits and warn where it refuses, and nothing of them taking the
  *   pointer, A65, A69; for a run of the optimiser's highlight, the links it added or changed outlined in the Elara tone,
  *   #1409), each link's line and caption a grip (`data-allocation-grip`); and what follows the pointer during
- *   a drag, `linkLines` (a link drag's new line over the cards, A69; an arrival's lines into its best fits, A30).
+ *   a drag, `linkLines` (a link drag's new line over the cards, A69; a request's lines into its best fits, A30).
  * - The drags (A24–A35, #1328): a free lane hour's target during a body's drag, `lanePlaceholder`; a ranked fit's
  *   badge, `rank`; a row's reason, `reason`; a refusing run's label, `runLabel`, `runMeta`; the fits marker,
  *   `fitsMarker`; and the shared move ghost's `moveGhost`, `moveGhostLabel`, `moveGhostSpan`. The board draws its
  *   own drop stages, as the mock does: the shared frames and washes are off on its targets.
  * - The Table (A41–A49, #1329): `table`, its scroll pane `tablePane`, its column heads `tableHead`; a band, the shared
  *   group band's `group`, `groupContent`, `groupLabel`, `groupMeta`, with its row count `bandCount`; a row,
- *   `tableRow`, its `tableTime`, `tableLane`, `tableCell` (a placeholder spanning the arrival's columns `tableSpan`, or
+ *   `tableRow`, its `tableTime`, `tableLane`, `tableCell` (a placeholder spanning the request's columns `tableSpan`, or
  *   the resource's and its load's `tableResourceSpan`), `tableUnits`, `tableValue`, `tableLoad`, `tableStatus` and its
  *   `tableStatusDot`; a chip, `tableChip`, `tableChipIcon`, `tableChipCode`, `tableChipMeta`, `tableChipButton`, and in the
- *   place of a loaded bin's buttons, or at the end of a loaded reservation's placeholder, its source, `tableSource`; and a
+ *   place of a loaded booking's buttons, or at the end of a loaded reservation's placeholder, its source, `tableSource`; and a
  *   dashed placeholder, `tablePlaceholder`, `tablePlaceholderText`; during a drag or a pick a cell says what a drop does
  *   (`data-verdict`: `fits`, `refused`, `pick`, A45), a resource card's drag on its resource cells too (A32). A split or
- *   partly allocated bin's resource cell, `tableParts`, lists its parts as chips, `tablePart`, each its face — its
+ *   partly allocated booking's resource cell, `tableParts`, lists its allocations as chips, `tablePart`, each its face — its
  *   resource and its quantity `tableChipQty`, one button, `tablePartFace` — and its ×, then `+ resource` for its
  *   remainder, the dashed placeholder taking what is left (A71).
  * - The Library (A50–A54, #1330): the shared pane part's `pane`, `paneFoot`, `paneHint` and `paneAction`; its cards are the
- *   shared Library's. A picked arrival marks the Timeline's free lane hours (`data-allocation-pick`, A11); a resource card's drag
- *   marks the bins that refuse it (`data-refuses`) and, when it would not take a reservation, the free lane hours (A32).
+ *   shared Library's. A picked request marks the Timeline's free lane hours (`data-allocation-pick`, A11); a resource card's drag
+ *   marks the bookings that refuse it (`data-refuses`) and, when it would not take a reservation, the free lane hours (A32).
  * - The narrow layout (A78, #1333), the shared agenda part the Roster and the Calendar take too: main's box, `cards`; the list,
  *   `agenda`, each of its rows `agendaItem`; a card, `agendaCard`, its head `agendaCardHead`, title `agendaCardTitle` and lines
- *   `agendaLine` (`data-tone`), its actions `agendaActions`; a bin on a resource's card, `agendaBin`, its head `agendaBinHead`;
+ *   `agendaLine` (`data-tone`), its actions `agendaActions`; a booking on a resource's card, `agendaBooking`, its head `agendaBookingHead`;
  *   a row's card's status, `agendaStatus`, its dot the Table's `tableStatusDot`.
  * - A day's read (#1398): the toolbar's held slots, `heldSlot` (the shared part, CL1); what the first row in view says once
  *   across the Timeline's lane cells — a failure, or a started day's emptiness — `readLine` (CL11, CL13), and across a Table
@@ -67,7 +67,7 @@
  *   each unseen until the frame's reveal says so (`data-unrevealed`); a day whose read failed keeps a narrow card's
  *   placeholders' place, blank (`data-blank`). While a narrowing is
  *   read, the day it filters stands in, retained (`data-allocation-stale` on main, CL5): the lane cells' and the bands'
- *   rules dashed, the Table's rows the shared retained row, the bins' and the cards' words in the third ink.
+ *   rules dashed, the Table's rows the shared retained row, the bookings' and the cards' words in the third ink.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
@@ -111,14 +111,14 @@ const warnWash = "color-mix(in oklch, {colors.status.warn} 6%, {colors.bg.surfac
 /** A row that refuses the drag recedes, unless the pointer is on it (A27). */
 const receded = "[data-refused]:not([data-drop-invalid]) &";
 /**
- * The Table's tracks (A43), in px: Time · Lane · Arrival, at least · Quantity · each of the app's columns · Resource, at
+ * The Table's tracks (A43), in px: Time · Lane · Request, at least · Quantity · each of the app's columns · Resource, at
  * least · Load · Status.
  */
-const TRACK = { time: 84, lane: 64, arrival: 200, units: 64, column: 72, resource: 176, load: 144, status: 128 } as const;
+const TRACK = { time: 84, lane: 64, request: 200, units: 64, column: 72, resource: 176, load: 144, status: 128 } as const;
 /** The tracks, the app's columns' among them. */
 const tracks = (columns: string) =>
-    `${TRACK.time}px ${TRACK.lane}px minmax(${TRACK.arrival}px, 1.3fr) ${TRACK.units}px ${columns}minmax(${TRACK.resource}px, 1fr) ${TRACK.load}px ${TRACK.status}px`;
-/** The Table's columns: Time · Lane · Arrival · Quantity · the app's columns · Resource · Load · Status (A43). */
+    `${TRACK.time}px ${TRACK.lane}px minmax(${TRACK.request}px, 1.3fr) ${TRACK.units}px ${columns}minmax(${TRACK.resource}px, 1fr) ${TRACK.load}px ${TRACK.status}px`;
+/** The Table's columns: Time · Lane · Request · Quantity · the app's columns · Resource · Load · Status (A43). */
 const tableColumns = {
     display: "grid", gridTemplateColumns: tracks(`repeat(var(--allocation-columns), ${TRACK.column}px) `),
     "&[data-columns=none]": { gridTemplateColumns: tracks("") },
@@ -127,7 +127,7 @@ const tableColumns = {
  * The least width the Table's rows lay out in: 900px (A41), and never less than its tracks need — 860px and 72px an app's
  * column — so a row holds every cell, its rule and its hover under them all, and a band is as wide as its rows (#1398).
  */
-const tableLeast = `max(900px, calc(${TRACK.time + TRACK.lane + TRACK.arrival + TRACK.units + TRACK.resource + TRACK.load + TRACK.status}px + var(--allocation-columns, 0) * ${TRACK.column}px))`;
+const tableLeast = `max(900px, calc(${TRACK.time + TRACK.lane + TRACK.request + TRACK.units + TRACK.resource + TRACK.load + TRACK.status}px + var(--allocation-columns, 0) * ${TRACK.column}px))`;
 /** A Table cell's text: mono, one line, cut with an ellipsis. */
 const tableText = { fontFamily: "mono", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } as const;
 /**
@@ -152,7 +152,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         ...scheduleGroupSlots, ...schedulePaneSlots, "bandCount", "table", "tablePane", "tableHead", "tableRow", "tableTime", "tableLane", "tableCell", "tableSpan",
         "tableResourceSpan", "tableUnits", "tableValue", "tableLoad", "tableStatus", "tableStatusDot", "tableChip", "tableChipIcon", "tableChipCode",
         "tableChipMeta", "tableChipButton", "tableSource", "tablePlaceholder", "tablePlaceholderText", "tableParts", "tablePart", "tablePartFace", "tableChipQty",
-        "cards", "agenda", "agendaItem", "agendaCard", "agendaCardHead", "agendaCardTitle", "agendaLine", "agendaActions", "agendaBin", "agendaBinHead", "agendaStatus",
+        "cards", "agenda", "agendaItem", "agendaCard", "agendaCardHead", "agendaCardTitle", "agendaLine", "agendaActions", "agendaBooking", "agendaBookingHead", "agendaStatus",
         "heldSlot", "widestSlot", "readLine", "tableReadLine", "tableUnreadCell",
     ],
     base: {
@@ -168,7 +168,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // The mock's swatches, 16 × 10 (a link a 16 × 4 bar, a slot's status an 8px dot).
         legendSwatch: {
             width: "16px", height: "10px", flexShrink: 0, borderRadius: "sm", boxSizing: "border-box",
-            "&[data-kind=bin]": { borderWidth: "1px", borderColor: "border.strong", background: "bg.surface" },
+            "&[data-kind=booking]": { borderWidth: "1px", borderColor: "border.strong", background: "bg.surface" },
             "&[data-kind=draft]": { borderWidth: "1px", borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
             "&[data-kind=load]": { background: "brand.solid" },
             "&[data-kind=prior]": { borderWidth: "1px", borderColor: "border.strong", background: "bg.subtle" },
@@ -225,7 +225,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-pending]": { display: "flex", alignItems: "center" },
         },
         laneGrid: { position: "relative", height: "calc(var(--allocation-rows) * 36px)" },
-        // A slot index's band across the lanes: 36px a bin of its largest batch, its hour at the left.
+        // A slot index's band across the lanes: 36px a booking of its largest batch, its hour at the left.
         laneBand: {
             position: "absolute", left: 0, right: 0, top: "calc(var(--band-row) * 36px)", height: "calc(var(--band-span) * 36px)",
             boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle", pointerEvents: "none", scrollSnapAlign: "start",
@@ -244,16 +244,16 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-allocation-stale] &": retainedColumn,
         },
         // During a body's, a Library card's or a resource card's drag every free lane hour is a dashed target, 4px in; the one under the
-        // pointer brand-tint (A24, A32); a picked arrival's in the brand (A11); a resource that would not take a reservation's in warn (A32).
+        // pointer brand-tint (A24, A32); a picked request's in the brand (A11); a resource that would not take a reservation's in warn (A32).
         lanePlaceholder: {
             display: "none", position: "absolute", inset: "4px", boxSizing: "border-box", borderWidth: "1px", borderStyle: "dashed",
             borderColor: "border.strong", borderRadius: "sm", pointerEvents: "none",
-            "[data-allocation-drag=body] &, [data-allocation-drag=arrival] &, [data-allocation-drag=removed] &, [data-allocation-drag=resource] &": { display: "block" },
+            "[data-allocation-drag=body] &, [data-allocation-drag=request] &, [data-allocation-drag=removed] &, [data-allocation-drag=resource] &": { display: "block" },
             "[data-allocation-pick] &": { display: "block", borderColor: "brand.solid" },
             "[data-allocation-drag=resource][data-reserve=refused] &": { borderColor: "status.warn", background: warnWash },
             "[data-drop-active] > &": { borderColor: "brand.solid", background: "brandTint" },
         },
-        // A bin's card, 88 × 28 at its lane and grid row (A16).
+        // A booking's card, 88 × 28 at its lane and grid row (A16).
         card: {
             position: "absolute", zIndex: 2, left: "calc(52px + var(--card-lane) * 96px)", top: "calc(4px + var(--card-row) * 36px)",
             width: "88px", height: "28px", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
@@ -267,11 +267,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-selected][data-draft]": { borderStyle: "dashed" },
             // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13).
             "&[data-dim]:not(:hover)": { borderColor: "border.subtle", background: "bg.surface" },
-            // A conflict not yet chosen, or a number outside its bounds: the warn ring at the bin's edge, over the bins beside it.
+            // A conflict not yet chosen, or a number outside its bounds: the warn ring at the booking's edge, over the bookings beside it.
             ...planElementConflict,
             // Hovered or selected, it rises over the link layer with its connector (A21).
             "&:hover, &[data-selected], &:focus-within": { zIndex: 6 },
-            // A lit link's halo round its bin (A67): 1px of the strong ink, 4 outside it.
+            // A lit link's halo round its booking (A67): 1px of the strong ink, 4 outside it.
             "&[data-link-lit]": { outline: "1px solid", outlineColor: "fg.strong", outlineOffset: "4px" },
             ...planElementFocus,
             ...ownStages,
@@ -286,7 +286,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-drop-target=refused]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
             "&[data-dim][data-drop-target=fits]": { borderColor: "fg.muted" },
             "&[data-dim][data-drop-target=refused]": { borderColor: "status.warn", background: warnWash },
-            // A resource card's drag: every bin that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
+            // A resource card's drag: every booking that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
             "&[data-refuses]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
             "&[data-dim][data-refuses]": { borderColor: "status.warn", background: warnWash },
             // Refused an edit, while its reason stands beside it (east-workspace#2079).
@@ -306,7 +306,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             flex: "none", whiteSpace: "nowrap", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", fontVariantNumeric: "tabular-nums",
             color: "fg.strong", "[data-dim]:not(:hover) &": { color: "fg.subtle" },
         },
-        // A loaded bin's ends in its source: where it is starts from its own width, so the tag gives way before it does.
+        // A loaded booking's ends in its source: where it is starts from its own width, so the tag gives way before it does.
         cardLine: { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, lineHeight: "12px",
             "&:has(> [data-allocation-source]) > [data-allocation-to]": { flexBasis: "auto" } },
         // A card 88 wide has 26px left beside a five-letter resource. A `bare` tag has 4px less edge and padding than the
@@ -319,7 +319,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& > svg, & > [data-icon]": { ...markIcon, display: "inline-block", verticalAlign: "-1px", marginRight: "4px" },
             "& [data-unlinked]": { fontStyle: "italic", fontWeight: "normal" },
         },
-        // What a split bin's parts leave (A70): `4 m³ unallocated` in warn-text 600 after where it is, a warning a dimmed card keeps, as its flags do.
+        // What a split booking's allocations leave (A70): `4 m³ unallocated` in warn-text 600 after where it is, a warning a dimmed card keeps, as its flags do.
         cardLeft: { color: "fg.warning", fontWeight: "semibold" },
         // A card's marks (A16): the app's flags, ⚠ overlap, ● over max, ↓ under min.
         cardMark: {
@@ -521,7 +521,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // During a drag nothing of a link takes the pointer: what lies under it is the drop's target (A26).
             "[data-allocation-drag] > &": { "& [data-link], & [data-plan-ribbon-label]": { pointerEvents: "none" } },
         },
-        // What follows the pointer during a drag (A69, A30), over the links: an arrival's lines into its best fits among them, as the
+        // What follows the pointer during a drag (A69, A30), over the links: a request's lines into its best fits among them, as the
         // mock draws them, a link's or a connector's new line over the cards too, as the mock's own layer does.
         linkLines: {
             ...linkRibbons, position: "absolute", left: 0, right: 0, top: "48px", zIndex: 5, overflow: "hidden", pointerEvents: "none",
@@ -605,7 +605,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         tableLane: { ...tableText, padding: "0 12px", fontSize: "label.md", fontWeight: "medium", color: "fg.muted" },
         tableCell: { minWidth: 0, height: "28px", padding: "0 12px", display: "flex", alignItems: "center", ...ownStages,
             "&[data-drag-cell][data-drop-active]": { background: "transparent" }, "&[data-drag-cell][data-drop-invalid]": { background: "transparent" } },
-        tableSpan: { gridColumn: "span var(--allocation-arrival-span)" },
+        tableSpan: { gridColumn: "span var(--allocation-request-span)" },
         tableResourceSpan: { gridColumn: "span 2" },
         tableUnits: { ...tableText, padding: "0 12px", textAlign: "right", fontSize: "label.lg", fontWeight: "medium", color: "fg" },
         // The app's column: its tone in warn-text 600 (A43).
@@ -638,7 +638,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-verdict=fits]": { borderStyle: "dashed", borderColor: "brand.solid" },
             "&[data-verdict=refused]": { borderColor: "status.warn", background: warnWash },
             "[data-drop-active] > &": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
-            // A loaded bin's ends in its source, in the place of its buttons: the words before it start from their own width.
+            // A loaded booking's ends in its source, in the place of its buttons: the words before it start from their own width.
             "& > :has(+ [data-allocation-source])": { flex: "1 1 auto", marginInlineEnd: "auto" },
             ...planElementFocus,
         },
@@ -653,18 +653,18 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         tableChipCode: {
             ...tableText, flex: "none", maxWidth: "60%", fontSize: "label.lg", fontWeight: "semibold", color: "fg", "[data-draft] > &": { color: "brandPressed" },
-            // A part's resource gives way before its chip leaves the cell, cut with an ellipsis (A71); a draft part's in the brand.
+            // An allocation's resource gives way before its chip leaves the cell, cut with an ellipsis (A71); a draft allocation's in the brand.
             "[data-allocation-chip=part] &": { flex: "0 1 auto", maxWidth: "none" },
             "[data-allocation-chip=part][data-draft] &": { color: "brandPressed" },
         },
         tableChipMeta: { ...tableText, flex: 1, fontSize: "label.sm", fontWeight: "normal", color: "fg.subtle" },
-        // A part's quantity (A71): mono 10.5 / 500 in ink-2, a draft's in the brand's darker step, as a card's quantity is.
+        // An allocation's quantity (A71): mono 10.5 / 500 in ink-2, a draft's in the brand's darker step, as a card's quantity is.
         tableChipQty: { ...tableText, flex: "none", fontSize: "label.md", fontWeight: "medium", color: "fg.strong", "[data-allocation-chip=part][data-draft] &": { color: "brandPressed" } },
-        // A split or partly allocated bin's resource cell (A71): its parts' chips 4px apart, then `+ resource`, the placeholder taking what is left.
+        // A split or partly allocated booking's resource cell (A71): its allocations' chips 4px apart, then `+ resource`, the placeholder taking what is left.
         tableParts: { gap: "4px" },
-        // A part's chip: as wide as its words, its resource giving way first where the cell is short of room.
+        // An allocation's chip: as wide as its words, its resource giving way first where the cell is short of room.
         tablePart: { flex: "0 1 auto", gap: "4px" },
-        // A part's face: its resource and its quantity, one button that opens the Chooser that moves it — the whole of the chip but its ×.
+        // An allocation's face: its resource and its quantity, one button that opens the Chooser that moves it — the whole of the chip but its ×.
         tablePartFace: {
             flex: "0 1 auto", minWidth: 0, height: "100%", display: "flex", alignItems: "center", gap: "4px", padding: 0, border: 0, background: "transparent",
             color: "inherit", font: "inherit", textAlign: "left", cursor: "pointer",
@@ -681,14 +681,14 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&:hover": { background: "bg.canvas" },
             ...planElementFocus,
         },
-        // A dashed placeholder (A45): `no arrival`, `no resource`, italic ink-4; during a body's drag a free row's says what a drop does.
+        // A dashed placeholder (A45): `no request`, `no resource`, italic ink-4; during a body's drag a free row's says what a drop does.
         tablePlaceholder: {
             flex: 1, minWidth: 0, height: "28px", lineHeight: CHIP_LINE, boxSizing: "border-box", display: "flex", alignItems: "center", gap: "8px", padding: "0 4px 0 8px",
             borderWidth: "1px", borderStyle: "dashed", borderColor: "border.strong", borderRadius: "sm", background: "transparent", textAlign: "left",
             fontFamily: "mono", fontSize: "label.md", fontWeight: "normal", fontStyle: "italic", color: "fg.subtle",
             "&:is(button)": { cursor: "pointer" },
             "&[data-open]": { borderColor: "brand.solid" },
-            // A loaded reservation's ends in its source, as a loaded bin's chip does.
+            // A loaded reservation's ends in its source, as a loaded booking's chip does.
             "&:has(> [data-allocation-source]) > [data-say]": { flexBasis: "auto" },
             ...planElementFocus,
             // During a drag or a pick (A45): the brand where a drop or a click takes it, warn where it refuses; under the pointer, its words.
@@ -731,20 +731,20 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" },
             "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
         },
-        // A bin on a resource's card: its line over its actions, under the rule; a draft's in the brand, the selected one in the ink;
+        // A booking on a resource's card: its line over its actions, under the rule; a draft's in the brand, the selected one in the ink;
         // one holding a conflict not yet chosen, or a number outside its bounds, in the warn ring at its edge.
-        agendaBin: {
+        agendaBooking: {
             display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, paddingTop: "8px", borderTopWidth: "1px", borderColor: "border.subtle",
             ...conflictRing,
             // Refused an edit, while its reason stands beside it (east-workspace#2079): its words start at its edge, so the
             // ring stands 2px outside it, in the card's own padding.
             ...refusedEdit, "&&[data-edit-refused][data-edit-refused]": { outlineOffset: "2px" },
         },
-        agendaBinHead: {
+        agendaBookingHead: {
             "[data-phone] &": { _coarse: { minHeight: "44px", alignContent: "center" } },
             display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: "8px", minWidth: 0, textAlign: "left", textStyle: "mono.sm", color: "fg.strong",
             "[data-draft] > &": { color: "brandPressed" }, "[data-selected] > &": { color: "fg", fontWeight: "semibold" }, ...planElementFocus,
-            // A loaded bin's source, after its words, or under them where they leave the line no room.
+            // A loaded booking's source, after its words, or under them where they leave the line no room.
             "& > [data-slot=sourceTag]": { alignSelf: "center" },
         },
         // A row's card's status: the Status cell's word and dot (A43).

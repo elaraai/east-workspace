@@ -5,7 +5,7 @@
 
 /**
  * The Inspector's words and figures (`Allocation Spec.md` §9.8, A55–A64, A85,
- * A86, A89), pure: a bin's, a reservation's, a slot's and a resource's status,
+ * A86, A89), pure: a booking's, a reservation's, a slot's and a resource's status,
  * its banners and its facts, the summary's counts, the issues' groups and the
  * drop list's head — each from e3-ui's figures (the loads, the lines, the
  * checks) or the fit's answer, in the mock's words and the board's nouns. The
@@ -17,7 +17,7 @@
 import type { SortedMap, option } from "@elaraai/east";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { rankOf, type Grip, type LibraryGrip } from "./drag.js";
-import { compareDate, compareFloat, compareString, partsOf, unavailableLine, type Bin, type Context, type Day, type Fit, type FitReading, type FitResult,
+import { compareDate, compareFloat, compareString, allocationsOf, unavailableLine, type Booking, type Context, type Day, type Fit, type FitReading, type FitResult,
     type Issue, type Load, type ResourceLine, type ResourceRow, type Slot, type TimeStep } from "./model.js";
 import { DEFAULT_NOUNS, a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
 import { countedIssues, issueParts } from "./toolbar.js";
@@ -35,7 +35,7 @@ export interface InspectorWords {
     number: (value: number) => string;
     /** A lane's label. */
     lane: (key: string) => string;
-    /** A bin's key as its row draws it (`KindKeys.drawnOfText`, east-workspace#2079), never as East prints it. */
+    /** A booking's key as its row draws it (`KindKeys.drawnOfText`, east-workspace#2079), never as East prints it. */
     key: (id: string) => string;
     /** A resource's load, naming the limit it breaks (A19): e3-ui's. */
     load: (fill: number, resource: ResourceRow) => string;
@@ -57,45 +57,45 @@ const lastDay = (to: Date) => dayText(new Date(to.getTime() - 1));
 const HOLD_UNIT = { minutes: "minute", hours: "hour", days: "day", weeks: "week", months: "month" } as const;
 const STEP_UNIT = { minutes: "min", hours: "h", days: "d", weeks: "wk", months: "mo" } as const;
 
-/** An arrival's code: its label, else its key. */
-export function codeOf(context: Context, arrival: string): string {
-    return context.arrivals.get(arrival)?.label ?? arrival;
+/** A request's code: its label, else its key. */
+export function codeOf(context: Context, request: string): string {
+    return context.requests.get(request)?.label ?? request;
 }
 
-/** A bin's code: its arrival's, or the board's `Reserved` for a reservation (A16). */
-export function binCode(context: Context, bin: Bin, nouns: Nouns): string {
-    return bin.arrival.type === "some" ? codeOf(context, bin.arrival.value) : nouns.reserved;
+/** A booking's code: its request's, or the board's `Reserved` for a reservation (A16). */
+export function bookingCode(context: Context, booking: Booking, nouns: Nouns): string {
+    return booking.request.type === "some" ? codeOf(context, booking.request.value) : nouns.reserved;
 }
 
 /** A resource's name. */
 const nameOf = (context: Context, key: string) => context.resources.get(key)?.label ?? key;
 
-/** Whether two bins are on the same resources, whatever each holds there: a link the draft changed is a change of these. */
-function sameResources(a: Bin["parts"], b: Bin["parts"]): boolean {
+/** Whether two bookings are on the same resources, whatever each holds there: a link the draft changed is a change of these. */
+function sameResources(a: Booking["allocations"], b: Booking["allocations"]): boolean {
     const x = [...a.keys()], y = [...b.keys()];
     return x.length === y.length && x.every((key, i) => key === y[i]);
 }
 
 /**
- * A bin's status (A56): what its draft changed — `Added`, `Moved`,
+ * A booking's status (A56): what its draft changed — `Added`, `Moved`,
  * `Allocated` (its resources), `Edited · unsaved` (anything else: its
  * quantity, its row's own fields), and with no resource `Not linked · unsaved`, as the
  * mock's — else `Not linked`, `Check` (a resource of it over max or held into
  * its next job) or `Committed`.
  *
- * @param bin - The bin as drafted
- * @param committed - The bin as the day holds it; `undefined` for a new one
- * @param sameBin - Whether two bins are the same
+ * @param booking - The booking as drafted
+ * @param committed - The booking as the day holds it; `undefined` for a new one
+ * @param sameBooking - Whether two bookings are the same
  * @param lines - The lines of the resources it is on
  * @param nouns - The board's words
  * @returns Its status
  */
-export function binStatus(bin: Bin, committed: Bin | undefined, sameBin: (a: Bin, b: Bin) => boolean, lines: readonly ResourceLine[], nouns: Nouns = DEFAULT_NOUNS): InspectorStatus {
-    const linked = bin.parts.size > 0;
-    if (committed === undefined || !sameBin(committed, bin)) {
+export function bookingStatus(booking: Booking, committed: Booking | undefined, sameBooking: (a: Booking, b: Booking) => boolean, lines: readonly ResourceLine[], nouns: Nouns = DEFAULT_NOUNS): InspectorStatus {
+    const linked = booking.allocations.size > 0;
+    if (committed === undefined || !sameBooking(committed, booking)) {
         const word = !linked ? "Not linked · unsaved" : committed === undefined ? "Added · unsaved"
-            : committed.lane !== bin.lane || compareDate(committed.at, bin.at) !== 0 ? "Moved · unsaved"
-                : !sameResources(committed.parts, bin.parts) ? `${nouns.groups.allocated} · unsaved` : "Edited · unsaved";
+            : committed.lane !== booking.lane || compareDate(committed.at, booking.at) !== 0 ? "Moved · unsaved"
+                : !sameResources(committed.allocations, booking.allocations) ? `${nouns.groups.allocated} · unsaved` : "Edited · unsaved";
         return { word, tone: "neutral", ring: true, pending: committed === undefined ? "new" : "pending" };
     }
     if (!linked) return { word: "Not linked", tone: "warning", ring: false, pending: undefined };
@@ -104,9 +104,9 @@ export function binStatus(bin: Bin, committed: Bin | undefined, sameBin: (a: Bin
 }
 
 /** A reservation's status (A61): `Reserved`, or what its draft did, `Added · unsaved`, `Moved · unsaved`. */
-export function reservationStatus(bin: Bin, committed: Bin | undefined, sameBin: (a: Bin, b: Bin) => boolean, nouns: Nouns = DEFAULT_NOUNS): InspectorStatus {
+export function reservationStatus(booking: Booking, committed: Booking | undefined, sameBooking: (a: Booking, b: Booking) => boolean, nouns: Nouns = DEFAULT_NOUNS): InspectorStatus {
     if (committed === undefined) return { word: "Added · unsaved", tone: "neutral", ring: true, pending: "new" };
-    if (!sameBin(committed, bin)) return { word: "Moved · unsaved", tone: "neutral", ring: true, pending: "pending" };
+    if (!sameBooking(committed, booking)) return { word: "Moved · unsaved", tone: "neutral", ring: true, pending: "pending" };
     return { word: nouns.reserved, tone: "info", ring: false, pending: undefined };
 }
 
@@ -121,21 +121,21 @@ export function resourceStatus(load: Load, line: ResourceLine): InspectorStatus 
 /** One issue's banner (A56, A62): the shared banner's status, its word and its sentence. */
 export interface InspectorBanner { status: "neutral" | "warning" | "error"; title: string; text: string }
 
-/** A resource as a bin's or its own inspector reads it: its row, its load and its line. */
+/** A resource as a booking's or its own inspector reads it: its row, its load and its line. */
 export interface ResourceAt { row: ResourceRow; load: Load; line: ResourceLine }
 
 /**
  * The banners of what is inspected (A56, A62): a banner per counted issue —
- * warning or danger — about the bin (`Not linked`, `Partly allocated`, the
+ * warning or danger — about the booking (`Not linked`, `Partly allocated`, the
  * app's), then about each resource it is on, or the resource inspected (`Over
  * max`, `Under min`, `Overlaps the next job`, the app's); the built-in ones in
  * the mock's sentences, the app's its title's kind and its detail.
  *
- * @param args - The issues, the bin if one is inspected, its resources, the plan day and the words
+ * @param args - The issues, the booking if one is inspected, its resources, the plan day and the words
  * @returns The banners, in order
  */
-export function bannersOf(args: { issues: readonly Issue[]; bin?: { id: string; code: string } | undefined; resources: readonly ResourceAt[]; day: Date; words: InspectorWords }): InspectorBanner[] {
-    const { bin, resources, day, words } = args;
+export function bannersOf(args: { issues: readonly Issue[]; booking?: { id: string; code: string } | undefined; resources: readonly ResourceAt[]; day: Date; words: InspectorWords }): InspectorBanner[] {
+    const { booking, resources, day, words } = args;
     const { nouns } = words;
     const issues = countedIssues(args.issues);
     const status = (issue: Issue) => issue.tone.type === "danger" ? "error" as const : "warning" as const;
@@ -143,12 +143,12 @@ export function bannersOf(args: { issues: readonly Issue[]; bin?: { id: string; 
     const out: InspectorBanner[] = [];
     // Any other: its kind's name and its detail.
     const plain = (issue: Issue) => out.push({ status: status(issue), title: kindLabel(issue), text: issue.detail });
-    if (bin !== undefined) {
-        const about = issues.filter(i => i.bin.type === "some" && i.bin.value === bin.id);
+    if (booking !== undefined) {
+        const about = issues.filter(i => i.booking.type === "some" && i.booking.value === booking.id);
         for (const issue of about) {
             taken.add(issue);
             if (issue.kind.type === "unlinked") {
-                out.push({ status: status(issue), title: "Not linked", text: `${bin.code} has no ${one(nouns.resource)}. Link it to a gap that fits, or it stays unplaced.` });
+                out.push({ status: status(issue), title: "Not linked", text: `${booking.code} has no ${one(nouns.resource)}. Link it to a gap that fits, or it stays unplaced.` });
             } else plain(issue);
         }
     }
@@ -163,7 +163,7 @@ export function bannersOf(args: { issues: readonly Issue[]; bin?: { id: string; 
                         text: `${row.label} holds ${words.quantity(fill)} against a ${words.quantity(row.max)} max · ${words.quantity(fill - row.max)} over.` });
                 } else if (kind === "under") {
                     out.push({ status: status(issue), title: "Under min",
-                        text: `${row.label} holds ${words.quantity(fill)} against a ${words.quantity(row.min)} minimum · ${words.quantity(row.min - fill)} short. Another ${one(nouns.arrival)} can top it up; Save still works.` });
+                        text: `${row.label} holds ${words.quantity(fill)} against a ${words.quantity(row.min)} minimum · ${words.quantity(row.min - fill)} short. Another ${one(nouns.request)} can top it up; Save still works.` });
                 } else if (hold !== undefined && line.next.type === "some") {
                     const next = line.next.value;
                     const days = (hold.to.getTime() - day.getTime()) / DAY_MS, into = (hold.to.getTime() - next.start.getTime()) / DAY_MS;
@@ -226,35 +226,35 @@ export function groupLine(row: ResourceRow, words: InspectorWords): string {
     return [row.group.type === "some" ? row.group.value : "", `min ${words.quantity(row.min)}`, `max ${words.quantity(row.max)}`].filter(p => p !== "").join(" · ");
 }
 
-/** A resource's batch line (A58): `Batched · 3 bins · 31 m³`, or `One bin fills it.` */
+/** A resource's batch line (A58): `Batched · 3 bookings · 31 m³`, or `One booking fills it.` */
 export function batchLine(load: Load, words: InspectorWords): string {
-    const bins = Number(load.bins);
-    return bins > 1 ? `Batched · ${counted(bins, words.nouns.bin)} · ${words.quantity(Math.round(load.fill))}` : `One ${one(words.nouns.bin)} fills it.`;
+    const bookings = Number(load.bookings);
+    return bookings > 1 ? `Batched · ${counted(bookings, words.nouns.booking)} · ${words.quantity(Math.round(load.fill))}` : `One ${one(words.nouns.booking)} fills it.`;
 }
 
-/** A bin on a resource today (A58, A62): its time, lane, code and what it puts there, and its tooltip. */
+/** A booking on a resource today (A58, A62): its time, lane, code and what it puts there, and its tooltip. */
 export interface Mate { id: string; time: string; lane: string; code: string; quantity: string; tip: string }
 
 /**
- * A resource's bins today, by time (A58, A62): each its part there, a
- * reservation's `reserved`; its tooltip `Bin 3113 · …` (`Bin new` for a new one).
+ * A resource's bookings today, by time (A58, A62): each its allocation there, a
+ * reservation's `reserved`; its tooltip `Booking 3113 · …` (`Booking new` for a new one).
  *
  * @param plan - The day as drafted
  * @param held - The day as the record holds it
  * @param resource - The resource
- * @param context - Every arrival and resource
+ * @param context - Every request and resource
  * @param words - The words
- * @returns Its bins
+ * @returns Its bookings
  */
 export function matesOf(plan: Day, held: Day | undefined, resource: string, context: Context, words: InspectorWords): Mate[] {
-    return [...plan.bins].filter(([, bin]) => bin.parts.has(resource))
+    return [...plan.bookings].filter(([, booking]) => booking.allocations.has(resource))
         .sort(([x, a], [y, b]) => compareDate(a.at, b.at) || compareString(x, y))
-        .map(([id, bin]) => {
-            const meta = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value)?.meta : undefined;
+        .map(([id, booking]) => {
+            const meta = booking.request.type === "some" ? context.requests.get(booking.request.value)?.meta : undefined;
             return {
-                id, time: timeText(bin.at), lane: words.lane(bin.lane), code: binCode(context, bin, words.nouns),
-                quantity: bin.arrival.type === "none" ? lower(words.nouns.reserved) : words.quantity(bin.parts.get(resource)!),
-                tip: `${words.nouns.bin.one} ${held?.bins.has(id) === true ? words.key(id) : "new"}${meta?.type === "some" ? ` · ${meta.value}` : ""}`,
+                id, time: timeText(booking.at), lane: words.lane(booking.lane), code: bookingCode(context, booking, words.nouns),
+                quantity: booking.request.type === "none" ? lower(words.nouns.reserved) : words.quantity(booking.allocations.get(resource)!),
+                tip: `${words.nouns.booking.one} ${held?.bookings.has(id) === true ? words.key(id) : "new"}${meta?.type === "some" ? ` · ${meta.value}` : ""}`,
             };
         });
 }
@@ -263,19 +263,19 @@ export function matesOf(plan: Day, held: Day | undefined, resource: string, cont
  * A draft's `was` line (A59, A61): `was K-108 · B-2 10:35`, `was not linked ·
  * B-2 10:35`, or `new booking · not in the plan yet`.
  *
- * @param committed - The bin as the day holds it; `undefined` for a new one
+ * @param committed - The booking as the day holds it; `undefined` for a new one
  * @param context - Every resource
  * @param words - The words
  * @returns The line
  */
-export function wasLine(committed: Bin | undefined, context: Context, words: InspectorWords): string {
+export function wasLine(committed: Booking | undefined, context: Context, words: InspectorWords): string {
     if (committed === undefined) return "new booking · not in the plan yet";
-    const first = partsOf(committed)[0];
+    const first = allocationsOf(committed)[0];
     return `was ${first === undefined ? "not linked" : nameOf(context, first.key)} · ${words.lane(committed.lane)} ${timeText(committed.at)}`;
 }
 
 /**
- * The Bin time stepper's help (A57): `B-1 bins at :15 · ± 1 h, 00–23 on Tue
+ * The Booking time stepper's help (A57): `B-1 bookings at :15 · ± 1 h, 00–23 on Tue
  * 11` — the lane's offset, its step, its first and last slot's hours and the
  * plan day.
  *
@@ -289,14 +289,14 @@ export function wasLine(committed: Bin | undefined, context: Context, words: Ins
 export function stepHelp(slots: readonly Slot[], lane: string, every: TimeStep, day: Date, words: InspectorWords): string {
     const first = slots[0]?.at, last = slots[slots.length - 1]?.at;
     if (first === undefined || last === undefined) return "";
-    return `${words.lane(lane)} ${other(words.nouns.bin)} at :${formatDatePattern("mm", first)} · ± ${words.number(every.value)} ${STEP_UNIT[every.type]}, `
+    return `${words.lane(lane)} ${other(words.nouns.booking)} at :${formatDatePattern("mm", first)} · ± ${words.number(every.value)} ${STEP_UNIT[every.type]}, `
         + `${formatDatePattern("HH", first)}–${formatDatePattern("HH", last)} on ${dayText(day)}`;
 }
 
-/** One booking a free slot or a reservation offers (A60, A61): an arrival to book, or a committed bin the drafts removed. */
+/** One booking a free slot or a reservation offers (A60, A61): a request to book, or a committed booking the drafts removed. */
 export interface BookOption {
     key: string;
-    grip: Extract<LibraryGrip, { kind: "arrival" | "removed" }>;
+    grip: Extract<LibraryGrip, { kind: "request" | "removed" }>;
     code: string;
     quantity: string;
     /** Its line: its meta, and `overdue` (in warn) or `removed from plan`. */
@@ -306,34 +306,34 @@ export interface BookOption {
 
 /**
  * What a free slot or a reservation can book (A60, A61), as the Library lists
- * them (A51): the arrivals still to book, overdue first, then the committed
- * bins the drafts removed — of the arrivals the narrowing shows (A99).
+ * them (A51): the requests still to book, overdue first, then the committed
+ * bookings the drafts removed — of the requests the narrowing shows (A99).
  *
- * @param args - The day as drafted and as the record holds it, every arrival, the plan day, the arrivals shown and the words
+ * @param args - The day as drafted and as the record holds it, every request, the plan day, the requests shown and the words
  * @returns The bookings, in order
  */
 export function bookOptions(args: { plan: Day; held: Day | undefined; context: Context; day: Date; shown: option<ReadonlySet<string>>; words: InspectorWords }): BookOption[] {
     const { plan, held, context, day, shown, words } = args;
     const shows = (key: string) => shown.type === "none" || shown.value.has(key);
     const booked = new Set<string>();
-    for (const [, bin] of plan.bins) if (bin.arrival.type === "some") booked.add(bin.arrival.value);
-    const removed = [...(held?.bins ?? [])].filter(([id, bin]) => bin.arrival.type === "some" && !plan.bins.has(id));
-    const removedArrivals = new Set(removed.map(([, bin]) => bin.arrival.type === "some" ? bin.arrival.value : ""));
-    const overdue = (key: string) => { const due = context.arrivals.get(key)?.due; return due?.type === "some" && compareDate(due.value, day) < 0; };
-    const toBook = [...context.arrivals.keys()].filter(key => !booked.has(key) && !removedArrivals.has(key) && shows(key));
+    for (const [, booking] of plan.bookings) if (booking.request.type === "some") booked.add(booking.request.value);
+    const removed = [...(held?.bookings ?? [])].filter(([id, booking]) => booking.request.type === "some" && !plan.bookings.has(id));
+    const removedRequests = new Set(removed.map(([, booking]) => booking.request.type === "some" ? booking.request.value : ""));
+    const overdue = (key: string) => { const due = context.requests.get(key)?.due; return due?.type === "some" && compareDate(due.value, day) < 0; };
+    const toBook = [...context.requests.keys()].filter(key => !booked.has(key) && !removedRequests.has(key) && shows(key));
     const out: BookOption[] = [];
     for (const late of [true, false]) {
         for (const key of toBook.filter(k => overdue(k) === late)) {
-            const arrival = context.arrivals.get(key)!;
-            out.push({ key: `arrival:${key}`, grip: { kind: "arrival", arrival: key }, code: arrival.label, quantity: words.quantity(arrival.quantity),
-                line: [arrival.meta.type === "some" ? arrival.meta.value : "", late ? lower(words.nouns.groups.overdue) : ""].filter(p => p !== "").join(" · "), warn: late });
+            const request = context.requests.get(key)!;
+            out.push({ key: `request:${key}`, grip: { kind: "request", request: key }, code: request.label, quantity: words.quantity(request.quantity),
+                line: [request.meta.type === "some" ? request.meta.value : "", late ? lower(words.nouns.groups.overdue) : ""].filter(p => p !== "").join(" · "), warn: late });
         }
     }
-    for (const [id, bin] of removed) {
-        const key = bin.arrival.type === "some" ? bin.arrival.value : "";
+    for (const [id, booking] of removed) {
+        const key = booking.request.type === "some" ? booking.request.value : "";
         if (!shows(key)) continue;
-        const meta = context.arrivals.get(key)?.meta;
-        out.push({ key: `removed:${id}`, grip: { kind: "removed", bin: id }, code: codeOf(context, key), quantity: words.quantity(bin.quantity),
+        const meta = context.requests.get(key)?.meta;
+        out.push({ key: `removed:${id}`, grip: { kind: "removed", booking: id }, code: codeOf(context, key), quantity: words.quantity(booking.quantity),
             line: [meta?.type === "some" ? meta.value : "", lower(words.nouns.groups.removed)].filter(p => p !== "").join(" · "), warn: false });
     }
     return out;
@@ -369,7 +369,7 @@ export function rankedFits(answer: FitResult | undefined, keys: readonly string[
     });
 }
 
-/** The three best other fits of a bin's question, its current resource excepted (A59); `undefined` while the answer is on its way. */
+/** The three best other fits of a booking's question, its current resource excepted (A59); `undefined` while the answer is on its way. */
 export function alternativesOf(answer: FitResult | undefined, current: string | undefined, context: Context): RankedFit[] | undefined {
     return answer === undefined ? undefined : rankedFits(answer, rankOf(answer, current), context);
 }
@@ -393,7 +393,7 @@ export function reserveOptions(answer: FitResult | undefined, loads: SortedMap<s
     words: InspectorWords): ReserveOption[] | undefined {
     if (answer === undefined) return undefined;
     const fits = [...answer.resources].flatMap(([key, fit]) => fit.type === "fits" && context.resources.has(key) && (shown.type === "none" || shown.value.has(key))
-        ? [{ key, fit: fit.value, loading: Number(loads.get(key)?.bins ?? 0n) > 0 }] : []);
+        ? [{ key, fit: fit.value, loading: Number(loads.get(key)?.bookings ?? 0n) > 0 }] : []);
     fits.sort((x, y) => Number(x.loading) - Number(y.loading) || compareFloat(y.fit.score, x.fit.score) || compareString(x.key, y.key));
     return fits.slice(0, 5).map(({ key, fit, loading }) => {
         const row = context.resources.get(key)!;
@@ -405,7 +405,7 @@ export function reserveOptions(answer: FitResult | undefined, loads: SortedMap<s
 export interface SummaryStat { key: string; label: string; value: string; sub: string; tone: "warning" | "brand" | undefined }
 
 /**
- * The summary's four counts (A63): Bins (`26`, `556 m³ · 0 reserved`), Loading
+ * The summary's four counts (A63): Bookings (`26`, `556 m³ · 0 reserved`), Loading
  * (`21 of 33`, `10 free · 2 busy`), Issues (`3`, `2 overlaps · 1 over max`, or
  * `none`), the refusals holding Save among them (#1525), and Changes (`0`,
  * `all saved`, or `N`, `unsaved · Save is in the toolbar`).
@@ -413,18 +413,18 @@ export interface SummaryStat { key: string; label: string; value: string; sub: s
  * @param args - The day as drafted and as the record holds it, every load, every issue, how many refusals hold Save, and the words
  * @returns The counts, in order
  */
-export function summaryStats(args: { plan: Day; held: Day | undefined; sameBin: (a: Bin, b: Bin) => boolean; loads: SortedMap<string, Load>; issues: readonly Issue[]; refused?: number; words: InspectorWords }): SummaryStat[] {
-    const { plan, held, sameBin, loads, issues, refused = 0, words } = args;
-    const bins = [...plan.bins.values()];
-    const booked = bins.filter(bin => bin.arrival.type === "some");
+export function summaryStats(args: { plan: Day; held: Day | undefined; sameBooking: (a: Booking, b: Booking) => boolean; loads: SortedMap<string, Load>; issues: readonly Issue[]; refused?: number; words: InspectorWords }): SummaryStat[] {
+    const { plan, held, sameBooking, loads, issues, refused = 0, words } = args;
+    const bookings = [...plan.bookings.values()];
+    const booked = bookings.filter(booking => booking.request.type === "some");
     const states = [...loads.values()].map(load => load.state.type);
     const count = (state: Load["state"]["type"]) => states.filter(s => s === state).length;
     const issueCount = countedIssues(issues).length + refused;
     let drafts = 0;
-    for (const [id, bin] of plan.bins) { const was = held?.bins.get(id); if (was === undefined || !sameBin(was, bin)) drafts++; }
-    for (const [id] of held?.bins ?? []) if (!plan.bins.has(id)) drafts++;
+    for (const [id, booking] of plan.bookings) { const was = held?.bookings.get(id); if (was === undefined || !sameBooking(was, booking)) drafts++; }
+    for (const [id] of held?.bookings ?? []) if (!plan.bookings.has(id)) drafts++;
     return [
-        { key: "bins", label: words.nouns.bin.other, value: `${booked.length}`, sub: `${words.quantity(Math.round(booked.reduce((n, bin) => n + bin.quantity, 0)))} · ${bins.length - booked.length} ${lower(words.nouns.reserved)}`, tone: undefined },
+        { key: "bookings", label: words.nouns.booking.other, value: `${booked.length}`, sub: `${words.quantity(Math.round(booked.reduce((n, booking) => n + booking.quantity, 0)))} · ${bookings.length - booked.length} ${lower(words.nouns.reserved)}`, tone: undefined },
         { key: "loading", label: "Loading", value: `${count("loading")} of ${states.length}`, sub: `${count("free")} free · ${count("busy")} busy`, tone: undefined },
         { key: "issues", label: "Issues", value: `${issueCount}`, sub: issueCount > 0 ? issueParts(issues, refused).join(" · ") : "none", tone: issueCount > 0 ? "warning" : undefined },
         { key: "changes", label: "Changes", value: `${drafts}`, sub: drafts > 0 ? "unsaved · Save is in the toolbar" : "all saved", tone: drafts > 0 ? "brand" : undefined },
@@ -453,8 +453,8 @@ export function narrowingNote(sources: readonly { shown: number; total: number; 
 /** The summary's three hints (A89). */
 export function summaryHints(nouns: Nouns): string[] {
     return [
-        `Select ${a(nouns.bin)} or ${a(nouns.resource)} to inspect it.`,
-        `Use the Library to book ${other(nouns.arrival)} and reserve ${other(nouns.resource)}.`,
+        `Select ${a(nouns.booking)} or ${a(nouns.resource)} to inspect it.`,
+        `Use the Library to book ${other(nouns.request)} and reserve ${other(nouns.resource)}.`,
         "Changes wait for Save. Undo and Redo are in the toolbar.",
     ];
 }
@@ -502,10 +502,10 @@ export function issueGroups(issues: readonly Issue[]): IssueGroup[] {
 }
 
 /** An issue's fix's words (A64): `Choose a resource`, `Find a fit`, `Move LD-2205…`. */
-export function fixLabel(issue: Issue, codeOfBin: (bin: string) => string, nouns: Nouns): string | undefined {
+export function fixLabel(issue: Issue, codeOfBooking: (booking: string) => string, nouns: Nouns): string | undefined {
     if (issue.fix.type === "none") return undefined;
     const fix = issue.fix.value;
-    return fix.type === "choose" ? `Choose ${a(nouns.resource)}` : fix.type === "find" ? "Find a fit" : `Move ${codeOfBin(fix.value)}…`;
+    return fix.type === "choose" ? `Choose ${a(nouns.resource)}` : fix.type === "find" ? "Find a fit" : `Move ${codeOfBooking(fix.value)}…`;
 }
 
 /** The drop list's head (A34): what is dragged or picked, and what a drop does. */
@@ -514,14 +514,14 @@ export interface DropHead {
     title: string;
     meta: string;
     hint: string;
-    /** Whether it lists the fits: an arrival's, a removed bin's, a connector's or a link's drag, or a pick. */
+    /** Whether it lists the fits: a request's, a removed booking's, a connector's or a link's drag, or a pick. */
     fits: boolean;
 }
 
 /**
  * The drop list's head (A34, A86): for a resource card, `Resource · K-203 ·
- * Hall B · …`; for a card body, `Move bin · LD-2210 · 32 m³ · between lanes and
- * hours · its resource stays K-108`; for an arrival, a removed bin, a connector
+ * Hall B · …`; for a card body, `Move booking · LD-2210 · 32 m³ · between lanes and
+ * hours · its resource stays K-108`; for a request, a removed booking, a connector
  * or a link, `Gaps that fit · LD-2231 · 21 m³ · 8-day hold from Tue 11 · ` and
  * the answer's `basis` — and the layout's hint, a pick's naming the day's
  * first free slot.
@@ -535,43 +535,43 @@ export function dropHeadOf(args: {
     firstFree: { lane: string; at: Date } | undefined; words: InspectorWords;
 }): DropHead {
     const { subject, dragging, layout, day, plan, held, context, words } = args;
-    const { lane, arrival, resource, bin: binNoun } = words.nouns;
+    const { lane, request, resource, booking: bookingNoun } = words.nouns;
     const table = layout === "table";
     if (subject.kind === "resource") {
         const row = context.resources.get(subject.resource);
         const load = args.loads.get(subject.resource), line = args.lines.get(subject.resource);
-        const today = row === undefined || load === undefined ? "" : Number(load.bins) > 0 ? `${words.load(load.fill, row)} today`
+        const today = row === undefined || load === undefined ? "" : Number(load.bookings) > 0 ? `${words.load(load.fill, row)} today`
             : load.state.type === "busy" ? line?.text ?? "" : "free today";
         const where = row === undefined ? "" : row.group.type === "some" ? row.group.value : row.meta.type === "some" ? row.meta.value : "";
         return {
             eyebrow: resource.one, title: nameOf(context, subject.resource), meta: [where, today].filter(p => p !== "").join(" · "), fits: false,
-            hint: table ? `Drop on a row’s ${one(resource)} cell. ${a(binNoun).charAt(0).toUpperCase()}${a(binNoun).slice(1)} is linked to it; an empty slot is ${lower(words.nouns.reserved)} on it.`
-                : `Drop on ${a(binNoun)} to link it, or on an empty ${one(lane)} hour to reserve that slot.`,
+            hint: table ? `Drop on a row’s ${one(resource)} cell. ${a(bookingNoun).charAt(0).toUpperCase()}${a(bookingNoun).slice(1)} is linked to it; an empty slot is ${lower(words.nouns.reserved)} on it.`
+                : `Drop on ${a(bookingNoun)} to link it, or on an empty ${one(lane)} hour to reserve that slot.`,
         };
     }
     if (subject.kind === "body") {
-        const bin = plan.bins.get(subject.bin);
-        const code = bin === undefined ? subject.bin : binCode(context, bin, words.nouns);
-        const current = bin === undefined ? undefined : partsOf(bin)[0]?.key;
+        const booking = plan.bookings.get(subject.booking);
+        const code = booking === undefined ? subject.booking : bookingCode(context, booking, words.nouns);
+        const current = booking === undefined ? undefined : allocationsOf(booking)[0]?.key;
         return {
-            eyebrow: `Move ${one(binNoun)}`, title: bin === undefined || bin.arrival.type === "none" ? code : `${code} · ${words.quantity(bin.quantity)}`, fits: false,
+            eyebrow: `Move ${one(bookingNoun)}`, title: booking === undefined || booking.request.type === "none" ? code : `${code} · ${words.quantity(booking.quantity)}`, fits: false,
             meta: `${table ? "To a free row" : `Between ${other(lane)} and hours`} · its ${one(resource)} stays ${current === undefined ? "none" : nameOf(context, current)}`,
-            hint: table ? `Drop on a free row’s ${one(arrival)} cell. To change its ${one(resource)}, use the chevron on its row.`
+            hint: table ? `Drop on a free row’s ${one(request)} cell. To change its ${one(resource)}, use the chevron on its row.`
                 : `Drop on ${a(lane)} hour. To change its ${one(resource)}, drag its connector instead.`,
         };
     }
-    // An arrival, a removed bin, a connector or a link: its fits.
-    const bin = subject.kind === "arrival" ? undefined : subject.kind === "removed" ? held?.bins.get(subject.bin) : plan.bins.get(subject.bin);
-    const code = subject.kind === "arrival" ? codeOf(context, subject.arrival) : bin === undefined ? subject.bin : binCode(context, bin, words.nouns);
-    const reserved = bin !== undefined && bin.arrival.type === "none";
-    const hold: TimeStep | undefined = subject.kind === "arrival" ? context.arrivals.get(subject.arrival)?.hold : reserved ? undefined : bin?.hold;
+    // A request, a removed booking, a connector or a link: its fits.
+    const booking = subject.kind === "request" ? undefined : subject.kind === "removed" ? held?.bookings.get(subject.booking) : plan.bookings.get(subject.booking);
+    const code = subject.kind === "request" ? codeOf(context, subject.request) : booking === undefined ? subject.booking : bookingCode(context, booking, words.nouns);
+    const reserved = booking !== undefined && booking.request.type === "none";
+    const hold: TimeStep | undefined = subject.kind === "request" ? context.requests.get(subject.request)?.hold : reserved ? undefined : booking?.hold;
     const from = hold === undefined ? "" : `${words.number(hold.value)}-${HOLD_UNIT[hold.type]} ${lower(words.nouns.hold)} from ${dayText(day)}`;
     const landing = args.firstFree === undefined ? "no free slot" : `${words.lane(args.firstFree.lane)} ${timeText(args.firstFree.at)}`;
     const linking = subject.kind === "port" || subject.kind === "link";
     const hint = !dragging
-        ? `Book puts it in the day’s first free ${one(lane)} slot (${landing}). ${table ? `Or click a highlighted ${one(arrival)} cell, or drag it onto a free row.`
+        ? `Book puts it in the day’s first free ${one(lane)} slot (${landing}). ${table ? `Or click a highlighted ${one(request)} cell, or drag it onto a free row.`
             : `Or click a free ${one(lane)} hour or a ranked ${one(resource)}, or drag it there.`} Esc clears.`
-        : table ? `Drop on a free row’s ${one(arrival)} cell, or on ${a(resource)} here to book its next free ${one(binNoun)}.`
+        : table ? `Drop on a free row’s ${one(request)} cell, or on ${a(resource)} here to book its next free ${one(bookingNoun)}.`
             : linking ? `Drop on ${a(resource)} row, or on ${a(resource)} here.` : `Drop on ${a(resource)} row or ${a(lane)} hour, or on ${a(resource)} here.`;
     return {
         eyebrow: "Gaps that fit", title: reserved || args.quantity === undefined ? code : `${code} · ${words.quantity(args.quantity)}`, fits: true, hint,

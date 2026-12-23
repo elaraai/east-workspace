@@ -7,11 +7,11 @@
  * `Split…` (`Allocation Spec.md` A71, #1332, #1362): an anchored popover over
  * the shared one, which the Inspector's Assigned to and the narrow cards (A78)
  * each open from a trigger of their own. It holds the quantity — with some of
- * the bin unallocated, what it places, that by default and at most; with all
- * of it on its resources, what it takes off a part, half of it by default; one
+ * the booking unallocated, what it places, that by default and at most; with all
+ * of it on its resources, what it takes off an allocation, half of it by default; one
  * typed past what it takes refused, the field saying the bound —
  * and the resource it goes to, through the shared Chooser, every section of it
- * the fit's answer for that quantity (A73), the bin's own resources left out.
+ * the fit's answer for that quantity (A73), the booking's own resources left out.
  * A choice is the board's `split`: one step that Undo takes back.
  *
  * @packageDocumentation
@@ -26,18 +26,18 @@ import { Chooser } from "@elaraai/east-ui-components/internal";
 import { splitOf, type AllocationCommands } from "./actions.js";
 import { resourceChoices } from "./choices.js";
 import { fitFailure, type AllocationFit } from "./fit.js";
-import { binCode, type InspectorWords } from "./inspector-model.js";
-import { compareFloat, type Bin, type Context, type Day } from "./model.js";
+import { bookingCode, type InspectorWords } from "./inspector-model.js";
+import { compareFloat, type Booking, type Context, type Day } from "./model.js";
 import { a } from "./nouns.js";
 
 /** What `Split…` takes: a quantity. */
 const SPLIT_FIELDS = StructType({ quantity: FloatType });
 
-/** `Split…`'s props: the bin, what the board knows and can do, and its trigger. */
+/** `Split…`'s props: the booking, what the board knows and can do, and its trigger. */
 export interface SplitProps {
     id: string;
-    bin: Bin;
-    /** The part it takes off when nothing is left: a resource card's own; the bin's largest when omitted. */
+    booking: Booking;
+    /** The allocation it takes off when nothing is left: a resource card's own; the booking's largest when omitted. */
     from?: string | undefined;
     context: Context;
     /** The day as drafted: a draft asks the fit again. */
@@ -55,13 +55,13 @@ export interface SplitProps {
  * `Split…` (see the module docs).
  *
  * @param props - See {@link SplitProps}
- * @returns The popover on its trigger, or nothing for a bin there is nothing to split of
+ * @returns The popover on its trigger, or nothing for a booking there is nothing to split of
  */
-export function SplitPopover({ id, bin, from, context, plan, commands, fit, words, shown, trigger }: SplitProps) {
+export function SplitPopover({ id, booking, from, context, plan, commands, fit, words, shown, trigger }: SplitProps) {
     const recipe = useSlotRecipe({ key: "allocationInspector" });
     const styles = useMemo(() => recipe({}) as unknown as Record<string, Record<string, unknown>>, [recipe]);
     const nouns = words.nouns;
-    const take = splitOf(bin, from);
+    const take = splitOf(booking, from);
     const [open, setOpen] = useState(false);
     const initial = take?.initial ?? 0;
     const [quantity, setQuantity] = useState(initial);
@@ -70,18 +70,18 @@ export function SplitPopover({ id, bin, from, context, plan, commands, fit, word
     const least = take?.least ?? 0, most = take?.most ?? 0;
     const placed = compareFloat(quantity, most) > 0 ? most : compareFloat(quantity, least) < 0 ? least : quantity;
     // The question is the quantity placed (A73), of the day as drafted.
-    const ask = useMemo(() => variant("place", { subject: variant("bin", id), quantity: placed }), [id, placed]);
+    const ask = useMemo(() => variant("place", { subject: variant("booking", id), quantity: placed }), [id, placed]);
     const { ask: asking } = fit;
     useEffect(() => { if (open) asking(ask); }, [open, ask, asking, plan]);
-    const except = useMemo(() => new Set(bin.parts.keys()), [bin.parts]);
-    const sections = open ? resourceChoices({ context, words, binRow: true, current: undefined, answer: fit.answer(ask), failure: fitFailure(fit, ask), shown, except }) : [];
+    const except = useMemo(() => new Set(booking.allocations.keys()), [booking.allocations]);
+    const sections = open ? resourceChoices({ context, words, bookingRow: true, current: undefined, answer: fit.answer(ask), failure: fitFailure(fit, ask), shown, except }) : [];
     const specs = useMemo(() => Fields.specs(SPLIT_FIELDS, {
         quantity: Fields.number({ label: nouns.quantity, min: least, max: most, step: 1, ...(context.unit === "" ? {} : { unit: context.unit }) }),
     }), [nouns.quantity, least, most, context.unit]);
     const shownValue = useMemo(() => ({ quantity: placed }), [placed]);
     const onChange = useCallback((path: readonly string[], next: unknown) => { if (path[0] === "quantity") setQuantity(next as number); }, []);
     if (take === undefined) return null;
-    const code = binCode(context, bin, nouns);
+    const code = bookingCode(context, booking, nouns);
     const label = take.from === undefined ? `Split ${code} · ${words.quantity(take.held)} unallocated`
         : `Split ${code} · ${words.quantity(take.held)} on ${context.resources.get(take.from)?.label ?? take.from}`;
     // It opens on the Chooser's search: the default is what a split most often takes.

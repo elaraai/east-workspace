@@ -5,8 +5,8 @@
 
 /**
  * The board's drags on the shared drag grammar (`Allocation Spec.md` §9.4,
- * §9.5, §10; A22–A40): what is dragged — a bin's body, its connector or one of
- * its links, or a Library card: an arrival, a bin the drafts removed, a
+ * §9.5, §10; A22–A40): what is dragged — a booking's body, its connector or one of
+ * its links, or a Library card: a request, a booking the drafts removed, a
  * resource (#1330) — and onto what — a lane hour, a card, a resource row, the
  * fits marker, a Table cell — each as a `CellCoord` of the board's one
  * surface, and the one verdict a drop gets: its caption, its refusal, and the
@@ -29,20 +29,20 @@ import {
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { linkedQuantity, type AllocationCommands } from "./actions.js";
 import { fitFailure, type AllocationFit } from "./fit.js";
-import { compareDate, compareFloat, dayKey, parseDay, partsOf, type Context, type Day, type Fit, type FitAsk, type FitResult, type Slot } from "./model.js";
+import { compareDate, compareFloat, dayKey, parseDay, allocationsOf, type Context, type Day, type Fit, type FitAsk, type FitResult, type Slot } from "./model.js";
 import { a, lower, one, type Nouns } from "./nouns.js";
 import { rowOfKey } from "./table-rows.js";
 
-/** What a drag of something on the board carries: a bin's body (A24), its connector, or one of its links. */
-export type BoardGrip = { kind: "body"; bin: string } | { kind: "port"; bin: string } | { kind: "link"; bin: string; resource: string };
-/** What a Library card carries (#1330): an arrival to book, a committed bin the drafts removed, or a resource. */
-export type LibraryGrip = { kind: "arrival"; arrival: string } | { kind: "removed"; bin: string } | { kind: "resource"; resource: string };
+/** What a drag of something on the board carries: a booking's body (A24), its connector, or one of its links. */
+export type BoardGrip = { kind: "body"; booking: string } | { kind: "port"; booking: string } | { kind: "link"; booking: string; resource: string };
+/** What a Library card carries (#1330): a request to book, a committed booking the drafts removed, or a resource. */
+export type LibraryGrip = { kind: "request"; request: string } | { kind: "removed"; booking: string } | { kind: "resource"; resource: string };
 /** What a drag carries. */
 export type Grip = BoardGrip | LibraryGrip;
 
 /**
  * Where a drag rests (A26): a lane hour (a card in it names the card; a Table
- * row's arrival cell is its slot's, `table`), a resource — its row, the fits
+ * row's request cell is its slot's, `table`), a resource — its row, the fits
  * marker over the rows (its #1's), or a fit in the inspector's drop list, each
  * dropping as the resource's row does, at `rowCoord` — or a Table row's
  * resource cell.
@@ -64,7 +64,7 @@ export interface DragRest { target: Target; allowed: boolean }
 /**
  * Where a drag rests, held outside React's state (A35): the drop targets set
  * it as the drag rests on them and clear it as it leaves them, and the parts
- * that mark or draw it — a row's bins and its run's label (A29), the links
+ * that mark or draw it — a row's bookings and its run's label (A29), the links
  * (A65) — subscribe; nothing else renders as the pointer moves.
  */
 export class DragRestStore {
@@ -103,10 +103,10 @@ export class DragRestStore {
 
 /** A grip on the board as the drag grammar's coordinate. */
 export function gripCoord(surface: string, grip: BoardGrip): Required<CellCoord> {
-    return { surface, row: grip.kind, slot: grip.kind === "link" ? grip.resource : "", event: grip.bin };
+    return { surface, row: grip.kind, slot: grip.kind === "link" ? grip.resource : "", event: grip.booking };
 }
 
-/** A lane hour's coordinate, or a card's in it; a Table row's arrival cell names its slot's (`table`). */
+/** A lane hour's coordinate, or a card's in it; a Table row's request cell names its slot's (`table`). */
 export function laneCoord(surface: string, lane: string, at: Date, card?: string, table = false): CellCoord {
     return { surface, row: `${table ? "table-lane" : "lane"}:${lane}`, slot: dayKey(at), ...(card === undefined ? {} : { event: card }) };
 }
@@ -122,21 +122,22 @@ export function rowCoord(surface: string, resource: string): CellCoord {
 }
 
 /** The Library's two lists, by the board's surface: the drag grammar's sources (#1330). */
-export interface AllocationLibraries { arrivals: string; resources: string }
+export interface AllocationLibraries { requests: string; resources: string }
 
 /**
  * The Library's ids for a board.
  *
  * @param surface - The board's drag surface
- * @returns Its Arrivals and its Resources lists' ids
+ * @returns Its Requests and its Resources lists' ids
  */
 export function libraryIds(surface: string): AllocationLibraries {
-    return { arrivals: `${surface}.library.arrivals`, resources: `${surface}.library.resources` };
+    // The Requests list keeps its id: what the viewer set on its toolbar is stored under it.
+    return { requests: `${surface}.library.arrivals`, resources: `${surface}.library.resources` };
 }
 
-/** An Arrivals card's key: an arrival's, or a removed bin's. */
-export function arrivalCardKey(grip: Extract<LibraryGrip, { kind: "arrival" | "removed" }>): string {
-    return grip.kind === "arrival" ? `arrival:${grip.arrival}` : `removed:${grip.bin}`;
+/** A Requests card's key: a request's, or a removed booking's. */
+export function requestCardKey(grip: Extract<LibraryGrip, { kind: "request" | "removed" }>): string {
+    return grip.kind === "request" ? `request:${grip.request}` : `removed:${grip.booking}`;
 }
 
 /**
@@ -148,18 +149,18 @@ export function arrivalCardKey(grip: Extract<LibraryGrip, { kind: "arrival" | "r
  */
 export function libraryGripOf(libraries: AllocationLibraries, ref: { library: string; key: string }): LibraryGrip | undefined {
     if (ref.library === libraries.resources) return { kind: "resource", resource: ref.key };
-    if (ref.library !== libraries.arrivals) return undefined;
-    if (ref.key.startsWith("arrival:")) return { kind: "arrival", arrival: ref.key.slice("arrival:".length) };
-    if (ref.key.startsWith("removed:")) return { kind: "removed", bin: ref.key.slice("removed:".length) };
+    if (ref.library !== libraries.requests) return undefined;
+    if (ref.key.startsWith("request:")) return { kind: "request", request: ref.key.slice("request:".length) };
+    if (ref.key.startsWith("removed:")) return { kind: "removed", booking: ref.key.slice("removed:".length) };
     return undefined;
 }
 
 /** The grip a drag grammar's reference on the board names. */
 export function gripOf(ref: { row: string; slot: string; event: option<string> }): BoardGrip | undefined {
     if (ref.event.type !== "some") return undefined;
-    const bin = ref.event.value;
-    if (ref.row === "body" || ref.row === "port") return { kind: ref.row, bin };
-    if (ref.row === "link") return { kind: "link", bin, resource: ref.slot };
+    const booking = ref.event.value;
+    if (ref.row === "body" || ref.row === "port") return { kind: ref.row, booking };
+    if (ref.row === "link") return { kind: "link", booking, resource: ref.slot };
     return undefined;
 }
 
@@ -177,10 +178,10 @@ export function targetOf(ref: { row: string; slot: string; event: option<string>
 /** A grip's identity, as a cache keys it. */
 export function gripKey(grip: Grip): string {
     switch (grip.kind) {
-        case "link": return `link|${grip.bin}|${grip.resource}`;
-        case "arrival": return `arrival|${grip.arrival}`;
+        case "link": return `link|${grip.booking}|${grip.resource}`;
+        case "request": return `request|${grip.request}`;
         case "resource": return `resource|${grip.resource}`;
-        default: return `${grip.kind}|${grip.bin}`;
+        default: return `${grip.kind}|${grip.booking}`;
     }
 }
 
@@ -212,38 +213,38 @@ export interface Verdict {
 /** A question the board asks the fit, of the drafts or of a day derived from them, and the quantity it places. */
 export interface Asked { ask: FitAsk; of: Day | undefined; quantity: number }
 
-/** The question a grip on the board asks of the fit (A23, A73): a link's part, a connector's remainder, a body's whole bin. */
+/** The question a grip on the board asks of the fit (A23, A73): a link's allocation, a connector's remainder, a body's whole booking. */
 export function placeAsk(plan: Day, grip: BoardGrip): { ask: FitAsk; quantity: number } | undefined {
-    const bin = plan.bins.get(grip.bin);
-    if (bin === undefined) return undefined;
-    const quantity = grip.kind === "body" ? bin.quantity : linkedQuantity(bin, grip.kind === "link" ? grip.resource : undefined)?.quantity;
+    const booking = plan.bookings.get(grip.booking);
+    if (booking === undefined) return undefined;
+    const quantity = grip.kind === "body" ? booking.quantity : linkedQuantity(booking, grip.kind === "link" ? grip.resource : undefined)?.quantity;
     if (quantity === undefined) return undefined;
-    return { ask: variant("place", { subject: variant("bin", grip.bin), quantity }), quantity };
+    return { ask: variant("place", { subject: variant("booking", grip.booking), quantity }), quantity };
 }
 
-/** The resource a grip's link leaves: a link's own, or a connector's largest part (A28: its current resource is never ranked). */
+/** The resource a grip's link leaves: a link's own, or a connector's largest allocation (A28: its current resource is never ranked). */
 export function currentOf(plan: Day, grip: Grip): string | undefined {
     if (grip.kind === "link") return grip.resource;
     if (grip.kind !== "body" && grip.kind !== "port") return undefined;
-    const bin = plan.bins.get(grip.bin);
-    return bin === undefined ? undefined : partsOf(bin)[0]?.key;
+    const booking = plan.bookings.get(grip.booking);
+    return booking === undefined ? undefined : allocationsOf(booking)[0]?.key;
 }
 
 /**
  * The link a grip's drag moves (A69): a link's own; a connector's when it
- * carries its bin's largest part, its bin having nothing left to link (A21); a
+ * carries its booking's largest allocation, its booking having nothing left to link (A21); a
  * body's or a Library card's, none.
  *
  * @param plan - The day as drafted
  * @param grip - What is dragged
- * @returns The bin's part it moves, or `undefined` for a drag that moves no link
+ * @returns The booking's allocation it moves, or `undefined` for a drag that moves no link
  */
-export function movedLinkOf(plan: Day, grip: Grip): { bin: string; resource: string } | undefined {
-    if (grip.kind === "link") return { bin: grip.bin, resource: grip.resource };
+export function movedLinkOf(plan: Day, grip: Grip): { booking: string; resource: string } | undefined {
+    if (grip.kind === "link") return { booking: grip.booking, resource: grip.resource };
     if (grip.kind !== "port") return undefined;
-    const bin = plan.bins.get(grip.bin);
-    const carried = bin === undefined ? undefined : linkedQuantity(bin, undefined);
-    return carried?.from === undefined ? undefined : { bin: grip.bin, resource: carried.from };
+    const booking = plan.bookings.get(grip.booking);
+    const carried = booking === undefined ? undefined : linkedQuantity(booking, undefined);
+    return carried?.from === undefined ? undefined : { booking: grip.booking, resource: carried.from };
 }
 
 /** The three best fits of an answer, best first, the current resource excepted (A28). */
@@ -258,7 +259,7 @@ export interface DropScene {
     /** The plan day. */
     day: Date;
     plan: Day;
-    /** The day as the record holds it: the bins a Removed from plan card books again. */
+    /** The day as the record holds it: the bookings a Removed from plan card books again. */
     held: Day | undefined;
     context: Context;
     slots: readonly Slot[];
@@ -266,8 +267,8 @@ export interface DropScene {
     commands: AllocationCommands;
     /** The day without a reservation: what a fill asks the fit of, as the mock asks it. */
     without: (reservation: string) => Day;
-    /** The day with a committed bin the drafts removed back on it, unlinked — and without a reservation it fills: what booking it again asks the fit of. */
-    restoring: (bin: string, reservation?: string) => Day | undefined;
+    /** The day with a committed booking the drafts removed back on it, unlinked — and without a reservation it fills: what booking it again asks the fit of. */
+    restoring: (booking: string, reservation?: string) => Day | undefined;
     /** The day's first free slot, by time then lane, of the lanes that show (A36). */
     firstFree: () => { lane: string; at: Date } | undefined;
     /** A booking with no free slot left (A36): the banner's words. */
@@ -281,14 +282,14 @@ export interface DropScene {
 /** A grip's question of the fit, of the drafts or of a day the board derives from them (`of`, a fill's or a restore's). */
 export function askOf(scene: Pick<DropScene, "plan" | "context" | "restoring">, grip: Grip, of?: Day): Asked | undefined {
     switch (grip.kind) {
-        case "arrival": {
-            const arrival = scene.context.arrivals.get(grip.arrival);
-            return arrival === undefined ? undefined : { ask: variant("place", { subject: variant("arrival", grip.arrival), quantity: arrival.quantity }), of, quantity: arrival.quantity };
+        case "request": {
+            const request = scene.context.requests.get(grip.request);
+            return request === undefined ? undefined : { ask: variant("place", { subject: variant("request", grip.request), quantity: request.quantity }), of, quantity: request.quantity };
         }
         case "removed": {
-            const day = of ?? scene.restoring(grip.bin);
-            const bin = day?.bins.get(grip.bin);
-            return bin === undefined ? undefined : { ask: variant("place", { subject: variant("bin", grip.bin), quantity: bin.quantity }), of: day, quantity: bin.quantity };
+            const day = of ?? scene.restoring(grip.booking);
+            const booking = day?.bookings.get(grip.booking);
+            return booking === undefined ? undefined : { ask: variant("place", { subject: variant("booking", grip.booking), quantity: booking.quantity }), of: day, quantity: booking.quantity };
         }
         case "resource": return { ask: variant("take", { resource: grip.resource }), of, quantity: 0 };
         default: {
@@ -298,23 +299,23 @@ export function askOf(scene: Pick<DropScene, "plan" | "context" | "restoring">, 
     }
 }
 
-/** An arrival's code. */
-function arrivalLabel(scene: Pick<DropScene, "context">, arrival: string): string {
-    return scene.context.arrivals.get(arrival)?.label ?? arrival;
+/** A request's code. */
+function requestLabel(scene: Pick<DropScene, "context">, request: string): string {
+    return scene.context.requests.get(request)?.label ?? request;
 }
 
-/** A bin's arrival's code: the drafts', or the record's for a bin the drafts removed. */
-function codeOfBin(scene: Pick<DropScene, "context" | "plan" | "held" | "nouns">, bin: string): string {
-    const arrival = (scene.plan.bins.get(bin) ?? scene.held?.bins.get(bin))?.arrival;
-    return arrival?.type === "some" ? arrivalLabel(scene, arrival.value) : `The ${one(scene.nouns.reservation)}`;
+/** A booking's request's code: the drafts', or the record's for a booking the drafts removed. */
+function codeOfBooking(scene: Pick<DropScene, "context" | "plan" | "held" | "nouns">, booking: string): string {
+    const request = (scene.plan.bookings.get(booking) ?? scene.held?.bookings.get(booking))?.request;
+    return request?.type === "some" ? requestLabel(scene, request.value) : `The ${one(scene.nouns.reservation)}`;
 }
 
 /** What a grip's caption and refusal call what it carries. */
 function codeOf(scene: Pick<DropScene, "context" | "plan" | "held" | "nouns">, grip: Grip): string {
     switch (grip.kind) {
-        case "arrival": return arrivalLabel(scene, grip.arrival);
+        case "request": return requestLabel(scene, grip.request);
         case "resource": return nameOf(scene, grip.resource);
-        default: return codeOfBin(scene, grip.bin);
+        default: return codeOfBooking(scene, grip.booking);
     }
 }
 
@@ -324,10 +325,10 @@ const nameOf = (scene: Pick<DropScene, "context">, resource: string) => scene.co
 /** A lane slot's words: `B-1 06:15`. */
 const slotText = (scene: Pick<DropScene, "laneLabel">, lane: string, at: Date) => `${scene.laneLabel(lane)} ${formatDatePattern("HH:mm", at)}`;
 
-/** Where a bin lands in a lane slot (A37): the slot's time, or a minute after the last bin already in it. */
-export function landing(slots: readonly Slot[], plan: Day, lane: string, at: Date, bin: string | undefined): Date {
+/** Where a booking lands in a lane slot (A37): the slot's time, or a minute after the last booking already in it. */
+export function landing(slots: readonly Slot[], plan: Day, lane: string, at: Date, booking: string | undefined): Date {
     const slot = slots.find(s => s.lane === lane && compareDate(s.at, at) === 0);
-    const others = (slot?.bins ?? []).filter(id => id !== bin).map(id => plan.bins.get(id)?.at).filter((when): when is Date => when !== undefined);
+    const others = (slot?.bookings ?? []).filter(id => id !== booking).map(id => plan.bookings.get(id)?.at).filter((when): when is Date => when !== undefined);
     if (others.length === 0) return at;
     const last = others.reduce((a, b) => compareDate(a, b) >= 0 ? a : b);
     return new Date(last.getTime() + 60_000);
@@ -338,7 +339,7 @@ const waiting: Verdict = { allowed: true, caption: "checking fits…", warn: fal
 const taken = (caption: string, run: () => boolean): Verdict => ({ allowed: true, caption, warn: false, refusal: undefined, pending: false, run });
 /** A drop no answer is coming for (F3, rule 10): refused, `fits unavailable`, in the fit's words. */
 const unavailable = (word: string, why: string): Verdict => ({ ...refused("fits unavailable", { word, text: `Fits couldn't be checked: ${why}.` }), unavailable: why });
-/** No drop here, and nothing to say: a resource's card over a resource row, or a Table arrival cell. */
+/** No drop here, and nothing to say: a resource's card over a resource row, or a Table request cell. */
 const nowhere: Verdict = { allowed: false, caption: "", warn: false, refusal: undefined, pending: false, run: undefined };
 
 /**
@@ -347,7 +348,7 @@ const nowhere: Verdict = { allowed: false, caption: "", warn: false, refusal: un
  * of (rule 10) — waiting while it is on its way, asked when `asking`.
  */
 function answered(scene: DropScene, asked: Asked | undefined, word: string, asking: boolean, verdict: (answer: FitResult) => Verdict): Verdict {
-    if (asked === undefined) return refused("not on the board", { word, text: `The ${one(scene.nouns.bin)} is no longer on the board.` });
+    if (asked === undefined) return refused("not on the board", { word, text: `The ${one(scene.nouns.booking)} is no longer on the board.` });
     if (scene.fit.error !== undefined) return unavailable(word, scene.fit.error);
     const answer = scene.fit.answer(asked.ask, asked.of);
     if (answer !== undefined) return verdict(answer);
@@ -376,32 +377,32 @@ function onResource(scene: DropScene, asked: Asked | undefined, code: string, re
 }
 
 /**
- * A Library arrival's or a removed bin's verdict (§10): booked into a lane hour,
- * after any bins in it (A37); into a reservation, which the fit checks on its
+ * A Library request's or a removed booking's verdict (§10): booked into a lane hour,
+ * after any bookings in it (A37); into a reservation, which the fit checks on its
  * resource (A38); onto a resource, at the day's first free slot (A36).
  */
-function bookVerdict(scene: DropScene, grip: Extract<LibraryGrip, { kind: "arrival" | "removed" }>, target: Exclude<Target, { kind: "cell" }>, ranks: readonly string[], asking: boolean): Verdict {
+function bookVerdict(scene: DropScene, grip: Extract<LibraryGrip, { kind: "request" | "removed" }>, target: Exclude<Target, { kind: "cell" }>, ranks: readonly string[], asking: boolean): Verdict {
     const code = codeOf(scene, grip);
-    const book = (lane: string, at: Date, resource: string | undefined) => grip.kind === "arrival"
-        ? scene.commands.book(grip.arrival, lane, at, resource) : scene.commands.restore(grip.bin, lane, at, resource);
+    const book = (lane: string, at: Date, resource: string | undefined) => grip.kind === "request"
+        ? scene.commands.book(grip.request, lane, at, resource) : scene.commands.restore(grip.booking, lane, at, resource);
     if (grip.kind === "removed") {
-        const lockedReason = scene.commands.binLocked(grip.bin);
+        const lockedReason = scene.commands.bookingLocked(grip.booking);
         if (lockedReason !== undefined) {
             return refused(lockedReason, { word: "Locked", text: lockedReason });
         }
     }
     if (target.kind === "lane") {
-        const card = target.card === undefined ? undefined : scene.plan.bins.get(target.card);
-        if (card !== undefined && card.arrival.type === "none") {
+        const card = target.card === undefined ? undefined : scene.plan.bookings.get(target.card);
+        if (card !== undefined && card.request.type === "none") {
             const reservation = target.card!;
-            const resLocked = scene.commands.binLocked(reservation);
+            const resLocked = scene.commands.bookingLocked(reservation);
             if (resLocked !== undefined) {
                 return refused(resLocked, { word: "Locked", text: resLocked });
             }
-            const into = () => grip.kind === "arrival" ? scene.commands.fillWith(reservation, grip.arrival) : scene.commands.restoreInto(grip.bin, reservation);
-            const resource = [...card.parts.keys()][0];
+            const into = () => grip.kind === "request" ? scene.commands.fillWith(reservation, grip.request) : scene.commands.restoreInto(grip.booking, reservation);
+            const resource = [...card.allocations.keys()][0];
             if (resource === undefined) return taken(`to ${slotText(scene, card.lane, card.at)}`, into);
-            const of = grip.kind === "arrival" ? scene.without(reservation) : scene.restoring(grip.bin, reservation);
+            const of = grip.kind === "request" ? scene.without(reservation) : scene.restoring(grip.booking, reservation);
             // The Table names the reserved row's slot, as its row reads (A33).
             const verb = target.table === true ? `to ${slotText(scene, card.lane, card.at)} on ` : `into the ${one(scene.nouns.reservation)} on `;
             return onResource(scene, askOf(scene, grip, of), code, resource, "Not booked", verb, into, [], "", asking);
@@ -416,30 +417,30 @@ function bookVerdict(scene: DropScene, grip: Extract<LibraryGrip, { kind: "arriv
 }
 
 /**
- * Books a Library arrival, or a committed bin the drafts removed, onto a
+ * Books a Library request, or a committed booking the drafts removed, onto a
  * resource at the day's first free slot of the lanes that show (A36): what a
- * drop on the resource runs, and a narrow card's `Book an arrival…` (A78).
+ * drop on the resource runs, and a narrow card's `Book a request…` (A78).
  * With no slot left, nothing is booked and the banner says so.
  *
  * @param scene - What the board knows
- * @param grip - The arrival, or the removed bin
+ * @param grip - The request, or the removed booking
  * @param resource - The resource
  * @returns Whether it was booked
  */
 export function bookOnto(scene: Pick<DropScene, "context" | "plan" | "held" | "day" | "commands" | "firstFree" | "notice" | "nouns">,
-    grip: Extract<LibraryGrip, { kind: "arrival" | "removed" }>, resource: string): boolean {
+    grip: Extract<LibraryGrip, { kind: "request" | "removed" }>, resource: string): boolean {
     const land = scene.firstFree();
     if (land !== undefined) {
-        return grip.kind === "arrival" ? scene.commands.book(grip.arrival, land.lane, land.at, resource) : scene.commands.restore(grip.bin, land.lane, land.at, resource);
+        return grip.kind === "request" ? scene.commands.book(grip.request, land.lane, land.at, resource) : scene.commands.restore(grip.booking, land.lane, land.at, resource);
     }
-    scene.notice({ word: "Not booked", text: `No free ${one(scene.nouns.bin)} is left on ${formatDatePattern("ddd D", scene.day)} for ${codeOf(scene, grip)}.` });
+    scene.notice({ word: "Not booked", text: `No free ${one(scene.nouns.booking)} is left on ${formatDatePattern("ddd D", scene.day)} for ${codeOf(scene, grip)}.` });
     return false;
 }
 
 /**
- * A Library resource's verdict (§10, A32, A33): a bin it links, a reservation
+ * A Library resource's verdict (§10, A32, A33): a booking it links, a reservation
  * it moves to it, a free lane hour or a free row it reserves — each as the
- * fit's take of it answers; a bin already on it, nothing.
+ * fit's take of it answers; a booking already on it, nothing.
  */
 function resourceVerdict(scene: DropScene, resource: string, target: Target, asking: boolean): Verdict {
     const name = nameOf(scene, resource);
@@ -451,15 +452,15 @@ function resourceVerdict(scene: DropScene, resource: string, target: Target, ask
             if (verdict.type === "refused") return refused(verdict.value.reason, { word, text: text(verdict.value.reason) }, verdict.value.reason);
             return { ...taken(caption, run), reason: verdict.value.why };
         });
-    const onBin = (id: string): Verdict => {
-        const bin = scene.plan.bins.get(id);
-        if (bin === undefined) return refused("not on the board", { word: "Not allocated", text: `The ${one(scene.nouns.bin)} is no longer on the board.` });
-        const binLock = scene.commands.binLocked(id);
-        if (binLock !== undefined) return refused(binLock, { word: "Locked", text: binLock });
-        if (bin.parts.has(resource)) return taken("already on it", () => false);
-        const reserved = bin.arrival.type === "none";
-        const code = codeOfBin(scene, id);
-        return judged(answer => answer.bins.get(id), "Not allocated", reason => `${reserved ? `The ${one(scene.nouns.reservation)}` : code} can’t go onto ${name}: ${reason}.`,
+    const onBooking = (id: string): Verdict => {
+        const booking = scene.plan.bookings.get(id);
+        if (booking === undefined) return refused("not on the board", { word: "Not allocated", text: `The ${one(scene.nouns.booking)} is no longer on the board.` });
+        const bookingLock = scene.commands.bookingLocked(id);
+        if (bookingLock !== undefined) return refused(bookingLock, { word: "Locked", text: bookingLock });
+        if (booking.allocations.has(resource)) return taken("already on it", () => false);
+        const reserved = booking.request.type === "none";
+        const code = codeOfBooking(scene, id);
+        return judged(answer => answer.bookings.get(id), "Not allocated", reason => `${reserved ? `The ${one(scene.nouns.reservation)}` : code} can’t go onto ${name}: ${reason}.`,
             reserved ? `move the ${one(scene.nouns.reservation)} here` : `link ${code}`, () => scene.commands.link(id, resource, undefined));
     };
     const onSlot = (lane: string, at: Date): Verdict => judged(answer => answer.reserve.type === "some" ? answer.reserve.value : undefined, `Not ${lower(scene.nouns.reserved)}`,
@@ -468,11 +469,11 @@ function resourceVerdict(scene: DropScene, resource: string, target: Target, ask
     if (target.kind === "cell") {
         const row = rowOfKey(target.row);
         if (row === undefined) return nowhere;
-        return "bin" in row ? onBin(row.bin) : onSlot(row.lane, row.at);
+        return "booking" in row ? onBooking(row.booking) : onSlot(row.lane, row.at);
     }
-    // A Table row's arrival cell takes no resource (A32).
+    // A Table row's request cell takes no resource (A32).
     if (target.table === true) return nowhere;
-    if (target.card !== undefined) return onBin(target.card);
+    if (target.card !== undefined) return onBooking(target.card);
     return onSlot(target.lane, landing(scene.slots, scene.plan, target.lane, target.at, undefined));
 }
 
@@ -489,46 +490,46 @@ function resourceVerdict(scene: DropScene, resource: string, target: Target, ask
 export function verdictOf(scene: DropScene, grip: Grip, target: Target, ranks: readonly string[], asking = true): Verdict {
     if (grip.kind === "resource") return resourceVerdict(scene, grip.resource, target, asking);
     const code = codeOf(scene, grip);
-    const { lane, arrival, resource: noun } = scene.nouns;
+    const { lane, request, resource: noun } = scene.nouns;
     // A Table row's resource cell takes a resource's drag only (A33).
-    if (target.kind === "cell") return refused(`drop on the ${one(arrival)} cell`, { word: "Not booked", text: `Drop ${code} on a row’s ${one(arrival)} cell to book it.` });
-    if (grip.kind === "arrival" || grip.kind === "removed") return bookVerdict(scene, grip, target, ranks, asking);
+    if (target.kind === "cell") return refused(`drop on the ${one(request)} cell`, { word: "Not booked", text: `Drop ${code} on a row’s ${one(request)} cell to book it.` });
+    if (grip.kind === "request" || grip.kind === "removed") return bookVerdict(scene, grip, target, ranks, asking);
     if (grip.kind === "body") {
-        const gripLock = scene.commands.binLocked(grip.bin);
+        const gripLock = scene.commands.bookingLocked(grip.booking);
         if (gripLock !== undefined) return refused(gripLock, { word: "Locked", text: gripLock });
         if (target.kind === "resource") {
             return refused(`${one(lane)} hours only · drag its connector to change the ${one(noun)}`,
                 { word: "Not moved", text: `${code} moves between ${one(lane)} hours only. To change its ${one(noun)}, drag its connector.` });
         }
-        const card = target.card === undefined ? undefined : scene.plan.bins.get(target.card);
-        // A reservation: the bin fills it, if the fit takes the bin on the reservation's resource (A38).
-        if (card !== undefined && target.card !== grip.bin && card.arrival.type === "none") {
-            const resource = [...card.parts.keys()][0];
+        const card = target.card === undefined ? undefined : scene.plan.bookings.get(target.card);
+        // A reservation: the booking fills it, if the fit takes the booking on the reservation's resource (A38).
+        if (card !== undefined && target.card !== grip.booking && card.request.type === "none") {
+            const resource = [...card.allocations.keys()][0];
             const reservation = target.card!;
-            const resLock = scene.commands.binLocked(reservation);
+            const resLock = scene.commands.bookingLocked(reservation);
             if (resLock !== undefined) return refused(resLock, { word: "Locked", text: resLock });
-            if (resource === undefined) return taken(`to ${slotText(scene, card.lane, card.at)}`, () => scene.commands.fill(grip.bin, reservation));
+            if (resource === undefined) return taken(`to ${slotText(scene, card.lane, card.at)}`, () => scene.commands.fill(grip.booking, reservation));
             // The Table names the reserved row's slot, as its row reads (A33).
             const verb = target.table === true ? `to ${slotText(scene, card.lane, card.at)} on ` : `into the ${one(scene.nouns.reservation)} on `;
             const of = scene.without(reservation);
-            return onResource(scene, askOf(scene, grip, of), code, resource, "Not moved", verb, () => scene.commands.fill(grip.bin, reservation), [], "", asking);
+            return onResource(scene, askOf(scene, grip, of), code, resource, "Not moved", verb, () => scene.commands.fill(grip.booking, reservation), [], "", asking);
         }
-        const bin = scene.plan.bins.get(grip.bin);
-        const at = landing(scene.slots, scene.plan, target.lane, target.at, grip.bin);
-        const home = bin !== undefined && bin.lane === target.lane && (scene.slots.find(s => s.lane === target.lane && compareDate(s.at, target.at) === 0)?.bins.includes(grip.bin) ?? false);
+        const booking = scene.plan.bookings.get(grip.booking);
+        const at = landing(scene.slots, scene.plan, target.lane, target.at, grip.booking);
+        const home = booking !== undefined && booking.lane === target.lane && (scene.slots.find(s => s.lane === target.lane && compareDate(s.at, target.at) === 0)?.bookings.includes(grip.booking) ?? false);
         // Its own lane hour: nothing (A37).
-        return taken(`to ${slotText(scene, target.lane, home && bin !== undefined ? bin.at : at)}`, home ? () => false : () => scene.commands.move(grip.bin, target.lane, at));
+        return taken(`to ${slotText(scene, target.lane, home && booking !== undefined ? booking.at : at)}`, home ? () => false : () => scene.commands.move(grip.booking, target.lane, at));
     }
     if (target.kind === "lane") {
         return refused(`drop on ${a(noun)}`, { word: "Not allocated", text: `To allocate ${code}, drop its link on ${a(noun)} row.` });
     }
-    const gripLock = scene.commands.binLocked(grip.bin);
+    const gripLock = scene.commands.bookingLocked(grip.booking);
     if (gripLock !== undefined) return refused(gripLock, { word: "Locked", text: gripLock });
     // A connector's or a link's drop on a resource links what it carries there; its current resource, nothing (A39).
     const current = currentOf(scene.plan, grip);
     if (grip.kind === "link" && current === target.resource) return taken("already on it", () => false);
     return onResource(scene, askOf(scene, grip), code, target.resource, "Not allocated", "to ",
-        () => scene.commands.link(grip.bin, target.resource, grip.kind === "link" ? grip.resource : undefined), ranks, "", asking);
+        () => scene.commands.link(grip.booking, target.resource, grip.kind === "link" ? grip.resource : undefined), ranks, "", asking);
 }
 
 /** The target a cell's coordinate names. */
@@ -671,7 +672,7 @@ export function useAllocationDrag(surface: string, enabled: boolean, scene: Drop
     live.current = { scene, ranks, onRefuse };
     // What the drag layer says of a target to a screen reader, in its words for a cell, as the Roster and the Calendar say
     // theirs: a lane hour — a free Table row's too — by its lane's name and its time, a resource's row and the fits marker by
-    // the resource's name, a bin's Table row by its arrival's code; never their keys.
+    // the resource's name, a booking's Table row by its request's code; never their keys.
     const words = useDragMessages();
     const name = useMemo(() => (target: Target): string => {
         const now = live.current.scene;
@@ -680,12 +681,12 @@ export function useAllocationDrag(surface: string, enabled: boolean, scene: Drop
         if (target.kind === "resource") return words.cell({ row: nameOf(now, target.resource), slot: "" });
         const row = rowOfKey(target.row);
         if (row === undefined) return words.cell({ row: target.row, slot: "" });
-        return "bin" in row ? words.cell({ row: codeOfBin(now, row.bin), slot: "" }) : hour(row.lane, row.at);
+        return "booking" in row ? words.cell({ row: codeOfBooking(now, row.booking), slot: "" }) : hour(row.lane, row.at);
     }, [words]);
     const config = useMemo((): DragTargetConfig => {
         const targetOfEvent = (event: DragEventValue) => event.type === "move" ? targetOf(event.value.to) : event.type === "add" ? targetOf(event.value.into) : undefined;
         return {
-            id: surface, sources: [libraries.arrivals, libraries.resources], kinds: { add: true, move: true, remove: false, resize: false, trash: false },
+            id: surface, sources: [libraries.requests, libraries.resources], kinds: { add: true, move: true, remove: false, resize: false, trash: false },
             onDrag: (event: DragEventValue) => {
                 const g = gripOfEvent(event), target = targetOfEvent(event);
                 if (g === undefined || target === undefined) return false;
