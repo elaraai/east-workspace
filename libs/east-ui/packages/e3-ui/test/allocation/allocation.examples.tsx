@@ -12,13 +12,14 @@ import {
     yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,
 } from "./kiln-yard.js";
 import {
-    warehouseBays, warehouseDay, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
+    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,
+    warehouseShelfFit, warehouseShelves,
 } from "./warehouse.js";
 
 // The warehouse's records and its fit (`warehouse.ts`), which its board of linked panels binds: the examples' package carries
 // what an example module exports.
 export {
-    warehouseBays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
+    warehouseBays, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
 } from "./warehouse.js";
 
 // The kiln yard's own records (`Builder Interfaces Spec.md` §6.5): its bookings and the days of its plan, which the board
@@ -1321,8 +1322,8 @@ export const allocationNoSearchRecords = example({
 });
 
 export const allocationPanels = example({
-    description: "A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). It opens on the bays; the other panels fold to rails.",
-    keywords: ["Allocation", "panels", "linked panels", "stock", "Allocation.stock", "Allocation.Types.StockFitRequest", "lands", "flow", "period", "viewPeriods", "open", "request.of", "several kinds", "labels.kinds", "Schedule.events", "Schedule.resources", "Allocation.requests", "duration", "start", "end", "Func.bind", "e3.function", "drafts"], inputs: [],
+    description: "A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). Its days are published one at a time. It opens on the bays; the other panels fold to rails.",
+    keywords: ["Allocation", "panels", "linked panels", "stock", "Allocation.stock", "Allocation.Types.StockFitRequest", "lands", "flow", "period", "viewPeriods", "open", "request.of", "several kinds", "labels.kinds", "Schedule.events", "Schedule.resources", "Allocation.requests", "duration", "start", "end", "Func.bind", "e3.function", "drafts", "Schedule.periods", "Publish"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         const ins = $.let(Record.bind(warehouseDeliveries));
         const outs = $.let(Record.bind(warehouseRuns));
@@ -1331,6 +1332,12 @@ export const allocationPanels = example({
         const shelves = $.let(Data.bind(warehouseShelves));
         const bays = $.let(Data.bind(warehouseBays));
         const lines = $.let(Data.bind(warehouseLines));
+        const days = $.let(Record.bind(warehouseDays));
+        // What each kind may book: a later day's bookings are not read here, so what they book is left out, not offered again.
+        const booked = $.let(Data.bind(warehouseDeliveries));
+        const drawn = $.let(Data.bind(warehouseRuns));
+        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
         // One function judges both kinds: it is told which it is asked about.
         const fit = $.let(Func.bind(warehouseShelfFit));
         return <Box width="100%" height="760px"><Allocation id="allocationPanels" title="Warehouse day" inspector
@@ -1361,15 +1368,16 @@ export const allocationPanels = example({
                 lines: Schedule.resources(lines.read(), { name: "Lines", icon: "industry", label: l => l.name }),
             }}
             requests={{
-                orders: Allocation.requests(orders.read(), {
+                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {
                     label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
                     values: _o => ({ note: none }),
                 }),
-                pulls: Allocation.requests(pulls.read(), {
+                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {
                     label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
                 }),
             }}
             fit={{ deliveries: fit, runs: fit }}
+            periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "published" } })}
             columns={{ deliveries: [{ key: "note", label: "Note", text: b => b.note.unwrap("some", () => "") }] }}
             library={[Allocation.library.requests("orders"), Allocation.library.requests("pulls")]}
             labels={{ resource: { one: "Shelf", other: "Shelves" }, kinds: {

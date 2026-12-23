@@ -13,7 +13,9 @@
  * the kilns and the loads (`Allocation.context`) — a joint one: the kilns'
  * overloads moved and the day's links mended, then every load not yet booked
  * booked into a free bay slot and onto the kilns the fit ranks best, whole or
- * split; a load no kiln can take booked on none; answered as a patch.
+ * split; a load no kiln can take booked on none; answered as a patch. And the
+ * warehouse's, over both kinds of a board of linked panels (#2093): what is due
+ * booked into its lanes, on shelves that take it, and nothing else changed.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,14 +37,15 @@ import { patchedFor } from "../patches.js";
 import { refusingPlatform } from "../refusing-platform.js";
 import * as base from "./allocation.examples.js";
 import * as ex from "./optimise.examples.js";
+import * as wh from "./warehouse.js";
 
 describeEast("Allocation — the optimiser's example (#1409, #1622)", test => {
-    Assert.examples(test, { allocationOptimise: ex.allocationOptimise });
+    Assert.examples(test, { allocationOptimise: ex.allocationOptimise, allocationPanelsOptimise: ex.allocationPanelsOptimise });
 }, { platformFns: TestImpl });
 
 type Booking = ValueTypeOf<typeof KilnBooking>;
 type Props = AllocationProps<typeof KilnBooking>;
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), sameKey = equalFor(StringType);
 const MinimalBookings = DictType(StringType, MinimalBooking);
 
 /** Builds a payload's East function over the kiln yard's records, the props the test gives beside the base's — refused, if it is, as it is built. */
@@ -281,5 +284,59 @@ describe("the yard's optimiser over its own records: a joint one — the day's l
         const { answer } = run(yardDay, { bookings: after, run: 2n });
         const unchanged = diffFor(ex.KilnBookings)(new SortedMap([], byString), new SortedMap([], byString));
         assert.ok(equalFor(PatchType(ex.KilnBookings))(answer as never, unchanged), printFor(PatchType(ex.KilnBookings))(answer as never));
+    });
+});
+
+describe("the warehouse's optimiser over both its kinds (#2093): what is due booked into its lanes, on shelves that take it", () => {
+    type Rows = ReadonlyMap<string, ValueTypeOf<typeof wh.WarehouseBooking>>;
+    const optimise = (wh.warehouseOptimise.body as EastIR<EastType[], EastType>).compile([]) as unknown as (...inputs: unknown[]) => { events: { deliveries: unknown; runs: unknown } };
+    const patched = patchedFor(wh.WarehouseBookings), sameRow = equalFor(wh.WarehouseBooking);
+    const lanes = (names: readonly string[]) => new SortedMap(names.map((name) => [name, { name }] as const), byString);
+    const orders = wh.warehouseOrderRows, pulls = wh.warehousePullRows;
+    /** What a run over Tue 11 leaves of each record, over the bookings given. */
+    const run = (ins: Rows = wh.warehouseDeliveryRows, outs: Rows = wh.warehouseRunRows, number = 1n) => {
+        const { events } = optimise(ins, outs, orders, pulls, lanes(["Bay 1", "Bay 2", "Bay 3"]), lanes(["Line 1", "Line 2", "Line 3"]), wh.warehouseShelfRows, { day: wh.warehouseDay, run: number, slice: new Map() });
+        return { ins: patched(ins, events.deliveries) as Rows, outs: patched(outs, events.runs) as Rows };
+    };
+    const after = run(), added = (was: Rows, now: Rows) => [...now].filter(([id]) => !was.has(id));
+    const clock = (at: Date) => at.toISOString().slice(8, 16).replace("T", " ");
+
+    test("every order due by the day is booked, under a key of the run's own, and one due later waits; no booking there was is changed", () => {
+        assert.deepEqual(added(wh.warehouseDeliveryRows, after.ins).map(([id]) => id), ["elara-1-D-4511", "elara-1-D-4512", "elara-1-D-4513"]);
+        assert.deepEqual(added(wh.warehouseRunRows, after.outs).map(([id]) => id), ["elara-1-U-7121", "elara-1-U-7122"]);
+        for (const [was, now] of [[wh.warehouseDeliveryRows, after.ins], [wh.warehouseRunRows, after.outs]] as const) for (const [id, row] of was) assert.ok(sameRow(now.get(id)!, row), id);
+    });
+
+    test("each is in a lane free for all of it, as long as its order says, between the hours the panel draws", () => {
+        for (const [was, now, book, opens, closes] of [[wh.warehouseDeliveryRows, after.ins, orders, 6, 15], [wh.warehouseRunRows, after.outs, pulls, 6, 22]] as const) {
+            for (const [id, row] of added(was, now)) {
+                const order = book.get(row.order.type === "some" ? row.order.value : "")!;
+                assert.equal(row.end.getTime() - row.start.getTime(), order.hours * 3_600_000, id);
+                assert.ok(row.start.getTime() >= wh.warehouseDay.getTime() + opens * 3_600_000 && row.end.getTime() <= wh.warehouseDay.getTime() + closes * 3_600_000, `${id} ${clock(row.start)} to ${clock(row.end)}`);
+                const over = [...now].filter(([other, b]) => !sameKey(other, id) && sameKey(b.lane, row.lane) && b.start < row.end && b.end > row.start);
+                assert.deepEqual(over.map(([other]) => other), []);
+            }
+        }
+    });
+
+    test("each is whole on one shelf, and no shelf is drawn below nothing nor filled past its most to the end of its day, which is as far as the fit's rule reads", () => {
+        for (const row of [...added(wh.warehouseDeliveryRows, after.ins), ...added(wh.warehouseRunRows, after.outs)].map(([, b]) => b)) assert.deepEqual([...row.shelves.values()], [row.pallets]);
+        const movesOf = East.compile(wh.warehouseMoves, []);
+        const moves = [...[...after.ins].flatMap(([id, b]) => movesOf(wh.LANDS, id, b)), ...[...after.outs].flatMap(([id, b]) => movesOf(wh.DRAWN, id, b))];
+        const ends = wh.warehouseNextDay.getTime();
+        // At one instant what lands is there before what is drawn.
+        moves.sort((a, b) => a.at.getTime() - b.at.getTime() || (a.flow.type === "in" ? 0 : 1) - (b.flow.type === "in" ? 0 : 1));
+        for (const [shelf, { counted, max }] of wh.warehouseShelfRows) {
+            let has = counted;
+            for (const move of moves.filter(({ resource, at }) => sameKey(resource, shelf) && at.getTime() < ends)) {
+                has += move.flow.type === "in" ? move.quantity : -move.quantity;
+                assert.ok(has >= 0 && has <= max, `${shelf} has ${has} at ${clock(move.at)}`);
+            }
+        }
+    });
+
+    test("a run over what it left books nothing again", () => {
+        const again = run(after.ins, after.outs, 2n);
+        assert.deepEqual([added(after.ins, again.ins), added(after.outs, again.outs)], [[], []]);
     });
 });

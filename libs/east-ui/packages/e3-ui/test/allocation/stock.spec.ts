@@ -21,7 +21,7 @@ import { Allocation } from "@elaraai/e3-ui";
 import { indexEntries } from "../index-entries.js";
 import * as ex from "./stock.examples.js";
 import {
-    warehouseCounted, warehouseDay, warehouseDeliveries, warehouseDeliveryRows, warehouseMovesOf, warehouseRunRows, warehouseRuns, warehouseShelfFit, warehouseShelfRows,
+    DRAWN, LANDS, warehouseCounted, warehouseDay, warehouseDeliveries, warehouseDeliveryRows, warehouseMoves, warehouseRunRows, warehouseRuns, warehouseShelfFit, warehouseShelfRows,
 } from "./warehouse.js";
 
 describeEast("Allocation.stock — each function's example", test => {
@@ -222,8 +222,8 @@ describe("the built-in rule: more than the most, too little there, and a later d
 // ============================================================================
 
 describe("the warehouse's month", () => {
-    const movesOf = { in: East.compile(warehouseMovesOf("deliveries", "in"), []), out: East.compile(warehouseMovesOf("runs", "out"), []) };
-    const moves = [...[...warehouseDeliveryRows].flatMap(([key, row]) => movesOf.in(key, row)), ...[...warehouseRunRows].flatMap(([key, row]) => movesOf.out(key, row))];
+    const movesOf = East.compile(warehouseMoves, []);
+    const moves = [...[...warehouseDeliveryRows].flatMap(([key, row]) => movesOf(LANDS, key, row)), ...[...warehouseRunRows].flatMap(([key, row]) => movesOf(DRAWN, key, row))];
     const shelves = [...warehouseShelfRows.keys()];
     const month: Context = {
         stocks: new SortedMap([...warehouseShelfRows].map(([key, shelf]) => [key, { at: shelf.countedAt, quantity: shelf.counted }] as const), byString),

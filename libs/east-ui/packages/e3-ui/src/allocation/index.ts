@@ -391,7 +391,11 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * booking kinds, and draws resources' `stock`. Omitted, the lanes and the resources as `every` and `horizon` say.
      */
     panels?: readonly AllocationPanel[];
-    /** Every request the day may book: `Allocation.requests(rows, { label, quantity, hold, … })` over the app's rows. */
+    /**
+     * Every request the day may book: `Allocation.requests(rows, { label, quantity, hold, … })` over the app's rows. The board
+     * reads the bookings of the time it shows and no others, so leave out a request a later day already books: it would be
+     * offered again.
+     */
     requests: AllocationRequests;
     /**
      * What the board publishes (#1550): the app's days, `Schedule.periods(Record.bind(days), { every: "day", status })`, Publish
@@ -554,7 +558,7 @@ export type AllocationRowOf<K> = K extends ScheduleEventKind<EastType, infer R e
 export interface AllocationKindsProps<E extends AllocationKinds> extends Omit<AllocationProps<EastType, never>, "events" | "requests" | "fit" | "check" | "columns"> {
     /** The booking kinds, each under its slot, its `request` naming the `requests` slot it books from: `request: { field, of }`. */
     events: E;
-    /** Each kind's requests, under the slot its `request.of` names. */
+    /** Each kind's requests, under the slot its `request.of` names: every one the time shown may book, as `requests` of one kind are. */
     requests: Readonly<Record<string, AllocationRequests>>;
     /**
      * Each kind's fit, by its slot. One function may serve several, where their records are of one key type: it is told which

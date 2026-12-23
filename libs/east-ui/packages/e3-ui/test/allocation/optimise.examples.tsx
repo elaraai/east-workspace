@@ -15,6 +15,9 @@
  * for the loads still waiting and for the bookings the day already holds, so an
  * answer books, links, relinks, or any mix, and a load no kiln can take is
  * booked on none.
+ *
+ * And the warehouse's, on a board of linked panels (#2093): one run over both
+ * its kinds, its deliveries and its runs, answered as a patch of each record.
  */
 import { DateTimeType, DictType, East, FloatType, OptionType, SetType, StringType, StructType, example, none, some, variant } from "@elaraai/east";
 import e3 from "@elaraai/e3";
@@ -22,6 +25,12 @@ import { Box, Reactive, Slice, UIComponentType } from "@elaraai/east-ui";
 import { Allocation, Data, Func, Record, Schedule } from "@elaraai/e3-ui";
 import { KilnBooking, YardPlan, yardDay } from "./kiln-yard.js";
 import { requests, kilnBookings, kilns, yardBays, yardBookingRoles, yardDays, yardFit } from "./allocation.examples.js";
+import {
+    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
+} from "./warehouse.js";
+
+// The warehouse's optimiser, which its board binds: the examples' package carries what an example module exports.
+export { warehouseOptimise } from "./warehouse.js";
 
 /** The bookings' record type: the yard's bookings by key. */
 export const KilnBookings = DictType(StringType, KilnBooking);
@@ -251,6 +260,71 @@ export const allocationOptimise = example({
                 values: l => ({ specBooked: l.spec, specMeasured: l.spec, gradeBooked: l.grade.substring(0n, 1n), gradeMeasured: l.grade, instruction: l.instruction }),
             })}
             periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "issued" } })} />
+        </Box>;
+    }}</Reactive>),
+});
+
+export const allocationPanelsOptimise = example({
+    description: "The Elara eye on a board of linked panels (#2093): `optimise` is Func.bind of one e3.function over both booking kinds — Allocation.Types.OptimiseRequest in; Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings }) out, a patch of each kind's record by its slot in `events`, both records listed in `drafts`. The warehouse's books every delivery due and waiting into the bay free first, then every run due into the line free first, each on the shelf its fit's own rule ranks best (Allocation.stock.answer, Allocation.stock.rule), the runs after the deliveries so that what lands can be drawn. The answer lands as one edit over both records: each booking's mark in its own panel, one Undo for all of it, and Save a commit a record.",
+    keywords: ["Allocation", "panels", "linked panels", "optimise", "Optimise", "Elara", "OptimiseRequest", "OptimiseResult", "several kinds", "Func.bind", "e3.function", "drafts", "East.diff", "patch", "Allocation.stock", "Allocation.stock.answer", "Allocation.stock.rule", "StockCandidate", "one edit", "Undo"], inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const ins = $.let(Record.bind(warehouseDeliveries));
+        const outs = $.let(Record.bind(warehouseRuns));
+        const orders = $.let(Data.bind(warehouseOrders));
+        const pulls = $.let(Data.bind(warehousePulls));
+        const shelves = $.let(Data.bind(warehouseShelves));
+        const bays = $.let(Data.bind(warehouseBays));
+        const lines = $.let(Data.bind(warehouseLines));
+        const days = $.let(Record.bind(warehouseDays));
+        // What a later day already books is left out: it is not read here, and would be offered again.
+        const booked = $.let(Data.bind(warehouseDeliveries));
+        const drawn = $.let(Data.bind(warehouseRuns));
+        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const fit = $.let(Func.bind(warehouseShelfFit));
+        // The app's optimiser: the eye calls it once per run, with both records' unsaved edits as drafts.
+        const optimise = $.let(Func.bind(warehouseOptimise));
+        return <Box width="100%" height="760px"><Allocation id="allocationPanelsOptimise" title="Warehouse day" inspector fit={{ deliveries: fit, runs: fit }} optimise={optimise}
+            panels={[
+                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 } },
+                { of: "shelves", every: { day: variant("hours", 4) } },
+                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 } },
+            ]}
+            view={{ layout: "timeline", date: warehouseDay, period: "day" }}
+            events={{
+                deliveries: Schedule.events(ins, {
+                    name: "Delivery", icon: "box", start: "start", end: "end",
+                    resource: { field: "lane", of: "bays" }, request: { field: "order", of: "orders" },
+                    quantity: { field: "pallets", unit: "pal" }, allocations: { field: "shelves", of: "shelves", lands: "lands" },
+                }),
+                runs: Schedule.events(outs, {
+                    name: "Run", icon: "play", start: "start", end: "end",
+                    resource: { field: "lane", of: "lines" }, request: { field: "order", of: "pulls" },
+                    quantity: { field: "pallets", unit: "pal" }, allocations: { field: "shelves", of: "shelves", flow: "out" },
+                }),
+            }}
+            resources={{
+                bays: Schedule.resources(bays.read(), { name: "Bays", icon: "truck-ramp-box", label: b => b.name }),
+                shelves: Schedule.resources(shelves.read(), {
+                    name: "Shelves", icon: "boxes-stacked", label: s => s.name, meta: s => some(s.aisle),
+                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),
+                }),
+                lines: Schedule.resources(lines.read(), { name: "Lines", icon: "industry", label: l => l.name }),
+            }}
+            requests={{
+                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {
+                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
+                }),
+                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {
+                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
+                }),
+            }}
+            periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "published" } })}
+            library={[Allocation.library.requests("orders"), Allocation.library.requests("pulls")]}
+            labels={{ resource: { one: "Shelf", other: "Shelves" }, kinds: {
+                deliveries: { lane: "Bay", request: { one: "Delivery", other: "Deliveries" } },
+                runs: { lane: "Line", request: "Run", booking: "Run" },
+            } }} />
         </Box>;
     }}</Reactive>),
 });

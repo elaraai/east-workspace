@@ -6,7 +6,8 @@
  * The warehouse of the Allocation's linked panels: its deliveries, booked into
  * bays and landing on shelves, and its production runs, booked into lines and
  * drawn from them; the orders and the pulls they book; its shelves, each last
- * counted on 1 May, its bays and its lines; and its fit on e3. Records and data
+ * counted on 1 May, its bays and its lines; the days it publishes; and its fit
+ * and its optimiser on e3. Records and data
  * alone, no board: the examples, the showcase and an end-to-end page read the
  * same ones.
  *
@@ -16,7 +17,7 @@
  * shelf is ever drawn below nothing. Every name and figure is made up.
  */
 import {
-    ArrayType, DateTimeType, DictType, East, FloatType, OptionType, SortedMap, StringType, StructType, compareFor, none, some, variant, type ValueTypeOf,
+    ArrayType, DateTimeType, DictType, East, FloatType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor, none, some, variant, type ValueTypeOf,
 } from "@elaraai/east";
 import e3 from "@elaraai/e3";
 import { Allocation } from "@elaraai/e3-ui";
@@ -37,15 +38,19 @@ export const WarehouseOrder = StructType({ code: StringType, goods: StringType, 
 export const WarehouseShelf = StructType({ name: StringType, aisle: StringType, max: FloatType, counted: FloatType, countedAt: DateTimeType });
 /** A bay or a line. */
 export const WarehouseLane = StructType({ name: StringType });
+/** A day of the warehouse's plan: a draft, or published and when. */
+export const WarehouseDay = StructType({ state: VariantType({ draft: NullType, published: StructType({ at: DateTimeType }) }) });
 
 type Booking = ValueTypeOf<typeof WarehouseBooking>;
 type Order = ValueTypeOf<typeof WarehouseOrder>;
 
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 const MINUTE = 60_000;
 
 /** The day the design's boards draw: Tue 11 May 2027. */
 export const warehouseDay = new Date("2027-05-11T00:00:00Z");
+/** The day after it. */
+export const warehouseNextDay = new Date("2027-05-12T00:00:00Z");
 /** When every shelf was last counted: as the month starts. */
 export const warehouseCounted = new Date("2027-05-01T00:00:00Z");
 
@@ -157,9 +162,19 @@ const month = (() => {
 export const warehouseDeliveryRows: SortedMap<string, Booking> = month.deliveries;
 /** The runs by key: U-7101 is 5101. */
 export const warehouseRunRows: SortedMap<string, Booking> = month.runs;
+/** What the deliveries book, by code. */
+export const warehouseOrderRows: SortedMap<string, Order> = month.orders;
+/** What the runs book, by code. */
+export const warehousePullRows: SortedMap<string, Order> = month.pulls;
 /** Every shelf, holding at most 60 pallets, and what it had as the month started. */
 export const warehouseShelfRows: SortedMap<string, ValueTypeOf<typeof WarehouseShelf>> = new SortedMap(SHELVES.map((name) =>
-    [name, { name, aisle: `Aisle ${name[2]}`, max: 60, counted: month.counted.get(name)!, countedAt: warehouseCounted }] as const), byString);
+    [name, { name, aisle: `Aisle ${name[2]} · bay ${name[3]}`, max: 60, counted: month.counted.get(name)!, countedAt: warehouseCounted }] as const), byString);
+
+/** The days of the plan: Mon 10 May published as it closed, the day the boards draw a draft. */
+export const warehouseDayRows: SortedMap<Date, ValueTypeOf<typeof WarehouseDay>> = new SortedMap<Date, ValueTypeOf<typeof WarehouseDay>>([
+    [new Date("2027-05-10T00:00:00Z"), { state: variant("published", { at: new Date("2027-05-10T18:00:00Z") }) }],
+    [warehouseDay, { state: variant("draft", null) }],
+], byDate);
 
 /** The deliveries, which the board writes. */
 export const warehouseDeliveries = e3.record("warehouse_deliveries", WarehouseBookings, {
@@ -181,10 +196,17 @@ export const warehouseRuns = e3.record("warehouse_runs", WarehouseBookings, {
         patch: mutation.patch(),
     }),
 });
+/** The days, which the board publishes. */
+export const warehouseDays = e3.record("warehouse_days", DictType(DateTimeType, WarehouseDay), {
+    initial: warehouseDayRows,
+    mutations: (mutation) => ({
+        patch: mutation.patch(),
+    }),
+});
 /** What a delivery books: every one's order, and those waiting for a bay. */
-export const warehouseOrders = e3.record("warehouse_orders", DictType(StringType, WarehouseOrder), { initial: month.orders });
+export const warehouseOrders = e3.record("warehouse_orders", DictType(StringType, WarehouseOrder), { initial: warehouseOrderRows });
 /** What a run books: every one's pull, and those waiting for a line. */
-export const warehousePulls = e3.record("warehouse_pulls", DictType(StringType, WarehouseOrder), { initial: month.pulls });
+export const warehousePulls = e3.record("warehouse_pulls", DictType(StringType, WarehouseOrder), { initial: warehousePullRows });
 /** The shelves, each last counted as the month started. */
 export const warehouseShelves = e3.record("warehouse_shelves", DictType(StringType, WarehouseShelf), { initial: warehouseShelfRows });
 /** The bays deliveries are booked into. */
@@ -194,18 +216,18 @@ export const warehouseLines = e3.record("warehouse_lines", DictType(StringType, 
 
 /** Bookings as stock moving. */
 const Moves = ArrayType(Allocation.Types.StockMove);
-/**
- * One booking as stock moving: an allocation lands when `lands` says, else at the booking's start.
- *
- * @param kind - The bookings' slot on the board
- * @param flow - Whether they land on a shelf or are drawn from it
- * @returns An East function from a booking's key and its row to a move for each of its allocations
- */
-export const warehouseMovesOf = (kind: "deliveries" | "runs", flow: "in" | "out") => East.function([StringType, WarehouseBooking], Moves, (_$, key, booking) =>
-    booking.shelves.toArray((_$2, quantity, shelf) => East.value({
-        resource: shelf, at: booking.lands.get(shelf, () => booking.start), quantity, flow: variant(flow, null), kind, booking: key,
+/** Which of the board's kinds bookings are of: their slot, and whether they land on a shelf or are drawn from it. */
+const Kind = StructType({ slot: StringType, flow: Allocation.Types.Flow });
+/** What lands: the deliveries. */
+export const LANDS: ValueTypeOf<typeof Kind> = { slot: "deliveries", flow: variant("in", null) };
+/** What is drawn: the runs. */
+export const DRAWN: ValueTypeOf<typeof Kind> = { slot: "runs", flow: variant("out", null) };
+/** One booking as stock moving, by its kind, its key and its row: a move for each allocation, which lands when `lands` says, else at the booking's start. */
+export const warehouseMoves = East.function([Kind, StringType, WarehouseBooking], Moves, (_$, kind, key, booking) =>
+    booking.shelves.toArray((_$2, quantity, shelf) => ({
+        resource: shelf, at: booking.lands.get(shelf, () => booking.start), quantity, flow: kind.flow, kind: kind.slot, booking: key,
         label: booking.order.unwrap("some", () => key),
-    }, Allocation.Types.StockMove)));
+    })));
 
 /**
  * The warehouse's fit, on e3: the board's placements judged by what each shelf has and is left with. It is sent no row:
@@ -231,15 +253,95 @@ export const warehouseShelfFit = e3.function("warehouse_shelf_fit", {
         $2.if(East.greater(shelf.countedAt, to), ($3) => { $3.assign(to, shelf.countedAt); });
     });
     const window = { from: from.addDays(-6n), to };
-    const inOf = $.const(warehouseMovesOf("deliveries", "in"));
-    const outOf = $.const(warehouseMovesOf("runs", "out"));
+    const movesOf = $.const(warehouseMoves);
     const moves = $.let([], Moves);
-    insByTime.overlapping(window).each($, ($2, _carried, key) => { $2(moves.append(inOf(key, ins.get(key)))); });
-    outsByTime.overlapping(window).each($, ($2, _carried, key) => { $2(moves.append(outOf(key, outs.get(key)))); });
+    insByTime.overlapping(window).each($, ($2, _carried, key) => { $2(moves.append(movesOf(LANDS, key, ins.get(key)))); });
+    outsByTime.overlapping(window).each($, ($2, _carried, key) => { $2(moves.append(movesOf(DRAWN, key, outs.get(key)))); });
     const context = $.const({
         stocks: shelfRows.map((_$2, shelf) => ({ at: shelf.countedAt, quantity: shelf.counted })), most: shelfRows.map((_$2, shelf) => shelf.max), moves, unit: "pal",
     }, Allocation.Types.StockFitContext);
     const answer = $.const(Allocation.stock.answer());
     const rule = $.const(Allocation.stock.rule);
     return answer(request, context, rule, "ranked by the room or the stock it leaves");
+});
+
+/** The answer over both kinds: a patch of each one's record, by its slot on the board. */
+export const WarehouseOptimised = Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings });
+/** What booking the waiting orders comes to: the bookings with them, and the stock they move. */
+const Booked = StructType({ bookings: WarehouseBookings, moves: Moves });
+/**
+ * Books the orders waiting for one kind's lanes: each, in order, into the lane free first between the hours it is open, and
+ * on the shelf the fit's own rule ranks best at that time. One no lane has time for, or no shelf fits, waits on.
+ */
+const warehouseBook = East.function(
+    [Kind, Allocation.Types.OptimiseRequest, WarehouseBookings, DictType(StringType, WarehouseOrder), DictType(StringType, WarehouseLane), FloatType, FloatType, Allocation.Types.StockFitContext], Booked,
+    ($, kind, request, held, orders, lanes, opens, closes, context) => {
+        const day = $.const(request.day);
+        const bookings = $.let(held.copy());
+        const moves = $.let(context.moves.copy());
+        const movesOf = $.const(warehouseMoves);
+        const answer = $.const(Allocation.stock.answer());
+        const rule = $.const(Allocation.stock.rule);
+        const taken = $.const(held.toSet((_$2, booking) => booking.order.unwrap("some", () => "")));
+        // Due by the plan day, and booked on no day.
+        const waiting = $.const(orders.filter((_$2, order, code) => taken.has(code).not().and(() => East.lessEqual(order.due, day))));
+        $.for(waiting, ($2, order, code) => {
+            const lane = $2.let("");
+            const start = $2.let(day.addHours(closes));
+            $2.for(lanes, ($3, _lane, key) => {
+                const free = $3.let(day.addHours(opens));
+                $3.for(bookings, ($4, booking) => {
+                    $4.if(East.equal(booking.lane, key).and(() => East.less(booking.start, day.addDays(1n))).and(() => East.greater(booking.end, free)), ($5) => { $5.assign(free, booking.end); });
+                });
+                $3.if(East.less(free, start), ($4) => { $4.assign(lane, key); $4.assign(start, free); });
+            });
+            const end = $2.const(start.addMinutes(order.hours.multiply(60.0)));
+            $2.if(East.lessEqual(end, day.addHours(closes)), ($3) => {
+                const shelves = $3.const(context.stocks.toArray((_$4, _stock, shelf) => shelf));
+                const candidates = $3.const(shelves.map((_$4, shelf) => East.value(
+                    { booking: none, request: some(code), label: order.code, resource: shelf, quantity: order.pallets, at: start, from: none }, Allocation.Types.StockCandidate())));
+                const judged = $3.const(answer({ ask: code, day, kind: kind.slot, flow: kind.flow, scope: request.slice, candidates }, { stocks: context.stocks, most: context.most, moves, unit: context.unit }, rule, ""));
+                const best = $3.let("");
+                const score = $3.let(-1.0);
+                $3.for(judged.fits, ($4, fit, index) => {
+                    $4.match(fit, { fits: ($5, found) => {
+                        $5.if(East.greater(found.score, score), ($6) => { $6.assign(best, shelves.get(index)); $6.assign(score, found.score); });
+                    } });
+                });
+                $3.if(East.notEqual(best, ""), ($4) => {
+                    const id = $4.const(East.str`elara-${request.run}-${code}`);
+                    const booking = $4.const({
+                        lane, start, end, order: some(code), pallets: order.pallets, shelves: new Map([[best, order.pallets]]), lands: new Map(), note: none,
+                    }, WarehouseBooking);
+                    $4(bookings.insert(id, booking));
+                    $4(moves.append(movesOf(kind, id, booking)));
+                });
+            });
+        });
+        return { bookings, moves };
+    });
+/**
+ * The warehouse's optimiser, on e3: every delivery due and not yet booked into the bay free first, then every run due into
+ * the line free first, each on the shelf with the most room or the most stock — the runs after the deliveries, so what a
+ * delivery lands can be drawn. One run answers a patch of both records, which the board lands as one edit. It is sent no
+ * row: it reads both records, the board's unsaved edits laid over them.
+ */
+export const warehouseOptimise = e3.function("warehouse_optimise", {
+    inputs: [warehouseDeliveries, warehouseRuns, warehouseOrders, warehousePulls, warehouseBays, warehouseLines, warehouseShelves],
+    drafts: [warehouseDeliveries, warehouseRuns],
+    args: [Allocation.Types.OptimiseRequest],
+    output: WarehouseOptimised,
+    runner: { runtime: "east-c" },
+}, ($, deliveries, runs, orders, pulls, bays, lines, shelfRows, request) => {
+    const movesOf = $.const(warehouseMoves);
+    const book = $.const(warehouseBook);
+    // The shelves were counted as the month started: every booking since moves them.
+    const moves = $.let([], Moves);
+    $.for(deliveries, ($2, booking, key) => { $2(moves.append(movesOf(LANDS, key, booking))); });
+    $.for(runs, ($2, booking, key) => { $2(moves.append(movesOf(DRAWN, key, booking))); });
+    const stocks = $.const(shelfRows.map((_$2, shelf) => ({ at: shelf.countedAt, quantity: shelf.counted })));
+    const most = $.const(shelfRows.map((_$2, shelf) => shelf.max));
+    const landed = $.const(book(LANDS, request, deliveries, orders, bays, 6.0, 15.0, { stocks, most, moves, unit: "pal" }));
+    const drawn = $.const(book(DRAWN, request, runs, pulls, lines, 6.0, 22.0, { stocks, most, moves: landed.moves, unit: "pal" }));
+    return { events: { deliveries: East.diff(deliveries, landed.bookings), runs: East.diff(runs, drawn.bookings) } };
 });
