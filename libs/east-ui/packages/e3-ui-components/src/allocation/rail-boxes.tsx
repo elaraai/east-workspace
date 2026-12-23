@@ -5,9 +5,9 @@
 
 /**
  * What a folded panel lists on its rail (#2094): the bookings, or the
- * resources, of its that share the selection's allocation, each a box of three
- * lines — its code, its amount, when. A press opens the panel with that thing
- * in view; the selection stays.
+ * resources, of its that share the selection's allocation, a row each of three
+ * lines — its code, its amount, when — between the rail's hairlines. A press
+ * opens the panel with that thing in view; the selection stays.
  *
  * @packageDocumentation
  */

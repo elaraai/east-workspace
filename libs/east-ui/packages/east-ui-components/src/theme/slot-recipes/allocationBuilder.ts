@@ -873,24 +873,26 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // The channel two open neighbours' links cross, 48px of paper-2 from under the panels' rows to the bottom; over it, as tall as they are.
         panelChannel: { flex: "none", display: "flex", flexDirection: "column", width: "48px", height: "100%", background: "bg.canvas" },
         panelChannelHead: { flex: "none", height: "44px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle" },
-        // ── A folded panel's rail ── what it has that shares the selection's allocation, each a box drawn as its panel draws it.
-        railBoxes: { display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", width: "100%", padding: "4px 0" },
+        // ── A folded panel's rail ── what it has that shares the selection's allocation: rows across the rail between hairlines, as
+        // the panel beside it draws its own, never boxes in it. Everything listed is joined to the selection, so none wears a ring for it.
+        railBoxes: { display: "flex", flexDirection: "column", width: "100%", borderTopWidth: "1px", borderColor: "border.subtle" },
         railBox: {
-            flex: "none", boxSizing: "border-box", width: "44px", padding: "4px 0", display: "flex", flexDirection: "column", alignItems: "center",
-            borderWidth: "1px", borderColor: "border.strong", borderRadius: "md", background: "bg.surface", color: "fg", overflow: "hidden", cursor: "pointer",
-            fontFamily: "body", fontSize: "12.5px", fontWeight: "medium", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
-            "&[data-look=load]": { borderColor: "brand.solid", background: "brand.solid", color: "bg.surface" },
-            "&:hover": { borderColor: "fg.muted" },
-            "&[data-selected]": { borderColor: "fg", background: "bg.subtle", color: "fg" },
-            // Its ring is its own edge.
-            "&[data-linked]": { borderColor: "fg" },
-            "&[data-linked=direct]": { borderWidth: "2px", padding: "3px 0" },
-            _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+            flex: "none", boxSizing: "border-box", width: "100%", padding: "6px 0", display: "flex", flexDirection: "column", alignItems: "center",
+            borderBottomWidth: "1px", borderColor: "border.subtle", background: "transparent", color: "fg", overflow: "hidden", cursor: "pointer",
+            fontFamily: "mono", fontVariantNumeric: "tabular-nums", letterSpacing: "-0.03em", whiteSpace: "nowrap",
+            "&:hover": { background: "bg.canvas" },
+            // The selection's own: its fill, as the row selected beside it has.
+            "&[data-selected]": { background: "bg.subtle" },
+            ...planRowFocus,
         },
-        railBoxCode: { fontFamily: "mono", fontSize: "11px", fontWeight: "semibold", letterSpacing: "-0.04em" },
+        railBoxCode: { fontSize: "label.lg", fontWeight: "semibold", lineHeight: "14px" },
         // The amount, then its unit: one that does not fit wraps out of sight, whole, never cut.
-        railBoxAmount: { display: "flex", flexWrap: "wrap", justifyContent: "center", columnGap: "0.25em", width: "100%", height: "16px", overflow: "hidden" },
-        railBoxWhen: { fontSize: "11px", fontWeight: "normal", lineHeight: "14px", color: "fg.muted", "[data-look=load]:not([data-selected]) &": { color: "inherit" } },
+        // On a resource it is in the brand, its bar's own colour.
+        railBoxAmount: {
+            display: "flex", flexWrap: "wrap", justifyContent: "center", columnGap: "0.25em", width: "100%", height: "14px", overflow: "hidden",
+            fontSize: "label.md", fontWeight: "medium", lineHeight: "14px", color: "fg.strong", "[data-look=load] > &": { color: "brandPressed" },
+        },
+        railBoxWhen: { fontSize: "label.xs", fontWeight: "medium", lineHeight: "12px", color: "fg.subtle" },
         // ── The panel that holds (#2094) ── a figure in each bin of a bar, a hair of its ink between two.
         binValue: {
             flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", fontVariantNumeric: "tabular-nums",
