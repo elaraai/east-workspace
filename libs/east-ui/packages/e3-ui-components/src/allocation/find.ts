@@ -75,6 +75,21 @@ export function foundBookingLine(
     return [keyLabel ?? keys.labelOfText(booking.key), request, `${lane} ${formatDatePattern("HH:mm", booking.at)}`, format.weekdayDate(booking.at)].join(" · ");
 }
 
+/**
+ * A row of the bookings' record as Search Records lists it: its place, its request and its resources, by the booking
+ * kind's own `read`.
+ *
+ * @param value - The kind: its `read`
+ * @param domain - Its row type's domain
+ * @param id - The booking's key
+ * @param row - Its row
+ * @returns The booking
+ */
+export function foundBookingOf(value: Pick<AllocationValue, "booking">, domain: AllocationDomain, id: string, row: unknown): FoundBooking {
+    const roles = value.booking.read(domain.encodeRow(row));
+    return { key: id, at: roles.at, lane: roles.lane, request: roles.request.type === "some" ? roles.request.value : undefined, allocations: allocationsOf(roles).map(p => p.key) };
+}
+
 /** Props of {@link useAllocationFind}. */
 export interface AllocationFindProps {
     /** The payload: its booking kind's `read`, its lanes and its requests. */
@@ -106,12 +121,7 @@ export function useAllocationFind({ value, domain, part, words, hidden, onPick }
     // The bookings' own source hides no booking on the board: their lanes', resources' and requests' do (`hidings`).
     const sources = useMemo((): SoughtSource<FoundBooking>[] => (part === undefined ? [] : [{
         part, keys,
-        read: readsRows((id, row) => {
-            const { value: board, domain: rows } = latest.current;
-            const roles = board.booking.read(rows.encodeRow(row));
-            return { key: id, at: roles.at, lane: roles.lane, request: roles.request.type === "some" ? roles.request.value : undefined,
-                allocations: allocationsOf(roles).map(p => p.key) };
-        }),
+        read: readsRows((id, row) => foundBookingOf(latest.current.value, latest.current.domain, id, row)),
     }]), [part, keys]);
     return useSearchRecords({
         name: "Allocation", resetKey: "allocation", sources,
