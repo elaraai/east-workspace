@@ -10,31 +10,15 @@ import { periodRange, type Period, type Range } from "../shared/schedule/window.
 import { shiftCalendar } from "../shared/time/calendar-math.js";
 import { shownView, shownViews } from "../shared/views.js";
 import type { AllocationReads } from "./data.js";
-import { DAY, compareDate, dayStart, periodSpan, type AllocationPayload, type AllocationValue, type AllocationView } from "./model.js";
+import { DAY, compareDate, dayStart, periodSpan, type AllocationPayload, type AllocationView } from "./model.js";
 import type { PanelsView } from "./panels.js";
-
-/**
- * The board's view: its layout and its day, the first the payload's, today by default — the page's own (#1398,
- * `shared/schedule/page-view.ts`), as the window it writes into its source is: another page keeping a view moves
- * neither, and a reload opens on the view kept last under the board's key.
- */
-export interface AllocationWindow {
-    view: AllocationView;
-    /** The layouts this board offers, in the switch's order: the `views` prop's. */
-    layouts: readonly AllocationView["layout"][];
-    setView: (next: AllocationView) => void;
-    /** The plan day: the view's UTC midnight. */
-    day: Date;
-    /** Steps the day by whole days. */
-    step: (days: number) => void;
-}
 
 /** The layouts, in the switch's order. */
 const LAYOUTS = Object.keys(AllocationLayoutType.cases) as readonly AllocationView["layout"][];
 
 /**
- * The view storage keeps, read defensively — storage outlives versions, and anything may write it: an object whose
- * layout is a case of the board's own, and whose date is a finite epoch.
+ * The layout and the day of the view storage keeps, read defensively — storage outlives versions, and anything may write
+ * it: an object whose layout is a case of the board's own, and whose date is a finite epoch.
  *
  * @param stored - What storage keeps under the view's key
  * @returns The view; `undefined` for anything else
@@ -48,30 +32,13 @@ function allocationViewOf(stored: unknown): AllocationView | undefined {
 }
 
 /**
- * The board's view and its day (see {@link AllocationWindow}).
- *
- * @param value - The payload: the author's view
- * @param key - The board's storage key
- * @returns The view, what moves it, its day and what steps it
+ * The board's view (#2093): its layout and its plan day, the period its panels that hold draw, and the panels open in each
+ * layout — the page's own (#1398, `shared/schedule/page-view.ts`), as the window it writes into its sources is: another page
+ * keeping a view moves neither, and a reload opens on the view kept last under the board's key.
  */
-export function useAllocationWindow(value: AllocationValue, key: string): AllocationWindow {
-    const { view: state, setView: setState } = usePageView<AllocationView>(`${key}.view`, {
-        layout: value.settings.layout.type,
-        date: dayStart(value.settings.date.type === "some" ? value.settings.date.value : new Date()).getTime(),
-    }, allocationViewOf);
-    const day = useMemo(() => dayStart(state.date), [state.date]);
-    const views = value.settings.views;
-    const layouts = useMemo(() => shownViews(LAYOUTS, views), [views]);
-    // A layout this board offers: what is kept stands, so the layout comes back should the board offer it again.
-    const layout = shownView(state.layout, layouts);
-    const view = useMemo(() => layout === state.layout ? state : { ...state, layout }, [state, layout]);
-    return { view, layouts, setView: setState, day, step: days => setState({ ...view, date: day.getTime() + days * DAY }) };
-}
-
-/** A board of panels' view (#2093): its layout and its plan day, the period its panels that hold draw, and the panels open in each layout. */
 export interface PanelsBoardView extends AllocationView { period: Period; panels: PanelsView }
 
-/** A board of panels' view, and what moves it. */
+/** The board's view, and what moves it. */
 export interface PanelsWindow {
     readonly view: PanelsBoardView;
     /** The layouts and the periods this board offers, each in its switch's order. */
@@ -94,7 +61,7 @@ const PERIODS: readonly Period[] = ["day", "week", "month"];
 /** A list of panels storage keeps, read defensively. */
 const slotsOf = (stored: unknown): readonly string[] | undefined => Array.isArray(stored) && stored.every(slot => typeof slot === "string") ? stored as string[] : undefined;
 
-/** A board of panels' view as storage keeps it, read as {@link allocationViewOf} reads a board's of one day. */
+/** The whole view as storage keeps it, read as defensively: its period, and its lists of panels. */
 function panelsViewOf(stored: unknown): PanelsBoardView | undefined {
     const view = allocationViewOf(stored);
     if (view === undefined) return undefined;
@@ -117,7 +84,7 @@ function panelsViewOf(stored: unknown): PanelsBoardView | undefined {
 export const stepDay = (day: Date, period: Period, by: number): Date => shiftCalendar(day, period, by);
 
 /**
- * A board of panels' view, and what moves it (see {@link PanelsWindow}): the author's at first — every panel open unless the
+ * The board's view, and what moves it (see {@link PanelsWindow}): the author's at first — every panel open unless the
  * app says which, folding as the room decides — then the viewer's.
  *
  * @param payload - The payload: the author's view, and the panels
@@ -153,9 +120,10 @@ export function usePanelsWindow(payload: AllocationPayload, key: string): Panels
 export const LANDS_WITHIN = 6;
 
 /**
- * What a board of panels reads its records over (#2093): each kind's bookings from the earliest count — or the period's
- * start, whichever is earlier, and as many days before as an allocation may still be on its way — to the latest count, or
- * the period's end; and the own rows of the periods it shows, whole.
+ * What the board reads its records over (#2093): each kind's bookings from the earliest count — or the period's
+ * start, whichever is earlier — to the latest count, or the period's end; and the own rows of the periods it shows, whole.
+ * Where a booking that starts before may reach into it, by its end or by an allocation still on its way, as many days before
+ * as one may: a board of neither reads no booking it has no place for.
  *
  * @param payload - The payload: when each resource was counted, and the periods
  * @param day - The plan day
@@ -171,8 +139,9 @@ export function panelReads(payload: AllocationPayload, day: Date, range: Range):
             if (compareDate(at, to) > 0) to = at;
         }
     }
+    const reaches = payload.kinds.some(({ booking }) => booking.landing || booking.span);
     return {
-        day, window: { from: new Date(dayStart(from).getTime() - LANDS_WITHIN * DAY), to },
+        day, window: { from: new Date(dayStart(from).getTime() - (reaches ? LANDS_WITHIN * DAY : 0)), to },
         periods: { from: periodSpan(payload, range.from).from, to: periodSpan(payload, new Date(range.to.getTime() - DAY)).to },
     };
 }

@@ -22,6 +22,7 @@ import { editingMessages } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { act, allocationHarness, settle, slot, stubLinkGeometry, type FitResult } from "./harness.test-utils.js";
+import { chooser } from "./inspector.test-utils.js";
 
 const h = allocationHarness();
 const byScore = compareFor(FloatType);
@@ -69,14 +70,13 @@ const fitsOf = (a: FitResult, except: readonly string[] = []) => [...a.resources
 const whyOf = (a: FitResult, key: string) => { const f = a.resources.get(key)!; return f.type === "fits" ? `${f.value.why}${f.value.warn.type === "some" ? ` · ${f.value.warn.value}` : ""}` : f.value.reason; };
 /** A booking as the yard's bookings record holds it. */
 const saved = async (booking: string) => (await h.read(ex.kilnBookings)).get(booking)!;
-/** A booking's allocations as Assigned to lists them: each field's resource — its key, and its label the resource's name alone, no key beside it — and its quantity. */
-const allocationsShown = (c: HTMLElement) => [...details(c).querySelectorAll<HTMLElement>("[data-allocation-parts] [data-field]")].map(f => {
-    expect(f.querySelector("label")?.textContent).toBe(f.getAttribute("data-field"));
-    return [f.getAttribute("data-field"), Number(f.querySelector("input")?.value)];
-});
-const remainder = (c: HTMLElement) => text(details(c).querySelector("[data-allocation-remainder]"));
-/** What an allocation's field says of an edit it refused. */
-const refusalOf = (c: HTMLElement, key: string) => text(details(c).querySelector(`[data-allocation-parts] [data-field="${key}"] [data-scope=field][data-part=error-text]`));
+/** A booking's allocations as its cards have them, by their resource: each its key and its amount. */
+const allocationsShown = (c: HTMLElement) => [...details(c).querySelectorAll<HTMLElement>("[data-allocation-part]")]
+    .map((part): [string, number] => [part.getAttribute("data-allocation-part")!, Number(within(part).getByRole<HTMLInputElement>("spinbutton").value)]).sort(([a], [b]) => byKey(a, b));
+/** What it has nowhere, as the row that places it says. */
+const remainder = (c: HTMLElement) => /[\d.]+ m³ unallocated/.exec(text(details(c).querySelector("[data-allocation-rest]")) ?? "")?.[0] ?? null;
+/** What an allocation says of an amount it refused. */
+const refusalOf = (c: HTMLElement, key: string) => text(details(c).querySelector(`[data-allocation-part="${key}"] [data-allocation-amount-refusal]`));
 /** `Split…`'s popover, portaled out of the pane, and whether it is open: closed, it stays mounted while its booking has something to split. */
 const splitBox = (booking: string) => document.querySelector<HTMLElement>(`[data-allocation-split="${booking}"]`);
 const splitOpen = (booking: string) => splitBox(booking)?.closest("[role=dialog]")?.getAttribute("data-state") === "open";
@@ -111,34 +111,28 @@ describe("a split booking on its card and in Issues (A70)", () => {
 });
 
 describe("splitting (A71, A73)", () => {
-    test("A71 — Assigned to: each allocation's quantity a field, by its resource, and what they leave in warn; `Split…` on every booking, of what is left, or with nothing left of its largest allocation", async () => {
+    test("A71 — each allocation a card with its amount, by its resource, and what they leave on a row of its own; `Split…`, of its largest allocation, where nothing is left", async () => {
         const c = await open();
         await press(card(c, "3201"));
-        expect(allocationsShown(c)).toEqual([["K-208", 6], ["K-601", 20]]);
-        expect(remainder(c)).toBe("4 m³ unallocated");
-        expect(details(c).querySelector("[data-allocation-split-open]")!.getAttribute("title")).toBe("Split LD-2232 · 4 m³ unallocated");
+        expect([allocationsShown(c), remainder(c), details(c).querySelector("[data-allocation-split-open]")]).toEqual([[["K-208", 6], ["K-601", 20]], "4 m³ unallocated", null]);
         // A wholly split booking: its allocations, nothing left, and `Split…` of its largest allocation (#1362).
         await press(card(c, "3202"));
         expect([allocationsShown(c), remainder(c)]).toEqual([[["K-107", 12], ["K-110", 6]], null]);
         expect(details(c).querySelector("[data-allocation-split-open]")!.getAttribute("title")).toBe(`Split ${codeOf(c, "3202")} · 12 m³ on K-107`);
     });
 
-    test("A71, A73 — `Split…` puts the remainder on another resource: the quantity the remainder's, the Chooser the fit's answer for it, the booking's own resources left out; one draft that Saves", async () => {
+    test("A71, A73 — the row of what is left puts it on another resource: the Chooser the fit's answer for it, the booking's own resources left out; one draft that Saves", async () => {
         const c = await open();
         await press(card(c, "3201"));
-        await press(details(c).querySelector("[data-allocation-split-open]"));
-        const box = splitBox("3201")!;
-        expect(box.closest("[role=dialog]")!.textContent).toContain("Split LD-2232 · 4 m³ unallocated");
-        expect(Number((within(box).getByRole("spinbutton") as HTMLInputElement).value)).toBe(4);
+        await press(details(c).querySelector("[data-allocation-rest]"));
         // The question is the remainder's: 4 m³ of the booking placed (A73).
         const answer = answerFor("3201", 4)!;
         expect(answer).toBeDefined();
-        const offered = options(box, "Gaps that fit");
+        const offered = options(chooser(), "Resources that fit");
         expect(offered).toEqual(fitsOf(answer, ["K-208", "K-601"]));
-        expect(offered.some(k => k === "K-208" || k === "K-601")).toBe(false);
-        await press(within(box).getByRole("option", { name: new RegExp(offered[0]!) }));
-        expect(splitOpen("3201")).toBe(false);
-        expect([allocationsShown(c).map(([k]) => k), remainder(c)]).toEqual([[...["K-208", "K-601", offered[0]!].sort()], null]);
+        await press(within(chooser()).getByRole("option", { name: new RegExp(offered[0]!) }));
+        expect(chooser()).toBeNull();
+        expect([allocationsShown(c).map(([k]) => k), remainder(c)]).toEqual([["K-208", "K-601", offered[0]!].sort(byKey), null]);
         expect(text(card(c, "3201").querySelector("[data-allocation-to]"))).toBe("K-601 + 2");
         await press(save(c));
         expect((await saved("3201")).kilns.get(offered[0]!)).toBe(4);
@@ -153,11 +147,10 @@ describe("splitting (A71, A73)", () => {
         await press(details(c).querySelector("[data-allocation-split-open]"));
         const box = splitBox("3202")!;
         expect(box.closest("[role=dialog]")!.textContent).toContain(`Split ${codeOf(c, "3202")} · 12 m³ on K-107`);
-        expect(Number((within(box).getByRole("spinbutton") as HTMLInputElement).value)).toBe(6);
         // The question is the half's: 6 m³ of the booking placed (A73).
         const answer = answerFor("3202", 6)!;
         expect(answer).toBeDefined();
-        const offered = options(box, "Gaps that fit");
+        const offered = options(box, "Resources that fit");
         expect(offered.length).toBeGreaterThan(0);
         expect(offered).toEqual(fitsOf(answer, ["K-107", "K-110"]));
         await press(within(box).getByRole("option", { name: new RegExp(offered[0]!) }));
@@ -175,11 +168,11 @@ describe("splitting (A71, A73)", () => {
         expect([...(await saved("3202")).kilns]).toEqual(split);
     });
 
-    test("A71, A73 — an allocation's field sets what it holds, no more than it and the remainder: 20 → 16 leaves 8; more refused, never held to them; its Clear, or nothing, unlinks it", async () => {
+    test("A71, A73 — an allocation's field sets what it holds, no more than it and the remainder: 20 → 16 leaves 8; more refused, never held to them; its × unlinks it", async () => {
         const c = await open();
         await press(card(c, "3201"));
         const user = userEvent.setup();
-        const k601 = () => within(details(c).querySelector<HTMLElement>('[data-allocation-parts] [data-field="K-601"]')!).getByRole("spinbutton");
+        const k601 = () => within(details(c).querySelector<HTMLElement>('[data-allocation-part="K-601"]')!).getByRole("spinbutton");
         const type = async (value: string) => {
             await user.clear(k601());
             for (const k of value) { await user.type(k601(), k); await settle(); }
@@ -192,10 +185,10 @@ describe("splitting (A71, A73)", () => {
         // More than the allocation and the remainder together is refused, never held to them: the field shows the 16 it holds,
         // and says the most it takes — and 24, all of them, is taken.
         await type("99");
-        expect([allocationsShown(c), remainder(c), refusalOf(c, "K-601")]).toEqual([[["K-208", 6], ["K-601", 16]], "8 m³ unallocated", "at most 24"]);
+        expect([allocationsShown(c), remainder(c), refusalOf(c, "K-601")]).toEqual([[["K-208", 6], ["K-601", 16]], "8 m³ unallocated", "At most 24 m³: the 16 here and 8 unallocated."]);
         await type("24");
         expect([allocationsShown(c), remainder(c), refusalOf(c, "K-601")]).toEqual([[["K-208", 6], ["K-601", 24]], null, null]);
-        // Its Clear unlinks K-208: what it held is unallocated again.
+        // Its × unlinks K-208: what it held is unallocated again.
         await press(button(details(c), "Unlink LD-2232 from K-208"));
         expect([allocationsShown(c), remainder(c)]).toEqual([[["K-601", 24]], "6 m³ unallocated"]);
         // Each edit one step: Undo puts K-208 back.
@@ -262,18 +255,18 @@ describe("the Table's allocations (A71, A73)", () => {
     test("A71, A73 — `+ resource` links the remainder, asked for 4 m³, the booking's resources left out; a chip's face moves its allocation, asked for its own 6 m³; its × unlinks it", async () => {
         const c = await table();
         await press(tableRow(c, "booking:3201").querySelector('[data-allocation-placeholder="remainder"]'));
-        const box = document.querySelector<HTMLElement>('[data-allocation-choices="booking:3201|resource:+"]')!;
-        const remainderFits = options(box, "Gaps that fit");
+        const box = chooser();
+        const remainderFits = options(box, "Resources that fit");
         expect(remainderFits).toEqual(fitsOf(answerFor("3201", 4)!, ["K-208", "K-601"]));
         await press(within(box).getByRole("option", { name: new RegExp(remainderFits[0]!) }));
         expect(chips(c, "3201").map(([k, , q]) => [k, q])).toContainEqual([remainderFits[0]!, "4 m³"]);
         expect(tableRow(c, "booking:3201").querySelector('[data-allocation-placeholder="remainder"]')).toBeNull();
         // K-208's face: its own allocation, 6 m³, onto another resource.
         await press(button(tableRow(c, "booking:3201"), "Move the 6 m³ on K-208 to another resource"));
-        const moving = document.querySelector<HTMLElement>('[data-allocation-choices="booking:3201|resource:K-208"]')!;
+        const moving = chooser();
         expect(options(moving, "Current")).toEqual(["K-208"]);
         expect(placedOf("3201")).toContain(6);
-        const to = options(moving, "Gaps that fit").find(k => k !== remainderFits[0] && k !== "K-601")!;
+        const to = options(moving, "Resources that fit").find(k => k !== remainderFits[0] && k !== "K-601")!;
         await press(within(moving).getByRole("option", { name: new RegExp(to) }));
         expect(chips(c, "3201").map(([k, , q]) => [k, q])).toContainEqual([to, "6 m³"]);
         expect(chips(c, "3201").some(([k]) => k === "K-208")).toBe(false);
@@ -288,16 +281,11 @@ describe("links (A72, A71)", () => {
         stubLinkGeometry();
         const c = await open();
         await press(card(c, "3201"));
-        const links = [...c.querySelectorAll("[data-allocation-links] [data-plan-link]")].map(g => [g.querySelector("[data-link]")!.getAttribute("data-allocation-link"),
-            Number(g.querySelector("[data-plan-ribbon-band]")!.getAttribute("stroke-width"))] as const);
-        // K-601's family: the split booking's allocation there, 20 m³, the family's largest — the heaviest, 6 (ruled 17 Nov 2026 over §15's 8) —
-        // and its other allocation, 6 m³ on K-208, a third of it at most.
-        expect(links).toEqual([["3201|K-601", 6], ["3201|K-208", 2]]);
-        // Its two allocations leave its card from two ports stacked about its middle, 2 apart edge to edge (#1680's review): a 6 and a
-        // 2, so their centres stand half of each and the gap apart — 3 + 2 + 1. Neither leaves on the other.
-        const starts = [...c.querySelectorAll("[data-allocation-links] [data-plan-link] [data-plan-ribbon-band]")]
-            .map(band => Number(/^M\s*[\d.-]+\s+([\d.-]+)/.exec(band.getAttribute("d")!)![1]));
-        expect(Math.abs(starts[0]! - starts[1]!)).toBeCloseTo(6 / 2 + 2 + 2 / 2, 1);
+        expect([...c.querySelectorAll("[data-allocation-links] [data-allocation-link]")].map(link => link.getAttribute("data-allocation-link"))).toEqual(["3201|K-601", "3201|K-208"]);
+        // K-601's allocation, 20 m³, is the family's largest — the heaviest, 6 (ruled 17 Nov 2026 over §15's 8) — and K-208's, 6 m³, a third
+        // of it at most: each run of the lines is as wide as what goes along it.
+        const widths = [...c.querySelectorAll("[data-allocation-links] [data-plan-ribbon-band]")].map(band => Number(band.getAttribute("stroke-width")));
+        expect([...new Set(widths)].sort()).toEqual([2, 6]);
     });
 
     test("A71, A73 — dragging a link moves its allocation alone: the fit asked for its 6 m³", async () => {
@@ -319,89 +307,15 @@ describe("links (A72, A71)", () => {
 });
 
 describe("Find a fit (A74, A73)", () => {
-    /** The Library's Resources tab: its cards in order, each its key and its line. */
-    const resourceCards = (c: HTMLElement) => [...slot(c, "start").querySelectorAll<HTMLElement>('[data-allocation-library="resources"] [data-library-item]')]
-        .map(item => [item.getAttribute("data-library-item"), text(item.querySelector("[data-library-note]"))]);
-    /** The fits best first, as the Library lays them out: in its groups, each group where its best card stands. */
-    const asListed = (c: HTMLElement, fits: readonly string[]) => {
-        const groupOf = new Map<string, string>();
-        let head = "";
-        for (const el of slot(c, "start").querySelectorAll<HTMLElement>('[data-allocation-library="resources"] [data-library-head], [data-allocation-library="resources"] [data-library-item]')) {
-            if (el.hasAttribute("data-library-head")) head = el.textContent ?? ""; else groupOf.set(el.getAttribute("data-library-item")!, head);
-        }
-        const groups = [...new Set(fits.map(k => groupOf.get(k) ?? ""))];
-        return groups.flatMap(g => fits.filter(k => (groupOf.get(k) ?? "") === g));
-    };
-    const chip = (c: HTMLElement) => slot(c, "start").querySelector<HTMLElement>("[data-allocation-find] button");
-    const resourcesTab = (c: HTMLElement) => within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources"))!;
-
-    test("A74 — Partly allocated's fix asks the fit for the booking's 4 m³ and opens Resources on the fits, best first, each its reason, under a chip that clears it", async () => {
+    test("A74 — Partly allocated's fix asks the fit for the booking's 4 m³ and opens its Chooser on the fits, best first; one chosen, the issue is gone", async () => {
         const c = await open();
         await tab(c, "end", "Issues");
         await press(button(issuesTab(c).querySelector<HTMLElement>('[data-allocation-issue-group="unallocated"]')!, "Find a fit"));
-        const answer = answerFor("3201", 4)!;
-        expect(answer).toBeDefined();
-        expect(resourcesTab(c).getAttribute("aria-selected")).toBe("true");
-        expect(text(chip(c))).toBe("Find · LD-2232 · 4 m³");
-        const fits = fitsOf(answer);
-        const listed = resourceCards(c);
-        expect(listed.length).toBeGreaterThan(0);
-        expect(listed).toEqual(asListed(c, fits).slice(0, listed.length).map(k => [k, whyOf(answer, k)]));
-        expect(resourcesTab(c).textContent).toBe(`Resources ${fits.length} of 33`);
-        // The rail and the board stay as they are: the find is the tab's.
-        expect(c.querySelectorAll("[data-allocation-resource]").length).toBeGreaterThan(fits.length);
-        await press(chip(c));
-        expect([chip(c), resourcesTab(c).textContent]).toEqual([null, "Resources 33"]);
-        expect(resourceCards(c).every(([, note]) => note === null || !fits.some(k => note === whyOf(answer, k)))).toBe(true);
-    });
-
-    test("A74 — a booking's action too, and a Not linked issue's beside Choose; `Finding…` while its answer is on its way", async () => {
-        const c = await open();
-        await press(card(c, "3201"));
-        const letGo = h.fits.hold();
-        // Unlinked, the booking's whole 30 m³ is what Find asks the fit for.
-        await press(button(details(c), "Unlink"));
+        expect(text(details(c).querySelector("[data-inspector-kind]"))).toBe("Booking 3201");
+        const answer = answerFor("3201", 4)!, fits = options(chooser(), "Resources that fit");
+        expect(fits).toEqual(fitsOf(answer, ["K-208", "K-601"]));
+        await press(within(chooser()).getByRole("option", { name: new RegExp(fits[0]!) }));
         await tab(c, "end", "Issues");
-        const unlinked = issuesTab(c).querySelector<HTMLElement>('[data-allocation-issue-group="unlinked"]')!;
-        expect(within(unlinked).getAllByRole("button").map(b => b.textContent)).toEqual(["Show", "Choose a resource", "Find a fit"]);
-        await press(button(unlinked, "Find a fit"));
-        expect(within(issuesTab(c)).getAllByRole("button").some(b => b.textContent === "Finding…")).toBe(true);
-        expect(slot(c, "start").querySelector('[data-allocation-library="resources"]')!.getAttribute("aria-busy")).toBe("true");
-        await act(async () => { letGo.release(); }); await settle();
-        expect(text(chip(c))).toBe("Find · LD-2232 · 30 m³");
-        const found = resourceCards(c).map(([k]) => k);
-        expect(found).toEqual(asListed(c, fitsOf(answerFor("3201", 30)!)).slice(0, found.length));
-        // The booking's own action: Find a fit, with its head's.
-        await tab(c, "end", "Details");
-        await press(card(c, "3201"));
-        expect([...details(c).querySelectorAll("[data-allocation-booking-actions] button")].map(b => b.textContent)).toEqual(["Revert", "Back to Requests", "Find a fit"]);
-    });
-
-    test("A74 — a find whose booking is placed whole is done: its chip goes, and does not come back when some of the booking is left again", async () => {
-        const c = await open();
-        await press(card(c, "3201"));
-        await press(details(c).querySelector("[data-allocation-find]"));
-        expect(text(chip(c))).toBe("Find · LD-2232 · 4 m³");
-        // K-601's allocation takes the remainder too: 24 of 30, and K-208's 6 — nothing left.
-        const user = userEvent.setup();
-        const k601 = () => within(details(c).querySelector<HTMLElement>('[data-allocation-parts] [data-field="K-601"]')!).getByRole("spinbutton");
-        const type = async (value: string) => {
-            await user.clear(k601());
-            for (const k of value) { await user.type(k601(), k); await settle(); }
-            await user.keyboard("{Enter}");
-            await settle();
-        };
-        await type("24");
-        expect([remainder(c), chip(c)]).toEqual([null, null]);
-        // 4 m³ left again: the find was done, and a new one is the viewer's to ask.
-        await type("20");
-        expect([remainder(c), chip(c)]).toEqual(["4 m³ unallocated", null]);
-    });
-
-    test("A74 — with no Resources tab to show the fits in, nothing offers Find a fit", async () => {
-        const c = await open(ex.allocationMinimal);
-        await key(c, "]");
-        expect(slot(c, "end")).toBeNull();
-        expect(c.querySelector("[data-allocation-find]")).toBeNull();
+        expect(issuesTab(c).querySelector('[data-allocation-issue-group="unallocated"]')).toBeNull();
     });
 });

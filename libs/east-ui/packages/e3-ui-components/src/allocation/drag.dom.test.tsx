@@ -50,6 +50,12 @@ async function hover(from: Element, into: Element) {
 /** Moves an under-way drag over another target. */
 async function over(into: Element, x = 14) { await act(async () => { pointAt(into); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: x, clientY: 12 }); }); await settle(); }
 async function release() { await act(async () => { fireEvent.pointerUp(document, { pointerId: 1, pointerType: "mouse", clientX: 14, clientY: 12 }); }); await settle(); }
+/** Presses a grip and lets it go, short of a drag: its fits are asked as it is pressed. */
+async function take(from: Element) {
+    await act(async () => { pointAt(from); fireEvent.pointerDown(from, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 0, clientY: 0 }); });
+    await settle();
+    await act(async () => { fireEvent.pointerUp(document, { pointerId: 1, pointerType: "mouse", clientX: 0, clientY: 0 }); });
+}
 async function cancel() { await act(async () => { fireEvent.keyDown(document, { key: "Escape", code: "Escape" }); }); await settle(); }
 async function drop(from: Element, into: Element) { await hover(from, into); await release(); }
 /** The yard fit's last answer. */
@@ -105,13 +111,14 @@ const bestOf = (a: FitResult, current: string) => [...a.resources].flatMap(([k, 
     .sort((x, y) => byScore(y.score, x.score)).slice(0, 3).map(f => f.k);
 
 describe("when the board asks the fit (F1, A23)", () => {
-    test("A23 — the selected booking's question is asked before a drag needs it; A35 — once per question, however far a drag goes", async () => {
+    test("A23 — a booking's question is asked as its connector is pressed, before a drag needs it, and no selection asks one; A35 — once per question, however far a drag goes", async () => {
         const c = await open();
-        expect(h.fits.calls("yard_fit")).toBe(0);
         await press(card(c, "3101"));
+        expect(h.fits.calls("yard_fit")).toBe(0);
+        await take(connector(c, "3101"));
         expect(h.fits.calls("yard_fit")).toBe(1);
         expect(answer().ask).toEqual(variant("place", { subject: variant("booking", "3101"), quantity: 35 }));
-        // Its connector's drag asks the same question: answered already.
+        // Its drag asks the same question: answered already.
         await hover(connector(c, "3101"), row(c, "K-101"));
         for (const key of ["K-102", "K-103", "K-104", "K-105", "K-201", "K-202"]) await over(row(c, key));
         expect(h.fits.calls("yard_fit")).toBe(1);
@@ -120,32 +127,30 @@ describe("when the board asks the fit (F1, A23)", () => {
 
     test("F1 — a draft asks again: the drafts changed, the kept answer is not theirs", async () => {
         const c = await open();
-        await press(card(c, "3101"));
+        await take(connector(c, "3101"));
         expect(h.fits.calls("yard_fit")).toBe(1);
-        // A move selects its booking: its question, of the new drafts.
+        // A move between lanes asks nothing of a resource; the drafts it leaves are others.
         await drop(card(c, "3103"), c.querySelector(`[data-allocation-cell="B-2|${Date.UTC(2027, 4, 11, 0, 35)}"]`)!);
+        expect(h.fits.calls("yard_fit")).toBe(1);
+        await take(connector(c, "3101"));
         expect(h.fits.calls("yard_fit")).toBe(2);
-        await press(card(c, "3101"));
-        expect(h.fits.calls("yard_fit")).toBe(3);
     });
 
     test("F1 — a record the board reads, committed under it, asks again of the same drafts: the kept answer was of the kilns as they were", async () => {
         const c = await open();
         // A draft first: the day as drafted is the session's, whatever the record under it does.
         await drop(card(c, "3103"), c.querySelector(`[data-allocation-cell="B-2|${Date.UTC(2027, 4, 11, 0, 35)}"]`)!);
-        await press(card(c, "3101"));
+        await take(connector(c, "3101"));
         const asked = h.fits.calls("yard_fit");
         expect(whyOf(answer(), "K-601")?.startsWith("open gap · leaves 35 m³ · min 40 · 5 short")).toBe(true);
         // Another session lowers K-601's minimum: LD-2201's 35 m³ there no longer leaves it short.
         await setMinimum("K-601", 30);
         await reveal(c, "K-601");
         expect([row(c, "K-601").textContent, card(c, "3103").hasAttribute("data-draft")]).toEqual([expect.stringContaining("takes 30–60 m³"), true]);
+        await hover(connector(c, "3101"), row(c, "K-601"));
         expect(h.fits.calls("yard_fit")).toBe(asked + 1);
         expect(whyOf(answer(), "K-601")?.startsWith("open gap · leaves 35 m³ · takes 30–60")).toBe(true);
-        // Its connector's drag shows that answer, and asks nothing more.
-        await hover(connector(c, "3101"), row(c, "K-601"));
         expect(row(c, "K-601").querySelector("[data-allocation-reason]")!.textContent).toBe(whyOf(answer(), "K-601"));
-        expect(h.fits.calls("yard_fit")).toBe(asked + 1);
         await cancel();
     });
 
@@ -153,7 +158,7 @@ describe("when the board asks the fit (F1, A23)", () => {
         const c = await open();
         await drop(card(c, "3103"), c.querySelector(`[data-allocation-cell="B-2|${Date.UTC(2027, 4, 11, 0, 35)}"]`)!);
         const answerFit = h.fits.hold();
-        await press(card(c, "3101"));
+        await hover(connector(c, "3101"), row(c, "K-101"));
         const asked = h.fits.calls("yard_fit");
         await setMinimum("K-601", 30);
         // One question in flight at a time: the board's next waits for it.
@@ -162,6 +167,7 @@ describe("when the board asks the fit (F1, A23)", () => {
         // That answer was of the kilns as they were: the same question, asked again of these.
         expect(h.fits.calls("yard_fit")).toBe(asked + 1);
         expect(whyOf(answer(), "K-601")?.startsWith("open gap · leaves 35 m³ · takes 30–60")).toBe(true);
+        await cancel();
     });
 });
 
@@ -428,7 +434,7 @@ describe("the fit's answer on its way, failed, and the app's own (F2–F4)", () 
         const c = await open();
         // e3 cannot serve the fit: it answers each call 503, unavailable.
         const failing = h.fits.fail();
-        await press(card(c, "3101"));
+        await take(connector(c, "3101"));
         expect(slot(c, "banners").textContent).toContain("Fits couldn't be checked");
         // What e3's client makes of the answer.
         expect(slot(c, "banners").textContent).toContain("API error: unavailable");
@@ -473,7 +479,7 @@ describe("pointer motion (A35)", () => {
         await cancel();
     });
 
-    test("A35 — a link's drag: the new line and the drag's families follow the pointer, and no card body, no row and no head says a quantity again", async () => {
+    test("A35 — a link's drag: the new line follows the pointer, and no card body, no row and no head says a quantity again", async () => {
         stubLinkGeometry();
         const c = await open();
         await press(row(c, "K-202"));
@@ -481,9 +487,8 @@ describe("pointer motion (A35)", () => {
         const said = vi.spyOn(allocationWords(), "quantity");
         for (const [i, key] of ["K-102", "K-105", "K-201", "K-101"].entries()) await moveTo(row(c, key), 610 + i * 10, 336 + i * 36);
         expect(said).not.toHaveBeenCalled();
-        // The line's head is at the pointer, (640, 444) in the window; K-101's family drawn for it, its booking outlined.
-        expect(newLine(c)![1]).toBe("M 631.0 390.0 L 640.0 396.0 L 631.0 402.0 Z");
-        expect(drawn(c).filter(([link]) => link!.endsWith("|K-101")).map(([, tone]) => tone)).toEqual(["refused"]);
+        // The line's head is at the pointer, (640, 444) in the window, 92 of them over the links; K-101's booking outlined.
+        expect(newLine(c)![1]).toBe("M 631.0 346.0 L 640.0 352.0 L 631.0 358.0 Z");
         expect(card(c, "3125").getAttribute("data-drop-target")).toBe("refused");
         await cancel();
     });
@@ -520,17 +525,15 @@ describe("a link's drag (A69, A65)", () => {
         stubLinkGeometry();
         const c = await open();
         await press(row(c, "K-202"));
-        // LD-2219's 22 m³ on K-202, the B-3 20:55 booking: its card's right edge at 342, its middle 954 down the layer — row 26's, below the panes' view.
+        // LD-2219's 22 m³ on K-202, the B-3 20:55 booking: its line leaves its card's right edge, its middle 954 down the layer.
         await carry(linkCaption(c, "3123", "K-202"), row(c, "K-107"), 600, 300);
         expect(timeline(c).getAttribute("data-allocation-drag")).toBe("link");
-        expect(drawn(c)).toEqual([["3126|K-202", null, false], ["3123|K-202", null, true]]);
-        // Out of its card, up the riser past the card's own row, to the pointer at (600, 252) in the layer, into a 9 × 12 head.
-        expect(newLine(c)).toEqual([
-            "M 342.0 954.0 L 360.0 954.0 A 8.0 8.0 0 0 0 368.0 946.0 L 368.0 260.0 A 8.0 8.0 0 0 1 376.0 252.0 L 592.0 252.0",
-            "M 591.0 246.0 L 600.0 252.0 L 591.0 258.0 Z",
-        ]);
+        expect(drawn(c)).toEqual([["3123|K-202", null, true], ["3126|K-202", null, false]]);
+        // Out of its card, up, to the pointer at (600, 208) in the layer, into a 9 × 12 head.
+        const [line, head] = newLine(c)!;
+        expect([line!.split(" ").slice(0, 3), line!.split(" ").slice(-2), head]).toEqual([["M", expect.any(String), "954.0"], ["592.0", "208.0"], "M 591.0 202.0 L 600.0 208.0 L 591.0 214.0 Z"]);
         await moveTo(row(c, "K-107"), 650, 320);
-        expect(newLine(c)![1]).toBe("M 641.0 266.0 L 650.0 272.0 L 641.0 278.0 Z");
+        expect(newLine(c)![1]).toBe("M 641.0 222.0 L 650.0 228.0 L 641.0 234.0 Z");
         // The ghost says the allocation it carries; the caption, the drop's verdict.
         expect([document.querySelector("[data-drag-ghost]")!.textContent, caption()!.textContent]).toEqual(["LD-2219 · 22 m³", "to K-107 · #1"]);
         await release();
@@ -572,28 +575,21 @@ describe("a link's drag (A69, A65)", () => {
         expect(undo(c)).toHaveProperty("disabled", true);
     });
 
-    test("A65 — during a drag, the dragged booking's resource's family and the target's: ink-2 where the drop fits, warn where it refuses, plain while the fit is on its way; over its own resource, its own family alone", async () => {
+    test("A65 — the selection's links stay through a drag, the one dragged its `was` line; the bookings of the resource it rests on are outlined on their cards for its verdict (A29), none drawn a link", async () => {
         stubLinkGeometry();
         const c = await open();
         await press(row(c, "K-304"));
         const answerFit = h.fits.hold();
-        // LD-2210's 1 m³ allocation on K-304 over K-202, which holds LD-2219 and LD-2221: while the fit is asked, plain.
+        const own = ["3106|K-304", "3110|K-304", "3112|K-304", "3114|K-304", "3121|K-304"];
+        // LD-2210's 1 m³ allocation on K-304 over K-202, which holds LD-2219 and LD-2221.
         await carry(linkCaption(c, "3110", "K-304"), row(c, "K-202"), 600, 300);
-        const family = (key: string) => drawn(c).filter(([link]) => link!.endsWith(`|${key}`));
-        expect(family("K-202")).toEqual([["3123|K-202", null, false], ["3126|K-202", null, false]]);
         await act(async () => { answerFit.release(); }); await settle();
-        expect(family("K-202")).toEqual([["3123|K-202", "fits", false], ["3126|K-202", "fits", false]]);
-        // The dragged booking's resource's family plain, before the target's; its own link last, the `was` line.
-        expect(family("K-304")).toEqual([["3106|K-304", null, false], ["3112|K-304", null, false], ["3114|K-304", null, false], ["3121|K-304", null, false], ["3110|K-304", null, true]]);
-        expect(drawn(c).map(([link]) => link)).toEqual(["3106|K-304", "3112|K-304", "3114|K-304", "3121|K-304", "3123|K-202", "3126|K-202", "3110|K-304"]);
+        expect([card(c, "3123").getAttribute("data-drop-target"), card(c, "3126").getAttribute("data-drop-target")]).toEqual(["fits", "fits"]);
+        expect(drawn(c).map(([link]) => link).sort()).toEqual(own);
+        expect(drawn(c).filter(([, , was]) => was).map(([link]) => link)).toEqual(["3110|K-304"]);
         await moveTo(row(c, "K-105"), 610, 300);
-        expect([family("K-202"), family("K-105")]).toEqual([[], [["3124|K-105", "refused", false]]]);
-        await moveTo(row(c, "K-304"), 620, 300);
-        expect(drawn(c).map(([link, tone]) => [link, tone])).toEqual([["3106|K-304", null], ["3112|K-304", null], ["3114|K-304", null], ["3121|K-304", null], ["3110|K-304", null]]);
+        expect([card(c, "3123").hasAttribute("data-drop-target"), card(c, "3124").getAttribute("data-drop-target")]).toEqual([false, "refused"]);
         await cancel();
-        // A body's drag: its booking's resource's family alone, plain, wherever it goes.
-        await hover(card(c, "3110"), row(c, "K-202"));
-        expect(drawn(c)).toEqual([["3106|K-304", null, false], ["3110|K-304", null, false], ["3112|K-304", null, false], ["3114|K-304", null, false], ["3121|K-304", null, false]]);
-        await cancel();
+        expect(c.querySelectorAll("[data-drop-target]")).toHaveLength(0);
     });
 });

@@ -4,7 +4,7 @@
  */
 
 /**
- * The footer of a board of panels (#2093): the builders' shared rail
+ * The board's footer (#2093): the builders' shared rail
  * (`footer.tsx`), with the legend of the layout shown and the loading line.
  * Its legend's words are the board's kinds' and its stock's, and it lists
  * nothing the board cannot show.
@@ -14,7 +14,7 @@
 
 import type { LoadingLineValue } from "@elaraai/east-ui-components/internal";
 import { joinedWords } from "../shared/schedule/words.js";
-import { LegendFooter, legends, type LegendFooterProps, type LegendItem } from "./footer.js";
+import { LegendFooter, type LegendFooterProps, type LegendItem } from "./footer.js";
 import { lower, one, other } from "./nouns.js";
 import type { PanelsBoard } from "./panels-board.js";
 import type { PanelLayout } from "./panels.js";
@@ -27,7 +27,7 @@ const each = (words: readonly string[]): string[] => [...new Set(words)];
  *
  * An entry the board cannot show is left out: what lands where no kind lands anything, what is drawn where none draws,
  * what is unsaved on a board that takes no edit. Where the resources keep no stock their bars are the day's load and their
- * other jobs, in a board of one day's words. A board of one panel, run across, has its bookings alone.
+ * other jobs, in the board's words. A board of one panel, run across, has its bookings alone.
  *
  * @param board - The board's payload, kinds and slots that hold
  * @param layout - The layout
@@ -47,7 +47,9 @@ export function panelsLegend({ payload, kinds, holders }: Pick<PanelsBoard, "pay
     if (kinds.every(({ across }) => across)) return [{ kind: "booking", label: [first!, ...rest.map(lower)].join(" · ") }, ...edited(unsaved)];
     const landing = kinds.filter(({ flow }) => flow === "in"), draws = kinds.some(({ flow }) => flow === "out");
     const stocked = holders.some(holder => holder.stocked), loaded = holders.some(holder => !holder.stocked);
-    const jobs = loaded ? legends(kinds[0]!.value.labels).timeline.filter(({ kind }) => kind === "load" || ((kind === "prior" || kind === "next") && holders.some(({ resources }) => resources.some(r => r.jobs.length > 0)))) : [];
+    const nouns = kinds[0]!.value.labels, busy = holders.some(({ resources }) => resources.some(r => r.jobs.length > 0));
+    const jobs: LegendItem[] = !loaded ? [] : [{ kind: "load", label: "Today's load" },
+        ...(busy ? [{ kind: "prior", label: nouns.priorJob }, { kind: "next", label: nouns.nextJob }, { kind: "overlap", label: "Overlap" }] : [])];
     return [
         { kind: "booking", label: [first!, ...rest.map(lower)].join(" · ") }, ...edited(unsaved),
         ...(stocked && landing.length > 0 ? [{ kind: "load", label: `Today’s ${joinedWords(each(landing.map(({ value }) => other(value.labels.request))), "and")}` }] : []),
@@ -57,7 +59,7 @@ export function panelsLegend({ payload, kinds, holders }: Pick<PanelsBoard, "pay
     ];
 }
 
-/** The footer's rail: what a run of the app's optimiser says there, and its highlight's legend, are a board of one day's (#1409). */
+/** The footer's rail: what a run of the app's optimiser says there, and its highlight's legend, as every builder's do (#1409). */
 export function PanelsFooter({ board, line, optimise }: { readonly board: PanelsBoard; readonly line: LoadingLineValue | undefined; readonly optimise?: LegendFooterProps["optimise"] }) {
     const { layout } = board.window.view;
     return <LegendFooter styles={board.styles} layout={layout} items={panelsLegend(board, layout)} line={line} optimise={optimise} />;

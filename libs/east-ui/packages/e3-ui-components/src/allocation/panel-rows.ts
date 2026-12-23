@@ -20,7 +20,7 @@ import { StringType, equalFor } from "@elaraai/east";
 import type { Range } from "../shared/schedule/window.js";
 import { packLanes } from "../shared/time/lanes.js";
 import { binsOf, dayBins } from "./lane-time.js";
-import { compareDate, compareFloat, compareString, type Booking } from "./model.js";
+import { compareFloat, compareString, type Booking } from "./model.js";
 import { binAt, type StockStep, type StockView } from "./stock.js";
 
 const sameKey = equalFor(StringType);
@@ -218,9 +218,6 @@ export function binsInView(count: number, across: number, room: number, plot: nu
     const bin = plot / count;
     return { from: Math.max(0, Math.floor(across / bin) - 2), to: Math.min(count, Math.ceil((across + room) / bin) + 2) };
 }
-
-/** The bin a moment is in, or the last one before it: where a row's time falls on a scale that may not reach it. */
-export const lastBinBefore = (bins: readonly Range[], at: Date): number => bins.reduce((last, bin, i) => compareDate(bin.from, at) <= 0 ? i : last, -1);
 
 /** A booking over the bins of a panel that runs across: which it takes of those drawn, and what of it is drawn. */
 export interface AcrossCard {

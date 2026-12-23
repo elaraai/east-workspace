@@ -4,10 +4,7 @@
  */
 
 /**
- * What the Allocation's two frames share (#2093) — the board of one plan day,
- * `index.tsx`, and the board of panels, `panels-frame.tsx`: each a frame of
- * its own over the same records, so what a record means to a frame is here
- * once. Publishing a period after its Save; the bookings whose numbers break
+ * What a record means to the board's frame (`panels-frame.tsx`). Publishing a period after its Save; the bookings whose numbers break
  * their form's bounds; a booking of another day, as its draft or its conflict
  * holds it; and the keyboard staying on the board as the booking it was on
  * goes.

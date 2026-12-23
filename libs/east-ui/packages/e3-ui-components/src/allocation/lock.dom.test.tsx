@@ -189,11 +189,11 @@ describe("an Allocation's bookings of a source loads write", () => {
         expect([beforeCode(row(c, "loaded")), beforeCode(row(c, "own"))]).toEqual([{ looks: [], icons: 0 }, { looks: [], icons: 0 }]);
     });
 
-    for (const [layout, card] of [["timeline", phoneBooking], ["table", phoneRow]] as const) test(`${layout}, on a phone: a loaded booking's card names its source, and says why a Delete of it is refused`, async () => {
+    for (const [layout, card] of [["timeline", booking], ["table", row]] as const) test(`${layout}, on a phone: a loaded booking's card names its source, and says why a Delete of it is refused`, async () => {
         const { container: c } = await h.mount(boardOf(layout), { storageKey: `allocation-lock-phone-${layout}` });
         await width(479);
         expect([tagOf(card(c, "loaded")), tagOf(card(c, "own"))]).toEqual([[LOADED, LOADED_REASON], undefined]);
-        const head = () => card(c, "loaded").querySelector<HTMLElement>("button")!;
+        const head = () => card(c, "loaded");
         await select(head);
         await act(async () => { head().focus(); fireEvent.keyDown(head(), { key: "Delete" }); });
         await settle();

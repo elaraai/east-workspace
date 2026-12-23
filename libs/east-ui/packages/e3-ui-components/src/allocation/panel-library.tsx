@@ -4,11 +4,11 @@
  */
 
 /**
- * The Library of a board of panels (#2094, #2095): a tab for each slot the app
+ * The Library of the board (#2094, #2095): a tab for each slot the app
  * lists — a kind's requests, in the kind's own nouns, groups and drags, or the
- * resources of the slot that holds, with their stock. Its cards are a board of
- * one day's (`library.tsx`), made over the board's kinds by
- * `panel-library-cards.ts`, in that board's own pane.
+ * resources of the slot that holds, with their stock or their load. Its cards
+ * are made over the board's kinds by `panel-library-cards.ts`, and drawn in
+ * `library.tsx`'s pane.
  *
  * Each tab follows its slot's part of the rail. A card drags as the board's
  * own grips do (`panels-drag.ts`), its key its grip's. A press on a request
@@ -22,7 +22,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Box } from "@chakra-ui/react";
 import { StringType, equalFor } from "@elaraai/east";
 import { usePersistedState, type BuilderFrameDock, type LibraryCardExtras, type LibraryGroupMark, type LibraryItemValue } from "@elaraai/east-ui-components";
@@ -32,8 +32,8 @@ import { bookingCode, codeOf } from "./inspector-model.js";
 import { LibraryPane, foundCards, libraryItem, reasonOf, requestCardExtras, type PaneAction, type ResourceCard, type ResourceFits } from "./library.js";
 import { a, one, other, type Noun } from "./nouns.js";
 import { panelRequestCards, panelResourceCards, requestOnto, resourceOnto, type PanelRequestCard } from "./panel-library-cards.js";
-import { quantityText, requestsRun, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
-import { panelGripKey, panelGripOf, panelLibraryId, type PanelCardGrip, type PanelTarget } from "./panels-drag.js";
+import { binNoun, quantityText, requestsRun, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { holdsFor, panelGripKey, panelGripOf, panelLibraryId, panelTargetKey, type PanelCardGrip, type PanelTarget } from "./panels-drag.js";
 
 const sameKey = equalFor(StringType);
 /** The open tab, as storage keeps it. */
@@ -88,6 +88,15 @@ interface PickAction extends PaneAction { readonly target?: PanelTarget | undefi
  */
 function pickActionOf(board: PanelsBoard): PickAction | undefined {
     const { pick, selection, drag, day } = board;
+    // A resource picked is held in the free bin selected, for no request yet, where its kind's fit judges that.
+    const holds = selection?.type === "slot" ? board.kindOf(selection.kind) : undefined;
+    if (selection?.type === "slot" && holds !== undefined && holdsFor(holds, pick) && holds.commands.canEdit()) {
+        const target: PanelTarget = { type: "lane", kind: holds.slot, lane: selection.lane, at: selection.at }, verdict = drag.verdict(pick, target);
+        const lane = holds.value.lanes.find(({ key }) => sameKey(key, selection.lane))?.label ?? selection.lane;
+        const label = `Reserve ${lane} ${whenText(selection.at, day)} on ${board.holderOf(pick.slot)?.byKey.get(pick.resource)?.label ?? pick.resource}`;
+        return verdict.allowed ? { note: verdict.pending ? "checking fits…" : verdict.reason ?? "", button: { label, disabled: verdict.pending }, target }
+            : { note: `Can’t: ${verdict.reason ?? verdict.caption}`, tone: "warning", button: { label, disabled: true } };
+    }
     const kind = pick === undefined || pick.type === "resource" ? undefined : board.kindOf(pick.kind);
     if (pick === undefined || kind === undefined || !kind.commands.canEdit()) return undefined;
     const { labels, lanes } = kind.value, says = pickedText(board, pick)!;
@@ -100,12 +109,13 @@ function pickActionOf(board: PanelsBoard): PickAction | undefined {
     const kept = selection?.type === "booking" && sameKey(selection.kind, kind.slot) ? kind.plan.bookings.get(selection.id) : undefined;
     if (selection?.type === "booking" && kept?.request.type === "none") {
         const target: PanelTarget = { type: "booking", kind: kind.slot, booking: selection.id }, verdict = drag.verdict(pick, target), label = into(kept.lane, kept.at);
-        return verdict.allowed ? { note: `${says} · ${verdict.caption}`, button: { label, disabled: verdict.pending }, target }
+        const [on] = kept.allocations.keys(), name = on === undefined ? undefined : board.holderOf(kind.holder)?.byKey.get(on)?.label ?? on;
+        return verdict.allowed ? { note: name !== undefined && verdict.reason !== undefined ? `${labels.reserved} on ${name} · ${verdict.reason}` : `${says} · ${verdict.caption}`, button: { label, disabled: verdict.pending }, target }
             : { note: `Can’t: ${verdict.reason ?? verdict.caption}`, tone: "warning", button: { label, disabled: true } };
     }
     const table = board.window.view.layout === "table";
     if (kind.across && !table) return { note: `Click ${a(labels.lane)}’s bin to book ${says} from it.` };
-    return { note: table ? `Click a free row to book ${says} there.` : `Click a free place in ${a(labels.lane)}, or a ranked ${one(labels.resource)}, to book ${says} there.` };
+    return { note: table ? `Click a free row to book ${says} there.` : `Click a free ${one(labels.lane)} ${one(binNoun(kind.bin))}, or a ranked ${one(labels.resource)}, to book ${says} there.` };
 }
 
 /** What every tab's pane is given. */
@@ -118,7 +128,14 @@ function usePane({ board, narrow, action }: PaneProps, slot: string, press: (key
     latest.current = press;
     const onClick = useCallback((key: string): null => { latest.current(key); return null; }, []);
     const onArm = useCallback((key: string) => { const grip = panelGripOf(key); if (grip !== undefined) arm(grip); }, [arm]);
-    const draggable = drag.enabled && !narrow, target = action?.target;
+    const draggable = drag.enabled && !narrow, target = action?.target, { askAt } = drag;
+    // What the foot's button would do is asked as it is offered: a reservation's fill has a question of its own.
+    const asks = target === undefined ? undefined : panelTargetKey(target);
+    useEffect(() => {
+        if (target !== undefined) askAt(target);
+        // The key stands for where the card would go.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [asks, askAt]);
     return {
         draggable,
         pane: {
@@ -175,6 +192,7 @@ const listed = ({ tab }: ResourcesTab, finding: Finding | undefined): readonly R
 function ResourcesPane(props: PaneProps & { readonly of: ResourcesTab; readonly finding: Finding | undefined }) {
     const { board, narrow, finding, of } = props, { slot, noun, holder, cards, tab } = of, { selection } = board, { layout } = board.window.view;
     const fits = finding?.fits, shown = listed(of, finding), chosen = selection?.type === "resource" && sameKey(selection.slot, slot) ? selection.key : undefined;
+    const held = board.pick?.type === "resource" && sameKey(board.pick.slot, slot) ? board.pick.resource : undefined;
     const { draggable, pane } = usePane(props, slot, key => {
         const grip = panelGripOf(key);
         if (grip?.type !== "resource") return;
@@ -183,10 +201,13 @@ function ResourcesPane(props: PaneProps & { readonly of: ResourcesTab; readonly 
             board.drop(board.pick, { type: "resource", slot, resource: grip.resource });
             return;
         }
+        // With a free bin selected that it may be held in, it is picked: the bin stays selected, and its foot holds it there.
+        const free = selection?.type === "slot" ? board.kindOf(selection.kind) : undefined;
+        if (free !== undefined && holdsFor(free, grip) && free.commands.canEdit()) { board.setPick(held !== undefined && sameKey(held, grip.resource) ? undefined : grip); return; }
         if (chosen !== undefined && sameKey(chosen, grip.resource)) board.select(undefined); else board.inspect({ type: "resource", slot, key: grip.resource });
     });
     const keyOf = useCallback((resource: string) => panelGripKey({ type: "resource", slot, resource }), [slot]);
-    const items = shown.map((card): LibraryItemValue => libraryItem({ ...card, key: keyOf(card.key) }, { draggable, placed: chosen !== undefined && sameKey(chosen, card.key) }));
+    const items = shown.map((card): LibraryItemValue => libraryItem({ ...card, key: keyOf(card.key) }, { draggable, placed: [chosen, held].some(at => at !== undefined && sameKey(at, card.key)) }));
     // A card that fits says why; every other, what its resource has.
     const extras = useMemo(() => {
         const byKey = new Map(cards.map((card): [string, LibraryCardExtras] => [keyOf(card.key),
@@ -206,7 +227,7 @@ function ResourcesPane(props: PaneProps & { readonly of: ResourcesTab; readonly 
 }
 
 /**
- * The start pane of a board of panels.
+ * The start pane of the board.
  *
  * @param board - The board
  * @param args - Whether the board is narrow
@@ -237,7 +258,7 @@ export function usePanelsLibrary(board: PanelsBoard, { narrow }: PanelsLibraryAr
         const finding = findingOf(board, of.holder), badge = listed(of, finding).length;
         return { of, badge, dock: {
             key: of.slot, label: of.noun.other, count: finding?.fits === undefined ? of.tab.count : narrowedCount(format, badge, of.cards.length, true),
-            body: <ResourcesPane board={board} narrow={narrow} action={finding?.picked === undefined ? undefined : action} of={of} finding={finding} />,
+            body: <ResourcesPane board={board} narrow={narrow} action={finding?.picked !== undefined || (board.pick?.type === "resource" && sameKey(board.pick.slot, of.slot)) ? action : undefined} of={of} finding={finding} />,
         } };
     });
     const open = drawn.find(({ of }) => sameKey(of.slot, opened)) ?? drawn[0]!, late = open.of.type === "requests" && open.of.tab.cards.some(card => card.kind === "overdue") ? open.of : undefined;

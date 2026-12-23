@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from "playwright/test";
 import { addedCount, addedSince, recordAddedRules } from "./added-rules";
-import { open as openAllocation, size as sizeAllocation } from "./allocation-page";
+import { libraryCard, open as openAllocation, size as sizeAllocation } from "./allocation-page";
 import { sizeBuilder, visitBuilder } from "./builder-page";
 import { PRESS_A1, boxOf, dayOf, libraryOf, openCards, openPrintWorks } from "./plan-builder-page";
 import { settled } from "./settle";
@@ -119,7 +119,7 @@ test("an Allocation's first drag on its Timeline adds no rule to the page's styl
     await letGo(page);
 
     // A request from the Library, carried over the same hour.
-    const item = frame.locator('[data-allocation-library="requests"] [data-library-item="request:LD-2236"]');
+    const item = libraryCard(frame, "request", "booking", "LD-2236");
     await item.scrollIntoViewIfNeeded();
     await item.hover();
     const request = await pickUp(page, item, () => expect(timeline).toHaveAttribute("data-allocation-drag", "request"), "a request");

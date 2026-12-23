@@ -161,9 +161,9 @@ describe("the board's settings", () => {
 });
 
 describe("the bookings, the lanes and the resources", () => {
-    test("`events` holds one kind, the bookings", () => {
+    test("two kinds that book into the same lanes are not drawn yet", () => {
         assert.throws(() => payload((base) => ({ events: { booking: base.props.events.booking!, other: base.props.events.booking! } })),
-            /Allocation: `events` holds one kind, the bookings — and it holds 2 \(booking, other\)/);
+            /Allocation: two kinds booking into one panel \("bays"\) is not drawn yet/);
         assert.throws(() => payload(() => ({ events: {} })), /Allocation: `events` holds the bookings — events=\{\{ booking: Schedule\.events/);
     });
 
@@ -204,17 +204,17 @@ describe("the bookings, the lanes and the resources", () => {
             /Schedule\.events: "Booking": the Allocation books a booking's `request` — give it/);
     });
 
-    test("a booking kind with a start and an end, and requests with no `hold`, are refused of a board with no `panels`", () => {
+    test("a booking kind may have a start and an end; requests with no `hold` are refused beside resources that keep no stock", () => {
         const spans = e3.record("allocation_spec_span_bookings", DictType(StringType, StructType({ ...KilnBooking.fields, until: DateTimeType })), {
             initial: new Map(),
             mutations: (mutation) => ({
                 patch: mutation.patch(),
             }),
         });
-        assert.throws(() => payload(() => ({ events: { booking: Schedule.events(Record.bind(spans), {
+        assert.doesNotThrow(() => payload(() => ({ events: { booking: Schedule.events(Record.bind(spans), {
             name: "Booking", icon: "box", start: "at", end: "until", resource: { field: "bay", of: "bays" }, request: "load",
             quantity: { field: "m3" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
-        }) } })), { message: "Schedule.events: \"Booking\": the Allocation's bookings are an instant kind: give `at` in place of `start` and `end`" });
+        }) } })));
         assert.throws(() => payload(() => ({ requests: Allocation.requests(Data.bind(ex.requests).read(), { label: l => l.code, quantity: l => l.m3 }) })),
             { message: "Allocation.requests: `hold` is an accessor, (row, key) => …, which the board reads of every request — give it" });
     });
@@ -239,9 +239,10 @@ describe("the bookings, the lanes and the resources", () => {
             resources: { ...base.props.resources, yards: base.props.resources.bays! },
         })), /Allocation: events\.booking books each booking into one lane — its `resource` is a String field naming a key of the lanes' kind, and this one names a kind per case \(bays, yards\)/);
         // The slice names a source after the bookings' slot, the lanes', the resources' and the requests, each once.
-        const twice = /Allocation: the slice names a source after the bookings' slot \("(requests|bays)"\), the lanes' \("bays"\), the resources' \("kilns"\) and the requests/;
-        assert.throws(() => payload((base) => ({ events: { requests: base.props.events.booking! } })), twice);
-        assert.throws(() => payload((base) => ({ events: { bays: base.props.events.booking! } })), twice);
+        const twice = (slot: string, one: string, two: string) => ({ message: "Allocation: the slice names a source after each slot of `events`, `resources` and `requests`, and " +
+            `"${slot}" is one of \`${one}\` and of \`${two}\` — give each a name of its own` });
+        assert.throws(() => payload((base) => ({ events: { requests: base.props.events.booking! } })), twice("requests", "events", "requests"));
+        assert.throws(() => payload((base) => ({ events: { bays: base.props.events.booking! } })), twice("bays", "events", "resources"));
     });
 
     test("`requests` is Allocation.requests over the app's rows", () => {
@@ -487,7 +488,7 @@ describe("the reference record the check reads beside the bookings (#1551)", () 
 
     test("no kind takes the reference source's name", () => {
         assert.throws(() => payload((base) => ({ events: { reference: base.props.events.booking! } as never })),
-            /Allocation: the slice's `reference` source is the record the check reads beside the bookings — name the bookings' slot \("reference"\), the lanes' \("bays"\) and the resources' \("kilns"\) otherwise/);
+            /Allocation: the slice's `reference` source is the record the check reads beside the bookings — name events\.reference otherwise/);
     });
 });
 

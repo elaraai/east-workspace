@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * Optimise on a board of panels (#1409, #2093), pure, over the hand-made board of loads that land on racks and pulls drawn
+ * Optimise on the board (#1409, #2093), pure, over the hand-made board of loads that land on racks and pulls drawn
  * from them, whose bookings here share a key: an answer over both kinds landed as one step, each kind's marks, ghosts and
  * links kept by its own keys; refused whole for one booking of either — locked, outside the periods the board has read, or
  * in one that takes no edit, each by its own day; one kind's answer, for a board of one kind; what the panels read of it;

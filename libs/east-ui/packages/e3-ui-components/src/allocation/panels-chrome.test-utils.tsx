@@ -172,7 +172,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
         slots: new Map([...kinds.flatMap(kind => [slotShown(kind.lanes, kind.value.labels.lane), slotShown(kind.value.source, kind.value.labels.request)]), racks].map(slot => [slot.slot, slot] as const)),
         focus: focusesOf(selection, bookings), editable, current: true, retained: false, issues: (options.issues ?? []).map(issue => ({ kind: "ins", issue })), refusals: [], refuse: () => {}, pick, setPick, toDay: () => {}, reveal: () => {}, focusBooking: () => {},
         drag: {
-            surface: "test", enabled: editable, grip: options.grip, subject: options.grip ?? pick, arm: made.arm, fits, ranks: [...fits.keys()], pending: options.pending ?? false,
+            surface: "test", enabled: editable, grip: options.grip, subject: options.grip ?? pick, arm: made.arm, askAt: () => {}, basis: "", fits, ranks: [...fits.keys()], pending: options.pending ?? false,
             verdict: options.verdict ?? (() => ({ allowed: true, caption: "to there", warn: false, refusal: undefined, pending: false, run: () => true })),
         },
         drop: made.drop,

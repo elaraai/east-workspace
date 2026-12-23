@@ -7,7 +7,7 @@
  * unallocated, that; with none, a quantity off an allocation — its largest, or
  * the one named — half of it by default, both allocations keeping some.
  *
- * And the commands of a board of panels (#2095), over the hand-made board of
+ * And the commands of the board (#2095), over the hand-made board of
  * loads that land on racks and pulls drawn from them: when an allocation
  * lands, a booking cut in two, how many bins it takes, and a revert that takes
  * off what was cut from it — each one step of the history. And a kind that

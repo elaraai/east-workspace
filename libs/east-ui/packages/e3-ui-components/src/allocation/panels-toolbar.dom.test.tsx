@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * The toolbar of a board of panels (#2093, #2094), over a small board made by
+ * The toolbar of the board (#2093, #2094), over a small board made by
  * hand (`panels-chrome.test-utils.tsx`): its period item — which periods it
  * offers, what a pick changes, where it folds and what it folds into — the
  * navigator's words and its steps, the focus and the issues in both layouts,

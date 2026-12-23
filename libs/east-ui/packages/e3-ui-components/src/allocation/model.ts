@@ -26,12 +26,11 @@ import {
     fromEastTypeValue, none, parseFor, printFor, some, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import {
-    AllocationRequestType, AllocationBookingTypeFor, AllocationCandidateType, AllocationCheckContextTypeFor, AllocationContextType, AllocationDayTypeFor,
-    AllocationFitAskType, AllocationFitContextType, AllocationFitRequestType, AllocationFitResultType, AllocationFitType, AllocationIssueType, AllocationLoadType,
-    AllocationCourseType, AllocationHolderType, AllocationPayloadType, AllocationResourceLineType, AllocationResourceType, AllocationSlotType, AllocationStockCheckContextTypeFor,
-    ScheduleAllocationBookingType, allocationBookingOf,
-    allocationCandidates, allocationCheck, allocationLoadText, allocationLoads, allocationMilliseconds, allocationQuantityText, allocationResourceLine,
-    allocationSlots, type AllocationBookingType, type AllocationDayType,
+    AllocationBookingTypeFor, AllocationCandidateType, AllocationCheckContextTypeFor, AllocationContextType, AllocationDayTypeFor, AllocationFitAskType,
+    AllocationFitContextType, AllocationFitRequestType, AllocationFitResultType, AllocationFitType, AllocationIssueType, AllocationLoadType, AllocationCourseType,
+    AllocationHolderType, AllocationPayloadType, AllocationResourceLineType, AllocationResourceType, AllocationSlotType, AllocationStockCheckContextTypeFor,
+    ScheduleAllocationBookingType, allocationBookingOf, allocationCandidates, allocationCheck, allocationLoadText, allocationLoads, allocationMilliseconds,
+    allocationQuantityText, allocationResourceLine, allocationSlots, type AllocationBookingType, type AllocationDayType,
 } from "@elaraai/e3-ui/internal";
 import { DAY, weekStart } from "../shared/schedule/window.js";
 export { DAY, NARROW_WIDTH, dayStart } from "../shared/schedule/window.js";
@@ -69,8 +68,6 @@ export type Day = Omit<ValueTypeOf<AllocationDayType<EastType>>, "bookings"> & {
 /** A booking's roles, its end, its landings and its amounts, as the booking kind reads them from its row and writes them into one. */
 export type Roles = ValueTypeOf<typeof ScheduleAllocationBookingType>;
 export type Context = ValueTypeOf<typeof AllocationContextType>;
-/** What the board books from: a request, as the tag reads it from the app's rows. */
-export type RequestRow = ValueTypeOf<typeof AllocationRequestType>;
 export type ResourceRow = ValueTypeOf<typeof AllocationResourceType>;
 export type Load = ValueTypeOf<typeof AllocationLoadType>;
 /** Every resource's load, by its key. */
@@ -105,7 +102,6 @@ export const parseDay = parseFor(DateTimeType);
 export const compareDate = compareFor(DateTimeType);
 export const compareString = compareFor(StringType);
 export const compareFloat = compareFor(FloatType);
-const sameRolesValue = equalFor(ScheduleAllocationBookingType);
 const sameBytes = equalFor(BlobType);
 
 /** The board's codecs and pure functions at one booking row type, compiled once. */
@@ -330,18 +326,6 @@ export function allocationsOf(booking: Pick<Booking, "allocations">): { key: str
 /** Whether two bookings' allocations are the same: a link a draft changed. */
 export const sameAllocations = equalFor(DictType(StringType, FloatType));
 
-/** The focus (A13): the selected resource, or the selected booking's resource. */
-export function focusOf(selection: Selection | undefined, plan: Day): string | undefined {
-    if (selection?.type === "resource") return selection.key;
-    const booking = selection?.type === "booking" ? plan.bookings.get(selection.id) : undefined;
-    return booking === undefined ? undefined : allocationsOf(booking)[0]?.key;
-}
-
-/** A day with no row and no bookings yet: Not started. */
-export function emptyDay(): Day {
-    return { status: variant("draft", null), bookings: new SortedMap([], compareString) } as unknown as Day;
-}
-
 /** Checks the bound configuration, before anything draws. */
 export function configError(value: AllocationValue): string | undefined {
     if (value.lanes.length === 0) return `Allocation needs at least one ${value.labels.lane.one.toLocaleLowerCase()}.`;
@@ -367,51 +351,8 @@ export function rolesOf(booking: Booking): Roles {
     const { at, end, lane, request, quantity, allocations, lands, amounts, hold, kind } = booking;
     return { at, end, lane, request, quantity, allocations, lands, amounts, hold, kind };
 }
-/** Whether two bookings' roles are the same: what a command changed of a booking, and what its row is written with. */
-export const sameRoles = (a: Booking, b: Booking): boolean => sameRolesValue(rolesOf(a), rolesOf(b));
 /** Whether two rows' bytes are the same. */
 export const sameRowBytes = (a: Uint8Array, b: Uint8Array): boolean => sameBytes(a, b);
-
-/**
- * The day's bookings as the record holds them: each stored booking the day's window
- * read, as the board reads it on the day.
- *
- * @param domain - The booking row type's domain
- * @param stored - The bookings the day's window read, by key
- * @param day - The plan day
- * @returns The day's bookings, by key
- */
-export function placeStored(domain: AllocationDomain, stored: ReadonlyMap<string, StoredBooking>, day: Date): SortedMap<string, Booking> {
-    const bookings = new SortedMap<string, Booking>([], compareString);
-    for (const [key, booking] of stored) {
-        const read = domain.bookingOf(booking.roles, booking.row, day);
-        if (read.type === "some") bookings.set(key, read.value);
-    }
-    return bookings;
-}
-
-/**
- * The day's bookings as drafted: the stored ones, each a draft holds in its
- * draft's place — a draft of any day, placed in this one where its `at` is —
- * and each one a draft removes gone.
- *
- * @param domain - The booking row type's domain
- * @param stored - The day's bookings as the record holds them
- * @param drafts - Every drafted booking of the session, by key: its row, or `undefined` for one removed
- * @param day - The plan day
- * @returns The day's bookings as drafted, by key
- */
-export function placeDrafted(domain: AllocationDomain, stored: SortedMap<string, Booking>, drafts: ReadonlyMap<string, DraftedBooking | undefined>, day: Date): SortedMap<string, Booking> {
-    if (drafts.size === 0) return stored;
-    const bookings = new SortedMap<string, Booking>(stored, compareString);
-    for (const [key, draft] of drafts) {
-        bookings.delete(key);
-        if (draft === undefined) continue;
-        const read = domain.bookingOf(draft.roles, draft.row, day);
-        if (read.type === "some") bookings.set(key, read.value);
-    }
-    return bookings;
-}
 
 /** The own row of the period holding the day — the day's, or its week's (#1550) — and what it says. */
 export interface PlacedPeriod {

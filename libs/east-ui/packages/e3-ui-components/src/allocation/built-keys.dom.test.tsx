@@ -36,7 +36,8 @@ import * as fx from "@elaraai/e3-ui/fixtures/allocation/allocation-bounds";
 import { act, e3Harness, settle } from "../e3-web-mount.test-utils.js";
 import { fitCalls } from "../shared/func/fit-calls.test-utils.js";
 import { TUE, slot } from "./harness.test-utils.js";
-import { button, cancel, card, connector, details, hover, libraryCard, press, row, save, tableRow } from "./inspector.test-utils.js";
+import { button, cancel, card, chooser, connector, details, hover, libraryCard, press, row, save, tableRow } from "./inspector.test-utils.js";
+import { panelGripKey } from "./panels-drag.js";
 
 /** A booking with a code of its own, which its key is held in (`keyField`), beside the board's roles. */
 const CodedBooking = StructType({ ...fx.MoistureBooking.fields, code: StringType });
@@ -190,7 +191,8 @@ async function selectSlot(c: HTMLElement): Promise<void> {
 /** Books the request LD-2235 into bay B-1's free slot at 00:15, from the slot's Details. */
 async function book(c: HTMLElement): Promise<void> {
     await selectSlot(c);
-    await press(button(details(c).querySelector<HTMLElement>('[data-allocation-option="request:LD-2235"]')!, "Book"));
+    await press(details(c).querySelector("[data-allocation-book-open]"));
+    await press(within(chooser()).getByRole("option", { name: /LD-2235/ }));
 }
 
 /** Two of the yard's bookings, numbered 3 and 7, a week before the day the board opens on: the day holds none. */
@@ -264,7 +266,7 @@ test("ruling 12 — over bookings keyed by number, the board asks its fit of a b
     await cancel();
     // K-101 over booking 3: what K-101 takes, its answer naming each of the day's bookings by its number — booking 3's verdict the caption.
     await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
-    await hover(libraryCard(c, "K-101"), card(c, "3"));
+    await hover(libraryCard(c, panelGripKey({ type: "resource", slot: "kilns", resource: "K-101" })), card(c, "3"));
     await waitFor(() => expect(answerTo("take")).toBeDefined());
     const take = answerTo("take")!;
     const onBooking = take.bookings.get(3n)!;
@@ -273,81 +275,21 @@ test("ruling 12 — over bookings keyed by number, the board asks its fit of a b
     await cancel();
 });
 
-test("ruling 13 — over bookings keyed by number, a free slot's Reserve list is the fit's answer for a reservation under the key Reserve there would make — 8, past 3 and 7 — the day with it a draft under that number; and the reservation made, its Book list asks of the day without it, a draft under its number", async () => {
+test("ruling 13 — over bookings keyed by number, whether a free slot may be held is asked of the day as it is; the reservation made is booking 8, past 3 and 7, and what its kiln takes for it is asked of the day without it, a draft under that number", async () => {
     await numberedWeekBefore();
     const { container: c } = await h.mount(yardKeyed(undefined, "table", { bookings: numberedBookings, fit: numberedFit }));
     const patch = { record: numberedBookings.name, mutation: "patch" };
-    // B-1's free slot at 00:15: nothing is unsaved, so the day with the reservation on it is the call's one draft.
     await selectSlot(c);
-    await waitFor(() => expect(firstReserve(c)).not.toBeNull());
-    expect([latestCall("place")?.ask, latestCall("place")?.drafts]).toEqual([variant("place", { subject: variant("booking", 8n), quantity: 0 }), [patch]]);
-    // Reserved on the first kiln the list ranks: the reservation is booking 8, and what its kiln takes is asked of the day
-    // without it — the pending Save adding it, then the day's change taking it away, each a draft the record takes.
+    await waitFor(() => expect(firstReserve(c)!.textContent).not.toContain("checking fits…"));
+    expect(latestCall("take")?.drafts).toEqual([]);
     await press(button(firstReserve(c)!, "Reserve"));
     await waitFor(() => expect(tableRow(c, "booking:8")).not.toBeNull());
-    const book = () => details(c).querySelector<HTMLElement>("[data-allocation-book]")?.textContent ?? "";
-    await waitFor(() => expect(latestCall("take")).toBeDefined());
-    await waitFor(() => expect(book()).not.toContain("checking fits…"));
-    expect([latestCall("take")?.drafts, book().includes("fits unavailable")]).toEqual([[patch, patch], false]);
-});
-
-test.each([["read whole", false], ["read a day at a time", true]])("ruling 13 — over bookings keyed by number %s, a free slot's reservation moves past a number another session's save takes meanwhile: 9, once booking 8 is saved a week before, the drafts as they were", async (_read, windowed) => {
-    await numberedWeekBefore();
-    const { container: c } = await h.mount(yardKeyed(undefined, "table", { bookings: numberedBookings, fit: numberedFit, windowed }));
-    await selectSlot(c);
-    await waitFor(() => expect(firstReserve(c)).not.toBeNull());
-    expect(latestCall("place")?.ask).toEqual(variant("place", { subject: variant("booking", 8n), quantity: 0 }));
-    // Another session saves booking 8, a week before the day in view: the day's bookings, and the drafts, are as they were.
-    const held = await h.read(numberedBookings);
-    const asked = numberedCalls.requests(numberedFit.name).length;
-    await h.patch(numberedBookings, new SortedMap([...held, [8n, held.get(3n)!]], compareFor(IntegerType)));
-    await waitFor(async () => expect((await h.read(numberedBookings)).has(8n)).toBe(true));
-    // The slot's Reserve list asks its fit again, of a reservation under 9.
-    await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
-    await waitFor(() => expect(numberedCalls.requests(numberedFit.name).slice(asked).map((request) => request.ask))
-        .toContainEqual(variant("place", { subject: variant("booking", 9n), quantity: 0 })), { timeout: 8_000 });
-});
-
-test("ruling 13 — over bookings keyed by the number their rows build, a free slot's reservation stands under the number its row builds — 100, on no kiln — as Reserve would make it", async () => {
-    await numberedWeekBefore();
-    const { container: c } = await h.mount(yardKeyed({ numbered: { rowKey: (booking) => booking.kilns.size().add(100n) } }, "table", { bookings: numberedBookings, fit: numberedFit }));
-    await selectSlot(c);
-    await waitFor(() => expect(firstReserve(c)).not.toBeNull());
-    expect(latestCall("place")?.ask).toEqual(variant("place", { subject: variant("booking", 100n), quantity: 0 }));
-});
-
-test("ruling 13 — over bookings keyed by number whose rule gives a key a booking holds, a free slot's Reserve list says a reservation there has no key until it is made, and asks the fit nothing of it", async () => {
-    // Bookings 3 and 7 on the plan day, and a rule that gives 3 whatever it is told is taken.
-    const [first, second] = [...(await h.read(fx.moistureBookings)).values()];
-    await h.patch(numberedBookings, new SortedMap([[3n, first!], [7n, second!]], compareFor(IntegerType)));
-    const { container: c } = await h.mount(yardKeyed({ numbered: { newKey: East.function([SetType(IntegerType)], IntegerType, (_$, _taken) => 3n) } }, "table",
-        { bookings: numberedBookings, fit: numberedFit }));
-    await selectSlot(c);
-    const reserve = () => details(c).querySelector<HTMLElement>("[data-allocation-reserve]")?.textContent ?? "";
-    await waitFor(() => expect(reserve()).toContain("fits unavailable · a reservation here has no key until it is made"));
-    expect([firstReserve(c), latestCall("place")]).toEqual([null, undefined]);
-});
-
-test("ruling 13 — over bookings keyed by number, the key a free slot's reservation stands under is made once for the drafts, however often its Details draw: a rule that fails is asked once, and said once", async () => {
-    const [first, second] = [...(await h.read(fx.moistureBookings)).values()];
-    await h.patch(numberedBookings, new SortedMap([[3n, first!], [7n, second!]], compareFor(IntegerType)));
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-        const { container: c } = await h.mount(yardKeyed({ numbered: { newKey: East.function([SetType(IntegerType)], IntegerType, ($, _taken) => {
-            $.error("no number is free");
-            return 0n;
-        }) } }, "table", { bookings: numberedBookings, fit: numberedFit }));
-        await selectSlot(c);
-        const reserve = () => details(c).querySelector<HTMLElement>("[data-allocation-reserve]")?.textContent ?? "";
-        await waitFor(() => expect(reserve()).toContain("a reservation here has no key until it is made"));
-        const failures = () => logged.mock.calls.filter((call) => sameKey(call[0] as string, "[Schedule] Booking's newKey failed: nothing was added:")).length;
-        const asked = failures();
-        // Its Details drawn again and again: the slot pressed once more, three times.
-        for (let i = 0; i < 3; i++) await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
-        expect([asked, failures()]).toEqual([1, 1]);
-    } finally {
-        logged.mockRestore();
-    }
+    await press(tableRow(c, "booking:8").querySelector("span"));
+    // The pending Save adding it, then the day's change taking it away, each a draft the record takes.
+    await press(details(c).querySelector("[data-allocation-book-open]"));
+    await waitFor(() => expect(latestCall("take")?.drafts).toEqual([patch, patch]));
+    await waitFor(() => expect(chooser().textContent).not.toContain("checking fits…"));
+    expect(chooser().textContent).not.toContain("fits unavailable");
 });
 
 test("ruling 1 — a booking unlinked moves under the key its bay and its links then build, still selected; a second booking of the bay, which would build that key too, is refused, the board saying whose key it is; and Save writes the booking under its new key", async () => {

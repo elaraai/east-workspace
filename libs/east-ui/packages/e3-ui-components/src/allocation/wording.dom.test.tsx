@@ -39,8 +39,8 @@ describe("an Allocation's words", () => {
     });
     test("a kiln's Details and the summary say them too", async () => {
         const { container: c } = await h.mount(ex.allocationWording);
-        const stat = c.querySelector('[data-allocation-stat="Bookings"]');
-        expect(stat!.textContent).toContain("Charges");
+        expect(slot(c, "end").querySelector("[data-allocation-stats]")!.textContent).toMatch(/\d/);
+        expect(found(slot(c, "end"))).toEqual([]);
         await press(c.querySelector('[data-allocation-resource="K-105"]'));
         await waitFor(() => expect(slot(c, "end").querySelector("[data-allocation-facts]")).toBeTruthy());
         expect(slot(c, "end").querySelector("[data-allocation-facts]")!.textContent).toContain("Dwell");

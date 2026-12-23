@@ -4,9 +4,9 @@
  */
 
 /**
- * What a request cell's Chooser offers in a panel's table (#2096), pure: the
- * sections a board of one day's offers (`choices.ts`), over a kind's fit as a
- * board of panels asks it (`panel-fit.ts`) — each request still to book, on the
+ * What a request cell's Chooser offers in a panel's table (#2096), pure: its
+ * sections (`choices.ts`), over a kind's fit as the board asks it
+ * (`panel-fit.ts`) — each request still to book, on the
  * resource the row's booking is on — with a request whose duration the lane has
  * no room for refused in the words its drop there is.
  *
@@ -18,15 +18,15 @@ import type { ChooserOption, ChooserSection } from "@elaraai/east-ui-components/
 import { requestChoices, type ChoiceWords } from "./choices.js";
 import { codeOf } from "./inspector-model.js";
 import { allocationsOf, bookedElsewhere, compareString, type Fit, type FitResult } from "./model.js";
-import type { FitReply, Placement } from "./panel-fit.js";
+import type { FitReply, KindFit, Placement } from "./panel-fit.js";
 import { quantityText, type KindBoard } from "./panels-board.js";
 import { binsOfRequest, inTheWay } from "./panels-drag.js";
 
 /** Where a request would be booked: a lane's bin, and the booking it takes the place of. */
 export interface RequestPlace { readonly lane: string; readonly at: Date; readonly booking: string | undefined }
 
-/** A request cell's question: the requests asked about, and a placement of each, in their order. */
-export interface RequestAsk { readonly resource: string; readonly requests: readonly string[]; readonly placements: readonly Placement[] }
+/** A request cell's question: the row's booking and the resource it is on, the requests asked about, and a placement of each, in their order. */
+export interface RequestAsk { readonly booking: string; readonly resource: string; readonly requests: readonly string[]; readonly placements: readonly Placement[] }
 
 /** The requests a row may book: those that show, less those booked on another day, or out of what the board read. */
 function offered(kind: KindBoard): SortedSet<string> {
@@ -49,12 +49,27 @@ export function requestAsk(kind: KindBoard, booking: string | undefined): Reques
     if (own === undefined || booking === undefined || resource === undefined) return undefined;
     const booked = new Set([...kind.plan.bookings.values()].flatMap(({ request }) => request.type === "some" ? [request.value] : []));
     const requests = [...offered(kind)].filter(key => !booked.has(key));
-    return { resource, requests, placements: requests.map((request): Placement => ({
+    return { booking, resource, requests, placements: requests.map((request): Placement => ({
         booking, request, label: codeOf(kind.context, request), resource, quantity: kind.context.requests.get(request)!.quantity, at: own.at, from: resource,
     })) };
 }
 
-/** An answer about each request, as a Chooser of a board of one day's reads it. */
+/**
+ * Asks a kind's fit a request cell's question: where it answers what a resource takes, that once, of the day without the
+ * row's booking; else each request's placement.
+ */
+export function askRequests({ takes, ask }: Pick<KindFit, "takes" | "ask">, { booking, resource, placements }: RequestAsk): void {
+    if (takes === undefined) ask(placements); else takes.ask(resource, booking);
+}
+
+/** What is known of a request cell's question, as {@link askRequests} asked it. */
+export function requestsReply({ takes, reply }: Pick<KindFit, "takes" | "reply">, { booking, resource, requests, placements }: RequestAsk): FitReply {
+    if (takes === undefined) return reply(placements);
+    const said = takes.reply(resource, booking);
+    return said.state === "judged" ? { state: "judged", verdicts: requests.map(said.request), basis: said.basis } : said;
+}
+
+/** An answer about each request, as a Chooser's sections read it. */
 function answerOf({ resource, requests }: RequestAsk, reply: Extract<FitReply, { state: "judged" }>): FitResult {
     const verdicts = requests.flatMap((request, i): [string, Fit][] => { const fit = reply.verdicts[i]; return fit === undefined ? [] : [[request, fit]]; });
     return { ask: variant("take", { resource }), resources: new SortedMap<string, Fit>([], compareString), bookings: new SortedMap<string, Fit>([], compareString),

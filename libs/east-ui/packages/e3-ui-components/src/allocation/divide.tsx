@@ -4,7 +4,7 @@
  */
 
 /**
- * `Divide…` and `Split…` of a board of panels (#2095): a booking cut in two at
+ * `Divide…` and `Split…` of the board (#2095): a booking cut in two at
  * a bin's edge, and an allocation shared with another resource — each a small
  * form in the shared popover, from the card's bar and from the Inspector.
  *

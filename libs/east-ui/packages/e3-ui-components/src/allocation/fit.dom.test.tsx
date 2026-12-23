@@ -27,9 +27,9 @@ import { StateRuntime, UIStore } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { TUE, act, allocationHarness, kilnYard, offering, settle, slot, type Example, type FitRequest, type FitResult } from "./harness.test-utils.js";
-import { button as buttonIn, details, tableRow } from "./inspector.test-utils.js";
+import { details, libraryCard, resourceCard } from "./inspector.test-utils.js";
 import { dayKey } from "./model.js";
-import { RESERVE_PROBE } from "./table.js";
+import { panelGripKey } from "./panels-drag.js";
 
 const h = allocationHarness();
 const byKey = compareFor(StringType);
@@ -113,6 +113,15 @@ async function book(c: HTMLElement, lane: string, when: Date, request: string, k
     await press(list.option(request));
 }
 
+/** Holds B-1's first free hour on a resource, for no request yet: its Library card dropped on the free row; the reservation, minted `key`, selected. */
+async function reserve(c: HTMLElement, resource: string, key: string) {
+    await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
+    await hover(resourceCard(c, resource), requestCell(freeRow(c, "B-1", at(0, 15))));
+    offering([key]);
+    await release();
+    await press(bookingRow(c, key).querySelector("span"));
+}
+
 describe("what an ask sends (rule 1)", () => {
     test("a request holds the day, the question and the scope, and no row; with nothing unsaved a question of the day as it stands carries no draft; a choice on the rail asks nothing again", async () => {
         const { c, store } = await open();
@@ -135,7 +144,7 @@ describe("what an ask sends (rule 1)", () => {
 
     test("a scoped page's request carries its scope: the halls the page holds its kilns to, as East prints them", async () => {
         const { c } = await open(kilnYard({ halls: ["Hall A"] }));
-        await press(card(c, "3101"));
+        await hover(connector(c, "3101"), resourceRow(c, "K-102"));
         await waitFor(() => expect(h.fits.calls()).toBe(1));
         const scope = called(isPlace("3101")).request.scope;
         expect([...scope.keys()]).toEqual(["kilns"]);
@@ -192,15 +201,12 @@ describe("an answer that names fewer (rule 6)", () => {
         const { c } = await open();
         const fewer = h.fits.answer((made) => ({ ...made, requests: new SortedMap([...made.requests].filter(([key]) => key !== "LD-2231"), byKey) }));
         // A reservation on K-305 in B-1's 00:15 slot, selected: its Book list checks every request to book against K-305.
-        await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
-        offering(["V1"]);
-        await press(buttonIn(details(c).querySelector<HTMLElement>('[data-allocation-reserve] [data-allocation-option="K-305"]')!, "Reserve"));
-        const book = () => details(c).querySelector<HTMLElement>("[data-allocation-book]")!;
-        await waitFor(() => expect(book().textContent).not.toContain("checking fits…"));
-        expect(called(isTake("K-305")).answer!.requests.has("LD-2231")).toBe(false);
+        await reserve(c, "K-305", "V1");
+        await press(details(c).querySelector("[data-allocation-book-open]"));
+        await waitFor(() => expect(called(isTake("K-305")).answer!.requests.has("LD-2231")).toBe(false));
         // Once the answer has landed, a request it leaves out is no `checking fits…` left for good: it is not listed.
-        const listed = [...book().querySelectorAll("[data-allocation-option]")].map((o) => o.getAttribute("data-allocation-option"));
-        expect([listed.includes("request:LD-2232"), listed.includes("request:LD-2231")]).toEqual([true, false]);
+        const listed = chooser().labels();
+        expect([listed.includes("LD-2232"), listed.includes("LD-2231")]).toEqual([true, false]);
         fewer();
     });
 
@@ -216,7 +222,7 @@ describe("an answer that names fewer (rule 6)", () => {
 });
 
 describe("a plan the board derives (rule 10)", () => {
-    test("a booking's request cell asks of the day without it, and a free slot of the day with a probe reservation: each change one draft of the bookings' record, after the pending Save where there is one", async () => {
+    test("a booking's request cell asks of the day without it, and a reservation's fill of the day without that: each change one draft of the bookings' record, after the pending Save where there is one", async () => {
         const { c } = await open();
         // The day without booking 3101: what K-209 takes then. Nothing is unsaved, so the derived change is the call's one draft.
         await choose(requestCell(bookingRow(c, "3101")));
@@ -225,30 +231,30 @@ describe("a plan the board derives (rule 10)", () => {
         // Without it LD-2201 is a load to book again, as the function reads the day.
         expect(without.answer!.requests.has("LD-2201")).toBe(true);
         await dismiss();
-        // A free slot's probe reservation: the function reads it among the day's bookings, and answers for it.
-        await choose(resourceCell(freeRow(c, "B-1", at(0, 15))));
-        const probe = called(isPlace(RESERVE_PROBE));
-        expect([probe.request.ask, probe.drafts, probe.answer?.resources.size]).toEqual([variant("place", { subject: variant("booking", RESERVE_PROBE), quantity: 0 }), [PATCH], 33]);
-        await dismiss();
+        // Whether a free slot may be held on a kiln is asked of the day as it stands: no draft goes with it.
+        await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
+        await hover(resourceCard(c, "K-305"), requestCell(freeRow(c, "B-1", at(0, 15))));
+        expect([called(isTake("K-305")).drafts, called(isTake("K-305")).answer!.reserve.type]).toEqual([[], "some"]);
+        await act(async () => { fireEvent.keyDown(document, { key: "Escape", code: "Escape" }); }); await settle();
         // With an unsaved edit — booking 3103 unlinked — the pending Save goes first, and the derived change after it.
         await press(within(bookingRow(c, "3103")).getByRole("button", { name: "Unlink LD-2203 from K-109" }));
         await choose(requestCell(bookingRow(c, "3102")));
         expect(called(isTake("K-102")).drafts).toEqual([PATCH, PATCH]);
         // Nothing of it was saved.
-        expect((await h.read(ex.kilnBookings)).has(RESERVE_PROBE)).toBe(false);
+        expect((await h.read(ex.kilnBookings)).get("3103")!.kilns.size).toBe(1);
     });
 
-    test("a removed booking asked of the day with it back on, unlinked: the removal is the pending Save, and the booking back the draft after it", async () => {
+    test("a removed booking picked in the Library is asked as its request, for the quantity it had, of the day without it: the removal is the call's one draft", async () => {
         const { c } = await open(kilnYard());
         await press(card(c, "3113"));
         await act(async () => { fireEvent.keyDown(slot(c, "main"), { key: "Delete" }); }); await settle();
-        const removed = c.querySelector<HTMLElement>('[data-allocation-library="requests"] [data-library-item="removed:3113"]');
+        const removed = libraryCard(c, panelGripKey({ type: "removed", kind: "booking", booking: "3113" }));
         const asked = h.fits.calls();
         await press(removed);
         await waitFor(() => expect(h.fits.calls()).toBe(asked + 1));
-        const back = called(isPlace("3113"));
-        expect([back.request.ask, back.drafts]).toEqual([variant("place", { subject: variant("booking", "3113"), quantity: 32 }), [PATCH, PATCH]]);
-        // Back on the day unlinked, its 32 m³ are on no kiln: K-108, which held them, is free for them again.
+        const back = called(ask => ask.type === "place" && ask.value.subject.type === "request");
+        expect([back.request.ask, back.drafts]).toEqual([variant("place", { subject: variant("request", "LD-2210"), quantity: 32 }), [PATCH]]);
+        // Its 32 m³ are on no kiln: K-108, which held them, is free for them again.
         expect(back.answer?.resources.get("K-108")?.type).toBe("fits");
     });
 
@@ -260,12 +266,12 @@ describe("a plan the board derives (rule 10)", () => {
         expect([h.fits.outcomes(ex.yardLockedFit.name).every(outcome => outcome === "success"), called(isPlace("3101")).drafts]).toEqual([true, []]);
         const answered = h.fits.answers(ex.yardLockedFit.name).length;
         await dismiss();
-        // A free slot's probe reservation is one more booking laid over the record, which refuses every change: each kiln says
-        // so, in the record's words, and none can be chosen.
-        const probe = await choose(resourceCell(freeRow(c, "B-1", at(0, 15))));
-        await waitFor(() => expect(probe.line("K-601")).toBe("fits unavailable · the yard's bookings are locked for the day"));
-        expect(probe.option("K-601")!.getAttribute("aria-disabled")).toBe("true");
-        expect(called(isPlace(RESERVE_PROBE)).drafts).toEqual([{ record: ex.kilnLockedBookings.name, mutation: "patch" }]);
+        // The day without a booking is a change laid over the record, which refuses every one: each request says so, in the
+        // record's words, and none can be chosen.
+        const without = await choose(requestCell(bookingRow(c, "3101")));
+        await waitFor(() => expect(without.line("LD-2232")).toBe("fits unavailable · the yard's bookings are locked for the day"));
+        expect(without.option("LD-2232")!.getAttribute("aria-disabled")).toBe("true");
+        expect(called(isTake("K-209")).drafts).toEqual([{ record: ex.kilnLockedBookings.name, mutation: "patch" }]);
         expect([h.fits.outcomes(ex.yardLockedFit.name).at(-1), h.fits.answers(ex.yardLockedFit.name).length]).toEqual(["failed", answered]);
         await dismiss();
         // No failed fit for the board: no banner, and a question of the day as it stands is asked and answered.

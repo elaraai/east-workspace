@@ -54,6 +54,12 @@ function offsetIn(el: HTMLElement, around: HTMLElement): number {
 }
 
 /**
+ * How far what a pane scrolls starts from the pane's own left edge, unscrolled: a scrollbar on that side, which an engine
+ * counts in the pane's `clientLeft`, in its content's `offsetLeft`, or in both. A slide moves the two alike.
+ */
+const insetIn = (content: HTMLElement, pane: HTMLElement): number => content.getBoundingClientRect().left - pane.getBoundingClientRect().left + pane.scrollLeft;
+
+/**
  * Tells the board where a panel rests, as it is laid out, as its size changes and as it scrolls.
  *
  * @param places - The board's places
@@ -67,7 +73,7 @@ export function usePanelPlace(places: PanelPlaces, slot: string, root: RefObject
         const around = root.current, el = pane.current;
         if (around === null || el === null) return;
         const edge = offsetIn(el, around);
-        places.set(slot, { edge, left: content?.current == null ? edge : offsetIn(content.current, around), width: el.clientWidth, height: Math.max(0, el.clientHeight - PANEL_HEAD), top: el.scrollTop, across: el.scrollLeft });
+        places.set(slot, { edge, left: content?.current == null ? edge : edge + insetIn(content.current, el), width: el.clientWidth, height: Math.max(0, el.clientHeight - PANEL_HEAD), top: el.scrollTop, across: el.scrollLeft });
     }, [places, slot, root, pane, content]);
     // A neighbour that opens or folds moves this one: read again with every render of the board.
     useLayoutEffect(read);

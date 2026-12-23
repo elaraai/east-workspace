@@ -4,8 +4,9 @@
  */
 
 /**
- * The Library (`Allocation Spec.md` §8, A50–A54, A83, A87, #1330, #1372): the
- * start pane's two shared Library tabs, Requests and Resources, each with its
+ * The Library's cards and its pane (`Allocation Spec.md` §8, A50–A54, A83, A87,
+ * #1330, #1372): the shared Library's tabs, one for each kind's requests and
+ * each slot's resources (`panel-library.tsx`), each with its
  * count and its search. Requests are grouped Overdue · Ready around now ·
  * Removed from plan · Allocated; Resources by the day's states, Free · Loading · Busy today, the
  * shared Library's groups. Each tab follows the rail (A98, A99, #1339): its
@@ -14,44 +15,31 @@
  * board's figure, its ready line, its look and its tooltip; under the cards the
  * foot's hint, and the picked card's action. A card drags as a board's grip
  * does (§10), and a click picks it (A9, A10). Collapsed, the rail: the open
- * tab's count, the overdue mark, the label. A Find a fit's result (A74,
- * #1332) is the Resources tab's: the resources the app's fit says take the
- * booking's unallocated quantity, among what the rail shows, best first, each
- * card's line the fit's reason, under a chip that clears it — the tab's, not
- * a filter, so the rail and the board stay as they are (A98).
- *
- * A board of panels has a tab for each kind's requests (`panel-library.tsx`):
- * its cards, its pane and what its resources' fits show are these.
+ * tab's count, the overdue mark, the label.
  *
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Box, Button } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faInbox } from "@fortawesome/free-solid-svg-icons";
 import { none, some, type SortedMap } from "@elaraai/east";
-import {
-    EastChakraLibrary, useFormatters, type BuilderFrameDock, type LibraryCardExtras, type LibraryGroupMark, type LibraryItemValue, type LibraryNarrowing,
-} from "@elaraai/east-ui-components";
-import { SliceFieldChip, formatDatePattern, narrowedCount } from "@elaraai/east-ui-components/internal";
-import { STRING_KEYS, kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
+import { EastChakraLibrary, type LibraryCardExtras, type LibraryGroupMark, type LibraryItemValue } from "@elaraai/east-ui-components";
+import { formatDatePattern } from "@elaraai/east-ui-components/internal";
+import { type KindKeys } from "../shared/schedule/kind-keys.js";
 import { scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
-import { sourceTab, type SourceShown, type SourceTab } from "../shared/schedule/source-tab.js";
+import { type SourceTab } from "../shared/schedule/source-tab.js";
 import { sameDay } from "../shared/schedule/window.js";
-import type { AllocationCommands } from "./actions.js";
-import { requestCardKey, libraryGripOf, type AllocationDrag, type LibraryGrip, type Target, type Verdict } from "./drag.js";
+import { requestCardKey, type LibraryGrip } from "./drag.js";
 import {
-    allocationWords, bookedElsewhere, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type Fit, type FitResult,
-    type Load, type ResourceLine, type Selection, type TimeStep,
+    allocationWords, bookedElsewhere, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking,
+    type Context, type Day, type Fit, type Load, type ResourceLine, type TimeStep,
 } from "./model.js";
 import { a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
 
 /** A day, in milliseconds. */
 const DAY_MS = 86_400_000;
-
-/** What the viewer picked in the Library (A9, A10): a card to book or reserve, or a request whose bookings it highlights. */
-export type Pick = LibraryGrip | { kind: "bookings"; request: string };
 
 /** The Requests groups' kinds (A51): what a card's look and the overdue mark go by, whatever the app calls them. */
 type RequestKind = "overdue" | "ready" | "removed" | "allocated";
@@ -80,7 +68,7 @@ export interface RequestCard {
     /** The request's key. */
     request: string;
     /** A card that drags: a request to book, or a removed booking to book again. */
-    grip: Extract<LibraryGrip, { kind: "request" | "removed" }> | undefined;
+    grip: LibraryGrip | undefined;
     /** An Allocated card's bookings, in time order. */
     bookings: string[];
     /** An Allocated card whose every booking is a draft: its × returns it (A51). */
@@ -267,19 +255,7 @@ export function resourceCards(args: {
     return [...resources.filter(r => state(r) === "free"), ...loading, ...resources.filter(r => state(r) === "busy")].map(cardOf);
 }
 
-/** A Find a fit's result in the Resources tab (A74): its booking, the chip's words, the fit's answer, and whether that answer is on its way. */
-export interface ResourceFind {
-    /** The booking it finds a fit for. */
-    booking: string;
-    /** What it finds a fit for, as the chip says it: `LD-2210 · 4 m³`. */
-    label: string;
-    /** The fit's answer for the drafts as they are, which the tab shows; `undefined` while it is on its way, or failed. */
-    shown: FitResult | undefined;
-    /** Whether that answer is on its way: the tab is busy, showing what the rail shows, and no verdict (F2). */
-    busy: boolean;
-}
-
-/** What a fit says of each resource, by its key: its answer's, or a drag's fits as a board of panels holds them. */
+/** What a fit says of each resource, by its key: its answer's, or a drag's fits as the board holds them. */
 export interface ResourceFits { readonly resources: { get(resource: string): Fit | undefined } }
 
 /**
@@ -337,7 +313,7 @@ export interface PaneAction { readonly note: string; readonly tone?: "warning" |
 /** Props of {@link LibraryPane}. */
 export interface LibraryPaneProps {
     readonly styles: AllocationStyles;
-    /** Which tab it is: `requests`, `resources`, or, on a board of panels, its slot. */
+    /** Which tab it is: its slot. */
     readonly name: string;
     /** The list's id: what its cards' drags name, and what its toolbar is kept under. */
     readonly library: string;
@@ -384,201 +360,4 @@ export function LibraryPane({ styles, name, library, noun, items, tab, extras, g
             </Button>}
         </Box>}
     </Box>;
-}
-
-/** The Library's args. */
-export interface LibraryArgs {
-    value: AllocationValue;
-    context: Context;
-    day: Date;
-    plan: Day;
-    held: Day | undefined;
-    loads: SortedMap<string, Load>;
-    lines: ReadonlyMap<string, ResourceLine>;
-    styles: AllocationStyles;
-    layout: "timeline" | "table";
-    narrow: boolean;
-    drag: AllocationDrag;
-    commands: AllocationCommands;
-    selection: Selection | undefined;
-    pick: Pick | undefined;
-    /** A click on a card to book (A9): it picks it, or unpicks it. */
-    onRequest: (grip: Extract<LibraryGrip, { kind: "request" | "removed" }>) => void;
-    /** A click on a resource's card (A9): it picks it for the selected free slot, or selects it. */
-    onResource: (resource: string) => void;
-    /** A click on an Allocated card (A10): its first booking selected, every booking of it highlighted. */
-    onAllocated: (request: string, bookings: readonly string[]) => void;
-    /** The picked card's action ran its verdict: what it refused, if anything. */
-    onVerdict: (verdict: Verdict) => void;
-    /** The open tab, the host's: Find a fit opens Resources (A74). */
-    tab: string;
-    onTab: (tab: string) => void;
-    /** What the rail shows of each tab's source: the requests' and the resources'. */
-    shown: { requests: SourceShown; resources: SourceShown };
-    /** A Find a fit's result, shown in the Resources tab until its chip clears it (A74). */
-    find?: ResourceFind | undefined;
-    onClearFind?: (() => void) | undefined;
-    /** Whether the Requests tab's count flashes (#1409): the latest run booked a request or returned one, and its highlight is on. */
-    requestsFlash?: boolean | undefined;
-}
-
-/** The picked card's action (A53, A87): its note, and its button. */
-interface Action { note: string; tone?: "warning" | undefined; button?: { label: string; disabled: boolean; target: Target; grip: LibraryGrip } | undefined }
-
-/**
- * The start pane (see the module docs).
- *
- * @param args - See {@link LibraryArgs}
- * @returns The pane, or `undefined` when the board has no Library
- */
-export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | undefined {
-    const { value, context, day, plan, held, loads, lines, styles, layout, narrow, drag, commands, selection, pick, nouns } = { ...args, nouns: args.value.labels };
-    const board = allocationWords();
-    const unit = context.unit;
-    const words = useMemo((): LibraryWords => ({
-        nouns, layout, lane: key => value.lanes.find(l => l.key === key)?.label ?? key, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""),
-    }), [nouns, layout, value.lanes, board, unit]);
-    const bookingKeyType = value.booking.kind.editing.keyType;
-    const bookingKeys = useMemo(() => (bookingKeyType.type === "some" ? kindKeys(bookingKeyType.value) : STRING_KEYS), [bookingKeyType]);
-    const requests = useMemo(() => requestCards({ context, day, plan, held, words, keys: bookingKeys, booked: value.booked }), [context, day, plan, held, words, bookingKeys, value.booked]);
-    const resources = useMemo(() => resourceCards({ resources: value.resources, plan, loads, lines, words }), [value.resources, plan, loads, lines, words]);
-    // What each tab's source shows (A98, A99): a request's cards in every group while its source shows it, a resource's while its source does;
-    // each tab's count, what it says when its source empties it, with that source's Clear filters, and its busy pane.
-    const { shown } = args;
-    const format = useFormatters();
-    const requestTab = useMemo(() => sourceTab({ cards: requests, keyOf: card => card.request, shown: shown.requests, noun: other(nouns.request), words: format }),
-        [requests, shown.requests, nouns.request, format]);
-    const resourceTab = useMemo(() => sourceTab({ cards: resources, keyOf: card => card.key, shown: shown.resources, noun: other(nouns.resource), words: format }),
-        [resources, shown.resources, nouns.resource, format]);
-    const shownRequests = requestTab.cards, shownResources = resourceTab.cards;
-    // A Find a fit's result (A74): the fits among what the rail shows, best first. Until its answer for the drafts as they are
-    // lands, the tab shows what the rail shows, busy, and no verdict (F2).
-    const find = args.find, answer = find?.shown;
-    const found = useMemo(() => answer === undefined ? undefined : foundCards(shownResources, answer), [answer, shownResources]);
-    const listedResources = found ?? shownResources;
-    const editable = commands.canEdit();
-    const draggable = drag.enabled && !narrow;
-    const selectedRequest = selection?.type === "booking" ? plan.bookings.get(selection.id)?.request : undefined;
-
-    // The cards: the shared face, with the board's figure, ready line, look, tooltip and × beside it.
-    const requestItems = useMemo(() => shownRequests.map((card): LibraryItemValue => {
-        const placed = card.grip !== undefined
-            ? pick !== undefined && pick.kind === card.grip.kind && requestCardKey(card.grip) === (pick.kind === "request" || pick.kind === "removed" ? requestCardKey(pick) : "")
-            : (pick?.kind === "bookings" && pick.request === card.request) || (selectedRequest?.type === "some" && selectedRequest.value === card.request);
-        return libraryItem(card, { draggable: draggable && card.grip !== undefined, placed });
-    }), [shownRequests, pick, selectedRequest, draggable]);
-    const resourceItems = useMemo(() => listedResources.map((card): LibraryItemValue => libraryItem(card, {
-        draggable, placed: (selection?.type === "resource" && selection.key === card.key) || (pick?.kind === "resource" && pick.resource === card.key),
-    })), [listedResources, selection, pick, draggable]);
-    const unbook = commands.unbook;
-    const requestExtras = useMemo(() => {
-        const byKey = new Map(requests.map((card): [string, LibraryCardExtras] => [card.key, requestCardExtras(card, editable ? unbook : undefined)]));
-        return (item: LibraryItemValue) => byKey.get(item.key);
-    }, [requests, editable, unbook]);
-    // A found card's line is the fit's reason (A74); every other card's, its line today.
-    const resourceExtras = useMemo(() => {
-        const byKey = new Map(resources.map((card): [string, LibraryCardExtras] => [card.key,
-            (answer === undefined ? undefined : reasonOf(answer, card)) ?? { title: card.tip, figure: card.figure, note: card.line }]));
-        return (item: LibraryItemValue) => byKey.get(item.key);
-    }, [resources, answer]);
-    const overdueMark = useCallback((label: string): LibraryGroupMark | undefined => label === nouns.groups.overdue ? { icon: "triangle-exclamation", label, tone: "warning" } : undefined, [nouns.groups.overdue]);
-
-    // A card's click (A9, A10).
-    const { onRequest, onResource, onAllocated } = args;
-    const requestClick = useCallback((key: string): null => {
-        const card = requests.find(c => c.key === key);
-        if (card === undefined) return null;
-        if (card.grip !== undefined) onRequest(card.grip); else onAllocated(card.request, card.bookings);
-        return null;
-    }, [requests, onRequest, onAllocated]);
-    const resourceClick = useCallback((key: string): null => { onResource(key); return null; }, [onResource]);
-
-    // A card's grip, armed as it is about to be dragged.
-    const arm = (library: string) => !draggable ? undefined : (key: string) => {
-        const grip = libraryGripOf(drag.libraries, { library, key });
-        if (grip !== undefined) drag.arm(grip);
-    };
-
-    // The picked card's action (A53, A87): its question asked, its verdict peeked while the pane renders.
-    const action = useMemo((): Action | undefined => {
-        if (!editable) return undefined;
-        const slot = (laneKey: string, at: Date) => `${words.lane(laneKey)} ${formatDatePattern("HH:mm", at)}`;
-        if (pick?.kind === "request" || pick?.kind === "removed") {
-            const card = requests.find(c => c.grip !== undefined && requestCardKey(c.grip) === requestCardKey(pick));
-            if (card === undefined) return undefined;
-            if (selection?.type === "slot") {
-                const at = new Date(selection.at);
-                return { note: `${card.label} · ${card.figure} · then choose its ${one(nouns.resource)}`,
-                    button: { label: `Book into ${slot(selection.lane, at)}`, disabled: false, grip: pick, target: { kind: "lane", lane: selection.lane, at, card: undefined } } };
-            }
-            const reservation = selection?.type === "booking" ? plan.bookings.get(selection.id) : undefined;
-            if (selection?.type === "booking" && reservation !== undefined && reservation.request.type === "none") {
-                const target: Target = { kind: "lane", lane: reservation.lane, at: reservation.at, card: selection.id };
-                const resource = [...reservation.allocations.keys()][0];
-                const name = resource === undefined ? "" : context.resources.get(resource)?.label ?? resource;
-                const verdict = drag.peek(pick, target);
-                const button = { label: `Book into ${slot(reservation.lane, reservation.at)}`, grip: pick, target };
-                if (verdict.pending) return { note: "checking fits…", button: { ...button, disabled: true } };
-                if (!verdict.allowed) return { note: `Doesn’t fit ${name}: ${verdict.reason ?? verdict.caption}`, tone: "warning", button: { ...button, disabled: true } };
-                return { note: resource === undefined ? `${card.label} · ${card.figure}` : `${nouns.reserved} on ${name}${verdict.reason === undefined ? "" : ` · ${verdict.reason}`}`, button: { ...button, disabled: false } };
-            }
-            return { note: layout === "table" ? `Click a highlighted ${one(nouns.request)} cell to book ${card.label} there, or select a free slot first.`
-                : `Click a free ${one(nouns.lane)} hour or a ranked ${one(nouns.resource)} to book ${card.label} there, or select a free slot first.` };
-        }
-        if (pick?.kind === "resource" && selection?.type === "slot") {
-            const at = new Date(selection.at);
-            const target: Target = { kind: "lane", lane: selection.lane, at, card: undefined };
-            const name = context.resources.get(pick.resource)?.label ?? pick.resource;
-            const verdict = drag.peek(pick, target);
-            const button = { label: `Reserve ${slot(selection.lane, at)} on ${name}`, grip: pick, target };
-            if (verdict.pending) return { note: "checking fits…", button: { ...button, disabled: true } };
-            if (!verdict.allowed) return { note: `Can’t: ${verdict.reason ?? verdict.caption}`, tone: "warning", button: { ...button, disabled: true } };
-            return { note: verdict.reason ?? "", button: { ...button, disabled: false } };
-        }
-        return undefined;
-        // The verdict stands for the pick, the selection, these drafts and the fit's answers.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [editable, pick, selection, requests, plan, layout, nouns, words, context, drag.peek]);
-    // Its question, asked once the pane has rendered, and again when the drafts change or the requests and resources it reads (F1).
-    const asking = action?.button;
-    const { verdict } = drag;
-    useEffect(() => { if (asking !== undefined) verdict(asking.grip, asking.target); },
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [asking?.label, asking?.grip, plan, context]);
-    const { onVerdict } = args;
-    const runAction = () => { if (asking === undefined || asking.disabled) return; onVerdict(drag.verdict(asking.grip, asking.target)); };
-
-    if (value.library.length === 0) return undefined;
-    // The foot's hint, the tab's and the layout's (A53).
-    const hint = (tab: "requests" | "resources") => narrow ? `Select ${a(nouns.request)}, then Book`
-        : tab === "requests" ? (layout === "table" ? `Drag onto a row’s ${one(nouns.request)} cell` : `Drag onto ${a(nouns.lane)} hour or ${a(nouns.resource)}`)
-            : (layout === "table" ? `Drag onto a row’s ${one(nouns.resource)} cell` : `Drag onto ${a(nouns.booking)} or an empty ${one(nouns.lane)} hour`);
-    const tabs = value.library.map(tab => {
-        if (tab.type === "requests") {
-            return { key: "requests", label: nouns.request.other, count: requestTab.count, flash: args.requestsFlash === true,
-                body: <LibraryPane styles={styles} name="requests" library={drag.libraries.requests} noun={nouns.request} items={requestItems} tab={requestTab} extras={requestExtras}
-                    groupMark={overdueMark} search={`Find ${a(nouns.request)} or site`} onClick={requestClick} onArm={arm(drag.libraries.requests)} hint={hint("requests")} action={action} onAction={runAction} /> };
-        }
-        // A find counts its fits of every resource; with none that fit, it says so — its chip, not Clear filters, clears it — unless
-        // the rail left the tab nothing, which the rail's Clear filters clears.
-        const count = found === undefined ? resourceTab.count : narrowedCount(format, found.length, resources.length, true);
-        const narrowing: LibraryNarrowing | undefined = found === undefined || resourceTab.narrowing?.emptied === true ? resourceTab.narrowing
-            : { empty: { title: `No ${one(nouns.resource)} has a gap that fits`, description: `Clear the find to see the ${other(nouns.resource)} the rail shows.` }, emptied: found.length === 0 };
-        const pane = find?.busy === true ? { ...resourceTab.pane, "aria-busy": true as const } : resourceTab.pane;
-        return { key: "resources", label: nouns.resource.other, count,
-            // Grouped by the day's states.
-            body: <LibraryPane styles={styles} name="resources" library={drag.libraries.resources} noun={nouns.resource} items={resourceItems} tab={{ narrowing, empty: resourceTab.empty, pane }} extras={resourceExtras}
-                search={`Find ${a(nouns.resource)} or group`} onClick={resourceClick} onArm={arm(drag.libraries.resources)} hint={hint("resources")} action={action} onAction={runAction}
-                // Pressed, the chip clears the find: its name says so, its face what the find is for (A74).
-                head={find !== undefined && args.onClearFind !== undefined && <Box css={styles.paneFoot} data-allocation-find="">
-                    <SliceFieldChip label={`Find · ${find.label}`} aria-label={`Clear find · ${find.label}`} active removeLabel="Clear find" onRemove={args.onClearFind} onClick={args.onClearFind} />
-                </Box>} /> };
-    });
-    const open = args.tab === "resources" && tabs.some(t => t.key === "resources") ? "resources" : tabs[0]!.key;
-    const late = shownRequests.some(card => card.kind === "overdue");
-    return {
-        label: "Library", icon: "layer-group", size: "264px", tabs, tab: open, onTabChange: args.onTab, persist: "local",
-        badge: open === "resources" ? listedResources.length : shownRequests.length,
-        ...(open === "requests" && late ? { mark: { icon: "triangle-exclamation", label: `${nouns.groups.overdue} ${one(nouns.request)}`, tone: "warning" as const } } : {}),
-    };
 }

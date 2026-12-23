@@ -354,7 +354,7 @@ export const allocationViews = example({
 });
 
 export const allocationKilnYard = example({
-    description: "The kiln yard's board over its own records: its bookings, each with the yard's spec and grade beside the board's roles, read a day at a time through the slice; the days it publishes; a check over the bookings' own fields; a new booking's own fields from its load's `values`, a reservation's from the booking kind's; the rail over the bays, the kilns and the loads — each source with its icon, and each narrowing every place its rows appear, the Library's tabs included; the yard's fields as columns; the Requests and Resources library; the inspector; and the yard's greedy fit on e3.",
+    description: "The kiln yard's board over its own records. It gives no `panels`, so the board makes them from what the bookings join: the bays, their day down by the hour, beside the kilns, their days across. Its bookings, each with the yard's spec and grade beside the board's roles, read a day at a time through the slice; the days it publishes; a check over the bookings' own fields; a new booking's own fields from its load's `values`, a reservation's from the booking kind's; the rail over the bays, the kilns and the loads — each source with its icon, and each narrowing every place its rows appear, the Library's tabs included; the yard's fields as columns; the Requests and Resources library; the inspector; and the yard's greedy fit on e3.",
     keywords: ["Allocation", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.requests", "Slice.bindRecords", "Data.bindPaged", "Func.bind", "fit", "check", "values", "reservation", "Allocation.Types.NewBooking", "columns", "links", "Publish", "Library", "narrowing"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         // What the board writes: the bookings and the days of the plan, each through its patch door.
@@ -441,7 +441,7 @@ export const allocationKilnYard = example({
 });
 
 export const allocationTable = example({
-    description: "The kiln yard as a Table: one row per bay slot and one per extra booking of a batch, in four foldable time bands, narrowed by the bays' area or cover, the kilns' group, max or name, and the loads' spec; the same drafts, library and inspector as the Timeline.",
+    description: "The kiln yard as a Table: the bays' bookings, a row each, with a line for each kiln one is on and one for what is on none, and a row for each run of free hours, in four foldable time bands. The kilns' own table, what each holds that day, folds to a rail beside it where there is no room for both. Narrowed by the bays' area or cover, the kilns' group, max or name, and the loads' spec; the same drafts, library and inspector as the Timeline.",
     keywords: ["Allocation", "Table", "Schedule.events", "Schedule.resources", "Schedule.periods", "Allocation.requests", "Func.bind", "columns", "Chooser", "Slice.bindRecords"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         const bookings = $.let(Record.bind(kilnBookings));
@@ -907,8 +907,8 @@ export const allocationWindowed = example({
 });
 
 export const allocationMobile = example({
-    description: "The kiln yard in a 390px container: a card per kiln (or per slot in the Table) with Book, Reserve, Allocate, Unlink and Back to Requests in the bottom panel over the pane strip; no drag source or target.",
-    keywords: ["Allocation", "mobile", "narrow", "cards", "Schedule.events", "Record.bind"], inputs: [],
+    description: "The kiln yard in a 390px container: one panel at a time, the bays or the kilns, under a strip that names both. Nothing is dragged: a load picked in the Library is booked by a press on a free hour, and a booking's Details put it on a kiln, split it, unlink it or send it back to the requests.",
+    keywords: ["Allocation", "mobile", "narrow", "phone", "one panel at a time", "Schedule.events", "Record.bind"], inputs: [],
     fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
         const bookings = $.let(Record.bind(kilnBookings));
         const entries = $.let(Data.bindPaged(kilnBookings));

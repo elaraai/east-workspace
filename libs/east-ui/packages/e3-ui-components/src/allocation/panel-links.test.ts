@@ -6,7 +6,7 @@
  *
  * No DOM is under test: the board's modules load east-ui-components' entry, which needs one as it loads.
  *
- * The links of a board of panels (#2094): which the selection draws, where each meets its card and its resource — the row, or
+ * The links of the board (#2094): which the selection draws, where each meets its card and its resource — the row, or
  * its own row under an open one — and how those of one end split or join, however far a panel has scrolled.
  */
 import { describe, expect, test } from "vitest";

@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  * @vitest-environment jsdom
  *
- * Optimise on a board of panels (#1409, #2093) on e3: the example's own records of what lands and what is drawn, and an
+ * Optimise on the board (#1409, #2093) on e3: the example's own records of what lands and what is drawn, and an
  * optimiser of the file's own, an `e3.function` that reads both, called by name once a run. One call over the plan day, and
  * while it is out no panel takes a gesture and the history is locked; its answer over both kinds lands as one edit, each
  * booking's mark and ghost in its own kind's panel, the links it changed outlined and the resources they land on lit; one
@@ -112,7 +112,7 @@ function patched(was: Rows, change: (rows: Rows) => void) {
     return diffFor(Bookings)(was, now);
 }
 
-describe("a run on a board of panels", () => {
+describe("a run on the board", () => {
     test("one call over the plan day; while it is out nothing on any panel drags, connects or edits, and the history is locked", async () => {
         const c = await mounted();
         expect(c.querySelectorAll("[data-allocation-card][data-draggable]").length).toBeGreaterThan(0);

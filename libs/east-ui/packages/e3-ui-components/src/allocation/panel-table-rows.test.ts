@@ -93,14 +93,14 @@ describe("the bands", () => {
 
 // ── A booking's lines ──
 
-const resource = (key: string, max = 60) => ({ key, label: `Row ${key}`, meta: none, min: 0, max }) as unknown as ResourceRow;
+const resource = (key: string, max = 60) => ({ key, label: `Row ${key}`, group: none, meta: none, note: none, min: 0, max, hold: variant("days", 1), jobs: [] }) as unknown as ResourceRow;
 const move = (key: string, hour: number, quantity: number, flow: "in" | "out", id: string, d = 11): StockMove =>
     ({ resource: key, at: at(hour, d), quantity, flow: variant(flow, null), kind: flow === "in" ? "ins" : "outs", booking: id, label: id });
 const BINS = Array.from({ length: 6 }, (_, i) => ({ from: at(i * 4), to: at((i + 1) * 4) }));
 /** Resources that keep stock, each opening at a figure, with the day's moves; nothing past the day is read. */
 function stocked(opening: Readonly<Record<string, number>>, moves: readonly StockMove[]): FiguresHolder {
     const views = new Map(Object.entries(opening).map(([key, quantity]) => [key, stockView({ stock: { at: at(0), quantity }, max: 60, bins: BINS, moves: moves.filter(m => m.resource === key) })]));
-    return { stocked: true, unit: "pal", bins: BINS, loads: undefined, byKey: new Map(Object.keys(opening).map(key => [key, resource(key)])), stock: key => views.get(key), today: key => views.get(key) };
+    return { stocked: true, unit: "pal", bins: BINS, loads: undefined, byKey: new Map(Object.keys(opening).map(key => [key, resource(key)])), stock: key => views.get(key), today: key => views.get(key), kinds: [] };
 }
 const kind = (flow: "in" | "out", held: [string, Booking][] = []) => ({ slot: flow === "in" ? "ins" : "outs", flow, held: dayOf(held) });
 
@@ -139,11 +139,12 @@ describe("a booking's lines", () => {
         expect([line!.at, line!.figure]).toEqual([at(9, 12), { text: "not in view", tone: undefined, quiet: true }]);
         expect(stockAt(stocked({ A: 16 }, []), "A", at(9, 12), day)).toBeUndefined();
     });
-    test("resources that keep no stock say the day's load of the most", () => {
-        const loads = new SortedMap([["A", { fill: 35, bookings: 2n }], ["B", { fill: 64, bookings: 1n }]], byString) as unknown as SortedLoads;
-        const holder: FiguresHolder = { stocked: false, unit: "m³", bins: [], loads, byKey: new Map(["A", "B", "C"].map(key => [key, resource(key)])), stock: () => undefined, today: () => undefined };
+    test("resources that keep no stock say the day's load, as their rows on the Timeline do", () => {
+        const load = (key: string, fill: number, bookings: bigint): [string, unknown] => [key, { resource: key, fill, bookings, hold: none, state: variant(bookings > 0n ? "loading" : "free", null) }];
+        const loads = new SortedMap([load("A", 35, 2n), load("B", 64, 1n), load("C", 0, 0n)], byString) as unknown as SortedLoads;
+        const holder: FiguresHolder = { stocked: false, unit: "m³", bins: [], loads, byKey: new Map(["A", "B", "C"].map(key => [key, resource(key)])), stock: () => undefined, today: () => undefined, kinds: [{ value: { labels: { reserved: "Reserved" } } }] as unknown as HolderBoard["kinds"] };
         const lines = allocationLines(kind("in"), holder, "1", booking("L1", 8, 9, { quantity: 9, on: [["A", 4], ["B", 3], ["C", 2]] }), day);
-        expect(lines.map(({ figure }) => [figure.text, figure.tone])).toEqual([["35 of 60 m³", undefined], ["4 m³ over", "danger"], ["0 of 60 m³", undefined]]);
+        expect(lines.map(({ figure }) => [figure.text, figure.tone])).toEqual([["35 m³ · takes 0–60", undefined], ["64 m³ · max 60 · 4 over", "danger"], ["takes 0–60 m³", undefined]]);
     });
     test("full is not over", () => {
         expect(ofMost(60, 60, "pal")).toEqual({ text: "60 of 60 pal", tone: undefined, quiet: false });

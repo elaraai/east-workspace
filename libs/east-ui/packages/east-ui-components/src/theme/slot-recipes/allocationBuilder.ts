@@ -24,12 +24,12 @@
  *   (`builderFooter`, east-workspace#1748).
  * - `error`, `empty` — a refused action's words, and an empty main; `narrowedEmpty` — the shared empty state where the
  *   narrowing leaves nothing to show (#1336).
- * - The Timeline (A14–A21): `timeline`; the panes' one head row, `head`, `headCaption`; the lane pane, `lanePane`,
+ * - The Timeline (A14–A21): the panes' one head row, `head`, `headCaption`; the lane pane, `lanePane`,
  *   `laneContent`, `laneHead`, `laneHeadCell`, `laneName`, `laneOffset`, `laneMeta`, `laneGrid`, `laneBand`, `laneHour`,
  *   `laneCell`; a booking's card, `card`, `cardTop`, `cardCode`, `cardQty`, `cardLine`, `cardTo` with what a split booking's allocations
  *   leave, `cardLeft` (A70), `cardMark`, the source a loaded one came from at its second line's end, `cardSource`
- *   (east-workspace#2079), and its connector, `connector`, `connectorMark`; the link channel, `channel`, `channelHead`; the resource pane,
- *   `resourcePane`, `resourceHead`, `resourceCaption`, `ruler` and the shared ruler's `rulerRow`, `rulerTick`,
+ *   (east-workspace#2079), and its connector, `connector`, `connectorMark`; the head over the link channel, `channelHead`; the resource pane,
+ *   `resourcePane`, `resourceHead`, `ruler` and the shared ruler's `rulerRow`, `rulerTick`,
  *   `rulerLabel`; a resource row, `resourceRow`, `resourceLabel`, `resourceText`, `resourceName`, `resourceLine`, and
  *   its plot, `plot`, `shade`, `weekRule`, `span`, `bar`, `barLabel`, `overlap`; the now line's `nowLine`, `nowDot`,
  *   `nowChip`; the toolbar's focus chip's ×, `focusClear`; the focus's links over the panes, `links` (A65–A68: Plan's
@@ -37,7 +37,7 @@
  *   families, a link into the target ink-2 where the drop fits and warn where it refuses, and nothing of them taking the
  *   pointer, A65, A69; for a run of the optimiser's highlight, the links it added or changed outlined in the Elara tone,
  *   #1409), each link's line and caption a grip (`data-allocation-grip`); and what follows the pointer during
- *   a drag, `linkLines` (a link drag's new line over the cards, A69; a request's lines into its best fits, A30).
+ *   a drag, `linkLines` (a link drag's new line over the cards, A69).
  * - The drags (A24–A35, #1328): a free lane hour's target during a body's drag, `lanePlaceholder`; a ranked fit's
  *   badge, `rank`; a row's reason, `reason`; a refusing run's label, `runLabel`, `runMeta`; the fits marker,
  *   `fitsMarker`; and the shared move ghost's `moveGhost`, `moveGhostLabel`, `moveGhostSpan`. The board draws its
@@ -49,25 +49,19 @@
  *   `tableStatusDot`; a chip, `tableChip`, `tableChipIcon`, `tableChipCode`, `tableChipMeta`, `tableChipButton`, and in the
  *   place of a loaded booking's buttons, or at the end of a loaded reservation's placeholder, its source, `tableSource`; and a
  *   dashed placeholder, `tablePlaceholder`, `tablePlaceholderText`; during a drag or a pick a cell says what a drop does
- *   (`data-verdict`: `fits`, `refused`, `pick`, A45), a resource card's drag on its resource cells too (A32). A split or
- *   partly allocated booking's resource cell, `tableParts`, lists its allocations as chips, `tablePart`, each its face — its
- *   resource and its quantity `tableChipQty`, one button, `tablePartFace` — and its ×, then `+ resource` for its
- *   remainder, the dashed placeholder taking what is left (A71).
+ *   (`data-verdict`: `fits`, `refused`, `pick`, A45), a resource card's drag on its resource cells too (A32). A booking
+ *   on several resources has a line for each, its chip holding its quantity too, `tableChipQty`, then the dashed placeholder
+ *   for what is left (A71).
  * - The Library (A50–A54, #1330): the shared pane part's `pane`, `paneFoot`, `paneHint` and `paneAction`; its cards are the
  *   shared Library's. A picked request marks the Timeline's free lane hours (`data-allocation-pick`, A11); a resource card's drag
  *   marks the bookings that refuse it (`data-refuses`) and, when it would not take a reservation, the free lane hours (A32).
- * - The narrow layout (A78, #1333), the shared agenda part the Roster and the Calendar take too: main's box, `cards`; the list,
- *   `agenda`, each of its rows `agendaItem`; a card, `agendaCard`, its head `agendaCardHead`, title `agendaCardTitle` and lines
- *   `agendaLine` (`data-tone`), its actions `agendaActions`; a booking on a resource's card, `agendaBooking`, its head `agendaBookingHead`;
- *   a row's card's status, `agendaStatus`, its dot the Table's `tableStatusDot`.
  * - A day's read (#1398): the toolbar's held slots, `heldSlot` (the shared part, CL1); what the first row in view says once
  *   across the Timeline's lane cells — a failure, or a started day's emptiness — `readLine` (CL11, CL13), and across a Table
  *   row's columns, `tableReadLine`; a Table placeholder row's cells, `tableUnreadCell`. A day not read yet washes its lane-hour
  *   cells, its lane heads' figures (`laneMeta`, `data-pending`) and today's loads (`bar`, `data-kind=pending`) placeholders,
- *   each unseen until the frame's reveal says so (`data-unrevealed`); a day whose read failed keeps a narrow card's
- *   placeholders' place, blank (`data-blank`). While a narrowing is
+ *   each unseen until the frame's reveal says so (`data-unrevealed`). While a narrowing is
  *   read, the day it filters stands in, retained (`data-allocation-stale` on main, CL5): the lane cells' and the bands'
- *   rules dashed, the Table's rows the shared retained row, the bookings' and the cards' words in the third ink.
+ *   rules dashed, the Table's rows the shared retained row, the bookings' words in the third ink.
  * - A board of panels (#2093 – #2096): the panels side by side, `panels`, each the shared Dock's pane, `panel`; the channel
  *   their links cross, `panelChannel`, `panelChannelHead`; a folded one's boxes, `railBoxes`, `railBox`, `railBoxCode`,
  *   `railBoxAmount`, `railBoxWhen`. The panel that books draws the lane pane's own parts, its lanes as wide as the panel gives
@@ -88,7 +82,7 @@
 import { defineSlotRecipe } from "@chakra-ui/react";
 import { fontAwesomeSize } from "../icon-size.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
-import { CONFLICT_RING, conflictRing } from "../conflict-ring.js";
+import { CONFLICT_RING } from "../conflict-ring.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { heldToolbarSlot, retainedColumn, retainedRow, widestToolbarSlot } from "./loading.js";
 import { linkRibbons, linkSelectedInk } from "./links/ribbons.js";
@@ -98,7 +92,6 @@ import { sourceTagBox } from "./rosterBuilder.js";
 import { SUB_ROW_LAST, SUB_ROW_WELL, SUB_ROW_WELL_HOVER, subRowBranch, subRowStem } from "./subRows.js";
 import { moveGhostBase, moveGhostSlots } from "./time/move-ghost.js";
 import { nowBase, nowSlots } from "./time/now.js";
-import { scheduleAgenda, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle } from "./schedule-agenda.js";
 import { scheduleGroupBase, scheduleGroupSlots } from "./schedule-group.js";
 import { schedulePaneBase, schedulePaneSlots } from "./schedule-pane.js";
 import { schedulePickerBase, schedulePickerSlots } from "./schedule-picker.js";
@@ -143,24 +136,8 @@ const typedOver = {
 } as const;
 /** A row that refuses the drag recedes, unless the pointer is on it (A27). */
 const receded = "[data-refused]:not([data-drop-invalid]) &";
-/**
- * The Table's tracks (A43), in px: Time · Lane · Request, at least · Quantity · each of the app's columns · Resource, at
- * least · Load · Status.
- */
-const TRACK = { time: 84, lane: 64, request: 200, units: 64, column: 72, resource: 176, load: 144, status: 128 } as const;
-/** The tracks, the app's columns' among them. */
-const tracks = (columns: string) =>
-    `${TRACK.time}px ${TRACK.lane}px minmax(${TRACK.request}px, 1.3fr) ${TRACK.units}px ${columns}minmax(${TRACK.resource}px, 1fr) ${TRACK.load}px ${TRACK.status}px`;
-/** The Table's columns: Time · Lane · Request · Quantity · the app's columns · Resource · Load · Status (A43). */
-const tableColumns = {
-    display: "grid", gridTemplateColumns: tracks(`repeat(var(--allocation-columns), ${TRACK.column}px) `),
-    "&[data-columns=none]": { gridTemplateColumns: tracks("") },
-} as const;
-/**
- * The least width the Table's rows lay out in: 900px (A41), and never less than its tracks need — 860px and 72px an app's
- * column — so a row holds every cell, its rule and its hover under them all, and a band is as wide as its rows (#1398).
- */
-const tableLeast = `max(900px, calc(${TRACK.time + TRACK.lane + TRACK.request + TRACK.units + TRACK.resource + TRACK.load + TRACK.status}px + var(--allocation-columns, 0) * ${TRACK.column}px))`;
+/** One of the app's columns in a table, in px. */
+const COLUMN = 72;
 /**
  * A panel's table's tracks (#2096), by what its bookings do — `in` where they land, `out` where they draw, `across` where each
  * has an amount for each of its bins — or `holds` for its ledger: as narrow as its words let it be, and wider from 860px of its own.
@@ -175,13 +152,13 @@ const PANEL_TRACKS = {
 const PANEL_WIDE = "@container allocation-table (min-width: 860px)";
 /** One table's tracks and least width, the app's columns — 72px each, after the quantity — in both. */
 const panelTracks = ([before, after, least]: readonly [string, string, number]) => ({
-    "--allocation-tracks": `${before} repeat(var(--allocation-columns), ${TRACK.column}px) ${after}`,
-    "--allocation-table-least": `calc(${least}px + var(--allocation-columns, 0) * ${TRACK.column}px)`,
+    "--allocation-tracks": `${before} repeat(var(--allocation-columns), ${COLUMN}px) ${after}`,
+    "--allocation-table-least": `calc(${least}px + var(--allocation-columns, 0) * ${COLUMN}px)`,
     "&[data-columns=none]": { "--allocation-tracks": `${before} ${after}` },
 });
 /** A row or the head of a panel's table: its tracks, and its cells 8px in, the first 16; 12 and 20 where it is wide. */
 const panelColumns = {
-    "[data-panel-table] &&": { gridTemplateColumns: "var(--allocation-tracks)" },
+    display: "grid", gridTemplateColumns: "var(--allocation-tracks)",
     "[data-panel-table] &": {
         "& > *": { paddingInline: "8px" }, "& > :first-of-type": { paddingInlineStart: "16px" },
         [PANEL_WIDE]: { "& > *": { paddingInline: "12px" }, "& > :first-of-type": { paddingInlineStart: "20px" } },
@@ -197,7 +174,7 @@ const tableText = { fontFamily: "mono", fontVariantNumeric: "tabular-nums", whit
  * theme's line of 1.5 gave each its own, 16.5px, 15.75px and 15px, two of them at a fraction of a pixel under the edge.
  */
 const CHIP_LINE = centredLine(26, 16);
-/** A row's status word (A43): mono 10.5px 600 uppercase, tracked, ink-3 — its Status cell's and its narrow card's. */
+/** A row's status word (A43): mono 10.5px 600 uppercase, tracked, ink-3. */
 const statusWord = { fontSize: "label.md", fontWeight: "semibold", letterSpacing: "caps", textTransform: "uppercase", color: "fg.muted" } as const;
 
 /** A booking's card, whichever way its panel runs: its edge and its fill, by what it is and what is done with it (A13–A37). */
@@ -248,16 +225,15 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
     className: "east-allocation-builder",
     slots: [
         "root", "main", "status", ...schedulePickerSlots, "controls", "legendSwatch", "error", "empty", "narrowedEmpty",
-        "timeline", "head", "headCaption", "lanePane", "laneContent", "laneHead", "laneHeadCell", "laneName", "laneOffset", "laneMeta",
+        "head", "headCaption", "lanePane", "laneContent", "laneHead", "laneHeadCell", "laneName", "laneOffset", "laneMeta",
         "laneGrid", "laneBand", "laneHour", "laneCell", "card", "cardTop", "cardCode", "cardQty", "cardLine", "cardTo", "cardLeft", "cardMark", "cardSource",
-        "connector", "connectorMark", "channel", "channelHead", "resourcePane", "resourceHead", "resourceCaption", "ruler",
+        "connector", "connectorMark", "channelHead", "resourcePane", "resourceHead", "ruler",
         "rulerRow", "rulerTick", "rulerLabel", "resourceRow", "resourceLabel", "resourceText", "resourceName", "resourceLine",
         "plot", "shade", "weekRule", "span", "bar", "barLabel", "overlap", "focusClear", "links", "linkLines", ...nowSlots,
         "lanePlaceholder", "rank", "reason", "runLabel", "runMeta", "fitsMarker", ...moveGhostSlots,
         ...scheduleGroupSlots, ...schedulePaneSlots, "bandCount", "table", "tablePane", "tableHead", "tableRow", "tableTime", "tableLane", "tableCell", "tableSpan",
         "tableResourceSpan", "tableUnits", "tableValue", "tableLoad", "tableStatus", "tableStatusDot", "tableChip", "tableChipIcon", "tableChipCode",
-        "tableChipMeta", "tableChipButton", "tableSource", "tablePlaceholder", "tablePlaceholderText", "tableParts", "tablePart", "tablePartFace", "tableChipQty",
-        "cards", "agenda", "agendaItem", "agendaCard", "agendaCardHead", "agendaCardTitle", "agendaLine", "agendaActions", "agendaBooking", "agendaBookingHead", "agendaStatus",
+        "tableChipMeta", "tableChipButton", "tableSource", "tablePlaceholder", "tablePlaceholderText", "tableChipQty",
         "heldSlot", "widestSlot", "readLine", "tableReadLine", "tableUnreadCell",
         "panels", "panelSwitch", "panel", "panelChannel", "panelChannelHead", "railBoxes", "railBox", "railBoxCode", "railBoxAmount", "railBoxWhen",
         "binValue", "landingBin", "rowCaret", "rowStem", "subRow", "subRowLabel", "binTick", "cut", "cutAmount", "overLinks",
@@ -294,8 +270,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // The narrowing left nothing to show: the shared empty state, at the top of the area it empties.
         narrowedEmpty: { flex: 1, minHeight: 0, minWidth: 0, display: "flex", alignItems: "flex-start", justifyContent: "center", overflow: "auto", paddingTop: "24px", background: "bg.surface" },
 
-        // ── The Timeline ── three panes side by side: the lane grid, the link channel, the resources.
-        timeline: { position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden", isolation: "isolate", background: "bg.surface" },
+        // ── The Timeline ── the panels' heads and panes.
         // Each pane's head: one 48px row across the board, over its 1px rule; every block in it 47px, 24 + 23. Over a card risen
         // over the links (6) as a scroll takes it under the head.
         head: {
@@ -428,11 +403,6 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-state=unlinked]": { borderColor: "status.warn", background: "bg.surface" },
             "&[data-state=draft]": { borderColor: "brand.solid", background: "brand.solid" },
             "[data-dim]:not(:hover) &": { borderColor: "fg.faint", background: "fg.faint", "&[data-state=unlinked]": { background: "bg.surface" } },
-        },
-        // The link channel, 48px of paper-2 from the head to the bottom.
-        channel: {
-            flex: "none", width: "48px", height: "100%", boxSizing: "border-box", borderRightWidth: "1px", borderColor: "border.subtle", background: "bg.canvas",
-            display: "flex", flexDirection: "column",
         },
         channelHead: {
             flexShrink: 0, height: "48px", boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -615,8 +585,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // During a drag nothing of a link takes the pointer: what lies under it is the drop's target (A26).
             "[data-allocation-drag] > &": { "& [data-link], & [data-plan-ribbon-label]": { pointerEvents: "none" } },
         },
-        // What follows the pointer during a drag (A69, A30), over the links: a request's lines into its best fits among them, as the
-        // mock draws them, a link's or a connector's new line over the cards too, as the mock's own layer does.
+        // What follows the pointer during a drag (A69), over the links: a link's or a connector's new line, over the cards too, as
+        // the mock's own layer does.
         linkLines: {
             ...linkRibbons, position: "absolute", left: 0, right: 0, top: "48px", zIndex: 5, overflow: "hidden", pointerEvents: "none",
             "[data-allocation-panels] > &": { top: "92px" },
@@ -642,7 +612,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // A refusing run's label, over its rows at the plot's right; it steps aside while the pointer is in the run (A27).
         runLabel: {
-            position: "absolute", right: "22px", zIndex: 5, ...oneLineBox(20), display: "inline-flex", alignItems: "center", gap: "8px", padding: "0 8px",
+            position: "absolute", right: "var(--reason-end, 22px)", zIndex: 5, ...oneLineBox(20), display: "inline-flex", alignItems: "center", gap: "8px", padding: "0 8px",
             boxSizing: "border-box", borderWidth: "1px", borderStyle: "solid", borderColor: "status.warn", borderRadius: "sm", background: "bg.surface",
             fontFamily: "mono", fontSize: "label.sm", fontWeight: "semibold", fontVariantNumeric: "tabular-nums", color: "fg.warning",
             whiteSpace: "nowrap", pointerEvents: "none",
@@ -661,11 +631,10 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-drag-cell][data-drop-active]": { background: "brandTint" },
             "&[data-drag-cell][data-drop-invalid]": { borderColor: "status.warn", background: warnWash },
         },
-        // ── The Table ── at least as wide as its tracks need, and 900px, scrolling inside main; the bands are the shared group
-        // band's. Its rows lay out in `--allocation-table-least`.
+        // ── The Table ── at least as wide as its tracks need (`--allocation-table-least`), scrolling inside its panel; the bands
+        // are the shared group band's.
         table: {
             position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", background: "bg.surface",
-            "--allocation-table-least": tableLeast,
         },
         tablePane: { flex: 1, minHeight: 0, minWidth: 0, overflow: "auto", overscrollBehavior: "contain" },
         // A band's row count: a one-line box with no edge (#1638), its figure on a line its own 16px.
@@ -675,7 +644,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // The column heads: 36px, mono 10px 600 uppercase, tracked, ink-4, over a rule.
         tableHead: {
-            ...tableColumns, alignItems: "center", height: "36px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface",
+            alignItems: "center", height: "36px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface",
             fontFamily: "mono", fontSize: "label.sm", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase", color: "fg.subtle",
             // A heading longer than its column — the app's own words (#1338) — ends in an ellipsis, its title the whole.
             "& > span": { padding: "0 12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
@@ -686,7 +655,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // A row, 36px over its rule: paper-2 under the pointer, paper-3 selected (A44).
         tableRow: {
-            ...tableColumns, alignItems: "center", height: "36px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle",
+            alignItems: "center", height: "36px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle",
             background: "bg.surface", cursor: "default",
             "&:hover": { background: "bg.canvas" },
             "&[data-selected]": { background: "bg.subtle" },
@@ -765,17 +734,6 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         tableChipMeta: { ...tableText, flex: 1, fontSize: "label.sm", fontWeight: "normal", color: "fg.subtle" },
         // An allocation's quantity (A71): mono 10.5 / 500 in ink-2, a draft's in the brand's darker step, as a card's quantity is.
         tableChipQty: { ...tableText, flex: "none", fontSize: "label.md", fontWeight: "medium", color: "fg.strong", "[data-allocation-chip=part][data-draft] &": { color: "brandPressed" } },
-        // A split or partly allocated booking's resource cell (A71): its allocations' chips 4px apart, then `+ resource`, the placeholder taking what is left.
-        tableParts: { gap: "4px" },
-        // An allocation's chip: as wide as its words, its resource giving way first where the cell is short of room.
-        tablePart: { flex: "0 1 auto", gap: "4px" },
-        // An allocation's face: its resource and its quantity, one button that opens the Chooser that moves it — the whole of the chip but its ×.
-        tablePartFace: {
-            flex: "0 1 auto", minWidth: 0, height: "100%", display: "flex", alignItems: "center", gap: "4px", padding: 0, border: 0, background: "transparent",
-            color: "inherit", font: "inherit", textAlign: "left", cursor: "pointer",
-            "&:is(span)": { cursor: "default" },
-            ...planElementFocus,
-        },
         // A chip's chevron and ×: 20px targets, ink-3.
         tableChipButton: {
             flex: "none", width: "20px", height: "20px", display: "grid", placeItems: "center", padding: 0, marginLeft: "auto", borderRadius: "sm",
@@ -815,45 +773,6 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-allocation-cell-side][data-drop-invalid] > * > &": { "&[data-say=idle], &[data-say=pick]": { display: "none" }, "&[data-say=refused]": { display: "block" } },
             "[data-allocation-cell-side][data-drop-invalid] > *:has([data-say=reason]) > &": { "&[data-say=refused]": { display: "none" }, "&[data-say=reason]": { display: "block" } },
         },
-        // ── The narrow layout (A78) ── main as a list of cards on the panel: a resource's (the Timeline's) or a row's (the Table's).
-        // A day whose read failed: a card's placeholders keep their place, blank (#1398); not read yet, each is unseen until
-        // the frame's reveal says so by itself (`data-unrevealed`).
-        cards: {
-            position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", background: "bg.panel",
-            "& [data-blank] [data-shape]": { visibility: "hidden" },
-        },
-        agenda: scheduleAgenda,
-        // Each of the list's rows: a card, or a band's head, 8px over the next, as the shared agenda's groups are.
-        agendaItem: { paddingBottom: "8px" },
-        // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
-        agendaCard: { ...scheduleCard, ...refusedEdit, "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } } },
-        agendaCardHead: scheduleCardHead,
-        agendaCardTitle: scheduleCardTitle,
-        agendaActions: scheduleCardActions,
-        // A card's lines, mono 10px in ink-3; a resource's load line in its tone, as its row's is (A19).
-        agendaLine: {
-            textStyle: "mono.xs", color: "fg.muted", overflowWrap: "anywhere", minWidth: 0,
-            "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" },
-            "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
-        },
-        // A booking on a resource's card: its line over its actions, under the rule; a draft's in the brand, the selected one in the ink;
-        // one holding a conflict not yet chosen, or a number outside its bounds, in the warn ring at its edge.
-        agendaBooking: {
-            display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, paddingTop: "8px", borderTopWidth: "1px", borderColor: "border.subtle",
-            ...conflictRing,
-            // Refused an edit, while its reason stands beside it (east-workspace#2079): its words start at its edge, so the
-            // ring stands 2px outside it, in the card's own padding.
-            ...refusedEdit, "&&[data-edit-refused][data-edit-refused]": { outlineOffset: "2px" },
-        },
-        agendaBookingHead: {
-            "[data-phone] &": { _coarse: { minHeight: "44px", alignContent: "center" } },
-            display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: "8px", minWidth: 0, textAlign: "left", textStyle: "mono.sm", color: "fg.strong",
-            "[data-draft] > &": { color: "brandPressed" }, "[data-selected] > &": { color: "fg", fontWeight: "semibold" }, ...planElementFocus,
-            // A loaded booking's source, after its words, or under them where they leave the line no room.
-            "& > [data-slot=sourceTag]": { alignSelf: "center" },
-        },
-        // A row's card's status: the Status cell's word and dot (A43).
-        agendaStatus: { ...tableText, display: "inline-flex", alignItems: "center", gap: "8px", ...statusWord },
         // The focus chip's ×, a 16px target (A81).
         focusClear: {
             width: "16px", height: "16px", display: "grid", placeItems: "center", padding: 0, borderRadius: "sm", color: "inherit", cursor: "pointer",
@@ -887,8 +806,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-narrow]": { flexDirection: "column" } },
         // Its row's range is words where a tab's count is a number: they keep their own case.
         panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" } },
-        // Under 480px one panel shows at a time (#2097), the strip that switches them over it.
-        panelSwitch: { flex: "none", padding: "8px", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface" },
+        // Under 480px one panel shows at a time (#2097), the strip that switches them over it: under a finger its names are 44px
+        // tall by their boxes, the one way from a panel to the next.
+        panelSwitch: { flex: "none", padding: "8px", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface", _coarse: { "& [role=radio]": { minHeight: "44px" } } },
         // The channel two open neighbours' links cross, 48px of paper-2 from under the panels' rows to the bottom; over it, as tall as they are.
         panelChannel: { flex: "none", display: "flex", flexDirection: "column", width: "48px", height: "100%", background: "bg.canvas" },
         panelChannelHead: { flex: "none", height: "44px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle" },

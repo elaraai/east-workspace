@@ -150,9 +150,9 @@ describe("the eye in the Allocation", () => {
         const relinked = container.querySelector<HTMLElement>(`[data-allocation-card="${RELINKED}"]`)!;
         expect([relinked.getAttribute("data-op"), relinked.getAttribute("title")!.startsWith("Was B-2 06:36 on K-207 · Elara run #1"), container.querySelector("[data-allocation-ghost]")]).toEqual(["chg", true, null]);
         // The links the run added or changed draw with nothing selected, outlined in the Elara tone — the six loads' nine allocations and the
-        // relinked booking's two (its allocation on K-207 changed, the 4 m³ new on K-401) — each with its casing and its caption in the tone; the
+        // relinked booking's two (its allocation on K-207 changed, the 4 m³ new on K-401) — each with its casing; so many turn in the channel that a caption waits for its link to be pointed at; the
         // kilns they land on take the landing and the glow on their loads, their own fill kept.
-        expect([elaraLinks(container).length, elaraLinks(container, "[data-plan-ribbon-casing]").length, elaraLinks(container, "[data-plan-ribbon-label]").length]).toEqual([11, 11, 11]);
+        expect([elaraLinks(container).length, elaraLinks(container, "[data-plan-ribbon-casing]").length, elaraLinks(container, "[data-plan-ribbon-label]").length]).toEqual([11, 11, 0]);
         // The layer runs behind the cards while they show: the links pass under the cards they cross, never over their words.
         expect(container.querySelector("[data-allocation-links]")!.hasAttribute("data-under")).toBe(true);
         expect(glowingLoads(container).length).toBeGreaterThan(0);
@@ -259,15 +259,14 @@ describe("the eye in the Allocation", () => {
         restore();
     });
 
-    test("narrow — below 480px the eye is in the toolbar still, and the landing is on the Table's cards", async () => {
+    test("narrow — below 480px the eye is in the toolbar still, and the landing is on the Table's rows", async () => {
         const container = await mounted();
         await press(toolbar(container).getByRole("radio", { name: "Table" }));
         await width(400);
-        await waitFor(() => expect(container.querySelector('[data-allocation-cards="table"]')).not.toBeNull());
         await press(eye(container));
-        await waitFor(() => expect(container.querySelectorAll('[data-allocation-row-card][data-op="add"]').length).toBeGreaterThan(0), { timeout: 10_000 });
-        const card = container.querySelector<HTMLElement>('[data-allocation-row-card][data-op="add"]')!;
-        expect([card.getAttribute("title"), card.getAttribute("data-fill"), lit(container)]).toEqual(["Added by Elara · run #1", "own", true]);
+        await waitFor(() => expect(container.querySelectorAll('[data-allocation-row] [data-allocation-chip][data-op="add"]').length).toBeGreaterThan(0), { timeout: 10_000 });
+        const card = container.querySelector<HTMLElement>('[data-allocation-row] [data-allocation-chip][data-op="add"]')!;
+        expect([card.getAttribute("title")!.startsWith("Added by Elara · run #1"), card.getAttribute("data-fill"), lit(container)]).toEqual([true, "own", true]);
         expect(container.querySelector("[data-allocation-band-count][data-opn]")).not.toBeNull();
     });
 

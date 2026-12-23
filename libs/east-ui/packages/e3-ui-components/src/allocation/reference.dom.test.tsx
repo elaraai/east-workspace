@@ -106,7 +106,7 @@ describe("the schedule the check reads beside the bookings (#1551)", () => {
 
     test("a read of the schedule that fails is the day's: said once, with Retry, on the board and on the footer's line; Retry, the fault gone, lands the day", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
-        const said = () => [...slot(c, "main").querySelectorAll<HTMLElement>("[data-allocation-read-line]")];
+        const said = () => [...slot(c, "main").querySelectorAll<HTMLElement>("[data-allocation-read-line=failed]")];
         const stop = h.unavailable(ex.yardDeliveries);
         // Thu 13 May, two days on: a day the board has not read ahead.
         await key(c, "]"); await key(c, "]");

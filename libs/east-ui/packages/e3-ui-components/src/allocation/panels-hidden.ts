@@ -4,19 +4,20 @@
  */
 
 /**
- * Which slots of a board of panels hide a booking Search Records finds
- * (#2094), as `hidden.ts` says it of a board of one day's three sources: the
+ * Which of the board's slots hide a booking Search Records finds (#2094): the
  * slot of the lanes it books into, its request's slot, and, in the Table, the
  * slot its resources are of. A filter on the panel that holds hides that
  * panel's rows and never a card, so on the Timeline it hides no booking. Which
  * of a slot's choices hide it is e3's to say, through the slot's own hidden
- * pick, which the board reads (`PanelsBoard.slots`).
+ * pick, which the board reads (`PanelsBoard.slots`). A resource the board names
+ * on its own — its focus, the fit it ranks first — says why its row is not
+ * shown the same way ({@link useLeftOut}).
  *
  * @packageDocumentation
  */
 
-import { useMemo } from "react";
-import { useRelist, type RowHiding } from "../shared/schedule/hidden.js";
+import { useEffect, useMemo } from "react";
+import { askHiding, hiddenWhy, useRelist, type HiddenWhy, type RowHiding } from "../shared/schedule/hidden.js";
 import { allocationsOf, type Booking } from "./model.js";
 import { one } from "./nouns.js";
 import type { KindBoard, PanelsBoard, SlotShown } from "./panels-board.js";
@@ -54,7 +55,7 @@ export function hidingSlots(board: HidingBoard, kind: Pick<KindBoard, "lanes" | 
     return by.sort((a, b) => order.indexOf(a.slot.slot) - order.indexOf(b.slot.slot));
 }
 
-/** What hides the bookings Search Records finds on a board of panels. */
+/** What hides the bookings Search Records finds on the board. */
 export interface PanelsHidden {
     /**
      * The sources that hide a booking as the board draws it: what Search Records asks e3 of, and words its line by.
@@ -69,7 +70,7 @@ export interface PanelsHidden {
 }
 
 /**
- * The hidden pick over the bookings Search Records finds on a board of panels (see the module docs).
+ * The hidden pick over the bookings Search Records finds on the board (see the module docs).
  *
  * @param board - The board
  * @returns The pick
@@ -85,4 +86,20 @@ export function usePanelsHidden(board: PanelsBoard): PanelsHidden {
         },
         relist,
     }), [payload, slots, kindOf, layout, relist]);
+}
+
+/**
+ * Why a resource the board names on its own is not among its panel's rows (#1621): beyond the page's scope, or hidden by the
+ * filters. e3 is asked which as the board names it.
+ *
+ * @param board - The board
+ * @param slot - The panel the resource is of
+ * @param resource - The resource; `undefined` while the board names none
+ * @returns Why, as far as e3 has said; `undefined` for one its panel shows
+ */
+export function useLeftOut({ slots }: Pick<PanelsBoard, "slots">, slot: string | undefined, resource: string | undefined): HiddenWhy | undefined {
+    const at = slot === undefined ? undefined : slots.get(slot), keys = at?.shown.keys;
+    const left = at !== undefined && resource !== undefined && at.hidden.part !== undefined && keys?.type === "some" && !keys.value.has(resource), pick = at?.hidden;
+    useEffect(() => { if (left) askHiding([{ pick: pick!, id: resource }], true); }, [left, pick, resource]);
+    return left ? hiddenWhy({ pick: pick!, id: resource }) : undefined;
 }

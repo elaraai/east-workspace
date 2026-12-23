@@ -4,10 +4,9 @@
  */
 
 /**
- * Search Records over a board of panels (#2094): every kind's bookings by
- * their keys, each kind's record sought through its own source of the slice, as
- * a board of one day seeks its one (`find.ts`), their matches in the kinds'
- * order.
+ * Search Records over the board (#2094): every kind's bookings by their keys,
+ * each kind's record sought through its own source of the slice (`find.ts`),
+ * their matches in the kinds' order.
  *
  * A pick clears just the choices that hide the booking
  * (`panels-hidden.ts`), makes its day the plan day and, once that day is read

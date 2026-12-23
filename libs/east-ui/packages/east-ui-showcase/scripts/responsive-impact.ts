@@ -15,11 +15,11 @@ import { listTests, splitShards, testTimes } from "./responsive-shards.js";
 // Only these reviewed suites belong exclusively to one component. New or
 // cross-component specs remain shared and run with every component change.
 const componentSpecs = {
-    // The Allocation's board (#1319–#1333): its frame, Timeline, Table, cards, split, library, inspector, fit, search,
+    // The Allocation's board (#1319–#1333): its frame, Timeline, Table, narrow layout, split, library, inspector, fit, search,
     // narrowing, loading and eye, its linked panels (#2097) and its delivery windows; its toolbar's fit and its keys run in the shared suites with every builder's.
     allocation: [
-        "allocation-cards.spec.ts", "allocation-fit.spec.ts", "allocation-frame.spec.ts", "allocation-inspector.spec.ts", "allocation-library.spec.ts",
-        "allocation-loading.spec.ts", "allocation-narrowing.spec.ts", "allocation-panels.spec.ts", "allocation-search.spec.ts", "allocation-segments.spec.ts", "allocation-split.spec.ts",
+        "allocation-fit.spec.ts", "allocation-frame.spec.ts", "allocation-inspector.spec.ts", "allocation-library.spec.ts",
+        "allocation-loading.spec.ts", "allocation-narrow.spec.ts", "allocation-narrowing.spec.ts", "allocation-panels.spec.ts", "allocation-search.spec.ts", "allocation-segments.spec.ts", "allocation-split.spec.ts",
         "allocation-table.spec.ts", "allocation-timeline.spec.ts", "allocation-windows.spec.ts", "optimise-allocation.spec.ts",
     ],
     calendar: [

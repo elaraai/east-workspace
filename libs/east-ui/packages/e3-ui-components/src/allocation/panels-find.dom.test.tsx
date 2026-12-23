@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * Search Records over a board of panels (#2094), over a small board made by hand
+ * Search Records over the board (#2094), over a small board made by hand
  * (`panels-chrome.test-utils.tsx`), with no record to seek: which slots hide a
  * booking in each layout, in the slice's order and in whose noun, and when a
  * booking a pick went to is drawn, and so selected.

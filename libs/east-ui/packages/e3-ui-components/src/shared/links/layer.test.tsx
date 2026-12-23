@@ -180,20 +180,16 @@ describe("the shared links layer", () => {
         expect(plan.container.querySelectorAll("[data-link][data-held]")).toHaveLength(3);
     });
 
-    test("A69, A30 — the new line and the guides follow the pointer past the bounds: drawn outside the clip, over the captions", () => {
+    test("A69 — the new line follows the pointer past the bounds: drawn outside the clip, over the captions", () => {
         const line = { stroke: "M 140 18 L 700 18", head: "M 691 12 L 700 18 L 691 24 Z" };
-        const guides = [{ stroke: "M -40 90 L 432 90", head: "M 432 86 L 440 90 L 432 94 Z" }];
-        const { container } = mount({ clip: { left: 52, width: 388 }, preview: { was: 0, line }, guides });
+        const { container } = mount({ clip: { left: 52, width: 388 }, preview: { was: 0, line } });
         const svg = container.querySelector("svg")!;
-        const preview = svg.querySelector("[data-plan-link-preview]")!, guide = svg.querySelector("[data-plan-link-guide]")!;
-        expect([preview.closest("[data-plan-clip]"), guide.closest("[data-plan-clip]")]).toEqual([null, null]);
-        // After the clipped links and their captions, in that order: the guides, then the new line.
-        expect([...svg.children].map(el => el.hasAttribute("data-plan-clip") ? "clip" : el.hasAttribute("data-plan-link-guide") ? "guide"
-            : el.hasAttribute("data-plan-link-preview") ? "preview" : el.tagName.toLowerCase())).toEqual(["defs", "clip", "guide", "preview"]);
-        expect(guide.querySelector("[data-plan-ribbon-band]")!.getAttribute("d")).toBe(guides[0]!.stroke);
-        // Guides alone are drawn, with no link to draw.
-        cleanup();
-        expect(mount({ ribbons: [], guides }).container.querySelector("[data-plan-link-guide]")).not.toBeNull();
+        const preview = svg.querySelector("[data-plan-link-preview]")!;
+        expect(preview.closest("[data-plan-clip]")).toBeNull();
+        // After the clipped links and their captions.
+        expect([...svg.children].map(el => el.hasAttribute("data-plan-clip") ? "clip"
+            : el.hasAttribute("data-plan-link-preview") ? "preview" : el.tagName.toLowerCase())).toEqual(["defs", "clip", "preview"]);
+        expect(preview.querySelector("[data-plan-ribbon-band]")!.getAttribute("d")).toBe(line.stroke);
     });
 
     test("A65 — while a drag is under way the layer lights nothing: the lit link goes out, the host hears it, and the pointer lights no other", () => {
@@ -279,10 +275,8 @@ describe("the shared links layer", () => {
         expect(look["& [data-plan-ribbon-band]"]).toEqual({ fill: "none", stroke: "var(--chakra-colors-fg-muted)" });
         expect(look["& [data-selected] [data-plan-ribbon-knockout]"]).toEqual({ stroke: "var(--chakra-colors-fg)", strokeWidth: "1px" });
         expect(look["& [data-was] [data-plan-ribbon-band]"]).toEqual({ stroke: "var(--chakra-colors-fg-subtle)", strokeWidth: "1.5px" });
-        // The new line: brand-d, 3, its corners joined round, as the mock's (A69); the guides: 1.5 in the brand's mark (A30).
+        // The new line: brand-d, 3, its corners joined round, as the mock's (A69).
         expect(look["& [data-plan-link-preview] [data-plan-ribbon-band]"]).toEqual({ stroke: "var(--chakra-colors-brand-solid)", strokeWidth: "3px", strokeLinejoin: "round" });
-        expect(look["& [data-plan-link-guide] [data-plan-ribbon-band]"]).toEqual({ stroke: "var(--chakra-colors-brand-mark)", strokeWidth: "1.5px" });
-        expect(look["& [data-plan-link-guide] [data-plan-ribbon-head]"]).toEqual({ fill: "var(--chakra-colors-brand-mark)" });
         expect(look["position"]).toBe("absolute");
     });
 });

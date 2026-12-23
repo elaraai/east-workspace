@@ -39,7 +39,7 @@ for (const theme of LAYOUT_THEMES) {
         const entry = await open(page, "allocationTable", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
         const table = frame.locator("[data-allocation-table]");
-        const lanes = async () => new Set(await table.locator("[data-allocation-row] > span:nth-child(2)").allTextContents());
+        const lanes = async () => new Set(await table.locator("[data-allocation-row] > :nth-child(2)").allTextContents());
         // The Table at the end of its day, then the south yard's bays chosen: B-3's rows alone.
         await table.locator("[data-virtual-rows]").first().evaluate((el) => { el.scrollTop = el.scrollHeight; });
         await settled(page);

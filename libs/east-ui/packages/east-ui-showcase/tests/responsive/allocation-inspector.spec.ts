@@ -6,8 +6,9 @@
  * The Allocation's Inspector (#1331) on the real in-page e3: the end pane,
  * 320px beside main where it has room and over main where it has not, its
  * tabs and its rail (A55); a booking's head, its Booking section's stepper and rows,
- * Assigned to's field, meter and bookings, and the field's Chooser laid in the
- * pane (A56–A59); a resource's banner (A62); the summary's counts (A63); the
+ * its allocations' cards (#2095), and the Chooser their resource opens in an
+ * anchored popover (A56–A59); a resource's banner, its load on the meter and its
+ * bookings (A58, A62); the summary's counts (A63); the
  * Issues tab (A64); the drop list's rows under a pick (A34) and a refused
  * drop's note (A40) — the shared inspector's parts, measured in the page (§8).
  * And the small boxes each opens — the resource field, the bookings, the ranks, the
@@ -16,7 +17,7 @@
 import { expect, type Locator, type Page } from "playwright/test";
 import { expectWholeBoxWords } from "./box-words";
 import { test } from "./kept-page";
-import { open, size, token } from "./allocation-page";
+import { libraryCard, open, size, token } from "./allocation-page";
 import { settled } from "./settle";
 import { LAYOUT_THEMES } from "./themes";
 
@@ -64,7 +65,7 @@ async function bring(page: Page, el: Locator) {
 }
 
 for (const theme of LAYOUT_THEMES) {
-    test(`A55–A59 — the Inspector, 320px beside main: its tabs; a booking's head, Booking section and Assigned to on the shared parts, its Chooser laid in the pane (${theme}) @desktop`, async ({ page }) => {
+    test(`A55–A59 — the Inspector, 320px beside main: its tabs; a booking's head, Booking section and allocations on the shared parts, its Chooser in an anchored popover (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         await size(page, entry, 1440);
@@ -77,68 +78,55 @@ for (const theme of LAYOUT_THEMES) {
         await card.click(); await settled(page);
         const body = details(frame);
         await expect(body.locator("[data-inspector-title]")).toHaveText("LD-2210 · 32 m³");
-        // Every other gap the fit ranks has landed.
-        await expect(body.locator("[data-allocation-alternative]").first()).toBeVisible();
         const parts = await body.evaluate((root) => {
             const pick = (selector: string) => root.querySelector(selector)!;
             const section = (el: Element) => { const s = getComputedStyle(el); return { padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" "), rule: `${s.borderBottomWidth} ${s.borderBottomStyle} ${s.borderBottomColor}` }; };
             const head = pick("[data-inspector-title]").closest('[data-allocation-inspector="details"] > *')!;
             const tile = head.querySelector('[aria-hidden="true"]')!.getBoundingClientRect();
             const stepper = pick("[data-allocation-stepper]");
-            const meter = pick("[data-allocation-meter]"), track = meter.firstElementChild!.getBoundingClientRect(), tick = pick("[data-allocation-min]");
-            const t = tick.getBoundingClientRect();
-            const mates = [...root.querySelectorAll("[data-allocation-mate]")];
-            const alternative = pick("[data-allocation-alternative]"), rank = alternative.firstElementChild!;
+            const track = pick("[data-allocation-meter]").firstElementChild!.getBoundingClientRect(), of = pick("[data-allocation-part]"), cs = getComputedStyle(of);
+            const line = [...of.firstElementChild!.children].map(c => c.getBoundingClientRect());
             const lanes = pick('[data-allocation-seg="inspector-lane"]'), cells = [...lanes.querySelectorAll('[role="radio"]')].map(c => c.getBoundingClientRect());
-            const line = lanes.closest("[data-field-line]")!.getBoundingClientRect();
+            const field = lanes.closest("[data-field-line]")!.getBoundingClientRect();
             return {
                 head: section(head), tile: [tile.width, tile.height], actions: head.querySelector("[data-allocation-booking-actions]") !== null,
-                booking: section(pick("[data-allocation-booking-section]")), assigned: section(pick("[data-allocation-assigned]")), alternatives: section(pick("[data-allocation-alternatives]")),
+                booking: section(pick("[data-allocation-booking-section]")), assigned: section(pick("[data-allocation-assigned]")),
                 stepper: { h: Math.round(stepper.getBoundingClientRect().height), buttons: [...stepper.querySelectorAll("button")].map(b => Math.round(b.getBoundingClientRect().width)),
                     value: getComputedStyle(pick("[data-allocation-time]")).paddingLeft, border: getComputedStyle(stepper).borderTopColor },
-                lanes: { count: cells.length, spread: Math.max(...cells.map(c => c.width)) - Math.min(...cells.map(c => c.width)), fills: Math.abs(lanes.getBoundingClientRect().width - line.width) <= 0.5 },
-                rows: [getComputedStyle(pick("[data-allocation-values]")).gridTemplateColumns.split(" ")[0], getComputedStyle(pick("[data-allocation-facts]")).gridTemplateColumns.split(" ")[0]],
+                lanes: { count: cells.length, spread: Math.max(...cells.map(c => c.width)) - Math.min(...cells.map(c => c.width)), fills: Math.abs(lanes.getBoundingClientRect().width - field.width) <= 0.5 },
+                rows: getComputedStyle(pick("[data-allocation-values]")).gridTemplateColumns.split(" ")[0],
                 field: Math.round(pick("[data-allocation-resource-field]").getBoundingClientRect().height),
                 track: Math.round(track.height),
-                tick: { w: t.width, above: Math.round(track.top - t.top), below: Math.round(t.bottom - track.bottom), at: Math.round(((t.left - track.left) / track.width) * 100), color: getComputedStyle(tick).backgroundColor },
-                mates: mates.map(m => Math.round(m.getBoundingClientRect().height)), mateColumns: getComputedStyle(mates[0]!).gridTemplateColumns.split(" ").slice(0, 2).join(" "),
-                alternative: Math.round(alternative.getBoundingClientRect().height), rank: [Math.round(rank.getBoundingClientRect().width), Math.round(rank.getBoundingClientRect().height), getComputedStyle(rank).backgroundColor],
+                allocation: { border: `${cs.borderTopWidth} ${cs.borderTopStyle} ${cs.borderTopColor}`, level: new Set(line.map(b => Math.round(b.top + b.height / 2))).size, of: of.getAttribute("data-allocation-part") },
             };
         });
-        const [subtle, strong, ink, paper3] = [await token(page, "border-subtle"), await token(page, "border-strong"), await token(page, "fg"), await token(page, "bg-subtle")];
+        const [subtle, strong] = [await token(page, "border-subtle"), await token(page, "border-strong")];
         // Each section the shared one: 16px in, a rule under it.
-        for (const key of ["head", "booking", "assigned", "alternatives"] as const) expect(parts[key], key).toEqual({ padding: "16px 16px 16px 16px", rule: `1px solid ${subtle}` });
+        for (const key of ["head", "booking", "assigned"] as const) expect(parts[key], key).toEqual({ padding: "16px 16px 16px 16px", rule: `1px solid ${subtle}` });
         expect([parts.tile, parts.actions]).toEqual([[30, 30], true]);
         // The Booking section: the lanes in the shared full-width segments, the time in the shared stepper at md, the app's values on 88px.
         expect(parts.lanes.count).toBe(3); expect(parts.lanes.spread).toBeLessThanOrEqual(1); expect(parts.lanes.fills).toBe(true);
         expect(parts.stepper).toEqual({ h: 28, buttons: [28, 28], value: "10px", border: strong });
-        expect(parts.rows).toEqual(["88px", "88px"]);
-        // Assigned to: the 32px field, the shared meter's 6px track, the min tick 1px of ink 4px past it each side at min / max (16 of 32), the bookings 28px rows on 44px 32px.
+        expect(parts.rows).toBe("88px");
+        // Its allocation: a card, its 32px resource field level with its amount and its ×, the shared meter's 6px track under them.
+        expect(parts.allocation).toEqual({ border: `1px solid ${strong}`, level: 1, of: "K-108" });
         expect([parts.field, parts.track]).toEqual([32, 6]);
-        expect(parts.tick).toEqual({ w: 1, above: 4, below: 4, at: 50, color: ink });
-        expect(parts.mates).toEqual([28]);
-        expect(parts.mateColumns).toBe("44px 32px");
-        // The other gaps: 36px rows, each rank a 16px badge on paper-3.
-        expect(parts.alternative).toBeGreaterThanOrEqual(36);
-        expect(parts.rank).toEqual([16, 16, paper3]);
         expect(await end.locator(":scope > *").first().evaluate(leaves)).toEqual([]);
-        // Its small boxes — the resource field, the bookings, the ranks — their words on whole pixels (#1646's review).
+        // Its small boxes — the resource field — their words on whole pixels (#1646's review).
         await expectWholeBoxWords(body, "a booking's Details");
 
-        // The field's Chooser, laid in the pane under it: its own border, the popover's sizes, nothing past the section.
+        // The field's Chooser: an anchored popover 320px wide, the shared sizes in it, nothing past it.
         await body.locator("[data-allocation-resource-field]").click(); await settled(page);
-        const chooser = body.locator("[data-chooser]");
+        const chooser = page.locator("[data-chooser]");
         await expect(chooser.getByRole("option", { name: /K-103/ })).toBeVisible();
         const laid = await chooser.evaluate((root) => {
             const r = (el: Element | null) => el === null ? null : Math.round(el.getBoundingClientRect().height);
-            const s = getComputedStyle(root), b = root.getBoundingClientRect(), section = root.closest("[data-allocation-assigned]")!, p = section.getBoundingClientRect(), ps = getComputedStyle(section);
-            return { border: `${s.borderTopWidth} ${s.borderTopStyle} ${s.borderTopColor}`, inside: b.left >= p.left + parseFloat(ps.paddingLeft) - 0.5 && b.right <= p.right - parseFloat(ps.paddingRight) + 0.5,
-                cap: s.maxHeight, tall: b.height <= 340.5,
+            const s = getComputedStyle(root), b = root.getBoundingClientRect(), p = root.closest("[role=dialog]")!.getBoundingClientRect();
+            return { width: Math.round(p.width), inside: b.left >= p.left - 0.5 && b.right <= p.right + 0.5, inView: p.left >= 0 && p.right <= window.innerWidth && p.top >= 0 && p.bottom <= window.innerHeight, cap: s.maxHeight, tall: b.height <= 360.5,
                 search: r(root.querySelector("label")), head: r(root.querySelector("[role=group] > [aria-hidden]")), option: r(root.querySelector("[role=option]")), foot: r(root.lastElementChild) };
         });
-        expect(laid).toMatchObject({ border: `1px solid ${strong}`, inside: true, cap: "340px", tall: true, search: 32, head: 24, foot: 32 });
+        expect(laid).toMatchObject({ width: 320, inside: true, inView: true, cap: "360px", tall: true, search: 32, head: 24, foot: 32 });
         expect(laid.option).toBeGreaterThanOrEqual(40);
-        expect(await end.locator(":scope > *").first().evaluate(leaves)).toEqual([]);
         await page.keyboard.press("Escape"); await settled(page);
         await expect(chooser).toHaveCount(0);
         await expect(body.locator("[data-inspector-title]")).toHaveText("LD-2210 · 32 m³");
@@ -151,15 +139,14 @@ for (const theme of LAYOUT_THEMES) {
         const frame = entry.locator("[data-allocation-frame]").first();
         const end = endPane(frame);
         const body = details(frame);
-        const [subtle, strong, warnText] = [await token(page, "border-subtle"), await token(page, "border-strong"), await token(page, "fg-warning")];
-        // Nothing selected: the summary's four counts two to a row, the issues' in warn-text, the hints under them.
+        const [subtle, strong, ink] = [await token(page, "border-subtle"), await token(page, "border-strong"), await token(page, "fg")];
+        // Nothing selected: the summary's three counts two to a row, the hints under them.
         const stats = await body.locator("[data-allocation-stats]").evaluate((el) => {
             const s = getComputedStyle(el), cells = [...el.querySelectorAll("[data-allocation-stat]")];
             return { columns: s.gridTemplateColumns.split(" ").length, padding: s.paddingTop, count: cells.length,
-                issues: getComputedStyle(el.querySelector('[data-allocation-stat="Issues"]')!.children[1]!).color,
                 rows: new Set(cells.map(c => Math.round(c.getBoundingClientRect().top))).size };
         });
-        expect(stats).toEqual({ columns: 2, padding: "16px", count: 4, issues: warnText, rows: 2 });
+        expect(stats).toEqual({ columns: 2, padding: "16px", count: 3, rows: 2 });
         await expect(body.locator("[data-allocation-hints] li")).toHaveCount(3);
         // A resource over its max: its banner, the shared one, in a section 12px by 16px.
         const row = frame.locator('[data-allocation-timeline] [data-allocation-resource="K-207"]');
@@ -169,6 +156,16 @@ for (const theme of LAYOUT_THEMES) {
         await expect(banner).toContainText("K-207 holds 44 m³ against a 40 m³ max · 4 m³ over.");
         expect(await banner.evaluate((el) => { const s = getComputedStyle(el); return { padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" "), rule: `${s.borderBottomWidth} ${s.borderBottomStyle} ${s.borderBottomColor}`, alert: el.querySelector("[role]") !== null }; }))
             .toEqual({ padding: "12px 16px 12px 16px", rule: `1px solid ${subtle}`, alert: true });
+        // Its load on the shared meter's 6px track, the min tick 1px of ink 4px past it each side at min / max (20 of 40); its facts on 88px; its
+        // bookings 28px rows on 44px 32px.
+        const load = await body.evaluate((root) => {
+            const pick = (selector: string) => root.querySelector(selector)!, track = pick("[data-allocation-meter]").firstElementChild!.getBoundingClientRect(), tick = pick("[data-allocation-min]"), t = tick.getBoundingClientRect();
+            const mates = [...root.querySelectorAll("[data-allocation-mate]")];
+            return { track: Math.round(track.height), tick: { w: t.width, above: Math.round(track.top - t.top), below: Math.round(t.bottom - track.bottom), at: Math.round(((t.left - track.left) / track.width) * 100), color: getComputedStyle(tick).backgroundColor },
+                facts: getComputedStyle(pick("[data-allocation-facts]")).gridTemplateColumns.split(" ")[0], mates: mates.map(m => Math.round(m.getBoundingClientRect().height)),
+                columns: getComputedStyle(mates[0]!).gridTemplateColumns.split(" ").slice(0, 2).join(" ") };
+        });
+        expect(load).toEqual({ track: 6, tick: { w: 1, above: 4, below: 4, at: 50, color: ink }, facts: "88px", mates: [28], columns: "44px 32px" });
         expect(await end.locator(":scope > *").first().evaluate(leaves)).toEqual([]);
         // Issues: 16px in, groups 20px apart; each group's head and its 16px count; each issue a bordered card 8px by 12px.
         await end.getByRole("tab", { name: /^Issues/ }).click(); await settled(page);
@@ -207,7 +204,7 @@ for (const theme of LAYOUT_THEMES) {
         const brand = await token(page, "brand-solid");
         // A pick: its best fits as rows — the fit's, at most three (the DOM spec holds which) — each a dashed brand target 48px at
         // least, its rank a 16px brand badge, a Book on it.
-        const picked = frame.locator('[data-allocation-library="requests"] [data-library-item="request:LD-2235"]');
+        const picked = libraryCard(frame, "request", "booking", "LD-2235");
         await picked.scrollIntoViewIfNeeded();
         await picked.click(); await settled(page);
         const rows = body.locator("[data-allocation-drop-row]");
@@ -255,7 +252,7 @@ for (const theme of LAYOUT_THEMES) {
         expect(await end.locator(":scope > *").first().evaluate(leaves)).toEqual([]);
     });
 
-    test(`the Inspector at 1440/1024/768: beside main where it has room, else over main with a strip of it left; its Chooser inside it; nothing leaves the frame (${theme}) @desktop`, async ({ page }) => {
+    test(`the Inspector at 1440/1024/768: beside main where it has room, else over main with a strip of it left; its Chooser in the window; nothing leaves the frame (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1080 });
         const entry = await open(page, "allocationKilnYard", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
@@ -264,14 +261,17 @@ for (const theme of LAYOUT_THEMES) {
         const card = frame.locator('[data-allocation-timeline] [data-allocation-card="3113"]');
         await card.scrollIntoViewIfNeeded();
         await card.click(); await settled(page);
-        /** The field's Chooser, opened in the pane: nothing of it leaves the pane; Esc closes it and keeps the booking. */
+        /** The field's Chooser, opened: in the window, nothing of it past its popover; Esc closes it and keeps the booking. */
         const chooserFits = async (width: number) => {
             const body = details(frame);
             await body.locator("[data-allocation-resource-field]").click(); await settled(page);
-            await expect(body.locator("[data-chooser]").getByRole("option").first()).toBeVisible();
-            expect(await end.locator(":scope > *").first().evaluate(leaves), `${width}px Chooser`).toEqual([]);
+            const chooser = page.locator("[data-chooser]");
+            await expect(chooser.getByRole("option").first()).toBeVisible();
+            expect(await chooser.locator("xpath=ancestor::*[@role='dialog'][1]").evaluate(leaves), `${width}px Chooser`).toEqual([]);
+            expect(await chooser.evaluate(el => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= window.innerWidth; }), `${width}px Chooser in the window`).toBe(true);
             await page.keyboard.press("Escape"); await settled(page);
-            await expect(body.locator("[data-chooser]")).toHaveCount(0);
+            await expect(chooser).toHaveCount(0);
+            await expect(body.locator("[data-inspector-title]")).toHaveText("LD-2210 · 32 m³");
         };
         for (const width of [1440, 1024, 768]) {
             await size(page, entry, width);

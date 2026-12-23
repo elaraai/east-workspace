@@ -634,9 +634,12 @@ string. Keep these declarations visible alongside the examples so reference
 data is clearly record-backed. The Allocation is the same over its bookings, its
 days, its lanes and resources and its requests.
 
-An Allocation with `panels` (#2091) takes several booking kinds, each under its
-slot in `events`, with its `requests`, `fit`, `check`, `columns` and
-`labels.kinds` by the same slot. A kind books into one panel's resources
+An Allocation takes one booking kind or several (#2091), each under its slot in
+`events`, with its `requests`, `fit`, `check`, `columns` and `labels.kinds` by the
+same slot. Its resource kinds are drawn as `panels`, side by side: left out, they
+are worked out from what the kinds book into and allocate on
+(`src/allocation/panels.ts`), so only a board that wants an order, a period or a
+noun of its own says them. A kind books into one panel's resources
 (`resource`) and its allocations are on a neighbour's (`allocations`): they
 land there, or are drawn from it with `flow: "out"`, and may land after the
 booking starts (`lands`, a sparse `Dict` by resource). Resources that keep stock
@@ -644,7 +647,8 @@ give what each was last counted at (`stock`), and `Allocation.stock` is the one
 arithmetic the board and an app's fit on e3 run. An arrangement of panels that
 is not drawn yet is refused in one function, `notDrawnYet`
 (`src/allocation/panels.ts`): drawing one takes its line out. The reference
-example is `allocationPanels`.
+example is `allocationPanels`. Resources that keep no stock are drawn by the plan
+day's load and the `jobs` either side of it, as `allocationKilnYard`'s are.
 
 A kind with `amounts` holds how much of a booking is in each bin from its
 `start` to its `end`, a `Dict` of DateTime to Float in its row, in place of

@@ -30,7 +30,7 @@ import { remainderOf } from "./actions.js";
 import { DividePopover, SplitPopover } from "./divide.js";
 import { bookingCode } from "./inspector-model.js";
 import { compareFloat } from "./model.js";
-import { one } from "./nouns.js";
+import { a, one } from "./nouns.js";
 import { cardRect, layoutPanelLinks, moveRect, panelLinks, pointerLine, sameLink, type LinkedPanel, type PanelLink, type PanelPlace, type PanelRect } from "./panel-links.js";
 import type { PanelPlaces } from "./panel-places.js";
 import { quantityText, type KindBoard, type PanelsBoard } from "./panels-board.js";
@@ -63,11 +63,14 @@ export function PanelsOver({ board, panels, slots, open, places, root }: PanelsO
     const { ribbons, trunks, clip, width } = layoutPanelLinks(links, placed, { board, selected: resting ? selected : undefined, lit, words: quantityText });
     const height = Math.max(0, ...placed.map(panel => panel?.place.height ?? 0));
     const byId = new Map(links.map(link => [link.id, link] as const));
-    const nameOf = (link: PanelLink) => {
-        const kind = board.kindOf(link.kind)!, booking = kind.plan.bookings.get(link.booking)!, code = bookingCode(kind.context, booking, kind.value.labels);
-        return { code, says: link.quantity === undefined ? code : `${code}, ${quantityText(link.quantity, kind.context.unit)}`, ghost: link.quantity === undefined ? code : `${code} · ${quantityText(link.quantity, kind.context.unit)}` };
-    };
+    // Each link in words, once a render of the board: a grip reads them as the pointer moves.
+    const names = useMemo(() => new Map(links.map(link => {
+        const kind = board.kindOf(link.kind)!, booking = kind.plan.bookings.get(link.booking)!, code = booking.request.type === "none" ? `the ${one(kind.value.labels.reservation)}` : bookingCode(kind.context, booking, kind.value.labels);
+        const amount = link.quantity === undefined ? undefined : quantityText(link.quantity, kind.context.unit);
+        return [link.id, { code, says: amount === undefined ? code : `${code}, ${amount}`, ghost: amount === undefined ? code : `${code} · ${amount}` }] as const;
+    })), [links, board]), nameOf = (link: PanelLink) => names.get(link.id)!;
     const linkOf = (ribbon: LinkRibbon) => byId.get(ribbon.id)!;
+    useLitEnds(root, lit === undefined ? undefined : byId.get(lit));
     const free = (link: PanelLink) => { const { commands } = board.kindOf(link.kind)!; return editable && commands.canEdit(link.booking) && commands.bookingLocked(link.booking) === undefined; };
     // While a run's links show (#1409) they pass under the cards they cross, never over their words; a drag brings them back up.
     const under = resting && links.some(link => link.run === true);
@@ -88,13 +91,29 @@ export function PanelsOver({ board, panels, slots, open, places, root }: PanelsO
                     caption={ribbon => {
                         const link = linkOf(ribbon), { says } = nameOf(link);
                         return { role: "button", "aria-label": `${link.id === selected ? "Selected link" : "Link"} of ${says}`, "data-allocation-caption": `${link.booking}|${link.resource}`,
-                            title: free(link) ? (link.id === selected ? "Selected · × or Delete removes the link" : "Click to select the link, then Delete · drag onto a row to move it") : `Link of ${says}`, onClick: () => board.selectLink(link) };
+                            title: free(link) ? (link.id === selected ? "Selected · × or Delete removes the link" : `Click to select the link, then Delete · drag onto ${a(board.kindOf(link.kind)!.value.labels.resource)} row to move it`) : `Link of ${says}`, onClick: () => board.selectLink(link) };
                     }} />
             </Box>
         </GripContext.Provider>}
         {grip !== undefined && (grip.type === "link" || grip.type === "port") && <DragLine board={board} placed={placed} booking={grip} root={root} height={height} />}
         {resting && <SelectedBars board={board} placed={placed} height={height} />}
     </>;
+}
+
+/**
+ * Rings what a link under the pointer joins (A67): its booking's card, and what its resource holds. Marked where they are
+ * drawn, so neither is drawn again for the pointer.
+ */
+function useLitEnds(root: RefObject<HTMLElement | null>, link: PanelLink | undefined): void {
+    useLayoutEffect(() => {
+        const box = root.current;
+        if (box === null || link === undefined) return undefined;
+        const card = [...box.querySelectorAll("[data-allocation-card]")].filter(el => sameKey(el.getAttribute("data-allocation-card") ?? "", link.booking) && sameKey(el.getAttribute("data-allocation-kind") ?? "", link.kind));
+        const load = [...box.querySelectorAll("[data-allocation-resource]")].flatMap(el => sameKey(el.getAttribute("data-allocation-resource") ?? "", link.resource) ? [...el.querySelectorAll("[data-allocation-load]")] : []);
+        const ends = [...card, ...load];
+        for (const el of ends) el.setAttribute("data-link-lit", "");
+        return () => { for (const el of ends) el.removeAttribute("data-link-lit"); };
+    }, [root, link]);
 }
 
 /** What a link's grip reads of the board. */

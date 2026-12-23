@@ -101,7 +101,7 @@ test("a booking of 0 m³ under a least of 1 rings, warns and waits as one past i
     await press(toolbar(c).getByRole("radio", { name: "Table" }));
     await press(tableRow(c, `slot:B-1|${dayKey(hour(0, 15))}`).querySelector("span"));
     offering(["V1"]);
-    await press(button(pane(c).querySelector<HTMLElement>('[data-allocation-reserve] [data-allocation-option="K-305"]')!, "Reserve"));
+    await press([...pane(c).querySelectorAll<HTMLButtonElement>("[data-allocation-reserve] [data-allocation-option] button")].find(b => !b.disabled));
     expect(ringed(tableRow(c, "booking:V1"))).toBe(false);
     expect(save(c)).toHaveProperty("disabled", false);
     await tab(c, "Issues");

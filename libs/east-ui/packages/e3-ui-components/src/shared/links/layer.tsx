@@ -25,16 +25,15 @@
  * each outlined and none with a × (#1541, U10); a link DRAG's preview — the
  * moved link faded to its `was` line, and the new line to the pointer (A69);
  * a GRIP on a link's line and its caption, the host's component drawn in their
- * place to spread its drag handle on them (`grip`, A69); thin GUIDES from the
- * pointer into rows (`guides`, A30); captions that take the pointer as the line
+ * place to spread its drag handle on them (`grip`, A69); captions that take the pointer as the line
  * does, lighting it (`caption`); a link's tone (`data-tone`: a draft's, a
  * drag's verdict) on its group, its casing and its caption alike, so a host
  * may draw a tone outlined; links that light nothing while a drag is under way
  * (`lights={false}`); and the lit link reported (`onLit`), for a host that
  * rings the ends itself (`halo={false}`), as the Allocation rings its bin card
- * and its resource's load bar (A67). The preview and the guides follow the
- * pointer wherever it is, so the bounds' clip does not cut them: the host's box
- * does, and they draw over the captions. And boxes the links stand back from
+ * and its resource's load bar (A67). The preview follows the
+ * pointer wherever it is, so the bounds' clip does not cut it: the host's box
+ * does, and it draws over the captions. And boxes the links stand back from
  * (`standBack`, #1680's review): the labels of the elements under them, each
  * with the room its element pads it with, as the host's model lays them out,
  * cut out of every link's casing and ink — so a run-out, a turn or a lane
@@ -167,8 +166,6 @@ export interface LinksLayerProps {
     unlinkLabel?: ((ribbon: LinkRibbon) => string) | undefined;
     /** A link drag's preview (A69). */
     preview?: LinkPreview | undefined;
-    /** Thin lines from the pointer into rows, drawn as the preview is (A30). */
-    guides?: readonly LinkLine[] | undefined;
     /** What a caption carries when it takes the pointer as its line does: its attributes, its handlers and its tooltip. Omitted, captions only label. */
     caption?: ((ribbon: LinkRibbon) => SVGProps<SVGGElement> & { title?: string | undefined }) | undefined;
     /**
@@ -276,7 +273,7 @@ function fitKnockouts(svg: SVGSVGElement | null, left: number, right: number): v
  * @returns The SVG, or nothing when there is nothing to draw
  */
 export function LinksLayer({
-    ribbons, trunks = [], edgeSlots = [], width, height, clip, hit, selected, onUnlink, unlinkLabel, preview, guides = [], caption, grip: Grip, lights = true, onLit, halo = true,
+    ribbons, trunks = [], edgeSlots = [], width, height, clip, hit, selected, onUnlink, unlinkLabel, preview, caption, grip: Grip, lights = true, onLit, halo = true,
     standBack,
 }: LinksLayerProps): ReactNode {
     // The selected links: each drawn selected; one alone carries its ×.
@@ -321,7 +318,7 @@ export function LinksLayer({
     const maskId = `plan-links-standback-${layerId}`;
     // Each link's casing and ink stand back from the boxes the host gives.
     const cut = standBack !== undefined ? `url(#${maskId})` : undefined;
-    if (ribbons.length === 0 && edgeSlots.length === 0 && preview?.line === undefined && guides.length === 0) return null;
+    if (ribbons.length === 0 && edgeSlots.length === 0 && preview?.line === undefined) return null;
     // The lit link last: its casing and ink over every other link's. Where links share stretches, a selected one is over
     // the others too, since it draws the stretches it runs on again.
     const over = (r: LinkRibbon) => (r.id === lit ? 2 : trunks.length > 0 && picked.includes(r.id) ? 1 : 0);
@@ -424,14 +421,8 @@ export function LinksLayer({
                         : <Grip key={`label-${r.id}`} ribbon={r} part="caption" render={(handle) => captionOf(r, handle)} />;
                 })}
             </g>
-            {/* What follows the pointer — the guides into rows (A30) and a link drag's new line (A69) — over the captions, and
-                cut by the host's box, not the bounds': a line to the pointer runs past them. */}
-            {guides.map((g, i) => (
-                <g key={`guide-${i}`} data-plan-link-guide="">
-                    <path data-plan-ribbon-band d={g.stroke} />
-                    <path data-plan-ribbon-head d={g.head} />
-                </g>
-            ))}
+            {/* What follows the pointer, a link drag's new line (A69), over the captions, and cut by the host's box, not the
+                bounds': a line to the pointer runs past them. */}
             {preview?.line !== undefined && (
                 <g data-plan-link-preview="">
                     <path data-plan-ribbon-band d={preview.line.stroke} />

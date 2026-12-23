@@ -7,7 +7,7 @@
  * The rows of a panel that books, in the Table (#2096), pure: one a booking of
  * the plan day, its allocations a line each and what they leave a line of its
  * own, and one a run of a lane's free bins, cut where a time band starts; in
- * the app's time bands and narrowed as a board of one day's are
+ * the app's time bands and narrowed as the rail says
  * (`table-rows.ts`). What an allocation's resource has with it is read from
  * the stock's own steps (`stock.ts`); none of it is worked out here.
  *
@@ -20,7 +20,7 @@ import { amountsOf, laneTotals, overBins } from "./amounts.js";
 import { binsOf, dayBins, endOf, type DayBins } from "./lane-time.js";
 import { DAY, allocationWords, allocationsOf, compareDate, compareFloat, compareString, dayKey, type Booking, type Day } from "./model.js";
 import { counted, lower } from "./nouns.js";
-import { binNoun, dayText, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard } from "./panels-board.js";
+import { binNoun, dayText, loadLine, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard } from "./panels-board.js";
 import { sameDay, type Period } from "../shared/schedule/window.js";
 import { binAt, landsOn, type StockStep, type StockView } from "./stock.js";
 import { DEFAULT_BANDS, narrowBands, tableBands, type BandStart, type TableBand, type TableRow } from "./table-rows.js";
@@ -156,12 +156,12 @@ export function acrossLine(kind: Pick<KindBoard, "bin" | "today" | "across">, ho
 // ── A booking's lines ──
 
 /** What an allocation's figures are read from. */
-export type FiguresHolder = Pick<HolderBoard, "stock" | "today" | "loads" | "stocked" | "byKey" | "unit" | "bins">;
+export type FiguresHolder = Pick<HolderBoard, "stock" | "today" | "loads" | "stocked" | "byKey" | "unit" | "bins" | "kinds">;
 /** The kind an allocation's booking is of, as its figures read it. */
 export type FiguresKind = Pick<KindBoard, "slot" | "flow" | "held">;
 
 /** A figure, and whether it says trouble, or that there is none to show. */
-export interface Figure { readonly text: string; readonly tone: "danger" | undefined; readonly quiet: boolean }
+export interface Figure { readonly text: string; readonly tone: "danger" | "warning" | undefined; readonly quiet: boolean }
 const figure = (text: string, danger = false): Figure => ({ text, tone: danger ? "danger" : undefined, quiet: false });
 /** A landing past the time the board shows: its stock is not read there. */
 const NOT_IN_VIEW: Figure = { text: "not in view", tone: undefined, quiet: true };
@@ -226,7 +226,10 @@ export function allocationLines(kind: FiguresKind, holder: FiguresHolder, id: st
     return allocationsOf(booking).map(({ key, quantity }): AllocationLine => {
         const resource = holder.byKey.get(key), at = landsOn(booking, key), max = resource?.max ?? 0;
         const line = { key, name: resource?.label ?? key, quantity, at, draft: allocationDrafted(kind.held, id, booking, key) };
-        if (!holder.stocked) return { ...line, there: undefined, figure: ofMost(holder.loads?.get(key)?.fill ?? 0, max, holder.unit) };
+        if (!holder.stocked) {
+            const load = loadLine(holder, day, key), tone = load?.tone.type;
+            return { ...line, there: undefined, figure: { text: load?.text ?? "", tone: tone === "danger" || tone === "warning" ? tone : undefined, quiet: false } };
+        }
         const view = stockAt(holder, key, at, day);
         if (view === undefined) return { ...line, there: kind.flow === "out" ? NOT_IN_VIEW : undefined, figure: NOT_IN_VIEW };
         // An allocation of nothing moves nothing: what stands there then is what it finds and leaves.

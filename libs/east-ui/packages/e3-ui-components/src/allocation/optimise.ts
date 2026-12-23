@@ -23,8 +23,7 @@
  * of a day that takes no edit, as the day stands as the answer lands, refuses
  * the answer whole (rule 11).
  *
- * A board of panels (#2093) lands an answer over all its booking kinds by the
- * same code, a record a kind: one step of the history whatever it changed, and
+ * An answer lands over all the board's booking kinds (#2093), a record a kind: one step of the history whatever it changed, and
  * what the runs left kept by kind, then by key, so two kinds' bookings of one
  * key never meet. It is held to each booking's own period: a booking of one
  * the board has not read, or of one that takes no edit, refuses the answer
@@ -47,7 +46,7 @@ import type { AllocationCommands } from "./actions.js";
 import type { AllocationEditing } from "./editing.js";
 import { bookingCode } from "./inspector-model.js";
 import type { AllocationMessages } from "./messages.js";
-import { DAY, compareDate, compareFloat, allocationsOf, type AllocationDomain, type AllocationValue, type Booking, type Context, type Day } from "./model.js";
+import { compareDate, compareFloat, allocationsOf, type AllocationDomain, type AllocationValue, type Booking, type Context, type Day } from "./model.js";
 
 /** A lane's key and a request's, as East compares them. */
 const sameKey = equalFor(StringType);
@@ -201,83 +200,34 @@ export function allocationPlaceWords(value: AllocationValue, context: Context, b
     return `${lane} ${formatDatePattern(told.from === undefined || sameDay(told.from, booking.at) ? "HH:mm" : "ddd DD HH:mm", booking.at)}${on}`;
 }
 
-/** What a landing is made over. */
-export interface AllocationLanding {
-    readonly value: AllocationValue;
-    readonly domain: AllocationDomain;
-    /** The bookings' record type. */
-    readonly types: AllocationOptimiseTypes;
+/** What every landing is made over, whatever its kinds. */
+interface LandingArgs {
     /** The editing the step is recorded in. */
     readonly editing: AllocationEditing;
     /** A row as the page holds it, read by its key where it holds none: what the answer lands on. */
     readonly held: (kind: string, id: string) => option<unknown> | undefined;
-    readonly request: AllocationOptimiseRequest;
-    readonly result: AllocationOptimiseResult;
     /** The step's label — `Elara run #7`. */
     readonly label: string;
     /** The run's number, formatted, for the provenance. */
     readonly runText: string;
-    /** The day's words, which a refusal names. */
+    /** The words of the time in view, which a refusal names. */
     readonly period: string;
-    /** The day as drafted before the run: where a ghost goes, and what the provenance says a booking was. */
-    readonly plan: Day;
-    readonly context: Context;
-    /** What earlier runs left on the bookings, still the session's drafts. */
-    readonly before: AllocationOptimised | undefined;
-    /** Whether the day takes edits as the answer lands: the status of the period holding it, stored and drafted, one that does. */
-    readonly open: boolean;
     /** The period the board publishes — the day, or its week (#1550): what a refusal over one that takes no edit names. */
     readonly unit: "day" | "week";
     /** The board's words: a refusal's. */
     readonly m: Pick<AllocationMessages, "optimiseClosed">;
 }
 
-/**
- * The result landed (R7, R8, R10, §12; east-workspace#1622, rules 7, 8, 10,
- * 11): the answer's patch landed key by key on the bookings the page holds, and
- * recorded as one step of the history, origin `optimise`. A booking the
- * result adds is an add — booked, its request leaves the Requests tab; one it
- * changes is a change, with a ghost at its old lane slot when it moved; one
- * it drops is a remove, its ghost where it stood, its request back in
- * Requests (§9.5). A result that changes nothing records nothing and leaves
- * what earlier runs left as it is (R10); one that does lays its operations,
- * its ghosts and its links over theirs. One that changes a booking outside the
- * day it was asked of — where the booking stood, or where the answer puts it — is
- * refused whole, naming the booking, and so is one that changes anything of a day
- * that takes no edit, as a gesture there is (`open`); one that touches a booking
- * the page does not hold names it, to be read by its key. An answer is an edit
- * like any other (east-workspace#1709, ruling 14): a booking whose key it changes
- * moves under the key its fields build, with what the runs left on it; one a
- * booking's key refuses records nothing, saying why.
- *
- * @param args - What the landing is made over
- * @returns What the run counted, and what the runs have left on the bookings — unchanged by a run that changed nothing;
- *   the bookings to read first; a refusal, naming the booking or the key refused; `undefined` for an answer that does not fit
- *   the bookings the page holds, or one the session would not take
- */
-export function landAllocationOptimise(args: AllocationLanding,
-): OptimiseLanded<AllocationOptimised> | OptimiseMissing | OptimiseRefused | undefined {
-    const { value, domain, types, editing, held, request, result, label, runText, period, plan, context, before, open, unit, m } = args;
-    const slot = value.booking.kind.key;
-    // Outside the day it was asked of (rule 11); and a day that takes no edit takes none of the answer.
-    const day: Range = { from: request.day, to: new Date(request.day.getTime() + DAY) };
-    const landed = landAnswer({
-        kinds: [{ slot, value, domain, record: types.record, patch: result.bookings, plan, context }], editing, held, label, runText, period, unit, m,
-        before: before === undefined ? undefined : new Map([[slot, before]]), standing: at => bookingStanding(at, day, () => open),
-    });
-    return landed === undefined || !("counts" in landed) ? landed : { counts: landed.counts, optimised: landed.optimised?.get(slot) };
-}
-
-// ── A board of panels: an answer over every booking kind ──
+// ── An answer over every booking kind ──
 
 /**
- * What the runs left on the bookings of a board of panels, until Apply: each kind's, by its slot. A kind the latest run
+ * What the runs left on the bookings of the board, until Apply: each kind's, by its slot. A kind the latest run
  * left as it was keeps what earlier runs left on it, no lane of its changed by the latest.
  */
 export type PanelsOptimised = ReadonlyMap<string, AllocationOptimised>;
 
 /**
- * What the runs left on a board of panels' bookings, each under the key its booking stands under now
+ * What the runs left on the board's bookings, each under the key its booking stands under now
  * ({@link allocationMarksUnder}), a kind at a time.
  *
  * @param marks - What the runs left, by kind
@@ -293,7 +243,7 @@ export interface PanelsOptimiseResult {
     readonly events: Readonly<Record<string, unknown>>;
 }
 
-/** What a board of panels' optimiser is called with, as the tag held it to, and each kind's record type. */
+/** What the board's optimiser is called with, as the tag held it to, and each kind's record type. */
 export interface PanelsOptimiseTypes {
     readonly request: EastType;
     readonly result: EastType;
@@ -302,7 +252,7 @@ export interface PanelsOptimiseTypes {
 }
 
 /**
- * The request and result types over a board of panels' booking kinds, as the tag held the optimiser to them: a board of one
+ * The request and result types over the board's booking kinds, as the tag held the optimiser to them: a board of one
  * kind's answer is the patch of its bookings, a board of several's a patch of each kind's by its slot.
  *
  * @param kinds - Each kind's slot, and its record's key and row types
@@ -318,8 +268,8 @@ export function panelsOptimiseTypes(kinds: readonly { readonly slot: string; rea
     return { request: AllocationOptimiseRequestType, result: AllocationOptimiseResultTypeFor(records), records: new Map(Object.entries(records)) };
 }
 
-/** What a landing on a board of panels is made over: what is not here is as a board of one day's ({@link AllocationLanding}). */
-export interface PanelsLanding extends Pick<AllocationLanding, "editing" | "held" | "label" | "runText" | "period" | "unit" | "m"> {
+/** What an answer is landed on a board over. */
+export interface PanelsLanding extends LandingArgs {
     /** The booking kinds, in the board's order: each one's bookings as drafted before the run, and which way its allocations go. */
     readonly kinds: readonly (Pick<AnswerKind, "slot" | "value" | "domain" | "plan" | "context"> & { readonly flow: "in" | "out" })[];
     readonly types: PanelsOptimiseTypes;
@@ -332,12 +282,13 @@ export interface PanelsLanding extends Pick<AllocationLanding, "editing" | "held
 }
 
 /**
- * An answer landed on a board of panels: every kind's patch, all or none, as one step of the history, so one Undo takes it
+ * An answer landed on the board: every kind's patch, all or none, as one step of the history, so one Undo takes it
  * all back. Each booking is held to its own period, where it stood and where the answer puts it: one the board has not read,
  * or that takes no edit, refuses the whole answer, naming the booking in its own kind's words.
  *
  * @param args - What the landing is made over
- * @returns As {@link landAllocationOptimise}'s, what the runs left by kind; `undefined` also for an answer with no patch for a kind
+ * @returns What the run changed, counted, and what the runs left by kind; the bookings to read by their keys first; the refusal; or
+ *   `undefined` where the session refuses the step, or the answer has no patch for a kind
  */
 export function landPanelsOptimise({ kinds, types, result, periods, editableAt, ...args }: PanelsLanding,
 ): OptimiseLanded<PanelsOptimised> | OptimiseMissing | OptimiseRefused | undefined {
@@ -376,7 +327,7 @@ interface AnswerKind {
 }
 
 /** What an answer is landed over, whatever its kinds. */
-interface AnswerLanding extends Pick<AllocationLanding, "editing" | "held" | "label" | "runText" | "period" | "unit" | "m"> {
+interface AnswerLanding extends LandingArgs {
     readonly kinds: readonly AnswerKind[];
     readonly before: PanelsOptimised | undefined;
     readonly standing: (at: Date) => BookingStanding;

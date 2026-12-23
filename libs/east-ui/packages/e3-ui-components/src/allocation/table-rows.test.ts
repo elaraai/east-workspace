@@ -13,8 +13,8 @@
 import { describe, expect, test } from "vitest";
 import { SortedMap, SortedSet, StringType, compareFor, none, some, variant, type option } from "@elaraai/east";
 import { randomStream } from "@elaraai/east/internal";
-import { DEFAULT_BANDS, narrowBands, narrowRows, ownsRow, tableBands, tableRows, type TableRow } from "./table-rows.js";
-import type { Booking, Day, Slot } from "./model.js";
+import { DEFAULT_BANDS, narrowBands, narrowRows, tableBands, type TableRow } from "./table-rows.js";
+import { dayKey, type Booking, type Day } from "./model.js";
 
 const byString = compareFor(StringType);
 const DAY = new Date(Date.UTC(2027, 4, 11));
@@ -31,6 +31,13 @@ function random(seed: number) {
         chance: (p: number) => next() < p,
     };
 }
+
+/** A lane's slot: when, and the bookings in it. */
+interface Slot { readonly lane: string; readonly at: Date; readonly bookings: readonly string[] }
+/** The day's rows: a free slot's one, or one a booking it holds, by time. */
+const tableRows = (slots: readonly Slot[], plan: Day): TableRow[] => slots.flatMap(({ lane, at, bookings }): TableRow[] => bookings.length === 0
+    ? [{ key: `slot:${lane}|${dayKey(at)}`, lane, at, slotAt: at, booking: undefined, kind: "free" }]
+    : bookings.map((id): TableRow => { const booking = plan.bookings.get(id)!; return { key: `booking:${id}`, lane, at: booking.at, slotAt: at, booking: id, kind: booking.request.type === "none" ? "reserved" : "booking" }; }));
 
 /** A random day: each lane's slots an hour apart, each free or holding a batch of bookings — booked, reserved, split or not linked. */
 function randomDay(seed: number): { slots: Slot[]; plan: Day } {
@@ -52,7 +59,7 @@ function randomDay(seed: number): { slots: Slot[]; plan: Day } {
                     kind: none, hold: variant("days", 1), allocations: new SortedMap(on.map(res => [res, 1]), byString), row: null } as unknown as Booking);
                 ids.push(key);
             }
-            slots.push({ lane, at, status: ids.length === 0 ? variant("free", null) : variant("booked", null), bookings: ids });
+            slots.push({ lane, at, bookings: ids });
         }
     }
     return { slots, plan: { status: variant("draft", null), bookings } as unknown as Day };
@@ -217,34 +224,6 @@ describe("narrowBands (#1336)", () => {
                 expect(band.quantity).toBe(rows.filter(row => row.kind === "booking").reduce((sum, row) => sum + plan.bookings.get(row.booking!)!.quantity, 0));
                 expect(band.bookings + band.reserved + band.free).toBe(band.rows.length);
             });
-        }
-    });
-});
-
-describe("ownsRow (A44, #1650)", () => {
-    test("a booking's selection is its row's own alone, and a free slot's — its time as an epoch — its free row's alone, over 200 random days", () => {
-        for (let seed = 1; seed <= 200; seed++) {
-            const { slots, plan } = randomDay(seed);
-            const rows = tableRows(slots, plan);
-            for (const row of rows) {
-                const selection = row.booking !== undefined ? { type: "booking" as const, id: row.booking } : { type: "slot" as const, lane: row.lane, at: row.slotAt.getTime() };
-                expect(rows.filter(other => ownsRow(selection, other)), `seed ${seed} ${row.key}`).toEqual([row]);
-            }
-        }
-    });
-
-    test("a slot's selection owns no booking's row in its slot, nor a free row of another lane or another time; a resource's selection owns no row", () => {
-        for (let seed = 1; seed <= 50; seed++) {
-            const { slots, plan } = randomDay(seed);
-            for (const row of tableRows(slots, plan)) {
-                const at = row.slotAt.getTime();
-                if (row.kind !== "free") expect(ownsRow({ type: "slot", lane: row.lane, at }, row), `seed ${seed} ${row.key}`).toBe(false);
-                else {
-                    expect(ownsRow({ type: "slot", lane: row.lane, at: at + 60_000 }, row), `seed ${seed} ${row.key}`).toBe(false);
-                    expect(ownsRow({ type: "slot", lane: `${row.lane}-other`, at }, row), `seed ${seed} ${row.key}`).toBe(false);
-                }
-                expect(ownsRow({ type: "resource", key: RESOURCES[0]! }, row)).toBe(false);
-            }
         }
     });
 });

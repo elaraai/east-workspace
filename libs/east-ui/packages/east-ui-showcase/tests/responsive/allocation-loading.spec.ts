@@ -19,8 +19,8 @@
  * - A day whose read failed says so once (CL11): across the lane cells of the
  *   first row in view — from the hour column's rule to the lanes' end, the
  *   row's height but its rule — one line, its Retry whole inside it; in the
- *   Table across its first placeholder row; and on a phone inside the first
- *   card.
+ *   Table across its first placeholder row; and so in the one panel a phone
+ *   shows.
  * - A started day with no bookings — every booking of the day taken off — says so
  *   once its read has landed (CL13), in the failed line's slot: one line, its
  *   words whole, its hint after them whole or dropped whole, never cut.
@@ -207,16 +207,15 @@ for (const theme of LAYOUT_THEMES) {
             await settled(page, { holding: true });
             await expect(line).toHaveCount(1);
             expect(await lineIn(line, "[data-allocation-unread-row]")).toMatchObject({ lines: 1, inside: true, retry: true });
-            // On a phone, inside its first card.
+            // On a phone, in the one panel shown, its words and its Retry inside the frame.
             await size(page, entry, 390);
             await settled(page, { holding: true });
-            await expect(frame.locator("[data-allocation-cards] [data-loading-failed]")).toHaveCount(1);
-            const card = await frame.locator("[data-allocation-cards] [data-loading-failed]").evaluate((el) => {
-                const box = el.getBoundingClientRect(), card = el.closest("[data-allocation-row-card]")!.getBoundingClientRect();
-                const retry = el.querySelector("[data-loading-retry]")!.getBoundingClientRect();
-                return { inside: box.left >= card.left && box.right <= card.right + 0.5, retry: retry.right <= box.right + 0.5, oneLine: box.height <= retry.height + 1 };
+            await expect(line).toHaveCount(1);
+            const phone = await line.locator("[data-loading-failed]").evaluate((el) => {
+                const box = el.closest("[data-allocation-frame]")!.getBoundingClientRect(), retry = el.querySelector("[data-loading-retry]")!.getBoundingClientRect(), says = el.querySelector("[data-loading-failed-message]")!.getBoundingClientRect();
+                return { inside: says.left >= box.left && retry.right <= box.right + 0.5, oneLine: Math.abs((says.top + says.height / 2) - (retry.top + retry.height / 2)) <= 1 };
             });
-            expect(card).toEqual({ inside: true, retry: true, oneLine: true });
+            expect(phone).toEqual({ inside: true, oneLine: true });
             await size(page, entry, 1440);
             await radio("Timeline").click();
             // The fault gone, Retry lands the day.

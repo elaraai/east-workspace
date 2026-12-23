@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "vitest";
 import {
-    HOURS_W, LANE_LEAST, LANE_MOST, PANEL_RAIL, ROWS_LEAST, fitPanels, holderWidth, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, shownPanels, togglePanel,
+    HOURS_W, LANE_LEAST, LANE_MOST, PANEL_RAIL, ROWS_LEAST, fitPanels, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, shownPanels, togglePanel,
     type PanelLayout, type PanelRoom, type PanelsRoom, type PanelsView,
 } from "./panels.js";
 
@@ -50,8 +50,9 @@ describe("every set of open panels, at every width, in both layouts", () => {
             const widths = laneWidths(panels, open, room, GUTTER), holds = open.includes("rows");
             const lanes = panels.filter(p => p.lanes !== undefined && open.includes(p.id)).reduce((n, p) => n + HOURS_W + p.lanes! * widths.get(p.id)! + GUTTER, 0);
             const channels = panels.filter((p, i) => i > 0 && open.includes(p.id) && open.includes(panels[i - 1]!.id)).length * PANEL_RAIL;
-            const all = lanes + (holds ? holderWidth(panels, open, room, GUTTER) : 0) + channels + (panels.length - open.length) * PANEL_RAIL;
-            expect(all).toBeCloseTo(room, 6);
+            // The panel that holds has the rest of the room, never under its least; with none open the others fill it.
+            const rest = room - lanes - channels - (panels.length - open.length) * PANEL_RAIL;
+            if (holds) expect(rest).toBeGreaterThanOrEqual(ROWS_LEAST - 1e-6); else expect(rest).toBeCloseTo(0, 6);
             for (const w of widths.values()) expect(w >= LANE_LEAST && (!holds || w <= LANE_MOST)).toBe(true);
             // Every lane is as wide, whichever panel it is in.
             expect(new Set(widths.values()).size).toBeLessThanOrEqual(1);
@@ -93,7 +94,7 @@ describe("the side a panel folds to: away from the open ones", () => {
 
 describe("what the viewer opened", () => {
     const wide = 4000;
-    const at = (room: number, layout: PanelLayout = "timeline", selected: (id: string) => boolean = NONE): PanelsRoom => ({ panels: THREE, layout, room, gutter: GUTTER, selected });
+    const at = (room: number, layout: PanelLayout = "timeline", selected: (id: string) => boolean = NONE): PanelsRoom => ({ panels: THREE, layout, room, gutter: GUTTER, selected, single: false });
     const view: PanelsView = { timeline: ["west", "rows"], table: ["west"], last: "rows" };
 
     test("a press opens a folded panel and folds an open one; the only one open stays", () => {
@@ -117,6 +118,17 @@ describe("what the viewer opened", () => {
     test("a press while a panel is folded for want of room starts from what shows", () => {
         // `west` does not fit here; folding is refused for `rows`, the only one the viewer sees open.
         expect(togglePanel(view, "rows", at(ROWS_LEAST))).toBe(view);
+    });
+
+    test("where one shows at a time, a press shows another in its place, and what was open is open again with room for it", () => {
+        const one: PanelsRoom = { ...at(400), single: true };
+        expect(shownPanels(view, one)).toEqual(["rows"]);
+        const west = togglePanel(view, "west", one);
+        expect([shownPanels(west, one), shownPanels(west, at(wide))]).toEqual([["west"], ["west", "rows"]]);
+        // One that was folded is open beside them from then on.
+        const east = openPanel(west, "east", one);
+        expect([shownPanels(east, one), shownPanels(east, at(wide))]).toEqual([["east"], ["west", "rows", "east"]]);
+        expect(togglePanel(east, "east", one)).toBe(east);
     });
 
     test("each layout keeps its own, the panel opened last open in both", () => {

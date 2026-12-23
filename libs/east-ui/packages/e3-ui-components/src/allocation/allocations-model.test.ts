@@ -6,7 +6,7 @@
  *
  * No DOM is under test: the board's modules load east-ui-components' entry, which needs one as it loads.
  *
- * What the Inspector of a board of panels says of an allocation (#2095): its card, every sentence an amount is refused in,
+ * What the Inspector of the board says of an allocation (#2095): its card, every sentence an amount is refused in,
  * when it may land, what its choosers ask and offer, a resource's day, and how `Divide…` shares a booking — over the stock
  * e3-ui works out.
  */

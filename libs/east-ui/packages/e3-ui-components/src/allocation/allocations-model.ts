@@ -4,7 +4,7 @@
  */
 
 /**
- * What the Inspector of a board of panels says of an allocation (#2095), pure:
+ * What the Inspector of the board says of an allocation (#2095), pure:
  * its card's figures, its meter and its trouble; what an amount typed past its
  * bounds is told; when it may land, and which draw a later landing would leave
  * short; what its choosers ask the fit and offer; and how `Divide…` shares a

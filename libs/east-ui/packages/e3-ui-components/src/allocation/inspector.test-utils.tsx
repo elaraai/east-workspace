@@ -15,6 +15,7 @@ import { editingMessages } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { act, settle, slot, type AllocationHarness } from "./harness.test-utils.js";
+import { panelGripKey } from "./panels-drag.js";
 
 /** The yard fit's answer, as the harness records it. */
 export type FitResult = ValueTypeOf<typeof AllocationFitResultType>;
@@ -30,7 +31,12 @@ export const connector = (c: HTMLElement, id: string) => card(c, id).querySelect
 export const row = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-resource="${key}"]`)!;
 /** A row of the Table, by its key — a booking's holding the booking's own, quoted as `card` quotes it. */
 export const tableRow = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row=${JSON.stringify(key)}]`)!;
-export const libraryCard = (c: HTMLElement, key: string) => slot(c, "start").querySelector<HTMLElement>(`[data-library-item="${key}"]`)!;
+export const libraryCard = (c: HTMLElement, key: string) => slot(c, "start").querySelector<HTMLElement>(`[data-library-item=${JSON.stringify(key)}]`)!;
+/** A resource's card in the Library, and a request's, by its key. */
+export const resourceCard = (c: HTMLElement, key: string) => libraryCard(c, panelGripKey({ type: "resource", slot: "kilns", resource: key }));
+export const requestCard = (c: HTMLElement, key: string) => libraryCard(c, panelGripKey({ type: "request", kind: "booking", request: key }));
+/** The Chooser open over the board: a cell's, a field's. */
+export const chooser = () => document.querySelector<HTMLElement>("[data-allocation-choices] [data-chooser]")!;
 export const toolbar = (c: HTMLElement) => within(slot(c, "toolbar"));
 export const undo = (c: HTMLElement) => toolbar(c).getByRole("button", { name: editingMessages.undo() });
 export const save = (c: HTMLElement) => toolbar(c).getByRole("button", { name: editingMessages.apply() });
@@ -73,6 +79,8 @@ export async function revealRow(c: HTMLElement, key: string) {
     for (let top = 0; c.querySelector(`[data-allocation-row=${JSON.stringify(key)}]`) === null && top <= 120 * 36; top += 10 * 36) { await act(async () => { el.scrollTop = top; fireEvent.scroll(el); }); await settle(); }
     return tableRow(c, key);
 }
+/** The Table's first free row: B-1's 00:15. */
+export async function freeRow(c: HTMLElement) { await settle(); return c.querySelector<HTMLElement>('[data-allocation-row][data-kind="free"], [data-allocation-row^="slot:"], [data-allocation-row^="free:"]')!; }
 /** Scrolls the resource pane until a row far down it is mounted. */
 export async function reveal(c: HTMLElement, key: string) {
     const el = c.querySelector<HTMLElement>("[data-allocation-timeline] [data-virtual-rows]")!;

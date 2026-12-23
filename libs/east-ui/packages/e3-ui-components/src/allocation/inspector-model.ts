@@ -5,22 +5,24 @@
 
 /**
  * The Inspector's words and figures (`Allocation Spec.md` §9.8, A55–A64, A85,
- * A86, A89), pure: a booking's, a reservation's, a slot's and a resource's status,
- * its banners and its facts, the summary's counts, the issues' groups and the
- * drop list's head — each from e3-ui's figures (the loads, the lines, the
- * checks) or the fit's answer, in the mock's words and the board's nouns. The
- * renderer computes no figure of its own.
+ * A86), pure: a booking's and a reservation's status, their banners, what a
+ * draft was, what holds a resource before, that day and next, its bookings of
+ * the day, what a free slot can book, and
+ * the issues' groups — each from e3-ui's figures (the loads, the lines, the
+ * checks), in the mock's words and the board's nouns. The renderer computes no
+ * figure of its own.
  *
  * @packageDocumentation
  */
 
-import type { SortedMap, option } from "@elaraai/east";
+import type { option } from "@elaraai/east";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
-import { rankOf, type Grip, type LibraryGrip } from "./drag.js";
-import { bookedElsewhere, compareDate, compareFloat, compareString, allocationsOf, unavailableLine, type Booking, type Context, type Day, type Fit, type FitReading, type FitResult,
-    type Issue, type Load, type ResourceLine, type ResourceRow, type Slot, type TimeStep } from "./model.js";
-import { DEFAULT_NOUNS, a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
-import { countedIssues, issueParts } from "./toolbar.js";
+import { type LibraryGrip } from "./drag.js";
+import {
+    bookedElsewhere, compareDate, compareString, allocationsOf, type Booking, type Context, type Day, type Issue, type Load, type ResourceLine, type ResourceRow,
+} from "./model.js";
+import { DEFAULT_NOUNS, a, lower, one, other, type Noun, type Nouns } from "./nouns.js";
+import { countedIssues } from "./toolbar.js";
 
 /** A day, in milliseconds. */
 const DAY_MS = 86_400_000;
@@ -56,9 +58,6 @@ const dayText = (at: Date) => formatDatePattern("ddd D", at);
 const timeText = (at: Date) => formatDatePattern("HH:mm", at);
 /** The last day a span holds, the day before its end: a job ending at Sat 8's start was released Fri 7. */
 const lastDay = (to: Date) => dayText(new Date(to.getTime() - 1));
-/** A duration's unit, as a hold's length says it (`8-day hold`) and as a step says it (`± 1 h`). */
-const HOLD_UNIT = { minutes: "minute", hours: "hour", days: "day", weeks: "week", months: "month" } as const;
-const STEP_UNIT = { minutes: "min", hours: "h", days: "d", weeks: "wk", months: "mo" } as const;
 
 /** A request's code: its label, else its key. */
 export function codeOf(context: Context, request: string): string {
@@ -199,7 +198,7 @@ export interface ResourceFacts {
  *
  * @param at - The resource, its load and its line
  * @param day - The plan day
- * @param horizonEnd - The end of the Timeline's resource axis: what `none planned to` names
+ * @param horizonEnd - The last day its panel draws: what `none planned to` names
  * @param words - The words
  * @returns Its facts
  */
@@ -228,12 +227,6 @@ export function factsOf({ row, load, line }: ResourceAt, day: Date, horizonEnd: 
 /** A resource's group line (A58, A62): `Hall B · min 20 m³ · max 40 m³`. */
 export function groupLine(row: ResourceRow, words: InspectorWords): string {
     return [row.group.type === "some" ? row.group.value : "", `min ${words.quantity(row.min)}`, `max ${words.quantity(row.max)}`].filter(p => p !== "").join(" · ");
-}
-
-/** A resource's batch line (A58): `Batched · 3 bookings · 31 m³`, or `One booking fills it.` */
-export function batchLine(load: Load, words: InspectorWords): string {
-    const bookings = Number(load.bookings);
-    return bookings > 1 ? `Batched · ${counted(bookings, words.nouns.booking)} · ${words.quantity(Math.round(load.fill))}` : `One ${one(words.nouns.booking)} fills it.`;
 }
 
 /** A booking on a resource today (A58, A62): its time, lane, code and what it puts there, and its tooltip. */
@@ -279,29 +272,10 @@ export function wasLine(committed: Booking | undefined, context: Context, words:
     return `was ${first === undefined ? "not linked" : nameOf(context, first.key)} · ${words.lane(committed.lane)} ${timeText(committed.at)}`;
 }
 
-/**
- * The Booking time stepper's help (A57): `B-1 bookings at :15 · ± 1 h, 00–23 on Tue
- * 11` — the lane's offset, its step, its first and last slot's hours and the
- * plan day.
- *
- * @param slots - The lane's slots, in time order
- * @param lane - The lane's key
- * @param every - The slot spacing
- * @param day - The plan day
- * @param words - The words
- * @returns The help line
- */
-export function stepHelp(slots: readonly Slot[], lane: string, every: TimeStep, day: Date, words: InspectorWords): string {
-    const first = slots[0]?.at, last = slots[slots.length - 1]?.at;
-    if (first === undefined || last === undefined) return "";
-    return `${words.lane(lane)} ${other(words.nouns.booking)} at :${formatDatePattern("mm", first)} · ± ${words.number(every.value)} ${STEP_UNIT[every.type]}, `
-        + `${formatDatePattern("HH", first)}–${formatDatePattern("HH", last)} on ${dayText(day)}`;
-}
-
 /** One booking a free slot or a reservation offers (A60, A61): a request to book, or a committed booking the drafts removed. */
 export interface BookOption {
     key: string;
-    grip: Extract<LibraryGrip, { kind: "request" | "removed" }>;
+    grip: LibraryGrip;
     code: string;
     quantity: string;
     /** Its line: its meta, and `overdue` (in warn) or `removed from plan`. */
@@ -344,103 +318,6 @@ export function bookOptions(args: { plan: Day; held: Day | undefined; context: C
     return out;
 }
 
-/** A verdict as a booking's line says it (A61): the fit's reason; refused, `doesn’t fit · …` in warn and Book off; pending, `checking fits…`. */
-export function verdictLine(verdict: Fit | undefined): { line: string; warn: boolean; enabled: boolean } {
-    if (verdict === undefined) return { line: CHECKING, warn: false, enabled: false };
-    return verdict.type === "fits" ? { line: verdict.value.why, warn: false, enabled: true } : { line: `doesn’t fit · ${verdict.value.reason}`, warn: true, enabled: false };
-}
-
-/** A reading as a booking's line says it (A61): a verdict's line; pending, `checking fits…`; none coming, `fits unavailable · …` in warn and Book off (F3, rule 10). */
-export function readingLine(reading: FitReading): { line: string; warn: boolean; enabled: boolean } {
-    if (reading.state === "judged") return verdictLine(reading.verdict);
-    return reading.state === "pending" ? verdictLine(undefined) : { line: unavailableLine(reading.why), warn: true, enabled: false };
-}
-
-/** One fit a list ranks (A34, A59): its resource, its rank and the fit's reason. */
-export interface RankedFit { key: string; rank: number; name: string; why: string }
-
-/**
- * The fits an answer ranks, in the order given, each its reason (A34, A59).
- *
- * @param answer - The fit's answer
- * @param keys - The resources, best first
- * @param context - Every resource
- * @returns The ranked fits
- */
-export function rankedFits(answer: FitResult | undefined, keys: readonly string[], context: Context): RankedFit[] {
-    return keys.flatMap((key, i) => {
-        const fit = answer?.resources.get(key);
-        return fit?.type === "fits" ? [{ key, rank: i + 1, name: nameOf(context, key), why: fit.value.why }] : [];
-    });
-}
-
-/** The three best other fits of a booking's question, its current resource excepted (A59); `undefined` while the answer is on its way. */
-export function alternativesOf(answer: FitResult | undefined, current: string | undefined, context: Context): RankedFit[] | undefined {
-    return answer === undefined ? undefined : rankedFits(answer, rankOf(answer, current), context);
-}
-
-/** One reservation a free slot offers (A60): its resource, what it takes, and the fit's reason after `free` or `loading`. */
-export interface ReserveOption { key: string; name: string; range: string; line: string }
-
-/**
- * The five best resources to reserve a free slot on (A60): the fit's answer
- * to a reservation in the slot, the free ones first, each best first — of the
- * resources the narrowing shows (A94).
- *
- * @param answer - The fit's answer to placing a reservation in the slot; `undefined` while it is on its way
- * @param loads - Every resource's load
- * @param context - Every resource
- * @param shown - The resources the narrowing shows
- * @param words - The words
- * @returns The options, or `undefined` while the answer is on its way
- */
-export function reserveOptions(answer: FitResult | undefined, loads: SortedMap<string, Load>, context: Context, shown: option<ReadonlySet<string>>,
-    words: InspectorWords): ReserveOption[] | undefined {
-    if (answer === undefined) return undefined;
-    const fits = [...answer.resources].flatMap(([key, fit]) => fit.type === "fits" && context.resources.has(key) && (shown.type === "none" || shown.value.has(key))
-        ? [{ key, fit: fit.value, loading: Number(loads.get(key)?.bookings ?? 0n) > 0 }] : []);
-    fits.sort((x, y) => Number(x.loading) - Number(y.loading) || compareFloat(y.fit.score, x.fit.score) || compareString(x.key, y.key));
-    return fits.slice(0, 5).map(({ key, fit, loading }) => {
-        const row = context.resources.get(key)!;
-        return { key, name: row.label, range: `${words.number(row.min)}–${words.quantity(row.max)}`, line: `${loading ? "loading" : "free"} · ${fit.why}` };
-    });
-}
-
-/** One of the summary's counts (A63): its label, its value, its line, and the value's tone. */
-export interface SummaryStat { key: string; label: string; value: string; sub: string; tone: "warning" | "brand" | undefined }
-
-/**
- * The summary's four counts (A63): Bookings (`26`, `556 m³ · 0 reserved`), Loading
- * (`21 of 33`, `10 free · 2 busy`), Issues (`3`, `2 overlaps · 1 over max`, or
- * `none`), the refusals holding Save among them (#1525), and Changes (`0`,
- * `all saved`, or `N`, `unsaved · Save is in the toolbar`).
- *
- * @param args - The day as drafted and as the record holds it, every load, every issue, how many refusals hold Save, and the words
- * @returns The counts, in order
- */
-export function summaryStats(args: { plan: Day; held: Day | undefined; sameBooking: (a: Booking, b: Booking) => boolean; loads: SortedMap<string, Load>; issues: readonly Issue[]; refused?: number; words: InspectorWords }): SummaryStat[] {
-    const { plan, held, sameBooking, loads, issues, refused = 0, words } = args;
-    const bookings = [...plan.bookings.values()];
-    const booked = bookings.filter(booking => booking.request.type === "some");
-    const states = [...loads.values()].map(load => load.state.type);
-    const count = (state: Load["state"]["type"]) => states.filter(s => s === state).length;
-    const issueCount = countedIssues(issues).length + refused;
-    let drafts = 0;
-    for (const [id, booking] of plan.bookings) { const was = held?.bookings.get(id); if (was === undefined || !sameBooking(was, booking)) drafts++; }
-    for (const [id] of held?.bookings ?? []) if (!plan.bookings.has(id)) drafts++;
-    return [
-        { key: "bookings", label: words.nouns.booking.other, value: `${booked.length}`, sub: `${words.quantity(Math.round(booked.reduce((n, booking) => n + booking.quantity, 0)))} · ${bookings.length - booked.length} ${lower(words.nouns.reserved)}`, tone: undefined },
-        { key: "loading", label: "Loading", value: `${count("loading")} of ${states.length}`, sub: `${count("free")} free · ${count("busy")} busy`, tone: undefined },
-        { key: "issues", label: "Issues", value: `${issueCount}`, sub: issueCount > 0 ? issueParts(issues, refused).join(" · ") : "none", tone: issueCount > 0 ? "warning" : undefined },
-        { key: "changes", label: "Changes", value: `${drafts}`, sub: drafts > 0 ? "unsaved · Save is in the toolbar" : "all saved", tone: drafts > 0 ? "brand" : undefined },
-    ];
-}
-
-/** The summary's line under its title (A63): `3 lanes · 33 resources`. */
-export function summaryLine(lanes: number, resources: number, nouns: Nouns): string {
-    return `${counted(lanes, nouns.lane)} · ${counted(resources, nouns.resource)}`;
-}
-
 /**
  * The narrowing's note (A63): `21 of 33 kilns visible · fits, checks and
  * totals include all`, each source the narrowing hides rows of; `undefined`
@@ -453,15 +330,6 @@ export function narrowingNote(sources: readonly { shown: number; total: number; 
     const hiding = sources.filter(s => s.shown < s.total);
     return hiding.length === 0 ? undefined
         : `${hiding.map(s => `${s.shown} of ${s.total} ${other(s.noun)}`).join(" · ")} visible · fits, checks and totals include all`;
-}
-
-/** The summary's three hints (A89). */
-export function summaryHints(nouns: Nouns): string[] {
-    return [
-        `Select ${a(nouns.booking)} or ${a(nouns.resource)} to inspect it.`,
-        `Use the Library to book ${other(nouns.request)} and reserve ${other(nouns.resource)}.`,
-        "Changes wait for Save. Undo and Redo are in the toolbar.",
-    ];
 }
 
 /** One group of the Issues tab (A64): its kind's name, its tone's mark, and its issues. */
@@ -511,75 +379,4 @@ export function fixLabel(issue: Issue, codeOfBooking: (booking: string) => strin
     if (issue.fix.type === "none") return undefined;
     const fix = issue.fix.value;
     return fix.type === "choose" ? `Choose ${a(nouns.resource)}` : fix.type === "find" ? "Find a fit" : `Move ${codeOfBooking(fix.value)}…`;
-}
-
-/** The drop list's head (A34): what is dragged or picked, and what a drop does. */
-export interface DropHead {
-    eyebrow: string;
-    title: string;
-    meta: string;
-    hint: string;
-    /** Whether it lists the fits: a request's, a removed booking's, a connector's or a link's drag, or a pick. */
-    fits: boolean;
-}
-
-/**
- * The drop list's head (A34, A86): for a resource card, `Resource · K-203 ·
- * Hall B · …`; for a card body, `Move booking · LD-2210 · 32 m³ · between lanes and
- * hours · its resource stays K-108`; for a request, a removed booking, a connector
- * or a link, `Gaps that fit · LD-2231 · 21 m³ · 8-day hold from Tue 11 · ` and
- * the answer's `basis` — and the layout's hint, a pick's naming the day's
- * first free slot.
- *
- * @param args - What is dragged or picked, whether a drag is under way, the layout, the day, the quantity placed, the answer's basis, the day's first free slot and the words
- * @returns The head
- */
-export function dropHeadOf(args: {
-    subject: Grip; dragging: boolean; layout: "timeline" | "table"; day: Date; plan: Day; held: Day | undefined; context: Context;
-    loads: SortedMap<string, Load>; lines: ReadonlyMap<string, ResourceLine>; quantity: number | undefined; basis: string | undefined;
-    firstFree: { lane: string; at: Date } | undefined; words: InspectorWords;
-}): DropHead {
-    const { subject, dragging, layout, day, plan, held, context, words } = args;
-    const { lane, request, resource, booking: bookingNoun } = words.nouns;
-    const table = layout === "table";
-    if (subject.kind === "resource") {
-        const row = context.resources.get(subject.resource);
-        const load = args.loads.get(subject.resource), line = args.lines.get(subject.resource);
-        const today = row === undefined || load === undefined ? "" : Number(load.bookings) > 0 ? `${words.load(load.fill, row)} today`
-            : load.state.type === "busy" ? line?.text ?? "" : "free today";
-        const where = row === undefined ? "" : row.group.type === "some" ? row.group.value : row.meta.type === "some" ? row.meta.value : "";
-        return {
-            eyebrow: resource.one, title: nameOf(context, subject.resource), meta: [where, today].filter(p => p !== "").join(" · "), fits: false,
-            hint: table ? `Drop on a row’s ${one(resource)} cell. ${a(bookingNoun).charAt(0).toUpperCase()}${a(bookingNoun).slice(1)} is linked to it; an empty slot is ${lower(words.nouns.reserved)} on it.`
-                : `Drop on ${a(bookingNoun)} to link it, or on an empty ${one(lane)} hour to reserve that slot.`,
-        };
-    }
-    if (subject.kind === "body") {
-        const booking = plan.bookings.get(subject.booking);
-        const code = booking === undefined ? subject.booking : bookingCode(context, booking, words.nouns);
-        const current = booking === undefined ? undefined : allocationsOf(booking)[0]?.key;
-        return {
-            eyebrow: `Move ${one(bookingNoun)}`, title: booking === undefined || booking.request.type === "none" ? code : `${code} · ${words.quantity(booking.quantity)}`, fits: false,
-            meta: `${table ? "To a free row" : `Between ${other(lane)} and hours`} · its ${one(resource)} stays ${current === undefined ? "none" : nameOf(context, current)}`,
-            hint: table ? `Drop on a free row’s ${one(request)} cell. To change its ${one(resource)}, use the chevron on its row.`
-                : `Drop on ${a(lane)} hour. To change its ${one(resource)}, drag its connector instead.`,
-        };
-    }
-    // A request, a removed booking, a connector or a link: its fits.
-    const booking = subject.kind === "request" ? undefined : subject.kind === "removed" ? held?.bookings.get(subject.booking) : plan.bookings.get(subject.booking);
-    const code = subject.kind === "request" ? codeOf(context, subject.request) : booking === undefined ? subject.booking : bookingCode(context, booking, words.nouns);
-    const reserved = booking !== undefined && booking.request.type === "none";
-    const hold: TimeStep | undefined = subject.kind === "request" ? context.requests.get(subject.request)?.hold : reserved ? undefined : booking?.hold;
-    const from = hold === undefined ? "" : `${words.number(hold.value)}-${HOLD_UNIT[hold.type]} ${lower(words.nouns.hold)} from ${dayText(day)}`;
-    const landing = args.firstFree === undefined ? "no free slot" : `${words.lane(args.firstFree.lane)} ${timeText(args.firstFree.at)}`;
-    const linking = subject.kind === "port" || subject.kind === "link";
-    const hint = !dragging
-        ? `Book puts it in the day’s first free ${one(lane)} slot (${landing}). ${table ? `Or click a highlighted ${one(request)} cell, or drag it onto a free row.`
-            : `Or click a free ${one(lane)} hour or a ranked ${one(resource)}, or drag it there.`} Esc clears.`
-        : table ? `Drop on a free row’s ${one(request)} cell, or on ${a(resource)} here to book its next free ${one(bookingNoun)}.`
-            : linking ? `Drop on ${a(resource)} row, or on ${a(resource)} here.` : `Drop on ${a(resource)} row or ${a(lane)} hour, or on ${a(resource)} here.`;
-    return {
-        eyebrow: "Gaps that fit", title: reserved || args.quantity === undefined ? code : `${code} · ${words.quantity(args.quantity)}`, fits: true, hint,
-        meta: [from, args.basis ?? ""].filter(p => p !== "").join(" · "),
-    };
 }

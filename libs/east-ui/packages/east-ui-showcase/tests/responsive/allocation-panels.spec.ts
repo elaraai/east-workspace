@@ -97,7 +97,12 @@ const links = (entry: Locator) => entry.locator("[data-allocation-panels]").firs
         const near = (what: string, end: { y: number }, box: DOMRect | undefined) => { if (box !== undefined && (end.y < box.top - 1 || end.y > box.bottom + 1)) off.push(`${path.dataset.allocationLink}'s ${what} end is at ${Math.round(end.y)}, its ${what} from ${Math.round(box.top)} to ${Math.round(box.bottom)}`); };
         // The card's end is the one nearer it across.
         const middle = cardBox === undefined ? 0 : cardBox.left + cardBox.width / 2, [toCard, toRow] = Math.abs(ends[0]!.x - middle) < Math.abs(ends[1]!.x - middle) ? ends : [ends[1]!, ends[0]!];
-        if (cardBox !== undefined) { near("card", toCard!, cardBox); near("row", toRow!, rowBox); }
+        if (cardBox !== undefined) {
+            near("card", toCard!, cardBox); near("row", toRow!, rowBox);
+            // Across, a line starts on its card's edge, or ends an arrow's length short of it.
+            const apart = Math.min(Math.abs(toCard!.x - cardBox.left), Math.abs(toCard!.x - cardBox.right));
+            if (apart > (toCard === ends[0] ? 1.5 : 12)) off.push(`${path.dataset.allocationLink}'s card end is ${Math.round(apart)}px off its card's edge`);
+        }
         return { link: path.dataset.allocationLink!, off, met: cardBox !== undefined && rowBox !== undefined };
     });
 });

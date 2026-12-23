@@ -648,7 +648,7 @@ export const AllocationFlowType = VariantType({ in: NullType, out: NullType });
 export type AllocationFlowType = typeof AllocationFlowType;
 
 /**
- * How much time a board of panels shows: a day, a week or a month, as the
+ * How much time the board shows: a day, a week or a month, as the
  * Calendar and the Roster take it.
  */
 export const AllocationPeriodType = SchedulePeriodType;

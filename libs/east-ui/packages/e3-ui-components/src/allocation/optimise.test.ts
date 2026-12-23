@@ -31,9 +31,8 @@ import { allocationMessages } from "./messages.js";
 import type { AllocationDomain, AllocationValue, Booking, Context, Day, Roles } from "./model.js";
 import type { OptimiseSlice } from "../shared/func/optimise-slice.js";
 import {
-    allocationOptimiseRequest, allocationOptimiseTypes, allocationPlaceWords, landAllocationOptimise, lockAllocationCommands, type AllocationOptimised,
+    allocationOptimiseRequest, allocationOptimiseTypes, allocationPlaceWords, landPanelsOptimise, lockAllocationCommands, panelsOptimiseTypes, type AllocationOptimised,
 } from "./optimise.js";
-import { laneGrid } from "./timeline-layout.js";
 
 /** The app's own booking row, as a test's board holds it: its bay, its time, its load, its m³ and its kilns. */
 const Row = StructType({ bay: StringType, at: DateTimeType, load: OptionType(StringType), m3: FloatType, kilns: DictType(StringType, FloatType) });
@@ -92,6 +91,10 @@ const holding = (plan: Day, read: [string, Row][] = []) => (_kind: string, id: s
     const row = plan.bookings.get(id)?.row ?? read.find(([key]) => key === id)?.[1];
     return row === undefined ? undefined : some(row);
 };
+/** The one day whose status the board has read. */
+const TODAY = { from: DAY, to: new Date(DAY.getTime() + 86_400_000) };
+/** What a landing came to, what the runs left on the one kind in place of every kind's. */
+const ofBookings = (landed: ReturnType<typeof landPanelsOptimise>) => landed === undefined || !("counts" in landed) ? landed : { counts: landed.counts, optimised: landed.optimised?.get("booking") };
 /**
  * A run's answer landed: the patch from the bookings the function read to the bookings it answers.
  *
@@ -107,13 +110,12 @@ const holding = (plan: Day, read: [string, Row][] = []) => (_kind: string, id: s
 const land = (n: number, plan: Day, answered: [string, Row][], before: AllocationOptimised | undefined,
     more: { takes?: boolean; read?: SortedMap<string, Row>; byKey?: [string, Row][]; open?: boolean; unit?: "day" | "week"; moves?: Readonly<Record<string, string>> } = {}) => {
     const { editing: held, record } = editing(more.takes ?? true, more.moves);
-    const request = allocationOptimiseRequest(DAY, SLICE, n);
-    const landed = landAllocationOptimise({
-        value: VALUE, domain: DOMAIN, types: TYPES, editing: held, held: holding(plan, more.byKey), request,
-        result: { bookings: diff(more.read ?? recordOf(plan), rows(answered)) }, label: `Elara run #${n}`, runText: String(n), period: "Tue 11 May", plan, context: CONTEXT, before,
-        open: more.open ?? true, unit: more.unit ?? "day", m: allocationMessages,
+    const landed = landPanelsOptimise({
+        kinds: [{ slot: "booking", value: VALUE, domain: DOMAIN, plan, context: CONTEXT, flow: "in" }], types: panelsOptimiseTypes([{ slot: "booking", keyType: StringType, rowType: Row }]),
+        editing: held, held: holding(plan, more.byKey), result: { bookings: diff(more.read ?? recordOf(plan), rows(answered)) }, label: `Elara run #${n}`, runText: String(n), period: "Tue 11 May",
+        before: before === undefined ? undefined : new Map([["booking", before]]), periods: TODAY, editableAt: () => more.open ?? true, unit: more.unit ?? "day", m: allocationMessages,
     });
-    return { landed, record };
+    return { landed: ofBookings(landed), record };
 };
 /** A landing that landed: its counts and what the runs left. */
 function landedOf(got: ReturnType<typeof land>["landed"]): { optimised: AllocationOptimised | undefined; counts: { added: number; changed: number; removed: number } } {
@@ -259,18 +261,18 @@ describe("the landing (R7, R8, R10, §9.5)", () => {
     });
 
     test("ruling 10 — over bookings keyed by number, the answer's patch is read at the bookings' own key type: a booking it changes lands on the booking the page holds under that number, and one it adds under its number's text", () => {
-        const types = allocationOptimiseTypes(IntegerType, Row);
+        const types = panelsOptimiseTypes([{ slot: "booking", keyType: IntegerType, rowType: Row }]);
         const byNumber = compareFor(IntegerType);
         const numbered = (entries: [bigint, Row][]) => new SortedMap<bigint, Row>(entries, byNumber);
         const plan = day([["3", A], ["7", B]]);
         const moved = row("B-3", at(3, 55), "LD-1", 30, [["K-1", 30]]);
         const added = row("B-1", at(5, 15), "LD-3", 9, []);
         const { editing: held, record } = editing();
-        const landed = landAllocationOptimise({
-            value: VALUE, domain: DOMAIN, types, editing: held, held: holding(plan), request: allocationOptimiseRequest(DAY, SLICE, 1),
-            result: { bookings: diffFor(types.record)(numbered([[3n, A], [7n, B]]), numbered([[3n, moved], [7n, B], [12n, added]])) },
-            label: "Elara run #1", runText: "1", period: "Tue 11 May", plan, context: CONTEXT, before: undefined, open: true, unit: "day", m: allocationMessages,
-        });
+        const landed = ofBookings(landPanelsOptimise({
+            kinds: [{ slot: "booking", value: VALUE, domain: DOMAIN, plan, context: CONTEXT, flow: "in" }], types, editing: held, held: holding(plan),
+            result: { bookings: diffFor(types.records.get("booking")!)(numbered([[3n, A], [7n, B]]), numbered([[3n, moved], [7n, B], [12n, added]])) },
+            label: "Elara run #1", runText: "1", period: "Tue 11 May", before: undefined, periods: TODAY, editableAt: () => true, unit: "day", m: allocationMessages,
+        }));
         expect(landedOf(landed).counts).toEqual({ added: 1, changed: 1, removed: 0 });
         const [changes] = record.mock.calls[0]!;
         expect(changes.map(change => [change.id, "created" in change ? change.created : undefined])).toEqual([["3", undefined], ["12", true]]);
@@ -281,22 +283,5 @@ describe("the landing (R7, R8, R10, §9.5)", () => {
         const locked = lockAllocationCommands({ available: true, canEdit: () => true, book, remove, publish } as unknown as AllocationCommands);
         expect([locked.available, locked.canEdit(), locked.book("LD-1", "B-1", at(1, 15), undefined), locked.remove("a"), locked.publish()]).toEqual([false, false, false, undefined, undefined]);
         expect([book.mock.calls.length, remove.mock.calls.length, publish.mock.calls.length]).toEqual([0, 0, 0]);
-    });
-});
-
-describe("a ghost's place in the lane grid (R15)", () => {
-    test("a row of its slot's band after the slot's cards — the lane's slot at or before where it stood — the band grown for it; none of a lane the grid has not", () => {
-        const slots = [
-            { lane: "B-1", at: at(1, 15), status: variant("booked", null), bookings: ["a"] },
-            { lane: "B-2", at: at(1, 35), status: variant("free", null), bookings: [] },
-            { lane: "B-1", at: at(2, 15), status: variant("free", null), bookings: [] },
-            { lane: "B-2", at: at(2, 35), status: variant("booked", null), bookings: ["b"] },
-        ] as never;
-        const plan = day([["a", A], ["b", row("B-2", at(2, 35), "LD-2", 12, [])]]);
-        const grid = laneGrid(["B-1", "B-2"], slots, plan, () => true, [{ lane: "B-1", at: at(1, 16) }, { lane: "B-2", at: at(1, 35) }, { lane: "B-1", at: at(1, 15) }, { lane: "B-9", at: at(1, 15) }]);
-        expect(grid.bands.map(band => [band.row, band.span])).toEqual([[0, 3], [3, 1]]);
-        expect(grid.ghosts).toEqual([{ ghost: 0, lane: 0, slot: 0, row: 1 }, { ghost: 1, lane: 1, slot: 0, row: 0 }, { ghost: 2, lane: 0, slot: 0, row: 2 }]);
-        expect(grid.cards.map(card => [card.id, card.row])).toEqual([["a", 0], ["b", 3]]);
-        expect(laneGrid(["B-1", "B-2"], slots, plan).ghosts).toEqual([]);
     });
 });

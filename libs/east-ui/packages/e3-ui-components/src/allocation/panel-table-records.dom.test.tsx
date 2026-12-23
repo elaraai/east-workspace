@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * The Table of a board of panels (#2096) over its own records on e3 (`allocationPanels`): its figures from every booking since
+ * The Table of the board (#2096) over its own records on e3 (`allocationPanels`): its figures from every booking since
  * the resources were counted, and what each edit in a row does to it and to the ledger, through the board's commands and its
  * fit as e3 answers it. What each table draws, and every control of its, is `panel-table.dom.test.tsx`'s.
  */

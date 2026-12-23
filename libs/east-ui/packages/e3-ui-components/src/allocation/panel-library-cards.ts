@@ -4,8 +4,8 @@
  */
 
 /**
- * The cards of a board of panels' Library (#2094, #2095), over the ones a
- * board of one day has (`library.tsx`): a kind's requests in the kind's own
+ * The Library's cards (#2094, #2095), in the shapes `library.tsx` draws:
+ * a kind's requests in the kind's own
  * nouns and groups, over every booking the board read — so a request booked on
  * another day is allocated, its line naming the day, and never to book again —
  * and a slot's resources, each with what it has at the end of the plan day and
@@ -40,12 +40,12 @@ const wordsOf = ({ value, context, flow }: KindBoard, layout: LibraryWords["layo
     quantity: n => quantityText(n, context.unit), number: n => quantityText(n, ""),
 });
 
-/** What a request's card is dropped on: a lane's bin or a resource; a lane's own bin alone, where its panel runs across; or, in the Table, a free row. */
-export const requestOnto = ({ value: { labels }, across }: Pick<KindBoard, "value" | "across">, layout: LibraryWords["layout"]): string =>
-    layout === "table" ? "a free row" : across ? `${a(labels.lane)}’s bin` : `${a(labels.lane)} or ${a(labels.resource)}`;
+/** What a request's card is dropped on: a bin of a lane or a resource; a lane's own bin alone, where its panel runs across; or, in the Table, a free row. */
+export const requestOnto = ({ value: { labels }, across, bin }: Pick<KindBoard, "value" | "across" | "bin">, layout: LibraryWords["layout"]): string =>
+    layout === "table" ? "a free row" : across ? `${a(labels.lane)}’s bin` : `${a(labels.lane)} ${one(binNoun(bin))} or ${a(labels.resource)}`;
 
 /**
- * A kind's requests (§5.12): overdue, ready, removed from the plan and allocated, as a board of one day groups them.
+ * A kind's requests (§5.12): overdue, ready, removed from the plan and allocated.
  *
  * @param kind - The kind
  * @param day - The plan day
@@ -80,13 +80,17 @@ function stockLine(view: StockView, unit: string, words: PanelsBoard["payload"][
     return { text: [`${words.before} ${quantityText(view.opening, "")}`, ...part(words.in, landed), ...part(words.out, drawn)].join(" · ") };
 }
 
-/** What a resource's card is dropped on: a booking of any kind on the slot, or, in the Table, its own cell of one's row. */
-export const resourceOnto = (holder: Pick<HolderBoard, "noun" | "kinds">, layout: LibraryWords["layout"]): string => layout === "table" ? `a row’s ${one(holder.noun)} cell`
-    : joinedWords([...new Set(holder.kinds.map(kind => a(kind.value.labels.booking)))], "or");
+/** What a resource's card is dropped on: a booking of any kind on the slot, or, in the Table, its own cell of one's row; and, to hold it for no request yet, a free bin of a kind whose fit judges that. */
+export function resourceOnto(holder: Pick<HolderBoard, "noun" | "kinds">, layout: LibraryWords["layout"]): string {
+    const holds = holder.kinds.filter(kind => !kind.across && kind.fit.takes !== undefined);
+    const onto = layout === "table" ? [`a row’s ${one(holder.noun)} cell`, ...(holds.length > 0 ? ["a free row"] : [])]
+        : [...holder.kinds.map(kind => a(kind.value.labels.booking)), ...holds.map(kind => `a free ${one(kind.value.labels.lane)} ${one(binNoun(kind.bin))}`)];
+    return joinedWords([...new Set(onto)], "or");
+}
 
 /**
  * A slot's resources (§5.12): over stock, in their own order and groups, each with what it has at the plan day's end of its
- * most, `22 of 60 pal`, and how it came to it; with none, by their loads that day, as a board of one day lists them.
+ * most, `22 of 60 pal`, and how it came to it; with none, by their loads that day.
  *
  * @param holder - The slot that holds
  * @param board - The plan day, the layout shown and the board's words for stock

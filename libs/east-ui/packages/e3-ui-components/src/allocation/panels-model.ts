@@ -4,7 +4,7 @@
  */
 
 /**
- * What a board of panels selects, and what a selection lights (#2093, #2094).
+ * What the board selects, and what a selection lights (#2093, #2094).
  *
  * A booking kind joins two neighbouring panels: it books into one panel's
  * lanes, and its allocations are on the other's resources. A selection is a
@@ -28,7 +28,7 @@ import { landsOn } from "./stock.js";
 
 const sameKey = equalFor(StringType);
 
-/** What is selected on a board of panels: a booking of a kind, a resource of a slot, or a free place in a kind's lane. */
+/** What is selected on the board: a booking of a kind, a resource of a slot, or a free place in a kind's lane. */
 export type PanelSelection =
     | { readonly type: "booking"; readonly kind: string; readonly id: string }
     | { readonly type: "resource"; readonly slot: string; readonly key: string }
@@ -104,7 +104,7 @@ export function focusesOf(selection: PanelSelection | undefined, kinds: Bookings
  * @param id - Its key
  * @param selection - What is selected
  * @param kinds - Every kind's bookings
- * @returns `direct` where it is on the resource selected; `through` where it shares a resource with the booking selected, of
+ * @returns `direct` where it is on the resource selected, or is another booking of the selected one's request; `through` where it shares a resource with the booking selected, of
  *   another kind, and the stock could have moved from the one that lands to the one that draws; `undefined` for any other,
  *   the booking selected itself among them
  */
@@ -113,7 +113,11 @@ export function linkedOf(kind: string, id: string, selection: PanelSelection | u
     if (of === undefined || booking === undefined) return undefined;
     if (selection?.type === "resource") return sameKey(of.holder, selection.slot) && booking.allocations.has(selection.key) ? "direct" : undefined;
     const selected = selectedBooking(selection, kinds);
-    if (selected === undefined || selected.kind.slot === kind || !sameKey(selected.kind.holder, of.holder) || selected.kind.flow === of.flow) return undefined;
+    if (selected !== undefined && sameKey(selected.kind.slot, kind)) {
+        const { request } = selected.booking;
+        return !Object.is(selected.booking, booking) && request.type === "some" && booking.request.type === "some" && sameKey(request.value, booking.request.value) ? "direct" : undefined;
+    }
+    if (selected === undefined || !sameKey(selected.kind.holder, of.holder) || selected.kind.flow === of.flow) return undefined;
     const [landing, drawn] = of.flow === "in" ? [booking, selected.booking] : [selected.booking, booking];
     return [...booking.allocations.keys()].some(resource => selected.booking.allocations.has(resource) && compareDate(landsOn(drawn, resource), landsOn(landing, resource)) >= 0)
         ? "through" : undefined;

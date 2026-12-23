@@ -4,7 +4,7 @@
  */
 
 /**
- * What a board of panels asks a kind's fit (#2094, #2095): a list of
+ * What the board asks a kind's fit (#2094, #2095): a list of
  * placements — so much of a booking, or of a request not yet booked, on a
  * resource at a time — and a verdict for each. A chooser of resources asks
  * every resource the booking is not on; one of landings, one resource at every
@@ -58,12 +58,23 @@ export type FitReply =
     /** No answer is coming, and why. */
     | { readonly state: "unavailable"; readonly why: string };
 
+/** What one resource can take, as its fit answered: whether each booking of the day fits on it, whether each request does, and whether a free bin may be held on it for no request yet. */
+export interface TakeVerdicts { readonly state: "judged"; readonly booking: (id: string) => Fit | undefined; readonly request: (key: string) => Fit | undefined; readonly reserve: Fit | undefined; readonly basis: string }
+
+/** What one resource can take, asked once. `without` is a reservation on it that would be filled (A38), by its key: the day is asked about without it. */
+export interface TakeFit {
+    readonly ask: (resource: string, without?: string) => void;
+    readonly reply: (resource: string, without?: string) => TakeVerdicts | Exclude<FitReply, { state: "judged" }>;
+}
+
 /** A kind's fit, as the board's parts ask it: ask in an effect, and read as they draw. A new one as an answer lands, so what reads it draws again. */
 export interface KindFit {
     /** Asks about some placements, of the bookings as drafted: a new `ask` where they, or what the board reads, have changed. */
     readonly ask: (placements: readonly Placement[]) => void;
     /** What is known of them; none is asked by reading. */
     readonly reply: (placements: readonly Placement[]) => FitReply;
+    /** What one resource can take; `undefined` where the resources keep stock, whose fit judges a placement at a time and holds nothing for no request. */
+    readonly takes?: TakeFit | undefined;
     /** Why the last call failed, and what asks it again. */
     readonly error: string | undefined;
     readonly retry: () => void;
@@ -140,6 +151,15 @@ const placeOf = ({ booking, request, quantity }: Placement): FitAsk =>
 /** A kind's fit over resources that keep no stock: today's, a question a subject and a quantity. */
 function useLoadFit({ value, domain, keyType, day, plan, context, asked }: KindFitArgs): KindFit {
     const { answer, refused, ask, error, retry, settled } = useAllocationFit(value, domain, keyType, day, plan, context, asked);
+    // The day without a reservation, one a reservation for these drafts: what is asked of it is kept by it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const derived = useMemo(() => new Map<string, Day>(), [domain, plan]);
+    const dayWithout = useCallback((reservation: string | undefined): Day | undefined => {
+        if (reservation === undefined) return undefined;
+        let of = derived.get(reservation);
+        if (of === undefined) { of = domain.copyDay(plan); of.bookings.delete(reservation); derived.set(reservation, of); }
+        return of;
+    }, [derived, domain, plan]);
     const askAbout = useCallback((placements: readonly Placement[]) => { for (const placement of placements) ask(placeOf(placement)); }, [ask]);
     const reply = useCallback((placements: readonly Placement[]): FitReply => {
         const verdicts: (Fit | undefined)[] = [];
@@ -155,7 +175,18 @@ function useLoadFit({ value, domain, keyType, day, plan, context, asked }: KindF
         }
         return { state: "judged", verdicts, basis };
     }, [answer, refused, error]);
-    return useMemo(() => ({ ask: askAbout, reply, error, retry, settled }), [askAbout, reply, error, retry, settled]);
+    const takes = useMemo((): TakeFit => {
+        const takeOf = (resource: string): FitAsk => variant("take", { resource });
+        return {
+            ask: (resource, without) => ask(takeOf(resource), dayWithout(without)),
+            reply: (resource, without) => {
+                const asks = takeOf(resource), of = dayWithout(without), landed = answer(asks, of), why = landed === undefined ? fitFailure({ error, refused }, asks, of) : undefined;
+                if (landed === undefined) return why === undefined ? { state: "pending" } : { state: "unavailable", why };
+                return { state: "judged", booking: id => landed.bookings.get(id), request: key => landed.requests.get(key), reserve: landed.reserve.type === "some" ? landed.reserve.value : undefined, basis: landed.basis };
+            },
+        };
+    }, [ask, answer, refused, error, dayWithout]);
+    return useMemo(() => ({ ask: askAbout, reply, takes, error, retry, settled }), [askAbout, reply, takes, error, retry, settled]);
 }
 
 /**

@@ -11,18 +11,19 @@
  */
 import { describe, expect, test } from "vitest";
 import { fireEvent, within } from "@testing-library/react";
-import { SortedMap, StringType, compareFor, variant } from "@elaraai/east";
+import { SortedMap, StringType, compareFor } from "@elaraai/east";
 import { editingMessages } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { act, allocationHarness, offering, settle, slot } from "./harness.test-utils.js";
 import { dayKey, type FitResult } from "./model.js";
-import { RESERVE_PROBE } from "./table.js";
+import { hover, release, resourceCard } from "./inspector.test-utils.js";
 
 const h = allocationHarness();
 const at = (hh: number, mm: number) => new Date(Date.UTC(2027, 4, 11, hh, mm));
 const row = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row="${key}"]`)!;
 const bookingRow = (c: HTMLElement, id: string) => row(c, `booking:${id}`);
+/** A lane's free hours from one on, in one row. */
 const freeRow = (c: HTMLElement, lane: string, when: Date) => row(c, `slot:${lane}|${dayKey(when)}`);
 const cells = (el: HTMLElement) => [...el.children].map(cell => cell.textContent);
 const toolbar = (c: HTMLElement) => within(slot(c, "toolbar"));
@@ -49,15 +50,15 @@ const resourceCell = (r: HTMLElement) => r.querySelector<HTMLElement>("[data-all
 const status = (r: HTMLElement) => r.querySelector("[data-status]")!.getAttribute("data-status");
 
 describe("the bands and the rows", () => {
-    test("A41, A42 — four time bands of 20 rows, each its counts: `7 bookings · 13 free · 208 m³`, `· collapsed` folded; the fold is kept", async () => {
+    test("A41, A42 — four time bands, each its bookings and `208 m³ · 5 free`, `· collapsed` folded; the fold is kept", async () => {
         const first = await h.mount(ex.allocationTable);
         const c = first.container;
         const bands = () => [...c.querySelectorAll<HTMLElement>("[data-allocation-band]")];
         // Folded, every band's head shows: what each holds, as the mock's.
         for (let i = 0; i < 4; i++) { const head = bands().find(b => b.getAttribute("aria-expanded") === "true")!; await press(head); }
         expect(bands().map(b => b.textContent)).toEqual([
-            "00:00–06:00207 bookings · 13 free · 208 m³ · collapsed", "06:00–12:00206 bookings · 14 free · 114 m³ · collapsed",
-            "12:00–18:00207 bookings · 13 free · 94 m³ · collapsed", "18:00–24:00206 bookings · 14 free · 140 m³ · collapsed",
+            "00:00–06:007208 m³ · 5 free · collapsed", "06:00–12:006114 m³ · 5 free · collapsed",
+            "12:00–18:00794 m³ · 5 free · collapsed", "18:00–24:006140 m³ · 5 free · collapsed",
         ]);
         expect(c.querySelectorAll("[data-allocation-row]")).toHaveLength(0);
         // The fold survives a remount.
@@ -66,11 +67,11 @@ describe("the bands and the rows", () => {
         expect([...again.querySelectorAll("[data-allocation-band]")].map(b => b.getAttribute("aria-expanded"))).toEqual(["false", "false", "false", "false"]);
     });
 
-    test("A41 — rows in time then lane order: a free slot's one, a batch's booking each", async () => {
+    test("A41 — rows in time then lane order: one a run of a lane's free hours, one a booking", async () => {
         const c = await open();
         const keys = [...c.querySelectorAll("[data-allocation-row]")].slice(0, 8).map(r => r.getAttribute("data-allocation-row"));
         expect(keys).toEqual([`slot:B-1|${dayKey(at(0, 15))}`, `slot:B-2|${dayKey(at(0, 35))}`, `slot:B-3|${dayKey(at(0, 55))}`,
-            `slot:B-1|${dayKey(at(1, 15))}`, `slot:B-2|${dayKey(at(1, 35))}`, "booking:3101", "booking:3102", "booking:3103"]);
+            "booking:3101", "booking:3102", "booking:3103", `slot:B-3|${dayKey(at(2, 55))}`, "booking:3104"]);
     });
 
     test("A43 — the column heads; a booking's row: time, lane, its chip, quantity, the app's column, its resource, its load, Committed; a free row's placeholders", async () => {
@@ -79,10 +80,8 @@ describe("the bands and the rows", () => {
         expect(cells(bookingRow(c, "3101"))).toEqual(["01:55", "B-3", "LD-2201BRK · R1 · spec MC14", "35 m³", "MC14", "K-209", "35 m³ · takes 20–40", "Committed"]);
         expect(bookingRow(c, "3101").querySelector("[data-holds]")).not.toBeNull();
         const free = freeRow(c, "B-1", at(0, 15));
-        expect([requestCell(free).textContent, resourceCell(free).textContent, status(free)]).toEqual(["no requestdrop to move heredoesn’t fit", "no resourcedrop to move heredoesn’t fit", "Free"]);
-        expect(requestCell(free).querySelector("[data-say=idle]")!.textContent).toBe("no request");
-        expect(requestCell(free).querySelector("button")!.title).toBe("Choose a request, or drag one here from Requests");
-        expect(resourceCell(free).querySelector("button")!.title).toBe("Choose a resource, or drag one here from Resources");
+        expect([requestCell(free).querySelector("[data-say=idle]")!.textContent, requestCell(free).querySelector("button")!.title, status(free)])
+            .toEqual(["free for 2 h", "Choose a request for B-1 at 00:15, or drag one here", "Free"]);
         // The chips' words (A84).
         const chip = bookingRow(c, "3101").querySelector<HTMLElement>("[data-allocation-chip=request]")!;
         expect(chip.title).toBe("LD-2201 · BRK · R1 · spec MC14 · 35 m³ · drag onto an empty row to move it");
@@ -91,7 +90,7 @@ describe("the bands and the rows", () => {
         const resource = bookingRow(c, "3101").querySelector<HTMLElement>("[data-allocation-chip=resource]")!;
         expect(resource.title).toBe("K-209 · Hall B · 40 m³");
         expect(within(resource).getByRole("button", { name: "Unlink LD-2201 from K-209" })).not.toBeNull();
-        expect(bookingRow(c, "3101").querySelector<HTMLElement>("[data-allocation-row] > span:nth-last-child(2)")!.title).toBe("K-209 · 35 m³ · takes 20–40");
+        expect(bookingRow(c, "3101").querySelector<HTMLElement>("[data-allocation-figure]")!.title).toBe("K-209: 35 m³ · takes 20–40");
     });
 
     test("A43 — the statuses: Not linked, Check (its resource overlapping or over max), Draft", async () => {
@@ -102,7 +101,7 @@ describe("the bands and the rows", () => {
         bookings.set("3102", { ...bookings.get("3102")!, kilns: new SortedMap([], compareFor(StringType)) });
         await h.patch(ex.kilnBookings, bookings);
         expect(status(bookingRow(c, "3101"))).toBe("Check");
-        expect(bookingRow(c, "3101").querySelector("[data-mark=over]")).not.toBeNull();
+        expect(bookingRow(c, "3101").querySelector("[data-allocation-figure]")!.getAttribute("data-tone")).toBe("danger");
         expect(status(bookingRow(c, "3102"))).toBe("Not linked");
         expect(resourceCell(bookingRow(c, "3102")).textContent).toContain("no resource");
         await press(within(bookingRow(c, "3103")).getByRole("button", { name: "Unlink LD-2203 from K-109" }));
@@ -113,18 +112,18 @@ describe("the bands and the rows", () => {
         // A draft that leaves its resource well: Draft.
         await choose(resourceCell(bookingRow(c, "3104")));
         await settle();
-        const gaps = chooser().sections().find(s => s[0] === "Gaps that fit")?.[1] as string[] | undefined;
+        const gaps = chooser().sections().find(s => s[0] === "Resources that fit")?.[1] as string[] | undefined;
         expect(gaps?.length).toBeGreaterThan(0);
         await press(chooser().option(gaps![0]!));
         expect(status(bookingRow(c, "3104"))).toBe("Unsaved");
     });
 
-    test("A44 — a click selects its row; a selected resource marks every row of its bookings", async () => {
+    test("A44 — a click selects its row; a selected resource lights the chip of each of its bookings", async () => {
         const c = await open(ex.allocationKilnYard);
         await press(c.querySelector('[data-allocation-resource="K-209"]')!);
         await press(toolbar(c).getByRole("radio", { name: "Table" }));
-        expect(bookingRow(c, "3101").hasAttribute("data-selected")).toBe(true);
-        expect(bookingRow(c, "3102").hasAttribute("data-selected")).toBe(false);
+        const lit = (id: string) => bookingRow(c, id).querySelector("[data-allocation-chip=request]")!.getAttribute("data-linked");
+        expect([lit("3101"), lit("3102")]).toEqual(["direct", null]);
         await press(freeRow(c, "B-2", at(0, 35)));
         expect(freeRow(c, "B-2", at(0, 35)).hasAttribute("data-selected")).toBe(true);
         expect(bookingRow(c, "3101").hasAttribute("data-selected")).toBe(false);
@@ -161,7 +160,7 @@ describe("the Chooser on a cell (A48, A49)", () => {
         const list = await choose(resourceCell(bookingRow(c, "3101")));
         const sections = list.sections();
         expect(sections[0]).toEqual(["Current", ["K-209"]]);
-        expect(sections[1]).toEqual(["Gaps that fit", ["K-601"]]);
+        expect(sections[1]).toEqual(["Resources that fit", ["K-601"]]);
         expect(sections[2]![0]).toBe("Doesn’t fit");
         expect(sections[2]![1]).toHaveLength(31);
         expect(list.line("K-601")!.startsWith("open gap · leaves 35 m³ · min 40 · 5 short")).toBe(true);
@@ -182,9 +181,8 @@ describe("the Chooser on a cell (A48, A49)", () => {
         expect(allocated![0]).toBe("Allocated");
         expect(list.line("LD-2206")).toBe("in B-2 05:35 on K-304 · +1 more");
         expect(list.option("LD-2206").getAttribute("aria-disabled")).toBe("true");
-        // No resource, no question: the free row's requests are not the fit's to judge. The one question asked is the slot's own, its
-        // row selected: what the inspector reserves it on (A60).
-        expect((h.fits.answers() as FitResult[]).map(answer => answer.ask)).toEqual([variant("place", { subject: variant("booking", RESERVE_PROBE), quantity: 0 })]);
+        // No resource, no question: the free row's requests are not the fit's to judge.
+        expect((h.fits.answers() as FitResult[]).filter(answer => answer.ask.type === "place")).toEqual([]);
         offering(["N1"]);
         await press(list.option("LD-2231"));
         const booked = c.querySelector<HTMLElement>('[data-allocation-row="booking:N1"]')!;
@@ -213,18 +211,15 @@ describe("the Chooser on a cell (A48, A49)", () => {
         expect([cells(into)[0], cells(into)[5]]).toEqual(["01:55", "K-209"]);
     });
 
-    test("A48, A49 — a free row's resource cell: what can be reserved there, the fit's; a choice reserves it, and its request cell then books into it", async () => {
+    test("A49 — a resource dropped on a free row holds its first hour, and its request cell then books into it", async () => {
         const c = await open();
-        await choose(resourceCell(freeRow(c, "B-1", at(0, 15))));
-        await settle();
-        const sections = chooser().sections();
-        expect(sections[0]![0]).toBe("Can be reserved");
-        expect(sections[0]![1]).toContain("K-601");
+        await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources"))!);
+        await hover(resourceCard(c, "K-601"), requestCell(freeRow(c, "B-1", at(0, 15))));
+        expect(requestCell(freeRow(c, "B-1", at(0, 15))).querySelector("[data-allocation-placeholder]")!.getAttribute("data-verdict")).toBe("fits");
         offering(["V1"]);
-        await press(chooser().option("K-601"));
+        await release();
         const reserved = c.querySelector<HTMLElement>('[data-allocation-row="booking:V1"]')!;
-        expect([requestCell(reserved).querySelector("[data-say=idle]")!.textContent, cells(reserved)[3], status(reserved)]).toEqual(["no request · reserved", "K-601", "Unsaved"]);
-        expect(within(reserved).getByRole("button", { name: "Remove the reservation" })).not.toBeNull();
+        expect([requestCell(reserved).querySelector("[data-say=idle]")!.textContent, resourceCell(reserved).textContent, status(reserved)]).toEqual(["no request · reserved", "K-601", "Unsaved"]);
         // Its request cell books into the reservation, each request checked against K-601.
         await choose(requestCell(reserved));
         await settle();
@@ -240,7 +235,7 @@ describe("the Chooser on a cell (A48, A49)", () => {
         const c = await open();
         const held = h.fits.hold();
         const list = await choose(resourceCell(bookingRow(c, "3101")));
-        expect(list.sections()[1]![0]).toBe("Gaps that fit");
+        expect(list.sections()[1]![0]).toBe("Resources that fit");
         expect(list.line("K-601")).toBe("checking fits…");
         expect(list.option("K-601").getAttribute("aria-disabled")).toBe("true");
         await act(async () => { held.release(); }); await settle();
@@ -249,24 +244,17 @@ describe("the Chooser on a cell (A48, A49)", () => {
 });
 
 describe("a chip's drag (A47, A45)", () => {
-    async function hover(from: Element, into: Element) {
-        await act(async () => { pointAt(from); fireEvent.pointerDown(from, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 0, clientY: 0 }); pointAt(into); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 10, clientY: 10 }); });
-        await settle();
-        await act(async () => { pointAt(into); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 12, clientY: 12 }); });
-        await settle();
-    }
-    async function release() { await act(async () => { fireEvent.pointerUp(document, { pointerId: 1, pointerType: "mouse", clientX: 12, clientY: 12 }); }); await settle(); }
     const caption = () => document.querySelector<HTMLElement>("[data-drag-caption]");
 
-    test("A47 — a request chip dragged onto a free row's request cell moves its booking to that row's lane and time; onto a resource cell it is refused", async () => {
+    test("A47 — a request chip dragged onto a free row's request cell moves its booking to that row's lane and time; over a booking it goes after it, in its hour", async () => {
         const c = await open();
         const chip = bookingRow(c, "3103").querySelector("[data-allocation-chip=request]")!;
         await hover(chip, requestCell(freeRow(c, "B-2", at(0, 35))));
         expect(c.querySelector("[data-allocation-table]")!.getAttribute("data-allocation-drag")).toBe("body");
         expect(requestCell(freeRow(c, "B-2", at(0, 35))).hasAttribute("data-drop-active")).toBe(true);
         expect(caption()!.textContent).toBe("to B-2 00:35");
-        await act(async () => { pointAt(resourceCell(freeRow(c, "B-1", at(0, 15)))); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 16, clientY: 12 }); }); await settle();
-        expect([caption()!.textContent, caption()!.hasAttribute("data-refused")]).toEqual(["drop on the request cell", true]);
+        await act(async () => { pointAt(resourceCell(bookingRow(c, "3101"))); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 16, clientY: 12 }); }); await settle();
+        expect([caption()!.textContent, caption()!.hasAttribute("data-refused")]).toEqual(["to B-3 01:57", false]);
         await act(async () => { pointAt(requestCell(freeRow(c, "B-2", at(0, 35)))); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: 18, clientY: 12 }); }); await settle();
         await release();
         await press(toolbar(c).getByRole("button", { name: editingMessages.apply() }));

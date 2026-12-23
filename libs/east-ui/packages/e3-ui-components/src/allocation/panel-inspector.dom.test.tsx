@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * The Inspector of a board of panels (#2095), over the small board made by hand (`allocations.test-utils.tsx`): what each
+ * The Inspector of the board (#2095), over the small board made by hand (`allocations.test-utils.tsx`): what each
  * selection shows, and what every control of it does — through the board's own commands, its rows read back — with what is
  * refused, and why; `Divide…` and `Split…`; a picked card's fits; the Issues tab; and a board that takes no edit.
  */
@@ -42,7 +42,7 @@ const button = (root: HTMLElement, name: string | RegExp) => within(root).getByR
 const buttons = (root: ParentNode | null) => root === null ? [] : all(root, "button").map(b => b.textContent);
 const head = (root: ParentNode) => ["kind", "title", "when", "status"].map(part => text(root, `[data-inspector-${part}]`));
 /** An allocation's card, by its resource, or by the booking it is of. */
-const card = (root: ParentNode, resource: string, of?: string) => q(root, `[data-allocation-card="${resource}"]${of === undefined ? "" : `[data-allocation-of="${of}"]`}`)!;
+const card = (root: ParentNode, resource: string, of?: string) => q(root, `[data-allocation-part="${resource}"]${of === undefined ? "" : `[data-allocation-of="${of}"]`}`)!;
 /** What a card says: its lead, its amount, its second row's two ends, and whether it is a draft. */
 const says = (at: HTMLElement) => [at.querySelector("button")!.textContent, q(at, "input") === null ? text(at, "[data-allocation-amount]") : (q(at, "input") as HTMLInputElement).value,
     text(at, "[data-allocation-lands]") ?? text(at, "[data-allocation-figure=there]"), text(at, "[data-allocation-figure=left]"), at.hasAttribute("data-draft")];
@@ -321,7 +321,7 @@ test("a picked request's fits, best first, each a Book onto it in the day's firs
     const { root, probe } = await open({ held: HELD, pick: { type: "request", kind: "ins", request: "D-5" }, judge: roomFor });
     expect(text(root, "[data-allocation-drop-head]")).toBe("Racks that fitD-5 · 18 t");
     expect(all(root, "[data-allocation-drop-row]").map(row => row.textContent)).toEqual(["1Rack ABookroom on t1", "2Rack BBookroom on t2"]);
-    expect(text(root, "[data-allocation-drop-hint]")).toBe("Book puts it in the day’s first free bin (Dock 1 06:00). Or drag it onto a dock bin or a rack. Esc clears.");
+    expect(text(root, "[data-allocation-drop-hint]")).toBe("Book puts it in the day’s first free dock bin (Dock 1 06:00). Or click a free one, or a ranked rack, or drag it there. Esc clears.");
     await press(button(q(root, "[data-allocation-drop-row=t1]")!, "Book"));
     const made = probe.board.kinds[0]!.plan.bookings.get("ins-new-1")!;
     expect([made.at, made.end, made.allocations.get("t1"), probe.board.pick]).toEqual([on(0, 6), some(on(0, 7, 30)), 18, undefined]);
@@ -357,7 +357,7 @@ describe("a board that takes no edit", () => {
     });
     test("a closed day: a resource's bookings are printed, with none to add; a free place books nothing", async () => {
         const { root } = await open({ held: HELD, selection: RACK, closed: true });
-        expect([all(root, "[data-allocation-add]").length, all(root, "input").length, all(root, "[data-allocation-card]").length]).toEqual([0, 0, 2]);
+        expect([all(root, "[data-allocation-add]").length, all(root, "input").length, all(root, "[data-allocation-part]").length]).toEqual([0, 0, 2]);
         cleanup();
         const slot = await open({ held: HELD, selection: { type: "slot", kind: "ins", lane: "d1", at: on(0, 15) }, closed: true });
         expect([q(slot.root, "[data-allocation-book-open]"), text(slot.root, "[data-allocation-book]")]).toEqual([null, expect.stringContaining("this day takes no edit")]);

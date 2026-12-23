@@ -38,7 +38,7 @@ describe("the lane grid", () => {
         // Each hour's band is as many rows as its largest batch, the mock's hour heights over 36px.
         const spans = [...c.querySelectorAll("[data-allocation-band]")].map(band => Number(cssVar(band, "--band-span")));
         expect(spans).toEqual([1, 2, 1, 1, 1, 2, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 3, 1, 1, 2, 1, 1, 1]);
-        expect([...c.querySelectorAll("[data-allocation-band]")].map(band => band.textContent)).toEqual(Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0")));
+        expect([...c.querySelectorAll("[data-allocation-band]")].map(band => band.textContent)).toEqual(Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`));
         expect(c.querySelectorAll("[data-allocation-cell]")).toHaveLength(72);
         expect(c.querySelectorAll("[data-allocation-cell][data-free]")).toHaveLength(54);
     });
@@ -50,9 +50,9 @@ describe("the lane grid", () => {
             return [name!.textContent, name!.title, meta!.textContent, meta!.title];
         });
         expect(heads).toEqual([
-            ["B-1at :15", "B-1 takes one booking at :15 past each hour", "7 · 131 m³", "7 bookings in this lane today · m³"],
-            ["B-2at :35", "B-2 takes one booking at :35 past each hour", "11 · 242 m³", "11 bookings in this lane today · m³"],
-            ["B-3at :55", "B-3 takes one booking at :55 past each hour", "8 · 183 m³", "8 bookings in this lane today · m³"],
+            ["B-1 at :15", "B-1 takes one booking at :15 past each hour", "7 · 131 m³", "7 bookings in this lane on Tue, May 11, 2027"],
+            ["B-2 at :35", "B-2 takes one booking at :35 past each hour", "11 · 242 m³", "11 bookings in this lane on Tue, May 11, 2027"],
+            ["B-3 at :55", "B-3 takes one booking at :55 past each hour", "8 · 183 m³", "8 bookings in this lane on Tue, May 11, 2027"],
         ]);
     });
 
@@ -222,9 +222,10 @@ describe("selection and the focus", () => {
         const c = await open(ex.allocationMinimal);
         await press(card(c, "3124")!);
         const dimmed = [...c.querySelectorAll("[data-allocation-card][data-dim]")].map(el => el.getAttribute("data-allocation-card"));
-        expect(dimmed).toHaveLength(25);
-        expect(dimmed).not.toContain("3124");
-        expect(row(c, "K-105")!.querySelector("[data-allocation-load]")!.hasAttribute("data-focus")).toBe(true);
+        // Its request's other booking stays lit with it.
+        const others = [...c.querySelectorAll('[data-allocation-card][data-linked="direct"]')].map(el => el.getAttribute("data-allocation-card"));
+        expect([dimmed.length, others.length, dimmed.includes("3124")]).toEqual([24, 1, false]);
+        expect(row(c, "K-105")!.querySelector("[data-allocation-load]")!.getAttribute("data-linked")).toBe("direct");
         expect(row(c, "K-101")!.querySelector("[data-allocation-span]")).not.toBeNull();
         const marked = [...c.querySelectorAll("[data-time-ruler=ticks] > [data-marked]")];
         expect(marked).toHaveLength(8);
@@ -244,7 +245,8 @@ describe("selection and the focus", () => {
         const pane = slot(c, "end");
         await press(within(pane).getByRole("button", { name: "Collapse Inspector" }));
         await press(card(c, "3101")!.querySelector("[data-allocation-connector]")!);
-        expect([pane.hasAttribute("data-collapsed"), pane.querySelector("[data-chooser]") !== null]).toEqual([false, true]);
+        expect([pane.hasAttribute("data-collapsed"), document.querySelector("[data-allocation-choices] [data-chooser]") !== null]).toEqual([false, true]);
+        await act(async () => { fireEvent.keyDown(document.querySelector("[data-allocation-choices] input")!, { key: "Escape" }); });
         await press(within(pane).getByRole("button", { name: "Collapse Inspector" }));
         const chip = slot(c, "toolbar").querySelector<HTMLElement>("button[data-allocation-issues]")!;
         await act(async () => { chip.focus(); });
@@ -331,36 +333,24 @@ describe("the focus's links (#1327)", () => {
         expect(links(c)).toHaveLength(1);
         await press(row(c, "K-202")!);
         expect(links(c)).toHaveLength(2);
-        expect([...c.querySelectorAll("[data-allocation-links] [data-plan-ribbon-caption]")].map(t => t.textContent)).toEqual(["22 m³", "17 m³"]);
+        // Two that join say their amounts without the unit, their trunk having it (§5.4).
+        expect([...c.querySelectorAll("[data-allocation-links] [data-plan-ribbon-caption]")].map(t => t.textContent)).toEqual(["22", "17"]);
         await key(c, "Escape");
         expect(c.querySelector("[data-allocation-links]")).toBeNull();
     });
 
-    test("A66 — each link is weighted by its share of the family's largest: K-304's 1 m³ bookings at 4, its 2 m³ bookings at 6 (the heaviest, ruled 17 Nov 2026 over §15's 8)", async () => {
+    test("A66, §5.4 — the links into one resource join: K-304's five run into its row as one line with one head, heavier than any of them, and each keeps a line of its own to be hit on", async () => {
         stubLinkGeometry();
         const c = await open(ex.allocationMinimal);
         await press(row(c, "K-304")!);
-        const weights = Object.fromEntries(links(c).map(g => [g.querySelector("[data-link]")!.getAttribute("data-allocation-link"), g.querySelector("[data-plan-ribbon-band]")!.getAttribute("stroke-width")]));
-        expect(weights).toEqual({ "3106|K-304": "4", "3110|K-304": "4", "3112|K-304": "6", "3114|K-304": "6", "3121|K-304": "4" });
-    });
-
-    test("five links into one resource row arrive at five ports stacked about its middle, 2 apart, each drawn apart (#1680's review)", async () => {
-        stubLinkGeometry();
-        const c = await open(ex.allocationMinimal);
-        await press(row(c, "K-304")!);
-        // Each head's tip, down the layer: the five arrive at five heights, none on another.
-        const tips = links(c).map(g => {
-            const nums = g.querySelector("[data-plan-ribbon-head]")!.getAttribute("d")!.trim().split(/[\sMLZ]+/).filter(s => s !== "").map(Number);
-            return nums[3]!;
-        });
-        expect(tips).toHaveLength(5);
-        // Heads 8 wide for the 4s and 12 for the 6s, stacked 2 apart edge to edge: each next tip 10 to 14 below the last.
-        const sorted = [...tips].sort((a, b) => a - b);
-        const gaps = sorted.slice(1).map((y, i) => y - sorted[i]!);
-        for (const gap of gaps) {
-            expect(gap).toBeGreaterThanOrEqual(10 - 1e-6);
-            expect(gap).toBeLessThanOrEqual(14 + 1e-6);
-        }
+        expect(links(c).map(g => g.querySelector("[data-link]")!.getAttribute("data-allocation-link")).sort()).toEqual(["3106|K-304", "3110|K-304", "3112|K-304", "3114|K-304", "3121|K-304"]);
+        const trunks = [...c.querySelectorAll("[data-allocation-links] [data-plan-link-trunk]")];
+        expect(trunks.filter(t => t.querySelector("[data-plan-ribbon-head]") !== null)).toHaveLength(1);
+        const width = (el: Element) => Number(el.querySelector("[data-plan-ribbon-band]")?.getAttribute("stroke-width") ?? 0);
+        const into = trunks.find(t => t.querySelector("[data-plan-ribbon-head]") !== null)!;
+        for (const link of links(c)) expect(width(into)).toBeGreaterThan(width(link));
+        // Each is hit on its whole line, from its own card.
+        expect(new Set(links(c).map(g => g.querySelector("[data-link]")!.getAttribute("d")!.split("L")[0]))).toHaveLength(5);
     });
 
     test("A67 — a link under the pointer lights, its booking card and its resource's load haloed; its line's label and tooltip name it", async () => {

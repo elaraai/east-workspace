@@ -4,9 +4,9 @@
  */
 
 /**
- * The Inspector of a board of panels (#2095): what is selected, its
- * allocations, `Divide…`, and the board's issues — the end pane's two tabs, as
- * a board of one day has them (`inspector.tsx`), whose parts it is made of.
+ * The Inspector (#2095): what is selected, its allocations, `Divide…`, and
+ * the board's issues — the end pane's two tabs, made of `inspector.tsx`'s
+ * parts.
  *
  * Details shows a refused drop's reason, a picked card's fits, then what is
  * selected: a booking of any kind, its own fields as that kind's form has them
@@ -23,7 +23,7 @@
  * @packageDocumentation
  */
 
-import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Button, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRight, faCircleCheck, faCircleExclamation, faLinkSlash, faRotateLeft, faScissors, faTriangleExclamation, faXmark } from "@fortawesome/free-solid-svg-icons";
@@ -47,15 +47,16 @@ import {
 import { amountsOf, binStarts, laneTotals, mostIn, overBins, quantityStep } from "./amounts.js";
 import { BookingAllocations, ResourceAllocations } from "./allocations.js";
 import { BinStepper, DividePopover, useInspectorStyles } from "./divide.js";
-import { Banners, CustomBooking, IssueItem, Mates, Meter, RowFields, ValueRows, lockBannerOf, refusalsOf, statusOf } from "./inspector.js";
+import { Banners, CustomBooking, IssueItem, ListOption, Mates, Meter, RowFields, ValueRows, lockBannerOf, refusalsOf, statusOf } from "./inspector.js";
 import {
-    CHECKING, bannersOf, bookOptions, bookingCode, codeOf, groupLine, kindLabel, narrowingNote, reservationStatus, wasLine, type InspectorBanner, type InspectorWords, type ResourceAt,
+    CHECKING, bannersOf, bookOptions, bookingCode, codeOf, factsOf, groupLine, kindLabel, narrowingNote, reservationStatus, resourceStatus, wasLine, type InspectorBanner, type InspectorWords, type ResourceAt,
 } from "./inspector-model.js";
 import { binLength, binsOf } from "./lane-time.js";
 import { allocationWords, compareFloat, unavailableLine, type AllocationStyles, type Booking, type Issue, type ResourceRow, type Selection } from "./model.js";
 import { a, counted, lower, one, other } from "./nouns.js";
-import { binNoun, dayText, periodText, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
-import { binsOfRequest, firstFree, panelDropTarget, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
+import type { TakeFit } from "./panel-fit.js";
+import { binNoun, dayText, loadLine, periodText, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binsOfRequest, firstFree, panelDropTarget, panelTargetCoord, panelTargetKey, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { ChooserPopover } from "./table.js";
 import { countedIssues } from "./toolbar.js";
 
@@ -101,7 +102,7 @@ const asksFits = (grip: PanelGrip | undefined): grip is Extract<PanelGrip, { typ
     grip !== undefined && (grip.type === "request" || grip.type === "removed" || grip.type === "port" || grip.type === "link");
 
 /**
- * The end pane of a board of panels.
+ * The end pane of the board.
  *
  * @param board - The board
  * @param args - The open tab, and where a refusal goes
@@ -172,38 +173,40 @@ function DropList({ board, styles, subject, dragging }: Part & { subject: PanelG
     if (subject.type === "resource") {
         const holder = board.holderOf(subject.slot);
         return holder === undefined ? null : <DropHead styles={styles} eyebrow={holder.noun.one} title={resourceName(holder, subject.resource)}
-            hint={`Drag it onto ${holder.kinds.map(kind => a(kind.value.labels.booking)).join(" or ")} to link it. Esc clears.`} />;
+            hint={board.narrow ? undefined : `Drag it onto ${holder.kinds.map(kind => a(kind.value.labels.booking)).join(" or ")} to link it${holder.kinds.some(kind => kind.fit.takes !== undefined) ? `, or a free ${one(holder.kinds[0]!.value.labels.lane)} ${one(binNoun(holder.kinds[0]!.bin))} to reserve it` : ""}. Esc clears.`} />;
     }
     const kind = board.kindOf(subject.kind), holder = kind === undefined ? undefined : board.holderOf(kind.holder);
     if (kind === undefined || holder === undefined) return null;
-    const { lane } = kind.value.labels, booking = subject.type === "request" ? undefined : kind.plan.bookings.get(subject.booking) ?? kind.held.bookings.get(subject.booking);
+    const { lane } = kind.value.labels, bin = one(binNoun(kind.bin)), booking = subject.type === "request" ? undefined : kind.plan.bookings.get(subject.booking) ?? kind.held.bookings.get(subject.booking);
     const code = subject.type === "request" ? codeOf(kind.context, subject.request) : booking === undefined ? subject.booking : bookingCode(kind.context, booking, kind.value.labels);
     const quantity = subject.type === "request" ? kind.context.requests.get(subject.request)?.quantity
         : booking === undefined ? undefined : subject.type === "removed" ? booking.quantity : linkedQuantity(booking, subject.type === "link" ? subject.resource : undefined)?.quantity;
     const books = subject.type === "request" || subject.type === "removed";
+    // A narrow board is a phone's: it has no drag, and no Esc.
+    const clears = board.narrow ? "" : " Esc clears.";
     // Across, a resource takes an amount in each of its bins: a card goes on the bin it starts in, and no fit ranks them.
     if (kind.across) {
         return <DropHead styles={styles} eyebrow={kind.value.labels.request.one} title={quantity === undefined ? code : `${code} · ${quantityText(quantity, kind.context.unit)}`}
-            hint={dragging ? `Drop it on the ${a(lane)}’s bin it starts in.` : `Click the bin it starts in, or drag it there: ${a(lane)} takes it from that bin on. Esc clears.`} />;
+            hint={dragging ? `Drop it on the ${a(lane)}’s bin it starts in.` : `Click the bin it starts in${board.narrow ? "" : ", or drag it there"}: ${a(lane)} takes it from that bin on.${clears}`} />;
     }
     const land = !books ? undefined : firstFree(board, kind, booking === undefined ? binsOfRequest(kind, subject.type === "request" ? subject.request : undefined) : binsOf(booking, kind.bin));
-    const hint = dragging ? `Drop on ${a(holder.noun)}${books ? ` or a ${one(lane)} bin` : ""}, or on ${a(holder.noun)} here.`
-        : land === undefined ? `No ${one(lane)} has room for it that day. Esc clears.`
-            : `Book puts it in the day’s first free bin (${kind.value.lanes.find(({ key }) => sameKey(key, land.lane))?.label ?? land.lane} ${timeText(land.at)}). Or drag it onto a ${one(lane)} bin or ${a(holder.noun)}. Esc clears.`;
+    const hint = dragging ? `Drop on ${a(holder.noun)}${books ? ` or a ${one(lane)} ${bin}` : ""}, or on ${a(holder.noun)} here.`
+        : land === undefined ? `No ${one(lane)} has room for it that day.${clears}`
+            : `Book puts it in the day’s first free ${one(lane)} ${bin} (${kind.value.lanes.find(({ key }) => sameKey(key, land.lane))?.label ?? land.lane} ${timeText(land.at)}). Or click a free one, or a ranked ${one(holder.noun)}${board.narrow ? "" : ", or drag it there"}.${clears}`;
     const failure = kind.fit.error;
-    return <DropHead styles={styles} eyebrow={`${holder.noun.other} that fit`} title={quantity === undefined ? code : `${code} · ${quantityText(quantity, kind.context.unit)}`} hint={hint}>
+    return <DropHead styles={styles} eyebrow={`${holder.noun.other} that fit`} title={quantity === undefined ? code : `${code} · ${quantityText(quantity, kind.context.unit)}`} line={drag.basis} hint={hint}>
         {drag.ranks.map((resource, i) => <DropRow key={resource} board={board} styles={styles} subject={subject} target={{ type: "resource", slot: holder.slot, resource }} rank={i + 1}
             name={resourceName(holder, resource)} book={!dragging && kind.commands.canEdit()} />)}
         {drag.ranks.length === 0 && <Box css={styles.absent} data-allocation-drop-none="">{drag.pending ? CHECKING : failure !== undefined ? unavailableLine(failure) : `no ${one(holder.noun)} fits`}</Box>}
     </DropHead>;
 }
 
-/** The head of what is dragged or picked, what is listed under it, and its hint. */
-function DropHead({ styles, eyebrow, title, hint, children }: { styles: AllocationStyles; eyebrow: string; title: string; hint: string; children?: ReactNode }) {
+/** The head of what is dragged or picked — and how its fits are ranked — what is listed under it, and its hint. */
+function DropHead({ styles, eyebrow, title, line = "", hint, children }: { styles: AllocationStyles; eyebrow: string; title: string; line?: string; hint: string | undefined; children?: ReactNode }) {
     return <>
-        <Box css={styles.head} data-allocation-drop-head="" {...FOCUS_HOME_PROPS}><Box css={styles.eyebrow}>{eyebrow}</Box><Box css={styles.name}>{title}</Box></Box>
+        <Box css={styles.head} data-allocation-drop-head="" {...FOCUS_HOME_PROPS}><Box css={styles.eyebrow}>{eyebrow}</Box><Box css={styles.name}>{title}</Box>{line !== "" && <Box css={styles.when} data-allocation-drop-basis="">{line}</Box>}</Box>
         <PinnedBar lead={eyebrow} title={title} />
-        <Box css={styles.section} data-allocation-drop-list="">{children}<Box css={styles.line} data-allocation-drop-hint="">{hint}</Box></Box>
+        <Box css={styles.section} data-allocation-drop-list="">{children}{hint !== undefined && <Box css={styles.line} data-allocation-drop-hint="">{hint}</Box>}</Box>
     </>;
 }
 
@@ -226,12 +229,14 @@ function BookingDetails({ board, styles, kind, holder, words, id, booking }: Kin
     const { commands, context, domain } = kind, { nouns } = words, { retained } = board, args = partsOf(board, kind);
     const editable = commands.canEdit(id) && commands.bookingLocked(id) === undefined, committed = kind.held.bookings.get(id);
     const draft = committed === undefined || !domain.sameBooking(committed, booking), code = bookingCode(context, booking, nouns);
-    const trouble = kind.across ? overOf(kind, holder, booking).length > 0
+    // The resources it is on that hold a day's load, each with its line that day.
+    const on = holder.stocked || kind.across ? [] : [...booking.allocations.keys()].flatMap((key): ResourceAt[] => { const row = holder.byKey.get(key), load = holder.loads?.get(key), line = loadLine(holder, board.day, key); return row === undefined || load === undefined || line === undefined ? [] : [{ row, load, line }]; });
+    const trouble = kind.across ? overOf(kind, holder, booking).length > 0 : on.some(({ line }) => line.overlap) ? true
         : [...booking.allocations.keys()].some(resource => allocationCard({ kind, holder, id, booking, resource, day: board.day }).figure.tone === "danger");
     const status = panelStatus(booking, committed, domain.sameBooking, nouns, trouble), refused = refusalsOf(args, id), request = booking.request.type === "some" ? context.requests.get(booking.request.value) : undefined;
-    // What its resources lack is said on its cards: a banner says the rest.
+    // What is more than its resources take, or have, is said on its cards: a banner says the rest.
     const issues = board.issues.flatMap(({ kind: of, issue }) => sameKey(of, kind.slot) && issue.kind.type !== "short" && issue.kind.type !== "over" ? [issue] : []);
-    const banners = [...lockBannerOf(args, id), ...refused.banners, ...bannersOf({ issues, booking: { id, code }, resources: [], day: board.day, words, links: holder.stocked ? a(nouns.resource) : undefined })];
+    const banners = [...lockBannerOf(args, id), ...refused.banners, ...bannersOf({ issues, booking: { id, code }, resources: on, day: board.day, words, links: holder.stocked ? a(nouns.resource) : undefined })];
     return <>
         <ScheduleInspectorHead styles={styles} kind={{ name: committed === undefined ? `New ${one(nouns.booking)}` : `${nouns.booking.one} ${words.key(id)}`, icon: "box" }}
             title={`${code} · ${words.quantity(booking.quantity)}`} when={bookingLine(kind, holder, booking)} status={statusOf(status)} pending={status.pending} home>
@@ -341,7 +346,7 @@ function BookingSection({ board, styles, kind, words, id, booking, committed, ed
             // The lanes of a panel run across are its rows, as many as there are: the form's own list of them.
             case "lane": return across ? undefined : <Seg fullWidth label={nouns.lane.one} scope="allocation" name="inspector-lane" items={lanes.map(({ key, label }) => ({ key, label }))} active={booking.lane}
                 onPick={lane => { if (!sameKey(lane, booking.lane)) toLane(lane); }} />;
-            case "at": return <BinStepper value={startText(kind, booking.at)} less="One bin earlier" more="One bin later" off={retained}
+            case "at": return <BinStepper value={startText(kind, booking.at)} less={`One ${one(binNoun(bin))} earlier`} more={`One ${one(binNoun(bin))} later`} off={retained}
                 onLess={steps.earlier === undefined ? undefined : () => moveTo(booking.lane, steps.earlier!)} onMore={steps.later === undefined ? undefined : () => moveTo(booking.lane, steps.later!)} />;
             case "bins": return <BinStepper value={`${bins}`} less="One fewer" more="One more" off={retained}
                 onLess={bins <= 1 ? undefined : () => { commands.resize(id, bins - 1); }} onMore={!longer ? undefined : () => { commands.resize(id, bins + 1); }} />;
@@ -372,15 +377,21 @@ function BookingSection({ board, styles, kind, words, id, booking, committed, ed
 
 /** Books a request where nothing is: the kind's requests not booked, and its bookings the drafts removed, each with why it can't go there. */
 function RequestChooser({ board, styles, kind, words, target, where }: KindPart & { target: PanelTarget; where: string }) {
-    const { drag, day } = board, { nouns } = words, [open, setOpen] = useState(false), name = useId();
+    const { drag, day } = board, { nouns } = words, [open, setOpen] = useState(false), name = useId(), { askAt } = drag, at = panelTargetKey(target);
+    useEffect(() => {
+        if (open) askAt(target);
+        // The key stands for the place.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, at, askAt]);
     const options = bookOptions({ plan: kind.plan, held: kind.held, context: kind.context, day, shown: kind.requestsShown.keys, words, booked: kind.value.booked });
     if (options.length === 0) return <Box css={styles.absent} data-allocation-book-none="">no {other(nouns.request)} to book</Box>;
     const offered = !open ? [] : options.map(({ key, grip, code, quantity, line, warn }) => {
         const of: PanelGrip = grip.kind === "request" ? { type: "request", kind: kind.slot, request: grip.request } : { type: "removed", kind: kind.slot, booking: grip.booking };
         const verdict = drag.verdict(of, target);
-        const option: ChooserOption = { key, label: code, range: quantity, line: verdict.allowed ? line || undefined : verdict.reason ?? verdict.caption, state: verdict.allowed ? "enabled" : "refused", warn: warn && verdict.allowed };
+        const option: ChooserOption = { key, label: code, range: quantity, line: verdict.pending ? CHECKING : verdict.allowed ? line || undefined : verdict.reason ?? verdict.caption, state: verdict.pending ? "disabled" : verdict.allowed ? "enabled" : "refused", warn: warn && verdict.allowed && !verdict.pending };
         return { option, verdict };
-    });
+        // One the fit's answer names no verdict for has none (rule 6): it is not offered.
+    }).filter(({ verdict }) => verdict.unnamed !== true);
     const sections: ChooserSection[] = [
         { label: `Book ${where}`, options: offered.filter(({ verdict }) => verdict.allowed).map(({ option }) => option) },
         { label: "Doesn’t fit", options: offered.filter(({ verdict }) => !verdict.allowed).map(({ option }) => option) },
@@ -403,7 +414,34 @@ function SlotDetails({ lane, at, ...part }: KindPart & { lane: string; at: Date 
                 <Box css={styles.line}>Or drag {a(nouns.request)} from the library onto this bin.</Box>
             </> : <Box css={styles.absent}>this day takes no edit</Box>}
         </Box>
+        {kind.commands.canEdit() && kind.fit.takes !== undefined && <ReserveList {...part} takes={kind.fit.takes} target={{ type: "lane", kind: kind.slot, lane, at }} />}
     </>;
+}
+
+/** How many resources a free bin offers to hold. */
+const RESERVE_OFFERS = 5;
+
+/** The resources a free bin may hold for no request yet (A60): the first that have nothing that day, each as the fit says of it. */
+function ReserveList({ board, styles, holder, words, takes, target }: KindPart & { takes: TakeFit; target: Extract<PanelTarget, { type: "lane" }> }) {
+    const { nouns } = words, visible = holder.shown.keys, { drag, day } = board;
+    const offered = useMemo(() => holder.resources.filter(({ key }) => (visible.type !== "some" || visible.value.has(key)) && Number(holder.loads?.get(key)?.bookings ?? 0n) === 0
+        && !holder.byKey.get(key)!.jobs.some(({ start, end }) => start.getTime() < day.getTime() + DAY && end.getTime() > day.getTime())).slice(0, RESERVE_OFFERS), [holder, visible, day]);
+    const keys = offered.map(({ key }) => key).join("\u0000"), { ask } = takes;
+    useEffect(() => {
+        for (const { key } of offered) ask(key);
+        // The resources offered are what is asked of.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [keys, ask]);
+    return <Box css={styles.section} data-allocation-reserve="">
+        <Box css={styles.sectionHead}>Reserve {a(nouns.resource)}</Box>
+        {offered.length === 0 ? <Box css={styles.absent}>every {one(nouns.resource)} has something that day</Box> : offered.map(({ key, label, min, max }) => {
+            const grip = { type: "resource" as const, slot: holder.slot, resource: key }, verdict = drag.verdict(grip, target);
+            return <ListOption key={key} styles={styles} testid={key} name={label} quantity={`${quantityText(min, "")}–${quantityText(max, holder.unit)}`} warn={!verdict.allowed} line={verdict.pending ? "checking fits…" : verdict.reason ?? verdict.caption}>
+                <Button size="xs" variant="outline" disabled={board.retained || verdict.pending || !verdict.allowed} onClick={() => board.drop(grip, target)}>Reserve</Button>
+            </ListOption>;
+        })}
+        <Box css={styles.line}>Or drag {a(nouns.resource)} from the library onto this bin.</Box>
+    </Box>;
 }
 
 /** A reservation, as stored: what it is, its own fields, its resources, and the requests that may fill it. */
@@ -422,6 +460,7 @@ function ReservationDetails({ id, booking, ...part }: KindPart & { id: string; b
         </ScheduleInspectorHead>
         <Banners styles={styles} banners={[...lockBannerOf(args, id), ...refused.banners]} />
         <chakra.fieldset css={[styles.edits, styles.fields]} disabled={retained} data-allocation-reservation="">
+            <KeyField label={board.words.m.bookingKey()} text={words.key(id)} stored={committed !== undefined} />
             {form !== undefined ? <CustomBooking args={args} styles={styles} words={words} id={id} booking={booking} form={form} />
                 : <RowFields args={args} id={id} booking={booking} committed={committed} refused={refused.fields} breaches={refused.breaches} />}
         </chakra.fieldset>
@@ -438,6 +477,13 @@ function ReservationDetails({ id, booking, ...part }: KindPart & { id: string; b
     </>;
 }
 
+/** A reservation's key, printed: what Search Records finds it by. */
+function KeyField({ label, text, stored }: { label: string; text: string; stored: boolean }) {
+    const specs = useMemo(() => Fields.specs(StructType({ key: StringType }), { key: Fields.readonly({ label }) }), [label]), value = useMemo(() => ({ key: text }), [text]);
+    return <FieldForm specs={specs} value={value} baseline={stored ? value : NO_FIELDS} onChange={NO_CHANGE} readOnly />;
+}
+const NO_FIELDS = {}, NO_CHANGE = () => undefined;
+
 // ── A resource ──
 
 /** A resource: what it has through the plan day, what lands on it and what is drawn from it; or, where it keeps no stock, its day's load and its bookings. */
@@ -451,7 +497,7 @@ function ResourceDetails({ board, styles, holder, resource }: Part & { holder: H
     const when = holder.stocked ? [row.group.type === "some" ? row.group.value : "", row.meta.type === "some" ? row.meta.value : "", `max ${quantityText(row.max, unit)}`, dayText(board.day)].filter(part => part !== "").join(" · ")
         : `${groupLine(row, words)} · ${dayText(board.day)}`;
     return <>
-        <ScheduleInspectorHead styles={styles} kind={{ name: noun.one, icon: "cube" }} title={row.label} when={when} status={trouble ? drawnStatus("Check", "warning") : undefined} home />
+        <ScheduleInspectorHead styles={styles} kind={{ name: noun.one, icon: "cube" }} title={row.label} when={when} status={trouble ? drawnStatus("Check", "warning") : at === undefined || first.across ? undefined : statusOf(resourceStatus(at.load, at.line))} home />
         <Banners styles={styles} banners={banners} />
         {holder.stocked ? <>
             <Stats styles={styles} stats={resourceStats(holder, holder.kinds, resource, board.payload.stock)} />
@@ -464,6 +510,7 @@ function ResourceDetails({ board, styles, holder, resource }: Part & { holder: H
                     <Box as="span" css={styles.fill} data-tone={at.line.over ? "danger" : undefined} data-allocation-fill="">{words.load(at.load.fill, row)}</Box>
                 </Box>
                 <Meter styles={styles} at={at} tone={at.line.over ? "danger" : "brand"} />
+                <ResourceRows styles={styles} at={at} words={words} day={board.day} end={holder.bins[holder.bins.length - 1]!.to} />
             </Box>}
             {holder.kinds.map(kind => <Box key={kind.slot} css={styles.section} data-allocation-bookings={kind.slot}>
                 <Box css={styles.sectionHead}>{kind.value.labels.booking.other} on it {kind.across && board.period !== "day" ? `in ${periodText(board.period, board.day)}` : "today"}</Box>
@@ -471,6 +518,16 @@ function ResourceDetails({ board, styles, holder, resource }: Part & { holder: H
             </Box>)}
         </>}
     </>;
+}
+
+/** What a resource had before the day, for how long it is held, and what it has next (A62), in the app's words for each. */
+function ResourceRows({ styles, at, words, day, end }: { styles: AllocationStyles; at: ResourceAt; words: InspectorWords; day: Date; end: Date }) {
+    const { before, hold, next } = factsOf(at, day, end, words), { nouns } = words;
+    return <Box as="dl" css={styles.rows} data-allocation-facts="">
+        <Box as="dt" css={styles.rowLabel}>{nouns.priorJob}</Box><Box as="dd" css={styles.rowValue}>{before}</Box>
+        <Box as="dt" css={styles.rowLabel}>{nouns.hold}</Box><Box as="dd" css={styles.rowValue} data-absent={hold.absent ? "" : undefined}>{hold.text}</Box>
+        <Box as="dt" css={styles.rowLabel}>{nouns.nextJob}</Box><Box as="dd" css={styles.rowValue} data-tone={next.warn ? "warning" : undefined}>{next.text}</Box>
+    </Box>;
 }
 
 /** What each bin of the period has of the most a lane takes: `20 of 120 t`; more than that in danger, nothing said so. */
@@ -502,7 +559,7 @@ function Summary({ board, styles }: Part) {
     ]);
     const hints = [
         ...(across.length === kinds.length ? [] : ["Select a box, in a panel or on a rail, to see what shares its allocation."]),
-        ...(board.editable ? across.flatMap(({ value: { labels: { booking } }, bin }) => [`Drag ${a(booking)} to move it, or either end to change its ${other(binNoun(bin))}.`, `Double-click an amount to type another. Tab goes to the next ${one(binNoun(bin))}.`]) : []),
+        ...(board.editable ? across.flatMap(({ value: { labels: { booking } }, bin }) => [...(board.narrow ? [] : [`Drag ${a(booking)} to move it, or either end to change its ${other(binNoun(bin))}.`]), `Double-click an amount to type another. Tab goes to the next ${one(binNoun(bin))}.`]) : []),
         ...holders.map(({ noun, stocked, kinds: on }) => `Select ${a(noun)} to see ${stocked ? "its stock, and all that moves it" : on[0]!.across ? `what each ${one(binNoun(on[0]!.bin))} has on it` : "what is on it"}.`),
         "Changes wait for Save. Undo and Redo are in the toolbar.",
     ];

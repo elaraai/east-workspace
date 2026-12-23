@@ -19,117 +19,110 @@ import { none, some } from "@elaraai/east";
 import { editingMessages, formatters } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { conflictCards, retypeNumber } from "../e3-web-mount.test-utils.js";
-import { TUE, act, allocationHarness, offering, settle, slot } from "./harness.test-utils.js";
+import { act, allocationHarness, offering, settle, slot } from "./harness.test-utils.js";
 import { allocationWords } from "./model.js";
-import { RESERVE_PROBE } from "./table.js";
-import { byScore, pane, details, issuesTab, activeTab, card, connector, row, tableRow, libraryCard, toolbar, save, text, headOf, actions, banners, rowsOf, mates, keyField, press, key, tab, button, revealRow, reveal, hover, over, release, cancel, placing, bestOf, whyOf, hour, byDate, byKey, inspectorKit } from "./inspector.test-utils.js";
+import { pane, details, issuesTab, activeTab, card, chooser, connector, freeRow, row, tableRow, requestCard, resourceCard, toolbar, save, text, headOf, actions, banners, rowsOf, mates, keyField, press, key, tab, button, reveal, hover, over, release, cancel, placing, bestOf, whyOf, hour, inspectorKit } from "./inspector.test-utils.js";
 
 const h = allocationHarness();
 const { open, answerTo } = inspectorKit(h);
-/** The yard's bookings of Tue 11, as its record holds them. */
-const tuesday = async () => [...(await h.read(ex.kilnBookings)).values()].filter(booking => byDate(booking.at, TUE) >= 0 && byDate(booking.at, hour(24, 0)) < 0);
+/** The Table's row of B-1's free hours from midnight, selected. */
+async function freeSlot(c: HTMLElement) { await press((await freeRow(c)).querySelector("span")); }
+/** What a Chooser offers in the sections a name begins: each option's name, its line and whether it can be chosen. */
+const offered = (section: string) => [...chooser().querySelectorAll(`[role=group][aria-label^="${section}"] [role=option]`)].map(o => o.textContent!);
 
 describe("a free slot (A60)", () => {
-    test("A60 — `Slot · Free`, `B-1 · 00:15`, `Tue 11 May · no request · no resource`; every request it can book, overdue first in warn, a Book each", async () => {
+    test("A60 — `Lane · Free`, `B-1 · 00:15`, `Tue 11 · no request`; every request it can book, overdue first; one chosen is booked there", async () => {
         const c = await open(ex.allocationTable);
-        await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
-        expect(headOf(c)).toEqual({ kind: "Slot", title: "B-1 · 00:15", when: "Tue 11 May · no request · no resource", status: "Free", tone: "neutral", chip: null });
-        const books = [...details(c).querySelectorAll<HTMLElement>("[data-allocation-book] [data-allocation-option]")];
-        expect(books.map(o => o.getAttribute("data-allocation-option"))).toEqual(["request:LD-2231", "request:LD-2232", "request:LD-2233", "request:LD-2234", "request:LD-2235", "request:LD-2236"]);
-        const late = books[0]!.querySelector<HTMLElement>("[title]")!;
-        expect([books[0]!.textContent!.startsWith("LD-223121 m³"), late.textContent, late.getAttribute("data-tone")]).toEqual([true, "BRK · R2 · spec MC12 · overdue", "warning"]);
+        await freeSlot(c);
+        expect(headOf(c)).toEqual({ kind: "Lane", title: "B-1 · 00:15", when: "Tue 11 · no request", status: "Free", tone: "neutral", chip: null });
+        await press(details(c).querySelector("[data-allocation-book-open]"));
+        const books = offered("Book ");
+        expect(books.map(text => /LD-\d+/.exec(text)![0])).toEqual(["LD-2231", "LD-2232", "LD-2233", "LD-2234", "LD-2235", "LD-2236"]);
+        expect(books[0]).toContain("BRK · R2 · spec MC12 · overdue");
         offering(["N1"]);
-        await press(button(books[0]!, "Book"));
+        await press(within(chooser()).getByRole("option", { name: /LD-2231/ }));
         expect(tableRow(c, "booking:N1").querySelector("[data-allocation-chip=request]")!.textContent).toContain("LD-2231");
     });
 
-    test("A60 — Reserve a resource: the five best for a reservation, free ones first, each the fit's reason; Reserve reserves the slot on it", async () => {
+    test("A60 — Reserve a resource: the first that have nothing that day, each as the fit says of it; Reserve holds the slot on it", async () => {
         const c = await open(ex.allocationTable);
-        await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
-        const answer = answerTo(placing(RESERVE_PROBE));
-        const offered = [...details(c).querySelectorAll<HTMLElement>("[data-allocation-reserve] [data-allocation-option]")];
-        const lines = offered.map((o): [string, string] => [o.getAttribute("data-allocation-option")!, o.querySelector("[title]")!.textContent!]);
-        const fits = [...answer.resources].filter(([, f]) => f.type === "fits");
-        for (const [key, line] of lines) expect(line.replace(/^(free|loading) · /, "")).toBe(whyOf(answer, key));
-        // Free first, each best first: a resource is loading when a booking of the day is on it (the probe in the slot holds none).
-        const loading = new Set((await tuesday()).flatMap(booking => [...booking.kilns.keys()]));
-        const ranked = fits.map(([key, f]) => ({ key, score: f.type === "fits" ? f.value.score : 0, loading: loading.has(key) }))
-            .sort((x, y) => Number(x.loading) - Number(y.loading) || byScore(y.score, x.score) || byKey(x.key, y.key));
-        expect(lines.map(([key, line]) => [key, line.split(" · ")[0]])).toEqual(ranked.slice(0, 5).map(f => [f.key, f.loading ? "loading" : "free"]));
-        // Both kinds are among the fits, so the order is the rule's, not the scores'.
-        expect([ranked.some(f => f.loading), ranked.some(f => !f.loading)]).toEqual([true, true]);
-        expect(details(c).querySelector("[data-allocation-reserve]")!.textContent).toContain("Or drag a request or a resource from the library onto this row.");
+        await freeSlot(c);
+        const options = [...details(c).querySelectorAll<HTMLElement>("[data-allocation-reserve] [data-allocation-option]")];
+        expect(options.map(o => o.getAttribute("data-allocation-option"))).toEqual(["K-103", "K-104", "K-107", "K-110", "K-204"]);
+        for (const option of options) {
+            const key = option.getAttribute("data-allocation-option")!, { reserve } = answerTo(ask => ask.type === "take" && ask.value.resource === key);
+            const says = reserve.type === "none" ? undefined : reserve.value.type === "fits" ? reserve.value.value.why : reserve.value.value.reason;
+            expect([option.querySelector("[title]")!.textContent, within(option).getByRole<HTMLButtonElement>("button").disabled]).toEqual([says, reserve.type === "none" || reserve.value.type !== "fits"]);
+        }
+        const fits = options.find(option => !within(option).getByRole<HTMLButtonElement>("button").disabled)!;
         offering(["V1"]);
-        await press(button(offered[0]!, "Reserve"));
-        expect([tableRow(c, "booking:V1").getAttribute("data-kind"), text(tableRow(c, "booking:V1").querySelector("[data-allocation-chip=resource]"))]).toEqual(["reserved", lines[0]![0]]);
+        await press(button(fits, "Reserve"));
+        expect([tableRow(c, "booking:V1").getAttribute("data-kind"), text(tableRow(c, "booking:V1").querySelector("[data-allocation-chip=resource]"))]).toEqual(["reserved", fits.getAttribute("data-allocation-option")]);
     });
 });
 
 describe("a reservation (A61)", () => {
-    /** A new reservation of B-1 00:15 on K-305, V1, selected. */
+    /** A new reservation of B-1 00:15 on K-305, V1: its card dropped from the Library, selected. */
     async function reserved() {
-        const c = await open(ex.allocationTable);
-        await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000").querySelector("span"));
+        const c = await open();
+        await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
+        await hover(resourceCard(c, "K-305"), c.querySelector(`[data-allocation-cell="B-1|${hour(0, 15).getTime()}"]`)!);
         offering(["V1"]);
-        await press(button(details(c).querySelector<HTMLElement>('[data-allocation-reserve] [data-allocation-option="K-305"]')!, "Reserve"));
+        await release();
+        await press(card(c, "V1"));
         return c;
     }
 
-    test("A61 — `New reservation`, `Added · unsaved`, `B-1 · 00:15`, `Reserved on K-305 · no request yet`; Assigned to with Remove and Open resource, its fill and meter", async () => {
+    test("A61 — `New reservation`, `Added · unsaved`, `B-1 · 00:15`, its resource, which opens, and Remove", async () => {
         const c = await reserved();
-        expect(headOf(c)).toEqual({ kind: "New reservation", title: "B-1 · 00:15", when: "Reserved on K-305 · no request yet", status: "Added · unsaved", tone: "neutral", chip: "New" });
-        const assigned = details(c).querySelector<HTMLElement>("[data-allocation-assigned]")!;
-        expect(button(assigned, "Remove").getAttribute("title")).toBe("Remove the reservation · the slot becomes free");
-        expect(within(assigned).getByRole("button", { name: "Open resource" })).toBeTruthy();
-        expect([text(assigned.querySelector("[data-allocation-fill]")), assigned.querySelector("[data-allocation-meter]") !== null]).toEqual(["0 m³ · takes 4–10", true]);
+        expect(headOf(c)).toEqual({ kind: "New reservation", title: "B-1 · 00:15", when: "Tue 11 · no request yet", status: "Added · unsaved", tone: "neutral", chip: "New" });
+        expect(button(details(c), "Remove").getAttribute("title")).toBe("Remove the reservation · its bin becomes free");
+        await press(within(details(c).querySelector<HTMLElement>("[data-allocation-assigned]")!).getByRole("button", { name: "K-305" }));
+        expect(headOf(c)).toMatchObject({ kind: "Resource", title: "K-305" });
+        expect(text(details(c).querySelector("[data-allocation-fill]"))).toBe("0 m³ · takes 4–10");
     });
 
     test("its key stands among its facts, a field read only — what Search Records finds it by; a new one's, the key it is minted, a draft until Save (#1398)", async () => {
         const c = await reserved();
         expect(keyField(details(c).querySelector<HTMLElement>("[data-allocation-reservation]")!)).toEqual({ label: "Key", value: "V1", readOnly: true, dirty: true });
         await press(save(c));
-        await press(tableRow(c, "booking:V1").querySelector("span"));
+        await press(card(c, "V1"));
         expect(keyField(details(c).querySelector<HTMLElement>("[data-allocation-reservation]")!)).toEqual({ label: "Key", value: "V1", readOnly: true, dirty: false });
     });
 
-    test("A61 — Book a request: each checked against the resource, one take of it — Book off and `doesn’t fit · …` in warn when refused; a fit fills the reservation", async () => {
-        const c = await reserved();
-        const take = () => answerTo(ask => ask.type === "take" && ask.value.resource === "K-305");
-        const option = (key: string) => details(c).querySelector<HTMLElement>(`[data-allocation-book] [data-allocation-option="${key}"]`)!;
-        const said = (key: string) => [option(key).querySelector("[title]")!.textContent, option(key).querySelector("[title]")!.getAttribute("data-tone"), button(option(key), "Book").hasAttribute("disabled")];
-        const refusal = take().requests.get("LD-2232")!;
-        expect(said("request:LD-2232")).toEqual([`doesn’t fit · ${refusal.type === "refused" ? refusal.value.reason : ""}`, "warning", true]);
-        const fit = take().requests.get("LD-2235")!;
-        expect(said("request:LD-2235")).toEqual([fit.type === "fits" ? fit.value.why : "", null, false]);
-        expect(details(c).querySelector("[data-allocation-book]")!.textContent).toContain("Each request is checked against K-305. Book is off when it doesn’t fit.");
+    test("A61 — Book a request: each checked against the resource, one take of it — refused with why; a fit fills the reservation", async () => {
+        const c = await reserved(), asked = h.fits.calls("yard_fit");
+        await press(details(c).querySelector("[data-allocation-book-open]"));
+        expect(h.fits.calls("yard_fit")).toBe(asked + 1);
+        const take = answerTo(ask => ask.type === "take" && ask.value.resource === "K-305"), refusal = take.requests.get("LD-2232")!;
+        expect(offered("Doesn’t fit").find(o => o.includes("LD-2232"))).toContain(refusal.type === "refused" ? refusal.value.reason : "never");
+        expect(take.requests.get("LD-2235")!.type).toBe("fits");
         offering(["N1"]);
-        await press(button(option("request:LD-2235"), "Book"));
-        expect(c.querySelector("[data-allocation-row='booking:V1']")).toBeNull();
-        expect(text(tableRow(c, "booking:N1").querySelector("[data-allocation-chip=resource]"))).toBe("K-305");
+        await press(within(chooser()).getByRole("option", { name: /LD-2235/ }));
+        expect(card(c, "V1")).toBeNull();
+        expect(text(card(c, "N1").querySelector("[data-allocation-to]"))).toBe("K-305");
     });
 
     test("A61 — Remove frees the slot; a committed reservation moved says `was …`, and Revert puts it back", async () => {
         const c = await reserved();
         await press(save(c));
-        await press(tableRow(c, "booking:V1").querySelector("span"));
-        expect([headOf(c).kind, headOf(c).status, headOf(c).tone]).toEqual(["Reserved slot", "Reserved", "info"]);
-        // Moved to another kiln through its row's resource Chooser: a draft.
-        await press(tableRow(c, "booking:V1").querySelector("[data-allocation-cell-side=resource] [aria-haspopup=listbox]"));
-        await press(within(document.querySelector<HTMLElement>("[data-chooser]")!).getByRole("option", { name: /K-601/ }));
-        await press(tableRow(c, "booking:V1").querySelector("span"));
-        expect([headOf(c).status, text(details(c).querySelector("[data-allocation-was] span"))]).toEqual(["Moved · unsaved", "was K-305 · B-1 00:15"]);
-        await press(button(details(c).querySelector<HTMLElement>("[data-allocation-was]")!, "Revert"));
-        expect(text(tableRow(c, "booking:V1").querySelector("[data-allocation-chip=resource]"))).toBe("K-305");
-        await press(button(details(c).querySelector<HTMLElement>("[data-allocation-assigned]")!, "Remove"));
-        expect(c.querySelector("[data-allocation-row='booking:V1']")).toBeNull();
+        await press(card(c, "V1"));
+        expect([headOf(c).kind, headOf(c).status, headOf(c).tone]).toEqual(["Reservation V1", "Reserved", "info"]);
+        await hover(card(c, "V1"), c.querySelector(`[data-allocation-cell="B-2|${hour(0, 35).getTime()}"]`)!);
+        await release();
+        expect([headOf(c).status, headOf(c).title]).toEqual(["Moved · unsaved", "B-2 · 00:35"]);
+        await press(button(details(c), "Revert"));
+        expect(headOf(c).title).toBe("B-1 · 00:15");
+        await press(button(details(c), "Remove"));
+        expect(card(c, "V1")).toBeNull();
     });
 });
 
 describe("a resource (A62)", () => {
-    test("A62 — `Resource`, Check, `K-207`, `Hall B · min 20 m³ · max 40 m³`; its banner; today's fill and meter; Prior job · Hold · Next job, in the app's words; its bookings today; the hint", async () => {
+    test("A62 — `Resource`, Check, `K-207`, `Hall B · min 20 m³ · max 40 m³`; its banner; today's fill and meter; Prior job · Hold · Next job, in the app's words; its bookings today", async () => {
         const c = await open();
         await press(await reveal(c, "K-207"));
-        expect(headOf(c)).toEqual({ kind: "Resource", title: "K-207", when: "Hall B · min 20 m³ · max 40 m³", status: "Check", tone: "warning", chip: null });
+        expect(headOf(c)).toEqual({ kind: "Resource", title: "K-207", when: "Hall B · min 20 m³ · max 40 m³ · Tue 11", status: "Check", tone: "warning", chip: null });
         expect(banners(c)).toEqual([["Over max", "Over maxK-207 holds 44 m³ against a 40 m³ max · 4 m³ over."]]);
         const fill = details(c).querySelector<HTMLElement>("[data-allocation-fill-section]")!;
         expect([text(fill.querySelector("[data-allocation-fill]")), fill.querySelector("[data-allocation-fill]")!.getAttribute("data-tone")]).toEqual(["44 m³ · max 40 · 4 over", "danger"]);
@@ -137,14 +130,13 @@ describe("a resource (A62)", () => {
             ["Prior job", "job C-3148 · released Fri 7", null], ["Hold", "Tue 11 to Wed 19 · 9 d", null], ["Next job", "Thu 20 · 0 d spare", null],
         ]);
         expect(mates(c)).toEqual([["06:36", "B-2", "LD-2207", "44 m³"]]);
-        expect(details(c).querySelector("[data-allocation-bookings]")!.textContent).toContain("Drag a booking’s connector or a request onto this row to load it.");
     });
 
-    test("A62, A85 — busy: `busy until Fri 14`, `no bookings today` and its hint; free: `not started` and `none planned to Thu 20`; held into its next fill in warn", async () => {
+    test("A62, A85 — busy: `busy until Fri 14`, `no bookings today`; free: `not started` and `none planned to Thu 20`; held into its next fill in warn", async () => {
         const c = await open();
         await press(await reveal(c, "K-503"));
         expect([headOf(c).status, rowsOf(details(c).querySelector("[data-allocation-facts]"))[1]![1]]).toEqual(["Busy", "busy until Fri 14"]);
-        expect(details(c).querySelector("[data-allocation-bookings]")!.textContent).toBe("Bookings on it todayno bookings todayBusy resources take no load until their current job is released.");
+        expect(details(c).querySelector("[data-allocation-bookings]")!.textContent).toBe("Bookings on it todayno bookings today");
         await press(await reveal(c, "K-601"));
         const facts = details(c).querySelector("[data-allocation-facts]")!;
         expect([headOf(c).status, ...rowsOf(facts).map(r => r[1])]).toEqual(["Free", "empty in the plan", "not started", "none planned to Thu 20"]);
@@ -153,32 +145,20 @@ describe("a resource (A62)", () => {
         expect(rowsOf(details(c).querySelector("[data-allocation-facts]"))[2]).toEqual(["Next job", "Mon 17 · hold overlaps it by 2 d", "warning"]);
     });
 
-    test("A62 — the Table's hint", async () => {
-        const c = await open(ex.allocationTable);
-        await press((await revealRow(c, "booking:3113")).querySelector("span"));
-        await press(button(details(c).querySelector<HTMLElement>("[data-allocation-assigned]")!, "Open resource"));
-        expect(details(c).querySelector("[data-allocation-bookings]")!.textContent).toContain("Choose it with the resource chevron on a row, or drag it from the Library onto a row.");
-    });
 });
 
 describe("the summary (A63, A89)", () => {
-    test("A63 — `Plan · Tue 11 May`, the title, `3 lanes · 33 resources`; Bookings, Loading, Issues and Changes; A89 — the three hints", async () => {
+    test("A63 — `Plan · Tue 11 May`, the title, `3 lanes · 33 resources`; what is booked, the resources in use and Changes", async () => {
         const c = await open();
         expect(headOf(c)).toMatchObject({ kind: "Plan · Tue 11 May", title: "Kiln loading", when: "3 lanes · 33 resources" });
         const stats = () => [...details(c).querySelectorAll<HTMLElement>("[data-allocation-stat]")].map(s => [...s.children].map(e => e.textContent).concat([s.children[1]!.getAttribute("data-tone") ?? ""]));
-        expect(stats()).toEqual([
-            ["Bookings", "26", "556 m³ · 0 reserved", ""], ["Loading", "21 of 33", "10 free · 2 busy", ""],
-            ["Issues", "3", "2 overlaps · 1 over max", "warning"], ["Changes", "0", "all saved", ""],
-        ]);
-        expect([...details(c).querySelectorAll("[data-allocation-hints] li")].map(li => li.textContent)).toEqual([
-            "Select a booking or a resource to inspect it.", "Use the Library to book requests and reserve resources.", "Changes wait for Save. Undo and Redo are in the toolbar.",
-        ]);
+        expect(stats()).toEqual([["Requests", "21", "556 m³", ""], ["Resources", "21 of 33", "in use today", ""], ["Changes", "0", "all saved", ""]]);
         expect(details(c).querySelector("[data-allocation-scope]")).toBeNull();
         // A draft is counted, and Save is named.
         await press(card(c, "3113"));
         await key(c, "Delete");
         await key(c, "Escape");
-        expect(stats()[3]).toEqual(["Changes", "1", "unsaved · Save is in the toolbar", "brand"]);
+        expect(stats()[2]!.slice(0, 2)).toEqual(["Changes", "1"]);
     });
 
     test("A63 — the narrowing's note: `10 of 33 resources visible · fits, checks and totals include all`", async () => {
@@ -186,7 +166,7 @@ describe("the summary (A63, A89)", () => {
         await press(toolbar(c).getByRole("button", { name: "Halls" }));
         await vi.waitFor(() => expect(text(details(c).querySelector("[data-allocation-scope]"))).toBe("19 of 33 resources visible · fits, checks and totals include all"));
         // The counts are the whole day's.
-        expect(text(details(c).querySelector('[data-allocation-stat="Loading"]'))).toContain("21 of 33");
+        expect(details(c).querySelector("[data-allocation-stats]")!.textContent).toContain("21 of 33");
     });
 });
 
@@ -215,13 +195,13 @@ describe("Issues (A64)", () => {
         await tab(c, "Issues");
         await press(button(issuesTab(c).querySelector<HTMLElement>('[data-allocation-issue-group="over"] [data-allocation-issue]')!, "Move LD-2207…"));
         expect([activeTab(c), headOf(c).kind]).toEqual(["Details", "Booking 3109"]);
-        expect(details(c).querySelector("[data-allocation-assigned] [data-chooser]")).not.toBeNull();
+        expect(chooser()).not.toBeNull();
         await tab(c, "Issues");
         await press(button(issuesTab(c).querySelector<HTMLElement>('[data-allocation-issue-group="custom:Spec mismatch"] [data-allocation-issue]')!, "Show"));
         expect(headOf(c).kind).toBe("Booking 3102");
     });
 
-    test("A64 — not linked: its fix `Choose a resource` opens the booking's Chooser; with none: `No issues · Every request sits within its gap and its max.`", async () => {
+    test("A64 — not linked: its fix `Choose a resource` opens the booking's Chooser; with none: `No issues`, and what that means", async () => {
         const c = await open();
         await press(card(c, "3113"));
         await press(button(details(c), "Unlink"));
@@ -229,70 +209,54 @@ describe("Issues (A64)", () => {
         const unlinked = issuesTab(c).querySelector<HTMLElement>('[data-allocation-issue-group="unlinked"]')!;
         expect(unlinked.firstElementChild!.textContent).toBe("Not linked1");
         await press(button(unlinked, "Choose a resource"));
-        expect(details(c).querySelector("[data-allocation-assigned] [data-chooser]")).not.toBeNull();
+        expect(chooser()).not.toBeNull();
         // Thu 13 has no row and no booking, and no issue.
         await key(c, "]"); await key(c, "]");
         await tab(c, "Issues");
-        expect(issuesTab(c).querySelector("[data-allocation-issues-empty]")!.textContent).toBe("No issuesEvery request sits within its gap and its max.");
+        expect(issuesTab(c).querySelector("[data-allocation-issues-empty]")!.textContent).toBe("No issuesNothing is short, over its max or left unallocated.");
     });
 });
 
 describe("the drop list (A34, A86)", () => {
-    test("A34 — a connector's drag lists the three best as drop targets: `Gaps that fit · LD-2201 · 35 m³ · 7-day hold from Tue 11 · ` and the fit's basis; a drop on one links there", async () => {
+    test("A34 — a connector's drag lists the three best as drop targets: `Resources that fit · LD-2201 · 35 m³` and how the fit ranks them; a drop on one links there", async () => {
         const c = await open();
         await press(card(c, "3101"));
         await hover(connector(c, "3101"), row(c, "K-101"));
         const head = details(c).querySelector<HTMLElement>("[data-allocation-drop-head]")!;
         const answer = answerTo(placing("3101"));
-        expect([...head.children].map(e => e.textContent)).toEqual(["Gaps that fit", "LD-2201 · 35 m³", `7-day hold from Tue 11 · ${answer.basis}`]);
+        expect([...head.children].map(e => e.textContent)).toEqual(["Resources that fit", "LD-2201 · 35 m³", answer.basis]);
         expect(answer.basis).toBe("ranked by load, kind and spare days, and what it leaves for the day's other loads");
         const rows = [...details(c).querySelectorAll<HTMLElement>("[data-allocation-drop-row]")];
         expect(rows.map(r => [r.children[0]!.textContent, r.getAttribute("data-allocation-drop-row"), r.querySelector('[data-drop-row="why"]')!.textContent]))
             .toEqual(bestOf(answer, "K-209").map((k, i) => [String(i + 1), k, whyOf(answer, k)]));
         expect(rows.every(r => r.querySelector("button") === null)).toBe(true);
-        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a resource row, or on a resource here.");
+        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a resource, or on a resource here.");
         await over(rows[0]!);
         await release();
         expect(text(card(c, "3101").querySelector("[data-allocation-to]"))).toBe(bestOf(answer, "K-209")[0]);
     });
 
-    test("A34, A86 — a body's drag: `Move booking · LD-2203 · 24 m³ · Between lanes and hours · its resource stays K-109`; a resource card's: `Resource · K-305 · Compact · free today`", async () => {
+    test("A86 — a request's drag says where it drops; a body's keeps what is selected; a resource's card picked says how it is put to use", async () => {
         const c = await open();
+        await hover(requestCard(c, "LD-2231"), row(c, "K-101"));
+        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a resource or a lane hour, or on a resource here.");
+        await cancel();
         await hover(card(c, "3103"), c.querySelector(`[data-allocation-cell="B-2|${hour(0, 35).getTime()}"]`)!);
-        const head = () => [...details(c).querySelector<HTMLElement>("[data-allocation-drop-head]")!.children].map(e => e.textContent);
-        expect(head()).toEqual(["Move booking", "LD-2203 · 24 m³", "Between lanes and hours · its resource stays K-109"]);
-        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a lane hour. To change its resource, drag its connector instead.");
+        expect(details(c).querySelector("[data-allocation-drop-head]")).toBeNull();
         await cancel();
         await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
-        await hover(libraryCard(c, "K-305"), c.querySelector(`[data-allocation-cell="B-2|${hour(0, 35).getTime()}"]`)!);
-        expect(head()).toEqual(["Resource", "K-305", "Compact · free today"]);
-        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a booking to link it, or on an empty lane hour to reserve that slot.");
-        await cancel();
+        await press(resourceCard(c, "K-305"));
+        expect(headOf(c)).toMatchObject({ kind: "Resource", title: "K-305" });
     });
 
-    test("A86 — a request's drag says where it drops, on the Timeline and in the Table", async () => {
+    test("A34 — a pick, no drag: the same list with a Book each, and `Book puts it in the day’s first free lane hour (B-1 00:15)…`; Book books it onto that resource there", async () => {
         const c = await open();
-        await hover(libraryCard(c, "request:LD-2231"), row(c, "K-101"));
-        expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a resource row or a lane hour, or on a resource here.");
-        expect(details(c).querySelector<HTMLElement>("[data-allocation-drop-head]")!.children[2]!.textContent!.startsWith("8-day hold from Tue 11 · ")).toBe(true);
-        await cancel();
-        const t = await open(ex.allocationTable);
-        await hover(libraryCard(t, "request:LD-2231"), tableRow(t, "slot:B-1|2027-05-11T00:15:00.000"));
-        expect(text(details(t).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a free row’s request cell, or on a resource here to book its next free booking.");
-        await cancel();
-        await hover(tableRow(t, "booking:3103").querySelector("[data-allocation-chip=request]")!, tableRow(t, "slot:B-1|2027-05-11T00:15:00.000"));
-        expect(text(details(t).querySelector("[data-allocation-drop-hint]"))).toBe("Drop on a free row’s request cell. To change its resource, use the chevron on its row.");
-        await cancel();
-    });
-
-    test("A34 — a pick, no drag: the same list with a Book each, and `Book puts it in the day’s first free lane slot (B-1 00:15)…`; Book books it onto that resource there", async () => {
-        const c = await open();
-        await press(libraryCard(c, "request:LD-2235"));
+        await press(requestCard(c, "LD-2235"));
         const answer = answerTo(ask => ask.type === "place" && ask.value.subject.type === "request" && ask.value.subject.value === "LD-2235");
         const rows = [...details(c).querySelectorAll<HTMLElement>("[data-allocation-drop-row]")];
         expect(rows.map(r => r.getAttribute("data-allocation-drop-row"))).toEqual(bestOf(answer));
         expect(text(details(c).querySelector("[data-allocation-drop-hint]"))).toBe(
-            "Book puts it in the day’s first free lane slot (B-1 00:15). Or click a free lane hour or a ranked resource, or drag it there. Esc clears.");
+            "Book puts it in the day’s first free lane hour (B-1 00:15). Or click a free one, or a ranked resource, or drag it there. Esc clears.");
         offering(["N1"]);
         await press(button(rows[0]!, "Book"));
         expect([text(card(c, "N1").querySelector("[data-allocation-code]")), text(card(c, "N1").querySelector("[data-allocation-to]"))]).toEqual(["LD-2235", bestOf(answer)[0]]);
@@ -334,16 +298,16 @@ describe("the refusal's note (A40)", () => {
         await release();
         expect(note()).toBe("Not movedLD-2203 moves between lane hours only. To change its resource, drag its connector.");
         // A Library request onto a resource that refuses it.
-        await hover(libraryCard(c, "request:LD-2232"), row(c, "K-101"));
+        await hover(requestCard(c, "LD-2232"), row(c, "K-101"));
         await release();
         const booking = answerTo(ask => ask.type === "place" && ask.value.subject.type === "request" && ask.value.subject.value === "LD-2232");
         expect(note()).toBe(`Not bookedLD-2232 can’t go into K-101: ${whyOf(booking, "K-101")}.`);
         // A Library resource onto a lane hour it takes no reservation in: K-207, over its max already.
         await press(within(slot(c, "start")).getAllByRole("tab").find(t => t.textContent!.startsWith("Resources")));
-        const resources = slot(c, "start").querySelector<HTMLElement>('[data-allocation-library="resources"]')!;
-        await act(async () => { fireEvent.change(within(resources).getByRole("textbox", { name: "Find a resource or group" }), { target: { value: "K-207" } }); });
+        const resources = slot(c, "start").querySelector<HTMLElement>('[data-allocation-library="kilns"]')!;
+        await act(async () => { fireEvent.change(within(resources).getByRole("textbox", { name: /^Find a resource/ }), { target: { value: "K-207" } }); });
         await settle();
-        await hover(libraryCard(c, "K-207"), c.querySelector(`[data-allocation-cell="B-1|${hour(0, 15).getTime()}"]`)!);
+        await hover(resourceCard(c, "K-207"), c.querySelector(`[data-allocation-cell="B-1|${hour(0, 15).getTime()}"]`)!);
         await release();
         expect(note()).toBe("Not reservedK-207 can’t take B-1 00:15: over max by 4 m³.");
     });
@@ -357,13 +321,11 @@ describe("the connector (A8, A21)", () => {
         await press(connector(c, "3113"));
         expect(pane(c).hasAttribute("data-collapsed")).toBe(false);
         expect(headOf(c).kind).toBe("Booking 3113");
-        expect(details(c).querySelector("[data-allocation-assigned] [data-chooser]")).not.toBeNull();
+        expect(chooser()).not.toBeNull();
         // Esc closes it, and keeps the booking.
-        await act(async () => { fireEvent.keyDown(details(c).querySelector("[data-chooser] input")!, { key: "Escape" }); }); await settle();
-        expect(details(c).querySelector("[data-chooser]")).toBeNull();
+        await act(async () => { fireEvent.keyDown(chooser().querySelector("input")!, { key: "Escape" }); }); await settle();
+        expect(chooser()).toBeNull();
         expect(headOf(c).kind).toBe("Booking 3113");
-        // The focus is back on the field it opened from, as a popover's goes back to its trigger.
-        expect(document.activeElement).toBe(details(c).querySelector("[data-allocation-resource-field]"));
     });
 });
 
@@ -386,14 +348,14 @@ describe("the booking kind's own form (`Schedule.events(record, { …, inspector
 });
 
 describe("words and marks (A85, A90)", () => {
-    test("A85 — the field's `Choose the resource · the same list as the Table’s chevron`, the stepper's `One hour earlier` and `One hour later`; A90 — the Chooser's check and ×", async () => {
+    test("A85 — the field's `Move the 32 m³ on K-108 to another resource`, the stepper's `One hour earlier` and `One hour later`; A90 — the Chooser's check and ×", async () => {
         const c = await open();
         await press(card(c, "3113"));
         const field = details(c).querySelector<HTMLElement>("[data-allocation-resource-field]")!;
-        expect(field.title).toBe("Choose the resource · the same list as the Table’s chevron");
+        expect(field.title).toBe("Move the 32 m³ on K-108 to another resource");
         expect([button(details(c), "One hour earlier").title, button(details(c), "One hour later").title]).toEqual(["One hour earlier", "One hour later"]);
         await press(field);
-        const list = details(c).querySelector<HTMLElement>("[data-chooser]")!;
+        const list = chooser();
         expect(list.querySelector('[role=group][aria-label="Current"] [aria-label="Current"]')).not.toBeNull();
         expect(list.querySelector('[role=group][aria-label="Doesn’t fit"] [aria-label="Doesn\'t fit"]')).not.toBeNull();
     });

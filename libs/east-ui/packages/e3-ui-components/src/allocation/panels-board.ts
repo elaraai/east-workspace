@@ -4,7 +4,7 @@
  */
 
 /**
- * A board of panels as its parts read it (#2093): each booking kind with its
+ * The board as its parts read it (#2093): each booking kind with its
  * bookings, its commands and its fit; each slot that holds with its resources
  * and their stock; the panels; what is selected and what it lights. The frame
  * (`panels-frame.tsx`) makes one a render and hands it to the panels, the
@@ -24,10 +24,11 @@ import type { PeriodRead } from "../shared/loading.js";
 import { asTimeInstant, timeOfSchedule } from "../shared/schedule/instant.js";
 import { scheduleOverlaps, type ScheduleItemValue } from "../shared/schedule/overlaps.js";
 import type { ScheduleRefusal } from "../shared/schedule/refusals.js";
-import type { SourceHidden } from "../shared/schedule/hidden.js";
+import type { HiddenWhy, SourceHidden } from "../shared/schedule/hidden.js";
 import type { KeyVisibility } from "../shared/schedule/visibility.js";
 import type { SourceShown } from "../shared/schedule/source-tab.js";
 import { sameDay, type Period, type Range } from "../shared/schedule/window.js";
+import { notOnPageText } from "../shared/schedule/words.js";
 import { isoWeekUTC, timeScale, timeStepOf, type Scale } from "../shared/time/scale.js";
 import type { AllocationCommands } from "./actions.js";
 import { amountIssues, standsIn } from "./amounts.js";
@@ -36,11 +37,11 @@ import type { AllocationEditing, DraftedBookings } from "./editing.js";
 import { bookingCode } from "./inspector-model.js";
 import type { AllocationWords } from "./messages.js";
 import {
-    allocationWords, compareFloat, compareString, type AllocationDomain, type AllocationPayload, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day,
-    type Issue, type Panel, type ResourceRow, type SortedLoads, type StoredBooking, type TimeStep,
+    DAY, allocationWords, compareFloat, compareString, type AllocationDomain, type AllocationPayload, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day,
+    type Issue, type Panel, type ResourceLine, type ResourceRow, type SortedLoads, type StoredBooking, type TimeStep,
 } from "./model.js";
 import type { KindFit } from "./panel-fit.js";
-import { a, counted, other, type Noun } from "./nouns.js";
+import { a, counted, lower, other, type Noun } from "./nouns.js";
 import type { AllocationBookingOp, AllocationGhost, PanelsOptimised } from "./optimise.js";
 import type { PanelCardGrip, PanelGrip, PanelTarget, PanelsDrag } from "./panels-drag.js";
 import type { PanelLinkRef } from "./panel-links.js";
@@ -53,7 +54,7 @@ const sameKey = equalFor(StringType);
 /** A number below nothing, as the board writes one: `−3`, a true minus. */
 export const signed = (text: string): string => text.replace(/^-/, "−");
 
-/** One booking kind of a board of panels: what books into one panel's lanes, its allocations on its neighbour's resources. */
+/** One booking kind of the board: what books into one panel's lanes, its allocations on its neighbour's resources. */
 export interface KindBoard {
     /** Its `events` slot. */
     readonly slot: string;
@@ -114,7 +115,7 @@ export interface HolderBoard {
     readonly today: (key: string) => StockView | undefined;
     /** Every move on a resource that the board read, in time order. */
     readonly moves: (key: string) => readonly StockMove[];
-    /** A resource's load on the plan day, where the resources keep no stock. */
+    /** A resource's load on the plan day, where the resources keep no stock and the day is read. */
     readonly loads: SortedLoads | undefined;
 }
 
@@ -124,7 +125,7 @@ export interface SlotShown { readonly slot: string; readonly noun: Noun; readonl
 /** What a booking is given the keyboard by, on a board of several kinds (`bin-focus.ts`): its kind and its key. */
 export const bookingFocusId = (kind: string, id: string): string => `${kind}\u0000${id}`;
 
-/** An issue of a board of panels, and the kind whose booking it names: today's, a kind at a time, and a resource's stock's. */
+/** An issue of the board, and the kind whose booking it names: today's, a kind at a time, and a resource's stock's. */
 export interface BoardIssue { readonly kind: string; readonly issue: Issue }
 
 /** A booking about to be cut in two (#2095): while `Divide…` is open, its card shows where, and what each part has. */
@@ -139,7 +140,7 @@ export interface PanelFollow {
     readonly thing?: { readonly slot: string; readonly key: string } | undefined;
 }
 
-/** A board of panels, as its parts read it. */
+/** The board, as its parts read it. */
 export interface PanelsBoard {
     readonly payload: AllocationPayload;
     readonly storageKey: string;
@@ -176,9 +177,13 @@ export interface PanelsBoard {
     /** Whether the day takes a gesture, and whether what main shows is retained while it is read again (#1398, CL8). */
     readonly editable: boolean;
     readonly retained: boolean;
+    /** Whether main is too narrow for two panels (#2097): one shows at a time, and nothing is dragged. */
+    readonly narrow: boolean;
     /** What the records' read says of the time in view. */
     readonly read: PeriodRead;
     readonly current: boolean;
+    /** Whether the period has no row and no booking yet: a banner over the board says so, and no panel says it again. */
+    readonly notStarted: boolean;
     readonly issues: readonly BoardIssue[];
     readonly refusals: readonly ScheduleRefusal[];
     /** What the runs of the app's optimiser left on the bookings, by kind and then by key, until Save (#1409); and whether a run's highlight is on. */
@@ -258,6 +263,43 @@ export function lengthText(ms: number): string {
     return minutes < 60 ? `${allocationWords().quantity(minutes, "")} min` : `${allocationWords().quantity(minutes / 60, "")} h`;
 }
 
+/**
+ * How far a panel of resources that keep no stock reaches around the plan day: as many whole days before it, and from it on,
+ * as the board's horizon says, so what is held for days shows whole.
+ *
+ * @param horizon - The board's horizon
+ * @param day - The plan day
+ * @returns The stretch; the plan day alone at least
+ */
+export function aroundDay({ before, after }: AllocationPayload["settings"]["horizon"], day: Date): Range {
+    const days = (step: TimeStep) => Math.round(Number(allocationWords().ms(step)) / DAY);
+    return { from: new Date(day.getTime() - Math.max(0, days(before)) * DAY), to: new Date(day.getTime() + Math.max(1, days(after)) * DAY) };
+}
+
+/** Whether a panel's bins run over more than a day: they are said by their day, and the plan day is one stretch of them. */
+export const severalDays = (bins: readonly Range[]): boolean => bins.length > 0 && bins[bins.length - 1]!.to.getTime() - bins[0]!.from.getTime() > DAY;
+
+/** What each resource says of the plan day, by the loads it is worked out from: said once a day as drafted. */
+const lines = new WeakMap<SortedLoads, Map<string, ResourceLine>>();
+/**
+ * What a resource that keeps no stock says of the plan day: its load, or what it takes, and whether it is over its most or runs
+ * into its next job.
+ *
+ * @param holder - Its panel
+ * @param day - The plan day
+ * @param key - The resource
+ * @returns Its line; `undefined` for one that keeps stock, or is none of the panel's
+ */
+export function loadLine({ loads, byKey, unit, kinds }: Pick<HolderBoard, "loads" | "byKey" | "unit" | "kinds">, day: Date, key: string): ResourceLine | undefined {
+    const load = loads?.get(key), resource = byKey.get(key);
+    if (loads === undefined || load === undefined || resource === undefined) return undefined;
+    const said = lines.get(loads) ?? new Map<string, ResourceLine>();
+    lines.set(loads, said);
+    const line = said.get(key) ?? allocationWords().line(day, resource, load, unit, lower(kinds[0]!.value.labels.reserved));
+    said.set(key, line);
+    return line;
+}
+
 /** A panel that holds' bin in a period, and the scale its bins and its ruler are drawn by. */
 export interface HolderScale { readonly scale: Scale<Date, "time"> | undefined; readonly bins: readonly Range[] }
 
@@ -272,12 +314,13 @@ const underDay = (step: TimeStep): boolean => step.type === "minutes" || step.ty
  * @param period - The period
  * @param range - The period holding the plan day
  * @param now - The instant the now line marks
+ * @param around - The days it reaches over in place of the plan day ({@link aroundDay}), for resources that keep no stock
  * @returns The scale, and its bins
  */
-export function holderScale(panel: Panel, period: Period, range: Range, now: Date | undefined): HolderScale {
-    const every = panel.every[period], hour = 3_600_000;
-    const min = period === "day" ? new Date(range.from.getTime() + panel.hours.from * hour) : range.from;
-    const max = period === "day" ? new Date(range.from.getTime() + panel.hours.to * hour) : range.to;
+export function holderScale(panel: Panel, period: Period, range: Range, now: Date | undefined, around?: Range): HolderScale {
+    const every = panel.every[period], hour = 3_600_000, day = period === "day" && around === undefined;
+    const min = day ? new Date(range.from.getTime() + panel.hours.from * hour) : (around ?? range).from;
+    const max = day ? new Date(range.from.getTime() + panel.hours.to * hour) : (around ?? range).to;
     const scale = timeScale({ window: { min, max }, resolution: "day", step: timeStepOf(every, min), now, format: underDay(every) ? "HH:mm" : "ddd DD" });
     return { scale, bins: scale?.buckets.map(({ start, end }) => ({ from: start, to: end })) ?? [] };
 }
@@ -300,6 +343,9 @@ export function panelRange(board: Pick<PanelsBoard, "payload" | "window" | "kind
     const across = board.kinds.find(k => k.across && sameKey(k.lanes, slot));
     if (across !== undefined && table) return `${periodText(board.period, board.day)} · ${counted(across.today.plan.bookings.size, across.value.labels.booking)}`;
     if (holder !== undefined) {
+        const last = holder.bins[holder.bins.length - 1];
+        // Over days around the plan day, its row says which.
+        if (!table && board.period === "day" && last !== undefined && severalDays(holder.bins)) return `${dayText(holder.bins[0]!.from)} – ${dayText(new Date(last.to.getTime() - 1))}`;
         const over = periodText(board.period, board.day);
         return table ? `${over} · ${counted(holder.resources.length, holder.noun)}` : `${over} · ${stepText(panel.every[board.period])}`;
     }
@@ -495,12 +541,14 @@ export function railBoxes(board: BoxBoard, slot: string): { readonly boxes: read
 }
 
 /**
- * The focus chip's words after its resource (§5.4): how many of each kind's bookings are on the resources in focus that day.
+ * The focus chip's words after its resource (§5.4, A13): how many of each kind's bookings are on the resources in focus that
+ * day, what they come to where the resource holds a day's load, and why its row is not shown.
  *
  * @param board - The board
- * @returns `1 booking · 2 runs`, or `nothing on Tue 11`; `undefined` with nothing in focus
+ * @param hidden - Why the narrowing leaves the resource's row out, as far as e3 has said; `undefined` while it is shown
+ * @returns `1 booking · 2 runs`, `3 bookings · 31 m³ · hidden by Filters`, or `nothing on Tue 11`; `undefined` with nothing in focus
  */
-export function focusText(board: Pick<PanelsBoard, "kinds" | "holderOf" | "focus" | "day">): { readonly name: string; readonly meta: string } | undefined {
+export function focusText(board: Pick<PanelsBoard, "kinds" | "holderOf" | "focus" | "day">, hidden?: HiddenWhy): { readonly name: string; readonly meta: string } | undefined {
     const { focus } = board, holder = focus === undefined ? undefined : board.holderOf(focus.slot);
     // A board of one panel, run across, has nothing beside it that the selection joins.
     if (focus === undefined || holder === undefined || holder.kinds.every(({ across }) => across)) return undefined;
@@ -509,7 +557,10 @@ export function focusText(board: Pick<PanelsBoard, "kinds" | "holderOf" | "focus
         const n = [...kind.today.plan.bookings.values()].filter((booking: Booking) => [...booking.allocations.keys()].some(key => focus.keys.has(key))).length;
         return n === 0 ? [] : [counted(n, kind.value.labels.booking)];
     });
-    return { name, meta: parts.length === 0 ? `nothing on ${dayText(board.day)}` : parts.join(" · ") };
+    if (parts.length === 0) parts.push(`nothing on ${dayText(board.day)}`);
+    else if (holder.loads !== undefined) parts.push(quantityText([...focus.keys].reduce((sum, key) => sum + (holder.loads!.get(key)?.fill ?? 0), 0), holder.unit));
+    if (hidden !== undefined) parts.push(hidden === "filters" ? "hidden by Filters" : notOnPageText([]));
+    return { name, meta: parts.join(" · ") };
 }
 
 

@@ -2784,7 +2784,7 @@ Each wire changed under this rule, with the kind it is.
   and an `optimise` take and answer. It is one closed value: `kinds`, a part
   for each booking kind with its own requests, functions and nouns; `holders`,
   the resources allocations are on, with what each was last counted at; and
-  `panels`, empty on a board without them. A booking's roles on the wire
+  `panels`, every board's, worked out where the app gives none. A booking's roles on the wire
   (`ScheduleAllocationBookingType`) hold its `end`, its `lands` and its
   `amounts` — how much is in each bin, for a kind that says so — beside
   `AllocationRoles`, which app functions build and which gains nothing. A kind's

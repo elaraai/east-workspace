@@ -4,7 +4,7 @@
  */
 
 /**
- * The links of a board of panels (#2094), pure: which are drawn — each of the
+ * The links of the board (#2094), pure: which are drawn — each of the
  * plan day's allocations that the selection is on, or is joined to — and where
  * each runs, in the channel between two open neighbours. Links of one resource
  * are one line that splits or joins (`shared/links/trunks.ts`).
@@ -73,8 +73,9 @@ export function panelLinks(board: Pick<PanelsBoard, "kinds" | "selection" | "foc
         const bookings = [...kind.today.plan.bookings].sort(([a, x], [b, y]) => compareDate(x.at, y.at) || compareString(a, b));
         const touched = board.lit ? board.optimised?.get(kind.slot)?.links : undefined;
         for (const [id, booking] of bookings) {
-            const own = selection?.type === "booking" && sameKey(selection.kind, kind.slot) && sameKey(selection.id, id);
-            const joined = own || (sameDay(booking.at, board.day) && board.linked(kind.slot, id) !== undefined), was = kind.held.bookings.get(id);
+            const among = selection?.type === "booking" && sameKey(selection.kind, kind.slot), own = among && sameKey(selection.id, id);
+            // Another booking of the selected one's kind is lit where it is of its request, and has no link of the selection's.
+            const joined = own || (!among && sameDay(booking.at, board.day) && board.linked(kind.slot, id) !== undefined), was = kind.held.bookings.get(id);
             for (const part of allocationsOf(booking)) {
                 const link = next++;
                 const run = touched?.get(id)?.has(part.key) === true;

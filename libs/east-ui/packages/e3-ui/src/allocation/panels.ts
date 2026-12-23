@@ -4,7 +4,7 @@
  */
 
 /**
- * The Allocation's linked panels: a board of two or three resource kinds side
+ * The Allocation's linked panels: a board's two or three resource kinds side
  * by side, each on a time axis of its own, joined by links. A panel books, with
  * the bookings placed in its lanes, or holds, with what is allocated to its
  * resources; of two neighbours, one books and the other holds, and a booking
@@ -32,7 +32,7 @@ import type { ScheduleResourceKind } from "../schedule/resources.js";
 // A panel, as an app declares it and as the payload carries it
 // ============================================================================
 
-/** How much time a board of panels shows at once. */
+/** How much time the board shows at once. */
 export type AllocationPeriod = "day" | "week" | "month";
 
 /** The periods, in the switch's order. */
@@ -49,7 +49,8 @@ export interface AllocationPanel {
     axis?: "vertical" | "horizontal";
     /**
      * Its bin, of any size: one step, or one for each period. By default an hour for a vertical panel, and for a horizontal
-     * one 4 hours in a day and a day in a week or a month. A vertical panel draws the plan day whatever the period, so it
+     * one 4 hours in a day and a day in a week or a month — or a day, for resources that keep no stock, whose panel reaches
+     * around the plan day as the board's `horizon` says. A vertical panel draws the plan day whatever the period, so it
      * takes one step. So does the panel of a kind with an amount in each bin, whose amounts are by these bins: a day by
      * default, or a step a day divides into, such as 12 hours.
      */
@@ -122,6 +123,19 @@ export function allocationSlotsOf(places: readonly AllocationPlace[]): readonly 
 }
 
 /**
+ * The panels of a board that gives none: a panel for each slot the events book into or have allocations on, a kind's lanes
+ * and then the resources its allocations are on, kind by kind.
+ *
+ * @param places - The booking kinds' places
+ * @param every - The bin of every panel a kind books into, if given
+ * @returns The panels, as an app would give them
+ * @internal
+ */
+export function allocationPanelsFor(places: readonly AllocationPlace[], every: SubtypeExprOrValue<TimeStepType> | undefined): readonly AllocationPanel[] {
+    return allocationSlotsOf(places).map((of) => every !== undefined && places.some((place) => place.lanes === of) ? { of, every } : { of });
+}
+
+/**
  * Why a board's arrangement of panels is not drawn yet, in one place until it is.
  *
  * @param panels - The panels, each with its axis
@@ -171,10 +185,10 @@ function amountBinOf(panel: AllocationPanel): Readonly<Record<AllocationPeriod, 
     return { day: step, week: step, month: step };
 }
 
-/** A panel's bin in each period, resolved. */
-function binsOf(panel: AllocationPanel, axis: "vertical" | "horizontal"): Readonly<Record<AllocationPeriod, SubtypeExprOrValue<TimeStepType>>> {
+/** A panel's bin in each period, resolved: a panel of resources that keep no stock draws whole days around the plan day by default. */
+function binsOf(panel: AllocationPanel, axis: "vertical" | "horizontal", stocked: boolean): Readonly<Record<AllocationPeriod, SubtypeExprOrValue<TimeStepType>>> {
     const hour = variant("hours", 1.0), day = variant("days", 1.0);
-    const byDefault = axis === "vertical" ? { day: hour, week: hour, month: hour } : { day: variant("hours", 4.0), week: day, month: day };
+    const byDefault = axis === "vertical" ? { day: hour, week: hour, month: hour } : { day: stocked ? variant("hours", 4.0) : day, week: day, month: day };
     const given = panel.every;
     if (given === undefined) return byDefault;
     if (given instanceof Expr || isVariant(given)) {
@@ -237,7 +251,7 @@ export function allocationPanelsOf(panels: readonly AllocationPanel[], places: r
         if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to > 24 || from >= to) {
             throw new Error(`Allocation: \`panels\`' "${panel.of}" draws its \`hours\` from ${from} to ${to} — hours are within a day, 0 to 24, from before to`);
         }
-        return { slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), every: amounts(panel.of) ? amountBinOf(panel) : binsOf(panel, axis), hours: { from, to } };
+        return { slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), every: amounts(panel.of) ? amountBinOf(panel) : binsOf(panel, axis, kind.accessors.stock !== undefined), hours: { from, to } };
     });
 }
 

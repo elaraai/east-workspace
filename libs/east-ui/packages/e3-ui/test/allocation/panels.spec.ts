@@ -364,22 +364,25 @@ describe("the same component, other boards", () => {
         assert.ok(sameBytes(write(bytes, read(bytes)), bytes));
     });
 
-    test("a board with no `panels` is one kind and one holder, and no panel", () => {
-        const payload = kilns({ every: variant("minutes", 30) });
+    test("with no `panels` its lanes and its resources are a panel each: the lanes' bins `every`'s, the kilns' whole days, as many around the plan day as `horizon` says", () => {
+        const payload = kilns({ every: variant("minutes", 30), horizon: { before: variant("days", 1) }, view: { open: ["kilns"] }, labels: { kinds: { booking: { lane: "Bay" } } } });
         assert.deepEqual(shape(payload), {
-            kinds: [["booking", "bays", "kilns", "requests"]], flows: [["in", false, false]], holders: [["kilns", 33, "none"]], panels: [], period: "day", open: [],
+            kinds: [["booking", "bays", "kilns", "requests"]], flows: [["in", false, false]], holders: [["kilns", 33, "none"]],
+            panels: [["bays", "vertical"], ["kilns", "horizontal"]], period: "day", open: ["kilns"],
         });
+        assert.deepEqual(payload.panels.map((panel) => panel.every), [same(variant("minutes", 30)), same(variant("days", 1))]);
         assert.ok(sameStep(payload.kinds[0]!.every, variant("minutes", 30)));
-        assert.ok(sameStep(payload.settings.horizon.before, variant("days", 3)) && sameStep(payload.settings.horizon.after, variant("days", 10)));
+        assert.ok(sameStep(payload.settings.horizon.before, variant("days", 1)) && sameStep(payload.settings.horizon.after, variant("days", 10)));
+        assert.equal(payload.kinds[0]!.labels.lane.one, "Bay");
+        assert.ok(sameStep(kilns({}).kinds[0]!.every, variant("hours", 1)));
     });
 
-    test("what only a board of panels reads is refused without them", () => {
-        const only = (what: string) => ({ message: `Allocation: ${what} is read by a board of \`panels\` — give them, one for each slot the events book into or have allocations on: panels={[{ of: "bays" }, { of: "kilns" }]}` });
-        assert.throws(() => kilns({ view: { period: "week" } }), only("`view.period`"));
-        assert.throws(() => kilns({ view: { open: ["bays"] } }), only("`view.open`"));
-        assert.throws(() => kilns({ viewPeriods: ["day"] }), only("`viewPeriods`"));
-        assert.throws(() => kilns({ labels: { stock: { name: "Held" } } }), only("`labels.stock`"));
-        assert.throws(() => kilns({ labels: { kinds: { booking: { lane: "Bay" } } } }), only("`labels.kinds`"));
+    test("no panel of it draws a period: it offers a day alone, and is told so where it is asked for another", () => {
+        assert.deepEqual(kilns({}).settings.viewPeriods, [variant("day", null)]);
+        const neither = (prop: string) => ({ message: `Allocation: \`${prop}\` is how much time the panels of resources that keep stock, or of a kind with \`amounts\`, show, and this board has neither — ` +
+            "leave it out, or give resources.kilns a `stock`" });
+        assert.throws(() => kilns({ view: { period: "week" } }), neither("view.period"));
+        assert.throws(() => kilns({ viewPeriods: ["day", "week"] }), neither("viewPeriods"));
     });
 });
 
@@ -418,10 +421,10 @@ describe("a board of panels, refused as it is built, in its words", () => {
         } }), needs("events.deliveries and events.runs both have allocations on it"));
     });
 
-    test("`every` or `horizon` beside `panels`", () => {
-        for (const prop of ["every", "horizon"]) {
-            refused(() => ({ [prop]: variant("hours", 1) }), `Allocation: \`${prop}\` moves to \`panels\` — each panel has its own \`every\`, and the period is the board's \`view.period\``);
-        }
+    test("`every` beside `panels`, and a `horizon` where every resource keeps stock", () => {
+        refused(() => ({ every: variant("hours", 1) }), "Allocation: `every` moves to `panels` — each panel has its own `every`");
+        refused(() => ({ horizon: { before: variant("days", 1) } }),
+            "Allocation: `horizon` is how far around the plan day the resources that keep no stock reach, and this board has none — its panels show the period, `view.period`");
     });
 
     test("`view.open` naming no panel, and `view.period` left out of `viewPeriods`", () => {
@@ -673,7 +676,12 @@ describe("the delivery windows: one panel across, an amount in each bin of a boo
         refusedWindows(() => ({ panels: [{ of: "warehouses", hours: { from: 6, to: 18 } }] }),
             "Allocation: `panels`' \"warehouses\" draws an amount in each bin, and its bins are days or parts of one, whole — leave `hours` out");
         assert.throws(() => windowsBoard(() => ({ fit: Func.bind(wh.warehouseShelfFit) })), /judges what a booking is allocated to, and events\.windows holds an amount in each bin of its own lane/);
-        assert.throws(() => windowsBoard(() => ({ panels: undefined })), /"Window": the Allocation's bookings are an instant kind/);
+    });
+
+    test("with no `panels` it is the same one panel, its bins a day, or as `every` says", () => {
+        const [byDay, byHalf] = [payloadOf(() => ({ panels: undefined })), payloadOf(() => ({ panels: undefined, every: variant("hours", 12) }))];
+        assert.deepEqual([byDay, byHalf].map(({ panels }) => panels.map(({ slot, axis, every }) => [slot, axis.type, every])),
+            [variant("days", 1), variant("hours", 12)].map((step) => [["warehouses", "horizontal", same(step as never)]]));
     });
 });
 

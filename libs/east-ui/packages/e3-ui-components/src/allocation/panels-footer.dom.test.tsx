@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * The footer of a board of panels (#2093), over a small board made by hand
+ * The footer of the board (#2093), over a small board made by hand
  * (`panels-chrome.test-utils.tsx`): each layout's legend in the board's words, what is
  * left out where the board cannot show it, and the loading line.
  */

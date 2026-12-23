@@ -12,11 +12,11 @@
  */
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
-import { open, size, token } from "./allocation-page";
+import { libraryCard, open, size, token } from "./allocation-page";
 import { settled } from "./settle";
 
-const pane = (frame: Locator, tab: "requests" | "resources") => frame.locator(`[data-allocation-library="${tab}"]`);
-const item = (frame: Locator, tab: "requests" | "resources", key: string) => pane(frame, tab).locator(`[data-library-item="${key}"]`);
+/** A tab's pane, by its slot: the yard's requests, or its kilns. */
+const pane = (frame: Locator, tab: "requests" | "kilns") => frame.locator(`[data-allocation-library="${tab}"]`);
 /** Picks a Library card up with the mouse, past the 4px a drag waits for, and waits for the board to draw the drag. */
 async function pickUp(page: Page, el: Locator, timeline: Locator, kind: string) {
     // Into its list's view, the pointer on it by the locator's actionability: no foot or neighbour over it.
@@ -44,7 +44,7 @@ for (const theme of ["light", "dark"] as const) {
         expect(await start.locator("[data-dock-tabs]").evaluate(el => Math.round(el.parentElement!.getBoundingClientRect().height))).toBe(44);
         const requests = pane(frame, "requests");
         // A card: its code and its figure on one line, its meta and its ready line under them; overdue in warn-text 600.
-        const late = item(frame, "requests", "request:LD-2231");
+        const late = libraryCard(frame, "request", "booking", "LD-2231");
         const anatomy = await late.evaluate(el => {
             const label = el.querySelector("[data-library-figure]")!.previousElementSibling!, figure = el.querySelector("[data-library-figure]")!, note = el.querySelector("[data-library-note]")!;
             const l = label.getBoundingClientRect(), f = figure.getBoundingClientRect(), c = el.getBoundingClientRect(), n = note.getBoundingClientRect();
@@ -58,7 +58,7 @@ for (const theme of ["light", "dark"] as const) {
         expect(await overdue.evaluate(el => [getComputedStyle(el.firstElementChild!).color, getComputedStyle(el.querySelector("[data-library-group-mark]")!).color]))
             .toEqual([await token(page, "fg-warning"), await token(page, "status-warn")]);
         // An Allocated card is sunken, on the paper below, with no grip.
-        const allocated = item(frame, "requests", "request:LD-2201");
+        const allocated = libraryCard(frame, "request", "booking", "LD-2201");
         expect(await allocated.evaluate(el => [getComputedStyle(el).backgroundColor, el.querySelector("[data-drag-grip]") === null])).toEqual([await token(page, "bg-canvas"), true]);
         // No card leaves the pane; nothing in it scrolls sideways; the hint sits under the cards.
         const faults = await requests.evaluate(root => {
@@ -85,15 +85,15 @@ for (const theme of ["light", "dark"] as const) {
         await booking.scrollIntoViewIfNeeded();
         await booking.click(); await settled(page);
         await page.keyboard.press("Delete"); await settled(page);
-        const removed = item(frame, "requests", "removed:3113");
+        const removed = libraryCard(frame, "removed", "booking", "3113");
         await expect(removed).toBeVisible();
         expect(await removed.evaluate(el => [getComputedStyle(el).borderTopStyle, getComputedStyle(el).borderTopColor])).toEqual(["dashed", await token(page, "border-strong")]);
         // A pick is the shared Library's placed state: the brand's border and tint.
-        const picked = item(frame, "requests", "request:LD-2235");
+        const picked = libraryCard(frame, "request", "booking", "LD-2235");
         await picked.click(); await settled(page);
         expect(await picked.evaluate(el => [getComputedStyle(el).borderTopColor, getComputedStyle(el).backgroundColor])).toEqual([await token(page, "brand-solid"), await token(page, "brand-tint")]);
         const action = pane(frame, "requests").locator("[data-allocation-library-action]");
-        await expect(action).toHaveText("Click a free lane hour or a ranked resource to book LD-2235 there, or select a free slot first.");
+        await expect(action).toHaveText("Click a free lane hour, or a ranked resource, to book LD-2235 · 8 m³ there.");
         expect(await pane(frame, "requests").evaluate(root => {
             const hint = root.querySelector("[data-allocation-library-hint]")!.getBoundingClientRect(), box = root.querySelector("[data-allocation-library-action]")!.getBoundingClientRect(), p = root.getBoundingClientRect();
             return [box.top >= hint.bottom - 0.5, box.right <= p.right + 0.5, box.bottom <= p.bottom + 0.5];
@@ -145,7 +145,7 @@ for (const theme of ["light", "dark"] as const) {
         const timeline = frame.locator("[data-allocation-timeline]");
         await timeline.evaluate(el => el.scrollIntoView({ block: "center" })); await settled(page);
         const cell = timeline.locator(`[data-allocation-cell="B-1|${Date.UTC(2027, 4, 11, 0, 15)}"]`);
-        await pickUp(page, item(frame, "requests", "request:LD-2236"), timeline, "request");
+        await pickUp(page, libraryCard(frame, "request", "booking", "LD-2236"), timeline, "request");
         const target = (await cell.boundingBox())!;
         await page.mouse.move(target.x + target.width / 2 - 4, target.y + target.height / 2, { steps: 4 });
         await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2);

@@ -4,7 +4,7 @@
  */
 
 /**
- * The allocations of a board of panels, in the Inspector (#2095): a booking's,
+ * The allocations of the board, in the Inspector (#2095): a booking's,
  * a card each, with what is unallocated of it; and a resource's, those that
  * land on it and those drawn from it. A card changes its allocation in place:
  * its resource and its landing through the shared Chooser, its amount in a
@@ -202,7 +202,7 @@ function AllocationRow({ board, kind, holder, id, booking, resource, styles, edi
         setRefusal(why);
         return why === undefined && kind.commands.setAllocation(id, resource, amount);
     };
-    return <Box css={styles.allocation} data-draft={allocationDrafted(kind.held, id, booking, resource) ? "" : undefined} data-allocation-card={resource} data-allocation-of={id}>
+    return <Box css={styles.allocation} data-draft={allocationDrafted(kind.held, id, booking, resource) ? "" : undefined} data-allocation-part={resource} data-allocation-of={id}>
         <Box css={styles.allocationMain}>
             {lead}
             {editable ? <Amount board={board} styles={styles} value={quantity} most={mostOf(booking, resource)} unit={unit} label={`${code} on ${name}${unit === "" ? "" : `, ${unit}`}`} refused={refusal !== undefined}

@@ -12,11 +12,11 @@
  * and what it books from (`Allocation.requests`), and publishes the app's days,
  * or its weeks (`Schedule.periods`, #1550). It stores nothing in a shape of its own.
  *
- * Given `panels`, the board is two or three resource kinds side by side, joined
- * by links (`panels.ts`), and takes several booking kinds, each with its own
- * requests, fit, check and columns by its slot; resources that give their
- * `stock` show it over time (`stock.ts`). Without `panels` it is one booking
- * kind over its lanes and its resources.
+ * The board is its resource kinds side by side, a panel each, joined by links
+ * (`panels.ts`): one booking kind's lanes and its resources, or several kinds',
+ * each with its own requests, fit, check and columns by its slot. `panels` says
+ * how each is drawn, and is worked out from the booking kinds where it is left
+ * out. Resources that give their `stock` show it over time (`stock.ts`).
  *
  * The tag validates, builds the lanes, the resources and the requests from
  * their accessors, and assembles the closed payload; it composes no East UI
@@ -61,7 +61,7 @@ import {
     allocationAnswer, allocationCandidates, allocationCheck, allocationFit, allocationLoads, allocationLookahead, allocationSlots,
 } from "./functions.js";
 import {
-    ALLOCATION_PERIODS, AllocationPanelType, allocationOpenOf, allocationPanelsOf, allocationSlotsOf, allocationStockCheck,
+    ALLOCATION_PERIODS, AllocationPanelType, allocationOpenOf, allocationPanelsFor, allocationPanelsOf, allocationSlotsOf, allocationStockCheck,
     type AllocationPanel, type AllocationPeriod, type AllocationPlace,
 } from "./panels.js";
 import { allocationCourse, allocationFigures, allocationOpening, allocationStockAnswer, allocationStockReadings, allocationStockRule } from "./stock.js";
@@ -193,10 +193,10 @@ export type AllocationTableOptionsType = typeof AllocationTableOptionsType;
  * @property layout - The first layout
  * @property views - The layouts the board offers; empty, every one
  * @property date - The first day; today when `none`
- * @property horizon - The Timeline's resource axis around the day, on a board with no panels
- * @property period - The first period, on a board of panels
- * @property viewPeriods - The periods a board of panels offers; empty, every one
- * @property open - The panels first open, left to right; none on a board with no panels
+ * @property horizon - How far around the plan day a panel of resources that keep no stock reaches
+ * @property period - The first period
+ * @property viewPeriods - The periods the board offers; empty, every one. A day alone where no panel draws a period: none keeps stock, or has an amount in each bin
+ * @property open - The panels first open, left to right
  * @property title - The summary's heading
  * @property readOnly - No edits; a published day is always read-only
  * @property autosave - Whether the board's Autosave begins on
@@ -271,9 +271,9 @@ export type AllocationHolderType = typeof AllocationHolderType;
  * The closed renderer payload (`Builder Interfaces Spec.md` §6). BuilderFrame
  * is internal to the renderer.
  *
- * @property kinds - The booking kinds, in the order given: one on a board with no panels
+ * @property kinds - The booking kinds, in the order given
  * @property holders - The resources allocations are on, by their `resources` slot: each slot some kind's allocations are on
- * @property panels - The panels, left to right; empty for a board with none, which draws its one kind's lanes beside its resources
+ * @property panels - The panels, left to right: a kind's lanes, then the resources its allocations are on, kind by kind, unless the app says
  * @property periods - The app's days: their status, and Publish; `none`, no status chip and no Publish
  * @property optimise - The app's optimiser, by its `e3.function`'s name: what the Elara eye calls over the day in view, its result one edit of the session; `none`, no eye (#1409)
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
@@ -372,10 +372,10 @@ export interface AllocationColumn<R extends EastType> {
  */
 export interface AllocationProps<R extends EastType = EastType, P extends EastType = never> {
     /**
-     * Exactly one event kind, the bookings, an instant kind: `{ booking: Schedule.events(Record.bind(bookings), { at, resource, request,
-     * quantity, allocations, hold, kind? }) }`. Its record may be keyed by any type: a String key the board makes up, an Integer
-     * one it counts on, and any other the kind's `rowKey` or `newKey` makes. On a board of `panels` a booking may have a
-     * `start` and an `end` in place of `at`, and several kinds each go under a slot ({@link AllocationKindsProps}). A kind may
+     * The bookings, one event kind: `{ booking: Schedule.events(Record.bind(bookings), { at, resource, request, quantity,
+     * allocations, hold, kind? }) }`. Its record may be keyed by any type: a String key the board makes up, an Integer
+     * one it counts on, and any other the kind's `rowKey` or `newKey` makes. A booking may have a `start` and an `end` in
+     * place of `at`, over whole bins of its lane; several kinds each go under a slot ({@link AllocationKindsProps}). A kind may
      * hold how much of a booking is in each bin it covers, `amounts: { field }` in place of `allocations`: delivery windows on
      * warehouses, an amount a day. Its bookings are then on the one resource their lane is, drawn in one panel across.
      */
@@ -383,16 +383,17 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
     /**
      * The lanes' kind, under the slot the booking kind's `resource.of` names, and the resources' kind, under the slot its `allocations.of`
      * names — `{ bays: Schedule.resources(rows, { name, icon, label, offset? }), kilns: Schedule.resources(rows, { name, icon,
-     * label, min, max, … }) }` — each read whole and keyed by String. Fits, checks and totals read every one. On a board of
-     * `panels`, resources that keep stock give what each was last counted at, `stock: row => ({ at, quantity })`.
+     * label, min, max, … }) }` — each read whole and keyed by String. Fits, checks and totals read every one. Resources that
+     * keep stock give what each was last counted at, `stock: row => ({ at, quantity })`, and show it over time; those that keep
+     * none hold what is on them that day, for as long as its request's `hold` says.
      */
     resources: Readonly<Record<string, ScheduleResourceKind<EastType, EastType>>>;
     /**
      * The board's panels, left to right: each of its `resources` slots, once — `[{ of: "bays", every: variant("minutes", 30),
      * hours: { from: 6, to: 15 } }, { of: "shelves", every: { day: variant("hours", 4) } }]`. A panel whose slot a kind books
      * into runs down, a lane a resource; one whose slot its allocations are on runs across, a row a resource; and a kind's
-     * two stand beside each other, joined by its links. With them the board has a period (`view.period`), takes several
-     * booking kinds, and draws resources' `stock`. Omitted, the lanes and the resources as `every` and `horizon` say.
+     * two stand beside each other, joined by its links. Omitted, a panel for each slot: a kind's lanes, then the resources its
+     * allocations are on, kind by kind, each with its own defaults, and the lanes' bins `every`'s.
      */
     panels?: readonly AllocationPanel[];
     /**
@@ -456,7 +457,7 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
         | SubtypeExprOrValue<FunctionType<[T.AllocationStockCheckContextType<R>], ArrayType<T.AllocationIssueType>>>;
     /** The app's booking fields as Table columns (after Quantity) and inspector rows, over the booking's row. */
     columns?: readonly AllocationColumn<R>[];
-    /** The slot spacing for every lane; an hour by default. A board of `panels` takes each panel's own `every` in its place. */
+    /** The bin of every panel a kind books into, where `panels` is left out; an hour by default. `panels` gives each panel's own. */
     every?: SubtypeExprOrValue<TimeStepType>;
     /**
      * The narrowing: one `Slice.bindRecords`, a source per record it narrows — the booking kind's slot (its interval index from `at`
@@ -480,12 +481,12 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
     /** Shows the inspector pane: the booking kind's own `inspector`, or its form over `fields`, draws in it. */
     inspector?: boolean;
     /**
-     * The first view, then persisted under `id`. Today's date by default. On a board of `panels`, `period` is how much time
-     * its horizontal panels show, a day by default, and `open` the panels first open, every one by default: those that do not
-     * fit fold.
+     * The first view, then persisted under `id`. Today's date by default. `period` is how much time the panels of resources
+     * that keep `stock`, and of a kind with `amounts`, show, a day by default; a board with neither has none. `open` is the
+     * panels first open, every one by default: those that do not fit fold.
      */
     view?: { layout?: "timeline" | "table"; date?: SubtypeExprOrValue<DateTimeType>; period?: AllocationPeriod; open?: readonly string[] };
-    /** The periods a board of `panels` offers, as `views` lists the layouts: `["day", "week"]`. Every one by default. */
+    /** The periods the board offers, as `views` lists the layouts: `["day", "week"]`. Every one by default, where it has a `view.period`. */
     viewPeriods?: ViewsProp<typeof T.AllocationPeriodType, AllocationPeriod>;
     /**
      * The layouts this instance offers: literal tags (`["table"]`), `Allocation.Types.Layout` values, or an expression of an array of
@@ -493,7 +494,7 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * form of the toolbar; a layout left out is never drawn, so a viewer's kept view of it opens on the first offered.
      */
     views?: ViewsProp<typeof T.AllocationLayoutType, "timeline" | "table">;
-    /** The Timeline's resource axis around the day; 3 days before and 10 after by default. A board of `panels` has a `view.period` in its place. */
+    /** How far around the plan day the panels of resources that keep no `stock` reach, so a hold shows whole; 3 days before and 10 after by default. */
     horizon?: { before?: SubtypeExprOrValue<TimeStepType>; after?: SubtypeExprOrValue<TimeStepType> };
     /** The summary's heading; `Allocation` by default. */
     title?: string;
@@ -555,8 +556,7 @@ export type AllocationKinds = Readonly<Record<string, ScheduleEventKind<EastType
 export type AllocationRowOf<K> = K extends ScheduleEventKind<EastType, infer R extends EastType> ? R : never;
 
 /**
- * The props of a board of several booking kinds, each under its slot: a board of `panels`, its fits, its checks and its
- * columns each kind's own.
+ * The props of a board of several booking kinds, each under its slot, its fits, its checks and its columns each kind's own.
  *
  * @typeParam E - The booking kinds, by slot
  */
@@ -823,12 +823,11 @@ interface Own { readonly name: string; readonly value: unknown }
  * @param prop - The prop
  * @param given - What the app gave
  * @param slots - The kinds' `events` slots
- * @param bySlot - Whether the board takes it by slot: a board of `panels`
  * @returns Each kind's own, by its slot; its value `undefined` where it is given none
  * @throws {Error} When it is bare on a board of several kinds, or names a slot that is none of them
  */
-function eachKinds(prop: "fit" | "check" | "columns", given: unknown, slots: readonly string[], bySlot: boolean): (slot: string) => Own {
-    if (!bySlot || given === undefined || given === null || typeof given !== "object" || given instanceof Expr || Array.isArray(given)) {
+function eachKinds(prop: "fit" | "check" | "columns", given: unknown, slots: readonly string[]): (slot: string) => Own {
+    if (given === undefined || given === null || typeof given !== "object" || given instanceof Expr || Array.isArray(given)) {
         if (slots.length > 1 && given !== undefined) {
             throw new Error(`Allocation: \`${prop}\` is each kind's own on a board of ${slots.length} — ${prop}={{ ${slots.map((slot) => `${slot}: …`).join(", ")} }}`);
         }
@@ -840,43 +839,21 @@ function eachKinds(prop: "fit" | "check" | "columns", given: unknown, slots: rea
 }
 
 /**
- * What a board with no `panels` is given that only one with them reads.
- *
- * @param board - The props
- * @param places - The booking kinds' places
- * @returns It, in words; `undefined` for none
- */
-function panelsOnly(board: Board, places: readonly AllocationPlace[]): string | undefined {
-    if (board.view?.period !== undefined) return "`view.period`";
-    if (board.view?.open !== undefined) return "`view.open`";
-    if (board.viewPeriods !== undefined) return "`viewPeriods`";
-    if (board.labels?.stock !== undefined) return "`labels.stock`";
-    if (board.labels?.kinds !== undefined) return "`labels.kinds`";
-    for (const { slot, kind, allocations } of places) {
-        if (kind.amounts) return `events.${slot}'s \`amounts\``;
-        if (kind.landing) return `events.${slot}'s \`allocations.lands\``;
-        if (kind.flow === "out") return `events.${slot}'s \`allocations.flow\``;
-        if (board.resources[allocations]?.accessors.stock !== undefined) return `resources.${allocations}'s \`stock\``;
-    }
-    return undefined;
-}
-
-/**
  * The board's requests, by slot: a declaration with none goes under `requests`.
  *
  * @param given - The `requests` prop
- * @param board - Whether the board takes them by slot, a board of `panels`, and its booking kinds
+ * @param kinds - How many booking kinds the board has
  * @returns The declarations by slot, and whether they were given with none
  * @throws {Error} When one is no `Allocation.requests`, or a board of several kinds is given one with no slot
  */
-function requestsBySlot(given: unknown, board: { readonly panels: boolean; readonly kinds: number }): { readonly bare: boolean; readonly slots: Readonly<Record<string, AllocationRequests>> } {
+function requestsBySlot(given: unknown, kinds: number): { readonly bare: boolean; readonly slots: Readonly<Record<string, AllocationRequests>> } {
     if (isAllocationRequests(given)) {
-        if (board.kinds > 1) {
-            throw new Error(`Allocation: \`requests\` is by slot on a board of ${board.kinds} kinds, each under the slot its kind's \`request.of\` names — requests={{ <requests>: ${REQUESTS}, … }}`);
+        if (kinds > 1) {
+            throw new Error(`Allocation: \`requests\` is by slot on a board of ${kinds} kinds, each under the slot its kind's \`request.of\` names — requests={{ <requests>: ${REQUESTS}, … }}`);
         }
         return { bare: true, slots: { requests: given } };
     }
-    if (!board.panels || given === undefined || given === null || typeof given !== "object" || given instanceof Expr) {
+    if (given === undefined || given === null || typeof given !== "object" || given instanceof Expr) {
         throw new Error(`Allocation: \`requests\` is ${REQUESTS} over the app's rows — every request the day may book` +
             (given instanceof Expr ? " — Allocation.Types.Request values are gone" : ""));
     }
@@ -902,13 +879,13 @@ function requestsSlotOf(place: AllocationPlace, requests: ReturnType<typeof requ
     if (of !== undefined && slots.includes(of)) return of;
     if (requests.bare) {
         throw new Error(`Allocation: events.${place.slot} books from the \`requests\` slot "${of}", and \`requests\` is one declaration with no slot — ` +
-            "leave `request.of` out, or, on a board of `panels`, give it by slot");
+            "leave `request.of` out, or give it by slot");
     }
     throw new Error(`Allocation: events.${place.slot} books from a \`requests\` slot — request: { field, of }, of one of ${quoted(slots)}, and it names ${of === undefined ? "none" : `"${of}"`}`);
 }
 
 /**
- * Refuses two of a board of panels' slots of one name: the slice names a source after each, and the rail reads and narrows
+ * Refuses two of a board's slots of one name: the slice names a source after each, and the rail reads and narrows
  * by it.
  *
  * @param slots - Each slot, with the prop it is under
@@ -1008,8 +985,7 @@ export function createAllocationPayload<E extends AllocationKinds>(props: Alloca
  * @param props - The board's props
  * @returns The closed payload
  * @throws {Error} Naming the change to make (B4): a removed prop — `arrivals`, `days`, `window`, `lanes`, `publish`, `quantity`,
- *   `resources` as values, `inspector={{ bin }}`, `labels.event`, `labels.arrival` or `labels.bin`; `events` holding other than one kind, on a board
- *   with no `panels`; a booking kind with
+ *   `resources` as values, `inspector={{ bin }}`, `labels.event`, `labels.arrival` or `labels.bin`; `events` holding no kind; a booking kind with
  *   no lane (`resource`) or no `allocations`, or whose slot, lanes' slot or resources' slot names a source of the slice twice;
  *   `resources` holding other than the lanes' kind and the resources' kind, one read a window at a time, resources keyed
  *   by anything but String, or a resources kind with no `min` or `max`; `requests` that is not `Allocation.requests`, or gives no `hold` beside resources that
@@ -1021,11 +997,11 @@ export function createAllocationPayload<E extends AllocationKinds>(props: Alloca
  *   bands not starting at 0 and rising within the day; a bookings', lanes' or resources' slot named `reference`, and a `check` that
  *   does not go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the
  *   slice holds none of, one over the bookings alone beside one, or one over another reference row type; and as `Schedule`'s checks, the booking kind's build
- *   (`buildAllocation`) and the slice's (`recordSources`) do. Of a board's `panels`: `every` or `horizon` beside them; panels that are not the
+ *   (`buildAllocation`) and the slice's (`recordSources`) do. Of a board's `panels`: `every` beside them; panels that are not the
  *   board's slots, once each, or whose kind's two are not neighbours; an arrangement that is not drawn yet; resources that need `stock` and give
- *   none; a `view.open` naming no panel, and a `viewPeriods` that leaves out `view.period`; what is each kind's own given bare to several;
- *   a `request.of`, a `labels.kinds` or a library tab naming no slot there is; two slots of one name; a `reference` source beside stock; and,
- *   with no `panels`, a prop only they read
+ *   none; a `view.open` naming no panel, a `viewPeriods` that leaves out `view.period`, and either on a board no panel of which draws a
+ *   period; a `horizon` where every resource keeps stock; what is each kind's own given bare to several;
+ *   a `request.of`, a `labels.kinds` or a library tab naming no slot there is; two slots of one name; and a `reference` source beside stock
  * @internal
  */
 export function createAllocationPayload<R extends EastType, P extends EastType = never>(props: AllocationProps<R, P>): ExprType<typeof AllocationPayloadType>;
@@ -1045,11 +1021,8 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
     for (const [prop, refusal] of REMOVED) {
         if (given[prop] !== undefined) throw new Error(`Allocation: ${refusal}`);
     }
-    const paneled = board.panels !== undefined;
-    for (const prop of ["every", "horizon"] as const) {
-        if (paneled && board[prop] !== undefined) {
-            throw new Error(`Allocation: \`${prop}\` moves to \`panels\` — each panel has its own \`every\`, and the period is the board's \`view.period\``);
-        }
+    if (board.panels !== undefined && board.every !== undefined) {
+        throw new Error("Allocation: `every` moves to `panels` — each panel has its own `every`");
     }
     // The app's own items in the toolbar (east-workspace#1844): the option every builder takes, carried as given.
     const appItems = toolbarItemsOf("Allocation", board.toolbarItems);
@@ -1063,20 +1036,15 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
     }
     const labels = allocationLabels(board.labels);
     const views = viewsProp("Allocation", T.AllocationLayoutType, board.views, board.view?.layout);
-    const viewPeriods = viewsProp("Allocation", T.AllocationPeriodType, board.viewPeriods, board.view?.period, "viewPeriods");
     const bands = allocationBands(board.table?.bands);
 
-    // The bookings: one event kind, or, on a board of panels, several.
+    // The bookings: one event kind, or several.
     const events = given["events"];
     if (events instanceof Expr || (events !== undefined && (typeof events !== "object" || events === null))) {
         throw new Error(`Allocation: \`events\` holds the bookings, one Schedule.events kind — ${BOOKINGS}; what the board books from is requests={${REQUESTS}}`);
     }
     const entries = Object.entries(board.events ?? {});
     if (entries.length === 0) throw new Error(`Allocation: \`events\` holds the bookings — ${BOOKINGS}`);
-    if (entries.length > 1 && !paneled) {
-        throw new Error(`Allocation: \`events\` holds one kind, the bookings — and it holds ${entries.length} (${entries.map(([slot]) => slot).join(", ")}): ` +
-            "a board of several kinds gives its `panels`");
-    }
     const resources = board.resources ?? {};
     scheduleCheck(resources, board.events as AllocationKinds, "Allocation");
     // Each kind's lanes' slot, its `resource.of`; and its resources', its `allocations.of`.
@@ -1102,24 +1070,6 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
     const slots = entries.map(([slot]) => slot);
     const placed = allocationSlotsOf(places);
     const holders = [...new Set(places.map((place) => place.allocations))];
-    if (!paneled) {
-        // The slice names a source after each: the bookings, the lanes, the resources and the requests.
-        const { slot, kind, lanes, allocations } = places[0]!;
-        if (slot === "requests" || lanes === "requests" || allocations === "requests" || slot === lanes || slot === allocations) {
-            throw new Error(`Allocation: the slice names a source after the bookings' slot ("${slot}"), the lanes' ("${lanes}"), the resources' ("${allocations}") ` +
-                "and the requests (`requests`) — give the bookings a slot of their own, and none of them `requests`");
-        }
-        if (slot === SCHEDULE_REFERENCE || lanes === SCHEDULE_REFERENCE || allocations === SCHEDULE_REFERENCE) {
-            throw new Error(`Allocation: the slice's \`reference\` source is the record the check reads beside the bookings — name the bookings' slot ("${slot}"), ` +
-                `the lanes' ("${lanes}") and the resources' ("${allocations}") otherwise`);
-        }
-        if (!kind.instant) throw new Error(`Schedule.events: "${kind.name}": the Allocation's bookings are an instant kind: give \`at\` in place of \`start\` and \`end\``);
-        const only = panelsOnly(board, places);
-        if (only !== undefined) {
-            throw new Error(`Allocation: ${only} is read by a board of \`panels\` — give them, one for each slot the events book into or have allocations on: ` +
-                `panels={[${placed.map((name) => `{ of: "${name}" }`).join(", ")}]}`);
-        }
-    }
     for (const name of Object.keys(resources)) {
         if (placed.includes(name)) continue;
         throw new Error(places.length === 1
@@ -1136,7 +1086,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
             throw new Error(`Allocation: events.${slot}'s allocations hold String keys of resources.${allocations}, which is keyed by ${printType(kind.keyType)} — key the resources by String`);
         }
     }
-    const panels = board.panels === undefined ? [] : allocationPanelsOf(board.panels, places, resources);
+    const panels = allocationPanelsOf(board.panels ?? allocationPanelsFor(places, board.every), places, resources);
     // Every slot's kind is there and keyed by String: the lanes' as `scheduleCheck` holds them, the resources' as just checked.
     for (const { lanes, allocations } of places) {
         for (const [name, reads] of [
@@ -1156,12 +1106,23 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
         }
         allocationStockCheck(name, kind, places);
     }
-    // What the board books from.
-    const requests = requestsBySlot(given["requests"], { panels: paneled, kinds: places.length });
-    const sources = Object.keys(requests.slots);
-    if (paneled) {
-        oneNameEach([...slots.map((slot) => ["events", slot] as const), ...placed.map((slot) => ["resources", slot] as const), ...sources.map((slot) => ["requests", slot] as const)]);
+    // A panel draws a period where its resources keep stock, or its kind has an amount in each bin; one of a day's loads reaches
+    // around the plan day, as far as its holds do. A board with none of the first has the plan day alone.
+    const periodic = holders.some((name) => resources[name]!.accessors.stock !== undefined || places.some((place) => place.allocations === name && place.kind.amounts));
+    for (const [prop, asked] of [["view.period", board.view?.period], ["viewPeriods", board.viewPeriods]] as const) {
+        if (asked !== undefined && !periodic) {
+            throw new Error(`Allocation: \`${prop}\` is how much time the panels of resources that keep stock, or of a kind with \`amounts\`, show, and this board has neither — ` +
+                `leave it out, or give ${holders.map((name) => `resources.${name}`).join(" and ")} a \`stock\``);
+        }
     }
+    if (board.horizon !== undefined && holders.every((name) => resources[name]!.accessors.stock !== undefined || places.some((place) => place.allocations === name && place.kind.amounts))) {
+        throw new Error("Allocation: `horizon` is how far around the plan day the resources that keep no stock reach, and this board has none — its panels show the period, `view.period`");
+    }
+    const viewPeriods = viewsProp("Allocation", T.AllocationPeriodType, periodic ? board.viewPeriods : ["day"], board.view?.period, "viewPeriods");
+    // What the board books from.
+    const requests = requestsBySlot(given["requests"], places.length);
+    const sources = Object.keys(requests.slots);
+    oneNameEach([...slots.map((slot) => ["events", slot] as const), ...placed.map((slot) => ["resources", slot] as const), ...sources.map((slot) => ["requests", slot] as const)]);
     const booksFrom = new Map(places.map((place) => [place.slot, requestsSlotOf(place, requests, places.length === 1)]));
     const unread = sources.find((source) => ![...booksFrom.values()].includes(source));
     if (unread !== undefined) throw new Error(`Allocation: \`requests\` holds "${unread}", which no \`events\` kind books from — name it in one's request: { field, of: "${unread}" }, or leave it out`);
@@ -1183,9 +1144,9 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
         throw new Error(`Allocation: the slice's \`reference\` source is read for a check of a day's loads, and resources.${stockHolder} keeps stock, ` +
             "whose check is from Allocation.Types.StockCheckContext(R) — leave the source out");
     }
-    const fitOf = eachKinds("fit", given["fit"], slots, paneled);
-    const checkOf = eachKinds("check", given["check"], slots, paneled);
-    const columnsOf = eachKinds("columns", given["columns"], slots, paneled);
+    const fitOf = eachKinds("fit", given["fit"], slots);
+    const checkOf = eachKinds("check", given["check"], slots);
+    const columnsOf = eachKinds("columns", given["columns"], slots);
     const checked = slots.some((slot) => checkOf(slot).value !== undefined);
     // Each kind's own: the app's functions over its booking row type, its columns and its nouns.
     const parts = places.map((place) => {
@@ -1208,7 +1169,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
         const asked = stocked ? `StockCheckContext(${row})` : `CheckContext(${reference === undefined ? row : `${row}, ${printType(reference)}`})`;
         return {
             place, stocked, source, booked, fit: binding,
-            every: panels.find((panel) => panel.slot === lanes)?.every.day ?? board.every ?? variant("hours", 1.0),
+            every: panels.find((panel) => panel.slot === lanes)!.every.day,
             check: check.value === undefined ? undefined : overBytes(check.value,
                 stocked ? T.AllocationStockCheckContextTypeFor(rowType)
                     : reference === undefined ? T.AllocationCheckContextTypeFor(rowType) : T.AllocationCheckContextTypeFor(rowType, reference),
@@ -1223,7 +1184,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
         places.length === 1 ? DictType(places[0]!.kind.keyType, places[0]!.kind.rowType) : scheduleOptimiseRecords(places.map((place) => [place.slot, place.kind])), edits);
     const library = libraryTabs(board.library, requests);
     const opened = panels.map((panel) => panel.slot);
-    const open = paneled ? allocationOpenOf(board.view?.open, opened) : [];
+    const open = allocationOpenOf(board.view?.open, opened);
     // The narrowing: a source per record it narrows, named after what it narrows.
     const lanes = [...new Set(places.map((place) => place.lanes))];
     const narrowing = recordSources(board.slice, {
@@ -1367,7 +1328,7 @@ function removed(refusal: string): (...args: never[]) => never {
 
 /** The tag, its declaration of the requests, its pure functions over the booking row type, and its types. */
 export interface AllocationNamespace {
-    /** Renders a board of several booking kinds, each under its slot, over the app's own records: a board of `panels`. */
+    /** Renders a board of several booking kinds, each under its slot, over the app's own records. */
     <E extends AllocationKinds>(props: AllocationKindsProps<E>): UIElement;
     /** Renders a board over the app's own records. */
     <R extends EastType, P extends EastType = never>(props: AllocationProps<R, P>): UIElement;
@@ -1450,7 +1411,7 @@ export interface AllocationNamespace {
         Stock: typeof T.AllocationStockType;
         /** Whether an allocation lands on its resource (`in`) or is drawn from it (`out`). */
         Flow: typeof T.AllocationFlowType;
-        /** The period a board of panels shows: a day, a week or a month. */
+        /** The period the board shows: a day, a week or a month. */
         Period: typeof T.AllocationPeriodType;
         /** One allocation as stock moving: what a stock fit's function makes of the bookings it reads. */
         StockMove: typeof T.AllocationMoveType;
@@ -1475,9 +1436,9 @@ export interface AllocationNamespace {
 
 /**
  * Books a day's requests into timed lane slots and allocates each booking to
- * resources, over the app's own records, in an internal BuilderFrame — or, given
- * `panels`, two or three resource kinds side by side, joined by links, over one
- * booking kind or several.
+ * resources, over the app's own records, in an internal BuilderFrame: its
+ * resource kinds side by side, a panel each, joined by links, over one booking
+ * kind or several.
  *
  * @param props - The bookings, the lanes and resources, the requests and the fit, and the optional panels, days, check, library, inspector and narrowing
  * @returns The Allocation extension

@@ -17,20 +17,23 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
-import { useRevealed } from "@elaraai/east-ui-components/internal";
+import { formatDatePattern, useRevealed } from "@elaraai/east-ui-components/internal";
 import { useScrollLeft } from "../shared/links/scroll.js";
 import type { Range } from "../shared/schedule/window.js";
 import { useNow } from "../shared/time/now-line.js";
 import { TimeRulerRow, createViewStart, timeRulerUnits } from "../shared/time/ruler.js";
-import { timeWords, type Scale } from "../shared/time/scale.js";
+import { isoWeekUTC, timeWords, type Scale } from "../shared/time/scale.js";
 import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
 import { binsInView, type BinWindow } from "./panel-rows.js";
-import type { PanelsBoard } from "./panels-board.js";
+import { severalDays, type PanelsBoard } from "./panels-board.js";
 import { binAt } from "./stock.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
 /** The plan day's column, as shares of the plot. */
 export interface DaySpan { readonly left: number; readonly width: number }
+
+/** The whole of a plot. */
+const WHOLE: DaySpan = { left: 0, width: 1 };
 
 /** What {@link useAcross} is given. */
 export interface AcrossArgs {
@@ -58,7 +61,7 @@ export interface AcrossPane {
     readonly drawn: BinWindow;
     /** Where the now line stands, as a share of the plot; `undefined` out of the time drawn. */
     readonly now: number | undefined;
-    /** The plan day's column over a week or a month; none over a day. */
+    /** The plan day's column over several days; none over the day alone. */
     readonly today: DaySpan | undefined;
     /** Where the view starts, for the ruler's sticky labels. */
     readonly start: ReturnType<typeof createViewStart>;
@@ -107,7 +110,7 @@ export function useAcross({ board, slot, bins, scale, least, root, places, to: w
         // A new period, a new selection and the first layout are the triggers.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [follow.nonce, period, range.from.getTime(), measured]);
-    const left = scale === undefined || period === "day" ? undefined : (day.getTime() - from) / (to - from), width = 86_400_000 / (to - from);
+    const left = scale === undefined || !severalDays(bins) ? undefined : (day.getTime() - from) / (to - from), width = 86_400_000 / (to - from);
     const today = useMemo(() => left === undefined ? undefined : { left, width }, [left, width]);
     return { pane, across, room, plot, drawn, now, today, start };
 }
@@ -123,35 +126,51 @@ export interface AcrossHeadProps {
     readonly captions: readonly [string, string];
     /** What the units over the bins are: the week over days, the day over hours. */
     readonly units: "day" | "week";
+    /** How wide a bin is (px), where it may be too narrow for its whole day: `Tue 11`, then `Tu 11`, then `11`. */
+    readonly wide?: number;
+    /** The days in ink: those what is selected is held for. */
+    readonly marked?: Range | undefined;
 }
 
+/** A day's bin, by how wide it is (px): its weekday's name whole, short, or none. */
+const dayPattern = (wide: number): string => wide >= 48 ? "ddd DD" : wide >= 36 ? "dd DD" : "DD";
+
 /** Its head: the ruler over its bins. A press on it makes the day there the plan day (§5.5); a day's own ruler has one day. */
-export function AcrossHead({ board, slot, bins, scale, start, captions, units: of }: AcrossHeadProps) {
-    const { styles, period, day, format } = board, time = useMemo(() => timeWords(format.locale), [format.locale]);
-    const units = useMemo(() => scale === undefined ? undefined : timeRulerUnits(scale, time, of), [scale, time, of]);
+export function AcrossHead({ board, slot, bins, scale, start, captions, units: of, wide, marked }: AcrossHeadProps) {
+    const { styles, day, format } = board, time = useMemo(() => timeWords(format.locale), [format.locale]), several = severalDays(bins);
+    const units = useMemo(() => {
+        const row = scale === undefined ? undefined : timeRulerUnits(scale, time, of);
+        if (row === undefined || of === "day") return row;
+        // A week by its number, and the day it starts, where that is drawn: `W19 · May 10`, or `W18` for one cut at the start.
+        const from = bins[0]?.from.getTime() ?? 0;
+        return { ...row, buckets: row.buckets.map(week => ({ ...week, label: `${time.m.rulerWeek({ week: time.number(isoWeekUTC(week.start)) })}${week.start.getTime() >= from ? ` · ${format.monthDay(week.start)}` : ""}` })) };
+    }, [scale, time, of, bins, format]);
+    const pattern = wide === undefined || !several ? undefined : dayPattern(wide);
+    const ticks = useMemo(() => scale === undefined || pattern === undefined ? scale : { ...scale, buckets: scale.buckets.map(bin => ({ ...bin, label: formatDatePattern(pattern, bin.start) })) }, [scale, pattern]);
     const pickDay = (event: MouseEvent<HTMLElement>) => {
-        if (period === "day" || bins.length === 0) return;
+        if (!several) return;
         const box = event.currentTarget.getBoundingClientRect(), at = scale?.bucketAtFrac((event.clientX - box.left) / box.width) ?? -1;
         if (at >= 0) board.toDay(bins[at]!.from);
     };
     // The plan day's badge is on the day itself: its bin, or, over bins under a day, the day over them.
-    const over = period !== "day" && of === "day" ? units?.buckets.findIndex(({ start: from, end }) => from.getTime() <= day.getTime() && day.getTime() < end.getTime()) ?? -1 : -1;
+    const over = several && of === "day" ? units?.buckets.findIndex(({ start: from, end }) => from.getTime() <= day.getTime() && day.getTime() < end.getTime()) ?? -1 : -1;
     return <Box css={[styles.head, styles.resourceHead]} data-allocation-resource-head="" data-allocation-panel={slot}>
         <Box data-head-caption="" css={styles.headCaption}><span>{captions[0]}</span><span>{captions[1]}</span></Box>
-        <Box css={styles.ruler} data-allocation-days={period === "day" ? undefined : ""} onClick={pickDay}>
+        <Box css={styles.ruler} data-allocation-days={several ? "" : undefined} onClick={pickDay}>
             {units !== undefined && <TimeRulerRow scale={units} styles={styles} band="units" owner="allocation" sticky={start} highlight={over < 0 ? undefined : over} />}
-            {scale !== undefined && <TimeRulerRow scale={scale} styles={styles} band="ticks" owner="allocation" sticky={start} highlight={period === "day" || over >= 0 ? undefined : binAt(bins, day)} />}
+            {ticks !== undefined && <TimeRulerRow scale={ticks} styles={styles} band="ticks" owner="allocation" sticky={start} highlight={!several || over >= 0 ? undefined : binAt(bins, day)}
+                marked={marked === undefined ? undefined : bin => bin.start.getTime() < marked.to.getTime() && bin.end.getTime() > marked.from.getTime()} />}
         </Box>
     </Box>;
 }
 
-/** The plan day's column, over a week or a month. */
+/** The plan day's column, over several days; or the days what is selected is held for, from it on. */
 export function DayColumn({ board, today }: { readonly board: PanelsBoard; readonly today: DaySpan | undefined }) {
     return today === undefined ? null : <Box css={board.styles.span} style={{ left: `${today.left * 100}%`, width: `${today.width * 100}%` }} data-allocation-span="" />;
 }
 
-/** The bins of time not read yet: one bar across them, unseen until the frame's reveal says so (#1398, CL4). */
-export function PendingBar({ board }: { readonly board: PanelsBoard }) {
+/** The bins of time not read yet: one bar across them — over those a row has nothing outside, where it says which — unseen until the frame's reveal says so (#1398, CL4). */
+export function PendingBar({ board, over = WHOLE }: { readonly board: PanelsBoard; readonly over?: DaySpan | undefined }) {
     const hidden = useRevealed() === false ? "" : undefined;
-    return <Box css={board.styles.bar} style={{ left: 0, width: "100%" }} data-kind="pending" data-allocation-load-pending="" data-unrevealed={hidden} aria-hidden="true" />;
+    return <Box css={board.styles.bar} style={{ left: `${over.left * 100}%`, width: `${over.width * 100}%` }} data-kind="pending" data-allocation-load-pending="" data-unrevealed={hidden} aria-hidden="true" />;
 }

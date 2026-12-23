@@ -4,8 +4,8 @@
  */
 
 /**
- * The drags of a board of panels (#2095), on the shared drag grammar, as a
- * board of one day's are (`drag.ts`): what is dragged — a booking's card, an end
+ * The board's drags (#2095), on the shared drag grammar
+ * (`drag.ts`): what is dragged — a booking's card, an end
  * of it, its connector, one of its links, when an allocation lands, or a Library card —
  * and onto what — a bin of a lane, a booking, a resource, a bin of a
  * resource's row — each naming its kind or its slot, so a board of several
@@ -35,16 +35,16 @@ import { DragRestStore, type Refusal, type Verdict } from "./drag.js";
 import { bookingCode, codeOf } from "./inspector-model.js";
 import { binLength, binsIn, binsOf, firstFreeBin, laneTaken, type LaneBin } from "./lane-time.js";
 import { allocationWords, compareDate, compareFloat, dayKey, parseDay, type Booking, type Fit } from "./model.js";
-import { a, lower, one } from "./nouns.js";
+import { a, lower, one, other } from "./nouns.js";
 import type { FitReply, Placement } from "./panel-fit.js";
-import { standText, startText, timeText, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binNoun, standText, startText, timeText, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { landsOn } from "./stock.js";
 
 const sameKey = equalFor(StringType);
 const PartsType = ArrayType(StringType);
 const printParts = printFor(PartsType), parseParts = parseFor(PartsType);
 
-/** What a Library card of a board of panels carries: a request to book, a booking the drafts removed, or a resource. */
+/** What a Library card of the board carries: a request to book, a booking the drafts removed, or a resource. */
 export type PanelCardGrip =
     | { readonly type: "request"; readonly kind: string; readonly request: string }
     | { readonly type: "removed"; readonly kind: string; readonly booking: string }
@@ -174,7 +174,8 @@ export function firstFree(board: Pick<PanelsBoard, "payload" | "day">, kind: Kin
 export function askedOf(board: DragBoard, grip: PanelGrip): Asked[] {
     if (grip.type === "body" || grip.type === "land" || grip.type === "stretch") return [];
     if (grip.type === "resource") {
-        return (board.holderOf(grip.slot)?.kinds ?? []).filter(kind => !kind.across).map((kind): Asked => {
+        // A fit that says what a resource takes is asked that once ({@link judgeTake}), and no placement.
+        return (board.holderOf(grip.slot)?.kinds ?? []).filter(kind => !kind.across && kind.fit.takes === undefined).map((kind): Asked => {
             const rows = [...kind.today.plan.bookings].flatMap(([id, booking]) => {
                 const moved = booking.allocations.has(grip.resource) || booking.request.type === "none" ? undefined : linkedQuantity(booking, undefined);
                 return moved === undefined ? [] : [{ id, booking, moved }];
@@ -211,6 +212,17 @@ export function askedOf(board: DragBoard, grip: PanelGrip): Asked[] {
 /** What a kind's fit says of one thing it was asked. */
 type Judged = { readonly state: "judged"; readonly fit: Fit | undefined } | Exclude<FitReply, { state: "judged" }>;
 
+/** Whether a grip is a resource a kind's free bin may be held on for no request yet: one of its own, where its fit judges that. */
+export const holdsFor = (kind: Pick<KindBoard, "across" | "holder" | "fit">, grip: PanelGrip | undefined): grip is Extract<PanelGrip, { type: "resource" }> =>
+    grip?.type === "resource" && !kind.across && kind.fit.takes !== undefined && sameKey(kind.holder, grip.slot);
+
+/** What a kind's fit says of a resource put on one of its bookings, or held in a free bin for no request yet: one question of what it takes, where its fit answers that. */
+function judgeTake(asked: readonly Asked[], kind: KindBoard, booking: string | undefined, resource: string): Judged {
+    if (kind.fit.takes === undefined) return judge(asked, kind, booking, resource);
+    const reply = kind.fit.takes.reply(resource);
+    return reply.state === "judged" ? { state: "judged", fit: booking === undefined ? reply.reserve : reply.booking(booking) } : reply;
+}
+
 function judge(asked: readonly Asked[], kind: KindBoard, booking: string | undefined, resource: string): Judged {
     const about = asked.find(({ kind: of }) => sameKey(of.slot, kind.slot));
     const at = about?.of.findIndex(of => sameKey(of.resource, resource) && (booking === undefined ? of.booking === undefined : of.booking !== undefined && sameKey(of.booking, booking))) ?? -1;
@@ -220,12 +232,12 @@ function judge(asked: readonly Asked[], kind: KindBoard, booking: string | undef
 }
 
 /** A verdict from the fit's: taken with its caption and its warning, refused in its words, or waiting. */
-function verdictOfFit(judged: Judged, words: { readonly word: string; readonly code: string; readonly name: string; readonly caption: string }, run: () => boolean): Verdict {
+function verdictOfFit(judged: Judged, words: { readonly word: string; readonly code: string; readonly name: string; readonly caption: string; readonly refuses?: (reason: string) => string }, run: () => boolean): Verdict {
     if (judged.state === "pending") return WAITING;
     if (judged.state === "unavailable") return { ...refused("fits unavailable", words.word, `Fits couldn't be checked: ${judged.why}.`), unavailable: judged.why };
     const { fit } = judged;
-    if (fit === undefined) return refused("no verdict from the fit", words.word, `The fit gave no verdict for ${words.name}.`);
-    if (fit.type === "refused") return refused(fit.value.reason, words.word, `${words.code} can’t go into ${words.name}: ${fit.value.reason}.`, fit.value.reason);
+    if (fit === undefined) return { ...refused("no verdict from the fit", words.word, `The fit gave no verdict for ${words.name}.`), unnamed: true };
+    if (fit.type === "refused") return refused(fit.value.reason, words.word, words.refuses?.(fit.value.reason) ?? `${words.code} can’t go into ${words.name}: ${fit.value.reason}.`, fit.value.reason);
     const warn = fit.value.warn.type === "some" ? fit.value.warn.value : undefined;
     return { ...taken(`${words.caption}${warn === undefined ? "" : ` · ${warn}`}`, run), warn: warn !== undefined, reason: fit.value.why };
 }
@@ -264,9 +276,19 @@ function batched(kind: KindBoard, lane: string, at: Date, except: string | undef
  * @param asked - What the grip asks each kind's fit
  * @param grip - What is dragged
  * @param target - Where it rests
+ * @param ranks - The grip's best fits, best first: a resource among them says which it is
  * @returns The verdict: its caption, why it is refused, and its command
  */
-export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: PanelGrip, target: PanelTarget): Verdict {
+export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: PanelGrip, target: PanelTarget, ranks: readonly string[] = []): Verdict {
+    if (grip.type === "resource" && target.type === "lane") {
+        // On a free bin it is held there for no request yet: a reservation, which the drop of a request then fills.
+        const kind = board.kindOf(target.kind), name = nameOf(board.holderOf(grip.slot), grip.resource);
+        if (kind === undefined || !sameKey(kind.holder, grip.slot) || kind.fit.takes === undefined) return NOTHING;
+        const { labels } = kind.value, at = batched(kind, target.lane, target.at, undefined), where = placeText(kind, target.lane, at), there = inTheWay(kind, target.lane, at, 1, new Set());
+        if (there !== undefined) return refused(there, `Not ${lower(labels.reserved)}`, `${name} can’t be held in ${where}: ${there}.`, there);
+        return verdictOfFit(judgeTake(asked, kind, undefined, grip.resource), { word: `Not ${lower(labels.reserved)}`, code: name, name: where, caption: `reserve ${where}`, refuses: reason => `${name} can’t take ${where}: ${reason}.` },
+            () => kind.commands.reserve(target.lane, at, grip.resource));
+    }
     if (grip.type === "resource") {
         if (target.type !== "booking") return NOTHING;
         const kind = board.kindOf(target.kind), booking = kind?.plan.bookings.get(target.booking), name = nameOf(board.holderOf(grip.slot), grip.resource);
@@ -276,7 +298,7 @@ export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: Pa
         if (booking.allocations.has(grip.resource)) return taken("already on it", () => false);
         const code = bookingCode(kind.context, booking, kind.value.labels);
         if (kind.across) return taken(`${code} to ${name}`, () => kind.commands.move(target.booking, grip.resource, booking.at));
-        return verdictOfFit(judge(asked, kind, target.booking, grip.resource), { word: "Not allocated", code, name, caption: `link ${code}` }, () => kind.commands.link(target.booking, grip.resource, undefined));
+        return verdictOfFit(judgeTake(asked, kind, target.booking, grip.resource), { word: "Not allocated", code, name, caption: `link ${code}` }, () => kind.commands.link(target.booking, grip.resource, undefined));
     }
     const kind = board.kindOf(grip.kind);
     if (kind === undefined) return NOTHING;
@@ -316,23 +338,24 @@ export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: Pa
     }
     // A lane that runs across is a resource too: dropped on it whole, a booking starts there on the plan day.
     if (target.type === "resource" && kind.across && sameKey(target.slot, kind.lanes)) return panelVerdict(board, asked, grip, { type: "lane", kind: kind.slot, lane: target.resource, at: board.day });
-    if (target.type === "bin") return panelVerdict(board, asked, grip, { type: "resource", slot: target.slot, resource: target.resource });
+    if (target.type === "bin") return panelVerdict(board, asked, grip, { type: "resource", slot: target.slot, resource: target.resource }, ranks);
     const word = grip.type === "body" ? "Not moved" : grip.type === "request" || grip.type === "removed" ? "Not booked" : "Not allocated";
     if (target.type === "resource") {
-        const holder = board.holderOf(target.slot), name = nameOf(holder, target.resource);
+        const holder = board.holderOf(target.slot), name = nameOf(holder, target.resource), rank = ranks.findIndex(key => sameKey(key, target.resource)), to = `to ${name}${rank < 0 ? "" : ` · #${rank + 1}`}`;
         if (holder === undefined || !sameKey(kind.holder, target.slot)) return refused(`not from ${a(holder?.noun ?? labels.resource)}`, word, `${code} takes no ${one(holder?.noun ?? labels.resource)}.`);
         if (grip.type === "body") {
-            return refused(`${one(labels.lane)} bins only · drag its connector to change the ${one(labels.resource)}`, word,
-                `${code} moves between ${one(labels.lane)} bins only. To change its ${one(labels.resource)}, drag its connector.`);
+            const places = `${one(labels.lane)} ${other(binNoun(kind.bin))}`;
+            return refused(`${places} only · drag its connector to change the ${one(labels.resource)}`, word,
+                `${code} moves between ${places} only. To change its ${one(labels.resource)}, drag its connector.`);
         }
         if (grip.type === "link" || grip.type === "port") {
             if (booking!.allocations.has(target.resource)) return taken("already on it", () => false);
-            return verdictOfFit(judge(asked, kind, grip.booking, target.resource), { word, code, name, caption: `to ${name}` },
+            return verdictOfFit(judge(asked, kind, grip.booking, target.resource), { word, code, name, caption: to },
                 () => kind.commands.link(grip.booking, target.resource, grip.type === "link" ? grip.resource : undefined));
         }
         const land = firstFree(board, kind, booking === undefined ? binsOfRequest(kind, grip.type === "request" ? grip.request : undefined) : binsOf(booking, kind.bin));
         if (land === undefined) return refused(`no free ${one(labels.lane)}`, word, `No ${one(labels.lane)} has room for ${code} that day.`);
-        return verdictOfFit(judge(asked, kind, undefined, target.resource), { word, code, name, caption: `to ${name} · ${placeText(kind, land.lane, land.at)}` },
+        return verdictOfFit(judge(asked, kind, undefined, target.resource), { word, code, name, caption: `${to} · ${placeText(kind, land.lane, land.at)}` },
             () => grip.type === "request" ? kind.commands.book(grip.request, land.lane, land.at, target.resource) : kind.commands.restore(grip.booking, land.lane, land.at, target.resource));
     }
     // A bin of a lane, or a booking in one: another kind's lanes take none of this kind's.
@@ -348,8 +371,13 @@ export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: Pa
     if (target.type === "booking" && on!.request.type === "none") {
         const into = target.booking, locked = kind.commands.bookingLocked(into);
         if (locked !== undefined) return refused(locked, "Locked", locked);
-        return taken(`into the ${one(labels.reservation)} at ${placeText(kind, on!.lane, on!.at)}`, () => grip.type === "request" ? kind.commands.fillWith(into, grip.request)
-            : grip.type === "removed" ? kind.commands.restoreInto(grip.booking, into) : kind.commands.fill(grip.booking, into));
+        const fills = () => grip.type === "request" ? kind.commands.fillWith(into, grip.request) : grip.type === "removed" ? kind.commands.restoreInto(grip.booking, into) : kind.commands.fill(grip.booking, into);
+        // What its resource can take, of the day without it: one question, whatever is dropped on it.
+        const [held] = on!.allocations.keys(), takes = kind.across ? undefined : kind.fit.takes;
+        if (held === undefined || takes === undefined) return taken(`into the ${one(labels.reservation)} at ${placeText(kind, on!.lane, on!.at)}`, fills);
+        const name = nameOf(board.holderOf(kind.holder), held), reply = takes.reply(held, into), request = grip.type === "request" ? grip.request : requestKey(booking!.request);
+        return verdictOfFit(reply.state === "judged" ? { state: "judged", fit: grip.type === "body" ? reply.booking(grip.booking) : request === undefined ? undefined : reply.request(request) } : reply,
+            { word, code, name, caption: `into the ${one(labels.reservation)} on ${name}` }, fills);
     }
     const lane = target.type === "lane" ? target.lane : on!.lane;
     const at = batched(kind, lane, target.type === "lane" ? target.at : on!.at, grip.type === "body" ? grip.booking : undefined);
@@ -376,11 +404,15 @@ export interface PanelsDrag {
     readonly arm: (grip: PanelGrip, bin?: number) => void;
     /** Which bin of a card that runs across it was picked up by, from its first: the bin that stays under the pointer. */
     readonly pickedAt: () => number;
-    /** What a drop would do. */
+    /** What a drop would do. It asks the fits nothing. */
     readonly verdict: (grip: PanelGrip, target: PanelTarget) => Verdict;
+    /** Asks what a drop on one target alone needs answered: what may fill a reservation (A38). The rest is asked as a grip is taken up. */
+    readonly askAt: (target: PanelTarget) => void;
     /** The subject's fits, by resource, best first; empty until they are known, and for a subject that asks none. */
     readonly fits: ReadonlyMap<string, Fit>;
     readonly ranks: readonly string[];
+    /** How its fits are ranked, in the fit's words; `""` until they are known. */
+    readonly basis: string;
     /** Whether an answer about the subject is still on its way. */
     readonly pending: boolean;
     readonly gripOfPayload: (payload: DragPayload) => PanelGrip | undefined;
@@ -417,6 +449,7 @@ function dropAt(drag: PanelsDrag, ofEvent: (event: DragEventValue) => PanelTarge
                 const grip = drag.gripOfPayload(payload), target = ofCoord(coord);
                 if (grip === undefined || target === undefined) return undefined;
                 drag.rest.rest(target, allowed);
+                drag.askAt(target);
                 const verdict = drag.verdict(grip, target);
                 return { text: verdict.caption, warn: verdict.warn };
             },
@@ -472,20 +505,31 @@ export function usePanelsDrag(board: DragBoard & Pick<PanelsBoard, "storageKey">
     };
     const armedKey = key(armed), pickKey = key(pick);
     useEffect(() => {
-        for (const of of [armed, pick]) if (of !== undefined) for (const { kind, placements } of askedFor(of)) if (placements.length > 0) kind.fit.ask(placements);
+        for (const of of [armed, pick]) {
+            if (of === undefined) continue;
+            for (const { kind, placements } of askedFor(of)) if (placements.length > 0) kind.fit.ask(placements);
+            if (of.type === "resource") for (const kind of board.holderOf(of.slot)?.kinds ?? []) if (!kind.across) kind.fit.takes?.ask(of.resource);
+        }
         // The questions stand for what is held and the kinds as drafted.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [armedKey, pickKey, kinds]);
     const fits = new Map<string, Fit>();
-    let pending = false;
+    let pending = false, basis = "";
     // A resource's fits are of bookings: no resource is ranked for it.
     if (subject !== undefined && subject.type !== "resource") for (const { kind, placements, of } of askedFor(subject)) {
         const reply = kind.fit.reply(placements);
         if (reply.state === "pending") pending = true;
+        if (reply.state === "judged") basis = reply.basis;
         if (reply.state === "judged") of.forEach(({ resource }, i) => { const fit = reply.verdicts[i]; if (fit !== undefined) fits.set(resource, fit); });
     }
     const ranks = [...fits].flatMap(([resource, fit]) => fit.type === "fits" ? [{ resource, score: fit.value.score }] : []).sort((x, y) => compareFloat(y.score, x.score)).slice(0, 3).map(({ resource }) => resource);
-    const verdict = (of: PanelGrip, target: PanelTarget): Verdict => panelVerdict(board, askedFor(of), of, target);
+    const verdict = (of: PanelGrip, target: PanelTarget): Verdict => panelVerdict(board, askedFor(of), of, target, subject !== undefined && sameKey(key(of), key(subject)) ? ranks : []);
+    const askAt = useCallback((target: PanelTarget): void => {
+        const kind = target.type === "booking" ? kinds.find(({ slot }) => sameKey(slot, target.kind)) : undefined, on = target.type === "booking" ? kind?.plan.bookings.get(target.booking) : undefined;
+        if (target.type !== "booking" || kind === undefined || kind.across || on?.request.type !== "none") return;
+        const [held] = on.allocations.keys();
+        if (held !== undefined) kind.fit.takes?.ask(held, target.booking);
+    }, [kinds]);
     const live = useRef({ verdict, onRefuse, board });
     live.current = { verdict, onRefuse, board };
     // A drop that came before its answer waits for it, then runs or refuses.
@@ -537,6 +581,6 @@ export function usePanelsDrag(board: DragBoard & Pick<PanelsBoard, "storageKey">
     const [rest] = useState(() => new DragRestStore<PanelTarget>(panelTargetKey));
     useEffect(() => { if (grip === undefined) rest.clear(); }, [grip, rest]);
     const picked = useRef(0), arm = useCallback((of: PanelGrip, bin = 0) => { picked.current = bin; setArmed(of); }, []), pickedAt = useCallback(() => picked.current, []);
-    return { surface, enabled, grip, subject, arm, pickedAt, verdict, fits, ranks, pending, gripOfPayload, gripOfEvent, rest, name };
+    return { surface, enabled, grip, subject, arm, pickedAt, verdict, askAt, fits, ranks, basis, pending, gripOfPayload, gripOfEvent, rest, name };
 }
 

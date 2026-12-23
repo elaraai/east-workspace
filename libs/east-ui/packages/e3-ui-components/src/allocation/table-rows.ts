@@ -4,9 +4,9 @@
  */
 
 /**
- * The Table's rows (`Allocation Spec.md` §8, A41–A43), pure: one row per lane
- * slot of the day, and one more per extra booking of a batch, in e3-ui's slot
- * order — time, then lane — in the app's time bands (four by default). A row is its slot's or its
+ * The Table's rows (`Allocation Spec.md` §8, A41–A43), pure: what a row is — a
+ * booking's, or a run of free bins' (`panel-table-rows.ts` makes them) — and its
+ * status, in the app's time bands (four by default). A row is its bins' or its
  * booking's, so an allocation never moves it. The narrowing (#1336) hides a row
  * whose lane it hides, whose every resource it hides, or whose booking's request
  * it hides (#1339, `rowHiding`); never reorders one.
@@ -15,8 +15,7 @@
  */
 
 import { none, type option } from "@elaraai/east";
-import { compareDate, compareString, dayKey, parseDay, type Day, type Selection, type Slot } from "./model.js";
-import { DEFAULT_NOUNS, counted, lower, type Nouns } from "./nouns.js";
+import { type Day } from "./model.js";
 
 /** What a row holds: nothing, a booking with a request, or a reservation. */
 export type TableRowKind = "free" | "booking" | "reserved";
@@ -34,7 +33,7 @@ export interface TableRow {
     /** The booking it shows. */
     booking: string | undefined;
     kind: TableRowKind;
-    /** When a free row ends, where it stands for a run of bins (a board of panels, `panel-table-rows.ts`); left out for one slot. */
+    /** When a free row ends, where it stands for a run of bins; left out for one. */
     until?: Date | undefined;
 }
 
@@ -60,51 +59,6 @@ export const DEFAULT_BANDS: readonly BandStart[] = [0, 6, 12, 18].map(from => ({
 const HOUR_MS = 3_600_000;
 /** An hour of the day as a band's heading writes it: `07:30`, and `24:00` for midnight at its end. */
 const hour = (h: number) => { const minutes = Math.round(h * 60); return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; };
-
-/**
- * The day's rows: a free slot's one, or one per booking it holds, by time.
- *
- * @param slots - The day's slots, in e3-ui's order
- * @param plan - The day as drafted
- * @returns The rows, in order
- */
-export function tableRows(slots: readonly Slot[], plan: Day): TableRow[] {
-    return slots.flatMap((slot): TableRow[] => slot.bookings.length === 0
-        ? [{ key: `slot:${slot.lane}|${dayKey(slot.at)}`, lane: slot.lane, at: slot.at, slotAt: slot.at, booking: undefined, kind: "free" as const }]
-        : slot.bookings.flatMap((id): TableRow[] => {
-            const booking = plan.bookings.get(id);
-            return booking === undefined ? [] : [{ key: `booking:${id}`, lane: slot.lane, at: booking.at, slotAt: slot.at, booking: id,
-                kind: booking.request.type === "none" ? "reserved" as const : "booking" as const }];
-        }));
-}
-
-/**
- * What a row's key names: its booking, or its free slot's lane and time.
- *
- * @param key - A row's key
- * @returns Its booking, or its slot; `undefined` for no row's key
- */
-export function rowOfKey(key: string): { booking: string } | { lane: string; at: Date } | undefined {
-    if (key.startsWith("booking:")) return { booking: key.slice("booking:".length) };
-    if (!key.startsWith("slot:")) return undefined;
-    const rest = key.slice("slot:".length), bar = rest.lastIndexOf("|");
-    const at = bar < 0 ? undefined : parseDay(rest.slice(bar + 1));
-    return at?.success === true ? { lane: rest.slice(0, bar), at: at.value } : undefined;
-}
-
-/**
- * Whether a selection is a row's own (A44): its booking's, or — a free row — its slot's, by the lane and the slot's time,
- * each through East's ordering (#1650): what the Table's row and the narrow layout's card are marked selected by.
- *
- * @param selection - The selection
- * @param row - The row
- * @returns Whether the selection is the row's own
- */
-export function ownsRow(selection: Selection, row: TableRow): boolean {
-    if (selection.type === "booking") return row.booking !== undefined && compareString(row.booking, selection.id) === 0;
-    return selection.type === "slot" && row.kind === "free" && compareString(row.lane, selection.lane) === 0
-        && compareDate(row.slotAt, new Date(selection.at)) === 0;
-}
 
 /**
  * The rows in their time bands, by their slot's time on the day: each band from
@@ -149,7 +103,7 @@ export interface RowHiding {
  * which has no request, it never hides so; and its booking's resources, where the
  * booking has allocations and it hides every one of them — a free row, or a booking not yet
  * allocated, it never hides so. What Search Records says hides a booking it finds
- * is this too (`hidden.ts`, #1398).
+ * is this too (`panels-hidden.ts`, #1398).
  *
  * @param lane - The row's lane
  * @param booking - Its booking's request and the resources it has allocations on; `undefined` for a free row
@@ -213,7 +167,7 @@ export function narrowBands(bands: readonly TableBand[], plan: Day, lanes: optio
     });
 }
 
-/** A row's status (A43), as its Status cell and its narrow card say it. */
+/** A row's status (A43), as its Status cell says it. */
 export type RowStatus = "Free" | "Not linked" | "Check" | "Unsaved" | "Reserved" | "Committed";
 
 /**
@@ -229,19 +183,4 @@ export type RowStatus = "Free" | "Not linked" | "Check" | "Unsaved" | "Reserved"
  */
 export function rowStatus(kind: TableRowKind, linked: boolean, check: boolean, draft: boolean): RowStatus {
     return kind === "free" ? "Free" : kind === "booking" && !linked ? "Not linked" : check ? "Check" : draft ? "Unsaved" : kind === "reserved" ? "Reserved" : "Committed";
-}
-
-/**
- * A band's line (A42): `7 bookings · 1 reserved · 13 free · 208 m³`, no
- * reservations said when it has none, and `· collapsed` when folded.
- *
- * @param band - The band
- * @param quantity - Its quantity, as the board writes it (`208 m³`)
- * @param collapsed - Whether it is folded
- * @param nouns - The board's words
- * @returns Its line
- */
-export function bandLine(band: TableBand, quantity: string, collapsed: boolean, nouns: Nouns = DEFAULT_NOUNS): string {
-    const parts = [counted(band.bookings, nouns.booking), band.reserved > 0 ? `${band.reserved} ${lower(nouns.reserved)}` : "", `${band.free} free`, quantity];
-    return parts.filter(p => p !== "").join(" · ") + (collapsed ? " · collapsed" : "");
 }

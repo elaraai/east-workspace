@@ -16,7 +16,8 @@
  * (`shownPanels`): opening a panel that does not fit folds the one farthest
  * from it, and that is what is kept; a dock opened beside the board, or a
  * narrower window, folds panels only while it lasts, and never the one opened
- * last. Each layout keeps its own.
+ * last. A room for one panel at a time shows the one opened last, and a press
+ * there shows another without folding what was open. Each layout keeps its own.
  *
  * Pure: no React, no DOM.
  *
@@ -90,14 +91,16 @@ export interface PanelsRoom {
     readonly gutter: number;
     /** Whether the selection is in a panel. */
     readonly selected: (id: string) => boolean;
+    /** Whether it shows one panel at a time (#2097). */
+    readonly single: boolean;
 }
 
 /** The panel a narrower room keeps: the one opened last where it is open, else the first open. */
 const keptOf = (open: readonly string[], last: string): string => open.includes(last) ? last : open[0]!;
 
 /**
- * The panels a layout shows: those the viewer opened there, folded until they fit. One the board no longer has is
- * dropped; with none left, the first panel is open.
+ * The panels a layout shows: those the viewer opened there, folded until they fit, or to the one opened last where one shows
+ * at a time. One the board no longer has is dropped; with none left, the first panel is open.
  *
  * @param view - What the viewer opened
  * @param at - The room they are laid out in
@@ -106,7 +109,8 @@ const keptOf = (open: readonly string[], last: string): string => open.includes(
 export function shownPanels(view: PanelsView, at: PanelsRoom): string[] {
     const known = at.panels.map(p => p.id).filter(id => view[at.layout].includes(id));
     const open = known.length > 0 ? known : at.panels.slice(0, 1).map(p => p.id);
-    return open.length < 2 ? open : fitPanels(at.panels, open, keptOf(open, view.last), at.room, at.layout, at.gutter, at.selected);
+    if (open.length < 2) return open;
+    return at.single ? [keptOf(open, view.last)] : fitPanels(at.panels, open, keptOf(open, view.last), at.room, at.layout, at.gutter, at.selected);
 }
 
 /**
@@ -127,7 +131,8 @@ export function togglePanel(view: PanelsView, id: string, at: PanelsRoom): Panel
 }
 
 /**
- * Opens a panel, folding the farthest from it until the rest fit.
+ * Opens a panel, folding the farthest from it until the rest fit; where one shows at a time, in place of the one that shows,
+ * which stays open for when there is room for both.
  *
  * @param view - What the viewer opened
  * @param id - The panel to open
@@ -137,6 +142,7 @@ export function togglePanel(view: PanelsView, id: string, at: PanelsRoom): Panel
 export function openPanel(view: PanelsView, id: string, at: PanelsRoom): PanelsView {
     const shown = shownPanels(view, at);
     if (shown.includes(id) || !at.panels.some(p => p.id === id)) return view;
+    if (at.single) return { ...view, [at.layout]: view[at.layout].includes(id) ? view[at.layout] : [...view[at.layout], id], last: id };
     return { ...view, [at.layout]: fitPanels(at.panels, [...shown, id], id, at.room, at.layout, at.gutter, at.selected), last: id };
 }
 
@@ -149,19 +155,4 @@ export function openPanel(view: PanelsView, id: string, at: PanelsRoom): PanelsV
  */
 export function panelsAcross(view: PanelsView, layout: PanelLayout): PanelsView {
     return view[layout].includes(view.last) ? view : { ...view, [layout]: [...view[layout], view.last] };
-}
-
-/**
- * The room the open panel that holds has: what the lanes, the rails and the channels leave of the main area.
- *
- * @param panels - The board's panels
- * @param open - The open ones
- * @param room - The main area's width (px)
- * @param gutter - A scrollbar's width beside a lane panel's lanes (px)
- * @returns Its width (px); its least where the room is under every panel's least
- */
-export function holderWidth(panels: readonly PanelRoom[], open: readonly string[], room: number, gutter: number): number {
-    const widths = laneWidths(panels, open, room, gutter), lanes = panels.filter(p => p.lanes !== undefined && open.includes(p.id));
-    const taken = panelsLeast(panels, open, "timeline", gutter) - ROWS_LEAST + lanes.reduce((n, p) => n + p.lanes! * (widths.get(p.id)! - LANE_LEAST), 0);
-    return Math.max(ROWS_LEAST, room - taken);
 }

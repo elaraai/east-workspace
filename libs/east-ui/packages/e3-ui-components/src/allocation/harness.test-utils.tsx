@@ -217,19 +217,12 @@ export function smallestYard(): Example {
 }
 
 /**
- * The board's three boxes the links run between, as a browser lays them out —
- * jsdom lays out nothing: the board at the window's corner, 1200 × 700, so the
- * links' layer, under its 48px head, is the window's px less 48 down; the lane
- * grid from 10, 336 wide; the channel to 395, the rows' leading edge.
+ * The board's panels as a browser lays them out, which the links run between — jsdom lays out nothing: the lanes' from 0,
+ * 420 wide, a channel of 48, and the resources' from 468, 700 wide, each with 1116px of rows under its head.
  */
 export function stubLinkGeometry() {
-    const spy = vi.mocked(Element.prototype.getBoundingClientRect);
-    const base = spy.getMockImplementation()!;
-    spy.mockImplementation(function (this: Element) {
-        const box = (left: number, width: number, height: number) => ({ x: left, y: 0, top: 0, left, right: left + width, bottom: height, width, height, toJSON() {} });
-        if (this.hasAttribute("data-allocation-timeline")) return box(0, 1200, 700);
-        if (this.hasAttribute("data-allocation-grid")) return box(10, 336, 1116);
-        if (this.hasAttribute("data-allocation-channel")) return box(347, 48, 700);
-        return base.call(this);
-    });
+    const lanes = (el: Element) => el.hasAttribute("data-allocation-lanes"), pane = (el: Element) => el.hasAttribute("data-allocation-panel");
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) { return pane(this) && !lanes(this) ? 468 : 0; });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) { return !pane(this) ? 0 : lanes(this) ? 420 : 700; });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) { return pane(this) ? 1164 : 0; });
 }

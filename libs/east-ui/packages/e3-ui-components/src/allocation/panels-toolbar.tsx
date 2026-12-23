@@ -4,8 +4,7 @@
  */
 
 /**
- * The toolbar of a board of panels (#2093): a board of one day's
- * (`toolbar.tsx`), each item in its place, over the board's kinds — the period
+ * What the toolbar (`toolbar.tsx`) says of the board (#2093): the period
  * beside the layouts, and the navigator stepping it; the rail counting every
  * kind's bookings and every slot's rows, each in its own noun; Search Records
  * over every kind (`panels-find.ts`); and what the selection's resources take
@@ -20,6 +19,7 @@ import type { AllocationData } from "./data.js";
 import { lower, other } from "./nouns.js";
 import { focusText, type PanelsBoard } from "./panels-board.js";
 import { bookingWords, usePanelsFind } from "./panels-find.js";
+import { useLeftOut } from "./panels-hidden.js";
 import type { PanelLayout } from "./panels.js";
 import { useAllocationToolbar } from "./toolbar.js";
 
@@ -73,21 +73,22 @@ export function railCounts({ kinds, slots }: Pick<PanelsBoard, "kinds" | "slots"
  * @returns The items, in their order
  */
 export function usePanelsToolbar(board: PanelsBoard, args: PanelsToolbarArgs): ReadonlyArray<ToolbarItem | false | undefined> {
-    const { kinds, slots, window, editable } = board, { view, layouts, periods, change, day, step } = window, { value } = kinds[0]!;
+    const { kinds, slots, window, editable } = board, { view, layouts, periods, change, step } = window, { value } = kinds[0]!;
     const rail = useMemo(() => railCounts({ kinds, slots }), [kinds, slots]);
-    const search = usePanelsFind(board);
+    const search = usePanelsFind(board), focused = board.focus;
+    const hidden = useLeftOut(board, focused?.slot, focused?.keys.size === 1 ? [...focused.keys][0] : undefined);
     return useAllocationToolbar({
-        value, view, layouts, day, step, rail, search,
+        value, view, layouts, step, rail, search,
         // The navigator moves the day alone: a gesture's other changes stand.
-        setView: ({ date }) => change(was => ({ ...was, date })), setLayout: args.setLayout,
+        setDate: date => change(was => ({ ...was, date })), setLayout: args.setLayout,
         period: { shown: view.period, offered: periods, pick: period => change(was => ({ ...was, period })) },
         searches: bookingWords(kinds, "and", other),
-        styles: board.styles, editing: board.editing, words: board.words, nouns: value.labels,
+        styles: board.styles, editing: board.editing, words: board.words,
         commands: { canEdit: () => editable, publish: args.onPublish },
         status: args.status, published: args.published, unread: !board.current, publishing: args.publishing, picker: args.picker, onPickerWeeks: args.onPickerWeeks,
         issues: board.issues.map(({ issue }) => issue), refused: board.refusals.length, onIssues: args.onIssues,
         onIssue: args.onIssue, onConflict: args.onConflict, where: args.where, onAction: args.onAction,
-        focus: focusText(board), onClearFocus: args.onClearFocus,
+        focus: focusText(board, hidden), onClearFocus: args.onClearFocus,
         optimise: args.optimise, optimiseEntry: args.optimiseEntry, locked: args.locked, issuesFlash: args.issuesFlash,
     });
 }

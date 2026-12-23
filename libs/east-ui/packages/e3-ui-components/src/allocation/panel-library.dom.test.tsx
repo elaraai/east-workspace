@@ -4,7 +4,7 @@
  *
  * @vitest-environment jsdom
  *
- * The Library of a board of panels (#2094, #2095), over a small board made by
+ * The Library of the board (#2094, #2095), over a small board made by
  * hand (`panels-chrome.test-utils.tsx`): its cards, pure — each kind's groups and words, where a
  * request is booked, whichever way it goes and whatever its day, what a rack
  * has and how it came to it — and its tabs, each card's key its grip's, what a
@@ -133,7 +133,7 @@ describe("the tabs", () => {
     });
     test("what each is dragged onto, in each layout's words and in a narrow frame's", () => {
         const timeline = mount();
-        expect(["loads", "pulls", "racks"].map(timeline.hint)).toEqual(["Drag onto a dock or a rack", "Drag onto a gate or a rack", "Drag onto a booking or a transfer"]);
+        expect(["loads", "pulls", "racks"].map(timeline.hint)).toEqual(["Drag onto a dock bin or a rack", "Drag onto a gate hour or a rack", "Drag onto a booking or a transfer"]);
         cleanup();
         const table = mount({ layout: "table" });
         expect(["loads", "pulls", "racks"].map(table.hint)).toEqual(["Drag onto a row’s load cell", "Drag onto a row’s pull cell", "Drag onto a row’s rack cell"]);
@@ -180,7 +180,7 @@ describe("a press on a card", () => {
         expect(made.drop).toHaveBeenCalledWith({ type: "request", kind: "ins", request: "D-4" }, { type: "lane", kind: "ins", lane: "d1", at: on(0, 15, 30) });
         await press(card("pulls", "P-2"));
         expect(made.board.selection).toBeUndefined();
-        expect([foot("loads"), foot("pulls")!.textContent, foot("pulls")!.querySelector("button")]).toEqual([null, "Click a free place in a gate, or a ranked rack, to book P-2 · 7 t there.", null]);
+        expect([foot("loads"), foot("pulls")!.textContent, foot("pulls")!.querySelector("button")]).toEqual([null, "Click a free gate hour, or a ranked rack, to book P-2 · 7 t there.", null]);
     });
     test("a place it does not go says why, its button off", async () => {
         const { card, foot, made } = mount({ verdict: () => ({ allowed: false, caption: "taken", warn: false, refusal: { word: "Taken", text: "" }, reason: "Dock 1 is taken until 11:00", pending: false, run: undefined }) });

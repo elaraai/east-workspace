@@ -178,10 +178,10 @@ describe("a panel whose bookings land", () => {
         expect(t.bands()[0]).toBe("06:00–12:00124 t · 3 free · collapsed");
         expect(t.rows()[0]).toBe("12:00 Dock 1 free for 1 h");
     });
-    test("resources that keep no stock: a load of the most in place of it", () => {
+    test("resources that keep no stock: the day's load, and what each takes, in place of it", () => {
         const t = mount("docks", { stocked: false });
         expect(t.heads()[6]).toBe("Load");
-        expect(t.booking("i1").querySelector("[data-allocation-figure]")!.textContent).toBe("24 of 60 t");
+        expect(t.booking("i1").querySelector("[data-allocation-figure]")!.textContent).toBe("24 t · takes 0–60");
     });
 });
 

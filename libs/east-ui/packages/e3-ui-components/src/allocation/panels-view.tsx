@@ -10,7 +10,7 @@
  * @packageDocumentation
  */
 
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Box } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faLink } from "@fortawesome/free-solid-svg-icons";
@@ -18,7 +18,7 @@ import { StringType, equalFor } from "@elaraai/east";
 import { DockPane } from "@elaraai/east-ui-components";
 import type { OptimiseSessions } from "../shared/func/use-optimise.js";
 import { Seg } from "../shared/schedule/segments.js";
-import { BIN_LEAST, HolderPanel } from "./holder-panel.js";
+import { HolderPanel, holderBinLeast } from "./holder-panel.js";
 import { LanePanel, lanesShown, type ShownLanes } from "./lane-panel.js";
 import { compareString } from "./model.js";
 import type { LinkedPanel, PanelPlace } from "./panel-links.js";
@@ -71,19 +71,42 @@ export interface PanelsViewProps {
     /** The open panels' slots, in the board's order. */
     readonly open: readonly string[];
     readonly toggle: (slot: string) => void;
-    /** Whether main is too narrow for two of anything: one panel shows at a time, a strip over it to switch them. */
-    readonly narrow: boolean;
     readonly sessions: OptimiseSessions;
+}
+
+/**
+ * Outlines the bookings on the resource a drag rests on, for its verdict (A29), as the drag moves: marked on their cards, so no
+ * card is drawn again for the pointer (A35).
+ *
+ * @param root - The panels
+ * @param board - The board
+ */
+function useRestMarks(root: RefObject<HTMLElement | null>, board: PanelsBoard): void {
+    const { rest, grip } = board.drag, latest = useRef(board);
+    latest.current = board;
+    const mark = useCallback(() => {
+        const box = root.current, at = rest.get();
+        if (box === null) return;
+        for (const el of box.querySelectorAll("[data-drop-target]")) el.removeAttribute("data-drop-target");
+        const on = at?.target.type === "resource" || at?.target.type === "bin" ? at.target : undefined;
+        if (at === undefined || on === undefined) return;
+        for (const el of box.querySelectorAll<HTMLElement>("[data-allocation-card]")) {
+            const kind = latest.current.kindOf(el.dataset.allocationKind ?? "");
+            if (kind !== undefined && sameKey(kind.holder, on.slot) && kind.plan.bookings.get(el.dataset.allocationCard ?? "")?.allocations.has(on.resource) === true) el.setAttribute("data-drop-target", at.allowed ? "fits" : "refused");
+        }
+    }, [root, rest]);
+    useEffect(() => { mark(); return rest.subscribe(mark); }, [rest, mark]);
+    // What is drawn while the drag rests is marked as it is drawn.
+    useLayoutEffect(() => { if (grip !== undefined) mark(); });
 }
 
 /** One panel of the board, and what it draws on the Timeline. */
 interface Drawn { readonly slot: string; readonly name: string; readonly icon: string; readonly kind: KindBoard | undefined; readonly holder: HolderBoard | undefined; readonly lanes: ShownLanes | undefined; readonly rows: HolderRows | undefined }
 
 /** The panels (see the module docs). */
-export function PanelsView({ board, room, open: shown, toggle, narrow }: PanelsViewProps) {
+export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
     const { styles, payload, window, kinds, holders, day, range, drag } = board, root = useRef<HTMLDivElement | null>(null), [places] = useState(() => new PanelPlaces());
-    const timeline = window.view.layout === "timeline", last = window.view.panels.last;
-    const open = useMemo(() => narrow ? [shown.find(slot => sameKey(slot, last)) ?? shown[0]!] : [...shown], [narrow, shown, last]);
+    const timeline = window.view.layout === "timeline";
     const { isOpen, optimised, lit } = board;
     const drawn = useMemo(() => payload.panels.map(({ slot, name, icon, hours }): Drawn => {
         const kind = kinds.find(k => sameKey(k.lanes, slot)), holder = holders.find(h => sameKey(h.slot, slot)), keys = kind === undefined ? undefined : lanesShown(kind);
@@ -96,9 +119,14 @@ export function PanelsView({ board, room, open: shown, toggle, narrow }: PanelsV
             rows: holder === undefined ? undefined : holderRows(holder.resources.flatMap(({ key }) => holder.shown.keys.type === "some" && !holder.shown.keys.value.has(key) ? [] : [key]), key => isOpen(slot, key), holder.stock),
         };
     }), [payload.panels, kinds, holders, day, range, isOpen, optimised, lit]);
-    // Narrow, the one panel shown has all the room: no folded one draws a rail beside it.
+    // Too narrow for two, one panel shows at a time, a strip over it to switch them: it has all the room, and no folded one draws a rail beside it.
+    const { narrow } = board;
     const across = Number.isFinite(room.room) ? room.room : UNMEASURED, widths = laneWidths(narrow ? room.panels.filter(({ id }) => open.includes(id)) : room.panels, open, across, room.gutter);
     useSlide(root, open);
+    useRestMarks(root, board);
+    // While a resource is dragged, whether a free bin would hold it (A32).
+    const held = drag.grip?.type === "resource" ? drag.grip : undefined, take = held === undefined ? undefined : kinds.find(kind => sameKey(kind.holder, held.slot) && kind.fit.takes !== undefined)?.fit.takes?.reply(held.resource);
+    const unheld = take?.state === "judged" && take.reserve?.type === "refused";
     const books = (slot: string) => drawn.find(panel => sameKey(panel.slot, slot))?.kind !== undefined;
     // To the right of the panel its allocations are on, a panel that books is mirrored.
     const mirrored = (kind: KindBoard, i: number) => payload.panels.findIndex(({ slot }) => sameKey(slot, kind.holder)) < i;
@@ -109,10 +137,11 @@ export function PanelsView({ board, room, open: shown, toggle, narrow }: PanelsV
             : kind?.across === true && lanes !== undefined && holder !== undefined ? <RowPanel board={board} kind={kind} holder={holder} shown={lanes} says={says === slot} root={root} places={places} />
             : kind !== undefined && lanes !== undefined ? <LanePanel board={board} kind={kind} shown={lanes} lane={lane} mirrored={mirrored(kind, i)} says={says === slot} root={root} places={places} />
                 : holder !== undefined && rows !== undefined ? <HolderPanel board={board} holder={holder} rows={rows} says={says === slot} root={root} places={places} /> : null;
-        // The board's one panel is its main area: no row of its own says so again, and there is nothing to fold it beside.
-        if (drawn.length === 1) return <Box css={styles.panel} data-allocation-panel-box={slot} data-fill="" data-bare="">{body}</Box>;
+        // The board's one panel is its main area, and where one shows at a time the strip over it names it: no row of its own
+        // says so again, and there is nothing to fold it beside.
+        if (drawn.length === 1 || narrow) return <Box css={styles.panel} data-allocation-panel-box={slot} data-fill="" data-bare="">{body}</Box>;
         // Beside a panel that holds, a panel that books is as wide as its lanes; else, as in the Table, the open panels share the room.
-        const fixed = timeline && holds && kind !== undefined && !narrow, width = `${48 + (lanes?.keys.length ?? 0) * lane + room.gutter}px`;
+        const fixed = timeline && holds && kind !== undefined, width = `${48 + (lanes?.keys.length ?? 0) * lane + room.gutter}px`;
         return <Box css={styles.panel} style={!isShown ? { width: `${PANEL_RAIL}px` } : fixed ? { width } : undefined} data-allocation-panel-box={slot} data-fill={isShown && !fixed ? "" : undefined}>
             <DockPane storageKey={`${board.storageKey}.panel.${slot}`} tabs={[{ key: slot, label: name, count: range, body }]} label={name} icon={icon} surface="shell" railSize={`${PANEL_RAIL}px`}
                 expandedSize="100%" side={panelSide(room.panels, open, i)} collapsible={!alone || !isShown} tabCollapses collapsed={!isShown} onCollapsedChange={() => toggle(slot)} keepMounted={false}
@@ -129,9 +158,9 @@ export function PanelsView({ board, room, open: shown, toggle, narrow }: PanelsV
     }
     const linked = drawn.map(({ kind, holder, lanes, rows, slot }, i) => (place: PanelPlace): LinkedPanel => kind !== undefined && lanes !== undefined
         ? { type: "lanes", slot, place, kind: kind.slot, lanes: lanes.lanes, lane: widths.get(slot) ?? LANE_LEAST, count: lanes.keys.length, mirrored: mirrored(kind, i) }
-        : { type: "holds", slot, place, rows: rows!, bins: holder!.bins, plot: Math.max(place.width - LABEL_W, holder!.bins.length * BIN_LEAST) });
+        : { type: "holds", slot, place, rows: rows!, bins: holder!.bins, plot: Math.max(place.width - LABEL_W, holder!.bins.length * holderBinLeast(holder!)) });
     return <Box ref={root} css={styles.panels} data-allocation-panels="" data-allocation-timeline={timeline ? "" : undefined} data-allocation-drag={drag.grip?.type}
-        data-allocation-pick={board.pick !== undefined && board.pick.type !== "resource" && drag.grip === undefined ? "" : undefined}>
+        data-allocation-pick={board.pick !== undefined && drag.grip === undefined ? "" : undefined} data-reserve={unheld ? "refused" : undefined}>
         {drawn.map((panel, i) => <Fragment key={panel.slot}>
             {timeline && i > 0 && open.includes(panel.slot) && open.includes(drawn[i - 1]!.slot) && <Box css={styles.panelChannel} data-allocation-channel="">
                 <Box css={styles.panelChannelHead} />

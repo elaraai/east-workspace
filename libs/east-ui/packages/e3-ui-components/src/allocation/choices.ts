@@ -16,7 +16,7 @@
 import type { ChooserOption, ChooserSection } from "@elaraai/east-ui-components/internal";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import type { option } from "@elaraai/east";
-import { requestVerdict, compareDate, compareFloat, compareString, allocationsOf, unavailableLine, type Context, type Day, type Fit, type FitResult } from "./model.js";
+import { requestVerdict, compareDate, compareString, allocationsOf, unavailableLine, type Context, type Day, type Fit, type FitResult } from "./model.js";
 import { DEFAULT_NOUNS, lower, type Nouns } from "./nouns.js";
 
 /** The words a Chooser's lines are written with: a quantity with its unit and without, and a lane's name. */
@@ -111,58 +111,5 @@ export function requestChoices(args: {
         line: `in ${words.lane(w.lane)} ${formatDatePattern("HH:mm", w.at)}${w.resource === undefined ? " · not linked" : ` on ${context.resources.get(w.resource)?.label ?? w.resource}`}${w.more > 0 ? ` · +${w.more} more` : ""}`,
     }));
     if (allocated.length > 0) sections.push({ label: (words.nouns ?? DEFAULT_NOUNS).groups.allocated, options: allocated });
-    return sections;
-}
-
-/**
- * A resource cell's Chooser (A48): the row's resource (Current), the
- * resources that fit — `Gaps that fit` a booking, `Can be reserved` for a free row
- * or a reservation — best first, and those that don't; of the resources the
- * narrowing shows, as a drop lands only on a shown row (#1336). A split's
- * (A71) leaves out the resources the booking is on already: each is an allocation of it.
- *
- * @param args - The row and what the board knows
- * @returns The sections, in order
- */
-export function resourceChoices(args: {
-    context: Context; words: ChoiceWords;
-    /** Whether the row is a booking with a request: its fits are gaps, a free row's or a reservation's reservations. */
-    bookingRow: boolean;
-    /** The resource the row's booking is on, if any. */
-    current: string | undefined;
-    /** The fit's answer to placing the row's booking, or a reservation in its slot. */
-    answer: FitResult | undefined;
-    /** Why no answer is coming (`fitFailure`): each resource says so, and none can be chosen; `undefined` while one may come. */
-    failure?: string | undefined;
-    /** The resources the narrowing shows; `none`, every one. The current one is offered whatever it hides. */
-    shown: option<ReadonlySet<string>>;
-    /** Resources not to offer: a split's booking's own (A71). */
-    except?: ReadonlySet<string> | undefined;
-}): ChooserSection[] {
-    const { context, words, bookingRow, current, answer, failure, shown, except } = args;
-    const range = (key: string) => { const r = context.resources.get(key)!; return `${words.number(r.min)}–${words.quantity(r.max)}`; };
-    const sections: ChooserSection[] = [];
-    if (current !== undefined && context.resources.has(current)) {
-        sections.push({ label: "Current", options: [{ key: current, label: context.resources.get(current)!.label, line: "current", range: range(current), state: "current" }] });
-    }
-    const others = [...context.resources.keys()].filter(key => key !== current && except?.has(key) !== true && (shown.type === "none" || shown.value.has(key)));
-    const heading = bookingRow ? "Gaps that fit" : `Can be ${lower((words.nouns ?? DEFAULT_NOUNS).reserved)}`;
-    if (answer === undefined) {
-        // On its way (F2), or none coming (F3, rule 10): nothing to choose yet.
-        const line = failure === undefined ? CHECKING : unavailableLine(failure);
-        sections.push({ label: heading, options: others.map(key => ({ key, label: context.resources.get(key)!.label, line, range: range(key), state: "disabled" })) });
-        return sections;
-    }
-    const fits: { option: ChooserOption; score: number }[] = [];
-    const refused: ChooserOption[] = [];
-    for (const key of others) {
-        const verdict = answer.resources.get(key);
-        if (verdict === undefined) continue;
-        const option = judged({ key, label: context.resources.get(key)!.label, range: range(key) }, verdict);
-        if (verdict.type === "fits") fits.push({ option, score: verdict.value.score }); else refused.push(option);
-    }
-    fits.sort((a, b) => compareFloat(b.score, a.score));
-    if (fits.length > 0) sections.push({ label: heading, options: fits.map(f => f.option) });
-    if (refused.length > 0) sections.push({ label: "Doesn’t fit", options: refused });
     return sections;
 }

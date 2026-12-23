@@ -6,7 +6,7 @@
  *
  * No DOM is under test: the board's modules load east-ui-components' entry, which needs one as it loads.
  *
- * The drops of a board of panels (#2095): what each grip asks its kind's fit, and what every grip gets on every target — the
+ * The drops of the board (#2095): what each grip asks its kind's fit, and what every grip gets on every target — the
  * command it runs, or why it is refused, in the words the board says it.
  */
 import { beforeEach, describe, expect, test, vi } from "vitest";

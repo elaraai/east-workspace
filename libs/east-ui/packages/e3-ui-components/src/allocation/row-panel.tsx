@@ -34,7 +34,6 @@ import type { CellFieldMove } from "../shared/cell-field.js";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { SourceTag } from "../shared/source-tag.js";
 import { NowLine } from "../shared/time/now-line.js";
-import { shadeBands } from "../shared/time/shading.js";
 import { AmountField, typedKey, useTypedInView } from "./amount-field.js";
 import { amountsOf, laneTotals, mostIn, overBins, quantityStep, shareOut, stretched, type OverBin } from "./amounts.js";
 import { remainderOf } from "./actions.js";
@@ -44,6 +43,7 @@ import { useBookingFocusTarget } from "./bin-focus.js";
 import { bookingCode } from "./inspector-model.js";
 import { binsOf } from "./lane-time.js";
 import type { ShownLanes } from "./lane-panel.js";
+import { WeekGround } from "./load-row.js";
 import { compareDate, compareFloat, type Booking } from "./model.js";
 import { NarrowedEmpty } from "./narrowed.js";
 import { a, lower } from "./nouns.js";
@@ -113,14 +113,14 @@ export function RowPanel({ board, kind, holder, shown, says, root, places }: Row
     const sizes = useMemo(() => rows.map(({ stacks }) => stacks * ROW_H), [rows]), getItemKey = useCallback((index: number) => rows[index]!.key, [rows]);
     const chosen = board.slots.get(kind.lanes)?.source;
     if (rows.length === 0 && chosen?.chosen === true && chosen.clear !== undefined) return <NarrowedEmpty styles={styles} clear={chosen.clear} />;
-    const nothing = read.state === "held" && kind.today.plan.bookings.size === 0, under = kind.bin < 86_400_000;
+    const nothing = read.state === "held" && !board.notStarted && kind.today.plan.bookings.size === 0, under = kind.bin < 86_400_000;
     const scope: RowScope = { board, kind, holder, now, today, typing: open, type, home, first: rows[0]?.key, last: rows.length > 1 ? rows[rows.length - 1]?.key : undefined };
     return <VirtualRows fillParent height={undefined} maxHeight={undefined} rootCss={styles.resourcePane} minWidth={`calc(${LABEL_W}px + ${bins.length * ROW_BIN_LEAST}px)`} scrollElRef={pane} headerZIndex={6}
         count={rows.length} getItemKey={getItemKey} sizes={sizes} measureRows={false}
         header={<AcrossHead board={board} slot={kind.lanes} bins={bins} scale={scale} start={start} captions={[under || period === "day" ? "Day" : "Week", labels.lane.one]} units={under || period === "day" ? "day" : "week"} />}
         overlay={says && (read.state === "failed" || nothing) ? <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-across="" data-allocation-read-line={read.state === "failed" ? "failed" : "empty"}>
             {read.state === "failed" ? <LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} />
-                : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} here yet`} hint={board.editable ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined} />}
+                : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} here yet`} hint={board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined} />}
         </Box> : undefined}
         renderRow={index => <LaneRow scope={scope} row={rows[index]!} ghosts={shown.run.ghosts} />} />;
 }
@@ -175,7 +175,6 @@ function LaneRow({ scope, row, ghosts }: { readonly scope: RowScope; readonly ro
         const books = board.editable && (pick?.type === "request" || pick?.type === "removed") && sameKey(pick.kind, kind.slot);
         if (books) board.drop(pick, { type: "lane", kind: kind.slot, lane: row.key, at: bins[binUnder(event.currentTarget, event.clientX, bins.length)]!.from }); else board.select(undefined);
     };
-    const shades = useMemo(() => bins.length === 0 || holder.scale === undefined ? [] : shadeBands({ min: bins[0]!.from, max: bins[bins.length - 1]!.to }, {}), [bins, holder.scale]);
     const own = selection?.type === "booking" && sameKey(selection.kind, kind.slot) ? selection.id : undefined, acted = own === undefined ? undefined : row.cards.find(({ id }) => sameKey(id, own));
     return <Box css={[styles.resourceRow, styles.acrossRow]} style={{ "--row-stacks": row.stacks, "--row-bins": bins.length } as CSSProperties} data-allocation-resource={row.key} data-selected={selected ? "" : undefined} data-stretched={stretching ? "" : undefined}>
         <Box css={styles.resourceLabel} role="button" tabIndex={0} aria-label={`${resource?.label ?? row.key}, ${inFull}`} aria-pressed={selected} onClick={select}
@@ -186,7 +185,7 @@ function LaneRow({ scope, row, ghosts }: { readonly scope: RowScope; readonly ro
             </Box>
         </Box>
         <Box ref={plot} css={styles.plot} data-allocation-plot="" data-allocation-across={row.key} onClick={press}>
-            {shades.map(({ start, width }) => <Box key={start} css={styles.shade} style={{ left: `${start * 100}%`, width: `${width * 100}%` }} data-allocation-shade="" />)}
+            <WeekGround styles={styles} bins={bins} weeks={false} />
             <DayColumn board={board} today={today} />
             <Box css={styles.rowBins} aria-hidden="true" />
             {over.map(({ bin: at, by }) => <Box key={at} css={styles.overBin} style={{ left: `${at / bins.length * 100}%`, width: `${100 / bins.length}%` }} data-allocation-over-bin={at} title={`over max by ${quantityText(by, unit)}`} />)}

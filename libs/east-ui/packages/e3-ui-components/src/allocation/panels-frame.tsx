@@ -4,10 +4,9 @@
  */
 
 /**
- * The frame of a board of panels (#2093): two or three resource kinds side by
- * side, each on a time axis of its own, joined by links — over the same
- * records, sessions and commands as a board of one plan day (`index.tsx`),
- * for as many booking kinds as join the panels.
+ * The board's frame (#2093): one to three resource kinds side by side, each on
+ * a time axis of its own, joined by links, over the app's own records, for as
+ * many booking kinds as join the panels.
  *
  * It reads each kind's bookings from the resources' last count to the end of
  * the period in view, keeps one history over them all, and makes one board a
@@ -30,7 +29,7 @@ import {
     BannerView, BuilderFrame, SessionBanners, historyShortcut, optimiseMessages, takeKey, typedInto, useContainerBelow, useContainerWidth, useDataStable, useFormatters, useLanding,
     useLandingStyles, usePersistedState, useSliceReactivity, useTrackedEvaluation, type BuilderFramePanes, type EditIssue, type HistoryAction,
 } from "@elaraai/east-ui-components";
-import { LoadingReveal, keptRead } from "@elaraai/east-ui-components/internal";
+import { LoadingReveal, keptRead, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { rowBreaches } from "../shared/bounds.js";
 import { optimiseLandedCounts } from "../shared/func/optimise-diff.js";
 import { useOptimiseParts } from "../shared/func/optimise-parts.js";
@@ -45,6 +44,7 @@ import { refuseRow } from "../shared/refuse-row.js";
 import { EachSource } from "../shared/schedule/each-source.js";
 import type { SchedulePoint } from "../shared/schedule/editing.js";
 import { FieldAskProvider, useFieldAsks } from "../shared/schedule/field-ask.js";
+import { useClassesAhead, useMoveGhostClasses } from "../shared/schedule/move-ghost.js";
 import { heldUnderMoves } from "../shared/schedule/moved.js";
 import { scheduleRefusals, type ScheduleRefusal } from "../shared/schedule/refusals.js";
 import { useSourceWindow } from "../shared/schedule/source-window.js";
@@ -64,7 +64,7 @@ import { bookingCode } from "./inspector-model.js";
 import { binLength } from "./lane-time.js";
 import { allocationMessages, type AllocationWords } from "./messages.js";
 import {
-    NARROW_WIDTH, NO_PERIOD, allocationContext, allocationDomain, byWeek, compareDate, compareString, dayKey, dayStart, editableStatus, kindValue, periodSpan, started, statusText,
+    DAY, NARROW_WIDTH, NO_PERIOD, allocationContext, allocationDomain, allocationReferenceCheckEncoder, byWeek, compareDate, compareString, dayKey, dayStart, editableStatus, kindValue, periodSpan, started, statusText,
     type AllocationDomain, type AllocationPayload, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type Issue, type PlacedPeriod, type StockCourse, type StoredBooking,
 } from "./model.js";
 import { NounsContext, a, one, other, type Noun } from "./nouns.js";
@@ -77,7 +77,7 @@ import { usePanelsInspector } from "./panel-inspector.js";
 import { usePanelsLibrary } from "./panel-library.js";
 import type { PanelLinkRef } from "./panel-links.js";
 import {
-    acrossIssues, bookingFocusId, holderScale, laneOverlapIssues, periodWords, startText, stockIssues, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
+    acrossIssues, aroundDay, bookingFocusId, holderScale, laneOverlapIssues, periodWords, startText, stockIssues, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
 } from "./panels-board.js";
 import { usePanelsDrag, type PanelCardGrip } from "./panels-drag.js";
 import { PanelsFooter } from "./panels-footer.js";
@@ -100,7 +100,10 @@ const NO_MOVES: readonly StockMove[] = [];
 const NO_PERIOD_DRAFTS: ReadonlyMap<string, Uint8Array | undefined> = new Map();
 /** A board that takes no edit holds no draft: the one object its fits' answers are kept for. */
 const NO_FIT_DRAFTS: object = {};
-/** The frame's root takes the focus a click on a part of it holding nothing focusable gives, as a board of one day's does. */
+/** What a drag alone draws on the board, beside its ghost, and in the Inspector: the slots of each recipe. */
+const BOARD_DRAG_SLOTS = ["links", "linkLines", "overLinks", "rank", "reason", "runLabel", "runMeta", "fitsMarker", "landingBin", "rowReach"] as const;
+const INSPECTOR_DRAG_SLOTS = ["section", "line", "absent", "when", "dropRow", "dropRank"] as const;
+/** The frame's root takes the focus a click on a part of it holding nothing focusable gives. */
 const CLICK_FOCUS: Readonly<Record<string, string>> = { tabIndex: "-1" };
 /** The same objects, one by one: what each kind's read keeps while nothing of it moved. */
 const sameEach = <T extends object>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((one, i) => Object.is(one, b[i]));
@@ -206,6 +209,8 @@ function useKindRead(value: AllocationValue, { data, current, day, range, across
 interface FrameProps {
     readonly payload: AllocationPayload; readonly values: readonly AllocationValue[]; readonly storageKey: string; readonly window: PanelsWindow; readonly reads: AllocationReads;
     readonly windowed: readonly Windowed[]; readonly shown: ReadonlyMap<string, SlotShown>; readonly editing: AllocationEditing | undefined;
+    /** Why the plan day could not be written to the source of the reference record the app's check reads. */
+    readonly referenceError: string | undefined;
 }
 
 /** The own row of a period, read: its status. */
@@ -223,9 +228,11 @@ export function PanelsAllocation({ value: payload, storageKey }: PanelsAllocatio
     const values = useMemo(() => payload.kinds.map((_, i) => kindValue(payload, i)), [payload]);
     const sources = useMemo(() => payload.kinds.map(kind => kind.booking.kind.key), [payload]), slots = useMemo(() => narrowSlots(payload), [payload]);
     const windowContext = useMemo((): WindowContext => ({ chrome, window: reads.window }), [chrome, reads.window]);
+    // The reference record's source (#1551) holds the plan day: the check reads the day's rows of it beside the day's bookings.
+    const referenceError = useSourceWindow(chrome, SCHEDULE_REFERENCE, window.day, new Date(window.day.getTime() + DAY), "The day could not be applied to the reference record");
     return <EachSource sources={sources} context={windowContext} read={useWindowed}>{windowed =>
         <EachSource sources={slots} context={chrome} read={useSlotShown}>{shown =>
-            <PanelsEditing payload={payload} values={values} storageKey={key} window={window} reads={reads} windowed={windowed} shown={shown} />}
+            <PanelsEditing payload={payload} values={values} storageKey={key} window={window} reads={reads} windowed={windowed} shown={shown} referenceError={referenceError} />}
         </EachSource>}
     </EachSource>;
 }
@@ -292,10 +299,14 @@ interface BodyProps extends FrameProps {
 }
 
 /** The board a render makes, and what draws it. */
-function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, editing, kinds: read, data, current, period, heldPeriod, words, sessions, onPickerWeeks }: BodyProps) {
+function PanelsBody({ payload, storageKey: key, window, reads, windowed, referenceError, shown, editing, kinds: read, data, current, period, heldPeriod, words, sessions, onPickerWeeks }: BodyProps) {
     const { day, view, range, change } = window, { settings } = payload;
     const recipe = useSlotRecipe({ key: "allocationBuilder" });
     const styles = useMemo(() => recipe({}) as unknown as AllocationStyles, [recipe]);
+    // What a drag draws has its classes already, made as the board is drawn, ahead of the first drag (#1594).
+    useMoveGhostClasses(styles);
+    useClassesAhead(styles, BOARD_DRAG_SLOTS);
+    useClassesAhead(useSlotStyles("allocationInspector") as unknown as AllocationStyles, INSPECTOR_DRAG_SLOTS);
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null), panes = useRef<BuilderFramePanes>(null);
     const room = useContainerWidth(main), narrow = useContainerBelow(main, NARROW_WIDTH), gutter = useScrollGutter(main);
     const bookings = useMemo((): BookingsByKind => new Map(read.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: kind.across, bin: kind.bin, bookings: kind.plan.bookings }] as const)), [read]);
@@ -358,6 +369,8 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
             return focus === undefined || first === undefined ? undefined : { type: "resource", slot: focus.slot, key: first };
         });
     }, [dayEpoch]);
+    // Another layout draws no link to have selected (A7): its booking stays.
+    useEffect(() => { setLink(undefined); }, [view.layout]);
     // A period or a layout changed: what is selected is brought into view there.
     useEffect(() => { setFollow(before => before.nonce === 0 ? before : { nonce: before.nonce + 1, soft: false }); }, [view.period, view.layout]);
 
@@ -383,7 +396,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         const from = periodSpan(payload, dayStart(at)).from, id = dayKey(from), stored = data.periods.get(from);
         return editableStatus(periodOf(payload, stored).status) && editableStatus(periodOf(payload, periodDrafts.has(id) ? periodDrafts.get(id) : stored).status);
     }, [payload, reads.periods, data.periods, periodDrafts]);
-    // ── The app's optimiser (#1409, §5.14) ── one run over the plan day, asked as a board of one day's is: its answer over every
+    // ── The app's optimiser (#1409, §5.14) ── one run over the plan day: its answer over every
     // kind lands as one edit, held to each booking's own period, and what it left is kept by kind until Save.
     const landing = useLanding(root), landingStyles = useLandingStyles(), dayWords = words.weekdayDate(day);
     // The types a kind's answer is read by, the same objects while its record's are: a landing is compiled once for each.
@@ -450,8 +463,10 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         const holder = payload.holders.get(panel.slot);
         if (holder === undefined) return [];
         const on = kinds.filter(kind => keyEqual(kind.holder, panel.slot)), first = on[0]!, slot = shown.get(panel.slot)!, by = moves.get(panel.slot)!;
-        const { scale, bins } = holderScale(panel, view.period, range, nowMark), was = kept.current.get(panel.slot) ?? {};
-        const stocks = holder.stocks.type === "some" ? holder.stocks.value : undefined;
+        const stocks = holder.stocks.type === "some" ? holder.stocks.value : undefined, was = kept.current.get(panel.slot) ?? {};
+        // Over resources that hold a day's load, for days, the plan day is drawn among those around it.
+        const around = stocks === undefined && !first.across && view.period === "day" ? aroundDay(payload.settings.horizon, day) : undefined;
+        const { scale, bins } = holderScale(panel, view.period, range, nowMark, around);
         const over = stocks === undefined || !current ? undefined : stockViews(holder.resources, stocks, by, bins, was.period);
         const today = stocks === undefined || !current ? undefined : stockViews(holder.resources, stocks, by, [{ from: day, to: new Date(day.getTime() + 86_400_000) }], was.today);
         kept.current.set(panel.slot, { ...(over === undefined ? {} : { period: over }), ...(today === undefined ? {} : { today }) });
@@ -459,24 +474,28 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
             slot: panel.slot, panel, noun: first.value.labels.resource, kinds: on, resources: holder.resources, byKey: new Map(holder.resources.map(r => [r.key, r] as const)),
             unit: first.context.unit, shown: slot.shown, source: slot.source, scale, bins, stocked: stocks !== undefined,
             stock: resource => over?.get(resource)?.view, today: resource => today?.get(resource)?.view, moves: resource => by.get(resource) ?? NO_MOVES,
-            loads: stocks === undefined ? first.domain.loads(day, first.across ? dayOf(first.plan, first.bin, day) : first.today.plan, first.context) : undefined,
+            // A day not read has no load, as it has no stock: its rows say neither, never that nothing is on them.
+            loads: stocks === undefined && current ? first.domain.loads(day, first.across ? dayOf(first.plan, first.bin, day) : first.today.plan, first.context) : undefined,
         }];
     }), [payload, kinds, shown, moves, view.period, range, nowMark, current, day]);
 
     // ── Issues: today's a kind at a time, the stock's, and the app's own ──
     const refused = scheduleRefusals(editing?.schedule.sessions ?? []);
     const breaches = useDataStable(read.flatMap(kind => breachIssues(kind.value, kind.context, kind.plan.bookings, kind.breaches, refused)), sameIssues);
+    // Over a reference record (#1551) the app's check is given its rows over the plan day, read with the day.
+    const referenceType = payload.reference.type === "some" ? payload.reference.value.rowType : undefined, referenceRows = current ? data.reference : undefined;
     const readChecks = useCallback((): readonly BoardIssue[] => !current ? [] : kinds.flatMap((kind): BoardIssue[] => {
         const { value, domain, context, today } = kind, holder = holders.find(h => keyEqual(h.slot, kind.holder))!;
-        if (value.check.type !== "some") return [];
+        if (value.check.type !== "some" || (referenceType !== undefined && referenceRows === undefined)) return [];
         const bytes = holder.stocked
             ? domain.encodeStockCheck({ day, plan: today.plan, context, courses: new SortedMap<string, StockCourse>(holder.resources.flatMap(({ key: resource }) => {
                 const seen = holder.today(resource);
                 return seen === undefined ? [] : [[resource, { opening: seen.opening, steps: [...seen.steps] }] as [string, StockCourse]];
             }), compareString) })
-            : domain.encodeCheckContext({ day, plan: today.plan, context, loads: holder.loads! });
+            : referenceType === undefined || referenceRows === undefined ? domain.encodeCheckContext({ day, plan: today.plan, context, loads: holder.loads! })
+                : allocationReferenceCheckEncoder(value.booking.rowType, referenceType)({ day, plan: today.plan, context, loads: holder.loads!, reference: referenceRows.rows });
         return value.check.value(bytes).map(issue => ({ kind: kind.slot, issue }));
-    }), [current, kinds, holders, day]);
+    }), [current, kinds, holders, day, referenceType, referenceRows]);
     const custom = useTrackedEvaluation(readChecks);
     const issues = useMemo((): readonly BoardIssue[] => {
         if (!current) return [];
@@ -496,12 +515,12 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     // ── The panels' room ──
     const layout = view.layout, inPanel = selectionPanel(selection, bookings);
     const panelsRoom = useMemo((): PanelsRoom => ({
-        layout, gutter, room: room === 0 ? Number.POSITIVE_INFINITY : room, selected: id => inPanel !== undefined && keyEqual(inPanel, id),
+        layout, gutter, single: narrow, room: room === 0 ? Number.POSITIVE_INFINITY : room, selected: id => inPanel !== undefined && keyEqual(inPanel, id),
         panels: payload.panels.map(({ slot }) => {
             const kind = kinds.find(k => keyEqual(k.lanes, slot)), visible = kind?.lanesShown.keys;
             return { id: slot, lanes: kind === undefined ? undefined : visible?.type === "some" ? kind.value.lanes.filter(lane => visible.value.has(lane.key)).length : kind.value.lanes.length, table: panelLeast(kind, gutter) };
         }),
-    }), [layout, gutter, room, inPanel, payload.panels, kinds]);
+    }), [layout, gutter, narrow, room, inPanel, payload.panels, kinds]);
     const open = useMemo(() => shownPanels(view.panels, panelsRoom), [view.panels, panelsRoom]);
     const setPanels = useCallback((make: (was: PanelsViewState) => PanelsViewState) => change(was => { const next = make(was.panels); return Object.is(next, was.panels) ? was : { ...was, panels: next }; }), [change]);
     const toggle = useCallback((slot: string) => setPanels(was => togglePanel(was, slot, panelsRoom)), [setPanels, panelsRoom]);
@@ -524,10 +543,11 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     const state = useMemo(() => periodRead({ current, error: data.error, name: dayWords, retry }), [current, data.error, dayWords, retry]);
     const focus = useMemo(() => focusesOf(selection, bookings), [selection, bookings]);
     const editable = kinds.some(kind => kind.commands.canEdit());
+    const notStarted = current && payload.periods.type === "some" && !started(period) && kinds.every(kind => kind.today.plan.bookings.size === 0);
     const base: Omit<PanelsBoard, "drag" | "drop"> = {
         payload, storageKey: key, styles, format: words, words, window, day, period: view.period, range, kinds, holders, bookings, editing, selection, select, inspect, follow, focus,
         kindOf: slot => kinds.find(kind => keyEqual(kind.slot, slot)), holderOf: slot => holders.find(holder => keyEqual(holder.slot, slot)),
-        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, retained, read: state, current, issues, refusals: refused, optimised, lit: landing.lit,
+        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, refusals: refused, optimised, lit: landing.lit,
         isOpen: (slot, resource) => openRows.has(rowId(slot, resource)), toggleRow, cut, setCut, refuse: setError, toDay, reveal,
         refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick: pickCard, chooser, choose, slots: shown, link, selectLink, focusBooking,
     };
@@ -535,7 +555,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     const board: PanelsBoard = { ...base, drag, drop: (grip, target) => {
         const verdict = drag.verdict(grip, target);
         // An answer still on its way says nothing yet: the card stays picked.
-        if (verdict.pending) return;
+        if (verdict.pending) { drag.askAt(target); return; }
         setRefusal(verdict.allowed ? undefined : verdict.refusal);
         if (verdict.allowed) verdict.run?.();
     } };
@@ -600,12 +620,13 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         return periodLoadingLine(reading?.kind === "filtering" ? { kind: "filtering", noun } : reading, dayWords);
     }, [read, data.loading, data.filtering, data.error, retry, shown, dayWords]);
     const readOnly = settings.readOnly || (current && !editableStatus(heldPeriod.status));
-    const nothing = current && kinds.every(kind => kind.today.plan.bookings.size === 0);
-    const notStarted = nothing && payload.periods.type === "some" && !started(period);
     const sessionName = (kind: string) => keyEqual(kind, PERIODS) ? (unit === "week" ? "Weeks" : "Days") : board.kindOf(kind)?.value.booking.kind.name ?? kind;
-    const rangeError = windowed.find(source => source.error !== undefined)?.error;
+    const rangeError = windowed.find(source => source.error !== undefined)?.error ?? referenceError;
     const cold = (!data.landed && data.error === undefined) || narrowing.some(n => !n.ready && n.loading);
-    const fitFailed = kinds.find(kind => kind.fit.error !== undefined)?.fit;
+    // As a drag goes, nothing above the board comes or goes (A22): a fit that fails, or answers, says so once it is dropped.
+    const fitSaid = useRef<KindFit | undefined>(undefined);
+    if (drag.grip === undefined) fitSaid.current = kinds.find(kind => kind.fit.error !== undefined)?.fit;
+    const fitFailed = fitSaid.current;
     const removable = (): { readonly kind: KindBoard; readonly id: string } | undefined => {
         if (selection?.type !== "booking") return undefined;
         const kind = board.kindOf(selection.kind);
@@ -639,7 +660,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
                 onAction={action => editing.history.actOn(part.key, action)} />)}
             {current && heldPeriod.status.type === "published" && <BannerView status="info" title={`Published ${unit}`} description="Read-only view of the published plan." />}
             {current && heldPeriod.status.type === "other" && <BannerView status="info" title={`${heldPeriod.status.value} ${unit}`} description={`This ${unit} is read-only.`} />}
-            {notStarted && <BannerView status="info" title="Day not started" description={`Book ${a(kinds[0]!.value.labels.request)} to start this day's plan.`} />}
+            {notStarted && <BannerView status="info" title="Day not started" description={`Book ${a(kinds[0]!.value.labels.request)} ${kinds.some(kind => !kind.across && kind.fit.takes !== undefined) ? "or reserve a slot " : ""}to start this day's plan.`} />}
             {!custom.result.ok && <BannerView status="warning" title="Additional checks unavailable" description="The plan's additional checks could not run. Built-in checks are still shown." />}
             {[...shown.values()].map(({ slot, noun, shown: { error: why, retry: again } }) => why !== undefined && <BannerView key={slot} status="error" title={`${noun.one} results unavailable`} description={why}
                 actions={<Button size="xs" variant="outline" onClick={again}>Retry</Button>} />)}
@@ -649,7 +670,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         </>} footer={<PanelsFooter board={board} line={line} optimise={{ line: optimiseParts.line, legend: optimiseParts.legend }} />}>
             <Box ref={main} css={styles.main} data-allocation-main="" tabIndex={-1} data-allocation-layout={layout} data-allocation-day={dayEpoch} data-allocation-period={view.period}
                 aria-disabled={retained && state.state !== "failed" ? true : undefined} data-allocation-stale={stale ? "" : undefined} data-allocation-narrow={narrow ? "" : undefined}>
-                <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} narrow={narrow} sessions={sessions} />
+                <PanelsView board={board} room={panelsRoom} open={open} toggle={toggle} sessions={sessions} />
             </Box>
         </BuilderFrame>
         </LoadingReveal>

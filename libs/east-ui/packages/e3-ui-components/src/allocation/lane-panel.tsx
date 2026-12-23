@@ -10,9 +10,8 @@
  * mirrored: its hours at its right edge, its cards and their connectors
  * pointing left.
  *
- * It draws a board of one day's own parts — the lane pane, its cells, its
- * cards — from the `allocationBuilder` recipe, its lanes as wide as the board
- * gives them.
+ * Its parts — the lane pane, its cells, its cards — are the
+ * `allocationBuilder` recipe's, its lanes as wide as the board gives them.
  *
  * @packageDocumentation
  */
@@ -20,7 +19,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faArrowLeft, faArrowRight, faCircleExclamation, faInbox, faLinkSlash, faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
+import { faArrowDown, faArrowLeft, faArrowRight, faCircleExclamation, faInbox, faLinkSlash, faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDropCell } from "@elaraai/east-ui-components";
 import { LoadingEmptyLine, LoadingFailedLine, LoadingWash, PlaceholderShape, useRefusedDrag } from "@elaraai/east-ui-components/internal";
@@ -30,14 +29,14 @@ import { remainderOf } from "./actions.js";
 import { useBookingFocusTarget } from "./bin-focus.js";
 import { bookingCode } from "./inspector-model.js";
 import { binLength } from "./lane-time.js";
-import { allocationsOf, compareFloat, sameAllocations } from "./model.js";
+import { allocationWords, allocationsOf, compareFloat, sameAllocations } from "./model.js";
 import { NarrowedEmpty } from "./narrowed.js";
 import { a, counted, one } from "./nouns.js";
 import type { AllocationGhost } from "./optimise.js";
 import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
 import type { PanelCard, PanelGhost, PanelLanes } from "./panel-rows.js";
-import { bookingFocusId, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
-import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
+import { binNoun, bookingFocusId, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
+import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { ROW_H } from "./timeline-layout.js";
 
 const sameKey = equalFor(StringType);
@@ -63,8 +62,9 @@ export interface LanePanelProps {
 function LaneBin({ board, target, free, wash, style }: { readonly board: PanelsBoard; readonly target: Extract<PanelTarget, { type: "lane" }>; readonly free: boolean; readonly wash: boolean; readonly style: CSSProperties }) {
     const { drag, styles, pick } = board, { veto, options } = panelDropTarget(drag, target);
     const ref = useDropCell(drag.enabled ? panelTargetCoord(drag.surface, target) : null, false, veto, undefined, options);
-    // A picked request's bins book it where they are clicked; any other click lets the selection go.
-    const books = free && board.editable && (pick?.type === "request" || pick?.type === "removed") && sameKey(pick.kind, target.kind);
+    // A picked request's bins book it where they are clicked, and a picked resource's hold it there; any other click lets the selection go.
+    const kind = board.kindOf(target.kind), holds = kind !== undefined && holdsFor(kind, pick);
+    const books = free && board.editable && pick !== undefined && (pick.type === "resource" ? holds : sameKey(pick.kind, target.kind));
     return <Box ref={ref} css={styles.laneCell} data-allocation-cell={`${target.lane}|${target.at.getTime()}`} data-free={free ? "" : undefined} style={style}
         onClick={() => { if (books) board.drop(pick, target); else board.select(undefined); }}>
         {wash && <LoadingWash />}
@@ -97,15 +97,15 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
     if (keys.length === 0 && chosen?.chosen === true && chosen.clear !== undefined) return <NarrowedEmpty styles={styles} clear={chosen.clear} />;
     const vars = { "--allocation-lanes": keys.length, "--allocation-rows": lanes.rows, "--allocation-lane": `${lane}px` } as CSSProperties;
     const caption = <Box data-head-caption="" css={styles.headCaption}><span>{labels.lane.one}</span><span>Time</span></Box>;
-    const nothing = read.state === "held" && kind.today.plan.bookings.size === 0;
+    const nothing = read.state === "held" && !board.notStarted && kind.today.plan.bookings.size === 0;
     return <Box ref={pane} css={styles.lanePane} style={vars} data-allocation-lanes="" data-allocation-panel={kind.lanes} data-in-panel="" data-mirrored={mirrored ? "" : undefined} data-edge-scroll-row={ROW_H}>
         <Box css={styles.laneContent}>
             <Box css={[styles.head, styles.laneHead]}>
                 {!mirrored && caption}
-                {keys.map(({ key, label }, i) => {
-                    const { bookings, quantity } = lanes.heads[i]!;
+                {keys.map(({ key, label, offset }, i) => {
+                    const { bookings, quantity } = lanes.heads[i]!, past = offset === 0 ? undefined : timeText(new Date(day.getTime() + offset)).slice(-3);
                     return <Box key={key} css={styles.laneHeadCell} data-allocation-lane={key}>
-                        <Box as="span" css={styles.laneName}>{label}</Box>
+                        <Box as="span" css={styles.laneName} title={past === undefined ? undefined : `${label} takes one ${one(labels.booking)} at ${past} past each ${one(binNoun(kind.bin))}`}>{label}{past !== undefined && <Box as="span" css={styles.laneOffset}> at {past}</Box>}</Box>
                         <Box as="span" css={styles.laneMeta} title={`${counted(bookings, labels.booking)} in this ${one(labels.lane)} on ${board.words.weekdayDate(day)}`} data-pending={unread ? "" : undefined} data-opn={run.lanes.has(key) ? "" : undefined}>
                             {unread ? pending && <PlaceholderShape kind="aggregate" index={i} /> : <>{bookings} · {quantityText(quantity, unit)}</>}
                         </Box>
@@ -117,14 +117,14 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
                 {keys.map(({ key, offset }, i) => lanes.bands.map((band, k) => <LaneBin key={`${key}:${k}`} board={board} free={!unread && lanes.free(i, k)} wash={pending}
                     target={{ type: "lane", kind: kind.slot, lane: key, at: new Date(band.at.getTime() + offset) }}
                     style={{ "--cell-lane": i, "--cell-row": band.row, "--cell-span": band.span } as CSSProperties} />))}
-                {lanes.bands.map(band => <Box key={band.row} css={styles.laneBand} style={{ "--band-row": band.row, "--band-span": band.span } as CSSProperties}>
+                {lanes.bands.map(band => <Box key={band.row} css={styles.laneBand} data-allocation-band="" style={{ "--band-row": band.row, "--band-span": band.span } as CSSProperties}>
                     <Box as="span" css={styles.laneHour}>{timeText(band.at)}</Box>
                 </Box>)}
                 {lanes.ghosts?.map(place => <GhostCard key={`ghost:${run.ghosts[place.ghost]!.id}`} board={board} ghost={run.ghosts[place.ghost]!} place={place} />)}
                 {lanes.cards.map(placed => <BookingCard key={placed.id} board={board} kind={kind} card={placed} mirrored={mirrored} />)}
                 {says && (read.state === "failed" || nothing) && <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-allocation-read-line={read.state === "failed" ? "failed" : "empty"}>
                     {read.state === "failed" ? <LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} />
-                        : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} on ${board.words.weekdayDate(day)}`} hint={board.editable ? `Drag ${a(labels.request)} onto ${a(labels.lane)}` : undefined} />}
+                        : <LoadingEmptyLine icon={faInbox} message={`No ${labels.booking.other.toLowerCase()} on ${board.words.weekdayDate(day)}`} hint={board.editable && !board.narrow ? `Drag ${a(labels.request)} onto ${a(labels.lane)} ${one(binNoun(kind.bin))}` : undefined} />}
                 </Box>}
             </Box>
         </Box>
@@ -145,7 +145,7 @@ interface CardProps { readonly board: PanelsBoard; readonly kind: KindBoard; rea
 /** A booking's card: its drags and its drop here, outside its body, so the pointer moving repaints nothing in it (A35). */
 function BookingCard({ board, kind, card, mirrored }: CardProps) {
     const { drag, styles } = board, { id, booking } = card, { slot } = kind, { labels } = kind.value;
-    const code = bookingCode(kind.context, booking, labels), says = booking.request.type === "none" ? code : `${code} · ${quantityText(booking.quantity, kind.context.unit)}`;
+    const says = useMemo(() => { const code = bookingCode(kind.context, booking, labels); return booking.request.type === "none" ? code : `${code} · ${quantityText(booking.quantity, kind.context.unit)}`; }, [kind.context, booking, labels]);
     const locked = kind.commands.bookingLocked(id), movable = drag.enabled && locked === undefined && kind.commands.canEdit(id);
     const ghost = useMemo(() => <MoveGhost styles={styles} label={says} />, [styles, says]);
     const bodyAt = useMemo(() => movable ? panelGripCoord(drag.surface, { type: "body", kind: slot, booking: id }) : null, [movable, drag.surface, slot, id]);
@@ -156,14 +156,22 @@ function BookingCard({ board, kind, card, mirrored }: CardProps) {
     const drop = useDropCell(drag.enabled ? panelTargetCoord(drag.surface, target) : null, false, veto, undefined, options);
     const given = useBookingFocusTarget<HTMLElement>(bookingFocusId(slot, id)), bodyRef = body?.ref;
     const attach = useCallback((el: HTMLElement | null) => { bodyRef?.(el); drop(el); given.current = el; }, [bodyRef, drop, given]);
-    return <CardBody board={board} kind={kind} card={card} mirrored={mirrored} body={body} port={port} refused={refused} attach={attach} />;
+    // While a resource is dragged, a booking it will not take says so (A32).
+    const taking = drag.grip?.type === "resource" && sameKey(drag.grip.slot, kind.holder) && !booking.allocations.has(drag.grip.resource) ? drag.verdict(drag.grip, target) : undefined;
+    return <CardBody board={board} kind={kind} card={card} mirrored={mirrored} refuses={taking !== undefined && !taking.pending && !taking.allowed} body={body} port={port} refused={refused} attach={attach} />;
 }
 
 type DragHandle = ReturnType<typeof useDragEventChip>;
 
+/** What a card says of the load its resource holds that day. */
+const LOAD_MARKS = {
+    over: { mark: "over", says: "Over max", icon: faCircleExclamation }, overlap: { mark: "overlap", says: "Overlaps the next job", icon: faTriangleExclamation },
+    under: { mark: "under", says: "Under minimum", icon: faArrowDown },
+} as const;
+
 /** A card's body: what it says, its bins' ticks, where it is about to be cut, and its connector. */
-const CardBody = memo(function CardBody({ board, kind, card, mirrored, body, port, refused, attach }: CardProps & {
-    readonly body: DragHandle; readonly port: DragHandle; readonly refused: ReturnType<typeof useRefusedDrag>; readonly attach: (el: HTMLElement | null) => void;
+const CardBody = memo(function CardBody({ board, kind, card, mirrored, refuses, body, port, refused, attach }: CardProps & {
+    readonly refuses: boolean; readonly body: DragHandle; readonly port: DragHandle; readonly refused: ReturnType<typeof useRefusedDrag>; readonly attach: (el: HTMLElement | null) => void;
 }) {
     const { styles, selection, drag } = board, { id, booking, bins } = card, { slot, commands, value: { labels } } = kind, { unit } = kind.context, holder = board.holderOf(kind.holder);
     const reserved = booking.request.type === "none", code = bookingCode(kind.context, booking, labels), allocations = allocationsOf(booking);
@@ -177,8 +185,9 @@ const CardBody = memo(function CardBody({ board, kind, card, mirrored, body, por
     const quantity = quantityText(cut === undefined ? booking.quantity : booking.quantity - cut.quantity, unit);
     const to = allocations[0] === undefined ? undefined : `${nameOf(allocations[0].key)}${allocations.length > 1 ? ` + ${allocations.length - 1}` : ""}`;
     const remainder = reserved ? 0 : remainderOf(booking), left = to !== undefined && compareFloat(remainder, 0) > 0 ? `${quantityText(remainder, unit)} unallocated` : undefined;
-    const tip = `${code}${reserved ? "" : ` · ${quantityText(booking.quantity, unit)}`} · ${lane} ${timeText(booking.at)}${until}${to === undefined ? " · not linked" : ` · ${kind.flow === "in" ? "on" : "from"} ${to}`}${left === undefined ? "" : ` · ${left}`}`
-        + (editable ? ` · drag to another ${one(labels.lane)} to move it` : says === undefined ? "" : ` · ${says}`);
+    const request = booking.request.type === "some" ? kind.context.requests.get(booking.request.value) : undefined, meta = request?.meta.type === "some" ? ` · ${request.meta.value}` : "";
+    const tip = `${code}${reserved ? "" : `${meta} · ${quantityText(booking.quantity, unit)}`} · ${lane} ${timeText(booking.at)}${until}${to === undefined ? " · not linked" : ` ${kind.flow === "in" ? "on" : "from"} ${to}`}${left === undefined ? "" : ` · ${left}`}`
+        + (reserved ? ` · no ${one(labels.request)} yet` : "") + (editable ? board.narrow ? "" : ` · drag to another ${one(labels.lane)} ${one(binNoun(kind.bin))} to move it` : says === undefined ? "" : ` · ${says}`);
     const marks: ReactNode[] = [];
     for (const { kind: of, issue } of board.issues) {
         if (issue.booking.type !== "some" || !sameKey(of, slot) || !sameKey(issue.booking.value, id)) continue;
@@ -186,14 +195,19 @@ const CardBody = memo(function CardBody({ board, kind, card, mirrored, body, por
         else if (issue.kind.type === "over" || issue.kind.type === "short") marks.push(<Box key={`stock:${marks.length}`} as="span" css={styles.cardMark} data-mark="over" title={`${issue.title} · ${issue.detail}`}><FontAwesomeIcon icon={faCircleExclamation} aria-label={issue.detail} /></Box>);
         else if (issue.kind.type === "overlap") marks.push(<Box key={`overlap:${marks.length}`} as="span" css={styles.cardMark} data-mark="overlap" title={issue.detail}><FontAwesomeIcon icon={faTriangleExclamation} aria-label={issue.detail} /></Box>);
     }
+    // Over resources that hold a day's load, what its own says of the day: over its most, into its next job, under its least.
+    const on = holder === undefined || allocations[0] === undefined ? undefined : loadLine(holder, board.day, allocations[0].key), mark = on === undefined ? undefined : on.over ? LOAD_MARKS.over : on.overlap ? LOAD_MARKS.overlap : on.under ? LOAD_MARKS.under : undefined;
+    if (mark !== undefined) marks.push(<Box key="load" as="span" css={styles.cardMark} data-mark={mark.mark} title={mark === LOAD_MARKS.under ? `${nameOf(allocations[0]!.key)} is under its minimum: ${allocationWords().load(holder!.loads!.get(allocations[0]!.key)!.fill, holder!.byKey.get(allocations[0]!.key)!, unit)}` : mark.says}><FontAwesomeIcon icon={mark.icon} aria-label={mark.says} /></Box>);
     // What a run of the optimiser did to it (#1409), while it is still the run's draft: its mark, and on hover how it came to be here.
     const op = opOf(board, kind, id);
     const select = () => board.inspect({ type: "booking", kind: slot, id });
-    const connector = to === undefined ? `Drag the connector onto ${a(labels.resource)} to allocate ${code} · click to choose one` : `Drag the connector onto ${a(labels.resource)} to move what is on ${to} · click to choose another`;
+    const what = reserved ? `this ${one(labels.reservation)}` : code, holds = to === undefined ? "" : `${kind.flow === "in" ? `${labels.groups.allocated} to` : `${board.payload.stock.out} from`} ${to}`;
+    const connector = to === undefined ? board.narrow ? `Choose ${a(labels.resource)} for ${what}` : `Drag the connector onto ${a(labels.resource)} to allocate ${what} · click to choose one`
+        : board.narrow ? `${holds} · choose another` : `${holds} · drag the connector onto ${a(labels.resource)} to move it · click to choose another`;
     return <Box {...body} ref={attach} css={styles.card} role="button" tabIndex={0} title={runTitle(op, tip)} aria-label={tip} aria-pressed={selected} data-scope="allocation" data-allocation-card={id} data-allocation-kind={slot}
         data-resources={allocations.map(({ key }) => key).join(" ")} data-reserved={reserved ? "" : undefined} data-locked={says !== undefined ? "" : undefined} data-draft={draft ? "" : undefined}
         data-conflict={kind.conflicted(id) ? "" : undefined} data-bounds={kind.bounded(id) ? "" : undefined} data-selected={selected ? "" : undefined} data-linked={linked} data-dim={dim ? "" : undefined}
-        {...runMark(op)} data-bins={bins > 1 ? bins : undefined} data-draggable={body === undefined ? undefined : ""} style={{ "--card-lane": card.lane, "--card-row": card.row, "--card-bins": bins } as CSSProperties}
+        data-refuses={refuses ? "" : undefined} {...runMark(op)} data-bins={bins > 1 ? bins : undefined} data-draggable={body === undefined ? undefined : ""} style={{ "--card-lane": card.lane, "--card-row": card.row, "--card-bins": bins } as CSSProperties}
         onPointerDown={event => { drag.arm({ type: "body", kind: slot, booking: id }); body?.onPointerDown?.(event); refused?.onPointerDown(event); }} onClick={select}
         onKeyDown={event => { if (event.key === "Enter") { takeKey(event); select(); } else { if (event.key === " ") drag.arm({ type: "body", kind: slot, booking: id }); body?.onKeyDown?.(event); } }}>
         {/* A tick at each bin's edge, but where it is about to be cut. */}

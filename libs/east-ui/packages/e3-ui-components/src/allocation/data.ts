@@ -6,9 +6,9 @@
 /**
  * The Allocation's reads of the app's records (#1372, `Builder Interfaces
  * Spec.md` §7.5, §9), in a component of its own, as the Roster's week is
- * (#1343): each booking kind's bookings through its `rows` — over the day, the
- * range the board's navigation writes into the bookings' source of the slice, or
- * over all a board with panels draws from (#2093, {@link AllocationReads}) — the
+ * (#1343): each booking kind's bookings through its `rows` — over all the board
+ * draws from (#2093, {@link AllocationReads}), the range its navigation writes
+ * into the bookings' source of the slice — the
  * own rows of the periods it shows, a day's or its week's (#1550),
  * through the periods' `rows`, and the open picker's month's rows through the
  * same, as one span, a week's row marking each of its days; and, beside a
@@ -35,7 +35,7 @@ import { useTrackedEvaluation } from "@elaraai/east-ui-components";
 import { keptReference, referenceDecoder, type ReferenceRows } from "../shared/schedule/reference.js";
 import { useReadAhead } from "../shared/schedule/use-read-ahead.js";
 import type { Range } from "../shared/schedule/window.js";
-import { DAY, allocationDomain, byWeek, compareDate, compareString, periodSpan, type AllocationPayload, type Day, type KindPart, type StoredBooking } from "./model.js";
+import { DAY, allocationDomain, byWeek, compareDate, compareString, type AllocationPayload, type Day, type KindPart, type StoredBooking } from "./model.js";
 
 const sameBytes = equalFor(BlobType);
 const samePicker = equalFor(DictType(DateTimeType, SchedulePeriodStatusType));
@@ -44,7 +44,7 @@ const sameText = equalFor(StringType);
 const samePeriods = equalFor(DictType(DateTimeType, BlobType));
 const sameRange = equalFor(StructType({ from: DateTimeType, to: DateTimeType }));
 
-/** What a board reads its records over: one day of a board without panels, or all that a board with them draws from. */
+/** What the board reads its records over: the day it plans, and all that its panels draw from. */
 export interface AllocationReads {
     /** The plan day: what the reference record the check reads is read over. */
     readonly day: Date;
@@ -52,17 +52,6 @@ export interface AllocationReads {
     readonly window: Range;
     /** The time the own rows of the board's periods are read over: whole periods. */
     readonly periods: Range;
-}
-
-/**
- * What a board without panels reads for a day: its bookings, and the own row of the period holding it, the day's or its week's (#1550).
- *
- * @param value - The payload: its periods, and the day its week starts on
- * @param day - The plan day, at UTC midnight
- * @returns The day's reads
- */
-export function dayReads(value: Pick<AllocationPayload, "periods" | "settings">, day: Date): AllocationReads {
-    return { day, window: { from: day, to: new Date(day.getTime() + DAY) }, periods: periodSpan(value, day) };
 }
 
 /**

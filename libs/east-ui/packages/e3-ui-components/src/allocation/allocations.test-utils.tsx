@@ -196,7 +196,7 @@ export function InspectorHost({ options, probe, beside }: { readonly options: In
     const verdict = (grip: PanelGrip, target: PanelTarget) => panelVerdict(base, askedOf(base, grip), grip, target), judge = options.judge ?? fitsAll();
     const asked = pick === undefined || pick.type === "resource" ? [] : askedOf(base, pick).flatMap(({ placements }) => placements), found = new Map(asked.flatMap(placement => { const fit = judge(placement); return fit === undefined ? [] : [[placement.resource, fit] as const]; }));
     const ranks = [...found].flatMap(([key, fit]) => fit.type === "fits" ? [{ key, score: fit.value.score }] : []).sort((x, y) => y.score - x.score).slice(0, 3).map(({ key }) => key);
-    const board = { ...base, drag: { surface: "test", enabled: false, grip: undefined, subject: pick, arm: () => {}, verdict, fits: found, ranks, pending: false, gripOfPayload: () => undefined, gripOfEvent: () => undefined, rest, name: () => "" } } as unknown as PanelsBoard;
+    const board = { ...base, drag: { surface: "test", enabled: false, grip: undefined, subject: pick, arm: () => {}, askAt: () => {}, basis: "", verdict, fits: found, ranks, pending: false, gripOfPayload: () => undefined, gripOfEvent: () => undefined, rest, name: () => "" } } as unknown as PanelsBoard;
     probe.board = board;
     const dock: BuilderFrameDock | undefined = usePanelsInspector(board, { tab, onTab: setTab, onRefusal: refused => { probe.gone.push(refused); } });
     if (dock === undefined) return <div data-test-dock="none" />;

@@ -13,8 +13,9 @@ import { IntegerType, NullType, SortedMap, StringType, compareFor, none, some, t
 import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
 import { requestCards, resourceCards, type LibraryWords } from "./library.js";
 import { DEFAULT_NOUNS } from "./nouns.js";
-import { allocationDomain, allocationWords, bookedElsewhere, type RequestRow, type Booking, type Context, type Day, type ResourceRow } from "./model.js";
+import { allocationDomain, allocationWords, bookedElsewhere, type Booking, type Context, type Day, type ResourceRow } from "./model.js";
 
+type RequestRow = Context["requests"] extends ReadonlyMap<string, infer R> ? R : never;
 const byString = compareFor(StringType);
 const DAY = new Date(Date.UTC(2027, 4, 11));
 const on = (n: number, h = 0, m = 0) => new Date(Date.UTC(2027, 4, 11 + n, h, m));

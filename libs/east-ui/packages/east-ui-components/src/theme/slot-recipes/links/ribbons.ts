@@ -81,9 +81,6 @@ export const linkRibbons = {
     "& [data-was] [data-plan-ribbon-head]": { fill: "fg.subtle" },
     "& [data-plan-link-preview] [data-plan-ribbon-band]": { stroke: "brand.solid", strokeWidth: "3px", strokeLinejoin: "round" },
     "& [data-plan-link-preview] [data-plan-ribbon-head]": { fill: "brand.solid" },
-    // The thin lines from the pointer into the best rows (A30): 1.5 in the brand's mark.
-    "& [data-plan-link-guide] [data-plan-ribbon-band]": { stroke: "brandMark", strokeWidth: "1.5px" },
-    "& [data-plan-link-guide] [data-plan-ribbon-head]": { fill: "brandMark" },
     // The hit area: the stroke and 5 either side — the part of the layer that
     // takes the pointer.
     "& [data-link]": {

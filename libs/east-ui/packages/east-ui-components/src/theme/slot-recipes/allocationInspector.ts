@@ -17,8 +17,7 @@
  * - `section` — one section; `sectionRow` its head with its actions at its end (`sectionActions`: `Split…`, `Open resource →`).
  * - `link` — a brand text action (`Split…`, `Open resource →`, `Show →`); faint while it is off — `Split…` while the board
  *   takes no edit.
- * - `parts` — a booking's allocations in Assigned to (A70, A71): each allocation's quantity a field of the shared form; `remainder` what they
- *   leave unallocated, in warn-text; `split` the `Split…` popover's body: its quantity over the Chooser.
+ * - `remainder` — what a booking's allocations leave unallocated, in warn-text (A70); `split` the `Split…` popover's body: its quantity over the Chooser.
  * - `resourceField` — the resource field (A58): 32px, its name in mono, `+ Choose a resource` in warn; off as the fields
  *   around it are while the board takes no edit; `fill` the fill beside it, in its tone; `meter`, `meterTick` the shared
  *   meter's track with the min tick.
@@ -56,7 +55,7 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
     slots: [
         ...planInspectorSlotRecipe.slots,
         "headActions", "refusal", "banner", "section", "sectionRow", "sectionActions", "link", "resourceField", "resourceName", "fill", "meter", "meterTick",
-        "line", "absent", "parts", "remainder", "split", "rows", "rowLabel", "rowValue", "mates", "mate", "option", "optionText", "optionName", "optionLine",
+        "line", "absent", "remainder", "split", "rows", "rowLabel", "rowValue", "mates", "mate", "option", "optionText", "optionName", "optionLine",
         "rank", "dropRow", "dropRank", "was", "statSub", "note", "error", "issues", "issueGroup", "issueHead", "issueCount", "issue", "issueTop", "issueTitle",
         "issueDetail", "issueActions", "emptyIcon",
         "allocations", "allocation", "allocationMain", "allocationCode", "allocationAmount", "allocationUnit", "allocationRemove", "allocationSub", "allocationRefusal",
@@ -64,6 +63,9 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
     ],
     base: {
         ...plan,
+        // A booking's key's form over its row's own, the two spaced as one form's fields are, so a changed field's tint never meets the
+        // field beside it, as the Flowchart's are.
+        fields: { ...plan?.fields, gap: "{spacing.4}" },
         // A count in its tone (A63): the issues' in warn-text, the drafts' in the brand's.
         statValue: { ...plan?.statValue, "&[data-tone=warning]": { color: "fg.warning" }, "&[data-tone=brand]": { color: "brandPressed" } },
         // A booking's actions under its head (A56): Unlink, Revert, Back to Requests.
@@ -113,8 +115,6 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         meterTick: { position: "absolute", top: "-4px", bottom: "-4px", width: "1px", background: "fg", pointerEvents: "none" },
         line: { ...mono, fontSize: "label.sm", color: "fg.subtle", overflowWrap: "anywhere", textWrap: "pretty" },
         absent: { textStyle: "absent", fontSize: "label.lg" },
-        // A booking's allocations (A71): under their head, the shared form's fields, then the remainder; 8px apart, as the section's parts are.
-        parts: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
         // What the allocations leave unallocated (A70): `4 m³ unallocated`, warn-text 600.
         remainder: { ...mono, fontSize: "label.lg", fontWeight: "semibold", color: "fg.warning", overflowWrap: "anywhere" },
         // `Split…`'s popover (A71): its quantity over the Chooser, 12px apart, as the popover's body spaces its parts.

@@ -9,17 +9,15 @@
  */
 import { describe, expect, test } from "vitest";
 import { NullType, SortedMap, StringType, compareFor, none, some, toEastTypeValue, variant } from "@elaraai/east";
-import type { Grip } from "./drag.js";
 import {
-    alternativesOf, bannersOf, batchLine, bookingStatus, bookOptions, dropHeadOf, factsOf, fixLabel, groupLine, issueGroups, kindLabel, matesOf, narrowingNote,
-    reservationStatus, reserveOptions, resourceStatus, stepHelp, summaryLine, summaryStats, verdictLine, wasLine, type InspectorWords,
+    bannersOf, bookingStatus, bookOptions, factsOf, fixLabel, groupLine, issueGroups, kindLabel, matesOf, narrowingNote, reservationStatus, resourceStatus, wasLine, type InspectorWords,
 } from "./inspector-model.js";
 import {
-    allocationDomain, allocationWords, type RequestRow, type Booking, type Context, type Day, type Fit, type FitResult, type Issue, type Load, type ResourceLine,
-    type ResourceRow, type Slot,
+    allocationDomain, allocationWords, type Booking, type Context, type Day, type Issue, type Load, type ResourceLine, type ResourceRow,
 } from "./model.js";
 import { DEFAULT_NOUNS } from "./nouns.js";
 
+type RequestRow = Context["requests"] extends ReadonlyMap<string, infer R> ? R : never;
 const byString = compareFor(StringType);
 const { sameBooking } = allocationDomain(toEastTypeValue(NullType));
 const DAY = new Date(Date.UTC(2027, 4, 11));
@@ -55,14 +53,6 @@ const context = (requests: RequestRow[], resources: ResourceRow[]): Context => (
     rules: { under: true }, unit: "m³",
 }) as unknown as Context;
 const day = (bookings: [string, Booking][]): Day => ({ status: variant("draft", null), bookings: new SortedMap(bookings, byString) }) as unknown as Day;
-const fits = (score: number): Fit => variant("fits", { score, why: `score ${score}`, warn: none });
-const refused = (group: string, reason: string): Fit => variant("refused", { group, reason, measure: variant("none", null) });
-/** A place's answer: a verdict per resource. */
-const placed = (resources: [string, Fit][]): FitResult => ({
-    ask: variant("place", { subject: variant("booking", "3101"), quantity: 0 }), resources: new SortedMap<string, Fit>(resources, byString),
-    bookings: new SortedMap<string, Fit>([], byString), requests: new SortedMap<string, Fit>([], byString), reserve: none, basis: "ranked by load",
-});
-
 describe("statuses (A56, A61, A62)", () => {
     test("A56 — a booking's: Committed, Check, Not linked; a draft's Added, Moved, Allocated (its resources), Edited (its quantity), Not linked · unsaved", () => {
         const committed = booking("B-2", at(11, 10, 35), "LD-2210", 32, [["K-108", 32]]);
@@ -145,7 +135,7 @@ describe("a resource's facts and lines (A58, A62)", () => {
         });
     });
 
-    test("A62, A85 — busy: its line; free: `not started`, `none planned to Thu 20`; the group line; the batch line", () => {
+    test("A62, A85 — busy: its line; free: `not started`, `none planned to Thu 20`; the group line", () => {
         const end = at(21);
         const busy = { row: row("K-503"), load: load("K-503", 0, 0n, undefined, "busy"), line: line({ text: "busy until Fri 14" }) };
         expect(factsOf(busy, DAY, end, words).hold).toEqual({ text: "busy until Fri 14", absent: false });
@@ -156,8 +146,6 @@ describe("a resource's facts and lines (A58, A62)", () => {
         expect(factsOf(later, DAY, end, words).next).toEqual({ text: "Wed 19", warn: false });
         expect(groupLine(free.row, words)).toBe("Bulk · min 40 m³ · max 60 m³");
         expect(groupLine(row("K-9", { group: none }), words)).toBe("min 20 m³ · max 40 m³");
-        expect([batchLine(load("K-304", 7, 5n, at(18), "loading"), words), batchLine(load("K-108", 32, 1n, at(18), "loading"), words)])
-            .toEqual(["Batched · 5 bookings · 7 m³", "One booking fills it."]);
     });
 
     test("A58, A62 — a resource's bookings today, by time: each its allocation there, a reservation `reserved`; its tooltip `Booking 3120 · …`, a new one's `Booking new`", () => {
@@ -173,11 +161,7 @@ describe("a resource's facts and lines (A58, A62)", () => {
         expect(matesOf(plan, held, "K-601", cx, words)).toEqual([]);
     });
 
-    test("A57, A59 — the stepper's help `B-1 bookings at :15 · ± 1 h, 00–23 on Tue 11`; a draft's `was` line", () => {
-        const slots = Array.from({ length: 24 }, (_, h): Slot => ({ lane: "B-1", at: at(11, h, 15), status: STATE.free, bookings: [] }) as unknown as Slot);
-        expect(stepHelp(slots, "B-1", variant("hours", 1), DAY, words)).toBe("B-1 bookings at :15 · ± 1 h, 00–23 on Tue 11");
-        expect(stepHelp(slots.filter((_, h) => h % 2 === 0), "B-1", variant("hours", 2), DAY, words)).toBe("B-1 bookings at :15 · ± 2 h, 00–22 on Tue 11");
-        expect(stepHelp([], "B-1", variant("hours", 1), DAY, words)).toBe("");
+    test("A59 — a draft's `was` line", () => {
         const cx = context([], [row("K-108")]);
         expect(wasLine(booking("B-2", at(11, 10, 35), "LD-2210", 32, [["K-108", 32]]), cx, words)).toBe("was K-108 · B-2 10:35");
         expect(wasLine(booking("B-2", at(11, 10, 35), "LD-2210", 32, []), cx, words)).toBe("was not linked · B-2 10:35");
@@ -200,59 +184,10 @@ describe("lists (A59–A61)", () => {
         // One the app says is booked, in a booking the board has not read, is not offered.
         expect(bookOptions({ plan, held, context: cx, day: DAY, shown: none, words, booked: new Set(["LD-1"]) }).map(o => o.key)).toEqual(options.map(o => o.key).filter(key => key !== "request:LD-1"));
     });
-
-    test("A60 — the five best resources to reserve on: free first, each best first, the fit's reason after `free` or `loading`; shown ones only; nothing while pending", () => {
-        const keys = ["K-1", "K-2", "K-3", "K-4", "K-5", "K-6", "K-7"];
-        const answer = placed([["K-1", fits(0.9)], ["K-2", fits(0.2)], ["K-3", fits(0.5)], ["K-4", fits(0.8)], ["K-5", fits(0.7)], ["K-6", fits(0.6)], ["K-7", refused("Busy", "busy until Fri 14")]]);
-        const loading = new Set(["K-1", "K-4"]);
-        const loads = new SortedMap(keys.map(k => [k, load(k, loading.has(k) ? 10 : 0, loading.has(k) ? 1n : 0n, undefined, loading.has(k) ? "loading" : "free")] as const), byString);
-        const cx = context([], keys.map(k => row(k)));
-        expect(reserveOptions(undefined, loads, cx, none, words)).toBeUndefined();
-        expect(reserveOptions(answer, loads, cx, none, words)).toEqual([
-            { key: "K-5", name: "K-5", range: "20–40 m³", line: "free · score 0.7" }, { key: "K-6", name: "K-6", range: "20–40 m³", line: "free · score 0.6" },
-            { key: "K-3", name: "K-3", range: "20–40 m³", line: "free · score 0.5" }, { key: "K-2", name: "K-2", range: "20–40 m³", line: "free · score 0.2" },
-            { key: "K-1", name: "K-1", range: "20–40 m³", line: "loading · score 0.9" },
-        ]);
-        expect(reserveOptions(answer, loads, cx, some(new Set(["K-4", "K-2"])), words)!.map(o => o.key)).toEqual(["K-2", "K-4"]);
-    });
-
-    test("A59 — the three best other fits, the current resource excepted, each its rank and reason; none while the answer is on its way", () => {
-        const answer = placed([["K-1", fits(0.9)], ["K-2", fits(0.5)], ["K-3", refused("Over max", "over max by 4 m³")], ["K-4", fits(0.7)], ["K-5", fits(0.6)]]);
-        const cx = context([], ["K-1", "K-2", "K-3", "K-4", "K-5"].map(k => row(k)));
-        expect(alternativesOf(answer, "K-1", cx)).toEqual([
-            { key: "K-4", rank: 1, name: "K-4", why: "score 0.7" }, { key: "K-5", rank: 2, name: "K-5", why: "score 0.6" }, { key: "K-2", rank: 3, name: "K-2", why: "score 0.5" },
-        ]);
-        expect(alternativesOf(answer, undefined, cx)!.map(f => f.key)).toEqual(["K-1", "K-4", "K-5"]);
-        expect(alternativesOf(undefined, "K-1", cx)).toBeUndefined();
-    });
-
-    test("A61 — a booking's verdict: the fit's reason; refused, `doesn’t fit · …` in warn and off; pending, `checking fits…` and off", () => {
-        expect(verdictLine(variant("fits", { score: 1, why: "1 d spare to Thu 20", warn: none }))).toEqual({ line: "1 d spare to Thu 20", warn: false, enabled: true });
-        expect(verdictLine(refused("Over max", "over max by 20 m³"))).toEqual({ line: "doesn’t fit · over max by 20 m³", warn: true, enabled: false });
-        expect(verdictLine(undefined)).toEqual({ line: "checking fits…", warn: false, enabled: false });
-    });
 });
 
 describe("the summary (A63) and Issues (A64)", () => {
-    test("A63 — Bookings, Loading, Issues and Changes; `3 lanes · 33 resources`; the narrowing's note naming each source it hides rows of", () => {
-        const committed = booking("B-1", at(11, 6, 15), "LD-1", 21, [["K-1", 21]]);
-        const held = day([["3001", committed], ["3002", booking("B-2", at(11, 6, 35), "LD-2", 10, [["K-2", 10]])]]);
-        const plan = day([["3001", { ...committed, at: at(11, 7, 15) }], ["V1", booking("B-3", at(11, 0, 55), undefined, 0, [["K-3", 0]])]]);
-        const loads = new SortedMap([["K-1", load("K-1", 21, 1n, at(19), "loading")], ["K-2", load("K-2", 0, 0n, undefined, "free")],
-            ["K-3", load("K-3", 0, 1n, at(18), "loading")], ["K-4", load("K-4", 0, 0n, undefined, "busy")]] as const, byString);
-        const issues = [issue(variant("overlap", null), "warning"), issue(variant("over", null), "danger"), issue(variant("custom", "Spec mismatch"), "neutral")];
-        expect(summaryStats({ plan, held, sameBooking, loads, issues, words })).toEqual([
-            { key: "bookings", label: "Bookings", value: "1", sub: "21 m³ · 1 reserved", tone: undefined },
-            { key: "loading", label: "Loading", value: "2 of 4", sub: "1 free · 1 busy", tone: undefined },
-            { key: "issues", label: "Issues", value: "2", sub: "1 overlap · 1 over max", tone: "warning" },
-            // The moved booking, the new reservation, and the committed booking the drafts removed.
-            { key: "changes", label: "Changes", value: "3", sub: "unsaved · Save is in the toolbar", tone: "brand" },
-        ]);
-        expect(summaryStats({ plan: held, held, sameBooking, loads, issues: issues.slice(2), words }).slice(2)).toEqual([
-            { key: "issues", label: "Issues", value: "0", sub: "none", tone: undefined }, { key: "changes", label: "Changes", value: "0", sub: "all saved", tone: undefined },
-        ]);
-        expect(summaryLine(3, 33, DEFAULT_NOUNS)).toBe("3 lanes · 33 resources");
-        expect(summaryLine(1, 1, DEFAULT_NOUNS)).toBe("1 lane · 1 resource");
+    test("A63 — the narrowing's note names each source it hides rows of", () => {
         const kiln = { one: "Kiln", other: "Kilns", article: "a" };
         expect(narrowingNote([{ shown: 3, total: 3, noun: DEFAULT_NOUNS.lane }, { shown: 21, total: 33, noun: kiln }])).toBe("21 of 33 kilns visible · fits, checks and totals include all");
         expect(narrowingNote([{ shown: 2, total: 3, noun: DEFAULT_NOUNS.lane }, { shown: 4, total: 9, noun: DEFAULT_NOUNS.request }]))
@@ -278,53 +213,5 @@ describe("the summary (A63) and Issues (A64)", () => {
             undefined, undefined, undefined, "Choose a resource", "Find a fit", "Move LD-2219…", undefined, undefined,
         ]);
         expect(issues.slice(0, 3).map(i => kindLabel(i))).toEqual(["Spec mismatch", "Under minimum", "Over max"]);
-    });
-});
-
-describe("the drop list's head (A34, A86)", () => {
-    const cx = context([request("LD-2231", 21, at(9))], [row("K-209", { group: some("Hall B") }), row("K-305", { group: some("Compact"), min: 4, max: 10 })]);
-    const plan = day([["3101", { ...booking("B-3", at(11, 1, 55), "LD-2201", 35, [["K-209", 35]]), hold: variant("days", 7) }],
-        ["V1", booking("B-1", at(11, 2, 15), undefined, 0, [["K-305", 0]])]]);
-    const loads = new SortedMap([["K-209", load("K-209", 35, 1n, at(18), "loading")], ["K-305", load("K-305", 0, 1n, at(18), "loading")]] as const, byString);
-    const lines = new Map([["K-209", line()], ["K-305", line()]]);
-    const head = (subject: Grip, dragging: boolean, layout: "timeline" | "table", quantity?: number, basis?: string) =>
-        dropHeadOf({ subject, dragging, layout, day: DAY, plan, held: plan, context: cx, loads, lines, quantity, basis, firstFree: { lane: "B-1", at: at(11, 0, 15) }, words });
-
-    test("A34 — a connector's, a request's and a body's drag, and a resource card's, each its words; A86 — each its hint", () => {
-        expect(head({ kind: "port", booking: "3101" }, true, "timeline", 35, "ranked by load")).toEqual({
-            eyebrow: "Gaps that fit", title: "LD-2201 · 35 m³", meta: "7-day hold from Tue 11 · ranked by load", fits: true, hint: "Drop on a resource row, or on a resource here.",
-        });
-        expect(head({ kind: "link", booking: "3101", resource: "K-209" }, true, "timeline", 35).hint).toBe("Drop on a resource row, or on a resource here.");
-        expect(head({ kind: "request", request: "LD-2231" }, true, "timeline", 21)).toEqual({
-            eyebrow: "Gaps that fit", title: "LD-2231 · 21 m³", meta: "8-day hold from Tue 11", fits: true, hint: "Drop on a resource row or a lane hour, or on a resource here.",
-        });
-        expect(head({ kind: "request", request: "LD-2231" }, true, "table", 21).hint).toBe("Drop on a free row’s request cell, or on a resource here to book its next free booking.");
-        // A reservation's connector: no quantity and no hold of its own.
-        expect(head({ kind: "port", booking: "V1" }, true, "timeline", 0)).toMatchObject({ title: "Reserved", meta: "" });
-        expect(head({ kind: "body", booking: "3101" }, true, "timeline")).toEqual({
-            eyebrow: "Move booking", title: "LD-2201 · 35 m³", meta: "Between lanes and hours · its resource stays K-209", fits: false,
-            hint: "Drop on a lane hour. To change its resource, drag its connector instead.",
-        });
-        expect(head({ kind: "body", booking: "3101" }, true, "table")).toMatchObject({ meta: "To a free row · its resource stays K-209",
-            hint: "Drop on a free row’s request cell. To change its resource, use the chevron on its row." });
-        expect(head({ kind: "resource", resource: "K-209" }, true, "timeline")).toEqual({
-            eyebrow: "Resource", title: "K-209", meta: "Hall B · 35 m³ · takes 20–40 today", fits: false, hint: "Drop on a booking to link it, or on an empty lane hour to reserve that slot.",
-        });
-        expect(head({ kind: "resource", resource: "K-305" }, true, "table")).toMatchObject({ meta: "Compact · 0 m³ · takes 4–10 today",
-            hint: "Drop on a row’s resource cell. A booking is linked to it; an empty slot is reserved on it." });
-    });
-
-    test("A34, A85 — a resource free or busy today says so; a pick, no drag: `Book puts it in the day’s first free lane slot (B-1 00:15). …`, the Table's own", () => {
-        const idle = new SortedMap([["K-209", load("K-209", 0, 0n, undefined, "busy")], ["K-305", load("K-305", 0, 0n, undefined, "free")]] as const, byString);
-        const said = (resource: string) => dropHeadOf({ subject: { kind: "resource", resource }, dragging: true, layout: "timeline", day: DAY, plan, held: plan, context: cx,
-            loads: idle, lines: new Map([["K-209", line({ text: "busy until Fri 14" })], ["K-305", line()]]), quantity: undefined, basis: undefined, firstFree: undefined, words }).meta;
-        expect([said("K-209"), said("K-305")]).toEqual(["Hall B · busy until Fri 14", "Compact · free today"]);
-        expect(head({ kind: "request", request: "LD-2231" }, false, "timeline", 21).hint)
-            .toBe("Book puts it in the day’s first free lane slot (B-1 00:15). Or click a free lane hour or a ranked resource, or drag it there. Esc clears.");
-        expect(head({ kind: "request", request: "LD-2231" }, false, "table", 21).hint)
-            .toBe("Book puts it in the day’s first free lane slot (B-1 00:15). Or click a highlighted request cell, or drag it onto a free row. Esc clears.");
-        const full = dropHeadOf({ subject: { kind: "request", request: "LD-2231" }, dragging: false, layout: "timeline", day: DAY, plan, held: plan, context: cx, loads, lines,
-            quantity: 21, basis: undefined, firstFree: undefined, words });
-        expect(full.hint.startsWith("Book puts it in the day’s first free lane slot (no free slot).")).toBe(true);
     });
 });

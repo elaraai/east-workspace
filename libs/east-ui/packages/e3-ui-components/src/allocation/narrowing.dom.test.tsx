@@ -20,7 +20,8 @@ import { StringType, decodeBeast2For, encodeBeast2For, none, printFor, variant }
 import { RecordSliceStateType } from "@elaraai/east-ui/internal";
 import { StateRuntime, UIStore } from "@elaraai/east-ui-components";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
-import { act, allocationHarness, offering, programOf, settle, slot, type Example, type MountOptions } from "./harness.test-utils.js";
+import { act, allocationHarness, offering, programOf, settle, slot, stubLinkGeometry, type Example, type MountOptions } from "./harness.test-utils.js";
+import { freeRow } from "./inspector.test-utils.js";
 import { countBuilds } from "../shared/builds.test-utils.js";
 
 const h = allocationHarness();
@@ -47,22 +48,18 @@ const cards = (c: HTMLElement) => [...c.querySelectorAll("[data-allocation-card]
 const resourceCount = (c: HTMLElement) => Number(c.querySelector("[data-allocation-timeline] [data-virtual-extent]")!.getAttribute("data-virtual-extent")) / 36;
 const mountedResources = (c: HTMLElement) => [...c.querySelectorAll("[data-allocation-resource]")].map(el => el.getAttribute("data-allocation-resource"));
 const tableRow = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row="${key}"]`);
-/** The Table's bands, folded, each head's words: its rows' count, and the bookings and free slots it holds. */
+/** The Table's bands, folded, each what its head says: its bookings, and its runs of free hours. */
 async function folded(c: HTMLElement) {
     for (let i = 0; i < 4; i++) {
         const open = c.querySelector<HTMLElement>("[data-allocation-band][aria-expanded=true]");
         if (open === null) break;
         await press(open);
     }
-    return [...c.querySelectorAll<HTMLElement>("[data-allocation-band]")].map(head => {
-        const count = head.querySelector("[data-allocation-band-count]")!;
-        const [, bookings, free] = /(\d+) bookings? · (?:\d+ reserved · )?(\d+) free/.exec(head.textContent!.slice(head.textContent!.indexOf(count.textContent!, 11) + count.textContent!.length))!;
-        return { rows: Number(count.textContent), bookings: Number(bookings), free: Number(free) };
-    });
+    return [...c.querySelectorAll<HTMLElement>("[data-allocation-band]")].map(head => ({
+        bookings: Number(head.querySelector("[data-allocation-band-count]")!.textContent), free: Number(/(\d+) free/.exec(head.textContent!)![1]),
+    }));
 }
-const total = (bands: readonly { rows: number; bookings: number; free: number }[]) => ({
-    rows: bands.reduce((n, b) => n + b.rows, 0), bookings: bands.reduce((n, b) => n + b.bookings, 0), free: bands.reduce((n, b) => n + b.free, 0),
-});
+const total = (bands: readonly { bookings: number; free: number }[]) => ({ bookings: bands.reduce((n, b) => n + b.bookings, 0), free: bands.reduce((n, b) => n + b.free, 0) });
 const summary = (c: HTMLElement) => slot(c, "toolbar").querySelector("[data-record-slices-summary]")?.textContent;
 const HALL_A = ["K-101", "K-102", "K-103", "K-104", "K-105", "K-106", "K-107", "K-108", "K-109", "K-110"];
 /** The reads of a record's rows through its indexes: its pages, and its reads of several runs in one (#1351). */
@@ -78,11 +75,11 @@ describe("one rail over the lanes, the resources and the requests", () => {
         await waitFor(() => expect(chips()).toEqual(["bays.area", "bays.cover", "kilns.group", "kilns.max", "kilns.name", "requests.spec"]));
         // Nothing of the bays, the kilns or the requests is narrowed: the summary names the bookings alone, the 26 of the record's 33
         // the day's window holds (#1358).
-        expect(summary(c)).toBe("26 of 33 booking events");
+        expect(summary(c)).toBe("26 of 33 bookings");
         expect(toolbar(c).getByRole("button", { name: "North bays, halls" })).not.toBeNull();
         await press(toolbar(c).getByRole("radio", { name: "Table" }));
         expect(chips()).toEqual(["bays.area", "bays.cover", "kilns.group", "kilns.max", "kilns.name", "requests.spec"]);
-        expect(summary(c)).toBe("26 of 33 booking events");
+        expect(summary(c)).toBe("26 of 33 bookings");
     });
 
     test("an Area choice through the rail narrows the Timeline's lanes; until a choice, the board reads no bay's key", async () => {
@@ -104,7 +101,7 @@ describe("one rail over the lanes, the resources and the requests", () => {
         // The kilns are not narrowed: none of their keys is read, and every row stays.
         expect(kilnPages()).toEqual([]);
         expect(resourceCount(c)).toBe(33);
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 booking events·2 of 3 lanes"));
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·2 of 3 lanes"));
     });
 
     test("a preset over both sources narrows each in one gesture; selected again, it clears both", async () => {
@@ -138,9 +135,9 @@ describe("the Table, narrowed", () => {
         } as Element["scrollTo"]);
     });
 
-    test("unnarrowed: 80 rows, 26 bookings and 54 free slots", async () => {
+    test("unnarrowed: 26 bookings, and every run of free hours", async () => {
         const { c } = await open(ex.allocationTable);
-        expect(total(await folded(c))).toEqual({ rows: 80, bookings: 26, free: 54 });
+        expect(total(await folded(c))).toEqual({ bookings: 26, free: 20 });
     });
 
     test("a lane narrowing hides that lane's rows, free and booked; each band counts what it shows", async () => {
@@ -150,8 +147,7 @@ describe("the Table, narrowed", () => {
         for (const row of c.querySelectorAll<HTMLElement>("[data-allocation-row]")) expect(["B-1", "B-2"]).toContain(row.children[1]!.textContent);
         const bands = await folded(c);
         expect(bands).toHaveLength(4);
-        for (const band of bands) expect(band.rows).toBe(band.bookings + band.free);
-        expect(total(bands)).toEqual({ rows: 52, bookings: 18, free: 34 });
+        expect(total(bands)).toEqual({ bookings: 18, free: 14 });
     });
 
     test("a resource narrowing hides a row whose resources it hides; a free row and a row not yet allocated stay", async () => {
@@ -165,19 +161,19 @@ describe("the Table, narrowed", () => {
         expect(kilnPages().length).toBeGreaterThan(0);
         expect(bayPages()).toEqual([]);
         // Every free slot, LD-2201, and the six bookings on Hall A's kilns.
-        expect(total(await folded(c))).toEqual({ rows: 61, bookings: 7, free: 54 });
+        expect(total(await folded(c))).toEqual({ bookings: 7, free: 20 });
     });
 
     test("both together: a row shows when its lane and one of its resources show", async () => {
         const { c, store } = await open(ex.allocationTable);
         await narrow(store, "allocationTable", "bays", "area", ["North"]);
         await narrow(store, "allocationTable", "kilns", "group", ["Hall A"]);
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 booking events·2 of 3 lanes·10 of 33 resources"));
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·2 of 3 lanes·10 of 33 resources"));
         // LD-2203 (B-1, K-109) shows; LD-2202 (B-3, K-102) is in a hidden lane; LD-2204 (B-1, K-501) on a hidden kiln.
         expect(tableRow(c, "booking:3103")).not.toBeNull();
         expect([tableRow(c, "booking:3102"), tableRow(c, "booking:3104")]).toEqual([null, null]);
         // B-1's and B-2's free slots, and LD-2203, LD-2210, LD-2212 and LD-2220 on Hall A's kilns.
-        expect(total(await folded(c))).toEqual({ rows: 38, bookings: 4, free: 34 });
+        expect(total(await folded(c))).toEqual({ bookings: 4, free: 14 });
     });
 
     test("a narrowing keeps the row at the top of the Table where the narrowing holds it — by its key, and the px into it — and else the Table starts at its top (#1398)", async () => {
@@ -226,11 +222,11 @@ describe("the Table, narrowed", () => {
         await press(toolbar(c).getByRole("radio", { name: "Table" }));
         await narrow(store, "allocationSplit", "kilns", "group", ["Bulk"]);
         // 3201's allocations are on K-601 (Bulk) and K-208; 3202's and 3203's are none of them Bulk. Wed 12's window holds three bookings.
-        await waitFor(() => expect(summary(c)).toBe("3 of 33 booking events·2 of 33 resources"));
-        expect(total(await folded(c))).toEqual({ rows: 70, bookings: 1, free: 69 });
+        await waitFor(() => expect(summary(c)).toBe("3 of 33 bookings·2 of 33 resources"));
+        expect(total(await folded(c))).toEqual({ bookings: 1, free: 14 });
         await narrow(store, "allocationSplit", "kilns", "group", ["Hall A"]);
         // 3202 is on K-107 and K-110, 3203 on K-305 and K-110: each has an allocation in Hall A; 3201 has none.
-        expect(total(await folded(c))).toEqual({ rows: 71, bookings: 2, free: 69 });
+        expect(total(await folded(c))).toEqual({ bookings: 2, free: 14 });
     });
 
     test("the resource Chooser offers the resources the narrowing shows, and the current one; the fit still answers for every one", async () => {
@@ -288,19 +284,21 @@ describe("the Table, narrowed", () => {
         await press(within(c.querySelector<HTMLElement>("[data-allocation-narrowed-empty]")!).getByRole("button", { name: "Clear filters" }));
         expect([where(store, "allocationTable", "bays").size, where(store, "allocationTable", "kilns").size]).toEqual([0, 0]);
         await waitFor(() => expect(c.querySelector("[data-allocation-narrowed-empty]")).toBeNull());
-        expect(total(await folded(c))).toEqual({ rows: 80, bookings: 26, free: 54 });
+        expect(total(await folded(c))).toEqual({ bookings: 26, free: 20 });
         await press(toolbar(c).getByRole("radio", { name: "Timeline" }));
         await narrow(store, "allocationTable", "bays", "area", ["East"]);
         await waitFor(() => expect(c.querySelector("[data-allocation-narrowed-empty]")).not.toBeNull());
-        expect(c.querySelector("[data-allocation-timeline]")).toBeNull();
+        // The lanes' panel says so in place of its hours; the resources beside it stay.
+        expect(c.querySelector("[data-allocation-grid]")).toBeNull();
+        expect(resourceCount(c)).toBe(33);
     });
 
     test("while main is retained, a free slot's Book and Reserve are off, and a reservation's Remove and Book — each in its place, saying nothing — until the narrowing lands (#1398, CL8, #1585)", async () => {
         const { c, store } = await open(ex.allocationTable);
         const details = () => slot(c, "end").querySelector<HTMLElement>('[data-allocation-inspector="details"]')!;
         const board = () => slot(c, "main").querySelector<HTMLElement>("[data-allocation-main]")!;
-        /** Whether each of Details' buttons that edits is off — a Book, a Reserve, a reservation's Remove — by its option and its words. */
-        const off = () => Object.fromEntries([...details().querySelectorAll<HTMLButtonElement>("[data-allocation-book] button, [data-allocation-reserve] button, [data-allocation-assigned] button[title^='Remove']")]
+        /** Whether each of Details' buttons that edits is off — a Book's Chooser, a Reserve, a reservation's Remove — by its option and its words. */
+        const off = () => Object.fromEntries([...details().querySelectorAll<HTMLButtonElement>("[data-allocation-book] button, [data-allocation-reserve] button, [data-allocation-booking-actions] button")]
             .map(b => [`${b.closest("[data-allocation-option]")?.getAttribute("data-allocation-option") ?? ""} ${b.textContent}`.trim(), b.disabled] as const));
         /** The lanes narrowed to `values` while the bays' reads are held on their way to e3: every one off, main retained, and each as it was once they land. */
         const retained = async (values: readonly string[]) => {
@@ -314,18 +312,17 @@ describe("the Table, narrowed", () => {
             await waitFor(() => expect(board().hasAttribute("aria-disabled")).toBe(false));
             expect(off()).toEqual(was);
         };
-        // B-1's free slot at 00:15: every request it can book, and the resources to reserve it on.
-        await press(tableRow(c, "slot:B-1|2027-05-11T00:15:00.000")!.querySelector("span")!);
-        await waitFor(() => expect(details().querySelector("[data-allocation-reserve] button")).not.toBeNull());
-        expect(Object.keys(off())).toEqual(expect.arrayContaining(["request:LD-2231 Book", "K-305 Reserve"]));
-        expect(Object.values(off())).not.toContain(true);
-        await retained(["North"]);
-        // Reserved on K-305: its Remove, and each Book of a request that fits it, off the same way.
-        offering(["V1"]);
-        await press(within(details().querySelector<HTMLElement>('[data-allocation-reserve] [data-allocation-option="K-305"]')!).getByRole("button", { name: "Reserve" }));
-        await waitFor(() => expect(details().querySelector("[data-allocation-book]")!.textContent).not.toContain("checking fits…"));
-        expect(Object.keys(off())).toEqual(expect.arrayContaining(["Remove"]));
+        // B-1's free slot at 00:15: the requests it can book, and the resources to reserve it on, once the fit has judged each.
+        await press((await freeRow(c)).querySelector("span")!);
+        await waitFor(() => expect(details().querySelector("[data-allocation-reserve]")!.textContent).not.toContain("checking fits…"));
+        expect(Object.keys(off())).toEqual(["+ Choose a request", "K-103 Reserve", "K-104 Reserve", "K-107 Reserve", "K-110 Reserve", "K-204 Reserve"]);
         expect(Object.values(off())).toContain(false);
+        await retained(["North"]);
+        // Reserved: its Remove, and the Chooser of a request for it, off the same way.
+        offering(["V1"]);
+        await press([...details().querySelectorAll<HTMLButtonElement>("[data-allocation-reserve] [data-allocation-option] button")].find(b => !b.disabled)!);
+        await press(tableRow(c, "booking:V1")!.querySelector("span")!);
+        expect(off()).toEqual({ Remove: false, "+ Choose a request": false });
         await retained(["North", "South"]);
     });
 });
@@ -348,18 +345,10 @@ describe("the Timeline, narrowed", () => {
     });
 
     test("a focus's link to a card in a hidden lane is not drawn; the focus stays", async () => {
-        const spy = vi.mocked(Element.prototype.getBoundingClientRect);
-        const base = spy.getMockImplementation()!;
-        spy.mockImplementation(function (this: Element) {
-            const box = (left: number, width: number, height: number) => ({ x: left, y: 0, top: 0, left, right: left + width, bottom: height, width, height, toJSON() {} });
-            if (this.hasAttribute("data-allocation-timeline")) return box(0, 1200, 700);
-            if (this.hasAttribute("data-allocation-grid")) return box(10, 336, 1116);
-            if (this.hasAttribute("data-allocation-channel")) return box(347, 48, 700);
-            return base.call(this);
-        });
+        stubLinkGeometry();
         const { c, store } = await open(ex.allocationKilnYard);
         await press(c.querySelector('[data-allocation-resource="K-202"]')!);
-        const links = () => [...c.querySelectorAll("[data-allocation-links] [data-link]")].map(l => l.getAttribute("data-allocation-link")).sort();
+        const links = () => [...c.querySelectorAll("[data-allocation-links] [data-allocation-link]")].map(l => l.getAttribute("data-allocation-link")).sort();
         // K-202 holds LD-2219 in B-3 and LD-2221 in B-2.
         expect(links()).toEqual(["3123|K-202", "3126|K-202"]);
         await narrow(store, "allocationKilnYard", "bays", "area", ["North"]);
@@ -408,23 +397,17 @@ describe("the Timeline, narrowed", () => {
         await waitFor(() => expect(cards(c)).toHaveLength(26));
         await press(c.querySelector('[data-allocation-card="3103"]')!);
         const details = () => slot(c, "end").querySelector<HTMLElement>('[data-allocation-inspector="details"]')!;
-        /**
-         * Whether each is off, by name: LD-2203's quantity, its own Spec measured, its resource field and its allocation on K-109; its
-         * Split…; and each of its head's buttons and its other gaps' by its words — never Find a fit, which edits nothing.
-         */
+        /** Whether each is off, by name: LD-2203's quantity, its own Spec measured, its resource and its amount on K-109, its Split…; and each of its head's buttons by its words. */
         const off = () => {
             const at = (name: string, selector: string) => [name, details().querySelector(selector)!.matches(":disabled")] as const;
-            const buttons = [...details().querySelectorAll<HTMLButtonElement>("[data-allocation-booking-actions] button:not([data-allocation-find]), [data-allocation-alternative] button")];
             return Object.fromEntries([
                 at("quantity", '[data-allocation-booking-section] [data-field="quantity"] input'), at("specMeasured", '[data-allocation-booking-section] [data-field="specMeasured"] input'),
-                at("resource", "[data-allocation-resource-field]"), at("allocation", '[data-allocation-parts] [data-field="K-109"] input'), at("split", "[data-allocation-split-open]"),
-                ...buttons.map(b => [`${b.textContent} ${b.closest("[data-allocation-alternative]")?.getAttribute("data-allocation-alternative") ?? ""}`.trim(), b.disabled] as const),
+                at("resource", "[data-allocation-resource-field]"), at("allocation", '[data-allocation-part="K-109"] input'), at("split", "[data-allocation-split-open]"),
+                ...[...details().querySelectorAll<HTMLButtonElement>("[data-allocation-booking-actions] button")].map(b => [b.textContent, b.disabled] as const),
             ]);
         };
         /** Each of them on, or each off. */
         const every = (value: boolean) => Object.fromEntries(Object.keys(off()).map(name => [name, value]));
-        // Its other gaps, the fit's answer, each its Move.
-        await waitFor(() => expect(details().querySelector("[data-allocation-alternative] button")).not.toBeNull());
         expect(Object.keys(off())).toEqual(expect.arrayContaining(["Unlink", "Back to Requests", "split"]));
         expect(off()).toEqual(every(false));
         // The bays' reads held on their way to e3: the lanes' new membership is in flight, main retained.
@@ -521,7 +504,7 @@ describe("a filter change rebuilds no builder (#1354)", () => {
         await waitFor(() => expect(laneHeads(c)).toEqual(["B-1", "B-2"]));
         await narrow(store, "allocationKilnYard", "kilns", "group", ["Bulk"]);
         await waitFor(() => expect(resourceCount(c)).toBe(2));
-        await waitFor(() => expect(summary(c)).toBe("26 of 33 booking events·2 of 3 lanes·2 of 33 resources"));
+        await waitFor(() => expect(summary(c)).toBe("26 of 33 bookings·2 of 3 lanes·2 of 33 resources"));
         expect([builds.runs, builds.decodes], "no choice runs the body again or decodes a payload").toEqual(mounted);
     });
 });

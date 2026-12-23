@@ -6,7 +6,7 @@
  *
  * No DOM is under test: the board's modules load east-ui-components' entry, which needs one as it loads.
  *
- * What a selection lights on a board of panels (#2094): the resources in focus, and which bookings are linked to it,
+ * What a selection lights on the board (#2094): the resources in focus, and which bookings are linked to it,
  * directly or through a resource, where the stock could have moved.
  */
 import { describe, expect, test } from "vitest";
@@ -16,8 +16,10 @@ import { focusesOf, linkedOf, onFocus, selectedBooking, selectionPanel, type Boo
 
 const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 const at = (hour: number, day = 11) => new Date(Date.UTC(2027, 4, day, hour));
-const booking = (from: number, allocations: [string, number][] = [], lands: [string, Date][] = [], day = 11): Booking => ({
-    lane: "L", at: at(from, day), end: none, request: some("R"), quantity: 10, allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), amounts: new SortedMap<Date, number>([], byDate),
+/** A booking of a request of its own. */
+let made = 0;
+const booking = (from: number, allocations: [string, number][] = [], lands: [string, Date][] = [], day = 11, of = `R${made++}`): Booking => ({
+    lane: "L", at: at(from, day), end: none, request: some(of), quantity: 10, allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), amounts: new SortedMap<Date, number>([], byDate),
 }) as unknown as Booking;
 const kind = (slot: string, lanes: string, holder: string, flow: "in" | "out", bookings: Record<string, Booking>): [string, KindBookings] =>
     [slot, { slot, lanes, holder, flow, across: false, bin: 3_600_000, bookings: new Map(Object.entries(bookings)) }];
@@ -60,6 +62,14 @@ describe("which bookings are linked", () => {
     });
     test("a booking that lands: those drawn from its resources at or after it lands, on any day, and none of its own kind or of another that lands", () => {
         expect(linked(select("ins", "a"))).toEqual({ same: "through", after: "through", next: "through" });
+    });
+    test("a booking of a request with others: they are linked directly, whatever they are on; a reservation is of no request", () => {
+        const held = { ...booking(12), request: none }, more: BookingsByKind = new Map([kind("ins", "docks", "racks", "in", {
+            one: booking(8, [["T1", 4]], [], 11, "D"), two: booking(9, [["T2", 4]], [], 11, "D"), other: booking(10, [["T1", 1]]), held, kept: { ...held },
+        })]);
+        const how = (selected: string) => ["one", "two", "other", "held", "kept"].map(id => linkedOf("ins", id, select("ins", selected), more));
+        expect(how("one")).toEqual([undefined, "direct", undefined, undefined, undefined]);
+        expect(how("held")).toEqual([undefined, undefined, undefined, undefined, undefined]);
     });
     test("a booking that draws: those landed on its resources by then", () => {
         expect(linked(select("outs", "same"))).toEqual({ a: "through", c: "through" });

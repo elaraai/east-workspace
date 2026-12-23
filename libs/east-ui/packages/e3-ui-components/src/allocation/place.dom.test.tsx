@@ -97,7 +97,7 @@ const scroller = (c: HTMLElement) => c.querySelector<HTMLElement>("[data-allocat
 /** Where the Table's view rests, as the board saves it: its top line's key and the px into it. */
 const saved = (): { key: string; offset: number } | undefined => {
     const key = Object.keys(localStorage).find(k => k.endsWith(".anchor"));
-    const held = key === undefined ? undefined : (JSON.parse(localStorage.getItem(key)!) as { table?: { key: string; offset: number } }).table;
+    const held = key === undefined ? undefined : (JSON.parse(localStorage.getItem(key)!) as { rows?: { key: string; offset: number } }).rows;
     return held;
 };
 

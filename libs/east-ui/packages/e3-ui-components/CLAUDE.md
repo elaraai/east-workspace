@@ -128,72 +128,63 @@ place: an item's Connect to…, and the Backlog's card picked as an item with no
 position, its Place, beside its Move fields, ends, sides and Delete, every
 route that connects held to the host's veto (`edits.ts`' `connectVeto`). The
 Allocation's renderer (`src/allocation/`, #1319) registers against its
-`Allocation` tag and renders in its `BuilderFrame` the same way: its frame and
-toolbar (`index.tsx`, `toolbar.tsx`); its words (`messages.ts`: the editing
-session's, and its own that are no noun of the app's — what Search Records
-searches, `Search bookings by key`, and what its line says of a booking the rail's
-narrowing hides, the shared hidden pick's words); one history over a session per record it
-writes, the bookings' and the days' (`editing.ts`, #1372); the day's reads in a
-component of their own (`data.ts`), and the day assembled from the bookings the
-kind's `rows` read, drafts in place (`model.ts`); the
-Timeline (`timeline.tsx`) and the Table (`table.tsx`) over one drag grammar
-and verdict (`drag.ts`), the app's fit called by name through the shared fit
-(`fit.ts` over `shared/func/use-fit.ts`, as the Roster's), its
-commands (`actions.ts`: each records the bookings it changes as one step, a
-changed booking's row through the booking kind's `write`, a new one's through `create`
-with its request's `values`), its Library (`library.tsx`) and its Inspector
-(`inspector.tsx`, #1331) — the end pane: Details (a refused drop's note, the
-drop list while a drag or a pick is under way, else the selection — a booking's
-key printed first among its facts, a reservation's in a section of its own,
-what Search Records finds them by (#1398) — else the
-summary) and Issues, on the shared inspector's head and sections, `FieldForm`
-(the lane's segments and the time's stepper drawn through `renderControl`; on
-a day that takes no edit, a published one, neither — the lane, by its name,
-and the time are printed as the form prints every field, since their controls,
-though off, looked editable: the hand retest),
-the Chooser laid in the pane and the meter, its words and figures pure in
-`inspector-model.ts`. Every edit there is one of the board's commands, a draft
-of the bookings' session until Save — the booking kind's form over the fields no role
-writes, or its own `inspector`, writing the row; an explicit inspection opens
-Details, and a
-selection a command makes keeps the tab. A drop a cell's veto refuses never
-reaches a drag target's `onDrag`: its `onRefuse` hears it, which is how the
-refusal's note reaches the inspector (A40). A booking split across resources
-(#1332) is its allocations and what they leave: Assigned to holds each allocation's
-quantity as a field of the shared form, keyed by its resource, its Clear the
-allocation's Unlink, the remainder in warn, and `Split…` (`split.tsx`), an anchored
-popover that puts the remainder — or, on a booking wholly on its resources, a
-quantity off its largest allocation, half of it by default (#1362) — on another
-resource through the Chooser; the Table lists the allocations as chips across its
-Resource and Load columns with `+ resource` for the remainder, and a card's
-line says what is left. Every one of them asks
-the fit for the quantity it places — an allocation's, or the remainder's (A73) — and
-each edit is one of the board's commands (`split`, `setAllocation`, `link`,
-`unlink`). Find a fit (A74) asks the fit to place a booking's remainder and shows
-the answer in the Library's Resources tab — the fits among what the rail
-shows, best first, each card's reason the fit's — under a chip that clears
-it, as the Roster's Find fixes do: the tab's, never a filter. Below 480px of
-main (#1333, A78) the Timeline is a card per resource the rail shows — its
-load line, its bookings with Unlink, Move (the allocation, to another resource),
-`Split…` (off the allocation there) and Back to Requests, and `Book a request…` —
-and the Table a card per row in its bands, with `Book…`, `Reserve…`,
-`Allocate…`, a whole booking's `Split…`, `Unlink` and `Back to Requests`
-(`cards.tsx`): a choice is the Table's Chooser in its anchored popover
-(`ChoiceCell`), `Split…` the Inspector's popover, Unlink and Back to Requests
-act at once, every action one
-of the board's commands, and nothing registers a drag source, a drop target or
-a handle. The cards' looks are the shared agenda part
-(`slot-recipes/schedule-agenda.ts`) the Roster's and the Calendar's cards are
-on too. The segment strip
+`Allocation` tag and renders in its `BuilderFrame` the same way: its frame
+(`panels-frame.tsx`) and toolbar (`toolbar.tsx`, `panels-toolbar.tsx`); its words
+(`messages.ts`: the editing session's, and its own that are no noun of the app's —
+what Search Records searches, `Search bookings by key`, and what its line says of
+a booking the rail's narrowing hides, the shared hidden pick's words); one history
+over a session per record it writes, each kind's bookings' and the days'
+(`editing.ts`, #1372); the reads in a component of their own (`data.ts`), and the
+day assembled from the bookings each kind's `rows` read, drafts in place
+(`model.ts`); the Timeline (`panels-view.tsx`) and the Table (`panel-table.tsx`)
+over one drag grammar and verdict (`panels-drag.ts` over `drag.ts`), the app's fit
+called by name through the shared fit (`panel-fit.ts` over `fit.ts` and
+`shared/func/use-fit.ts`, as the Roster's), its commands (`actions.ts`: each
+records the bookings it changes as one step, a changed booking's row through the
+booking kind's `write`, a new one's through `create` with its request's `values`),
+its Library (`panel-library.tsx`) and its Inspector (`panel-inspector.tsx`, #1331)
+— the end pane: Details (a refused drop's note, the drop list while a drag or a
+pick is under way, else the selection — a booking's key printed first among its
+fields, a reservation's in a section of its own, what Search Records finds them by
+(#1398) — else the summary) and Issues, on the shared inspector's head and
+sections, `FieldForm` (the lane's segments and the time's stepper drawn through
+`renderControl`; on a day that takes no edit, a published one, neither — the lane,
+by its name, and the time are printed as the form prints every field, since their
+controls, though off, looked editable: the hand retest), the Chooser in its
+anchored popover and the meter, its words and figures pure in `inspector-model.ts`
+and `allocations-model.ts`. Every edit there is one of the board's commands, a
+draft of the bookings' session until Save — the booking kind's form over the fields
+no role writes, or its own `inspector`, writing the row; an explicit inspection
+opens Details, and a selection a command makes keeps the tab. A drop a cell's veto
+refuses never reaches a drag target's `onDrag`: its `onRefuse` hears it, which is
+how the refusal's note reaches the inspector (A40). A booking split across
+resources (#1332) is its allocations and what they leave: a card each
+(`allocations.tsx`), its resource opening the Chooser that moves it, its amount
+typed, its × what unlinks it, and `+ Choose a resource` for the remainder; where
+nothing is left, `Split…` takes a quantity off its largest allocation, half of it
+by default (#1362), in an anchored popover (`divide.tsx`). The Table draws a line
+an allocation, and one more for the remainder, and a card's line says what is
+left. Every one of them asks the fit for the quantity it places — an allocation's,
+or the remainder's (A73) — and each edit is one of the board's commands (`split`,
+`setAllocation`, `link`, `unlink`). Find a fit (A74) opens that Chooser: the fits
+best first, each reason the fit's. Below 480px of main (#2097) one panel shows at a
+time, the strip that switches them over it, and nothing drags, nor does a tooltip or
+a hint say so (`board.narrow`): a card is picked, then booked, and every other
+gesture is the Inspector's. A press on the strip shows another panel and folds none
+(`panels.ts`), so what was open is open again with room for it. The segment strip
 and the one chip it folds into, which the Plan's and the Flowchart's
 toolbars share, are `src/shared/schedule/segments.tsx`.
 
-An Allocation with `panels` (#2089, `Allocation Linked Panels Spec.md`) is a
-frame of its own over the same commands, drag layer, sessions and Library: two
-or three resource kinds side by side, each a **panel** on its own time axis. A
-panel that *books* draws the plan day down, a lane a resource
-(`lane-panel.tsx`); one that *holds* draws the period across, a row a resource,
-a figure in each bin (`holder-panel.tsx`, `bin-bar.tsx`). `panels-board.ts` is
+Every Allocation is drawn as **panels** (#2089): its resource kinds side by side,
+each on its own time axis. `panels` says which, and in what order; left out, e3-ui
+works them out from what the kinds book into and allocate on. A panel that *books*
+draws the plan day down, a lane a resource (`lane-panel.tsx`); one that *holds*
+draws a row a resource across (`holder-panel.tsx`) — resources that keep stock
+over the period, a figure in each bin (`bin-bar.tsx`), and resources that keep
+none over the days `horizon` says, the plan day's load, its hold, and the jobs
+either side of it (`load-row.tsx`). A drag draws what the fit says over either
+(`fit-marks.tsx`: the reasons, a run of refusals said once, the marker of the fits
+out of view). `panels-board.ts` is
 the contract every part reads — `PanelsBoard`, a `KindBoard` for each booking
 kind and a `HolderBoard` for each slot that holds — and `panels-frame.tsx` makes
 it: a hook a kind or a slot goes through `EachSource`, never a loop. What it
@@ -219,7 +210,7 @@ field (`amount-field.tsx` over `shared/cell-field.tsx`); a bar and its ends are
 dragged, a whole bin at a time, over one drop cell a lane.
 A command asks the period of the booking's own day, not the plan day's. Nothing
 here knows what an app's slots hold: `test/allocation-general.spec.ts` fails on
-a word of an example's. A board without `panels` runs none of it.
+a word of an example's.
 
 The time parts the Plan shares with the Calendar are in `src/shared/time/`
 (#1148): the scale (its engine and
@@ -620,10 +611,9 @@ builder supplies only its own:
   revision of the rows (#1345). Go to issue asks the engine where its key is
   (`useSeekPlace`), leaving the box as it is.
 - **The Allocation**: what hides a booking is what hides its row in the layout
-  shown (`allocation/hidden.ts` over `table-rows.ts`' `rowHiding`) — on the
+  shown (`allocation/panels-hidden.ts` over `table-rows.ts`' `rowHiding`) — on the
   Table its lane, its request or every resource it has allocations on, on the
-  Timeline's lanes its lane or its request, on a phone's Timeline of resources
-  its resources — each of the lanes', the requests' and the resources' sources
+  Timeline's lanes its lane or its request — each of the lanes', the requests' and the resources' sources
   asked for the rows the listed bookings stand on, in the rail's order; a pick
   steps to the booking's day and selects it once drawn, the Table following it
   into view at its time.
@@ -1244,7 +1234,7 @@ Plan's several events, several links and a row (`plan/frame/inspector.tsx`),
 the Flowchart's `Head`, its several and the flowchart's own
 (`flowchart/inspector.tsx`), the Schematic's several and the drawing
 (`schematic/inspector.tsx`), the Allocation's drop list
-(`allocation/inspector.tsx`) and the Calendar's several
+(`allocation/panel-inspector.tsx`) and the Calendar's several
 (`calendar/inspector.tsx`). A head that is a summary alone gives it as the
 bar's title with no lead (`2 events selected`); a head with an eyebrow and no
 name gives the eyebrow as the title. A new view's head does the same: its bar
@@ -1478,24 +1468,20 @@ The shared links layer (`src/shared/links/layer.tsx`) draws only what a host
 opts into beyond Plan's links, and Plan opts into none of it: a `grip`, the
 host's component drawn in each link's line and in each caption that takes the
 pointer, spreading the host's drag handle on them (the shared drag engine
-takes an SVG element as a draggable); `guides`, thin lines from the pointer
-into rows; `lights={false}`, nothing lit while a drag is under way; and a link
-drag's `preview`, its `was` line and the new line. The preview and the guides
-follow the pointer past the bounds' clip: the host's box cuts them, and they
-draw over the captions. The Allocation's Timeline uses them all (#1328): every
-link of the day is numbered once (`links.ts`' `linkIds`), so the grip a drag
-starts on outlives the families the drag draws in the focus's place
-(`dragFamilies`, A65). What follows the pointer (`PointerLines`) is the only
-part drawn again as the pointer moves, its point read from the page's pointer
-moves while a button is held, so a keyboard's drag draws no new line; each
-link's words are made once for the day as drafted (A35). Where a drag rests is
-the board's `DragRestStore` (`drag.ts`), which each drop target's
-`dropTarget(drag, target)` sets as the drag rests on it and lets go through
-the engine's `onLeave` as the drag leaves it; the marks on the cards and on the
-runs' labels (A29) and the links read it outside React's renders. A new drop
-target of the board's, such as a fit in the inspector's drop list (A26, A34),
-is `dropTarget(drag, { kind: "resource", resource })` at
-`rowCoord(drag.surface, resource)`, as a resource row is.
+takes an SVG element as a draggable); `lights={false}`, nothing lit while a drag
+is under way; and a link drag's `preview`, its `was` line and the new line. The
+preview follows the pointer past the bounds' clip: the host's box cuts it, and it
+draws over the captions. The Allocation's Timeline uses them all (#1328,
+`panels-over.tsx`): every link of the day is numbered once (`panel-links.ts`), so
+the grip a drag starts on outlives what the drag draws. The line that follows the
+pointer is the only part drawn again as the pointer moves, its point read from the
+page's pointer moves while a button is held, so a keyboard's drag draws no new
+line. Where a drag rests is the board's `DragRestStore` (`drag.ts`), which each
+drop target sets as the drag rests on it and lets go through the engine's
+`onLeave` as the drag leaves it; the marks on the cards and on the runs' labels
+(A29) read it outside React's renders. A new drop target of the board's, such as a
+fit in the inspector's drop list (A26, A34), is a `PanelTarget` of
+`panels-drag.ts`, as a resource row is.
 
 ### A part's own pointers
 

@@ -159,7 +159,7 @@ describe("the board's frame", () => {
         const items = () => [...slot(container, "footer").querySelectorAll("[data-allocation-legend]")].map(i => i.textContent);
         expect(items()).toEqual(["Booking", "Unsaved", "Today's load", "Prior job", "Next job", "Overlap", "Link", "Unsaved link"]);
         await press(toolbar(container).getByRole("radio", { name: "Table" }));
-        expect(items()).toEqual(["Request or resource", "Unsaved", "Empty · drop here", "Reserved", "Free"]);
+        expect(items()).toEqual(["Booking or resource", "Unsaved", "Free · unallocated"]);
     });
 
     test("A80 — the frame is covered until the active day resolves, a day at a time through the window", async () => {
@@ -240,18 +240,19 @@ describe("the board's frame", () => {
         // Past the reveal's delay the placeholders fill: each lane hour washed, each lane's figures and each today's load a placeholder.
         await waitFor(() => expect(main().querySelector("[data-allocation-cell] [data-loading-wash]")).not.toBeNull());
         expect(main().querySelector("[data-allocation-lane] [data-shape]")).not.toBeNull();
-        expect(main().querySelector("[data-allocation-resource] [data-allocation-load-pending]")).not.toBeNull();
+        // A load's is where it starts: the plan day's column, fourth of the thirteen days the kilns' panel reaches.
+        const pending = main().querySelector<HTMLElement>("[data-allocation-resource] [data-allocation-load-pending]")!;
+        expect([Number.parseFloat(pending.style.left) / 100, Number.parseFloat(pending.style.width) / 100].map(at => Math.round(at * 13 * 100) / 100)).toEqual([3, 1]);
         // The Table: its bands at once, a placeholder row in each, no row of a slot it has not read.
         await press(within(bar()).getByRole("radio", { name: "Table" }));
         expect(main().querySelector("[data-allocation-unread-row] [data-shape]")).not.toBeNull();
         expect(main().querySelector("[data-allocation-row]")).toBeNull();
         expect(main().textContent).not.toMatch(/Free|Not linked|Committed/);
-        // On a phone, the Table's cards and the Timeline's: placeholders where their contents go.
+        // On a phone, one panel at a time, the same: its lanes and hours unread.
         await width(390);
-        expect(main().querySelector("[data-allocation-row-card][data-allocation-unread] [data-shape]")).not.toBeNull();
         await press(within(bar()).getByRole("radio", { name: "Timeline" }));
-        expect(main().querySelector("[data-allocation-resource-card][data-allocation-unread] [data-shape]")).not.toBeNull();
-        expect(main().textContent).not.toContain("no bookings today");
+        expect(main().querySelectorAll("[data-allocation-panel]")).toHaveLength(1);
+        expect(main().querySelector("[data-allocation-grid]")!.getAttribute("data-allocation-unread")).toBe("pending");
         await width(900);
         // Released, the day lands in place, and its status with it.
         await act(async () => { held.release(); });

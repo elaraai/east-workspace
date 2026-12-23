@@ -4,7 +4,7 @@
  */
 
 /**
- * The Table of a board of panels (#2096): each open panel a table of its own,
+ * The Table of the board (#2096): each open panel a table of its own,
  * with its own scroll, its columns by what its bookings do.
  *
  * A panel that books lists the plan day's bookings in the board's time bands
@@ -14,8 +14,8 @@
  * bins. A panel that holds is a ledger (`ledger-rows.ts`) over the period: a row
  * a resource, opened to what was there and each move with what is there after.
  *
- * Rows, bands, chips, placeholders and their words are the Table's of a board of
- * one day (`table.tsx`), and so is what a drag or a pick says in a cell; the
+ * Rows, bands, chips, placeholders and their words are `table.tsx`'s,
+ * and so is what a drag or a pick says in a cell; the
  * verdicts, the figures and the commands are the board's (`panels-board.ts`,
  * `panels-drag.ts`). Nothing joins two tables but the rings of what shares the
  * selection's allocation.
@@ -49,12 +49,12 @@ import { DAY, allocationWords, compareDate, compareFloat, type AllocationStyles,
 import { NarrowedEmpty, allocationNarrowed, narrowingText } from "./narrowed.js";
 import { NounsContext, a, counted, lower, one } from "./nouns.js";
 import type { AllocationBookingOp } from "./optimise.js";
-import { requestAsk, requestSections } from "./panel-table-choices.js";
+import { askRequests, requestAsk, requestSections, requestsReply } from "./panel-table-choices.js";
 import { acrossLine, allocationDrafted, allocationLines, dayBands, landingText, panelBandLine, panelBands, panelRows, rowLines, rowTroubles, type AllocationLine } from "./panel-table-rows.js";
 import {
     binNoun, bookingFocusId, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, startText, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
 } from "./panels-board.js";
-import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
+import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import type { StockView } from "./stock.js";
 import { ChooserPopover, Placeholder, UnreadRow, firstUnreadInView, rowOf, sayOf, type Say } from "./table.js";
 import { rowStatus, type TableBand, type TableRow } from "./table-rows.js";
@@ -152,9 +152,9 @@ function Pane({ board, slot, look, kind, shown, head, rows, sizes, place, awaite
 }
 
 /** The column heads: each its words, ending in an ellipsis where they are longer than their column. */
-function Heads({ styles, columns }: { styles: AllocationStyles; columns: readonly { readonly text: string; readonly end?: boolean; readonly status?: boolean }[] }) {
+function Heads({ styles, columns }: { styles: AllocationStyles; columns: readonly { readonly text: string; readonly end?: boolean; readonly status?: boolean; readonly wide?: boolean }[] }) {
     return <Box css={styles.tableHead} data-allocation-table-head="">
-        {columns.map(({ text, end, status }, i) => <Box as="span" key={i} data-align={end === true ? "end" : undefined} title={text}>
+        {columns.map(({ text, end, status, wide }, i) => <Box as="span" key={i} css={wide === true ? styles.tableResourceSpan : undefined} data-align={end === true ? "end" : undefined} title={text}>
             {status === true ? <Box as="span" data-status-word="">{text}</Box> : text}
         </Box>)}
     </Box>;
@@ -162,6 +162,9 @@ function Heads({ styles, columns }: { styles: AllocationStyles; columns: readonl
 
 /** Whether a press is on the row itself: one in a popover a cell of it opened reaches the row through React's tree alone. */
 const onRow = (event: MouseEvent<HTMLElement>): boolean => event.target instanceof Node && event.currentTarget.contains(event.target);
+
+/** Whether a kind's allocations say one thing of their resource, its day's load: it keeps no stock, and nothing lands at a time of its own. */
+const loadAlone = (kind: KindBoard, holder: HolderBoard): boolean => !holder.stocked && !kind.value.booking.landing;
 
 /** A lane's name. */
 const laneName = (kind: KindBoard, lane: string): string => kind.value.lanes.find(({ key }) => sameKey(key, lane))?.label ?? lane;
@@ -235,7 +238,7 @@ function Bookings({ board, kind, holder }: { board: PanelsBoard; kind: KindBoard
     }, [unread, follow.nonce, folded, open]);
     const lands = kind.flow === "in";
     const tail = across ? [{ text: `Per ${one(binNoun(bin))}` }, { text: binNoun(bin).other }, { text: "Left over" }] : [
-        { text: labels.resource.one }, { text: lands ? payload.stock.in : "There" }, { text: !lands ? "Leaves" : holder.stocked ? payload.stock.name : "Load" }];
+        { text: labels.resource.one }, ...(loadAlone(kind, holder) ? [{ text: "Load", wide: true }] : [{ text: lands ? payload.stock.in : "There" }, { text: !lands ? "Leaves" : holder.stocked ? payload.stock.name : "Load" }])];
     const head = <Heads styles={styles} columns={[{ text: across ? "From" : "Time" }, { text: labels.lane.one }, { text: labels.request.one }, { text: labels.quantity, end: true }, ...shown.map(({ label }) => ({ text: label })),
         ...tail, { text: "Status", status: true }]} />;
     const unreadKinds: PlaceholderKind[] = ["date", "label", "chip", "number", ...shown.map((): PlaceholderKind => "text"), "chip", "text", "aggregate", "enum"];
@@ -299,6 +302,12 @@ function cardCode(kind: KindBoard, grip: Extract<PanelGrip, { type: "request" | 
 /** What a request cell with nothing booked in it says of a drag or a pick, and what a click with a card picked does there. */
 function sayAt(board: PanelsBoard, kind: KindBoard, target: PanelTarget): { say: Say | undefined; onBook: (() => void) | undefined } {
     const { drag } = board, { subject } = drag;
+    // A resource holds a free run's first bin for no request yet, as it does a free bin of the panel.
+    if (target.type === "lane" && holdsFor(kind, subject)) {
+        const picked = drag.grip === undefined ? board.holderOf(subject.slot)?.byKey.get(subject.resource)?.label ?? subject.resource : undefined;
+        const say = sayOf(drag.verdict(subject, target), "drop to reserve here", picked === undefined ? undefined : `click to reserve ${picked} here`);
+        return { say, onBook: say?.state === "pick" ? () => { board.drop(subject, target); } : undefined };
+    }
     if (!booksHere(subject, kind) || (subject.type === "body" && drag.grip === undefined)) return { say: undefined, onBook: undefined };
     const verdict = drag.verdict(subject, target), picked = drag.grip === undefined && subject.type !== "body" ? cardCode(kind, subject) : undefined;
     const say = sayOf(verdict, subject.type === "body" ? "drop to move here" : "drop to book here", picked === undefined ? undefined : `click to book ${picked} here`);
@@ -320,9 +329,9 @@ function RequestChooser({ board, kind, row, trigger }: RowPart & { trigger: (ope
     const { fit, commands, value } = kind, [open, setOpen] = useState(false);
     // The question stands for the row's booking and the kind as drafted.
     const ask = useMemo(() => open ? requestAsk(kind, row.booking) : undefined, [open, kind, row.booking]);
-    useEffect(() => { if (ask !== undefined) fit.ask(ask.placements); }, [ask, fit]);
+    useEffect(() => { if (ask !== undefined) askRequests(fit, ask); }, [ask, fit]);
     const booking = row.booking === undefined ? undefined : kind.plan.bookings.get(row.booking);
-    const sections = open ? requestSections(kind, { lane: row.lane, at: row.at, booking: row.booking }, board.day, ask, ask === undefined ? undefined : fit.reply(ask.placements)) : [];
+    const sections = open ? requestSections(kind, { lane: row.lane, at: row.at, booking: row.booking }, board.day, ask, ask === undefined ? undefined : requestsReply(fit, ask)) : [];
     const choose = (key: string) => {
         setOpen(false);
         if (row.booking === undefined) commands.book(key, row.lane, row.at, undefined);
@@ -337,16 +346,16 @@ function RequestChooser({ board, kind, row, trigger }: RowPart & { trigger: (ope
 function FreeRow({ board, kind, row, shown }: RowPart & { shown: number }) {
     const { styles } = board, { labels } = kind.value, lane = laneName(kind, row.lane), time = startText(kind, row.at), long = row.until!.getTime() - row.at.getTime();
     const target: PanelTarget = { type: "lane", kind: kind.slot, lane: row.lane, at: row.at }, { say, onBook } = sayAt(board, kind, target);
-    const words = { idle: `free for ${kind.across ? counted(Math.round(long / kind.bin), binNoun(kind.bin)) : lengthText(long)}`, choose: `Choose ${a(labels.request)} for ${lane} ${kind.across ? "from" : "at"} ${time}, or drag one here` };
-    const placeholder = (isOpen: boolean, button: boolean) => <Placeholder props={{ styles }} side="request" reserved={false} open={isOpen} button={button} say={say} words={words} />;
+    const words = { idle: `free for ${kind.across ? counted(Math.round(long / kind.bin), binNoun(kind.bin)) : lengthText(long)}`, choose: `Choose ${a(labels.request)} for ${lane} ${kind.across ? "from" : "at"} ${time}${board.narrow ? "" : ", or drag one here"}` };
+    const placeholder = (isOpen: boolean, button: boolean) => <Placeholder styles={styles} side="request" reserved={false} open={isOpen} button={button} say={say} words={words} />;
     const editable = board.editable && kind.commands.canEdit();
     return <Box css={styles.tableRow} role="row" data-allocation-row={row.key} data-kind="free" data-selected={selects(board.selection, kind, row) ? "" : undefined}
         onClick={event => { if (onRow(event)) board.inspect({ type: "slot", kind: kind.slot, lane: row.lane, at: row.at }); }}>
         <Box css={styles.tableTime}>{cellTime(kind, row.at, board.range)}</Box>
         <Box css={styles.tableLane} title={lane}>{lane}</Box>
-        <DropCell board={board} target={target} side="request" refuses="resource" span>
+        <DropCell board={board} target={target} side="request" refuses={kind.across || kind.fit.takes === undefined ? "resource" : undefined} span>
             {!editable ? placeholder(false, false) : onBook !== undefined
-                ? <Placeholder props={{ styles }} side="request" reserved={false} open={false} button say={say} words={words} onBook={onBook} />
+                ? <Placeholder styles={styles} side="request" reserved={false} open={false} button say={say} words={words} onBook={onBook} />
                 : <RequestChooser board={board} kind={kind} row={row} trigger={isOpen => placeholder(isOpen, true)} />}
         </DropCell>
         <Status styles={styles} status="Free" word="Free" style={{ gridColumn: 8 + shown }} />
@@ -364,7 +373,7 @@ function RequestChip({ board, kind, row, id, booking, draft, grips, meta, op }: 
     const refused = useRefusedDrag(drag.enabled ? lock : undefined, rowOf);
     const origin = commands.bookingOrigin(id), says = commands.bookingSays(id), committed = kind.held.bookings.has(id);
     return <Box {...chip} css={styles.tableChip} data-scope="allocation" data-allocation-chip="request" data-draft={draft ? "" : undefined} data-draggable={chip !== undefined ? "" : undefined}
-        data-linked={board.linked(kind.slot, id)} {...runMark(op)} title={runTitle(op, `${code}${meta === undefined ? "" : ` · ${meta}`} · ${quantity} · ${says ?? "drag onto an empty row to move it"}`)}
+        data-linked={board.linked(kind.slot, id)} {...runMark(op)} title={runTitle(op, `${code}${meta === undefined ? "" : ` · ${meta}`} · ${quantity}${says !== undefined ? ` · ${says}` : board.narrow ? "" : " · drag onto an empty row to move it"}`)}
         onPointerDown={event => { drag.arm({ type: "body", kind: kind.slot, booking: id }); chip?.onPointerDown?.(event); refused?.onPointerDown(event); }}>
         {chip !== undefined ? <Box as="span" css={styles.tableChipIcon} data-icon-role="grip"><FontAwesomeIcon icon={faGripVertical} /></Box>
             : grips && <Box as="span" css={styles.tableChipIcon} data-icon-role="grip-room" aria-hidden="true" />}
@@ -392,20 +401,22 @@ function BookingRow({ board, kind, holder, row, id, booking, columns, shown, gri
     const verdict = drag.grip?.type === "resource" ? drag.verdict(drag.grip, target) : undefined, say = verdict === undefined || verdict.caption === "already on it" ? undefined : sayOf(verdict, "drop to link", undefined);
     // A line's cells stand in its own columns: the first line's fall into them in order.
     const at = (line: number, column: number): CSSProperties | undefined => line === 0 ? undefined : { "--cell-line": line + 1, gridColumnStart: column + shown } as CSSProperties;
+    // One cell over the two columns after its resource.
+    const wide = (line: number): CSSProperties | undefined => line === 0 ? undefined : { "--cell-line": line + 1, gridColumn: `${6 + shown} / span 2` } as CSSProperties, alone = loadAlone(kind, holder);
     // What a run of the optimiser did to it (#1409), while it is still the run's draft: on its request's chip, or a reservation's resource's.
     const op = opOf(board, kind, id);
     const part = { board, kind, id, code, editable, split: lines.length > 1 || (lines.length > 0 && rest), selected };
     const cells = (line: AllocationLine, i: number): ReactElement[] => [
         <DropCell key={`${line.key}:resource`} board={board} target={target} side="resource" line={at(i, 5)}><ResourceChip {...part} holder={holder} line={line} say={i === 0 && !rest ? say : undefined} op={reserved && i === 0 ? op : undefined} /></DropCell>,
-        kind.flow === "in" ? <Lands key={`${line.key}:lands`} {...part} holder={holder} line={line} style={at(i, 6)} />
-            : <Box key={`${line.key}:there`} css={styles.tableLoad} style={at(i, 6)} data-tone={line.there?.tone} data-quiet={line.there?.quiet === true ? "" : undefined} data-allocation-there=""><span>{line.there?.text}</span></Box>,
-        <Box key={`${line.key}:figure`} css={styles.tableLoad} style={at(i, 7)} data-tone={line.figure.tone} data-quiet={line.figure.quiet ? "" : undefined} data-allocation-figure="" title={`${line.name}: ${line.figure.text}`}>
+        ...(alone ? [] : [kind.flow === "in" ? <Lands key={`${line.key}:lands`} {...part} holder={holder} line={line} style={at(i, 6)} />
+            : <Box key={`${line.key}:there`} css={styles.tableLoad} style={at(i, 6)} data-tone={line.there?.tone} data-quiet={line.there?.quiet === true ? "" : undefined} data-allocation-there=""><span>{line.there?.text}</span></Box>]),
+        <Box key={`${line.key}:figure`} css={alone ? [styles.tableLoad, styles.tableResourceSpan] : styles.tableLoad} style={alone ? wide(i) : at(i, 7)} data-tone={line.figure.tone} data-quiet={line.figure.quiet ? "" : undefined} data-allocation-figure="" title={`${line.name}: ${line.figure.text}`}>
             <span>{line.figure.text}</span></Box>,
     ];
     const left = `${quantityText(remainder, unit)} unallocated`, choose = `Choose ${a(labels.resource)} for the ${left}`;
     const restCells = (line: number): ReactElement[] => [
         <DropCell key="rest:resource" board={board} target={target} side="resource" line={at(line, 5)}><Rest {...part} linked={lines.length > 0} choose={rest ? choose : `Choose ${a(labels.resource)}`} say={say} /></DropCell>,
-        <Box key="rest:text" css={[styles.tableLoad, styles.tableResourceSpan]} style={line === 0 ? undefined : { "--cell-line": line + 1, gridColumn: `${6 + shown} / span 2` } as CSSProperties} data-tone="warning"
+        <Box key="rest:text" css={[styles.tableLoad, styles.tableResourceSpan]} style={wide(line)} data-tone="warning"
             data-allocation-rest="" title={rest ? left : undefined}><span>{rest ? left : ""}</span></Box>,
     ];
     return <Box ref={given} css={styles.tableRow} role="row" tabIndex={-1} style={count > 1 ? { "--row-lines": count } as CSSProperties : undefined} data-lines={count > 1 ? count : undefined}
@@ -459,9 +470,9 @@ function AcrossRow({ board, kind, holder, row, id, booking, columns, shown, grip
 function ReservedRequest({ board, kind, row, id, editable, target }: RowPart & { id: string; editable: boolean; target: PanelTarget }) {
     const { styles } = board, { say, onBook } = sayAt(board, kind, target), origin = kind.commands.bookingOrigin(id);
     const source = origin === undefined ? undefined : <Box as="span" css={styles.tableSource} data-allocation-source=""><SourceTag origin={origin} says={kind.commands.bookingSays(id)} size="item" /></Box>;
-    if (!editable) return <Placeholder props={{ styles }} side="request" reserved open={false} button={false} say={say} source={source} />;
-    if (onBook !== undefined) return <Placeholder props={{ styles }} side="request" reserved open={false} button say={say} onBook={onBook} />;
-    return <RequestChooser board={board} kind={kind} row={row} trigger={isOpen => <Placeholder props={{ styles }} side="request" reserved open={isOpen} button say={say} />} />;
+    if (!editable) return <Placeholder styles={styles} side="request" reserved open={false} button={false} say={say} source={source} />;
+    if (onBook !== undefined) return <Placeholder styles={styles} side="request" reserved open={false} button say={say} onBook={onBook} />;
+    return <RequestChooser board={board} kind={kind} row={row} trigger={isOpen => <Placeholder styles={styles} side="request" reserved open={isOpen} button say={say} />} />;
 }
 
 /** What a line of a booking's row is drawn from. */
@@ -500,7 +511,7 @@ function Lands({ holder, line, style, ...part }: LinePart & { holder: HolderBoar
 function Rest({ board, kind, id, editable, linked, choose, say }: LinePart & { linked: boolean; choose: string; say: Say | undefined }) {
     const { styles } = board, { labels } = kind.value;
     if (!linked) {
-        const trigger = (isOpen: boolean, button: boolean) => <Placeholder props={{ styles }} side="resource" reserved={false} open={isOpen} button={button} say={say} words={{ idle: `no ${one(labels.resource)}`, choose }} />;
+        const trigger = (isOpen: boolean, button: boolean) => <Placeholder styles={styles} side="resource" reserved={false} open={isOpen} button={button} say={say} words={{ idle: `no ${one(labels.resource)}`, choose }} />;
         return editable ? <ResourceChooser board={board} kind={kind} id={id} from={undefined} trigger={isOpen => trigger(isOpen, true)} /> : trigger(false, false);
     }
     const inside = <><Box as="span" css={styles.tableChipIcon} data-icon-role="idle"><FontAwesomeIcon icon={faPlus} /></Box><Box as="span" css={styles.tablePlaceholderText} data-say="idle">{one(labels.resource)}</Box></>;
