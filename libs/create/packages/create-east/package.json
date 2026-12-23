@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/create-east",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "Scaffold a new East project (AGPL-3.0, Node-only): npm create @elaraai/east",
   "type": "module",
   "bin": {
@@ -16,6 +16,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node build.mjs",
     "test": "node --test \"dist/**/*.spec.js\"",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json"
   },
   "license": "AGPL-3.0-or-later",

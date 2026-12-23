@@ -1,0 +1,560 @@
+{
+  "release": "1.0.139",
+  "package": {
+    "name": "record_writes",
+    "version": "1.0.0"
+  },
+  "records": [
+    {
+      "name": "jobs",
+      "filled": "950ef56d9a6a3d740823656dd6909a47beccbd52de475d2deb7f629b054bb4b8",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "d8d2bcee22b677d0b188f993689df75ae7ce9f7f21ade76290ad79ecba9e4074"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "2623c5ad1b763cfc393bade393e724f66cc9f4e2b54a454078ae05a0a18782f8"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "0545961e8a8ef1007e3af7db88f515a2c7f88adc5ad48d1c90e897782c59ac87"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "8295e32c6fc1f7ed5c29493ac5d5778a7157b4a631e9a065ed581b871727cdd4"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "1c4380b13273563b21f914c3a784c2d5422d9e4f9d62dd5a220d48c58245ffcc"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "604431d8f4403864985a490d4f74f89471e3eb4d5621e1de598cfff0eb798938"
+          }
+        },
+        {
+          "what": "a row copied by a program",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "c6a0cf914605bd425fd5ab24c73a91f1332c9b1ed9dc2f6106d69e18f7dcfdbf"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "e8b0fa3d012576bcaae2298ddd4d9badb2090be32b6fb8a135b5ccdffbedef6b"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "c6a0cf914605bd425fd5ab24c73a91f1332c9b1ed9dc2f6106d69e18f7dcfdbf"
+          }
+        }
+      ]
+    },
+    {
+      "name": "composite_jobs",
+      "filled": "fad1233dbf03b038196441400676ccf51df025b5ffa5d04e2ed986747252c89c",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "19d85b25320db1055f66a91437d19a64e633e3159eeb15b41d7f7c8d9b55e904"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "7c2b006a12118899df66a0322f7ebdd8ebfc1fae41da0922c0f4171b33acb173"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "543a57a65f646d396d0d02ec61a194198993691cdb6c44f3afb773d0f99059f3"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "61c6b3adfa218c35951eee6e7e42c6b19fbefd947e8b6deb5c2b3cca1965dfb0"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "eebdfcf8a49a60931f9b3dd7db79ca158d23f8a4627b4a672e6f33e4ef778c76"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "92f936ca73e412d15542b5bada6234d2e66e305a3a157e0d5bcf87dc8e08d365"
+          }
+        },
+        {
+          "what": "a row copied by a program",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "4410fe9cd492b06df625cf8472fcc694ea258a73d97c00072deecf0d612917ff"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of .own \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of .own \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of .own \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "a row inserted into a loaded source",
+          "answer": {
+            "kind": "invalid",
+            "message": "cannot mutate external source 'erp'"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "6d2eb44657100825384a80feb125a29e3fff91d525db110faaa9168850a6b3da"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "4410fe9cd492b06df625cf8472fcc694ea258a73d97c00072deecf0d612917ff"
+          }
+        }
+      ]
+    },
+    {
+      "name": "metrics",
+      "filled": "f479edc25ad887a8bd4de11a937873c6a02157ab8e6c59d87f3964e1bce3be70",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "c0adb9f1f904dff1435e56cf879d2f062241420139488788dfd6d45046c56ccc"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "2a30ad487c7148b6f85b0024e326e6ad3223ba45cac32c4a80496fe49d3d29cf"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "90401872b432b999547e48e0fad70562fa8d8ce7aad2ac6f0f2aad18ba4c911d"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "5a3fe1045054f8b6078c374e4ccecf388650ef780c6e1e07d4abd797563d4dbb"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "4760a733e655feecfeacaa134c1edd22c98c7685230575a64c113e543b0f70da"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "20ccdba082dededb7eac6bb9a74617bd3a292bbea17ace9f0329ebffe330a7b1"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "90cadae9f7327edc438eb4d2f9e2b4d36793bb87ef9cba90c7ccf5b71af43f6a"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "20ccdba082dededb7eac6bb9a74617bd3a292bbea17ace9f0329ebffe330a7b1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "composite_metrics",
+      "filled": "96be81178031cb94a5b8c9317ad88058ebf829125f98e4c6fac8aeede8ff7bec",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "9b8831c31b4263fb96de1b11a88e6e2476bd13a01fe08f466a2eef99e3e59a13"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "3ec21a379fa3c7e3804802c7b0f65bfbcbad27aa5e7cb558ee5a336f4d26ff2b"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "8c5ed98d4fc310b19bd055874b237e6d8113b8aef5f0a8fbc72cbe3bab15a934"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "5df1ba7f55a648e912d71854eb1c20dc0ddc94c254e17bbe3f69ac697e3b08ab"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "6007ef7393c491c15604acb8351992f865d93a6d7c705dd43a0d60c1f2cf2638"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "a6e0deee209a23661475a8bb22dc52f946684b600935c404eb2e4ef3c5a55baa"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of .own \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of .own \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of .own \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "a row inserted into a loaded source",
+          "answer": {
+            "kind": "invalid",
+            "message": "cannot mutate external source 'erp'"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "c72a21de7a082b32d379005e58b788053898835390ea827061473db67abc3079"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "a6e0deee209a23661475a8bb22dc52f946684b600935c404eb2e4ef3c5a55baa"
+          }
+        }
+      ]
+    },
+    {
+      "name": "machines",
+      "filled": "3e27fb0da2e826ea7092101d376a7b5e75cde4a620cb5f1c0832c73877b05545",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "99ae3d6fdcb0a914dce8823b8cc7e1fb9e850e9a7ad6f64720f0b86ed9be5b3b"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "9b7b376787ce91a41433e61740b995135186c6a59babfa2244427a6d4e8b17b0"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "f4489704c25cfff5ffc9663b5c6bd661bec9d2a93cfe5163053db2f0a5385ab8"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "4360d2165d0d09c2b15676553f40a38cd66182a230928d865cb765ca28223500"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "ec70c4cde0303193fd594a05225a1902b2ca92bb8f01ac472f571dd87e073eca"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "03a7bb27db53fec7c4966197289e54ab1c5686f78e80bd21b306c279390c760d"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "daa5dce5d6acbf977e52c60fe5bd4a72435c4bbf89ecc905068a78e2d9953c79"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "03a7bb27db53fec7c4966197289e54ab1c5686f78e80bd21b306c279390c760d"
+          }
+        }
+      ]
+    },
+    {
+      "name": "composite_machines",
+      "filled": "426eac8fe2dac759f868650b4581d241b7f9f60aa839cad184108de36f630941",
+      "writes": [
+        {
+          "what": "rows inserted across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "a859b1a6b71fc942c09c59e4bf9dfe953411b01781b51a936af1ac7efa55206b"
+          }
+        },
+        {
+          "what": "rows updated across it",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "670e785e11c57d7d5549a8c2e5cb16a09f935daa7d714019a9db6e8f5e4f63fc"
+          }
+        },
+        {
+          "what": "one row updated",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "35e71c68648924213a490b463b6718870c0676072e471fbe44f89dd070289f82"
+          }
+        },
+        {
+          "what": "rows inserted together in one place",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "a2114869588ff67fa5f0995cc6acaa48eebdd5809fbc252431c695afcdf9ef1b"
+          }
+        },
+        {
+          "what": "a run of rows deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "fe404f754fe2e722cb03b94d58415a04fcf338dca74f26a8fd04817b74c39318"
+          }
+        },
+        {
+          "what": "the first row of every segment deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "524af736ef5dbe3451ce47db48f86b3cda91bb3d8e078ecf94bd529fa111d722"
+          }
+        },
+        {
+          "what": "a row deleted that has changed",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "delete of .own \"r-00402\", whose row no longer matches the patch"
+          }
+        },
+        {
+          "what": "a row inserted that is there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "insert of .own \"r-00402\", which the record already holds"
+          }
+        },
+        {
+          "what": "a row updated that is not there",
+          "answer": {
+            "kind": "conflict",
+            "attempts": 1,
+            "detail": "update of .own \"absent\", which the record does not hold"
+          }
+        },
+        {
+          "what": "a row inserted into a loaded source",
+          "answer": {
+            "kind": "invalid",
+            "message": "cannot mutate external source 'erp'"
+          }
+        },
+        {
+          "what": "every row a mutation may write deleted",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "b0d291a1af17cb8cf8d12e81c5f2c4cc09a3025aecce3414e793d3227351e351"
+          }
+        },
+        {
+          "what": "and inserted again",
+          "answer": {
+            "kind": "committed",
+            "stateHash": "524af736ef5dbe3451ce47db48f86b3cda91bb3d8e078ecf94bd529fa111d722"
+          }
+        }
+      ]
+    }
+  ]
+}

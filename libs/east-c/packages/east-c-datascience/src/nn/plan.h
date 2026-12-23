@@ -128,6 +128,10 @@ void collect_weights(const Plan &plan, const std::string &fn, const std::string 
 std::vector<const Node *> needed_nodes(const Plan &plan, const std::vector<std::string> &operands,
                                        std::map<std::string, std::set<std::string> > *wanted);
 
+/* The subset of `plan.inputs` names actually referenced by `operands` and
+ * their transitive dependencies in `plan`. */
+std::set<std::string> referenced_inputs(const Plan &plan, const std::vector<std::string> &operands);
+
 } // namespace east_ds::nn
 
 #endif

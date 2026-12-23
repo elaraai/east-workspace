@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { East, variant } from "@elaraai/east";
+import { East, none, some } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { Compression } from "@elaraai/east-node-io";
 import { strToU8, zipSync } from "fflate";
@@ -45,7 +45,7 @@ await describeEast("ZIP Platform Functions", (test) => {
         ]);
 
         const options = $.let({
-            level: variant('some', 6n),
+            level: some(6n),
         });
 
         // Create ZIP
@@ -79,7 +79,7 @@ await describeEast("ZIP Platform Functions", (test) => {
         ]);
 
         const options = $.let({
-            level: variant('some', 9n),
+            level: some(9n),
         });
 
         const zipBlob = $.let(Compression.Zip.compress(entries, options));
@@ -109,7 +109,7 @@ await describeEast("ZIP Platform Functions", (test) => {
         ]);
 
         const options = $.let({
-            level: variant('none', null),
+            level: none,
         });
 
         const zipBlob = $.let(Compression.Zip.compress(entries, options));
@@ -133,7 +133,7 @@ await describeEast("ZIP Platform Functions", (test) => {
         ]);
 
         const options = $.let({
-            level: variant('some', 6n),
+            level: some(6n),
         });
 
         const zipBlob = $.let(Compression.Zip.compress(entries, options));

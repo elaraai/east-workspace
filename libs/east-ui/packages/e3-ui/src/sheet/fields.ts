@@ -143,6 +143,7 @@ function readOnlyReason(meta: SheetColumnMeta): string | undefined {
     if (meta.kind === "stamped") return "is stamped — a code an upstream system owns";
     if (meta.kind === "set" || meta.kind === "link") return `is a ${meta.kind} column, whose members are edited in the sheet`;
     if (meta.kind === "custom") return "is a custom column, read through its own `parse`";
+    if (meta.kind === "calculated") return "is a calculated column, edited through its calculator inputs";
     if (meta.kind === "action") return "is an action column, written by its actions";
     if (meta.kind === "variant") return "is a variant column, whose editor comes from its cases";
     if (!meta.editable) return "is read only (`editable: false`)";

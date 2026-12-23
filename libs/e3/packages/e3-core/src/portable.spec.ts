@@ -447,6 +447,8 @@ describe('the portable entry', () => {
     writeFileSync(child, ROOT_CHILD);
     const ran = spawnSync(process.execPath, [child, pathToFileURL(hooks).href, new URL('./', import.meta.url).href, FILES], { encoding: 'utf8' });
     assert.notEqual(ran.status, 0);
-    assert.match(ran.stderr, /a Node module was loaded: /);
+    // Node's ESM loader resolves static imports concurrently, so either of HOOKS's
+    // refusals (a Node builtin or a non-portable package) may reject first.
+    assert.match(ran.stderr, /a (?:Node module|package besides East and e3's types) was loaded: /);
   });
 });

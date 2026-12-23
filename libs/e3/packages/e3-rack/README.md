@@ -284,7 +284,9 @@ A rule's `--size` is a shorthand for cores and memory (`RACK_SIZES`):
 
 `--memory-limit 8G` is a ceiling on what one piece of the rule's work may be
 capped at on a rack, read as `--memory` is. It is no request: e3 measures what
-a piece needs. `--gpu` asks for a rack's GPU. `--merges local` runs the merge
+a piece needs. `--gpu` asks for a rack's GPU, for an `east-py` task or an
+`east-c` task whose platforms name `east-c-datascience`
+([below](#tasks-that-declare-an-environment)). `--merges local` runs the merge
 and combine units of a split task the rule sends to a rack here, beside its
 planning, while its pieces run on the rack: each piece's output is here
 already, so such a merge fetches nothing over the link, and runs under the
@@ -520,17 +522,29 @@ A task whose environment cannot go to a rack runs here, and says why on its
 | A `node` environment with a pnpm lock, on a pnpm that installs for its own platform alone | `environment:pnpm` | pnpm takes a platform's flags from version 11; built anyway when this machine is of the rack's platform. |
 | The build fails | `environment:build-failed` | The tool's own message is in the task's log. |
 | Names a platform package and declares no environment | `non-stock-platform:<name>` | A rack has nowhere to find the package. |
-| Its rule says `--gpu` and it is not an `east-py` task | `gpu-not-east-py` | The GPU tier is python's. |
+| Its rule says `--gpu` and it is neither an `east-py` task nor an `east-c` task whose platforms name `east-c-datascience` | `gpu-not-east-py` | A rack gives its GPU to the datascience tiers alone; the reason's name is from when only python's took one. |
 
 A task's tier is its runner's. An `east-py` task runs on `py-datascience` when
 it names `east-py-datascience`, when the environment it declares installs that
 platform or torch (`elaraai-east-py-datascience`, `torch`, read from its lock
 as its sync installs them), or when its rule says `--gpu`, and on `py`
-otherwise. Only `--gpu` asks for the rack's GPU. Work no rack of its tier
-takes runs here, at once, or under `--rack-only` once two minutes have passed
-with none, and its `[LOCAL]` line says why (`no-rack-for-tier:py-datascience`
-where no rack serves the tier). It never falls back to `py`, which would send
-torch with its environment.
+otherwise. An `east-c` task runs on `c-datascience` when its platforms name
+`east-c-datascience`, and on `c` otherwise. Only `--gpu` asks for the rack's
+GPU, of an `east-py` task on `py-datascience` or an `east-c` task on
+`c-datascience`. A `c-datascience` task that asks for one goes only to a rack
+whose report names `c-datascience-gpu` (`RACK_C_DATASCIENCE_GPU`), the rack's
+word that its guest gives the GPU to east-c-datascience's work: a rack of the
+tier with a GPU that does not name it is taken to hold no such work, which runs
+here, `no-rack-holds:gpu`, while no rack that names it could hold it, and the
+hub never grants it one. `py-datascience` work asks no such word. Work no rack
+of its tier takes runs here, at once, or under `--rack-only` once two minutes
+have passed with none, and its `[LOCAL]` line says why
+(`no-rack-for-tier:py-datascience` where no rack serves the tier). It never
+falls back to `py`, which would send torch with its environment.
+
+```sh
+e3 rack policy . set 'fit_*' rack --size large --gpu   # an east-c task whose platforms name east-c-datascience
+```
 
 ### One task or one call
 
@@ -701,7 +715,10 @@ that it waits. Work **no rack could ever hold**, with nothing else on it, is
 not queued: it runs locally (`memory-limit-exceeded: needs 32 GB, limit 16
 GB`, or `no-rack-holds:gpu`). A rack holds work only when all its memory holds
 the work's cap, whatever it reserves, since the work may grow to its cap
-there. And a run is as much **wider** as the compatible
+there; and work that asks for a GPU only when the rack gives its GPU to the
+work's tier: any rack with one for `py-datascience`, and for `c-datascience`
+one whose report names `c-datascience-gpu` (`rackGivesGpu`, which the hub
+grants by too). And a run is as much **wider** as the compatible
 racks have cores (`rackSlots`), so a split task's pieces are queued together.
 `e3 rack list` shows each rack's resources and features:
 
@@ -1188,6 +1205,16 @@ holds that much back, across its sources, until it can offer it. A lease a
 rack could never hold, with nothing else on it, holds no line there. A lease
 that names no resources, from a source that does not size its leases, fits
 any offer.
+
+A lease of the `c-datascience` tier that asks for a GPU (`"gpu": true`) is
+granted only to a rack whose report names `c-datascience-gpu`
+(`RACK_C_DATASCIENCE_GPU`; `rackEverHolds`, `rackGivesGpu`): its guest gives
+the GPU to east-c-datascience's work. A rack that does not name it is never
+granted one, whatever GPUs it has, nor a rack run whose tasks ask for one on
+that tier, and holds no line for it; a run places such work as though it had no
+GPU. A lease of `py-datascience` asks for no feature (`RACK_GPU_FEATURES`
+names the tiers that do). The lease is otherwise any other: its tier
+`c-datascience`, its `resources.gpu` true.
 
 The hub's control socket and a session's data socket answer the same way: the
 BEAST2 of the route's own type, and a refusal as a status with its reason in

@@ -27,11 +27,12 @@
  *   what that returns for the event in place of the form (PB60), its quantity
  *   then a fact of its own, its bound on a line under it; then
  *   Duplicate and Delete. An event its kind's `locked` holds where it is
- *   (#1541, U9) says so in a banner under a lock, its form read only and its
- *   gestures off;
+ *   (#1541, U9), or a load wrote, says why in the neutral banner every builder
+ *   says it in (east-workspace#2079), its form read only and its gestures off;
  * - **several events** (PB39): how many, each kind's count, the list, and the
  *   bulk edit — the state, the resource and a shift in time — over those not
- *   locked, with how many are locked, which every gesture leaves as they are;
+ *   locked, with how many are locked, which every gesture leaves as they are.
+ *   Each is listed by its kind's icon, one a load wrote with its source's tag;
  * - **a link** of a link kind (#1541, U10), selected with no event: its
  *   kind's icon and name, the two events it joins by their titles, what it
  *   moves, its kind's form over its row — each edit a draft of the link's
@@ -41,7 +42,8 @@
  *   removes the links with them;
  * - **a row** (PB40), on a Plan with or without event kinds (#1541, U5): a
  *   resource's name and lines — its landing row's (#1541) — the group it is
- *   drawn under; the banner of its refusals holding Save while the Plan's
+ *   drawn under; that a load wrote it, in the same neutral banner
+ *   (east-workspace#2079); the banner of its refusals holding Save while the Plan's
  *   `ready` refuses its entry's drafts, in the session its rows save through,
  *   each naming its field; its overlaps — the pairs on the
  *   resource in the window, each line selecting its pair (#1198) — its events
@@ -136,11 +138,13 @@ import {
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, PinnedBar, PlaceholderShape } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../../shared/bounds.js";
+import { lockText } from "../../shared/lock.js";
 import { heldRowOf } from "../../shared/schedule/editing.js";
 import { useFieldAsk } from "../../shared/schedule/field-ask.js";
 import { fieldChange, fieldWrite, rowCodec } from "../../shared/schedule/records.js";
 import { removePlanEvents, type PlanEventChange, type PlanEventEditing } from "../edit/events.js";
 import { kindLinkOf, linkEndTitle, linkStepLabel, type PlanLinkKindValue, type PlanLinkRolesValue } from "../links/kinds.js";
+import { PlanSourceTag } from "../rows/element-source.js";
 import type { PlanToolsChrome } from "../links/connect.js";
 import type { PlanLinkSource } from "../edit/event-drag.js";
 import { scheduleEventKey } from "../../shared/schedule/overlaps.js";
@@ -631,8 +635,19 @@ function spanText(start: ScheduleInstantValue, end: ScheduleInstantValue, w: Pla
 /** The glyph an overlaps banner leads with. */
 const OVERLAP_ICON = { prefix: "fas", name: "triangle-exclamation" } as const;
 
-/** The glyph a locked event's banner leads with (#1541, U9). */
-const LOCK_ICON = { prefix: "fas", name: "lock" } as const;
+/**
+ * Why an event takes no gesture (#1541, U9), in the Plan's words: loads write its source, or its kind's `locked` holds it
+ * where it is.
+ *
+ * @param event - The event
+ * @param editing - The event kinds' editing; none without a window, where only its kind's rule is known
+ * @param m - The Plan's messages
+ * @returns The reason; `undefined` for an event that takes gestures
+ */
+function eventLock({ kind, item }: InspectedEvent, editing: PlanEventEditing | undefined, m: PlanWords["m"]): string | undefined {
+    if (editing !== undefined) return editing.externalLock(kind.key, item.key, item.locked);
+    return item.locked.type === "some" ? lockText(item.locked.value, m) : undefined;
+}
 
 /** One line of an overlaps banner: the events it selects, when, and what. */
 interface OverlapLine {
@@ -686,7 +701,7 @@ function OverlapsBanner({ styles, title, lines, onSelect }: {
 function resourceText(ref: PlanEventItemValue["resource"], names: PlanResourceNames, w: PlanWords): string {
     const at = getSomeorUndefined(ref);
     if (at === undefined) return w.m.inspectorUnassigned();
-    return names(at) ?? at.key;
+    return names(at);
 }
 
 /**
@@ -974,7 +989,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
     const editing = chrome?.events;
     // A locked event takes none (#1541, U9): its form is read only, and Duplicate — whose copy its kind's rule would
     // hold too — and Delete are off.
-    const lockedReason = item.locked.type === "some" ? item.locked.value : editing?.externalLock(kind.key, item.key);
+    const lockedReason = eventLock(event, editing, m);
     const isLocked = lockedReason !== undefined;
     const writable = writableFor([event], editing, chrome?.writable === true) && !isLocked;
     // What its gestures ask as they land — this render's — so the kind's own inspector, handed `update`, is not made
@@ -1124,9 +1139,7 @@ function OneEvent({ event, landings, keys, words, styles, counts, chrome, select
             {/* That it is locked (#1541, U9): why its form is read only and its gestures off. */}
             {isLocked && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON}
-                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
-                        description={m.inspectorLockedDetail()} />
+                    <BannerView status="neutral" title={lockedReason} description={m.lockStops()} />
                 </Box>
             )}
             {/* Over its form, as the Calendar's inspector shows an event's: each refusal's field by its form's label. */}
@@ -1283,9 +1296,7 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
     const { m } = words;
     const button = useRecipe({ key: "button" });
     const editing = chrome?.events;
-    const eventLocked = useCallback((event: InspectedEvent): boolean => (
-        event.item.locked.type === "some" || editing?.externalLock(event.kind.key, event.item.key) !== undefined
-    ), [editing]);
+    const eventLocked = useCallback((event: InspectedEvent): boolean => eventLock(event, editing, m) !== undefined, [editing, m]);
     // The events a gesture reaches (#1541, U9): those not locked. A locked one is listed and counted with the rest, and
     // every gesture — the bulk edit, a shift, Duplicate, Delete — leaves it as it is.
     const events = useMemo(() => selected.filter((event) => !eventLocked(event)), [selected, eventLocked]);
@@ -1459,23 +1470,22 @@ function SeveralEvents({ events: selected, kinds, landings, words, styles, chrom
             </Box>
             <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
-                {selected.map((event) => {
-                    const itemLocked = eventLocked(event);
-                    return (
-                        <Box as="li" key={event.key} css={styles.listItem} data-inspector-event={event.key} data-locked={itemLocked ? "" : undefined}>
-                            <FontAwesomeIcon icon={["fas", (itemLocked ? LOCK_ICON.name : event.kind.icon) as IconName]} />
-                            <Box css={styles.listText}>
-                                <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
-                                <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
-                            </Box>
+                {selected.map((event) => (
+                    <Box as="li" key={event.key} css={styles.listItem} data-inspector-event={event.key} data-locked={eventLocked(event) ? "" : undefined}>
+                        <FontAwesomeIcon icon={["fas", event.kind.icon as IconName]} />
+                        <Box css={styles.listText}>
+                            <Box as="span" css={styles.listTitle}>{event.item.title}</Box>
+                            <Box as="span" css={styles.listWhen}>{whenText(event.item, event.kind.instant, words, chrome?.scale)}</Box>
                         </Box>
-                    );
-                })}
+                        {/* Which source loaded it, where a load wrote it (east-workspace#2079). */}
+                        <PlanSourceTag origin={editing?.origin(event.kind.key, event.item.key)} />
+                    </Box>
+                ))}
             </Box>
             {/* How many are locked (#1541, U9), which no gesture below reaches. */}
             {locked > 0 && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLockedCount({ n: locked, count: words.number(locked) })} />
+                    <BannerView status="neutral" title={m.lockLeft({ n: locked, count: words.number(locked) })} />
                 </Box>
             )}
             <chakra.fieldset css={styles.edits} disabled={!writable} data-inspector-edits="">
@@ -1581,9 +1591,7 @@ function OneLink({ link, words, styles, chrome }: OneLinkProps) {
             <ScheduleInspectorHead styles={styles} kind={kind} title={m.linkEnds({ from: link.from, to: link.to })} when={null} home />
             {isLocked && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON}
-                        title={stringEqual(lockedReason, "") || stringEqual(lockedReason, "Locked") ? m.inspectorLocked() : lockedReason}
-                        description={m.inspectorLockedDetail()} />
+                    <BannerView status="neutral" title={lockedReason} description={m.lockStops()} />
                 </Box>
             )}
             {refusals.length > 0 && (
@@ -1641,22 +1649,21 @@ function SeveralLinks({ links, words, styles, chrome }: SeveralLinksProps) {
             </Box>
             <PinnedBar title={summary} />
             <Box as="ul" css={styles.list} data-inspector-list="">
-                {links.map((link) => {
-                    const itemLocked = linkLocked(link);
-                    return (
-                        <Box as="li" key={link.key} css={styles.listItem} data-inspector-link={link.key} data-locked={itemLocked ? "" : undefined}>
-                            <FontAwesomeIcon icon={["fas", (itemLocked ? LOCK_ICON.name : link.kind.icon) as IconName]} />
-                            <Box css={styles.listText}>
-                                <Box as="span" css={styles.listTitle}>{m.linkEnds({ from: link.from, to: link.to })}</Box>
-                                <Box as="span" css={styles.listWhen}>{link.kind.name}</Box>
-                            </Box>
+                {links.map((link) => (
+                    <Box as="li" key={link.key} css={styles.listItem} data-inspector-link={link.key} data-locked={linkLocked(link) ? "" : undefined}>
+                        <FontAwesomeIcon icon={["fas", link.kind.icon as IconName]} />
+                        <Box css={styles.listText}>
+                            <Box as="span" css={styles.listTitle}>{m.linkEnds({ from: link.from, to: link.to })}</Box>
+                            <Box as="span" css={styles.listWhen}>{link.kind.name}</Box>
                         </Box>
-                    );
-                })}
+                        {/* Which source loaded it, where a load wrote it (east-workspace#2079). */}
+                        <PlanSourceTag origin={editing?.origin(link.kind.key, link.id)} />
+                    </Box>
+                ))}
             </Box>
             {locked > 0 && (
                 <Box css={styles.locked} data-inspector-locked="">
-                    <BannerView status="neutral" icon={LOCK_ICON} title={m.inspectorLockedCount({ n: locked, count: words.number(locked) })} />
+                    <BannerView status="neutral" title={m.lockLeft({ n: locked, count: words.number(locked) })} />
                 </Box>
             )}
             <chakra.fieldset css={styles.edits} disabled={!writable} data-inspector-edits="">
@@ -1864,13 +1871,15 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
             return measured === undefined ? [] : [{ key: series, label: measured.gutter.label, rowKey: key }];
         })
         : target.kind === "row" ? [{ key: row.key, label: row.gutter.label, rowKey: row.key }] : [];
-    const title = target.kind === "resource" ? resource?.gutter.label ?? target.key
+    const title = target.kind === "resource" ? resource?.gutter.label ?? inspect.resourceKey({ kind: target.landing.key, key: target.key })
         : target.kind === "unassigned" ? m.inspectorUnassigned() : row.gutter.label;
     const eyebrow = target.kind === "resource" ? target.landing.name : target.kind === "unassigned" ? target.event.name : m.inspectorRow();
     // Its refusals holding Save (#1541, U5): what the session the rows save through refuses of the entry the row came from
     // while the Plan's `ready` refuses its drafts, each naming its field — a resource's read off its landing row, one of
     // `data`'s own, so each of its rows shows them. A row that is none of `data`'s own has none.
     const refusals = inspect.refusals(resource?.key ?? rowKey);
+    // Where a load wrote that entry, why it takes no edit (east-workspace#2079).
+    const origin = inspect.origin(resource?.key ?? rowKey);
     return (
         <Box css={styles.root} data-plan-inspector="row">
             <Box css={styles.head} {...FOCUS_HOME_PROPS}>
@@ -1884,6 +1893,11 @@ function RowView({ rowKey, at, kinds, landings, chrome, counts, words, styles, h
                 )}
             </Box>
             <PinnedBar lead={eyebrow} title={title} />
+            {origin !== undefined && (
+                <Box css={styles.locked} data-inspector-locked="">
+                    <BannerView status="neutral" title={m.lockReason({ by: "source", source: origin.source })} description={m.lockStops()} />
+                </Box>
+            )}
             {/* Under its head, as an event's are over its form: its rows have no form, so each field is named spelled out. */}
             {refusals.length > 0 && (
                 <Box css={styles.refusals} data-inspector-refusals="">

@@ -76,7 +76,7 @@ int main(void)
             }
             char *hex = malloc(buf->len * 2 + 1);
             for (size_t i = 0; i < buf->len; i++)
-                sprintf(hex + 2 * i, "%02x", buf->data[i]);
+                snprintf(hex + 2 * i, 3, "%02x", buf->data[i]);
             hex[buf->len * 2] = '\0';
             if (strcmp(hex, CANON_HEX) != 0) {
                 printf("FAIL: bytes do not match TS-canonical encoding\n");

@@ -73,13 +73,14 @@ export {
     Box, Flex, Stack, Separator, Grid, Splitter,
     Configurator,
     Sticky, ScrollArea, Expandable, Dock,
-    SnapGrid, SnapGridCellType, SnapGridRootType, SnapGridEditingType, SnapGridAlignType, SnapGridVariantType,
+    SnapGrid, SnapGridCellType, SnapGridRootType, SnapGridEditingType, SnapGridVariantType,
+    SnapGridSizeType, SnapGridDirectionType, SnapGridSizeKindType,
     SnapGridUiStateType, SnapGridUiBindType, SnapGridViewStateType, SnapGridViewBindType, SnapGridWidthType, SnapGridSurfaceType,
-    SnapGridPlaceType, SnapGridPatchEventTypeFor, SnapGridRequestType, SnapGridApplyStateType, SnapGridApplyBindType,
+    SnapGridPlaceType, SnapGridGroupPlaceType, SnapGridPatchEventTypeFor, SnapGridRequestType, SnapGridApplyStateType, SnapGridApplyBindType,
 } from "./layout/index.js";
 export type {
-    SnapGridConfig, SnapGridCellFields, SnapGridEditConfig, SnapGridEditingConfig, SnapGridFieldOf, SnapGridData, SnapGridRowOf,
-    SnapGridBindHandle, SnapGridAlignLiteral, SnapGridVariantLiteral, SnapGridSurfaceLiteral, SnapGridWidthInput,
+    SnapGridConfig, SnapGridCellFields, SnapGridGroupFields, SnapGridEditConfig, SnapGridEditingConfig, SnapGridFieldOf, SnapGridData, SnapGridRowOf,
+    SnapGridBindHandle, SnapGridDirectionLiteral, SnapGridVariantLiteral, SnapGridSurfaceLiteral, SnapGridWidthInput,
 } from "./layout/index.js";
 export { Button, IconButton, CopyButton, CloseButton, Toggle, ButtonGroup } from "./buttons/index.js";
 export type { ButtonLabelInput, ButtonOptions } from "./buttons/index.js";
@@ -107,7 +108,7 @@ export { ColorTokenType, ColorShadeType, COLOR_HUES, COLOR_SHADES, type ColorHue
 export { ValueFormatType } from "./contracts/format.js";
 export { Sparkline } from "./charts/index.js";
 export { Accordion, Carousel, Collapsible, Disclosure, OptionList, SegmentGroup, Story, Tabs } from "./disclosure/index.js";
-export { Tooltip, Menu, Dialog, dialog_open, Drawer, drawer_open, Popover, HoverCard, ActionBar, ToggleTip, CommandPalette } from "./overlays/index.js";
+export { Tooltip, Menu, Drawer, drawer_open, Popover, HoverCard, ActionBar, ToggleTip } from "./overlays/index.js";
 export { Hotkey, HotkeyType } from "./platform/hotkey/index.js";
 export { Reactive } from "./reactive/index.js";
 export { Match, type MatchCases, type MatchInput } from "./reactive/match.js";

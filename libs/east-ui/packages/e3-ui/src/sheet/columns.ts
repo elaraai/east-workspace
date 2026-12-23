@@ -101,6 +101,8 @@ export interface SheetColumn<R extends StructType, A extends EastType> {
     readonly rowType?: StructType;
     /** An action column's variant (#1474), or the variant a cycle steps through. @internal */
     readonly variantType?: VariantType;
+    /** A calculated column's target output East type. @internal */
+    readonly valueType?: EastType;
     /** A column from data keyed by a name of its own: the field it reads and writes. @internal */
     readonly field?: string;
     /** Phantom — the row type. @internal */
@@ -709,7 +711,7 @@ export function column<R extends StructType, A extends EastType>(
     rowType: R,
     kind: SheetColumnKindLiteral,
     config: object,
-    extra: { driverType?: StructType; register?: string; variantType?: VariantType } = {},
+    extra: { driverType?: StructType; register?: string; variantType?: VariantType; valueType?: EastType } = {},
 ): SheetColumn<R, A> {
     const field = (config as { field?: unknown }).field;
     return { kind, config: config as SheetAnyColumnConfig, rowType, ...extra, ...(typeof field === "string" ? { field } : {}) };

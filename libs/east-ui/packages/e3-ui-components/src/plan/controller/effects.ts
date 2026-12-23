@@ -63,7 +63,11 @@
 import { variant } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { setRecordSliceWindow } from "@elaraai/east-ui-components/internal";
-import { axisNow, axisPeriods, resolveScale } from "../axis.js";
+import {
+    axisBounds, axisMinStep, axisNow, axisPeriods, axisTimePeriodMode, clampNumberWindow, clampPeriodAnchor, clampPeriodRange,
+    isPlanTimePeriod, periodColumnResolution, periodRangeOf, resolveScale, shiftPeriodRange, slideNumberWindow,
+    type PlanAxisValue,
+} from "../axis.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_UNLAID_PLOT } from "../geometry.js";
 import type { PlanScale } from "../scale.js";
 import { instantOrder, type PlanInstantValue } from "../instant.js";
@@ -88,27 +92,40 @@ export function currentScale(value: PlanRootValue, hold?: PlanWindowHold): PlanS
     const parts = planWindowParts(chrome, value.axis.type, hold?.rows);
     const window = leadingWindow(parts, value.axis.type) ?? hold?.last;
     const shown = window ?? statedWindow(value.axis);
-    const period = hold === undefined || value.axis.type !== "time" || shown === undefined
-        ? undefined : hold.periodFor(shown[0], shown[1], axisPeriods(value.axis));
+    const periodMode = axisTimePeriodMode(value.axis);
+    const period = periodMode !== undefined
+        ? periodColumnResolution(hold?.activePeriod ?? periodMode.period)
+        : (hold === undefined || value.axis.type !== "time" || shown === undefined
+            ? undefined : hold.periodFor(shown[0], shown[1], axisPeriods(value.axis)));
     return resolveScale({ axis: value.axis, sliceWindow: window, period });
 }
 
 /**
  * Write a window `[min, max)` — the reader's own gesture, a pan, the brush,
  * the time navigator: into every source holding the window, else into the
- * canvas's own (#1344), which its render follows.
+ * canvas's own (#1344), which its render follows. Clamps numeric writes against
+ * `axis` hard bounds when declared (#1985).
  *
  * @param parts - The sources holding the window
  * @param min - The window's start, on the axis's domain
  * @param max - Its end, exclusive
  * @param hold - The canvas's window hold: what holds the window while no source does
+ * @param axis - Optional axis declaration for numeric bounds clamping (#1985)
  */
-export function writePlanWindow(parts: readonly PlanWindowPart[], min: number, max: number, hold: PlanWindowHold | undefined): void {
+export function writePlanWindow(
+    parts: readonly PlanWindowPart[], min: number, max: number, hold: PlanWindowHold | undefined, axis?: PlanAxisValue,
+): void {
+    const bounds = axis !== undefined ? axisBounds(axis) : undefined;
+    const isPeriod = axis !== undefined && axisTimePeriodMode(axis) !== undefined;
+    const step = axis !== undefined ? axisMinStep(axis) : undefined;
+    const [nextMin, nextMax] = bounds !== undefined
+        ? (isPeriod ? (clampPeriodRange([min, max], bounds) ?? [min, max]) : clampNumberWindow(min, max, bounds, step))
+        : [min, max];
     if (parts.length === 0) {
-        hold?.move(min, max);
+        hold?.move(nextMin, nextMax);
         return;
     }
-    for (const { part } of parts) setRecordSliceWindow(part, min, max);
+    for (const { part } of parts) setRecordSliceWindow(part, nextMin, nextMax);
 }
 
 /**
@@ -124,10 +141,19 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
         const chrome = planSlices(value);
         const parts = planWindowParts(chrome, value.axis.type, hold?.rows);
         const bound = parts.length > 0;
-        // The window a gesture moves: the sources holding it, else — a canvas whose slice has none holding it — the
-        // canvas's own. A canvas with no slice keeps the axis's stated window, and an ordinal axis's list is its window.
-        const writable = bound || (chrome !== undefined && hold !== undefined && value.axis.type !== "ordinal");
-        const write = (min: PlanInstantValue, max: PlanInstantValue) => writePlanWindow(parts, instantOrder(min), instantOrder(max), hold);
+        const periodMode = axisTimePeriodMode(value.axis);
+        // The window a gesture moves: the sources holding it, else — a canvas whose slice has none holding it, or a
+        // period-locked axis (`Plan.axis.period`) — the canvas's own.
+        const writable = bound || (hold !== undefined && value.axis.type !== "ordinal" && (chrome !== undefined || periodMode !== undefined));
+        const write = (min: PlanInstantValue, max: PlanInstantValue) => writePlanWindow(parts, instantOrder(min), instantOrder(max), hold, value.axis);
+        const writeSlid = (min: PlanInstantValue, max: PlanInstantValue) => {
+            const bounds = axisBounds(value.axis);
+            const step = axisMinStep(value.axis);
+            const [a, b] = bounds !== undefined
+                ? slideNumberWindow(instantOrder(min), instantOrder(max), bounds, step)
+                : [instantOrder(min), instantOrder(max)];
+            writePlanWindow(parts, a, b, hold, value.axis);
+        };
         switch (eff.t) {
             case "slice.setRange": {
                 if (writable) write(eff.min, eff.max);
@@ -138,10 +164,29 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
                 // states none takes its window FROM the sources (#822), so clearing would leave the canvas nothing to
                 // draw on: the brush moves that window, and never removes it.
                 const stated = statedWindow(value.axis);
-                if (writable && stated !== undefined) writePlanWindow(parts, stated[0], stated[1], hold);
+                if (writable && stated !== undefined) writePlanWindow(parts, stated[0], stated[1], hold, value.axis);
                 break;
             }
             case "window.preset": {
+                if (periodMode !== undefined) {
+                    if (!writable || !isPlanTimePeriod(eff.period)) break;
+                    if (periodMode.periods.length > 0 && !periodMode.periods.includes(eff.period)) break;
+                    const bounds = axisBounds(value.axis);
+                    const rawAnchor = eff.about
+                        ?? hold?.periodAnchor
+                        ?? (bound ? leadingWindow(parts, "time")?.[0] : undefined)
+                        ?? hold?.last?.[0]
+                        ?? statedWindow(value.axis)?.[0];
+                    if (rawAnchor === undefined) break;
+                    const clampedAnchor = clampPeriodAnchor(rawAnchor, bounds);
+                    const clamped = clampPeriodRange(periodRangeOf(clampedAnchor, eff.period), bounds);
+                    if (clamped === undefined) break;
+                    const [from, to] = clamped;
+                    const nextAnchor = Math.max(from, Math.min(to - 1, clampedAnchor));
+                    hold?.setPeriod(eff.period, nextAnchor, from, to);
+                    if (bound) writePlanWindow(parts, from, to, hold, value.axis);
+                    break;
+                }
                 // A period is a TIME-axis fact — the segment only mounts there (a number axis has `step`; an ordinal
                 // list no unit) — and pressing one sets a range (#1740): as many of it as the plot holds at the preset
                 // width, whole, from the one holding the window's start, inside the time the canvas knows (ruled 29
@@ -161,19 +206,28 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
                 // one shown, starts on its own period's edge, which is no place to count another period from.
                 const pressed = hold?.pressed;
                 const at = pressed !== undefined && pressed.from === from[0] && pressed.to === from[1] ? pressed.at : from[0];
+                const bounds = axisBounds(value.axis);
                 let preset: readonly [number, number];
                 if (eff.about === undefined) preset = presetWindow(at, period, plot, PLAN_COLUMN_WIDTHS, heldKnownTime(parts, value.axis, hold));
                 else {
                     const domain = bound ? windowPartsDomain(parts) : undefined;
                     const span = domain !== undefined ? [domain.min, domain.max] as const : hold?.span;
-                    // Inside the data, and over the window shown too where it lies outside it.
-                    preset = presetAround(eff.about, period, plot, PLAN_COLUMN_WIDTHS,
-                        span === undefined ? undefined : [Math.min(span[0], from[0]), Math.max(span[1], from[1])]);
+                    let within: readonly [number, number] | undefined = span === undefined ? undefined : [Math.min(span[0], from[0]), Math.max(span[1], from[1])];
+                    if (bounds !== undefined) {
+                        const lo = bounds.min ?? within?.[0] ?? -Infinity;
+                        const hi = bounds.max ?? within?.[1] ?? Infinity;
+                        if (hi > lo) within = [lo, hi];
+                    }
+                    // Inside the data (and hard bounds, #1985), and over the window shown too where it lies outside it.
+                    preset = presetAround(eff.about, period, plot, PLAN_COLUMN_WIDTHS, within);
+                }
+                if (bounds !== undefined) {
+                    preset = clampNumberWindow(preset[0], preset[1], bounds, axisMinStep(value.axis));
                 }
                 // The period pressed is the one drawn — also where the canvas had fallen back from it, and where the
                 // preset's range is the one held, which is written no more.
                 hold?.press(preset[0], preset[1], offered, period, eff.about === undefined ? at : undefined);
-                if (held === undefined || held[0] !== preset[0] || held[1] !== preset[1]) writePlanWindow(parts, preset[0], preset[1], hold);
+                if (held === undefined || held[0] !== preset[0] || held[1] !== preset[1]) writePlanWindow(parts, preset[0], preset[1], hold, value.axis);
                 break;
             }
             case "emit.select": {
@@ -202,19 +256,49 @@ export function runPlanEffects(effects: readonly PlanEffect[], value: PlanRootVa
                 const scale = currentScale(value, hold);
                 const nowInstant = axisNow(value.axis);
                 if (scale === undefined || nowInstant === undefined) break;
+                if (periodMode !== undefined) {
+                    const active = hold?.activePeriod ?? periodMode.period;
+                    const nowMs = instantOrder(nowInstant);
+                    const bounds = axisBounds(value.axis);
+                    const clamped = clampPeriodRange(periodRangeOf(nowMs, active), bounds);
+                    if (clamped === undefined) break;
+                    const [from, to] = clamped;
+                    const nextAnchor = Math.max(from, Math.min(to - 1, nowMs));
+                    hold?.setPeriod(active, nextAnchor, from, to);
+                    if (bound) writePlanWindow(parts, from, to, hold, value.axis);
+                    break;
+                }
                 // Re-derive the window on period edges with the SAME column count, now a third of the way in (ahead
-                // is where the plan lives) — snap + `n` periods on the scale's own domain.
+                // is where the plan lives) — snap + `n` periods on the scale's own domain, slid inside numeric bounds (#1985).
                 const from = scale.offset(scale.floor(nowInstant), -Math.floor(scale.n / 3));
-                write(from, scale.offset(from, scale.n));
+                writeSlid(from, scale.offset(from, scale.n));
                 break;
             }
             case "pan": {
                 if (!writable) break;
+                if (periodMode !== undefined) {
+                    const active = hold?.activePeriod ?? periodMode.period;
+                    const direction = eff.buckets > 0 ? 1 : -1;
+                    const anchor = hold?.periodAnchor
+                        ?? (bound ? leadingWindow(parts, "time")?.[0] : undefined)
+                        ?? hold?.last?.[0]
+                        ?? statedWindow(value.axis)?.[0];
+                    if (anchor === undefined) break;
+                    const bounds = axisBounds(value.axis);
+                    const raw = shiftPeriodRange(anchor, active, direction);
+                    const clamped = clampPeriodRange(raw, bounds);
+                    if (clamped === undefined) break;
+                    const [from, to] = clamped;
+                    const nextAnchor = Math.max(from, Math.min(to - 1, raw[0]));
+                    hold?.setPeriod(active, nextAnchor, from, to);
+                    if (bound) writePlanWindow(parts, from, to, hold, value.axis);
+                    break;
+                }
                 const scale = currentScale(value, hold);
                 if (scale === undefined) break;
                 // No further than the time the canvas knows: as many of the columns asked for as stay inside it.
                 const buckets = panWithin(scale, heldKnownTime(parts, value.axis, hold), eff.buckets);
-                if (buckets !== 0) write(scale.offset(scale.window.min, buckets), scale.offset(scale.window.max, buckets));
+                if (buckets !== 0) writeSlid(scale.offset(scale.window.min, buckets), scale.offset(scale.window.max, buckets));
                 break;
             }
         }

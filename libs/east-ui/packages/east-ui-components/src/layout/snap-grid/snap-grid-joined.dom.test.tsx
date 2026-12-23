@@ -21,10 +21,13 @@ import { Editing } from "@elaraai/east-ui/internal";
 import { liftDraft } from "../../editing/draft.js";
 import { EditHistory } from "../../editing/history.js";
 import { EditSession, type EntryVersion } from "../../editing/session.js";
-import { canvasTestSetup, clickTile, history, historyButton, key, mountSnapGrid, selectedTile, settle, spanOf, tileEl } from "./snap-grid-editing.test-utils.js";
+import { boxOf, canvasTestSetup, clickTile, history, historyButton, key, mountSnapGrid, selectedTile, settle, storedNode, tileEl } from "./snap-grid-editing.test-utils.js";
 import type { SnapGridEntryRef, SnapGridJoined } from "./use-snap-grid-editing.js";
 
 canvasTestSetup();
+
+/** A tile's width as drawn, its gap in it: the breakdown's 400 and the trend's 600 of the page's 1000, as seeded. */
+const widthOf = (c: HTMLElement, key: string): number => boxOf(c, key).w;
 
 /** The host's entries: notes, keyed — one, `n-1`. */
 const Note = StructType({ text: StringType });
@@ -80,21 +83,22 @@ describe("a host's own session under the canvas's history (#1673)", () => {
         await editNote(c);
         await clickTile(c, "trend");
         await key(c, { key: "[" }, "trend");
-        expect([spanOf(c, "region"), h.text(), spanOf(c, "trend"), h.joined.history.pending]).toEqual([3, "Draft+", 7, 3]);
-        // Back, a step at a time: the trend's, the note's, the region's.
+        // The breakdown back at its own 400: two rows changed, the trend and the note.
+        expect([widthOf(c, "region"), h.text(), widthOf(c, "trend"), h.joined.history.pending]).toEqual([400, "Draft+", 580, 2]);
+        // Back, a step at a time: the trend's — the cell it gave the breakdown with it — the note's, the region's.
         await history(canvas, "Undo");
-        expect([spanOf(c, "region"), h.text(), spanOf(c, "trend")]).toEqual([3, "Draft+", 8]);
+        expect([widthOf(c, "region"), h.text(), widthOf(c, "trend")]).toEqual([380, "Draft+", 600]);
         await key(c, { key: "z", ctrlKey: true });
-        expect([spanOf(c, "region"), h.text(), spanOf(c, "trend")]).toEqual([3, "Draft", 8]);
+        expect([widthOf(c, "region"), h.text(), widthOf(c, "trend")]).toEqual([380, "Draft", 600]);
         await history(canvas, "Undo");
-        expect([spanOf(c, "region"), h.text(), historyButton(canvas, "Undo").disabled]).toEqual([4, "Draft", true]);
+        expect([widthOf(c, "region"), h.text(), historyButton(canvas, "Undo").disabled]).toEqual([400, "Draft", true]);
         // And forward: the region's, the note's — from a key pressed in the band — the trend's.
         await history(canvas, "Redo");
         await act(async () => { fireEvent.keyDown(c.querySelector<HTMLElement>("[data-testid=host-edit]")!, { key: "y", ctrlKey: true }); });
         await settle();
-        expect([spanOf(c, "region"), h.text(), spanOf(c, "trend")]).toEqual([3, "Draft+", 8]);
+        expect([widthOf(c, "region"), h.text(), widthOf(c, "trend")]).toEqual([380, "Draft+", 600]);
         await history(canvas, "Redo");
-        expect([spanOf(c, "region"), h.text(), spanOf(c, "trend"), historyButton(canvas, "Redo").disabled]).toEqual([3, "Draft+", 7, true]);
+        expect([widthOf(c, "region"), h.text(), widthOf(c, "trend"), historyButton(canvas, "Redo").disabled]).toEqual([400, "Draft+", 580, true]);
         // Drafts, all of them: neither source took a write.
         expect([canvas.writes(), h.sent()]).toEqual([0, 0]);
     }, 30_000);
@@ -108,7 +112,8 @@ describe("a host's own session under the canvas's history (#1673)", () => {
         await editNote(c);
         await history(canvas, "Save");
         expect([canvas.applies.length, canvas.writes(), h.sent()]).toEqual([1, 1, 1]);
-        expect(canvas.stored().find((t) => t.id === "region")!.span).toBe(3n);
+        const width = storedNode(canvas, "region").width;
+        expect(width.type === "share" ? width.value : Number.NaN).toBeCloseTo(38, 6);
         // Each reads back as its Save left it: nothing is still to confirm.
         await canvas.confirm();
         h.readBack("Draft+");
@@ -119,7 +124,7 @@ describe("a host's own session under the canvas's history (#1673)", () => {
         await key(c, { key: "[" }, "trend");
         await editNote(c);
         await history(canvas, "Discard");
-        expect([spanOf(c, "trend"), h.joined.history.pending, historyButton(canvas, "Undo").disabled]).toEqual([8, 0, true]);
+        expect([widthOf(c, "trend"), h.joined.history.pending, historyButton(canvas, "Undo").disabled]).toEqual([600, 0, true]);
     }, 30_000);
 
     test("an Apply a screen asks for (#998) sends each session's change, and is answered applied once both read back — never refused while the history is still sending them", async () => {
@@ -173,6 +178,6 @@ describe("a host's own session under the canvas's history (#1673)", () => {
         await clickTile(c, "region");
         await key(c, { key: "[" }, "region");
         await history(canvas, "Undo");
-        expect([spanOf(c, "region"), c.querySelector("[data-snap-grid-head] [data-testid=band]") !== null]).toEqual([4, true]);
+        expect([widthOf(c, "region"), c.querySelector("[data-snap-grid-head] [data-testid=band]") !== null]).toEqual([400, true]);
     }, 30_000);
 });

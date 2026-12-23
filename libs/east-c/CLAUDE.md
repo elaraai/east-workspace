@@ -11,18 +11,38 @@ C port of the East language runtime. Four packages:
 ## Commands
 
 ```bash
-make build    # Build the runtime, std and the CLI
+make build    # Build the runtime, std and the CLI; a compiler warning fails it
 make build EAST_C_DATASCIENCE=ON  # … and east-c-datascience's libraries (after make fetch-ortools fetch-libtorch)
+make lint     # clang-format, East's rules for C and clang-tidy (builds nothing)
 make unit     # Run the ctest gates (no exported IR needed)
 make test     # Gates + both compliance suites
 make test-east-c-datascience  # The data-science suites (make -C libs/east-py test-export first)
 make stage-datascience        # Stage the datascience libraries as the npm package ships them
 make check-datascience-floor  # … and hold every file to the glibc floor (passes for a build on it: AlmaLinux 9)
 make bench-cli # The interpreter, dict-output and paged-read benchmarks (needs a built libs/east)
+make fuzz     # libFuzzer under ASan over what a patch unit reads (needs clang; FUZZ_SECONDS=60)
 make clean    # Remove build directory
 ```
 
 See `../../docs/conventions/MAKEFILE_TARGETS.md` for the full target list.
+
+## East values in C
+
+Read [`../../docs/conventions/EAST_C_INTEROP.md`](../../docs/conventions/EAST_C_INTEROP.md)
+before writing C or C++ that touches an East value. In short: compare with
+`east_value_equal` / `east_value_compare`; read and write a float's text with
+`east_strtod_c` / `east_fmt_double`; read a Set or Dict through
+`east_set_at` / `east_dict_key_at` / `east_dict_val_at`; leave a value's
+collector header to the core; size every write to its buffer (`snprintf`,
+never `sprintf` / `strcpy` / `strcat`); and write a check that must run as a
+counted failure, never an `assert` (the build is a Release build).
+
+Three things hold it. `make build` fails on a compiler warning in east-c's own
+sources (`EAST_C_WERROR`, on for `make build` and CI). `make lint` runs
+East's rules for C (`make lint-sources`: the rules in
+`../../scripts/lib/c-sources.mjs`, each with the files it allows) and
+clang-tidy's bug-finding checks (`make lint-tidy`: `.clang-tidy`). A finding is
+fixed where it is: there is no comment that silences either.
 
 ## Compliance tests
 
@@ -45,6 +65,15 @@ make test-all          # gates + both
 # ASan/LSan over the whole corpus — the oracle for any lifetime change
 REBUILD=1 make leak-check-all
 ```
+
+The ctest gates (`make unit`) hold what no IR reaches. Two read TypeScript's
+exported beast2 corpus, and skip without it: `test_beast2_corpus` writes every
+corpus value to TypeScript's bytes, and `test_beast2_recut` re-cuts and patches
+every one and holds each result to the Writer. Two more hold a patch unit with
+no corpus: `test_unit_patch_memory` holds its memory as its collection and its
+operations grow, and `fuzz_patch_replay --self-test` replays the fuzz target's
+seeds and a fixed set of inputs made from them
+(`packages/east-c/fuzz/fuzz_patch.c`; `make fuzz` runs it coverage-guided).
 
 ## Architecture
 

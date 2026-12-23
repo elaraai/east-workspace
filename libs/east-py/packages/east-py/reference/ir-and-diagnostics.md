@@ -125,6 +125,7 @@ The rules — `east-py lint --list-rules` prints them:
 | `no-derived-struct-fields` (EAS024, warning) | `Derived = StructType([… for f in Other.value])` | a type declaration is a wire format — spell the fields |
 | `no-python-data-work` (EAS025, warning) | a python helper doing parse / strip / null-check / coerce work on an EXPRESSION a body hands it | express it in East, where it runs on every row |
 | `no-reinlined-east-binding` (EAS026, warning) | a python local holding an EXPRESSION (`n = xs.size()`, not a `b.let`/`b.const` binding) read more than once in one body, or read inside a per-element callback, a loop body or a nested function below the body that bound it | each read re-emits — and re-evaluates — the expression: bind it once, `n = b.const(xs.size())`, where it is needed (the TypeScript rule of the same name) |
+| `no-comparison-by-json-text` (EAS027, warning) | `json.dumps(a) == json.dumps(b)` (or `!=`), wherever it is written: two values compared by their JSON text | `json.dumps` raises on a decoded East value, and for plain data its text differs with key order: `equal_for(T)(a, b)` for East values, `==` for plain python data (the TypeScript rule of the same name) |
 
 Configure it once in the project's `pyproject.toml`; every surface reads it, and
 `east-py lint`'s own flags add to it:
@@ -144,7 +145,20 @@ defaults — a diagnostics tool must never stop a project building.
 
 A file that does not import `east` is never diagnosed; a line ending in `# noqa`
 (or `# noqa: EAS002` / `# noqa: no-operator-fork`) is skipped; `.venv`, `venv`,
-`node_modules`, `dist`, `build`, `.git`, `__pycache__`, `tests` and `test` are not
-walked. The rules are syntactic, so a clean `lint` is necessary, not sufficient —
+`node_modules`, `dist`, `build`, `.git` and `__pycache__` are not walked.
+
+A walk holds a **test tree** — what sits under a directory named `tests` or
+`test` below the path given — to four rules alone, the ones over python's own
+handling of East values: `prefer-some-none`, `no-handrolled-variant`,
+`no-host-comparison-on-east-values` and `no-comparison-by-json-text`. A test of
+one of the build's refusals writes the refused body, so the rules that mirror a
+refusal stay off it; a value handled by hand in a test is as wrong as one in
+the source. A path given is diagnosed as given: `east-py lint tests/` and a
+single file run every rule. `--exclude tests` (or `exclude` in `pyproject.toml`)
+skips a test tree altogether, and an entry with a path separator in it names
+one directory; `east-py check` never walks a test tree, since it would import
+every test module.
+
+The rules are syntactic, so a clean `lint` is necessary, not sufficient —
 the type errors live behind `east-py check`. The rules are disjoint (each
 mistake is one rule's to report).

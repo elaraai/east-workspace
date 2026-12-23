@@ -230,7 +230,9 @@ describe('loadInputLazy — the input pages from its file descriptor', () => {
     try {
       const path = join(dir, 'table.beast2');
       writeFileSync(path, encodeBeast2PagedFor(DT)(table));
-      const value = loadInputLazy(path) as SortedMap<bigint, string>;
+      // What the loader hands back is not yet known to be anything: asked here, of
+      // the value itself, before it is read as East's sorted collection.
+      const value = loadInputLazy(path);
       assert.ok(value instanceof SortedMap);
       assert.ok(isFrozenValue(value));
       assert.equal(value.size, 2000);
@@ -311,7 +313,7 @@ describe('loadInputLazy — an input staged as a manifest over segment files', (
     try {
       const table = rows(20_000);
       const path = stageManifest(dir, table);
-      const value = loadInputLazy(path) as SortedMap<bigint, string>;
+      const value = loadInputLazy(path);
       assert.ok(value instanceof SortedMap);
       assert.ok(isFrozenValue(value));
       assert.equal(value.size, 20_000);

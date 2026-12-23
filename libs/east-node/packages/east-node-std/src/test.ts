@@ -262,9 +262,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.is(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.is(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to be ${exp} (${printLocations(location)})`)
                 );
@@ -286,9 +286,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.equal(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.equal(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to equal ${exp} (${printLocations(location)})`)
                 );
@@ -310,9 +310,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.notEqual(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.notEqual(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to not equal ${exp} (${printLocations(location)})`)
                 );
@@ -334,9 +334,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.less(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.less(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to be less than ${exp} (${printLocations(location)})`)
                 );
@@ -358,9 +358,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.lessEqual(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.lessEqual(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to be less than or equal to ${exp} (${printLocations(location)})`)
                 );
@@ -382,9 +382,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.greater(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.greater(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to be greater than ${exp} (${printLocations(location)})`)
                 );
@@ -406,9 +406,9 @@ export const Assert = {
         const expected_expr = Expr.from(expected, Expr.type(actual));
         return Expr.tryCatch(
             Expr.block($ => {
-                const act = $.let(actual);
-                const exp = $.let(expected_expr);
-                return East.greaterEqual(act as any, exp as any).ifElse(
+                const act: Expr = $.let(actual);
+                const exp: Expr = $.let(expected_expr);
+                return East.greaterEqual(act, exp).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${act} to be greater than or equal to ${exp} (${printLocations(location)})`)
                 );
@@ -428,11 +428,11 @@ export const Assert = {
      */
     between<E extends Expr>(actual: E, min: SubtypeExprOrValue<NoInfer<E>[TypeSymbol]>, max: SubtypeExprOrValue<NoInfer<E>[TypeSymbol]>) {
         const location = get_location();
-        const min_expr = Expr.from(min, Expr.type(actual));
-        const max_expr = Expr.from(max, Expr.type(actual));
+        const min_expr: Expr = Expr.from(min, Expr.type(actual));
+        const max_expr: Expr = Expr.from(max, Expr.type(actual));
         return Expr.tryCatch(
-            East.greaterEqual(actual, min_expr as any).ifElse(
-                _$ => East.lessEqual(actual, max_expr as any).ifElse(
+            East.greaterEqual(actual, min_expr).ifElse(
+                _$ => East.lessEqual(actual, max_expr).ifElse(
                     _$ => testPass(),
                     _$ => testFail(str`Expected ${actual} to be less than or equal to ${max_expr} (${printLocations(location)})`)
                 ),
@@ -449,7 +449,7 @@ export const Assert = {
      * @param pattern - Optional regex pattern to match against the error message
      * @returns An East expression that verifies an error is thrown
      */
-    throws(fn: Expr<any>, pattern?: RegExp) {
+    throws(fn: Expr, pattern?: RegExp) {
         const location = get_location();
         return Expr.tryCatch(
             Expr.block($ => {

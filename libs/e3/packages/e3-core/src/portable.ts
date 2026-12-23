@@ -72,6 +72,8 @@ export type {
   StoredFunctionCall,
   RecordLoadStore,
   RecordLoadEnd,
+  RecordLoadSent,
+  RecordLoadClaim,
   RecordLoadClaimOptions,
   RecordLoadListOptions,
   RecordLoadListPage,
@@ -94,19 +96,22 @@ export {
 
 // Pure FIFO queue & state transitions shared by every RecordLoadStore backend
 export {
-  compareLoadIds,
+  compareLoads,
+  loadRead,
   loadIsTerminal,
+  loadSucceeded,
   loadMatchesSource,
   loadExpired,
   loadLeaseExpired,
   loadOwnedBy,
-  loadMarkedLost,
+  loadHandedOver,
   loadClaimed,
   loadHeartbeated,
   loadExecutionRecorded,
   loadFinished,
   loadCancelRequested,
-  loadListed,
+  loadPage,
+  loadPlaced,
   planFifoClaim,
 } from './storage/record-load-transitions.js';
 
@@ -120,6 +125,7 @@ export type {
   TaskRunner,
   RunningExecution,
   ExecutionLiveness,
+  ExpectedPeakWatch,
   MergeParts,
   SplitUnit,
   SplitScope,
@@ -128,6 +134,15 @@ export type {
   IntakeSpec,
   IntakeOptions,
   IntakeResult,
+  MutationTargets,
+  CollectionTarget,
+  LaunchTargets,
+  MutationWritten,
+  CollectionWritten,
+  LaunchWritten,
+  MutationApply,
+  MutationSpec,
+  MutationResult,
   DetachedArg,
   DetachedSpec,
   DetachedResult,
@@ -183,6 +198,7 @@ export {
   type GcStepOptions,
   type GcStepResult,
   type MarkReachableOptions,
+  type TouchReachableOptions,
   type SweepBatchResult,
 } from './gc.js';
 
@@ -287,6 +303,7 @@ export { replicaCreate, withReadThrough, originObjects, type OriginObjects } fro
 // records and inputs: the wire types' values, which its callbacks and its job
 // report alike
 export type { SchemaPolicy, InputPolicy, RecordPlan, RecordIndexPlan, InputPlan } from '@elaraai/e3-types';
+export { recordLoadPlanLine, type RecordLoadPlan } from './record-deploy.js';
 
 // Workspace status
 export {
@@ -314,8 +331,6 @@ export {
   recordCompact,
   recordReindex,
   recordSystemCommit,
-  readRecordState,
-  writeRecordState,
   resolveRecordIndex,
   recordIndexNames,
   appliedMigrations,
@@ -333,9 +348,6 @@ export {
   type RecordDraftLaid,
   type RecordSystemCommitOptions,
   type RecordSystemCommitTarget,
-  type RecordStateRefs,
-  type PlainRecordStateRefs,
-  type CompositeRecordStateRefs,
   type ResolvedRecord,
   type ResolvedRecordIndex,
   type ResolvedRecordIndexBase,
@@ -423,6 +435,22 @@ export {
   type DeltaArmSummary,
 } from './record-apply.js';
 
+// What a record's program emits, applied in the launch that ran it — a
+// mutation's delta, or a load's changes to one collection: what every runner
+// that does it shares, and the apply of one whose units' files are in memory
+export {
+  launchMutation,
+  storedBeside,
+  type LaunchedPatch,
+  type MutationLaunch,
+} from './record-launch.js';
+export {
+  applyInMemory,
+  type MemoryPatchHost,
+  type MemoryPatchRun,
+  type ProgramInMemory,
+} from './execution/mutation-memory.js';
+
 // Composite record manifest operations (splicing, summary merge & reconciliation, flat splitting)
 export {
   splicePrimaryManifest,
@@ -434,15 +462,36 @@ export {
   type SummaryMergeOutcome,
 } from './record-composite.js';
 
-// Composite record 3-stage external load engine and slot helpers
+export { PLAIN_SOURCE, plainState, readRecordState, writeRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
+
+// Composite record external load engine: by a load's changes, or anew in 3 stages
 export {
   recordLoad,
   recordAdvanceLoadFeed,
   loadSourceMode,
+  recordSourceMode,
   buildLoadStage1TaskObject,
   buildLoadDeltaTaskObject,
   resolveLoadStage1Task,
   resolveLoadDeltaTask,
+  SMALL_DELIVERY_MAX_ROWS,
+  SMALL_DELIVERY_MAX_BYTES,
+  DEFAULT_RECORD_LOAD_KEEP,
+  resolveManualSourceDeliveryType,
+  recordLoadSubmit,
+  recordLoadLanded,
+  recordLoadSettle,
+  recordLoadToSummary,
+  recordLoadOutcomeToState,
+  type LoadDeltaTask,
+  type RecordLoadOptions,
+  type RecordLoadOutcome,
+  type RecordLoadSubmitOptions,
+} from './record-load.js';
+
+// What a composite record's ref says each of its load sources was last given,
+// and whether a run gives a source a delivery
+export {
   LOAD_PENDING_SLOT,
   loadSourceSlot,
   loadCommitSlot,
@@ -450,26 +499,23 @@ export {
   loadAsOfSlot,
   loadExecutionSlot,
   loadIdSlot,
-  LOAD_ID_CLOCK_SKEW_MS,
   encodeFeedSlot,
   decodeFeedSlot,
   pendingSourcesOf,
   pendingWithout,
-  SMALL_DELIVERY_MAX_ROWS,
-  SMALL_DELIVERY_MAX_BYTES,
-  DEFAULT_RECORD_LOAD_KEEP,
-  resolveManualSourceDeliveryType,
-  recordLoadSubmit,
-  recordLoadToSummary,
-  recordLoadOutcomeToState,
-  type RecordLoadOptions,
-  type RecordLoadOutcome,
-  type RecordLoadSubmitOptions,
-} from './record-load.js';
+  loadSlotOf,
+  feedDelivery,
+  deliveryLoaded,
+  deliveryDue,
+  type LoadMode,
+  type LoadSlotField,
+} from './record-load-slots.js';
 
 // Composite records repository upgrade gate
 export { COMPOSITE_RECORDS_GATE, compositeRecordsGate } from './upgrades/composite-records-gate.js';
 export { DATAFLOW_GRAPH_LOADS, dataflowGraphLoads } from './upgrades/dataflow-graph-loads.js';
+export { COMPOSITE_LOAD_DELIVERIES, compositeLoadDeliveries } from './upgrades/composite-load-deliveries.js';
+export { RECORD_LOAD_PLACES, recordLoadPlaces } from './upgrades/record-load-places.js';
 
 // A delivery the store holds, or a value it holds as it is, taken into a
 // workspace as a dataset value; and a delivery taken in as a stored value
@@ -944,6 +990,10 @@ export {
   // Generic
   PermissionDeniedError,
   RecordLoadExistsError,
+  RecordLoadIdUsedError,
+  RecordLoadCorruptError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   // Helpers
   isNotFoundError,
   isPermissionError,

@@ -693,7 +693,11 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                         t.text_len = k;
                         if (is_float) {
                             t.type = TOK_FLOAT;
-                            t.float_val = strtod(t.text, NULL);
+                            /* East text spells the point '.', whatever
+                             * LC_NUMERIC the host has set: the C library's
+                             * strtod would stop at it under a comma locale and
+                             * hand back 1 for 1.5. */
+                            t.float_val = east_strtod_c(t.text, NULL);
                         } else {
                             t.type = TOK_INTEGER;
                             t.int_val = strtoll(t.text, NULL, 10);

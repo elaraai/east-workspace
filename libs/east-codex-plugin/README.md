@@ -128,6 +128,8 @@ Program examples are stored as IR with TypeScript and Python renderings; JSX UI 
 | Search-before-coding reminder or refusal | `PreToolUse` for `apply_patch`, edits and recognized shell writes |
 | Reminder when sweeping declarations/examples | `PreToolUse` for shell reads/searches and file read/search tools |
 | File diagnostics | `PostToolUse` for patches, file reads/edits and recognized shell reads/writes |
+| The project's own lint of a file written, without its rules that read types | `PostToolUse` for patches, edits and recognized shell writes, where the project has eslint set up |
+| The design gate, in a repository that keeps one | `PostToolUse` with the first UI file read; `PreToolUse` refuses, once, a UI file written before that |
 | Session search tracking | `PostToolUse` for East example-search MCP tools |
 | TypeScript/TSX language server | `.build/daemon/lsp.js`, reachable through MCP |
 | Python language server | `.build/daemon/east-py-lsp.js`, reachable through MCP |

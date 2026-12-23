@@ -8,17 +8,19 @@
  * files.
  *
  * A unit (`UnitType` in `@elaraai/east`) runs a program on its inputs, merges
- * the parts of one output that earlier units wrote, or takes a delivered
- * collection in, and names where its output and its result go. east's
+ * the parts of one output that earlier units wrote, takes a delivered
+ * collection in, or patches stored Sets and Dicts, reading only the segments
+ * its operations land in, and names where its output and its result go. east's
  * `executeUnit` does the work — the one TypeScript unit runner, which a browser
  * runs over the files in memory — and this module is its file wrapper: it
  * reads the unit file, resolves the paths the unit names against the unit
  * file's directory, and hands `executeUnit` this machine's files
  * (`nodeUnitIO`, which asks the host for a segment it finds absent through
- * `<segment>.want`), the platform packages the unit lists, imported by name,
- * and the process's memory. The CLI records the result where the unit says.
- * east-c and east-py implement the same protocol, and the conformance corpus
- * holds the three to the same output bytes and outcomes.
+ * `<segment>.want`, as it reads it or, for a patch, ahead of reading any), the
+ * platform packages the unit lists, imported by name, and the process's
+ * memory. The CLI records the result where the unit says. east-c and east-py
+ * implement the same protocol, and the conformance corpus holds the three to
+ * the same output bytes and outcomes.
  */
 
 import { readFileSync } from 'node:fs';

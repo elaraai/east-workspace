@@ -145,7 +145,24 @@ function keysAboveOf<A extends ArrayType<EastType>>(keys: A) {
 }
 
 /** No totals: a tile's before any item touches it. */
-const NO_TOTALS = { count: 0n, ms: 0n, values: none };
+const NO_TOTALS = { count: 0n, ms: 0n, values: none, byKey: none };
+
+/** Per-key running totals inside {@link NESTED_FNS.dictValueTotals} before finalizing `atLast`. */
+const DictAccumKeyType = StructType({
+  count: IntegerType,
+  positive: IntegerType,
+  sum: FloatType,
+  min: FloatType,
+  max: FloatType,
+  last: FloatType,
+  lastStep: IntegerType,
+});
+
+/** Running tile accumulator inside {@link NESTED_FNS.dictValueTotals}. */
+const DictAccumTileType = StructType({
+  count: IntegerType,
+  keys: DictType(StringType, DictAccumKeyType),
+});
 
 // ── The tiles totals are worked out at ────────────────────────────────────────
 
@@ -252,6 +269,22 @@ function chainTo(decl: NestedDeclaration, group: number): readonly NestedGroup[]
 function floatsOf(valueType: EastType, numeric: 'Float' | 'Integer'): FunctionExpr<[EastType], DictType<DateTimeType, FloatType>> {
   return functionAt<[EastType], DictType<DateTimeType, FloatType>>(
     numeric === 'Integer' ? NESTED_FNS.integersAsFloats : NESTED_FNS.floatsAsFloats, [DictType(DateTimeType, valueType)], DictType(DateTimeType, FloatType));
+}
+
+/**
+ * A collection's keyed numeric values as Floats: `(Dict<DateTime, Dict<String, V>>) →
+ * Dict<DateTime, Dict<String, Float>>`, Integer entries converted (#1983).
+ *
+ * @param valueType - The values' Dict type
+ * @param numeric - The inner value kind
+ * @returns The conversion, at the values' own type
+ */
+function dictFloatsOf(valueType: EastType, numeric: 'Float' | 'Integer'): FunctionExpr<[EastType], DictType<DateTimeType, DictType<StringType, FloatType>>> {
+  return functionAt<[EastType], DictType<DateTimeType, DictType<StringType, FloatType>>>(
+    numeric === 'Integer' ? NESTED_FNS.dictIntegersAsFloats : NESTED_FNS.dictFloatsAsFloats,
+    [DictType(DateTimeType, valueType)],
+    DictType(DateTimeType, DictType(StringType, FloatType)),
+  );
 }
 
 /**
@@ -485,6 +518,10 @@ const CountedFnType = FunctionType([SetType(DateTimeType), RecordLevelType, Tile
 const SummedFnType = FunctionType(
   [DictType(DateTimeType, FloatType), RecordLevelType, TileStepFnType], DictType(DateTimeType, RecordNestedTotalsType));
 
+/** `(values, level, startOf) → Dict<tile, Totals>`: `dictValueTotals`' type (#1983). */
+const KeyedSummedFnType = FunctionType(
+  [DictType(DateTimeType, DictType(StringType, FloatType)), RecordLevelType, TileStepFnType], DictType(DateTimeType, RecordNestedTotalsType));
+
 /** `(tiles, level, nextOf) → Within`: `tilesWithin`'s type. */
 const WithinFnType = FunctionType([SetType(DateTimeType), RecordLevelType, TileStepFnType], WithinType);
 
@@ -549,6 +586,8 @@ function shapesFor(id: EastType, PathType: ReturnType<typeof NestedPathType<East
     counted: CountedFnType,
     /** `valueTotals` */
     summed: SummedFnType,
+    /** `dictValueTotals` */
+    keyedSummed: KeyedSummedFnType,
     /** `tilesWithin` */
     within: WithinFnType,
     /** `subtotalTiles` */
@@ -653,7 +692,7 @@ type SubtotalNodeType = NestedShapes['SubtotalNodeType'];
 type KitType = NestedShapes['KitType'];
 
 /** A function of a program's kit only some parts call, by its name: every part calls the tiles' steps and a path's. */
-type KitName = 'file' | 'share' | 'totalled' | 'counted' | 'summed' | 'within' | 'levelsWithin' | 'subtotals';
+type KitName = 'file' | 'share' | 'totalled' | 'counted' | 'summed' | 'keyedSummed' | 'within' | 'levelsWithin' | 'subtotals';
 
 
 
@@ -664,6 +703,7 @@ export const KIT_CALLED = lazyBuilds({
   get totalled() { return NESTED_FNS.sharedTotals; },
   get counted() { return NESTED_FNS.instantTotals; },
   get summed() { return NESTED_FNS.valueTotals; },
+  get keyedSummed() { return NESTED_FNS.dictValueTotals; },
   get within() { return NESTED_FNS.tilesWithin; },
   get levelsWithin() { return NESTED_FNS.subtotalTiles; },
 });
@@ -681,6 +721,7 @@ export const KIT_UNCALLED = lazyBuilds({
   get totalled() { return East.function(TotalledFnType.inputs, TotalledFnType.output, () => new Map()); },
   get counted() { return East.function(CountedFnType.inputs, CountedFnType.output, () => new Map()); },
   get summed() { return East.function(SummedFnType.inputs, SummedFnType.output, () => new Map()); },
+  get keyedSummed() { return East.function(KeyedSummedFnType.inputs, KeyedSummedFnType.output, () => new Map()); },
   get within() { return East.function(WithinFnType.inputs, WithinFnType.output, () => variant('all', null)); },
   get levelsWithin() { return East.function(LevelsWithinFnType.inputs, LevelsWithinFnType.output, () => variant('all', null)); },
 });
@@ -705,6 +746,7 @@ function programKit(shapes: NestedShapes, calls: ReadonlySet<KitName>): Callable
     totalled: calls.has('totalled') ? KIT_CALLED.totalled : KIT_UNCALLED.totalled,
     counted: calls.has('counted') ? KIT_CALLED.counted : KIT_UNCALLED.counted,
     summed: calls.has('summed') ? KIT_CALLED.summed : KIT_UNCALLED.summed,
+    keyedSummed: calls.has('keyedSummed') ? KIT_CALLED.keyedSummed : KIT_UNCALLED.keyedSummed,
     within: calls.has('within') ? KIT_CALLED.within : KIT_UNCALLED.within,
     levelsWithin: calls.has('levelsWithin') ? KIT_CALLED.levelsWithin : KIT_UNCALLED.levelsWithin,
     subtotals: calls.has('subtotals') ? fns.subtotalsOf : fns.noSubtotals,
@@ -1477,19 +1519,28 @@ function valuesTotalled(types: NestedTypes, collection: NestedValues) {
   const { KitType } = types.shapes;
   const valuesType = DictType(DateTimeType, collection.valueType);
   const totalsType = DictType(DateTimeType, RecordNestedTotalsType);
-  if (collection.numeric === undefined) {
+  if (collection.numeric !== undefined) {
+    const asFloats = floatsOf(collection.valueType, collection.numeric);
     return East.function([valuesType, RecordLevelType, KitType], totalsType, ($, values, level, kit) => {
       const startOf = $.const(kit.startOf);
-      const counted = $.const(kit.counted);
-      return counted(values.keys(), level, startOf);
+      const floats = $.const(asFloats);
+      const summed = $.const(kit.summed);
+      return summed(floats(values), level, startOf);
     });
   }
-  const asFloats = floatsOf(collection.valueType, collection.numeric);
+  if (collection.keyedNumeric !== undefined) {
+    const asFloats = dictFloatsOf(collection.valueType, collection.keyedNumeric);
+    return East.function([valuesType, RecordLevelType, KitType], totalsType, ($, values, level, kit) => {
+      const startOf = $.const(kit.startOf);
+      const floats = $.const(asFloats);
+      const keyedSummed = $.const(kit.keyedSummed);
+      return keyedSummed(floats(values), level, startOf);
+    });
+  }
   return East.function([valuesType, RecordLevelType, KitType], totalsType, ($, values, level, kit) => {
     const startOf = $.const(kit.startOf);
-    const floats = $.const(asFloats);
-    const summed = $.const(kit.summed);
-    return summed(floats(values), level, startOf);
+    const counted = $.const(kit.counted);
+    return counted(values.keys(), level, startOf);
   });
 }
 
@@ -1798,7 +1849,7 @@ function kitCalls(decl: NestedDeclaration, types: NestedTypes, collection: Neste
   const calls: KitName[] = ['file'];
   if (types.summary.length > 0) {
     if (collection.kind === 'items') calls.push('share', 'totalled');
-    else calls.push(collection.numeric === undefined ? 'counted' : 'summed');
+    else calls.push(collection.numeric !== undefined ? 'summed' : collection.keyedNumeric !== undefined ? 'keyedSummed' : 'counted');
     if (program === 'byPatch') calls.push('within');
   }
   if (collection.kind === 'values' && collection.numeric !== undefined && collection.rollups.length > 0) {
@@ -2473,7 +2524,7 @@ export const NESTED_FNS = lazyBuilds({
           $.if(totals.count.equal(max).or(() => totals.ms.greater(max.subtract(share.ms))), ($) => {
             $.error(PAST_INTEGER_MAX);
           });
-          return { count: totals.count.add(1n), ms: totals.ms.add(share.ms), values: totals.values };
+          return { count: totals.count.add(1n), ms: totals.ms.add(share.ms), values: totals.values, byKey: totals.byKey };
         },
       ));
   },
@@ -2492,7 +2543,7 @@ export const NESTED_FNS = lazyBuilds({
           $.if(totals.count.equal(max), ($) => {
             $.error(PAST_INTEGER_MAX);
           });
-          return { count: totals.count.add(1n), ms: totals.ms, values: totals.values };
+          return { count: totals.count.add(1n), ms: totals.ms, values: totals.values, byKey: totals.byKey };
         },
       ),
     );
@@ -2521,9 +2572,68 @@ export const NESTED_FNS = lazyBuilds({
               none: () => ({ sum: value, min: value, max: value, last: value }),
               some: (_$, was) => ({ sum: was.sum.add(value), min: East.min(was.min, value), max: East.max(was.max, value), last: value }),
             })),
+            byKey: totals.byKey,
           };
         },
       ),
+    );
+  },
+  /**
+   * `(values, level, startOf) → Dict<tile, Totals>`: `Dict<String, Float>`
+   * values' totals in each summary tile (#1983) — how many instants, and for
+   * each key appearing in the tile, its count, positive count, sum, least,
+   * greatest, latest value and whether it appeared at the tile's own latest
+   * instant, taken in key order so every runtime adds them alike.
+   */
+  get dictValueTotals() {
+    return East.function(
+      [DictType(DateTimeType, DictType(StringType, FloatType)), RecordLevelType, TileStepFnType],
+      DictType(DateTimeType, RecordNestedTotalsType),
+      ($, values, level, startOf) => {
+        const grouped = $.let(values.groupReduce(
+          (_$, _entry, at) => startOf(level, at),
+          ($2) => $2.const({ count: 0n, keys: new Map() }, DictAccumTileType),
+          ($2, tile, entry) => {
+            const max = $2.const(INTEGER_MAX);
+            $2.if(tile.count.equal(max), ($3) => {
+              $3.error(PAST_INTEGER_MAX);
+            });
+            const step = $2.let(tile.count.add(1n));
+            const keys = $2.let(tile.keys);
+            $2.for(entry, ($3, value, key) => {
+              const pos = $3.let(East.greater(value, 0.0).ifElse(() => 1n, () => 0n));
+              $3(keys.insertOrUpdate(
+                key,
+                { count: 1n, positive: pos, sum: value, min: value, max: value, last: value, lastStep: step },
+                (_$4, was, next) => ({
+                  count: was.count.add(1n),
+                  positive: was.positive.add(next.positive),
+                  sum: was.sum.add(next.sum),
+                  min: East.min(was.min, next.min),
+                  max: East.max(was.max, next.max),
+                  last: next.last,
+                  lastStep: next.lastStep,
+                }),
+              ));
+            });
+            return { count: step, keys };
+          },
+        ));
+        return grouped.map((_$, tile) => East.value({
+          count: tile.count,
+          ms: 0n,
+          values: none,
+          byKey: some(tile.keys.map((_$, k) => ({
+            count: k.count,
+            positive: k.positive,
+            sum: k.sum,
+            min: k.min,
+            max: k.max,
+            last: k.last,
+            atLast: East.equal(k.lastStep, tile.count),
+          }))),
+        }, RecordNestedTotalsType));
+      },
     );
   },
   /** `(Dict<DateTime, Integer>) → Dict<DateTime, Float>`: Integer values as their totals and subtotals take them. */
@@ -2534,6 +2644,22 @@ export const NESTED_FNS = lazyBuilds({
   /** `(Dict<DateTime, Float>) → Dict<DateTime, Float>`: Float values as their totals and subtotals take them. */
   get floatsAsFloats() {
     return East.function([DictType(DateTimeType, FloatType)], DictType(DateTimeType, FloatType), (_$, values) => values);
+  },
+  /** `(Dict<DateTime, Dict<String, Integer>>) → Dict<DateTime, Dict<String, Float>>`: Integer dict values as their totals take them. */
+  get dictIntegersAsFloats() {
+    return East.function(
+      [DictType(DateTimeType, DictType(StringType, IntegerType))],
+      DictType(DateTimeType, DictType(StringType, FloatType)),
+      (_$, values) => values.map((_$, entry) => entry.map((_$, value) => value.toFloat())),
+    );
+  },
+  /** `(Dict<DateTime, Dict<String, Float>>) → Dict<DateTime, Dict<String, Float>>`: Float dict values as their totals take them. */
+  get dictFloatsAsFloats() {
+    return East.function(
+      [DictType(DateTimeType, DictType(StringType, FloatType))],
+      DictType(DateTimeType, DictType(StringType, FloatType)),
+      (_$, values) => values,
+    );
   },
   /** `(tiles, level, nextOf) → Within`: a write's tiles of a level, and their span. */
   get tilesWithin() {

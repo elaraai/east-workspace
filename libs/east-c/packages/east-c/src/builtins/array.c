@@ -1480,8 +1480,9 @@ static EastValue *array_flatten_to_set_impl(EastValue **args, size_t n)
         if (ok && set->kind == EAST_VAL_SET) {
             ok = east_set_sync(set);
             if (!ok) east_builtin_error("out of memory");
-            for (size_t j = 0; ok && j < set->data.set.len; j++)
-                east_set_insert(result, set->data.set.items[j]);
+            size_t count = east_set_len(set);
+            for (size_t j = 0; ok && j < count; j++)
+                east_set_insert(result, east_set_at(set, j));
         }
         east_value_release(mapped);
         if (!ok) {

@@ -5,7 +5,8 @@
  */
 
 // Sweep/detect fixture: one export per classification outcome. Consumed by
-// detect/sweep specs via esbuild (NOT compiled by the package tsc).
+// detect/sweep specs via esbuild; the build type-checks it and emits nothing
+// (`tsc -p test/tsconfig.json`).
 import { East, IntegerType, StringType, example } from "@elaraai/east";
 import { UIComponentType, State, VStack, Text, Badge } from "@elaraai/east-ui";
 

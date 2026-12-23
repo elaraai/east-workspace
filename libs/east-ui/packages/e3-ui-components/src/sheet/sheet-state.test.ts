@@ -8,8 +8,9 @@
  * which needs one as it loads (#1179).
  *
  * The state machine's transition table (Sheet Spec §6.1, §5 rows 13–14):
- * the esc ladder, the commit directions, retained invalid draft input, the printable seed, whole-row deletion, and a
- * fill — a paste over a range, the fill handle's drag, ⌘D (east-workspace#1915).
+ * the esc ladder, the commit directions, retained invalid draft input, the printable seed, whole-row deletion, a
+ * fill — a paste over a range, the fill handle's drag, ⌘D (east-workspace#1915) — and an edit a lock refuses, said at
+ * its cell (east-workspace#2079).
  */
 
 import { describe, test, expect } from "vitest";
@@ -1531,5 +1532,50 @@ describe("a cell that composes itself (east-workspace#1955)", () => {
         expect(tapped.state.edit).toBeNull();
         expect(tapped.state.sel).toEqual({ r: 0, c: 1 });
         for (const k of [key("x"), key("Enter")]) expect(run(tapped.state, [k], phoneCtx).state.edit).toBeNull();
+    });
+});
+
+describe("a cell a lock keeps from an edit (east-workspace#2079)", () => {
+    /** Row 1 is locked. Column 2 takes no edit on any row, so no lock keeps one from it. */
+    const lockedCtx = (over: Partial<SheetMachineCtx> = {}) => ctxOf({ editableAt: (r, c) => r !== 1 && c !== 2, lockedAt: (r, c) => r === 1 && c !== 2, ...over });
+    const at = (r: number, c: number) => initialSheetState({ r, c });
+    /** Each gesture that opens a cell's editor. */
+    const opening = (r: number, c: number): SheetEvent[] => [key("x"), key(" "), key("Enter"), key("F2"), { t: "cell.dbl", r, c }];
+
+    test("typing, ⏎, F2 and a double press on it are refused, each naming the cell: no editor opens, and nothing else changes", () => {
+        const from = at(1, 0);
+        for (const e of opening(1, 0)) {
+            const { state, effects } = run(from, [e], lockedCtx());
+            expect(state).toBe(from);
+            expect(effects).toEqual([{ t: "refuse", r: 1, c: 0 }]);
+        }
+        // One edited in a phone's drawer opens no editor in the grid, and is refused all the same.
+        expect(run(from, [{ t: "cell.dbl", r: 1, c: 0 }], lockedCtx({ composesAt: () => "elsewhere" })).effects).toEqual([{ t: "refuse", r: 1, c: 0 }]);
+    });
+
+    test("a cell that takes no edit for any other reason says nothing: a read-only column's, and every one of a read-only sheet's", () => {
+        for (const e of opening(1, 2)) expect(run(at(1, 2), [e], lockedCtx()).effects).toEqual([]);
+        for (const e of opening(1, 0)) expect(run(at(1, 0), [e], ctxOf({ editableAt: () => false, lockedAt: () => false })).effects).toEqual([]);
+        for (const e of opening(1, 0)) expect(run(at(1, 0), [e], ctxOf({ editableAt: () => false })).effects).toEqual([]);
+    });
+
+    test("a press only selects it, on its value or beside it; ⌫ clears it, which the runner refuses", () => {
+        for (const value of [true, false]) {
+            const pressed = run(at(0, 0), [{ t: "cell.down", r: 1, c: 0, shift: false, click: true, value }, { t: "cell.up", inside: true }], lockedCtx());
+            expect(pressed.state.sel).toEqual({ r: 1, c: 0 });
+            expect(pressed.effects.some((fx) => fx.t === "refuse")).toBe(false);
+        }
+        expect(run(at(1, 0), [key("Delete")], lockedCtx()).effects).toEqual([{ t: "clear", r0: 1, r1: 1, c0: 0, c1: 0 }]);
+    });
+
+    test("one that steps in place refuses its step, a member's key and any other; one that opens where its host edits it still opens", () => {
+        const ctx = hostCtxOf({ editableAt: (r) => r !== 1, lockedAt: (r) => r === 1 });
+        for (const e of [key(" "), key(" ", { shift: true }), key("Enter"), key("c"), key("z"), key("F2"), { t: "cell.dbl", r: 1, c: 1 } as SheetEvent]) {
+            expect(run(at(1, 1), [e], ctx).effects).toEqual([{ t: "refuse", r: 1, c: 1 }]);
+        }
+        // A key that names no member, on a row no lock keeps, does nothing.
+        expect(run(at(0, 1), [key("z")], ctx).effects).toEqual([]);
+        for (const k of ["Enter", "F2"]) expect(run(at(1, 0), [key(k)], ctx).effects).toEqual([{ t: "open", r: 1, c: 0 }]);
+        for (const e of [key("x"), { t: "cell.dbl", r: 1, c: 0 } as SheetEvent]) expect(run(at(1, 0), [e], ctx).effects).toEqual([]);
     });
 });

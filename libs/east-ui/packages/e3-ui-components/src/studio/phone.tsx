@@ -31,6 +31,8 @@ export interface StudioPhoneBarProps {
     readonly status: { readonly label: string; readonly tone: string } | undefined;
     /** Save as template. */
     readonly saveTemplate: StudioSaveTemplateProps["value"];
+    /** Whether unsaved edits exist on screen (#1963). */
+    readonly unsaved?: boolean | undefined;
     /** The project. */
     readonly project: string;
     /** Opens the in-place preview (ST5). */
@@ -49,7 +51,7 @@ export interface StudioPhoneBarProps {
  * @param props - The status, and what the buttons do
  * @returns The row
  */
-export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplate, project, onPreview, publish, publishing, onPublishingChange }: StudioPhoneBarProps) {
+export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplate, unsaved, project, onPreview, publish, publishing, onPublishingChange }: StudioPhoneBarProps) {
     const styles = useSlotStyles("studioPhone");
     const m = useStudioMessages();
     // The row's own width, the frame's whatever holds it. Unmeasured, the narrow form: nothing to cut.
@@ -68,7 +70,7 @@ export const StudioPhoneBar = memo(function StudioPhoneBar({ status, saveTemplat
     const trigger = inline
         ? <chakra.button type="button" css={styles.target} disabled={!saveTemplate.enabled} data-studio-save-template=""><Box as="span" css={styles.box}>{m.saveAsTemplate()}</Box></chakra.button>
         : <chakra.button type="button" css={styles.more} disabled={!saveTemplate.enabled} aria-label={m.saveAsTemplate()} data-studio-more=""><FontAwesomeIcon icon={faEllipsis} /></chakra.button>;
-    const template = <StudioSaveTemplate value={saveTemplate} phoneTrigger={trigger} project={project} />;
+    const template = <StudioSaveTemplate value={saveTemplate} unsaved={unsaved} phoneTrigger={trigger} project={project} />;
     const publishTrigger = (
         <chakra.button type="button" css={styles.target} data-studio-open-publish="">
             <Box as="span" css={styles.box}>{m.publish()}</Box>

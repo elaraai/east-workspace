@@ -23,13 +23,35 @@ host-value rules) over source and tests and fails on a JavaScript stand-in;
 - build variants with `variant()` / `some()` / `none`, in tests too, and
   assert over whole values (`toEqual(variant(…))` checks East's brand).
 
+## HARD RULE: the design gate comes before any UI
+
+Before a renderer, a recipe, a slot or a mock is designed or written here, go
+through [`EAST_UI_DESIGN_GATE.md`](../../../../docs/conventions/EAST_UI_DESIGN_GATE.md),
+in order: look the part up in the design system, mock it in the design
+system's own styles, find the part that already draws it in that page's
+renderer reuse map, and read one sibling that does the same thing in full.
+This package holds most of the map's parts (`SliceEditPopover`, `FieldForm`,
+`BannerView`, `BuilderFrame`, `Toolbar`, `HistoryBar`, …): a new React part,
+slot recipe or piece of state comes only after the map shows none fits. Lint
+refuses three things outright (`eslint/no-modals.js`, `eslint/icon-set.js`,
+`eslint.config.js`): a dialog or a modal of any kind, an import of Chakra's
+`Popover` outside the files `RAW_POPOVER_FILES` lists, each with what it
+draws, and an icon from any set but Font Awesome's solid one. The rule's full
+text is [`../../CLAUDE.md`](../../CLAUDE.md)'s first section. This package's
+`eslint/` holds the rules both renderer packages run, each with its cases in
+`test/lint/` (`inline-places.js`, `recipe-styles.js`, which e3-ui-components
+runs, `no-modals.js`, `icon-set.js`), and `test/docs/reuse-map.spec.ts` holds
+the gate page's reuse map to the code.
+
 ## Visual style
 
-**Canonical design source: the East Design System** in claude.ai/design,
-downloaded read-only into `libs/east-ui/app_design_system/` (see
+**Canonical design source: the East Design System**, an artifact in Claude
+whose export is `libs/east-ui/app_design_system/` (see
 [`../../CLAUDE.md`](../../CLAUDE.md) › Canonical design source). Do not
 maintain a copy of its tokens anywhere else in prose — the theme is the copy,
-and the token guard holds it to the download.
+and the token guard holds it to the export. It has no dialog, no command
+palette and no modal: a confirmation, an edit and a picker are each a popover
+anchored to the control that opened it (that file › No dialogs).
 
 The theme (`src/theme/`, exported as `system`) holds one token for each
 design-system token — `fg` … `fg.faint` (`--ink` … `--ink-5`),
@@ -40,7 +62,7 @@ design-system token — `fg` … `fg.faint` (`--ink` … `--ink-5`),
 `fontSizes` `label.*` / `body.*` / `title.*` / `num`, the radii, the focus
 rings `focus` / `focusInset`, and the motion tokens — and
 `src/theme/design-system.test.ts` fails, naming the token, when one drifts
-from `app_design_system/tokens/*.css`. Recipes and renderers name these
+from `app_design_system/tokens.css` and `tokens/*.css`. Recipes and renderers name these
 tokens, never a raw hex, a raw palette step (`brand.600`) or a size outside
 the scale.
 
@@ -64,7 +86,7 @@ pans and strip drags.
 
 | Target (from `libs/east-ui/`) | What it does |
 |---|---|
-| `make design` | Serves the design system's download (`app_design_system/`) on :5174. |
+| `make design` | Serves the design system's export (`app_design_system/`) on :5174. |
 | `make test-responsive` | The showcase's responsive suite — where visual changes are measured. |
 | `make east-ui-examples-html-all` | Snapshots every east-ui example to standalone HTML. |
 | `make east-ui-examples-html-<key>` | Snapshots a single example (e.g. `east-ui-examples-html-disclosure/tabs`). |
@@ -177,7 +199,7 @@ src/
   disclosure/                # Tabs, Accordion, Carousel
   layout/                    # Box, Flex, Grid, Stack, Splitter, Separator
   forms/                     # Input, Select, Checkbox, Switch, Slider, etc.
-  overlays/                  # Dialog, Drawer, Popover, Tooltip, Menu
+  overlays/                  # Drawer, Popover, Tooltip, Menu, HoverCard (no dialog)
   display/                   # Badge, Tag, Avatar, Stat, Icon
   typography/                # Text, Heading, Code, CodeBlock, Link
   charts/                    # Sparkline, Area, Bar, Line, Pie
@@ -1236,6 +1258,21 @@ it — the selection let go mid-drag — never ended, its preview left standing.
 Esc lets go of a resize in flight, landing nothing, before it lets go of the
 selection.
 
+There are still three handles (#1962 L15), on a selected tile and on a group
+a host's inspector selects (`editor-tile.tsx`, `editor-cells.tsx`): the width
+handle (`data-handle="span"`, at the middle of the right edge) drags the right
+edge, the height handle (`height`, at the middle of the bottom edge) the
+bottom edge, and the corner (`both`, at the bottom right) both. The other three corners are marks
+and drag nothing. Each move snaps to the grid, a whole number of cells, and
+previews as it goes; letting go writes one step (`layout.ts`' `sizeBy`).
+Along its group, with a neighbour after it, the room moves between the two,
+neither going under its least size. Otherwise the node alone changes, growing
+no further than the group's empty room, or than the group's room across it: a
+tile as tall as its row grows no taller by its height handle. A move that
+snaps to nothing writes nothing and adds no step to the history. `[` and `]`
+move the width handle one cell, `{` and `}` the height handle. The showcase's
+`snap-grid-handles.spec.ts` drags each handle and holds that edge to the grid.
+
 The page's held pointers are read through the same record. The automatic
 Save waits while a pointer is down (`editing/use-autosave.ts`), and counts
 the fingers down by `makeTouches`: counted by hand, one finger whose lift a
@@ -1787,4 +1824,4 @@ history item's controls by: unlike the package's own entry, it loads in Node.
 - [`../east-ui/CLAUDE.md`](../east-ui/CLAUDE.md) — East-side component definitions (the IR layer this package renders)
 - `src/forms/input/index.tsx` — canonical reference for the interactive-state renderer pattern
 - [`../east-ui/STANDARDS.md`](../east-ui/STANDARDS.md) — TypeDoc + testing standards (shared with east-ui)
-- `libs/east-ui/app_design_system/` — the East Design System, downloaded read-only (tokens, guidelines, spec cards)
+- `libs/east-ui/app_design_system/` — the East Design System, the export of its artifact in Claude (tokens, guidelines, spec cards)

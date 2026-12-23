@@ -5,6 +5,8 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from './eslint/inline-places.js';
+import { ONLY_SOLID_ICONS } from './eslint/icon-set.js';
+import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from './eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
 // that builds or holds East values. The IR-authoring rules are for East programs,
@@ -14,6 +16,12 @@ import inlinePlaces from './eslint/inline-places.js';
 // them, as they always have.
 const EAST_HOST_VALUES = ['error', { only: hostValueRules }];
 const TESTS = ['**/*.test.ts', '**/*.test.tsx', '**/*.test-utils.ts', '**/*.test-utils.tsx'];
+
+// The licence header every source file opens with.
+const LICENCE_HEADER = ['error', {
+  source: 'string',
+  content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
+}];
 
 // One formatter for every component (#850): numbers and dates print through
 // src/format/ — in the app's locale, dates in UTC. These
@@ -65,18 +73,44 @@ const PAGING_NO_SPREAD = [
   }
 ];
 
-// No modals. The design system's one modal is <Dialog>, a confirmation step
-// before a destructive or irreversible act: east-ui's Dialog renderer draws
-// it, and the command palette is an overlay of its own. A form that makes or
-// names something — a new page, a template, a cohort — is the edit popover
-// (SliceEditPopover) hanging from the control that starts it.
-const NO_MODALS = {
-  paths: [{
-    name: '@chakra-ui/react',
-    importNames: ['Dialog'],
-    message: "No modals: a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. The one modal is east-ui's <Dialog>, a confirmation step before a destructive or irreversible act — render it through that component, never Chakra's Dialog directly."
-  }]
+// No dialogs and no modals of any kind (libs/east-ui/CLAUDE.md › No dialogs).
+// A confirmation before a destructive or irreversible act, and a form that
+// makes or names something — a new page, a template, a cohort — are each the
+// edit popover (SliceEditPopover) hanging from the control that starts it.
+// ./eslint/no-modals.js lists what is refused: a dialog or a modal by name
+// from any module, drawn or written here, the <dialog> element, a `modal`
+// overlay, and the packages that draw one; ESLint's `no-alert` refuses the
+// browser's own beside them. Every `no-restricted-syntax` list below carries
+// NO_MODAL_SYNTAX, since a later block replaces a rule's options.
+//
+// And no popover built by hand. An anchored edit, form or picker is
+// SliceEditPopover (src/slice/edit), which every builder shares; an app's own
+// popover is east-ui's <Popover>. Chakra's `Popover` is imported only by the
+// files of RAW_POPOVER_FILES: the shared popovers themselves, and two
+// components' own. A file joins that list with what it draws and why
+// neither shared part draws it, never to get past the rule.
+const RAW_POPOVER = {
+  name: '@chakra-ui/react',
+  importNames: ['Popover'],
+  message: "No popover built by hand: an anchored edit, form or picker is SliceEditPopover (src/slice/edit), and an app's own popover is east-ui's <Popover> (src/overlays/popover). Chakra's Popover is imported only by the files eslint.config.js lists in RAW_POPOVER_FILES — see docs/conventions/EAST_UI_DESIGN_GATE.md."
 };
+const RAW_POPOVER_FILES = [
+  // The shared popovers themselves.
+  'src/slice/edit/index.tsx', // SliceEditPopover
+  'src/overlays/popover/index.tsx', // east-ui's <Popover>
+  'src/overlays/toggle-tip/index.tsx', // east-ui's <ToggleTip>
+  'src/overlays/tooltip/index.tsx', // east-ui's <Tooltip>
+  // A component's own, anchored to what the component draws.
+  'src/collections/deck/index.tsx', // a Deck card's view, hung from the card's own rect
+  'src/collections/matrix/index.tsx' // a Matrix cell's popover body
+];
+// One icon set (libs/east-ui/app_design_system/README.md › Icons): Font
+// Awesome 6 Free, solid only. ./eslint/icon-set.js lists Font Awesome's other
+// styles and the other icon sets, each refused where it is imported. Every
+// `no-restricted-imports` below carries REFUSED_MODULES, since a later block
+// replaces a rule's options.
+const REFUSED_MODULES = [...NO_MODAL_MODULES, ...ONLY_SOLID_ICONS];
+const NO_MODAL_IMPORTS = ['error', { paths: [RAW_POPOVER], patterns: REFUSED_MODULES }];
 
 export default [
   {
@@ -105,7 +139,11 @@ export default [
     rules: {
       ...tseslint.configs.recommended.rules,
       ...reactHooks.configs.recommended.rules,
-      '@typescript-eslint/no-explicit-any': 'off',
+      // `any` is refused, here and in the tests, the tools, the snapshot
+      // harness and the dev page below (docs/conventions/EAST_TS_INTEROP.md
+      // §11): the East rules read a value's type, and one typed `any` is one
+      // they cannot see.
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
@@ -113,18 +151,17 @@ export default [
       'react-hooks/exhaustive-deps': 'warn',
       'east/east-rules': EAST_HOST_VALUES,
       'east-ui/inline-places': 'error',
-      'no-restricted-imports': ['error', NO_MODALS],
-      'headers/header-format': ['error', {
-        source: 'string',
-        content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
-      }]
+      'no-restricted-imports': NO_MODAL_IMPORTS,
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
+      'no-alert': 'error',
+      'headers/header-format': LICENCE_HEADER
     }
   },
   {
-    // The two overlays that ARE Chakra's Dialog: east-ui's <Dialog>, and the command palette.
-    files: ['src/overlays/dialog/index.tsx', 'src/overlays/command-palette/index.tsx'],
+    // The files that may import Chakra's Popover: the rule without that one path.
+    files: RAW_POPOVER_FILES,
     rules: {
-      'no-restricted-imports': 'off'
+      'no-restricted-imports': ['error', { patterns: REFUSED_MODULES }]
     }
   },
   {
@@ -132,7 +169,7 @@ export default [
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     ignores: ['src/format/**', ...TESTS],
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER]
     }
   },
   {
@@ -140,7 +177,7 @@ export default [
     // paged canvases' shared parts carry the formatter guard as well as their own (#810).
     files: ['src/collections/window-ledger.ts', 'src/collections/window-residency.ts'],
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...PAGING_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...PAGING_NO_SPREAD]
     }
   },
   {
@@ -164,10 +201,64 @@ export default [
       }
     },
     plugins: {
+      '@typescript-eslint': tseslint,
       'east': east
     },
     rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
       'east/east-rules': EAST_HOST_VALUES
+    }
+  },
+  {
+    // The package's tools — its probes and its snapshot script, and the build
+    // and test configs beside the source — hold decoded East values too. They
+    // type-check under the tests' project.
+    files: ['scripts/**/*.ts', '*.ts'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        project: './tsconfig.typecheck.json'
+      }
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+      'east': east
+    },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      'east/east-rules': EAST_HOST_VALUES
+    }
+  },
+  {
+    // The snapshot harness beside the source: a Vite entry and its config.
+    // Vite bundles it and no project type-checks it, so the rules that read
+    // types are not its yet. The rest are: the header, unused names, the
+    // hooks' rules, one icon set and no modal.
+    files: ['snapshot/**/*.ts', 'snapshot/**/*.tsx'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        ecmaFeatures: {
+          jsx: true
+        }
+      }
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+      'headers': headers,
+      'react-hooks': reactHooks
+    },
+    rules: {
+      ...tseslint.configs.recommended.rules,
+      ...reactHooks.configs.recommended.rules,
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+      'no-restricted-imports': ['error', { patterns: REFUSED_MODULES }],
+      'no-alert': 'error',
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
+      'headers/header-format': LICENCE_HEADER
     }
   },
   {
@@ -187,7 +278,7 @@ export default [
     rules: {
       ...tseslint.configs.recommended.rules,
       ...reactHooks.configs.recommended.rules,
-      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       'react-hooks/rules-of-hooks': 'error',

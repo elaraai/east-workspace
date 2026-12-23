@@ -13,20 +13,26 @@ import {
   DateTimeType,
   DictType,
   East,
+  FloatType,
   FunctionType,
   IntegerType,
+  NeverType,
   NullType,
   OptionType,
   PatchType,
   RefType,
+  SetType,
+  SortedMap,
   StringType,
   StructType,
   VariantType,
   compareFor,
   decodeBeast2For,
+  isTypeEqual,
   none,
   some,
   variant,
+  type ValueTypeOf,
 } from '@elaraai/east';
 import {
   FunctionObjectType,
@@ -329,5 +335,110 @@ describe('e3.recordComposite SDK', () => {
     assert.equal(keyCases.type, 'Variant');
     assert.ok(PatchType(fedRec.type).type === 'Variant');
     assert.ok(NullType.type === 'Null');
+  });
+
+  // ── Every index kind, as a plain record takes it ────────────────────────────
+
+  const Item = StructType({ start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
+  const Press = StructType({
+    site: StringType, tags: SetType(StringType), start: OptionType(DateTimeType), end: OptionType(DateTimeType),
+    x: OptionType(FloatType), y: OptionType(FloatType), counts: DictType(StringType, IntegerType),
+    jobs: DictType(StringType, Item), utilisation: DictType(DateTimeType, FloatType),
+    units: DictType(StringType, StructType({ load: DictType(DateTimeType, FloatType) })),
+  });
+  const PressKey = VariantType({ north: StringType, south: StringType });
+  type Index = Parameters<NonNullable<NonNullable<Parameters<typeof e3.record<'presses', DictType<typeof PressKey, typeof Press>>>[2]>['indexes']>>[0];
+  const span = { from: 'start', to: 'end' } as const;
+  const KINDS: Readonly<Record<string, (index: Index) => object>> = {
+    on: (index) => index.on(['site']),
+    'on a Set field': (index) => index.on(['tags']),
+    key: (index) => index.key(East.function([PressKey, Press], StringType, (_$, _key, row) => row.site)),
+    keys: (index) => index.keys(East.function([PressKey, Press], SetType(StringType), (_$, _key, row) => row.tags)),
+    interval: (index) => index.interval(span),
+    area: (index) => index.area({ x: 'x', y: 'y', cell: 1 }),
+    flatSeries: (index) => index.flatSeries({ key: 'site', ...span, tile: 'week' }),
+    'flatSeries in time order': (index) => index.flatSeries({ key: 'site', ...span, tile: 'week', order: 'time' }),
+    summary: (index) => index.summary({ key: 'site', ...span, tile: 'week' }),
+    totals: (index) => index.totals({ ...span, tile: 'week' }),
+    entries: (index) => index.entries('counts'),
+    'nestedSeries of items': (index) => index.nestedSeries({ collections: { jobs: index.nestedSeries.items(span) }, tile: 'day' }),
+    'nestedSeries of values alone': (index) => index.nestedSeries({
+      collections: { utilisation: index.nestedSeries.values() }, tile: 'day', summary: ['week'], totals: ['month'],
+    }),
+    'nestedSeries of child rows of values': (index) => index.nestedSeries({
+      collections: { units: index.nestedSeries.rows({ load: index.nestedSeries.values({ rollup: 'sum' }) }) }, tile: 'day',
+    }),
+    'nestedSeries of values beside child rows that nest nothing': (index) => index.nestedSeries({
+      collections: { utilisation: index.nestedSeries.values(), units: index.nestedSeries.rows({}) }, tile: 'day',
+    }),
+  };
+  for (const [kind, declare] of Object.entries(KINDS)) {
+    it(`takes an index a plain record takes, of the same types: ${kind}`, () => {
+      const plain = e3.record('presses', DictType(PressKey, Press), { initial: new Map(), indexes: (index) => ({ ix: declare(index as Index) as never }) });
+      const composite = e3.recordComposite('presses', Press, {
+        sources: (source) => ({ north: source.load(StringType, Press, () => {}), south: source.mutations(StringType) }),
+        indexes: (index) => ({ ix: declare(index as unknown as Index) as never }),
+      });
+      const [was, is] = [plain, composite].map((rec) => Object.values(rec.indexes as Record<string, { name: string; keyType: typeof StringType; valueType: typeof StringType }>));
+      assert.deepEqual(is!.map((index) => index.name), was!.map((index) => index.name), 'and the companion e3 keeps beside it');
+      is!.forEach((index, at) => {
+        assert.ok(isTypeEqual(index.keyType, was![at]!.keyType), `${index.name}'s key`);
+        assert.ok(isTypeEqual(index.valueType, was![at]!.valueType), `${index.name}'s value`);
+      });
+    });
+  }
+
+  it('takes its starting rows as a Map, a SortedMap or a function giving either, and refuses rows of another type', () => {
+    const row: ValueTypeOf<typeof DeliveryRow> = { id: 'a', status: 'open', hours: 1n };
+    const sorted = new SortedMap([['a', row]], compareFor(StringType));
+    const starting = (own: unknown) => e3.recordComposite('jobs', DeliveryRow, {
+      sources: (source) => ({ own: source.mutations(StringType) }),
+      initial: { own } as { own: ReadonlyMap<string, typeof row> },
+    });
+    for (const own of [new Map([['a', row]]), sorted, () => new Map([['a', row]]), () => sorted]) {
+      assert.deepEqual([...(starting(own).default as ReadonlyMap<unknown, unknown>).entries()], [[variant('own', 'a'), row]]);
+    }
+    assert.throws(() => starting(new Map([['a', { id: 'a' }]])), /^Error: e3\.recordComposite 'jobs': initial\['own'\] is not a valid /);
+    assert.throws(() => starting([['a', row]]), /^Error: e3\.recordComposite 'jobs': initial\['own'\] is not a valid /);
+  });
+
+  it('names itself in every refusal of a part, as e3.record does, in the same words', () => {
+    const refusal = (declare: () => unknown): string => {
+      try { declare(); } catch (cause) { return (cause as Error).message; }
+      return assert.fail('declared');
+    };
+    const Rows = DictType(VariantType({ own: StringType }), JobRow);
+    const both = (config: object): [string, string] => [
+      refusal(() => e3.record('jobs', Rows, config as never)),
+      refusal(() => e3.recordComposite('jobs', JobRow, { sources: (source: { mutations(key: typeof StringType): unknown }) => ({ own: source.mutations(StringType) }), ...config } as never)),
+    ];
+    const refused: Readonly<Record<string, object>> = {
+      'a field no row has': { indexes: (index: Index) => ({ ix: index.on(['nowhere' as never]) }) },
+      'indexes as a list': { indexes: (index: Index) => [index.on(['status' as never])] },
+      'an index its builder did not make': { indexes: () => ({ ix: { on: ['status'] } }) },
+      'a part that is no function': { mutations: { patch: 1 } },
+      'a mutation its builder did not make': { mutations: () => ({ patch: 1 }) },
+      'migrations by name': { migrations: () => ({ first: 1 }) },
+      'a migration its builder did not make': { migrations: () => [1] },
+    };
+    for (const [what, config] of Object.entries(refused)) {
+      const [plain, composite] = both(config);
+      assert.match(plain, /^e3\.record 'jobs'/, what);
+      assert.equal(composite, plain.replace("e3.record 'jobs'", "e3.recordComposite 'jobs'"), what);
+    }
+  });
+
+  it('refuses a row or an index value holding a function, a Ref or a Never, which its sources may not', () => {
+    for (const [what, held] of [['Function', FunctionType([], NullType)], ['Ref', RefType(IntegerType)], ['Never', NeverType]] as const) {
+      assert.throws(() => e3.recordComposite('jobs', StructType({ held: OptionType(held) }), {
+        sources: (source) => ({ own: source.mutations(StringType) }),
+      }), new RegExp(`^Error: e3\\.recordComposite 'jobs': row type .* is not pure stored data \\(root\\.held\\|some: '${what}' is not allowed`));
+    }
+    assert.throws(() => e3.recordComposite('jobs', JobRow, {
+      sources: (source) => ({ own: source.mutations(StringType) }),
+      indexes: (index) => ({
+        ix: index.on(['status'], { value: East.function([VariantType({ own: StringType }), JobRow], OptionType(RefType(IntegerType)), () => none) }),
+      }),
+    }), /^Error: e3\.recordComposite 'jobs': index 'ix' value projection type .* \(root\|some: 'Ref' is not allowed/);
   });
 });

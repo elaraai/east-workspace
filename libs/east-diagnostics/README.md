@@ -33,7 +33,7 @@ like any linter.
 
 - **`no-redundant-east-cast`** - Redundant TS type info on the value of `$.let`/`$.const` that the East type argument already governs — a cast (`as …`/`<…>`), `new Map<K,V>()` generics, or an `East.value(x, T)` wrapper.
 - **`prefer-explicit-east-type`** - One-arg `$.let`/`$.const` on an under-determined value (`[]`, `{}`, `new Map()`).
-- **`prefer-some-none`** - `variant("some"/"none", …)` instead of `some()` / `none`.
+- **`prefer-some-none`** - `variant("some"/"none", …)` instead of `some()` / `none`, the tag written alone or `as const`. A `none` or `some` case of a variant that is not an Option keeps its `variant(…)`: the rule reads the type the call lands in, through the object, the `variant(tag, …)` or the `some(…)` it sits in. East defines `some(x)` as `variant("some", x)` and `none` as `variant("none", null)`, so the fix writes the same value at the same type, and adds the name to the import that binds `variant` where the file has none. It is made unasked where the type says Option (it expects both cases); where no type says (a value bound without one, a generic parameter) the call is flagged and the fix offered, since it may be a case of a variant no type names. No fix where the edit would drop a comment or type arguments, or where `some` / `none` means something else at the call.
 - **`no-handrolled-variant`** - A plain object literal where an East variant/option is expected — or, in a file that imports East, a `{ type, value }` literal with a string tag in any slot but a published API's own type (a declaration file's, like East's `Resolution`). A literal lacks the brand East tells a variant by.
 - **`no-east-namespaced-type`** - `East.IntegerType` etc. instead of a bare import.
 - **`prefer-let-const-over-east-value`** - `East.value(…)` declared or returned inside an `East.function` block.
@@ -81,6 +81,7 @@ names the set (with `no-host-comparison-on-east-values`,
 `prefer-some-none` and `no-struct-type-from-object`), for a caller running only
 these with `only`.
 
+- **`no-comparison-by-json-text`** - `===` / `!==` between the JSON text of two values: `JSON.stringify(a) === JSON.stringify(b)`, or either side a `const` bound to such a text. The text differs with the order an object's keys were set in, drops `undefined`, writes `NaN` as `null` and a `Map` or a `Set` as `{}`, and `JSON.stringify` throws on a `bigint`. Use `equalFor(T)` for East values, and the fields or a deep comparison (`isDeepStrictEqual`, a test's `deepEqual`) for plain data. The one rule here that reads no type, so it holds a value typed `any` or by a mirror, in any file that imports East. A text held against a string written out checks the text itself and passes.
 - **`no-host-print-of-east-values`** - `String(x)`, `x.toString()`, `` `${x}` ``, `JSON.stringify(x)`, `x.toISOString()` on a value JavaScript prints differently from East — a Float, a DateTime, a Blob, a struct, a variant, a collection. Use `printFor(T)`, or the locale formatters for a person. A String, an Integer and a Boolean print the same either way, and a number written as a CSS length (`` `${w}px` ``) is style, not a print.
 - **`no-host-parse-to-east-values`** - `BigInt(s)`, `Number(s)`, `parseFloat(s)`, `parseInt(s)`, `new Date(s)`, `Date.parse(s)` or `JSON.parse(s)` reading text into an East slot — an East function value's argument, a variant's payload, a struct's field. Use `parseFor(T)` and act on its `success`. Text written in the source is its author's, save a zoneless date-time, which `new Date` reads in local time.
 - **`no-js-type-dispatch-on-east-values`** - `typeof x` or `x instanceof C` on an East value — dispatch on its East type (`isValueOf(x, T)`) or its variant tag.
@@ -103,6 +104,24 @@ const hostValues = runEastRules(ts, program, sourceFile, checker, { only: hostVa
 const service = createDiagnosticsService();
 const text = service.diagnoseText("/path/to/file.ts"); // "" when clean
 ```
+
+### Fixes
+
+A diagnostic may carry a `fix`: text edits in the file it was found in. A fix
+marked `automatic` builds the same value at the same type, and the types
+confirm what the rule took the code for, so a tool applies it unasked
+(`eslint --fix`, through
+[`@elaraai/eslint-plugin-east`](../eslint-plugin-east)); `prefer-some-none`'s
+is one where the type says Option. Any other is offered for a person to take.
+It changes what the code says (a type no longer restated, a choice moved to
+run time, a struct's fields given as a list): `no-redundant-east-cast`,
+`no-host-in-east-block`'s `?:`, `prefer-let-const-over-east-value`'s callback
+and `no-struct-type-from-object`'s `Object.fromEntries`. Or it rests on a
+reading no type confirms: `prefer-some-none`'s on an untyped value.
+
+Each fix is whole: the edit to the code and any import it needs. Two fixes in
+one file may therefore hold the same edit; a tool applying several together
+makes it once.
 
 ## Claude Code plugin
 

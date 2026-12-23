@@ -16,6 +16,7 @@
  * Group bands are not a plot: they have their own band component.
  */
 
+import { useContext, useMemo } from "react";
 import { optimiseMessages } from "@elaraai/east-ui-components";
 import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { SpanRow } from "./SpanRow.js";
@@ -29,6 +30,9 @@ import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { usePlanEdit } from "../edit/store.js";
 import { usePlanScale } from "../context.js";
 import { usePlanRowGhosts } from "./element-optimise.js";
+import { lockedKind } from "./element-lock.js";
+import { PlanRowOriginContext, usePlanRowOrigin } from "./element-source.js";
+import { PlanSelectableContext } from "./element-select.js";
 import { PLAN_CELL_INSET } from "../geometry.js";
 import type { PlanDerived, VisibleRow } from "../model.js";
 
@@ -91,10 +95,12 @@ function PlanGhosts({ rowKey, styles, ctx }: { rowKey: string; styles: Styles; c
 /** The plot content for a data row kind (`null` for a group band). */
 export function KindPlot(props: KindPlotProps) {
     const { v, ctx, styles } = props;
+    // Where the row came from (east-workspace#2079): what its own elements are tagged with.
+    const origin = usePlanRowOrigin(v.row, ctx);
     if (v.row.kind.type === "group") return null;
     return (
         <>
-            <KindPlotContent {...props} />
+            <PlanRowOriginContext.Provider value={origin}><KindPlotContent {...props} /></PlanRowOriginContext.Provider>
             <PlanGhosts rowKey={v.row.key} styles={styles} ctx={ctx} />
         </>
     );
@@ -102,13 +108,18 @@ export function KindPlot(props: KindPlotProps) {
 
 /** The kind switch: one row kind's own plot content. */
 function KindPlotContent({ v, styles, derived, hasChildren, ctx, plotHeight, chartExpanded, rail }: KindPlotProps) {
-    const kind = v.row.kind;
     const rowKey = v.row.key;
     const rowId = v.row.id;
+    const edit = usePlanEdit();
+    // Why the row's entry takes no edit (east-workspace#2063): its elements draw locked with the reason, and none of its
+    // cells takes a typed number.
+    const lock = edit?.rowLock?.(v.row);
+    const isEvent = useContext(PlanSelectableContext);
+    const own = v.row.kind;
+    const kind = useMemo(() => (lock === undefined ? own : lockedKind(own, lock, isEvent)), [own, lock, isEvent]);
     // How the row's elements move (#825) — never inside a context strip,
     // whose one action is the way back: a row of `data`'s while its session
     // takes a move, an event kind's by its events (#1196).
-    const edit = usePlanEdit();
     const move = ctx ? undefined
         : v.row.edits.move.type === "some" ? (edit?.dataMoves === true ? v.row.edits.move.value : undefined)
             : edit?.eventMove?.(v.row);
@@ -150,7 +161,7 @@ function KindPlotContent({ v, styles, derived, hasChildren, ctx, plotHeight, cha
                     split={kind.value.split.type} ctx={ctx}
                     format={getSomeorUndefined(kind.value.format)} styles={styles}
                     // The positions taking a typed number (#1436, #1438), its own values deciding which buckets.
-                    typed={v.row.edits.values} own={kind.value.series} parent={hasChildren} />
+                    typed={v.row.edits.values} own={kind.value.series} parent={hasChildren} locked={lock} />
             );
         case "cards":
             return (

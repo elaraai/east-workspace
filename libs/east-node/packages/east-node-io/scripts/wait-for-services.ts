@@ -56,7 +56,7 @@ async function isServiceHealthy(service: string): Promise<boolean> {
         }
 
         return false;
-    } catch (error) {
+    } catch {
         return false;
     }
 }

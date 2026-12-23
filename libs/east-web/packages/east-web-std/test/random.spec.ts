@@ -41,7 +41,7 @@ const DRAWS = 200;
 const equalFloats = equalFor(ArrayType(FloatType));
 
 /** A platform's functions by name. */
-function functions(platform: readonly PlatformFunction[]): Map<string, (...args: any[]) => any> {
+function functions(platform: readonly PlatformFunction[]): Map<string, PlatformFunction["fn"]> {
     return new Map(platform.map(fn => [fn.name, fn.fn]));
 }
 

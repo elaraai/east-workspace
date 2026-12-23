@@ -21,7 +21,7 @@ const v = Studio.visual;
 type Cell = ValueTypeOf<typeof StudioCellType>;
 type Source = ValueTypeOf<typeof StudioSourceType>;
 
-const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
+const cell = (key: string, content: Cell["content"]): Cell => ({ key, parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content });
 /** A placement's visual. */
 function visualOf(of: Cell) {
     if (of.content.type !== "visual") throw new Error("not a visual");

@@ -1113,6 +1113,18 @@ class Beast2File:
                 return view
         return pages._core.range_rows(from_end, to_end)
 
+    def _end_key(self, greatest: bool):
+        """The least key of a Set or Dict file, or the greatest, as an
+        Option: ``none`` for a file that holds nothing. The least is the first
+        segment's fence, which decodes no segment; the greatest is read from
+        the last segment and no other. The same under ``project=``, whose
+        keys are whole."""
+        from east.types.construct import none as _none
+        from east.types.construct import some as _some
+
+        found, key = self._require_pages()._core.end_key(greatest)
+        return _some(key) if found else _none
+
     def _disjoint_segments(self, project=None):
         """Yield decoded segments under the keyed-read disjointness contract
         (Set/Dict compute streams) — east-c verifies the fences ascend and
@@ -2450,6 +2462,16 @@ class Beast2DictFile(Beast2File, EastDict):
             raise _traced_bound_refusal("prefix")
         return self._key_range(*_file_prefix_ends(self.key_type, fields))
 
+    def min_key(self):
+        """The least key as an Option (``EastDict.min_key``), read from the
+        index: no segment is decoded."""
+        return self._end_key(False)
+
+    def max_key(self):
+        """The greatest key as an Option (``EastDict.max_key``): the last
+        segment is decoded and no other."""
+        return self._end_key(True)
+
     # ----- Segment-streamed compute (issue #481 W4) ------------------------
     # Dict folds stream disjointness-verified segments (the keyed-read
     # contract), so cross-segment merges can never double-count a key.
@@ -2995,6 +3017,16 @@ class Beast2SetFile(Beast2File, EastSet):
         if _bound_traced(fields):
             raise _traced_bound_refusal("prefix")
         return self._key_range(*_file_prefix_ends(self.element_type, fields))
+
+    def min_key(self):
+        """The least element as an Option (``EastSet.min_key``), read from
+        the index: no segment is decoded."""
+        return self._end_key(False)
+
+    def max_key(self):
+        """The greatest element as an Option (``EastSet.max_key``): the last
+        segment is decoded and no other."""
+        return self._end_key(True)
 
     # ----- Segment-streamed compute (issue #481 W4) ------------------------
     # Set folds stream disjointness-verified segments (the keyed-read

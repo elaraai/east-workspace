@@ -29,8 +29,9 @@ import { createTestRepo, removeTestRepo, encodeInSegmentsOf } from '../test-help
 import { LocalStorage } from '../storage/local/index.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 
-/** Sizes that close a piece after every segment. */
-const EVERY_SEGMENT: PieceSizes = { min: 1, target: 1, max: 1 };
+/** Sizes that close a piece after every segment of the input it is cut over,
+ *  whatever it holds of another. */
+const EVERY_SEGMENT: PieceSizes = { min: 1, target: 1, max: 2 ** 40 };
 
 describe('the piece rule', () => {
   /** Entries of `bytes` stored bytes each, every segment's SHA-256 starting `prefix`. */
@@ -458,6 +459,85 @@ describe('planning the pieces of an input', () => {
 
     // Of inputs that weigh the same, the first listed is cut.
     assert.equal((await planPieces(storage, repo, [sales, returns], [big, big], EVERY_SEGMENT)).primary, 0);
+  });
+
+  describe('when the rows of another input crowd into one piece', () => {
+    const KeyType = StructType({ group: IntegerType, id: IntegerType });
+    type Key = { group: bigint; id: bigint };
+    const RowsType = DictType(KeyType, StringType);
+    /** Rows `[from, to)`, ten a group, each holding `text` of its number. */
+    const rows = (from: number, to: number, text: (i: number) => string): SortedMap<Key, string> => new SortedMap(
+      Array.from({ length: to - from }, (_, i) => [{ group: BigInt(Math.floor((from + i) / 10)), id: BigInt(from + i) }, text(from + i)] as [Key, string]),
+      compareFor(KeyType));
+    /** Text no compression shortens. */
+    const digits = (i: number): string => createHash('sha256').update(`row ${i}`).digest('hex');
+    const cut = (name: string, by: string[]) => ({ path: [variant('field', name)], index: none, source: none, partition: some(variant('cut', { by })) });
+    const bytesOf = async (hash: string): Promise<number> => (await entriesOf(hash)).reduce((sum, entry) => sum + Number(entry.bytes), 0);
+    const largestSegment = async (...hashes: string[]): Promise<number> =>
+      Math.max(...(await Promise.all(hashes.map(entriesOf))).flat().map((entry) => Number(entry.bytes)));
+
+    for (const by of [[], ['group']]) {
+      it(`cuts the piece again where that input's own pieces start${by.length === 0 ? '' : ', a \`by\` group whole'}, and leaves the rest as they were`, async () => {
+        // A table, and changes to it that all fall after its last key.
+        const table = await datasetWrite(storage, repo, rows(0, 20_000, (i) => digits(i) + digits(-i) + digits(i + 0.5)), RowsType);
+        const changes = await datasetWrite(storage, repo, rows(20_000, 50_000, digits), RowsType);
+        const largest = await largestSegment(table, changes);
+        const sizes: PieceSizes = { min: largest, target: 2 * largest, max: 3 * largest };
+        assert.ok(await bytesOf(changes) > 2 * sizes.max, 'the changes are several pieces\' worth');
+        assert.ok(await bytesOf(changes) < await bytesOf(table), 'and lighter than the table');
+
+        const inputs = [cut('table', by), cut('changes', by)];
+        const alone = await planPieces(storage, repo, inputs, [table, changes], sizes, { over: new Set([0]) });
+        const both = await planPieces(storage, repo, inputs, [table, changes], sizes);
+        assert.equal(await bytesOf(alone.pieces.at(-1)![1]!), await bytesOf(changes), 'cut over the table alone, its last piece holds every change');
+        assert.equal(both.primary, 0);
+        assert.deepEqual(both.pieces.slice(0, alone.pieces.length - 1), alone.pieces.slice(0, -1), 'the pieces it does not crowd are as they were');
+        assert.ok(both.pieces.length > alone.pieces.length + 1, `the last is cut again, into ${both.pieces.length - alone.pieces.length + 1}`);
+        for (const [p, piece] of both.pieces.entries()) {
+          for (const [i, hash] of piece.entries()) {
+            // The segment that reaches the most closes a piece, and a group's rest follows it
+            const held = await bytesOf(hash);
+            assert.ok(held <= sizes.max + 2 * largest, `piece ${p} holds ${held} bytes of input ${i}, at most about ${sizes.max}`);
+          }
+        }
+
+        // Every row is in one piece, a group's together, and in order.
+        for (const [i, hash] of [table, changes].entries()) {
+          assert.equal(await storeCollection(storage, repo, RowsType, both.pieces.map((piece) => ({ stored: piece[i]! }))), hash);
+        }
+        const decode = decodeBeast2For(RowsType);
+        let last = -1n;
+        for (const piece of both.pieces) {
+          const keys = (await Promise.all(piece.map(async (hash) => [...decode(await readDatasetWhole(storage, repo, hash)).keys()]))).flat();
+          const groups = keys.map((key) => key.group);
+          const lowest = groups.reduce((a, b) => (a < b ? a : b));
+          assert.ok(by.length === 0 ? lowest >= last : lowest > last, `a piece starts at group ${lowest}, after group ${last}`);
+          last = groups.reduce((a, b) => (a > b ? a : b));
+        }
+      });
+    }
+
+    it('cuts nothing again where no piece holds the most of either', async () => {
+      const table = await datasetWrite(storage, repo, rows(0, 12_000, (i) => digits(i) + digits(-i)), RowsType);
+      const spread = await datasetWrite(storage, repo, rows(0, 12_000, digits), RowsType);
+      const largest = await largestSegment(table, spread);
+      const sizes: PieceSizes = { min: largest, target: 2 * largest, max: 4 * largest };
+      const inputs = [cut('table', []), cut('spread', [])];
+      const both = await planPieces(storage, repo, inputs, [table, spread], sizes);
+      assert.ok(both.pieces.length > 2);
+      assert.deepEqual(both.pieces, (await planPieces(storage, repo, inputs, [table, spread], sizes, { over: new Set([0]) })).pieces);
+    });
+  });
+
+  it('cuts nothing for an input the pieces are not cut over, however heavy', async () => {
+    const small = await datasetWrite(storage, repo, table(0, 200), TableType);
+    const big = await datasetWrite(storage, repo, table(0, 8000), TableType);
+    const inputs = ['changes', 'rows'].map((name) => ({ path: [variant('field', name)], index: none, source: none, partition: some(variant('cut', { by: [] })) }));
+    const plan = await planPieces(storage, repo, inputs, [small, big], EVERY_SEGMENT, { over: new Set([0]) });
+    assert.deepEqual(plan.pieces, [[small, big]], 'one piece: the inputs themselves');
+    assert.equal(plan.primary, 0);
+    assert.deepEqual([...plan.opened.keys()], [0, 1], 'and both are opened, for what they weigh');
+    await assert.rejects(planPieces(storage, repo, inputs, [small, big], EVERY_SEGMENT, { over: new Set() }), /no partitioned input is one the pieces are cut over/);
   });
 
   it('splits co-partitioned inputs by their `by` fields', async () => {

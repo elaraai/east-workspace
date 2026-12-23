@@ -1,0 +1,394 @@
+{
+  "manifestVersion": 3,
+  "name": "East Design System",
+  "namespace": "EastDesignSystem_ab8cb3",
+  "files": [
+    "assets/notes/MIGRATION-REPORT.md",
+    "assets/notes/SKILL.from-standalone.md",
+    "components/AppBarDensities/README.md",
+    "components/Banner/README.md",
+    "components/BatchBar/README.md",
+    "components/BoardColumn/README.md",
+    "components/Button/README.md",
+    "components/CellTypes/README.md",
+    "components/Checkbox/README.md",
+    "components/CommitBar/README.md",
+    "components/CompactListRow/README.md",
+    "components/DeltaPillStatus/README.md",
+    "components/Edge/README.md",
+    "components/EdgeRoutingWeight/README.md",
+    "components/EmptyState/README.md",
+    "components/EyebrowLabel/README.md",
+    "components/FooterBandPagination/README.md",
+    "components/FrameRoles/README.md",
+    "components/GraphNode/README.md",
+    "components/GraphNodePortsLabel/README.md",
+    "components/GraphNodeZone/README.md",
+    "components/HeaderCell/README.md",
+    "components/HeatCell/README.md",
+    "components/HistoryBar/README.md",
+    "components/HorizonBrush/README.md",
+    "components/InputSearch/README.md",
+    "components/ItemCard/README.md",
+    "components/KbdAvatar/README.md",
+    "components/MainLayouts/README.md",
+    "components/Map/README.md",
+    "components/MapLegendOverlayCard/README.md",
+    "components/Menu/README.md",
+    "components/MobileShell/README.md",
+    "components/Numeric/README.md",
+    "components/PickPanel/README.md",
+    "components/PopoverHoverCard/README.md",
+    "components/Progress/README.md",
+    "components/Row/README.md",
+    "components/RowLevelStates/README.md",
+    "components/RunBar/README.md",
+    "components/SegmentGroup/README.md",
+    "components/SheetCell/README.md",
+    "components/ShellAnatomy/README.md",
+    "components/Skeleton/README.md",
+    "components/SliceAffordances/README.md",
+    "components/SliceEdit/README.md",
+    "components/SliceSummaryLegend/README.md",
+    "components/SummaryRows/README.md",
+    "components/TagChipChipRail/README.md",
+    "components/TimeAxisHeader/README.md",
+    "components/Toolbar/README.md",
+    "components/Tooltip/README.md",
+    "components/TreeRow/README.md",
+    "components/bundle.css",
+    "components/bundle.js",
+    "guidelines/cards/app-appbar-densities.html",
+    "guidelines/cards/app-commit-bar.html",
+    "guidelines/cards/app-frame-roles.html",
+    "guidelines/cards/app-main-layouts.html",
+    "guidelines/cards/app-mobile.html",
+    "guidelines/cards/app-shell.html",
+    "guidelines/cards/colors-brand.html",
+    "guidelines/cards/colors-dark.html",
+    "guidelines/cards/colors-valence.html",
+    "guidelines/cards/convention-structure.html",
+    "guidelines/cards/foundations-spacing.html",
+    "guidelines/cards/parts-banner.html",
+    "guidelines/cards/parts-board-column.html",
+    "guidelines/cards/parts-button.html",
+    "guidelines/cards/parts-cell-types.html",
+    "guidelines/cards/parts-checkbox.html",
+    "guidelines/cards/parts-collection-toolbar.html",
+    "guidelines/cards/parts-compact-list-row.html",
+    "guidelines/cards/parts-deltapill-status.html",
+    "guidelines/cards/parts-edge-routing.html",
+    "guidelines/cards/parts-edge.html",
+    "guidelines/cards/parts-empty-state.html",
+    "guidelines/cards/parts-eyebrow-label.html",
+    "guidelines/cards/parts-graph-node-ports.html",
+    "guidelines/cards/parts-graph-node-zone.html",
+    "guidelines/cards/parts-graph-node.html",
+    "guidelines/cards/parts-header-cell.html",
+    "guidelines/cards/parts-heat-cell.html",
+    "guidelines/cards/parts-history-bar.html",
+    "guidelines/cards/parts-horizon-brush.html",
+    "guidelines/cards/parts-input-search.html",
+    "guidelines/cards/parts-item-card.html",
+    "guidelines/cards/parts-kbd-avatar.html",
+    "guidelines/cards/parts-map-overlay.html",
+    "guidelines/cards/parts-map.html",
+    "guidelines/cards/parts-menu.html",
+    "guidelines/cards/parts-numeric.html",
+    "guidelines/cards/parts-pagination.html",
+    "guidelines/cards/parts-pick-panel.html",
+    "guidelines/cards/parts-popover.html",
+    "guidelines/cards/parts-progress.html",
+    "guidelines/cards/parts-row-states.html",
+    "guidelines/cards/parts-row.html",
+    "guidelines/cards/parts-run-bar.html",
+    "guidelines/cards/parts-segment-group.html",
+    "guidelines/cards/parts-sheet-cell.html",
+    "guidelines/cards/parts-skeleton.html",
+    "guidelines/cards/parts-slice-affordances.html",
+    "guidelines/cards/parts-slice-edit.html",
+    "guidelines/cards/parts-slice-summary-legend.html",
+    "guidelines/cards/parts-summary-rows.html",
+    "guidelines/cards/parts-tag-chip.html",
+    "guidelines/cards/parts-time-axis-header.html",
+    "guidelines/cards/parts-toolbar.html",
+    "guidelines/cards/parts-tooltip.html",
+    "guidelines/cards/parts-tree-row.html",
+    "guidelines/cards/slice-parts.css",
+    "guidelines/cards/type-families.html",
+    "guidelines/cards/type-numerals.html",
+    "guidelines/guidelines/app-layout.md",
+    "guidelines/guidelines/base-components.md",
+    "guidelines/guidelines/charts.md",
+    "guidelines/guidelines/component-review.md",
+    "guidelines/guidelines/component-rules.md",
+    "guidelines/index.md",
+    "tokens.css",
+    "tokens/colors.css",
+    "tokens/layout.css",
+    "tokens/typography.css",
+    "vendor/fontawesome-free-6.5.2/LICENSE.txt",
+    "vendor/fontawesome-free-6.5.2/css/fontawesome.min.css",
+    "vendor/fontawesome-free-6.5.2/css/solid.min.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "AppBarDensities",
+      "group": "App layout",
+      "summary": "comfortable ≈90 · compact ≈68 · condensed 44 — the logo region matches each height."
+    },
+    {
+      "name": "Banner",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Stale, partial, guardrail, error, info — in flow, next to what each describes; never a toast."
+    },
+    {
+      "name": "BatchBar",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "The batch bar takes the Table's rail band in place while rows are selected · the band itself is Parts · Toolbar & slice."
+    },
+    {
+      "name": "BoardColumn",
+      "group": "Parts · Items, time & grids",
+      "summary": "Header with label, count and WIP limit · card stack · drop slot at the landing index · empty column · add slot rest, hover, focus, drop."
+    },
+    {
+      "name": "Button",
+      "group": "Parts · Actions & data voice",
+      "summary": "Four roles · md 32 / sm 26 / 28 in a toolbar's row · rest, hover, focus, disabled, loading · icon 32×32 and ghost in-row · Override · Modify · Apply."
+    },
+    {
+      "name": "CellTypes",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "Numeric, identifier, text, Status, delta, chip, avatar + name, link and the empty value — alignment, ink and overflow of each."
+    },
+    {
+      "name": "Checkbox",
+      "group": "Parts · Actions & data voice",
+      "summary": "14 × 14 · unchecked, hover, checked, indeterminate, focus, disabled · with a label · the leading column of a collection."
+    },
+    {
+      "name": "CommitBar",
+      "group": "App layout",
+      "summary": "Sticky bottom · only when dirty · Override / Modify / Apply · no shadow."
+    },
+    {
+      "name": "CompactListRow",
+      "group": "Parts · Items, time & grids",
+      "summary": "The item's list layout on the Row part · rest, hover, selected, focus, dirty, dragging, drop slot, drop target · multi-select column · compact 32 and condensed…"
+    },
+    {
+      "name": "DeltaPillStatus",
+      "group": "Parts · Actions & data voice",
+      "summary": "DeltaPill up / down / flat on a 6% wash · Status dot + word for every valence · the live pulse."
+    },
+    {
+      "name": "Edge",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Observed links solid, planned links dashed · hover, selected, focus · label and metric mid-path."
+    },
+    {
+      "name": "EdgeRoutingWeight",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Orthogonal and corner routing · weighted by measured volume, with the evidence badge."
+    },
+    {
+      "name": "EmptyState",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Mono glyph, 15px title, a checklist of what to do next — in a Main frame, the rail and a table."
+    },
+    {
+      "name": "EyebrowLabel",
+      "group": "Parts · Actions & data voice",
+      "summary": "Mono uppercase label · frame and section eyebrows · meta line · key/value, inline and stacked."
+    },
+    {
+      "name": "FooterBandPagination",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "The footer band · Showing N–M of T · per-page stepper · page buttons outline and subtle at sm, md and lg · first, middle and last page."
+    },
+    {
+      "name": "FrameRoles",
+      "group": "App layout",
+      "summary": "One Frame shape · four roles — Surface, Inset, Stat, Stamp — drawn at 1:1."
+    },
+    {
+      "name": "GraphNode",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Flowchart state and Schematic item — default, hover, selected, focus, dirty, planned, stale, disabled, halo, pulse."
+    },
+    {
+      "name": "GraphNodePortsLabel",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Ports — open, connected, connect target, disabled · labels inside a state and outside an item."
+    },
+    {
+      "name": "GraphNodeZone",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Zone — outline and tone patterns, label on the boundary, selected and planned."
+    },
+    {
+      "name": "HeaderCell",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "Sticky mono header · sort none / asc / desc · hover, focus · numeric right-aligned · resize handle · pinned column edge."
+    },
+    {
+      "name": "HeatCell",
+      "summary": "The --heat-1…5 ramp · no data, zero, out of range, above domain · hover, selected, focus · legend · Matrix and Calendar cells."
+    },
+    {
+      "name": "HistoryBar",
+      "group": "Parts · Toolbar & slice",
+      "summary": "The editing session's history bar · Undo, Redo, Discard, Apply and Retry in every state · the issues count · each session state, its message in a Banner band u…"
+    },
+    {
+      "name": "HorizonBrush",
+      "group": "Parts · Toolbar & slice",
+      "summary": "The brush strip · rail density 28 with its axis · the Plan's horizon band 38 over its 48 time axis · bars, the window band, handles, the now line · every gestu…"
+    },
+    {
+      "name": "InputSearch",
+      "group": "Parts · Actions & data voice",
+      "summary": "240 × 32 · rest with the ⌘ / hint, hover, focus, filled, disabled · a search outside the slice toolbar, whose own search is the rail's pill."
+    },
+    {
+      "name": "ItemCard",
+      "group": "Parts · Items, time & grids",
+      "summary": "Title, meta line, chips, metric, Status and Avatar · default, hover, selected, focus, dirty, overflow, dragging, drop target, sparse · grid and list layouts."
+    },
+    {
+      "name": "KbdAvatar",
+      "group": "Parts · Actions & data voice",
+      "summary": "Kbd key caps and combos · the East shortcut set · Kbd in a Tooltip · Avatar 20 / 24 / 32, initials, group overflow."
+    },
+    {
+      "name": "MainLayouts",
+      "group": "App layout",
+      "summary": "Single · Split · Grid — one per surface, rows sum to 12 columns (schematic)."
+    },
+    {
+      "name": "Map",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Marker by tone and state · cluster with count · hex area · line styles — drawn on the land colour."
+    },
+    {
+      "name": "MapLegendOverlayCard",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "A map in its Frame — basemap tokens, marks in place, the overlay card on the selection, the legend under the map."
+    },
+    {
+      "name": "Menu",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Row actions from the kebab — groups, accelerators, a disabled reason, destructive items last after a rule."
+    },
+    {
+      "name": "MobileShell",
+      "group": "App layout",
+      "summary": "One definition, four breakpoints — drawn at 1:1 on a 430px phone."
+    },
+    {
+      "name": "Numeric",
+      "group": "Parts · Actions & data voice",
+      "summary": "Every numeral mono tabular · unit suffix · large Stat 26 / 600 · true minus · muted no data."
+    },
+    {
+      "name": "PickPanel",
+      "group": "Parts · Toolbar & slice",
+      "summary": "The Plan's Series button in every state · the Series panel (Pick.Panel) in the flush lg popover as the Plan opens it · rows on and off, hover, focus · search,…"
+    },
+    {
+      "name": "PopoverHoverCard",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Menu chrome + 12px arrow · the trust chip's full stamp as the canonical Popover · a site HoverCard from a table link."
+    },
+    {
+      "name": "Progress",
+      "summary": "6px bar on --paper-3, always with a mono percent — queued, running, complete, failed, outline, indeterminate, in a row."
+    },
+    {
+      "name": "Row",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "Rest, hover, selected, focus, dirty, stale, disabled · leading checkbox column · comfortable 36, compact 32, condensed 28 and the part sizes each holds."
+    },
+    {
+      "name": "RowLevelStates",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "Empty inside the frame · loading skeleton rows · error Banner band above the table — the eyebrow, toolbar and header stay real."
+    },
+    {
+      "name": "RunBar",
+      "group": "Parts · Items, time & grids",
+      "summary": "Planned vs actual · running, on plan, overrun · hover, selected, focus, dirty · breach band · milestone and decision marks · finish-to-start links."
+    },
+    {
+      "name": "SegmentGroup",
+      "group": "Parts · Actions & data voice",
+      "summary": "2–4 options · md 32 in a toolbar, sm 24 in a 36px band · rest, hover, active, focus, disabled."
+    },
+    {
+      "name": "SheetCell",
+      "group": "Parts · Items, time & grids",
+      "summary": "Typed values and their alignment · rest, hover, selected, editing, dirty, invalid, linked, proposed · cell and range selection · fill handle and fill preview."
+    },
+    {
+      "name": "ShellAnatomy",
+      "group": "App layout",
+      "summary": "Five regions — logo + app bar · sidebar · main · rail · commit bar (schematic)."
+    },
+    {
+      "name": "Skeleton",
+      "summary": "Static --paper-3 shapes in the final layout · labels and headers stay real · the loading Status carries the pulse."
+    },
+    {
+      "name": "SliceAffordances",
+      "group": "Parts · Toolbar & slice",
+      "summary": "The rail chip: tones × rest, hover, open, focus · its targets · every affordance at rest and narrowing · folded, terminal chip, icon floor with its count · key…"
+    },
+    {
+      "name": "SliceEdit",
+      "group": "Parts · Toolbar & slice",
+      "summary": "SliceEditPopover: head, body, flush body, foot, md 320 / lg 360, arrow, closing · the sectioned editor · Add filter and the predicate builder · value hints, he…"
+    },
+    {
+      "name": "SliceSummaryLegend",
+      "group": "Parts · Toolbar & slice",
+      "summary": "Slice.Summary · the Plan's summary forms · host footers in one voice · Slice.Legend in filter and visibility modes, its states and the off treatment · the Othe…"
+    },
+    {
+      "name": "SummaryRows",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "groupHead with Count and aggregates · expanded, collapsed, hover, focus · footer, the total row · group selection."
+    },
+    {
+      "name": "TagChipChipRail",
+      "group": "Parts · Actions & data voice",
+      "summary": "Chip states · comfortable 22, compact 15, large 34 · one-family rail · labeled mode · trust chip · Tag."
+    },
+    {
+      "name": "TimeAxisHeader",
+      "group": "Parts · Items, time & grids",
+      "summary": "Context tier over tick tier · hour, day, week and month resolution · non-working shading through the lanes · now line and current-period flag."
+    },
+    {
+      "name": "Toolbar",
+      "group": "Parts · Toolbar & slice",
+      "summary": "One 44 band on every host · the fold ladder rung by rung: rail 0–7, Plan 10–13, Sheet 10–15 · one-affordance floors · held and open · loading · the Plan's narr…"
+    },
+    {
+      "name": "Tooltip",
+      "group": "Parts · Graphs, maps, feedback & overlays",
+      "summary": "Text only — definition, formula, n, and the name of an icon-only control · the 14px ⓘ ring in rest, hover and focus."
+    },
+    {
+      "name": "TreeRow",
+      "group": "Parts · Tables, lists & trees",
+      "summary": "Indent guides · disclosure chevron · branch vs leaf · Count · selection with the parent state · typed leaf values: string, number, boolean, date, null."
+    }
+  ],
+  "assetGroups": [
+    {
+      "name": "notes"
+    }
+  ]
+}

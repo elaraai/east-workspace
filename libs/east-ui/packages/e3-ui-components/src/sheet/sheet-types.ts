@@ -163,7 +163,11 @@ export type SheetNotice =
     | { id: "proposalTaken"; label: string | undefined; more: boolean }
     | { id: "proposalRejected"; to: string | undefined; from: string | undefined }
     | { id: "fillDismissed"; column: string }
-    | { id: "deleted"; n: number; what: "rows" | "lines" | "groups"; noun: string | undefined; nouns: string | undefined; again: boolean }
+    /** Rows, lines or groups deleted; `left`, the reason of each of the range's a lock left as it was — `n` none where every one was. */
+    | {
+        id: "deleted"; n: number; what: "rows" | "lines" | "groups"; noun: string | undefined; nouns: string | undefined; again: boolean;
+        left: readonly string[];
+    }
     /**
      * A paste: `controls` the cells holding a control it passed by, which take no paste — action cells (T7), button cells
      * (east-workspace#1915) — how many of each, in the order it met them; `wrote` false when no cell took it, and
@@ -489,6 +493,11 @@ export type SheetEffect =
     | { t: "open"; r: number; c: number }
     /** Insert proposed rows after the anchor, in order; `rest` re-anchors on the last one inserted. */
     | { t: "insert.rows"; anchorR: number; rows: readonly PendingRow[]; rest: readonly PendingRow[] }
+    /**
+     * An edit tried on a cell its lock keeps from one (east-workspace#2079) — typing, ⏎, F2 or a double press: the
+     * component says why in the footer and at the cell. Nothing is opened, and nothing written.
+     */
+    | { t: "refuse"; r: number; c: number }
     /** Clear a block of cells (stamped columns skipped by the component). */
     | { t: "clear"; r0: number; r1: number; c0: number; c1: number }
     /** Delete whole rows. */
@@ -577,6 +586,12 @@ export interface SheetMachineCtx {
     pageRows?: (() => number) | undefined;
     /** Whether the cell may be edited (column editable, not stamped, sheet not read-only, row not owned where that matters). */
     editableAt: (r: number, c: number) => boolean;
+    /**
+     * Whether nothing but a lock keeps the cell from an edit (east-workspace#2079) — its row's, its group's, or its own:
+     * an edit tried on it is refused, with the reason said there (`refuse`). `false` on a read-only sheet and in a
+     * column that takes no edit on any row, where no lock is why; absent ⇒ no cell is.
+     */
+    lockedAt?: ((r: number, c: number) => boolean) | undefined;
     /** The kind of the cell at a row and column — a band's cell under the column, else the column's. */
     kindAt: (r: number, c: number) => SheetKind;
     /**

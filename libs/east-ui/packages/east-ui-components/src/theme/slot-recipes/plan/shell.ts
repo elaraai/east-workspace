@@ -23,6 +23,7 @@
 import { timeRulerBase, timeHeaderText } from "../time/axis.js";
 import { schedulePaneBase } from "../schedule-pane.js";
 import type { SystemStyleObject } from "@chakra-ui/react";
+import { centredCapitals } from "../../face-capitals.js";
 import { centredLine } from "../../one-line-box.js";
 import { planElementFocus, planRowFocus } from "./focus.js";
 
@@ -45,7 +46,8 @@ export const shellSlots = [
     "brushCaption", "brushMeta", "brushPending", "horizonLens", "ruler", "rulerTrack", "rulerRow", "rulerTick", "rulerLabel", "focusBar",
     "focusBack", "focusCaption", "diagnostic", "rowDiagnostic", "partError", "diagnostics",
     "diagnosticChip", "chipIcon", "runBand", "runRow", "runGutter", "runPlot", "windowRetry",
-    "cursorLine", "cursorChip", "elementOverlay", "libraryPane", "libraryPending",
+    "cursorLine", "cursorChip", "elementOverlay", "elementOverlayBody", "foldLevels", "libraryPane", "libraryPending",
+    "barLegend", "barLegendTitle", "barLegendItems", "barLegendItem", "barLegendSwatch",
 ] as const;
 
 /** Their base styles. */
@@ -391,6 +393,12 @@ export const shellBase = {
         maxWidth: "360px",
         fontSize: "13px",
     },
+    // The popover's body inside it: the overlay's own padding is the one
+    // padding, so the popover's body adds none.
+    elementOverlayBody: { padding: 0 },
+    // The toolbar's level stepper: Fold a level, the levels' menu and Open a
+    // level, in one line, a step of the scale apart.
+    foldLevels: { display: "flex", flexDirection: "row", alignItems: "center", gap: "1" },
     // A library tab's body over a source of the rail (#1344): it fills the
     // tab, and takes no gesture while its source resolves — the shared
     // Library pane's part, as the Calendar's and the Sheet's tabs take it.
@@ -402,5 +410,71 @@ export const shellBase = {
         flexDirection: "column",
         gap: "8px",
         padding: "12px",
+    },
+    // ── Docked bottom legend strip for Plan.barCells (#1983) ──
+    // Shares the builder footer rail's 28px height (27px room under the 1px top
+    // border) and `centredCapitals` vertical metrics so the uppercase caption,
+    // 9px swatches, and stage labels sit on the exact same horizontal centreline.
+    barLegend: {
+        flex: "none",
+        position: "relative",
+        zIndex: 7,
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        columnGap: "14px",
+        rowGap: "6px",
+        minHeight: "28px",
+        paddingInline: "12px",
+        paddingBlock: "7px",
+        boxSizing: "border-box",
+        background: "bg.panel",
+        borderTopWidth: "1px",
+        borderTopStyle: "solid",
+        borderTopColor: "border.subtle",
+    },
+    barLegendTitle: {
+        ...centredCapitals("mono", "label.sm", 27),
+        fontWeight: "semibold",
+        letterSpacing: "caps",
+        textTransform: "uppercase",
+        color: "fg.subtle",
+        whiteSpace: "nowrap",
+    },
+    barLegendItems: {
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        columnGap: "14px",
+        rowGap: "6px",
+        minWidth: 0,
+    },
+    barLegendItem: {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        paddingInline: "4px",
+        marginInline: "-4px",
+        border: "none",
+        borderRadius: "2px",
+        background: "transparent",
+        ...centredCapitals("mono", "label.md", 27),
+        fontWeight: "medium",
+        color: "fg.muted",
+        whiteSpace: "nowrap",
+        cursor: "default",
+        transition: "opacity {durations.fast} {easings.out}, color {durations.fast} {easings.out}",
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        "&:hover, &:focus-visible": { color: "fg" },
+        "&[data-active]": { color: "fg", fontWeight: "semibold" },
+        "&[data-dim]": { opacity: 0.4 },
+        ...planElementFocus,
+    },
+    barLegendSwatch: {
+        width: "9px",
+        height: "9px",
+        borderRadius: "2px",
+        flex: "none",
+        background: "var(--bar-swatch-bg)",
     },
 } satisfies Record<(typeof shellSlots)[number], SystemStyleObject>;

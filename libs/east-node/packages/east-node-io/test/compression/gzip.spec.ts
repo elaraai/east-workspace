@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { East, variant } from "@elaraai/east";
+import { East, none, some } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { Compression } from "@elaraai/east-node-io";
 import * as ex from "./gzip.examples.js";
@@ -16,7 +16,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value(originalText).encodeUtf8());
 
         const options = $.let({
-            level: variant('some', 6n),
+            level: some(6n),
         });
 
         // Compress
@@ -34,7 +34,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value("Assert data").encodeUtf8());
 
         const options = $.let({
-            level: variant('none', null),
+            level: none,
         });
 
         const compressed = $.let(Compression.Gzip.compress(data, options));
@@ -48,7 +48,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value("Assert data with maximum compression").encodeUtf8());
 
         const options = $.let({
-            level: variant('some', 9n),
+            level: some(9n),
         });
 
         const compressed = $.let(Compression.Gzip.compress(data, options));
@@ -62,7 +62,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value("No compression test").encodeUtf8());
 
         const options = $.let({
-            level: variant('some', 0n),
+            level: some(0n),
         });
 
         const compressed = $.let(Compression.Gzip.compress(data, options));
@@ -76,7 +76,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value("").encodeUtf8());
 
         const options = $.let({
-            level: variant('some', 6n),
+            level: some(6n),
         });
 
         const compressed = $.let(Compression.Gzip.compress(data, options));
@@ -91,7 +91,7 @@ await describeEast("Gzip Platform Functions", (test) => {
         const data = $.let(East.value(largeText).encodeUtf8());
 
         const options = $.let({
-            level: variant('some', 6n),
+            level: some(6n),
         });
 
         const compressed = $.let(Compression.Gzip.compress(data, options));

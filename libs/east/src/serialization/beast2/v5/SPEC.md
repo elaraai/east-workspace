@@ -25,9 +25,10 @@ process writes them. Each rule is specified in its own section.
 - **A manifest** names every object by its SHA-256 and records the collection
   type with canonical recursive ids (*Segment manifests*).
 - **Sorted runs** close at fixed caps and merge in input order, a fold whose
-  values do not grow folds a key's values as they are added, and a **re-cut**
-  writes the canonical writer's segments (*Sorted runs and merges*, *Folding
-  as added*, *Re-cutting*).
+  values do not grow folds a key's values as they are added, a **re-cut**
+  writes the canonical writer's segments, and a **patch** writes them for a
+  stored collection with operations applied by key (*Sorted runs and merges*,
+  *Folding as added*, *Re-cutting*, *Patching*).
 
 Readers accept every form ever released: v4 containers, index-less blobs,
 segments cut by the earlier rules (*Earlier rules*), aliasing scoped per root
@@ -44,9 +45,11 @@ travels as the IR of a `(K, V, V) -> V` function. `make test-export` in
 libs/east writes the corpus beside the compliance IR, in `beast2_corpus/`,
 where east-c's `test_beast2_corpus` and east-py's
 `tests/conformance/test_beast2_corpus.py` write every case again and must match
-its bytes. TypeScript alone re-cuts every value from pieces, as the one runtime
-with a Recut. A change to a rule changes bytes there, so it fails in every
-runtime it has not reached.
+its bytes. TypeScript and east-c each re-cut every value from pieces
+(`test/beast2_corpus.spec.ts`; east-c's `test_beast2_recut`, which also patches
+every Set and Dict of the corpus and holds each result to the writer); east-py
+reaches both through east-c. A change to a rule changes bytes there, so it
+fails in every runtime it has not reached.
 
 ### Order
 
@@ -687,7 +690,8 @@ value type writes the same bytes as before.
 
 A collection that arrives in **pieces** — the outputs of parts of one
 computation, the segments of a record around an edit — is written whole by a
-**re-cut** (TypeScript `v5/recut.ts`). A piece is a run of consecutive
+**re-cut** (TypeScript `v5/recut.ts`; east-c `v5/recut.c`, which east-py
+reaches through east-c). A piece is a run of consecutive
 segments a canonical writer wrote, or elements in canonical order. The
 re-cut's segments are exactly the canonical writer's for the whole value.
 
@@ -704,15 +708,97 @@ re-cut's segments are exactly the canonical writer's for the whole value.
   segment's first element, which is read.
 - **Elements** are encoded with aliasing scoped to each, and cut by the rule.
 - **Moving an element by byte copy.** A segment the re-cut looks inside is
-  walked element by element, each decoded against an empty definition table,
-  so an element that refers outside itself is refused rather than copied (see
-  *Aliasing scope in a self-contained collection*).
+  walked element by element, and none is decoded: each is stepped over by its
+  type, against an empty definition table, and held to the one encoding a
+  canonical writer writes for it (TypeScript `v5/canonical.ts`; east-c
+  `v5/canonical.c`). So an element that refers outside itself is refused
+  rather than copied (see *Aliasing scope in a self-contained collection*),
+  and so is one that a decoder reads and a writer would write otherwise — a
+  varint that is not minimal, a NaN other than `0x7FF8000000000000`, a nested
+  container's elements in more than one run, a String that is not well-formed
+  UTF-8, a DateTime no `Date` holds. Copied, either would make a segment that
+  is no canonical writer's. Only a nested Set's elements and a nested Dict's
+  keys are decoded, to be held to their order. An element of a type that holds
+  a function is decoded to be stepped over — a function's captures are typed
+  only by its decoded IR — and is held to what the decoder reads. east-c's
+  walk goes as deep into a value as its decoder does, 8192 values one inside
+  another, and refuses a value nested deeper; TypeScript's goes as deep as its
+  engine's stack.
 - A piece's segments must be a current writer's: cut by the current rules,
   with aliasing scoped per element, and framed with the codec the re-cut
   writes. A collection stored any other way — cut by an earlier rule, or not
   by a canonical writer at all — goes in as its elements: checking its
   segments would cost what re-encoding them does, and a canonical segment
   re-encodes to the same bytes.
+- A segment's reference may say more than its count and its fence, and a
+  re-cut then reads less: with the segment's logical size, a seam after it is
+  decided without reading it; and with the fence of the segment that followed
+  it where it was written, a seam where the same key follows it again is
+  decided by that alone, since the rule started a segment at that key after
+  it once already.
+
+## Patching
+
+A stored Set or Dict is changed by a **patch** (TypeScript `v5/patch.ts`;
+east-c `v5/segment_patch.c`, which east-py reaches through east-c): the
+collection as its segments, in order, and operations by key, in key order, go
+in, and the result comes out whole. Its segments are exactly the canonical
+writer's for the value `ApplyPatch` gives for the stored value and the
+operations, and a patch reaches them without holding the value.
+
+- **Operations.** One per key, the keys strictly ascending in East order
+  (*Order*): for a `Dict<K, V>`, a `delete` naming the value held, an `insert`
+  of a value, or an `update` holding a patch of the value held; for a
+  `Set<K>`, a `delete` or an `insert`. They are what the `patch` case of the
+  collection's patch type holds by key. Keys that do not ascend, a key twice,
+  and an operation that is none of the collection's are refused.
+- **Where an operation lands.** In the segment whose fence is the greatest at
+  or below its key, and in the first segment for a key below every fence. The
+  fences are a manifest's entries', so placing every operation reads no
+  segment. A collection of no segment holds no key.
+- **A segment no operation lands in** is carried into the result by its
+  reference and never read, except beside a changed one where the cut rule
+  must look inside it (*Re-cutting*, a seam).
+- **A segment an operation lands in** is read once, and checked whole before
+  any operation is applied to it: it is of the collection's type and holds the
+  count its reference says, each of its elements is the bytes a canonical
+  writer writes for it (*Re-cutting*, moving an element by byte copy), its
+  first key's bytes are its fence, its keys ascend strictly, and its last key
+  is below the next segment's fence. One that fails is not the segment its
+  reference describes, and the patch is refused: an operation's answer is never
+  read off such a segment. The check decodes the segment's keys and none of
+  its values. It is then walked with its operations in key order. An element
+  no operation names passes on as the bytes it is stored in; the value of one
+  an operation names is decoded then, for the operation, and no other value
+  is. An operation is applied by `ApplyPatch` to the
+  collection of its key alone — an operation at a key reads and writes nothing
+  of any other — so a conflict it raises is the one, in the same words, that
+  `ApplyPatch` raises for the whole collection.
+- **The result** is a re-cut (*Re-cutting*) of what the walk gives: the
+  elements passed on and the elements operations left are cut by the rule, and
+  the segments between are carried, each with the fence of the segment that
+  followed it. A landed segment whose elements are unchanged is written as the
+  bytes it was read from.
+- **A fold** stands in for a Dict's operations: each key's entry is then a
+  change, of any type `A`, and a function `(K, Option<V>, A) -> Option<V>`
+  gives the value the key holds after it, from the value it held, `none`
+  leaving it absent. An error the fold raises refuses the patch as a conflict
+  does. A Set has no value to give a fold, and takes none.
+- **How it ends.** Operations are applied in key order, so a patch ends at the
+  first refusal in that order: a conflict, or a segment that is not the one
+  its reference describes. What a patch that did not complete wrote is part of
+  a whole, which is no collection.
+- **Hashes.** A patch holds no segment to a hash. A store that names segments
+  by their hashes checks each one it reads before a patch parses it, as a
+  runner's `patch` unit does (`runner_protocol.ts`); the unit also writes no
+  segment its base's manifest already names, so what it leaves is the result's
+  manifest and the segments the patch made.
+
+`v5/patch.spec.ts` holds TypeScript's patch to the writer over `ApplyPatch`,
+and to the segments it may read; east-c's `test_beast2_recut` holds east-c's
+over every Set and Dict of the conformance corpus; and the runner corpus
+(`libs/east/test/runner_corpus.spec.ts`) holds every runner's `patch` unit to
+the same bytes, outcomes and words.
 
 ## Writer memory / reader memory
 
@@ -726,7 +812,11 @@ re-cut's segments are exactly the canonical writer's for the whole value.
   element that reaches the cap — and each of its elements' decoded keys. A
   merge holds one decoded segment per input and one open output segment. A
   re-cut holds one open output segment and the segments it has read: at most
-  the one it holds at a seam and the one arriving.
+  the one it holds at a seam and the one arriving, each as its bytes. A patch
+  holds the segment its operations are landing in — its bytes, and its keys
+  decoded — and the value an operation is being applied to, beside what its
+  re-cut holds, whatever the collection holds and however many operations
+  there are.
 - A sequential whole-value reader is O(value). The segment iterator is
   O(segment) decoded state (plus one pointer per container definition in
   non-self-contained streams). A paging reader is O(segment) per access,

@@ -55,6 +55,7 @@ function args(drawn: Partial<SchematicDrawn>, extra: Partial<SchematicIssueArgs>
         names: NAMES,
         nameOf: (id) => nameOfEntity(named, id),
         holds: (at) => (at.kind === "racks" ? at.key !== "A09" : at.kind === "network" ? undefined : false),
+        keyOf: (at) => at.key,
         layers: [],
         colours: COLOURS,
         ...extra,
@@ -141,6 +142,11 @@ describe("drawingIssues", () => {
         ]);
     });
 
+    test("an end no kind holds is named by its key as its row would draw it (east-workspace#2079)", () => {
+        const run = drawnLink(ref("fibre", "u1"), { ...defaultValue<typeof T.Link>(T.Link), from: ref("racks", "A01"), to: ref("racks", "A09") });
+        expect(drawingIssues(args({ links: [run] }, { keyOf: (at) => `the ${at.key}` })).map((issue) => issue.word)).toEqual([{ issue: "missing", kind: "Rack", key: "the A09" }]);
+    });
+
     test("a drawing that holds together has no issue", () => {
         const a01 = item(ref("racks", "A01"), 2, 2);
         const run = drawnLink(ref("fibre", "u1"), { ...defaultValue<typeof T.Link>(T.Link), from: ref("racks", "A01"), to: ref("racks", "A02") });
@@ -167,7 +173,7 @@ describe("sessionIssues", () => {
             session("fibre", variant("ready", null), "rejected", [issue("", "the fibre runs are frozen"), issue("u3", "u3 changed", "runLength")]),
             // A conflict past, its words no longer stand: an idle session says nothing.
             session("feeds", variant("ready", null), "idle", [issue("feed-a", "stale")]),
-        ], NAMES, (id) => labels.get(id));
+        ], NAMES, (id) => nameOfEntity(labels, id));
         expect(issues).toEqual([
             {
                 at: entityId(ref("racks", "A03")), blocking: true, where: { kind: "Rack", name: "A03" }, word: { issue: "ready", field: "Rack owner", message: "an owner is needed" },

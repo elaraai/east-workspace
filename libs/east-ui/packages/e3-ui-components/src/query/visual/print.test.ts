@@ -638,4 +638,17 @@ describe("printVisual's deck (#1879)", () => {
         const missing = visualOf(v.of("orders", v.deck({ item: v.group("customer"), values: [], status: "state" })));
         expect(printVisual(missing, SOURCE, { filters: [] })).toEqual({ kind: "missing", fields: ["state"] });
     });
+
+    it("sums an optional number field to none rather than 0 when every row in a group holds none (#1963)", () => {
+        const Daily = StructType({ day: DateTimeType, units: OptionType(FloatType) });
+        const dailySource = printSourceOf(sourceOver(ArrayType(Daily), some("day")))!;
+        const chart = visualOf(v.of("orders", v.line({ x: v.group("day", { bucket: "day" }), values: [v.sum("units")] })));
+        const rows = [
+            { day: at("2026-07-01T00:00:00"), units: some(12) },
+            { day: at("2026-07-02T00:00:00"), units: none },
+        ];
+        const asks = asksOf(printVisual(chart, dailySource, { filters: [] }));
+        const ans = answerOf(asks[0]!.program, rows, StructType({ orders: ArrayType(Daily) }));
+        expect(ans.rows.map((r) => r["v0"])).toEqual([some(12), none]);
+    });
 });

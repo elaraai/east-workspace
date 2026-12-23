@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/east-node-cli",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "Command-line interface for running East IR programs with Node.js",
   "bin": {
     "east-node": "./bin/east-node.mjs"
@@ -55,6 +55,7 @@
     "@elaraai/east-diagnostics": "workspace:*"
   },
   "devDependencies": {
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/node": "^22.18.1",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript-eslint/parser": "^8.74.0",

@@ -16,12 +16,23 @@ import { randomUUID } from 'node:crypto';
 import { EastError } from "@elaraai/east/internal";
 
 /**
+ * A stored connection: a driver's own object, whatever the driver, and how it
+ * is closed. {@link getConnection} says which driver's it is.
+ *
+ * @internal
+ */
+interface ConnectionEntry {
+    connection: unknown;
+    cleanup?: () => Promise<void>;
+}
+
+/**
  * Internal connection handle storage.
  * Maps handle UUIDs to connection objects and their cleanup functions.
  *
  * @internal
  */
-const connectionHandles = new Map<string, { connection: any; cleanup?: () => Promise<void> }>();
+const connectionHandles = new Map<string, ConnectionEntry>();
 
 /**
  * Creates an opaque handle for a connection object.
@@ -39,9 +50,9 @@ const connectionHandles = new Map<string, { connection: any; cleanup?: () => Pro
  * const handle = createHandle(pool, async () => await pool.end());
  * ```
  */
-export function createHandle(connection: any, cleanup?: () => Promise<void>): string {
+export function createHandle(connection: unknown, cleanup?: () => Promise<void>): string {
     const handle = randomUUID();
-    const entry: { connection: any; cleanup?: () => Promise<void> } = { connection };
+    const entry: ConnectionEntry = { connection };
     if (cleanup) {
         entry.cleanup = cleanup;
     }

@@ -8,6 +8,9 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "scripts/check-c-sources.mjs"
+      - "scripts/run-clang-tidy.mjs"
+      - "scripts/lib/c-sources.mjs"
       - ".github/workflows/test-east-c.yml"
       - ".github/actions/apt-install/**"
   # Every PR, whatever its base: a PR stacked on another PR's branch is
@@ -18,6 +21,9 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-py/packages/east-py-datascience/**"
+      - "scripts/check-c-sources.mjs"
+      - "scripts/run-clang-tidy.mjs"
+      - "scripts/lib/c-sources.mjs"
       - ".github/workflows/test-east-c.yml"
       - ".github/actions/apt-install/**"
   # The fuzz targets' exploration (fuzz-explore-east-c), and nothing else:
@@ -89,7 +95,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # Linux on both architectures east-c ships for: the corpora hold it to
+        # the same bytes on each.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -129,13 +137,16 @@ jobs:
         with:
           go-version: "1.22"
 
+      # A compiler warning in east-c's own sources fails the build, on GCC
+      # (both Linux legs) and Clang (macOS), as `make build` does; the option
+      # does nothing under MSVC, whose warnings are not held yet.
       - name: Build east-c
         working-directory: libs/east-c
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEAST_C_WERROR=ON
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEAST_C_WERROR=ON
           fi
           cmake --build build -j
 
@@ -243,11 +254,12 @@ jobs:
       - name: npm-launcher smoke
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-            Linux)   TARGET=linux-x64;    BIN=east-c     ;;
-            macOS)   TARGET=darwin-arm64; BIN=east-c     ;;
-            Windows) TARGET=win32-x64;    BIN=east-c.exe ;;
-            *) echo "::error::Unsupported RUNNER_OS $RUNNER_OS"; exit 1 ;;
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)   TARGET=linux-x64;    BIN=east-c     ;;
+            Linux-ARM64) TARGET=linux-arm64;  BIN=east-c     ;;
+            macOS-ARM64) TARGET=darwin-arm64; BIN=east-c     ;;
+            Windows-X64) TARGET=win32-x64;    BIN=east-c.exe ;;
+            *) echo "::error::Unsupported runner $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
           VERSION=$(node -p "require('./package.json').version")
           STAGE=stage-launcher-smoke
@@ -326,9 +338,9 @@ jobs:
         run: ctest --test-dir build-asan --output-on-failure
 
   # The libFuzzer targets over the decoders that read bytes from outside a
-  # program — beast2, JSON, East text, CSV, beast v1 (libs/east-c/fuzz/README.md)
+  # program — beast2, JSON, East text, CSV, beast v1 (libs/east-c/packages/east-c-fuzz)
   # — under ASan and UBSan. On a push or a pull request they replay their
-  # corpus and explore nothing: every file of fuzz/corpus/<target>/ is run
+  # corpus and explore nothing: every file of its corpus/<target>/ is run
   # once, so the job's answer depends on the change alone. A sanitizer report,
   # a crash, a leak or a hang fails it, naming the input.
   fuzz-replay-east-c:
@@ -365,11 +377,11 @@ jobs:
           status=0
           for target in beast2_auto beast2_ir text json csv beast2_typed beast_v1; do
             echo "::group::fuzz_$target"
-            if ! "./build-fuzz/fuzz/fuzz_$target" -runs=0 -timeout=25 -rss_limit_mb=2048 \
-                "fuzz/corpus/$target"; then
+            if ! "./build-fuzz/packages/east-c-fuzz/fuzz_$target" -runs=0 -timeout=25 -rss_limit_mb=2048 \
+                "packages/east-c-fuzz/corpus/$target"; then
               # The inputs that fail, each run alone
-              for input in "fuzz/corpus/$target"/*; do
-                "./build-fuzz/fuzz/fuzz_$target" -timeout=25 -rss_limit_mb=2048 "$input" \
+              for input in "packages/east-c-fuzz/corpus/$target"/*; do
+                "./build-fuzz/packages/east-c-fuzz/fuzz_$target" -timeout=25 -rss_limit_mb=2048 "$input" \
                   > /dev/null 2>&1 || echo "::error::fuzz_$target fails on libs/east-c/$input"
               done
               status=1
@@ -435,9 +447,9 @@ jobs:
             if [ "$target" = beast2_auto ]; then
               fork=(-fork=1 -ignore_ooms=1 -ignore_timeouts=0)
             fi
-            if ! "./build-fuzz/fuzz/fuzz_$target" "${fork[@]}" -max_total_time="$FUZZ_SECONDS" \
+            if ! "./build-fuzz/packages/east-c-fuzz/fuzz_$target" "${fork[@]}" -max_total_time="$FUZZ_SECONDS" \
                 -timeout=25 -rss_limit_mb=2048 -artifact_prefix="build-fuzz/run/$target/found/" \
-                "build-fuzz/run/$target/corpus" "fuzz/corpus/$target"; then
+                "build-fuzz/run/$target/corpus" "packages/east-c-fuzz/corpus/$target"; then
               echo "::error::fuzz_$target reported a failure"
               for found in "build-fuzz/run/$target/found"/*; do
                 [ -f "$found" ] && { echo "$found:"; od -A x -t x1z -v "$found" | head -40; }
@@ -455,6 +467,46 @@ jobs:
           path: |
             libs/east-c/build-fuzz/run/*/found/
             libs/east-c/build-fuzz/run/*/corpus/
+          if-no-files-found: ignore
+
+  # What a patch unit reads — data a customer's code produced — fuzzed under
+  # ASan for two minutes, from the seeds the harness writes and the inputs the
+  # nightly run (nightly-runners.yml) has found. It is that run's half hour that
+  # looks for new ones; this one holds a change to what is known.
+  fuzz-east-c:
+    name: Fuzz east-c (a patch unit)
+    if: github.event_name != 'schedule'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential clang libcurl4-openssl-dev
+      - name: The inputs found so far
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build-fuzz/corpus
+          key: fuzz-patch-corpus-${{ github.run_id }}
+          restore-keys: fuzz-patch-corpus-
+      - name: Fuzz
+        run: make -C libs/east-c fuzz FUZZ_SECONDS=120
+      # `build-fuzz/packages/east-c/fuzz_patch_replay <file>` replays one.
+      - name: Keep an input that failed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-patch-failures
+          path: |
+            libs/east-c/build-fuzz/crash-*
+            libs/east-c/build-fuzz/leak-*
+            libs/east-c/build-fuzz/oom-*
+            libs/east-c/build-fuzz/timeout-*
           if-no-files-found: ignore
 
   # east-c-datascience: east-py-datascience's platform functions on this
@@ -523,7 +575,7 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Cross-runner blob interchange (east-c -> east-py)
+      - name: Cross-runner interchange and parity (east-c <-> east-py)
         working-directory: libs/east-py
         env:
           UV_PYTHON: "3.12"
@@ -537,7 +589,13 @@ jobs:
           uv sync --all-extras --all-packages --no-build-isolation \
             --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
           cd packages/east-py-datascience
-          uv run --package elaraai-east-py-datascience pytest tests/test_cross_runner_interchange.py -v --no-cov
+          uv run --package elaraai-east-py-datascience pytest \
+            tests/test_cross_runner_interchange.py \
+            tests/test_nn_builder.py \
+            tests/test_nn_rng_ema.py \
+            tests/test_nn_train_perf.py \
+            tests/test_google_or_lex.py \
+            -v --no-cov
 
   # The published shape: the libraries built on the runner's glibc floor — an
   # AlmaLinux 9 container (glibc 2.34, GCC 11's libstdc++), as release.yml's
@@ -733,14 +791,27 @@ jobs:
             ../packed/test_datascience_compliance "../ir/$suite.json"
           done
 
+  # The sources' formatting (clang-format), East's own rules for C
+  # (scripts/check-c-sources.mjs, which node runs with nothing installed) and
+  # clang-tidy's bug-finding checks (libs/east-c/.clang-tidy), which read each
+  # source as the build compiles it: the build is configured, never built, so
+  # it needs what a configure looks for.
   lint-east-c:
-    name: Lint east-c (clang-format)
+    name: Lint east-c (clang-format, East's rules for C, clang-tidy)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+      - name: Use Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
       # releases, whose downloads time out; its cache stays off, as before.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0

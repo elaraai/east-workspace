@@ -475,7 +475,8 @@ bool east_profile_start(bool on)
     const char *interval = getenv(EAST_PROFILE_INTERVAL_ENV);
     if (interval && interval[0]) {
         char *end = NULL;
-        double seconds = strtod(interval, &end);
+        /* "0.5" is half a second under any LC_NUMERIC. */
+        double seconds = east_strtod_c(interval, &end);
         /* Up to about 30 years, so the nanoseconds fit; NaN fails the test. */
         if (end == interval || *end != '\0' || !(seconds > 0 && seconds < 1e9)) {
             fprintf(stderr,
@@ -1072,11 +1073,14 @@ static inline void bind_var(Environment *frame, size_t slot, const char *name, E
 /* Builtins that answer from the pager and so receive the paged wrapper
  * itself; every other builtin gets the hydrated collection (observational
  * equivalence — hydrate once, delegate). The range builtins among them: a
- * range of a paged collection is a view the pager serves (#1616). */
+ * range of a paged collection is a view the pager serves (#1616). The end-key
+ * ones too: the least key is its first fence, and the greatest is in its last
+ * segment. */
 static const char *const SERVED_PAGED[] = {
-    "ArraySize", "ArrayHas",   "ArrayGet",   "ArrayTryGet",      "ArrayGetOrDefault", "DictSize",
-    "DictHas",   "DictGet",    "DictTryGet", "DictGetOrDefault", "SetSize",           "SetHas",
-    "DictRange", "DictPrefix", "SetRange",   "SetPrefix",
+    "ArraySize", "ArrayHas",   "ArrayGet",   "ArrayTryGet", "ArrayGetOrDefault",
+    "DictSize",  "DictHas",    "DictGet",    "DictTryGet",  "DictGetOrDefault",
+    "SetSize",   "SetHas",     "DictRange",  "DictPrefix",  "SetRange",
+    "SetPrefix", "DictMinKey", "DictMaxKey", "SetMinKey",   "SetMaxKey",
 };
 #define SERVED_PAGED_COUNT (sizeof(SERVED_PAGED) / sizeof(SERVED_PAGED[0]))
 
@@ -1084,7 +1088,7 @@ static const char *const SERVED_PAGED[] = {
  * most a quarter full, each slot a name's index + 1 (0 for an empty slot), so
  * every probe sequence reaches an empty one. Made once per thread, at its
  * first ask. */
-#define SERVED_PAGED_SLOTS 64
+#define SERVED_PAGED_SLOTS 128
 _Static_assert(SERVED_PAGED_COUNT * 4 <= SERVED_PAGED_SLOTS,
                "the served-name table keeps empty slots to end a probe");
 static _Thread_local unsigned char g_served_paged_slot[SERVED_PAGED_SLOTS];

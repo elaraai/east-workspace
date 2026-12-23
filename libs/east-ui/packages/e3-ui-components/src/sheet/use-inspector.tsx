@@ -32,6 +32,7 @@ import { normalizeDraft } from "./draft-values.js";
 import { namesMember } from "./Rows.js";
 import { SheetCellContent } from "./cells/Cell.js";
 import type { DraftEdit, LocalLayer } from "./use-editing.js";
+import type { SheetNotice } from "./sheet-types.js";
 import type { SheetCellValue, SheetEditValue, SheetRowValue, SheetRootValue } from "./values.js";
 import type { SheetDecode } from "./use-decode.js";
 import type { SheetSession } from "./use-session.js";
@@ -48,7 +49,8 @@ import type { SheetActions } from "./use-actions.js";
 import type { SheetDuplicateOptions, SheetInspect, SheetInspectPlace, SheetInspectTarget, SheetInspectWrite, SheetRowChanges, SheetSelected } from "./parts.js";
 import { mintLineKey, rowNameOf } from "./local-rows.js";
 import { conflictHeldOf } from "./places.js";
-import { externalLockForSheetId, rowLockReason } from "./lock.js";
+import { sourceLock } from "../shared/lock.js";
+import { rowLockReason } from "./lock.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -121,13 +123,13 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     sheetViewTabs: SheetViewTabs, sheetActions: SheetActions) {
     const {
         allColumns, canInsertGroups, canInsertRows, capabilities, chrome, columnWords, columns, copilotOn, declaredNoun,
-        driverColumn, group, lensWanted, loose, narrowing, registers, showDay, triggers, words,
+        driverColumn, group, lensWanted, loose, narrowing, registers, rowKeys, showDay, triggers, words,
     } = sheetDecode;
     const {
         canEdit, changesOf, childField, conflictPlaceOf, day, dispatchStore, draftOf, draftType, draftVersion, editingState, layerRef, mintAmong,
         mintLineId, readiness, recordGesture, rows, session, setLayer, sourceRows, store, storedBreaches, takenKeys, ui,
     } = sheetSession;
-    const { allowedFor, body, idAt, levelAt, linkCellCtx, linkCtxFor, parseCtxFor, rowAt, rowSpace } = sheetBody;
+    const { allowedFor, body, idAt, levelAt, linkCellCtx, linkCtxFor, parseCtxFor, rowAt, rowSpace, wireContextFor } = sheetBody;
     const { dispatch, expectedNarrowing, keyIsText, uiRef } = sheetMachine;
     const { emitEdit, failed, gestureEvents, writeCells } = sheetWrites;
     const { requestRun } = sheetCopilot;
@@ -448,7 +450,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         try { recordGesture(gestureEvents.current); }
         catch (error) { failed(error); }
         finally { gestureEvents.current = []; }
-        dispatchStore({ t: "patch", patch: { selEnd: null, msg: { id: "deleted", n: 1, what: "groups", noun: declaredNoun?.singular, nouns: declaredNoun?.plural, again: false } } });
+        dispatchStore({ t: "patch", patch: { selEnd: null, msg: { id: "deleted", n: 1, what: "groups", noun: declaredNoun?.singular, nouns: declaredNoun?.plural, again: false, left: [] } } });
     }, [rowAt, canEdit, editingState.available, capabilities, setLayer, emitEdit, recordGesture, failed, declaredNoun, dispatchStore, gestureEvents, layerRef]);
     // ── A host's own Add and Delete (#1533) ───────────────────────────────
     // Read through refs, so what a host's chrome holds of them never changes: each acts on the sheet as it stands.
@@ -467,19 +469,26 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     const addRow = useCallback((column?: string) => addRef.current(column), []);
     /**
      * Removes the rows of these ids the sheet draws — and those it no longer draws that a host held while it did (#1579)
-     * — as one transaction: a new row is simply dropped, and the ring goes with its row.
+     * — as one transaction: a new row is simply dropped, and the ring goes with its row. A locked one stays, the notice
+     * saying how many did and why.
      */
     const executeRemoval = (ids: readonly string[], held?: ReadonlyMap<string, EntryVersion>) => {
         if (!canEdit || !editingState.available || !capabilities.removeRows) return;
         const drawn = new Map(rows.map((row) => [row.id, row] as const));
+        const left: string[] = [];
         const gone = ids.filter((id) => {
             const visible = drawn.get(id);
             const offPage = held?.get(id);
             if (visible === undefined && offPage === undefined) return false;
-            if (rowLockReason(visible) !== undefined || rowLockReason(offPage?.wire) !== undefined) return false;
-            return externalLockForSheetId(value.editing, id) === undefined;
+            const lock = rowLockReason(visible) ?? rowLockReason(offPage?.wire) ?? sourceLock(value.editing, id);
+            if (lock !== undefined) left.push(lock);
+            return lock === undefined;
         });
-        if (gone.length === 0) return;
+        const notice: SheetNotice = { id: "deleted", n: gone.length, what: "rows", noun: declaredNoun?.singular, nouns: declaredNoun?.plural, again: false, left };
+        if (gone.length === 0) {
+            if (left.length > 0) dispatchStore({ t: "patch", patch: { msg: notice } });
+            return;
+        }
         gestureEvents.current = [];
         const base = layerRef.current;
         const next: LocalLayer = { ...base, removed: new Set([...base.removed, ...gone]) };
@@ -495,7 +504,7 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         const ring = now.ringless ? undefined : idAt(now.sel.r);
         dispatchStore({ t: "patch", patch: {
             selEnd: null, ...(ring !== undefined && gone.includes(ring) ? { ringless: true } : {}),
-            msg: { id: "deleted", n: gone.length, what: "rows", noun: declaredNoun?.singular, nouns: declaredNoun?.plural, again: false },
+            msg: notice,
         } });
     };
     const removalRef = useRef(executeRemoval);
@@ -623,8 +632,8 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
     /** A row by its key, as the sheet names it: its first text column's text where it holds one, else its key. */
     const rowName = useCallback((id: string) => {
         const { rows: shown, columns: drawn, session: held } = namingNow.current;
-        return rowNameOf(shown.find((r) => stringEqual(r.id, id)) ?? held.originals.get(id)?.wire, drawn) ?? id;
-    }, []);
+        return rowNameOf(shown.find((r) => stringEqual(r.id, id)) ?? held.originals.get(id)?.wire, drawn) ?? rowKeys.drawnOfText(id);
+    }, [rowKeys]);
     const rowWhere = useCallback((issue: EditIssue) => rowName(issue.entry), [rowName]);
     // A conflict's value as its column writes it — a date in the column's format — where the field it is in is a
     // column's own; else as the card reads it.
@@ -763,9 +772,9 @@ export function useSheetInspector(value: SheetRootValue, sheetDecode: SheetDecod
         issues: issueList,
         kindOf,
         write: inspectWrite, editInSheet, remove: removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOf: placeOfIssue, step, stepsTo,
-        columnAt, cellAt: inspectCellAt, writableAt: inspectWritableAt, changesAt, unitAt, levelAt: inspectLevelAt, allowedAt, linkAt, drawCell, drawAction,
+        columnAt, cellAt: inspectCellAt, writableAt: inspectWritableAt, changesAt, unitAt, levelAt: inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, wireContextAt: wireContextFor,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draftVersion tracks the session's pending count.
-    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, step, stepsTo, draftVersion]);
+    }), [selected, targetAt, canEdit, editingState.available, canInsertRows, canInsertGroups, capabilities, wholeCount, session, issueList, kindOf, inspectWrite, editInSheet, removeRows, duplicate, addLine, removeGroup, goToIssue, hiddenNote, askHidden, placeOfIssue, columnAt, inspectCellAt, inspectWritableAt, changesAt, unitAt, inspectLevelAt, allowedAt, linkAt, drawCell, drawAction, wireContextFor, step, stepsTo, draftVersion]);
     return { addRow, conflictPlace, conflictValue, goToIssue, holdRow, inspect, removeRowsById, ringRow, rowName, rowWhere, versionOf };
 }
 

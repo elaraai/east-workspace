@@ -27,7 +27,7 @@ import { act, settle } from "../e3-web-mount.test-utils.js";
 import { slotActions } from "../query/slots.test-utils.js";
 import { condition } from "../query/visual/visual.test-utils.js";
 import {
-    components, PAGES, h, ASKED, withEntry, pageAt, readRecord, commits, mountBuilder, tile, spanOf, placed, keyOn, press, type Key,
+    components, PAGES, h, ASKED, withEntry, pageAt, readRecord, commits, mountBuilder, tile, widthOf, placed, keyOn, press, share, FULL, CONTENT, type Key,
 } from "./builder.test-utils.js";
 
 /** A page's reader's filters, as the UI store holds them. */
@@ -47,12 +47,14 @@ const openRows = () => waitFor(() => {
 describe("<Studio.Builder> — the page's starting filters (#1673)", () => {
     const FILTERED: Key = { project: "ops", page: "g-filtered" };
     const v = Studio.visual;
-    /** The sales by region as bars, and how many sales there are: six in all, two in the North. */
-    const cells = [
-        placed("g-bars", "r1", 8n, v.of("sales", v.bar({ x: v.group("region"), values: [v.sum("revenue")] }))),
-        placed("g-count", "r1", 4n, v.of("sales", v.kpi({ value: v.count() }))),
-    ];
+    /** The sales by region as bars, and how many sales there are — six in all, two in the North — side by side in a row. */
+    const cells = Studio.across([
+        placed("g-bars", v.of("sales", v.bar({ x: v.group("region"), values: [v.sum("revenue")] })), share(66.67), FULL),
+        placed("g-count", v.of("sales", v.kpi({ value: v.count() })), share(33.33), FULL),
+    ], { height: CONTENT });
     const NORTH = { key: "f-north", source: "sales", where: condition(`.region == "North"`) };
+    /** The bars' width a grid cell narrower, as the canvas names it. */
+    const NARROWER = "65%";
     /** The Filtered page, live as v1 as it is drafted: its readers start on the North's sales. */
     const FILTERED_PAGE = pageAt(FILTERED, { title: "Filtered", cells, filters: [NORTH] }, { version: 1n, page: { title: "Filtered", cells, filters: [NORTH] } });
 
@@ -107,15 +109,15 @@ describe("<Studio.Builder> — the page's starting filters (#1673)", () => {
         const { container, at } = await mountFiltered();
         await keyOn(container, "g-bars", { key: "[" });
         await removeChip(container);
-        expect([spanOf(container, "g-bars"), chips(container)]).toEqual(["7", []]);
+        expect([widthOf(container, "g-bars"), chips(container)]).toEqual([NARROWER, []]);
         await waitFor(() => expect(countOn(container)).toBe("6"));
         await press("Undo");
-        expect([spanOf(container, "g-bars"), chips(container)]).toEqual(["7", ["Region: North"]]);
+        expect([widthOf(container, "g-bars"), chips(container)]).toEqual([NARROWER, ["Region: North"]]);
         await press("Undo");
-        expect([spanOf(container, "g-bars"), chips(container)]).toEqual(["8", ["Region: North"]]);
+        expect([widthOf(container, "g-bars"), chips(container)]).toEqual(["67%", ["Region: North"]]);
         await press("Redo");
         await press("Redo");
-        expect([spanOf(container, "g-bars"), chips(container)]).toEqual(["7", []]);
+        expect([widthOf(container, "g-bars"), chips(container)]).toEqual([NARROWER, []]);
         expect(await commits()).toEqual(at);
     });
 
@@ -178,7 +180,7 @@ describe("<Studio.Builder> — the page's starting filters (#1673)", () => {
         await waitFor(async () => expect(await commits()).toEqual(["patch", "patch", ...at]));
         const stored = (await readRecord()).get(FILTERED)!;
         if (stored.kind.type !== "page") throw new Error("expected a page");
-        expect([stored.draft.filters, stored.draft.cells.map((c) => [c.key, c.span])]).toEqual([[], [["g-bars", 7n], ["g-count", 4n]]]);
+        expect([stored.draft.filters, stored.draft.cells.map((c) => [c.key, c.width])]).toEqual([[], [["across-g-bars", FULL], ["g-bars", share(64.7887323943662)], ["g-count", share(35.2112676056338)]]]);
     });
 
     test("the preview starts a reader this browser holds no filters for on them, as drafted — the North's, a chip of the reader's to change", async () => {

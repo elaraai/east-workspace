@@ -38,7 +38,8 @@ import { inputsHash } from '../executions.js';
 import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
 import { packageRead } from '../packages.js';
-import { encodeMutationArgs, readRecordState, recordHistory, recordMutate, resolveRecord } from '../records.js';
+import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
+import { encodeMutationArgs, recordHistory, recordMutate, resolveRecord } from '../records.js';
 import { InMemoryStorage } from '../storage/in-memory/InMemoryStorage.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { LocalStorage } from '../storage/local/index.js';
@@ -1005,7 +1006,7 @@ describe('a call\'s drafts, on the real runner', () => {
     const draftedState = await readRecordState(storage, repo, drafted);
     assert.notEqual(draftedState.kind, 'composite');
     if (draftedState.kind === 'composite') assert.fail('expected plain record state');
-    const index = await DatasetSegments.open(storage, repo, draftedState.indexes.get('by_status')!.manifest);
+    const index = await DatasetSegments.open(storage, repo, draftedState.indexes.get('by_status')!.sources.get(PLAIN_SOURCE)!);
     assert.equal(index.elementCount, 3, 'the drafted state\'s index holds the drafts: a row gone, a row added');
 
     // Nothing is saved

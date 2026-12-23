@@ -25,6 +25,7 @@
 import { useMemo, useRef } from "react";
 import { Box } from "@chakra-ui/react";
 import { NowChip, NowLine } from "../../shared/time/now-line.js";
+import { PlanRulerGutter } from "../columns.js";
 import { usePlanScale } from "../context.js";
 import { useMeasurePlotWidth } from "../root/plot-width.js";
 import { usePlanWords } from "../words.js";
@@ -69,7 +70,7 @@ export function PlanRuler({ styles, gridTemplate, caption, cursorChipRef }: Plan
 
     return (
         <Box css={styles.ruler} style={{ gridTemplateColumns: gridTemplate }} data-slot="ruler" data-time={units !== undefined ? "" : undefined}>
-            <Box css={styles.brushCaption}>{caption}</Box>
+            <PlanRulerGutter styles={styles}><Box css={styles.brushCaption}>{caption}</Box></PlanRulerGutter>
             <Box ref={trackRef} css={styles.rulerTrack} data-plan-ruler-track="">
                 {units !== undefined && <TimeRulerRow scale={units} styles={styles} band="units" owner="plan" />}
                 <TimeRulerRow scale={scale} styles={styles} band="ticks" owner="plan" />

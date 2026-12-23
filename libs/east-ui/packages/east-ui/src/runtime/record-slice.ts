@@ -8,14 +8,14 @@ import {
     IntegerType, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isFor, none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType, type StructType, type ValueTypeOf, type option,
 } from "@elaraai/east";
-import { expandKeyQueries, keyQueryRanges, toSeekQuery, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
+import { keyQueryRanges, seekKeyRuns, type DatasetKeyQuery } from "../collections/value-tree/key-search.js";
 import { recordSliceFieldSchema, recordSliceFieldTypes, type RecordSliceFieldSchema } from "../platform/slice/record.js";
 import {
     RECORD_SLICE_RUNS_REFUSAL, planRecordSlice, recordChoiceWhere, recordChoicesOf, recordEntriesFields, recordIndexFields, recordIndexGenerated,
     recordPlanIndex, recordPrefixesExtended, recordScopeEmpty, recordScopeSampled, recordScopeSearchIndex, recordScopedWhere,
     type RecordSlicePlan,
 } from "../platform/slice/record-plan.js";
-import { recordOnPrinters, recordOnTypeOf, type RecordOnPrinters } from "../platform/slice/record-on.js";
+import { recordOnPrinters, recordOnTypeOf, recordRangeNormalizer, type RecordOnPrinters } from "../platform/slice/record-on.js";
 import {
     RecordSliceChoiceType, RecordSliceConfigType, RecordSliceStateType,
     type RecordSliceAreaType, type RecordSliceWhereType, type RecordSliceCountType, type RecordSliceDomainType,
@@ -114,6 +114,37 @@ export interface RecordSliceBinding extends RecordSliceReader<RecordSliceEntry> 
     refresh(hash: option<string>): null;
 }
 
+/** Wrap a binding so every `range` query flattens Struct-typed key/field literals into `keyLeaves` order (#1979). */
+function withRangeFlattening(
+    source: RecordSliceBinding,
+    normalize: (index: string, query: ValueTypeOf<SeekQueryType>) => ValueTypeOf<SeekQueryType>,
+): RecordSliceBinding {
+    // Compile-time exhaustiveness guard: adding a method to RecordSliceReader / RecordSliceBinding fails here.
+    const all: { [K in keyof Required<RecordSliceBinding>]: RecordSliceBinding[K] | undefined } = {
+        get id() { return source.id; },
+        get recordId() { return source.recordId; },
+        get defaultIndex() { return source.defaultIndex; },
+        page: (index, offset, limit) => source.page(index, offset, limit),
+        seek: (index, query) => source.seek(index, normalize(index, query)),
+        total: (index) => source.total(index),
+        revision: () => source.revision(),
+        entryKeys: (index, key, row) => source.entryKeys(index, key, row),
+        refresh: (hash) => source.refresh(hash),
+        seekAll: source.seekAll === undefined ? undefined : (index, queries) => source.seekAll!(index, queries.map((query) => normalize(index, query))),
+        runsAll: source.runsAll === undefined ? undefined : (index, runs) => source.runsAll!(index, runs),
+        placeAll: source.placeAll === undefined ? undefined : (index, runs) => source.placeAll!(index, runs),
+        withinAll: source.withinAll === undefined ? undefined : (index, runs, entries) => source.withinAll!(index, runs, entries),
+        rowsAll: source.rowsAll === undefined ? undefined : (keys) => source.rowsAll!(keys),
+        joinAll: source.joinAll === undefined ? undefined : (index, runs, dict) => source.joinAll!(index, runs, dict),
+    };
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(all)) {
+        const desc = Object.getOwnPropertyDescriptor(all, key)!;
+        if (desc.get !== undefined || desc.value !== undefined) Object.defineProperty(out, key, desc);
+    }
+    return out as unknown as RecordSliceBinding;
+}
+
 /**
  * Validates all custom-control input and delegates every record query to the
  * indexed binding. It never evaluates a predicate over a record row.
@@ -127,6 +158,8 @@ export interface RecordSliceBinding extends RecordSliceReader<RecordSliceEntry> 
  * choice changes a scoped field, and a scope whose list is empty reads no row.
  */
 export class RecordSliceController {
+    /** Bound indexed reads, with Struct-typed range bounds flattened to `keyLeaves` order. */
+    readonly source: RecordSliceBinding;
     /** Bounded, revision-aware windows shared by counts and data. */
     readonly windows: RecordSliceSource<RecordSliceEntry>;
     private readonly encodeRow: ReturnType<typeof encodeBeast2For>;
@@ -185,9 +218,10 @@ export class RecordSliceController {
      * @throws {Error} When the scope names a field neither the record's rows nor its indexes' keys hold, or holds anything but a list of exact
      *   values, a value its field's type does not read, or other than one value of a field that fans out over a Set
      */
-    constructor(readonly source: RecordSliceBinding, config: Config, row: StructType,
+    constructor(source: RecordSliceBinding, config: Config, row: StructType,
         readState: () => State, private readonly writeState: (state: State) => void, private readonly primaryKey: EastType = StringType, indexes?: StructType,
         private readonly indexKeys: Readonly<Record<string, EastType>> = {}) {
+        this.source = withRangeFlattening(source, recordRangeNormalizer(indexKeys, primaryKey));
         this.printOn = recordOnPrinters(indexKeys);
         this.weighing = recordEntriesFields(config.indexes);
         this.encodeRow = encodeBeast2For(row);
@@ -200,7 +234,7 @@ export class RecordSliceController {
             if (!key.success) throw new Error("Invalid record identity");
             return { text, key: key.value };
         };
-        this.windows = new RecordSliceSource(source);
+        this.windows = new RecordSliceSource(this.source);
         const fieldTypes = recordSliceFieldTypes(row, indexes);
         for (const field of config.fields) {
             const type = fieldTypes[field.fieldId];
@@ -862,8 +896,8 @@ export class RecordSliceController {
 
     /**
      * Where a key query over the record's primary key lands among the rows a page holds of its source (#1621): what
-     * each builder's Search Records seeks. With no scope, in the record's own order: one block, as a seek with no
-     * narrowing places it. On a scoped page, among the scope's rows ({@link basePage}): through the index on exactly
+     * each builder's Search Records seeks. With no scope, in the record's own order: a block a run the one search of a
+     * paged source finds ({@link seekKeyRuns}). On a scoped page, among the scope's rows ({@link basePage}): through the index on exactly
      * the scope's fields, the query restated as one range of the primary key's leaves ({@link keyQueryRange}) after
      * the literals of each of the scope's values — one block a value that holds a match, each placed after the rows
      * of the values before it. A scope's field is one a narrowing chooses (a primitive, a variant of unit cases, or
@@ -881,18 +915,8 @@ export class RecordSliceController {
             // A covering-only binding's defaultIndex is a secondary index ordered by `ik`,
             // not by `this.primaryKey`: primary-key queries cannot be posed against it.
             if (plan.index !== "primary") return some([]);
-            const parts = expandKeyQueries(primaryTypeValue, query);
-            if (parts.length === 0) return some([]);
-            const blocks: Range[] = [];
-            let pending = false;
-            for (const part of parts) {
-                const found = this.windows.seek(plan, toSeekQuery(part));
-                if (found.type === "none") { pending = true; continue; }
-                if (found.value.found && found.value.count > 0n) blocks.push(found.value);
-            }
-            if (pending) return none;
-            blocks.sort((a, b) => compareInteger(a.row, b.row));
-            return some(blocks);
+            const found = seekKeyRuns(primaryTypeValue, query, { seek: asked => this.windows.seek(plan, asked), revision: () => this.source.revision() });
+            return found.type === "none" ? none : some(found.value.runs.map(run => ({ found: true, ...run })));
         }
         const base = this.basePlan();
         if (base.empty === true) return some([]);

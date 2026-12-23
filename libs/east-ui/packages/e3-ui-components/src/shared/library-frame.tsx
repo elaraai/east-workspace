@@ -164,6 +164,8 @@ export interface ViewEditOptions {
     readonly label: string;
     /** View's word. */
     readonly view: string;
+    /** View's tooltip — in both forms, and as icons its title — where its word needs one (#1958); none by default. */
+    readonly viewHint?: string | undefined;
     /** Edit's word. */
     readonly edit: string;
     /** Which shows. */
@@ -179,19 +181,20 @@ export interface ViewEditOptions {
 /**
  * View · Edit: a switch that stands in the same place in both, for authors.
  * It folds last, to its icons — the eye and the pen — each named by its word.
+ * A new word for View measures its forms again.
  *
- * @param options - Its words, which shows, the switch, and the unsaved changes Edit counts
+ * @param options - Its words, View's tooltip, which shows, the switch, and the unsaved changes Edit counts
  * @returns The item, for the start of the frame's toolbar
  */
-export function viewEditItem({ label, view, edit, active, onPick, unsaved, rank }: ViewEditOptions): ToolbarItem {
+export function viewEditItem({ label, view, viewHint, edit, active, onPick, unsaved, rank }: ViewEditOptions): ToolbarItem {
     const items = [
-        { key: "view" as const, label: view, icon: faEye },
+        { key: "view" as const, label: view, icon: faEye, hint: viewHint },
         { key: "edit" as const, label: edit, icon: faPen, ...(unsaved === undefined ? {} : { count: unsaved.count, name: unsaved.name }) },
     ];
     const seg = (iconsOnly: boolean) => (
         <Seg key={iconsOnly ? "icons" : "words"} label={label} name="view-edit" scope="library" items={items} active={active} iconsOnly={iconsOnly} onPick={onPick} />
     );
-    return { key: "library-view-edit", side: "start", rank, version: `${active}|${unsaved?.count ?? ""}`, forms: [seg(false), seg(true)], phone: { form: seg(true) } };
+    return { key: "library-view-edit", side: "start", rank, version: `${active}|${view}|${unsaved?.count ?? ""}`, forms: [seg(false), seg(true)], phone: { form: seg(true) } };
 }
 
 /**

@@ -24,20 +24,21 @@ export const studioFiltersSlotRecipe = defineSlotRecipe({
     className: "elara-studio-filters",
     slots: ["page", "row", "rows", "starting", "caption", "bar"],
     base: {
-        /* The page: its rail over its grid, one box — no gap of its host's layout comes between them (the builder's Preview's frame has one). */
+        /* The page: its alert banner (when firing), filter rail, and grid in one column separated by the shared
+           section gap — no phantom gap when the banner or rail is absent (#1673, #1987). */
         page: {
             flex: "1 0 auto",
             display: "flex",
             flexDirection: "column",
+            gap: "{spacing.3}",
             minWidth: "0",
         },
-        /* The page's rail: the shared toolbar's row, the grid's own gap under it; no border — its host frames it. */
+        /* The page's rail: the shared toolbar's row; no border — its host frames it. */
         row: {
             flex: "none",
             display: "flex",
             alignItems: "center",
             minWidth: "0",
-            marginBottom: "{spacing.3}",
         },
         /* A filter's condition rows in its popover's body: their own height; while the picker is open under them, as tall
            as the body leaves them, the picker taking the rest. */

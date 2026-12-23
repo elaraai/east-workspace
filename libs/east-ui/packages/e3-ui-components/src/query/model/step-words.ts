@@ -38,11 +38,11 @@ interface TestParts {
  * @param words - the words
  * @returns its parts; `undefined` for a test not finished
  */
-function testParts(condition: TestCondition, shape: Shape, words: QueryWords): TestParts | undefined {
+function testParts(condition: TestCondition, shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): TestParts | undefined {
     const { field, cmp, value, inner } = condition.value;
     if (field.type === "none" || cmp.type === "none") return undefined;
     const kind = cmp.value.type;
-    const label = refLabel(shape, field.value);
+    const label = labels?.get(field.value) ?? refLabel(shape, field.value);
     if (kind === "anyWhere") {
         if (inner.type === "none") return undefined;
         const item = fieldByRef(shape, field.value);
@@ -66,15 +66,16 @@ function testParts(condition: TestCondition, shape: Shape, words: QueryWords): T
  * @param condition - the condition
  * @param shape - the rows it tests
  * @param words - the words
+ * @param labels - optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns the words, or `""` for a condition not finished
  */
-export function conditionWords(condition: Condition, shape: Shape, words: QueryWords): string {
+export function conditionWords(condition: Condition, shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): string {
     const m = words.messages;
     if (condition.type === "group") {
-        const parts = condition.value.conds.map(c => conditionWords(c, shape, words)).filter(p => p !== "");
+        const parts = condition.value.conds.map(c => conditionWords(c, shape, words, labels)).filter(p => p !== "");
         return m.describeGroup({ match: condition.value.match.type, conditions: parts });
     }
-    const parts = testParts(condition, shape, words);
+    const parts = testParts(condition, shape, words, labels);
     return parts === undefined ? "" : m.describeCondition(parts);
 }
 
@@ -86,11 +87,12 @@ export function conditionWords(condition: Condition, shape: Shape, words: QueryW
  * @param condition - the condition
  * @param shape - the rows it tests
  * @param words - the words
+ * @param labels - optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns the words, or `""` for a condition not finished
  */
-export function conditionChip(condition: Condition, shape: Shape, words: QueryWords): string {
-    if (condition.type === "group") return conditionWords(condition, shape, words);
-    const parts = testParts(condition, shape, words);
+export function conditionChip(condition: Condition, shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): string {
+    if (condition.type === "group") return conditionWords(condition, shape, words, labels);
+    const parts = testParts(condition, shape, words, labels);
     return parts === undefined ? "" : words.messages.chipCondition(parts);
 }
 
@@ -110,9 +112,10 @@ const DAY_MS = 86_400_000;
  * @param to - what it ends before: the start of the day after its last
  * @param shape - the rows it tests
  * @param words - the words
+ * @param labels - optional map from field id to display label (e.g. a Studio source's field labels)
  * @returns the words; `undefined` for a window that is not of whole days, or that holds none
  */
-export function windowChip(field: string, from: Date, to: Date, shape: Shape, words: QueryWords): string | undefined {
+export function windowChip(field: string, from: Date, to: Date, shape: Shape, words: QueryWords, labels?: ReadonlyMap<string, string>): string | undefined {
     if (from.getTime() % DAY_MS !== 0 || to.getTime() % DAY_MS !== 0 || compareInstant(from, to) >= 0) return undefined;
     const last = new Date(to.getTime() - DAY_MS);
     const months = from.getUTCDate() === 1 && to.getUTCDate() === 1;
@@ -120,7 +123,7 @@ export function windowChip(field: string, from: Date, to: Date, shape: Shape, wo
     const f = words.formatters;
     const days = years ? f.periodRange(from, last, "year") : months ? f.periodRange(from, last, "month") : f.range(from, last);
     // Its field, then what it holds, as a condition that holds one value is said.
-    return words.messages.chipCondition({ field: refLabel(shape, field), cmp: "eq", value: days });
+    return words.messages.chipCondition({ field: labels?.get(field) ?? refLabel(shape, field), cmp: "eq", value: days });
 }
 
 /**

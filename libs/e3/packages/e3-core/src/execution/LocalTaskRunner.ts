@@ -16,21 +16,22 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { variant } from '@elaraai/east';
+import { variant, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type {
   DetachedResult, DetachedRunOptions, DetachedSpec, ExecutionLiveness, IntakeOptions, IntakeResult, IntakeSpec, MergeParts,
-  RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
+  MutationApply, MutationResult, MutationSpec, RunningExecution, SplitUnit, TaskRunner, TaskExecuteOptions, TaskResult, UnitRequeue,
 } from './interfaces.js';
 import { ExecutionAttempt, readTaskObject, toTaskResult } from './attempt.js';
 import { probeExecutionCache as probeCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
 import { runIntake } from './intake.js';
 import { getBootId, getPidStartTime, isProcessAlive, processOwner } from './processHelpers.js';
-import { checkProcessSettings, giveDirectory, marshalInputsToDir, pathOf, spawnAndCapture, type ProcessSettings } from './processExec.js';
+import { checkProcessSettings, giveDirectory, marshalInputsToDir, pathOf, spawnAndCapture, type ProcessSettings, type SpawnAndCaptureResult } from './processExec.js';
 import { SegmentFetcher } from './segment-fetch.js';
+import { launchMutation, storedBeside, type MutationLaunch } from '../record-launch.js';
 import { storeDatasetFile } from '../store-collection-file.js';
 import { materializeEnvironment } from './environment.js';
 import { runDetached } from './runDetached.js';
@@ -38,9 +39,10 @@ import { executionScratchDir } from './scratch.js';
 import { unitThreads, type Budget, type Grant, type GrantKind } from './budget.js';
 import { unitCap, unitCgroups } from './cgroups.js';
 import {
-  clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageOutputMerge, stageRunUnit, storeUnitOutput, unitArgv,
+  OWN_UNIT_RUNNERS, clearUnitOutput, readUnitResult, runnerEnded, stageMergeUnit, stageOutputMerge, stageRunUnit, storeUnitOutput, unitArgv,
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
+import { applyInLaunch, type PatchRun } from './mutation-launch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
 import { readTestPieceBytesFrom } from './pieces.js';
@@ -212,6 +214,15 @@ declare module './cache.js' {
      *  where. Kept by the runner, so a runner that searches elsewhere tries its
      *  east-c again. Runtime-only. */
     eastCUnusable?: Set<string>;
+    /** The runners that could not run a mutation's patch unit, by which they
+     *  are and where they were searched for: apart from {@link eastCUnusable},
+     *  since an east-c of an earlier release runs a record's programs and no
+     *  patch. Kept by the runner, as that is. Runtime-only. */
+    patchUnusable?: Set<string>;
+    /** What the delta the task emits is applied to in the same launch
+     *  ({@link LocalTaskRunner.executeMutation}), and who is told how that
+     *  ended. Runtime-only, and never hashed. */
+    mutation?: MutationLaunch;
   }
 }
 
@@ -274,6 +285,10 @@ export class LocalTaskRunner implements TaskRunner {
    *  (`ExecuteOptions.eastCUnusable`): not tried again from there. */
   private readonly eastCUnusable = new Set<string>();
 
+  /** The runners this one could not run a mutation's patch unit on
+   *  (`ExecuteOptions.patchUnusable`): not tried again from there. */
+  private readonly patchUnusable = new Set<string>();
+
   /** A local runner takes in whole any delivery its machine holds. */
   readonly wholeIntakeLimit = null;
 
@@ -302,7 +317,36 @@ export class LocalTaskRunner implements TaskRunner {
     inputHashes: string[],
     options?: TaskExecuteOptions
   ): Promise<TaskResult> {
-    return toTaskResult(await taskExecute(storage, this.repo, taskHash, inputHashes, {
+    return toTaskResult(await taskExecute(storage, this.repo, taskHash, inputHashes, this.taskOptions(options)));
+  }
+
+  /**
+   * Runs a record's program, and applies the delta it emits in the same
+   * launch: a `patch` unit on east-c, or on east-node where no east-c here
+   * runs one, in the program's directory and under its grant.
+   *
+   * @remarks
+   * The delta is left to the caller when the execution is served from the
+   * cache, when neither runner here runs the unit, and when the runner's body
+   * ran the program elsewhere. A runner that could not run the unit is not
+   * tried for one again by this runner, from where it was searched for.
+   *
+   * @param storage - Storage backend
+   * @param spec - The program, its inputs, and what its delta is applied to
+   * @param options - Execution options, as {@link execute} takes them
+   * @returns The program's execution, and how its delta was applied
+   */
+  async executeMutation(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult> {
+    return launchMutation(spec, async (mutation) => toTaskResult(await taskExecute(storage, this.repo, spec.taskHash, spec.inputHashes, {
+      ...this.taskOptions(options),
+      patchUnusable: this.patchUnusable,
+      mutation,
+    })));
+  }
+
+  /** A whole task's execution options, with this runner's own. */
+  private taskOptions(options: TaskExecuteOptions | undefined): ExecuteOptions {
+    return {
       force: options?.force,
       ...(options?.whole !== undefined && { whole: options.whole }),
       verbose: options?.verbose,
@@ -313,6 +357,7 @@ export class LocalTaskRunner implements TaskRunner {
       budget: this.budget,
       expectedPeakBytes: options?.expectedPeakBytes,
       expectedPeakGuessed: options?.expectedPeakGuessed,
+      expectedPeakWatch: options?.expectedPeakWatch,
       onPartitionProgress: options?.onPartitionProgress,
       onWaiting: options?.onWaiting,
       onRequeued: options?.onRequeued,
@@ -321,7 +366,7 @@ export class LocalTaskRunner implements TaskRunner {
       width: options?.width,
       eastCUnusable: this.eastCUnusable,
       ...this.settings,
-    }));
+    };
   }
 
   async executeUnit(
@@ -340,6 +385,7 @@ export class LocalTaskRunner implements TaskRunner {
       budget: this.budget,
       expectedPeakBytes: options?.expectedPeakBytes,
       expectedPeakGuessed: options?.expectedPeakGuessed,
+      expectedPeakWatch: options?.expectedPeakWatch,
       onWaiting: options?.onWaiting,
       onRequeued: options?.onRequeued,
       extraEnv: options?.extraEnv,
@@ -476,9 +522,15 @@ export async function taskExecute(
   // owner, and each unit is probed with the caller's judgement of what still
   // runs. Its stages start every unit at once, each reserving an estimate,
   // where the budget's guard stops a unit that outgrows its share.
-  const unitBody: UnitExecutor = (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope) =>
+  const unitBody: UnitExecutor = (unitInputs, unitIds, merge, expectedPeakBytes, own, guessed, scope, expectedPeakWatch) =>
     runBody({ storage, repo, taskHash, task, inputHashes: unitInputs, ids: unitIds,
-      options: { ...options, expectedPeakBytes, expectedPeakGuessed: guessed === true, ...(scope !== undefined && { splitScope: scope }) },
+      options: {
+        ...options,
+        expectedPeakBytes,
+        expectedPeakGuessed: guessed === true,
+        ...(scope !== undefined && { splitScope: scope }),
+        ...(expectedPeakWatch !== undefined && { expectedPeakWatch }),
+      },
       role: 'unit', logicalTaskHash: taskHash, unit: { inputs: unitInputs, merge, own } });
   const staged: ExecuteOptions = { ...options, firstWave: options.firstWave ?? localFirstWave(options) };
   // A task of a loop's step, and the task that collects a loop's steps, keep
@@ -497,7 +549,7 @@ export async function taskExecute(
     // body and, when its work is split, the engine — under the loop's options
     // but those that are the loop's own execution's alone
     const shared: ExecuteOptions = {
-      ...options, whole: undefined, expectedPeakBytes: undefined, expectedPeakGuessed: undefined, onPartitionProgress: undefined, splitScope: undefined,
+      ...options, mutation: undefined, whole: undefined, expectedPeakBytes: undefined, expectedPeakGuessed: undefined, expectedPeakWatch: undefined, onPartitionProgress: undefined, splitScope: undefined,
     };
     const run: StepTaskExecutor = (stepTask, stepInputs, step) => taskExecute(storage, repo, stepTask, stepInputs, { ...shared, ...step });
     const { width, owner, executionAlive = localLiveness(repo) } = await driver();
@@ -741,6 +793,21 @@ function unitRunnerHere(runner: StockRunner, task: TaskObject, repo: string, opt
   return eastNodeMayStandIn(runner, task, options) && options.eastCUnusable?.has(runnerSearchKey(repo, options)) === true ? eastNodeFor(runner) : runner;
 }
 
+/** A stock runner as {@link ExecuteOptions.patchUnusable} keeps it: which it
+ *  is, and where it was searched for. */
+function patchRunnerKey(runner: StockRunner, repo: string, options: ExecuteOptions): string {
+  return `${runner.type}\n${runnerSearchKey(repo, options)}`;
+}
+
+/** The runners a mutation's patch unit is tried on here, in order: those that
+ *  were not found unable to run one from where this one searches, and no
+ *  east-c that could not run a program's unit either. */
+function patchRunnersHere(repo: string, options: ExecuteOptions): StockRunner[] {
+  return OWN_UNIT_RUNNERS.filter((runner) =>
+    options.patchUnusable?.has(patchRunnerKey(runner, repo, options)) !== true
+    && !(runner.type === 'east_c' && options.eastCUnusable?.has(runnerSearchKey(repo, options)) === true));
+}
+
 /** One attempt at an execution's runners: its hold on the budget, the cgroup
  *  they run in and the cap on it, and the memory the attempt reserves. */
 interface Attempt {
@@ -749,6 +816,9 @@ interface Attempt {
   cap: number | null;
   reservation: number;
 }
+
+/** How a runner's process ended. */
+type RunnerEnd = Pick<SpawnAndCaptureResult, 'exitCode' | 'signal' | 'stoppedByE3' | 'timedOut' | 'error'>;
 
 /** An attempt the guard, or its cgroup's cap, stopped: the memory the next
  *  attempt reserves, and why — for the execution's log, and as its caller's
@@ -790,6 +860,11 @@ interface Requeue {
  *  from the same place runs on east-node at once. An attempt e3 stopped, or
  *  its cap killed, is no east-c that could not run; neither is a run that
  *  recorded its failure.
+ *
+ *  Given a `mutation` (#1990), the unit's output is a delta, and once the unit
+ *  has run a `patch` unit applies it to the record beside it, under the same
+ *  grant and in the same directory (`mutation-launch.ts`). The execution is
+ *  recorded a success once there is an answer, and its option is then told it.
  *  @internal */
 export async function taskExecuteBody(
   storage: StorageBackend,
@@ -808,6 +883,9 @@ export async function taskExecuteBody(
   // and for a merge of what a loop's steps added, whose task runs no program
   // of its own; otherwise the author's own command.
   const stock = task.runner.type !== 'custom' && (task.body.type === 'east' || (merge !== null && task.body.type === 'collect'));
+  // What the delta it emits is applied to in this launch: a mutation's program
+  // is a whole task, never a unit of one.
+  const mutation = kind === 'task' && merge === null ? options.mutation : undefined;
   // The attempt's records, as every runner writes them.
   const attempt = new ExecutionAttempt(storage, repo, taskHash, inputHashes, ids, isUnit);
 
@@ -922,24 +1000,26 @@ export async function taskExecuteBody(
     const cgroups = options.budget === undefined ? null : await unitCgroups();
     const mib = (bytes: number): string => `${Math.round(bytes / 1024 ** 2)} MiB`;
 
-    /** Spawns one attempt's runner, and resolves with the execution's record
-     *  when it did not end well — `null` when it did, and what to run again
-     *  with when the guard or the attempt's cap stopped it. A unit ends well
-     *  only when its runner recorded an `ok` result. */
-    const spawnRunner = async (argv: string[], spawned: StagedUnit | null, held: Attempt): Promise<ExecutionResult | Requeue | null> => {
-      const { grant, cgroup, cap, reservation } = held;
+    /** Runs one of an attempt's runners under what the attempt holds, and
+     *  resolves with how its process ended and what it recorded for its unit,
+     *  `null` for nothing that reads. */
+    const runUnder = async (argv: string[], spawned: StagedUnit | null, held: Attempt): Promise<{ result: RunnerEnd; recorded: UnitResult | null }> => {
+      const { grant, cgroup } = held;
       const result = await runCommand(attempt, cgroup === null ? argv : cgroups!.enter(cgroup, argv),
         bootId, scratchDir, options, envBins, stock,
         (pid, stop) => grant?.watch({ pid, stop, ...(cgroup !== null && { cgroup }) }));
       grant?.unwatch();
       const recorded = spawned === null ? null : await readUnitResult(spawned);
       if (recorded !== null) peakBytes = Math.max(peakBytes ?? 0, Number(recorded.peakBytes));
-      if (result.exitCode === 0) {
-        if (spawned === null || recorded?.outcome.type === 'ok') return null;
-        return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
-      }
-      // e3 stopped the runner, or a signal ended it: the record names the
-      // cause, and so does the last line of the execution's stderr log.
+      return { result, recorded };
+    };
+
+    /** What a runner that was stopped comes to: the execution's record, or
+     *  what to run again with when the guard or the attempt's cap stopped it;
+     *  `null` when none of them, nor its time limit, did. The record names the
+     *  cause, and so does the last line of the execution's stderr log. */
+    const stoppedRunner = async (result: RunnerEnd, held: Attempt): Promise<ExecutionResult | Requeue | null> => {
+      const { grant, cgroup, cap, reservation } = held;
       if (result.stoppedByE3 && options.signal?.aborted) {
         return await stoppedResult('cancelled', 'cancelled: e3 stopped the runner because the run was aborted');
       }
@@ -972,6 +1052,26 @@ export async function taskExecuteBody(
       if (result.timedOut) {
         return await stoppedResult('error', `timed out: e3 stopped the runner after ${options.timeout} ms`);
       }
+      return null;
+    };
+
+    /** What a runner that could not run its unit said of it, beside how it
+     *  ended: why it did not start, when it did not. */
+    const unrunSaid = (result: RunnerEnd): string =>
+      `${runnerEnded(result)}${result.exitCode === null && result.signal === null && result.error !== null ? ` (${result.error})` : ''}`;
+
+    /** Spawns one attempt's runner, and resolves with the execution's record
+     *  when it did not end well — `null` when it did, and what to run again
+     *  with when the guard or the attempt's cap stopped it. A unit ends well
+     *  only when its runner recorded an `ok` result. */
+    const spawnRunner = async (argv: string[], spawned: StagedUnit | null, held: Attempt): Promise<ExecutionResult | Requeue | null> => {
+      const { result, recorded } = await runUnder(argv, spawned, held);
+      if (result.exitCode === 0) {
+        if (spawned === null || recorded?.outcome.type === 'ok') return null;
+        return await errorResult('the runner exited 0 without recording an ok result for its unit', 0);
+      }
+      const stopped = await stoppedRunner(result, held);
+      if (stopped !== null) return stopped;
       // An east-c that could not run the unit at all — none found, a launcher
       // with no native binary, a crash — recorded no result for it, and e3
       // stopped nothing: a unit any runtime may run runs on east-node, in the
@@ -982,13 +1082,7 @@ export async function taskExecuteBody(
       if (toRun !== null && spawned === toRun.unit && recorded === null && !result.stoppedByE3 && eastNodeMayStandIn(toRun.runner, task, options)) {
         options.eastCUnusable?.add(runnerSearchKey(repo, options));
         toRun.runner = eastNodeFor(toRun.runner);
-        const said = result.exitCode === null && result.signal === null && result.error !== null ? ` (${result.error})` : '';
-        try {
-          await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr',
-            `e3: east-c ${runnerEnded(result)}${said} without recording a result for the unit, so it runs on east-node\n`);
-        } catch (err) {
-          console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        await attempt.note(`east-c ${unrunSaid(result)} without recording a result for the unit, so it runs on east-node`);
         // What a crash wrote goes first: a runner writes its output only where
         // nothing is.
         await clearUnitOutput(toRun.unit);
@@ -1000,6 +1094,28 @@ export async function taskExecuteBody(
       return await attempt.recordFailed(result.exitCode, result.error, peakBytes);
     };
 
+    /** Runs a mutation's patch unit on one runner, under what its program's
+     *  attempt holds. A refusal or a failure the runner recorded is how it
+     *  ended, a failure the execution's own. One that recorded neither, did not
+     *  end well and was not stopped did not run the unit, be it killed between
+     *  recording that it had and exiting: this runner does not try it for a
+     *  patch from here again, unless a signal ended it, which says nothing of
+     *  what it can run, or the task's own environment is where it was found. */
+    const runPatch = async (runner: StockRunner, unit: StagedUnit, held: Attempt): Promise<PatchRun<ExecutionResult | Requeue>> => {
+      const { result, recorded } = await runUnder(unitArgv(runner, unit, options.verbose), unit, held);
+      if (result.exitCode === 0 && recorded?.outcome.type === 'ok') return { outcome: recorded.outcome };
+      const ended = await stoppedRunner(result, held);
+      if (ended !== null) return { ended };
+      if (recorded?.outcome.type === 'conflict') return { outcome: recorded.outcome };
+      if (recorded?.outcome.type === 'failed') return { ended: await attempt.recordFailed(result.exitCode, result.error, peakBytes) };
+      if (result.signal === null && task.environment.type === 'none') options.patchUnusable?.add(patchRunnerKey(runner, repo, options));
+      return { unrun: `${unrunSaid(result)} ${recorded === null ? 'without recording a result' : 'after recording its result'} for the patch unit` };
+    };
+
+    /** The delta a mutation's program emitted, once its launch has an answer
+     *  for it: what stores it. */
+    let launched: { readonly store: () => Promise<MutationApply> } | null = null;
+
     // Step 7.5: the process's budget. The runner spawns only once this
     // execution holds a core and the memory it expects to need, beside every
     // other runner the process spawns, and holds them until its last runner
@@ -1009,14 +1125,16 @@ export async function taskExecuteBody(
     // Step 8: Execute the command: the unit, then the merge its output needs.
     // An attempt the guard or its cap stopped is run again from a clean
     // directory, under the same execution, holding what it reached.
-    let reservation = options.expectedPeakBytes ?? 0;
+    const watch = options.expectedPeakWatch;
+    let reservation = (watch !== undefined ? watch.current() : options.expectedPeakBytes) ?? 0;
     // A guess from what the unit holds of its rows until an attempt is
-    // requeued reserving what it reached.
-    let guessed = options.expectedPeakGuessed === true;
+    // requeued reserving what it reached, or another unit of the stage settles.
+    let guessed = watch !== undefined ? watch.guessed() : options.expectedPeakGuessed === true;
     for (let attempts = 1; ; attempts++) {
       let grant: Grant | null = null;
       if (options.budget !== undefined) {
         let waited = false;
+        let unwatchPeak: (() => void) | undefined;
         try {
           grant = await options.budget.acquire({
             memory: reservation,
@@ -1026,6 +1144,21 @@ export async function taskExecuteBody(
               waited = true;
               options.onWaiting?.(reservation);
             },
+            ...(attempts === 1 && watch !== undefined && {
+              onQueued: (waiter) => {
+                const sync = (): void => {
+                  const next = watch.current() ?? 0;
+                  const nextGuessed = watch.guessed();
+                  if (next === reservation && nextGuessed === guessed) return;
+                  if (!waiter.updateMemory(next)) return;
+                  reservation = next;
+                  guessed = nextGuessed;
+                  if (waited) options.onWaiting?.(reservation);
+                };
+                unwatchPeak = watch.subscribe(sync);
+                sync();
+              },
+            }),
           });
         } catch (err) {
           if (options.signal?.aborted) {
@@ -1033,6 +1166,7 @@ export async function taskExecuteBody(
           }
           throw err;
         } finally {
+          unwatchPeak?.();
           if (waited) options.onWaiting?.(null);
         }
       }
@@ -1054,6 +1188,20 @@ export async function taskExecuteBody(
         if (ended === null && toRun !== null) {
           const merge = await stageOutputMerge(toRun.unit);
           if (merge !== null) ended = await spawnRunner(unitArgv(toRun.runner, merge, options.verbose), merge, held);
+          if (ended === null && mutation !== undefined) {
+            // The program has read all it will: nothing more of its inputs is
+            // placed while the patch's are
+            void fetcher?.stop();
+            const patched = await applyInLaunch(storage, repo, toRun.unit, mutation.targets, {
+              threads: unitThreads(options.budget),
+              runners: patchRunnersHere(repo, options),
+              owner: options,
+              run: (runner, unit) => runPatch(runner, unit, held),
+              note: (line) => attempt.note(line),
+            });
+            if ('ended' in patched) ended = patched.ended;
+            else launched = patched;
+          }
         }
       } finally {
         grant?.release();
@@ -1061,11 +1209,7 @@ export async function taskExecuteBody(
       }
       if (ended === null) break;
       if (!('requeue' in ended)) return ended;
-      try {
-        await storage.logs.append(repo, taskHash, inHash, executionId, 'stderr', `e3: ${ended.cause}\n`);
-      } catch (err) {
-        console.warn(`Failed to append stderr log: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      await attempt.note(ended.cause);
       options.onRequeued?.({ reason: ended.reason, peak: ended.peak, reserves: ended.requeue });
       if (toRun !== null) {
         await clearUnitOutput(toRun.unit);
@@ -1085,17 +1229,22 @@ export async function taskExecuteBody(
     // output never lands on this process's heap. Done before the scratch
     // cleanup in the `finally` below.
     // Its log is flushed while the output is stored: its runners have exited,
-    // and a store that holds appends is waited on once for both (#1573)
+    // and a store that holds appends is waited on once for both (#1573). What
+    // a mutation's patch unit wrote is stored beside its delta, and neither
+    // runs on past the other's failure, into a directory being removed.
     const flushed = attempt.flushLog();
-    let outputHash: string;
+    const storing = toRun !== null
+      ? storeUnitOutput(storage, repo, toRun.unit)
+      : storeDatasetFile(storage, repo, outputPath, { canonical: stock });
+    let stored: Awaited<ReturnType<typeof storedBeside>>;
     try {
-      outputHash = toRun !== null
-        ? await storeUnitOutput(storage, repo, toRun.unit)
-        : await storeDatasetFile(storage, repo, outputPath, { canonical: stock });
+      stored = await storedBeside(storing, launched);
     } catch (err) {
       return await attempt.recordError(`Failed to read output: ${err}`, 0, flushed);
     }
-    return await attempt.recordSuccess(outputHash, peakBytes, flushed);
+    const succeeded = await attempt.recordSuccess(stored.outputHash, peakBytes, flushed);
+    if (stored.applied !== undefined) mutation!.answered(executionId, stored.applied);
+    return succeeded;
   } finally {
     // Nothing more is asked for once the runners have exited.
     await fetcher?.stop();
@@ -1132,7 +1281,7 @@ async function runCommand(
   extraBins: string[] = [],
   stdinLifeline = false,
   onRunner?: (pid: number, stop: () => void) => void,
-): Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; stoppedByE3: boolean; timedOut: boolean; error: string | null }> {
+): Promise<RunnerEnd> {
   const stdoutLog = attempt.log('stdout');
   const stderrLog = attempt.log('stderr');
 

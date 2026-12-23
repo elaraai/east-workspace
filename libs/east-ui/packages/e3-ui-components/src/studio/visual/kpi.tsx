@@ -31,6 +31,8 @@ import { kpiModel, type KpiView, type VisualAsked } from "./values.js";
 export interface KpiVisualProps extends VisualAsked {
     /** The KPI. */
     readonly kpi: KpiView;
+    /** Optional annotation when the KPI value is absent for a follower pick (e.g. `No value for T-1001`, #1963). */
+    readonly absentNote?: string | undefined;
 }
 
 /**
@@ -40,7 +42,7 @@ export interface KpiVisualProps extends VisualAsked {
  * @param props - The KPI, its answers and its source
  * @returns The tile's body
  */
-export function KpiVisual({ kpi, asks, answers, source }: KpiVisualProps) {
+export function KpiVisual({ kpi, asks, answers, source, absentNote }: KpiVisualProps) {
     const m = useStudioMessages();
     const words = useFormatters();
     const styles = useSlotStyles("studioVisual");
@@ -101,7 +103,9 @@ export function KpiVisual({ kpi, asks, answers, source }: KpiVisualProps) {
                     <EastChakraSparkline value={trend} />
                 </Box>
             )}
-            {model.annotation !== undefined && <Box css={styles.anno} data-studio-kpi-note="" title={model.annotation}>{model.annotation}</Box>}
+            {(model.annotation !== undefined || (model.text === undefined && absentNote !== undefined)) && (
+                <Box css={styles.anno} data-studio-kpi-note="" title={model.annotation ?? absentNote}>{model.annotation ?? absentNote}</Box>
+            )}
         </Box>
     );
 }

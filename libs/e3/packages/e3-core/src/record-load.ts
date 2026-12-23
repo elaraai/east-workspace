@@ -4,16 +4,20 @@
  */
 
 /**
- * 3-stage `TaskRunner` load engine for composite record external sources.
+ * The load engine of a composite record's external sources, on a `TaskRunner`.
  *
- * Executes either:
- * - **Small-delivery incremental fast path (`deltaIr`)** when `load.deltaIr` is
- *   present, `load.partition` is `none`, the delivery fits the small threshold
- *   (`<= 4,096` rows & `<= 4 MiB`), and — for `replace` (`source.loadDiff`)
- *   mode — `oldSource` also fits the small threshold (since `replace` `deltaIr`
- *   scans `oldSource` in RAM to detect deletions, whereas `patch` `deltaIr`
- *   reads `oldSource` lazily via `tryGet`).
- * - **Bounded-RAM 3-stage pipeline** otherwise:
+ * A load is made one of two ways, and both leave the same manifests:
+ * - **By its changes (`deltaIr`)**: the load's program emits what the delivery
+ *   changes, of the source's rows and of every index of them, and launches
+ *   apply it (`record-patch.ts`). It costs what it changes, whatever the source
+ *   holds. A `source.load` (`patch`) is made so over a delivery of any size, a
+ *   partitioned one in pieces whose changes come together in one delta. A
+ *   `source.loadDiff` (`replace`) is made so only where its delivery and its
+ *   source are both small, and it is not partitioned: its program finds the
+ *   rows that are gone by reading every row held.
+ * - **Anew, in three stages**: a `source.loadDiff` otherwise, and a
+ *   `source.load` whose delivery is large beside its source
+ *   ({@link rewritesSource}), or whose changes the record refused.
  *   1. Stage 1 (`primaryIr`): builds the new per-source primary manifest over
  *      `[deliveryHash, oldSourceHash]` (passing a canonical empty manifest and
  *      `partition: none` on input 1 for `replace` mode; `cut_case` on input 1
@@ -24,12 +28,16 @@
  *      `[newSourcePrimary]` ONLY (never rebuilding sibling sources), in parallel.
  *   3. Stage 3 (summary merges): merges per-source summaries via
  *      {@link mergeSummaryManifests} for summary indexes (`form.type === 'summary'`).
- *   4. Stateless Commit CAS: re-reads latest ref, checks `assertRecordIndexesMatch`
- *      and `latest.sources.get(source) === baseSourcePrimary`, splices primary
- *      (`splicePrimaryManifest`), reconciles summary `merged` (`reconcileSummaryMerged`),
- *      calls `touchReachable`, stores `$composite_record` + `$load:<source>`
- *      commit, and conditionally swings the ref via `writeIf` carrying
- *      `$load.<source>[.commit|.feed|.asOf|.execution]` and clearing `$pending`.
+ *
+ * Either way a runner reads and writes every row, and the commit is one:
+ * it re-reads the latest ref, checks `assertStateDeclared` and
+ * `latest.sources.get(source) === baseSourcePrimary`, splices the primary
+ * (`splicePrimaryManifest`), reconciles each summary's `merged`
+ * (`reconcileSummaryMerged`), stores the `$composite_record` and the
+ * `$load:<source>` commit, re-references what they add to the state the ref
+ * names (`touchReachable`, its `held`), and conditionally swings the ref via
+ * `writeIf`, carrying `$load.<source>[.commit|.feed|.asOf|.execution]` and
+ * clearing `$pending`. A load made by its changes names them on its commit.
  *
  * Strictly portable (zero Node built-ins).
  *
@@ -40,6 +48,7 @@ import {
   DateTimeType,
   StringType,
   compareFor,
+  decodeBeast2For,
   decodeEastIR,
   encodeBeast2For,
   isTypeValueStructurallyEqual,
@@ -55,16 +64,17 @@ import {
   COMPOSITE_SOURCE_NAME,
   MAX_LOAD_BYTES,
   RECORD_LOAD_STDERR_MAX_BYTES,
+  RecordCommitType,
   TASK_OBJECT_KIND,
   TaskObjectType,
   checkDatasetType,
   decodeRecordIndexObject,
+  decodeRecordObject,
   isCollectionRoot,
   manifestByteSize,
   manifestElementCount,
   nameProblem,
   type CollectionManifest,
-  type CompositeRecordIndexState,
   type PartitionProgress,
   type RecordIndexObject,
   type RecordLoadExecutionRef,
@@ -76,6 +86,7 @@ import {
   type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
+import { refPathToKeypath } from './dataset-refs.js';
 import { readManifest } from './dataset-open.js';
 import {
   DatasetNotFoundError,
@@ -85,47 +96,78 @@ import {
   ObjectCorruptError,
   ObjectNotFoundError,
   RecordLoadExistsError,
+  RecordLoadIdUsedError,
+  RecordSourceNotFoundError,
+  RecordSourceNotLoadedError,
   checkHash,
   checkId,
   checkName,
 } from './errors.js';
-import type { SplitScope, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
-import { inputsHash } from './executions.js';
+import type { SplitScope, TaskExecuteOptions, TaskResult, TaskRunner, UnitRequeue } from './execution/interfaces.js';
+import { runTogether, type SharedOptions } from './execution/together.js';
+import { emittedCollectionType } from './execution/unit-forms.js';
+import { inputsHash, resolveLoadExecutionById } from './executions.js';
 import { touchReachable } from './gc-graph.js';
 import { computeHash, isObjectHash } from './objects.js';
-import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, applyCompositeDelta } from './record-apply.js';
+import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
+import { deltaMerge } from './record-delta-programs.js';
+import {
+  LOAD_PENDING_SLOT,
+  deliveryDue,
+  deliveryLoaded,
+  encodeFeedSlot,
+  loadAsOfSlot,
+  loadCommitSlot,
+  loadExecutionSlot,
+  loadFeedSlot,
+  loadIdSlot,
+  loadSourceSlot,
+  pendingWithout,
+  type LoadMode,
+} from './record-load-slots.js';
 import {
   mergeSummaryManifests,
   reconcileSummaryMerged,
   splicePrimaryManifest,
-  type SummaryMergeOptions,
+  type SummaryMergeOutcome,
 } from './record-composite.js';
+import { indexBuildTask } from './record-indexes.js';
+import { patchSource } from './record-patch.js';
+import { assertStateDeclared, readRecordState, type RecordIndexRefs, type RecordStateRefs } from './record-state.js';
+import { keptObject } from './memo.js';
 import {
   actorRefusal,
-  assertRecordIndexesMatch,
   casBackoffMs,
-  keptObject,
   nextVersions,
   noStateYet,
-  readRecordState,
   resolveRecord,
   storeCommit,
   withSharedWorkspaceLock,
-  type CompositeRecordStateRefs,
   type ResolvedRecord,
 } from './records.js';
 import { wakeWorkspace, withRunningWork } from './running-work.js';
 import { manifestCutElsewhere, storeCollection } from './store-collection.js';
-import type { LockHandle, StorageBackend } from './storage/interfaces.js';
-import { uuidv7, uuidv7Timestamp } from './uuid.js';
+import type { LockHandle, RecordLoadSent, StorageBackend } from './storage/interfaces.js';
+import { loadSucceeded } from './storage/record-load-transitions.js';
+import { uuidv7 } from './uuid.js';
 
 const compareString = compareFor(StringType);
 const encodeTaskObject = encodeBeast2For(TaskObjectType);
+const decodeCommit = decodeBeast2For(RecordCommitType);
 const printTime = printFor(DateTimeType);
 
-/** Small-delivery fast-path limits for incremental `deltaIr` loads. */
+/** The largest delivery, and the largest source, a `source.loadDiff` is made by
+ *  its changes over: its program holds the one and reads all of the other. A
+ *  `source.load` of so few rows is made by its changes whatever its source
+ *  holds. */
 export const SMALL_DELIVERY_MAX_ROWS = 4_096n;
 export const SMALL_DELIVERY_MAX_BYTES = 4 * 1024 * 1024;
+
+/** A `source.load` delivered more than one row for every this many its source
+ *  holds writes the source anew ({@link rewritesSource}): about where the two
+ *  ways take as long as each other, a changed row costing several times what a
+ *  row read and written does. */
+const REWRITE_SHARE = 4;
 
 /** Default wall-clock retry budget for Commit CAS contention (30s). */
 const DEFAULT_LOAD_RETRY_MS = 30_000;
@@ -133,100 +175,11 @@ const DEFAULT_LOAD_RETRY_MS = 30_000;
 const DEFAULT_LOAD_LOG_BYTES = 64 * 1024;
 
 // =============================================================================
-// Reserved `$load.*` and `$pending` Ref Slot Helpers (Portable)
-// =============================================================================
-
-/** Reserved ref slot naming external sources pending a load, comma-separated. */
-export const LOAD_PENDING_SLOT = '$pending';
-
-/** Reserved ref slot holding the last loaded delivery object hash for `source`. */
-export function loadSourceSlot(source: string): string {
-  return `$load.${source}`;
-}
-
-/** Reserved ref slot holding the commit hash of the last load commit for `source`. */
-export function loadCommitSlot(source: string): string {
-  return `$load.${source}.commit`;
-}
-
-/** Reserved ref slot holding the encoded feed version vector for `source`. */
-export function loadFeedSlot(source: string): string {
-  return `$load.${source}.feed`;
-}
-
-/** Reserved ref slot holding the wall-clock timestamp of the last load for `source`. */
-export function loadAsOfSlot(source: string): string {
-  return `$load.${source}.asOf`;
-}
-
-/** Reserved ref slot holding the execution ID of the last successful load for `source`. */
-export function loadExecutionSlot(source: string): string {
-  return `$load.${source}.execution`;
-}
-
-/** Reserved ref slot holding the monotonic UUIDv7 load ID of the last manual load commit for `source` (stale-owner fence). */
-export function loadIdSlot(source: string): string {
-  return `$load.${source}.loadId`;
-}
-
-/**
- * Encodes a feed version vector (`.keypath -> hash`) deterministically into a
- * compact, collision-free string for `$load.<source>.feed`.
- */
-export function encodeFeedSlot(vv: ReadonlyMap<string, string>): string {
-  const entries = [...vv.entries()]
-    .filter(([k, v]) => k.startsWith('.') && v !== '')
-    .sort(([a], [b]) => compareString(a, b));
-  return entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-}
-
-/**
- * Decodes a `$load.<source>.feed` ref slot back into its version vector map
- * (`.` keypaths only; ignores malformed or `$`-prefixed entries).
- */
-export function decodeFeedSlot(slot: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  if (slot === undefined || slot === '') return out;
-  for (const part of slot.split('&')) {
-    const eq = part.indexOf('=');
-    if (eq <= 0 || eq === part.length - 1) continue;
-    try {
-      const k = decodeURIComponent(part.slice(0, eq));
-      const v = decodeURIComponent(part.slice(eq + 1));
-      if (k.startsWith('.') && v !== '') out.set(k, v);
-    } catch {
-      // Ignore malformed percent-escape
-    }
-  }
-  return out;
-}
-
-/** Parses the `$pending` ref slot into a set of pending source names. */
-export function pendingSourcesOf(versions: ReadonlyMap<string, string> | undefined): Set<string> {
-  const slot = versions?.get(LOAD_PENDING_SLOT);
-  const out = new Set<string>();
-  if (slot === undefined || slot === '') return out;
-  for (const name of slot.split(',')) {
-    if (name !== '') out.add(name);
-  }
-  return out;
-}
-
-/** Returns the updated `$pending` slot value after removing `source`, or
- *  `undefined` when no pending sources remain (dropping the slot). */
-export function pendingWithout(versions: ReadonlyMap<string, string> | undefined, source: string): string | undefined {
-  const remaining = pendingSourcesOf(versions);
-  remaining.delete(source);
-  if (remaining.size === 0) return undefined;
-  return [...remaining].sort(compareString).join(',');
-}
-
-// =============================================================================
 // Deterministic Load Task Objects & Mode Detection
 // =============================================================================
 
 /** Module-level decoder so `keptObject`'s WeakMap caches inferred load modes across calls. */
-function decodeLoadMode(bytes: Uint8Array): 'replace' | 'patch' {
+function decodeLoadMode(bytes: Uint8Array): LoadMode {
   const ir = decodeEastIR(bytes).ir;
   const sig = (ir as { value: { type: EastTypeValue } }).value.type;
   const inputs = (sig.value as { inputs: readonly EastTypeValue[] }).inputs;
@@ -242,27 +195,25 @@ export async function loadSourceMode(
   storage: StorageBackend,
   repo: string,
   load: Pick<RecordSourceLoad, 'bodyIr'>,
-): Promise<'replace' | 'patch'> {
+): Promise<LoadMode> {
   return keptObject(storage, repo, load.bodyIr, decodeLoadMode);
 }
 
-/** Builds the deterministic Stage 2 index-build `TaskObject` for one index of a composite record. */
-export function buildLoadIndexTaskObject(indexObj: RecordIndexObject): TaskObject {
-  const summary = indexObj.form.type === 'summary';
-  return {
-    kind: TASK_OBJECT_KIND,
-    body: variant('east', { program: indexObj.buildIr }),
-    runner: indexObj.runner,
-    inputs: [{ path: [], index: none, source: none, partition: some(variant('cut', { by: [] })) }],
-    output: { path: [], kind: variant('dict', { merge: summary ? some(indexObj.form.value.mergeIr) : none }) },
-    role: variant('data', null),
-    environment: none,
-  };
-}
-
-/** Computes the deterministic Stage 2 index-build `TaskObject` hash without writing to storage. */
-export function resolveLoadIndexTaskHash(indexObj: RecordIndexObject): string {
-  return computeHash(encodeTaskObject(buildLoadIndexTaskObject(indexObj)));
+/**
+ * How a fed source of a record is loaded ({@link loadSourceMode}), from the
+ * record's object: what a dataflow's load node names.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param record - The record object's hash
+ * @param source - The source's name
+ * @returns How the load writes its source
+ * @throws {Error} When the record declares no load of that name
+ */
+export async function recordSourceMode(storage: StorageBackend, repo: string, record: string, source: string): Promise<LoadMode> {
+  const declared = (await keptObject(storage, repo, record, decodeRecordObject)).sources.get(source);
+  if (declared?.kind.type !== 'load') throw new Error(`the record object ${record} declares no load source '${source}'`);
+  return loadSourceMode(storage, repo, declared.kind.value);
 }
 
 /**
@@ -277,49 +228,55 @@ export function resolveLoadIndexTaskHash(indexObj: RecordIndexObject): string {
 export function buildLoadStage1TaskObject(
   sourceName: string,
   load: RecordSourceLoad,
-  mode: 'replace' | 'patch',
+  mode: LoadMode,
 ): TaskObject {
   return {
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: load.primaryIr }),
     runner: load.runner,
-    inputs: [
-      {
-        path: [],
-        index: none,
-        source: none,
-        partition: load.partition.type === 'some'
-          ? some(variant('cut', { by: load.partition.value.by }))
-          : none,
-      },
-      {
-        path: [],
-        index: none,
-        source: none,
-        partition: mode === 'patch' && load.partition.type === 'some'
-          ? some(variant('cut_case', { by: load.partition.value.by, case: sourceName }))
-          : none,
-      },
-    ],
+    inputs: loadTaskInputs(sourceName, load.partition, mode),
     output: { path: [], kind: variant('dict', { merge: none }) },
     role: variant('data', null),
     environment: none,
   };
 }
 
-/** Builds the deterministic small-delivery `deltaIr` `TaskObject`, or `null`
- *  when the source has no `deltaIr`. */
-export function buildLoadDeltaTaskObject(load: RecordSourceLoad): TaskObject | null {
+/** A load program's inputs, `(delivery, oldSource)`, cut as `partition` says:
+ *  a `replace` load's over the delivery alone. */
+function loadTaskInputs(sourceName: string, partition: RecordSourceLoad['partition'], mode: LoadMode): TaskObject['inputs'] {
+  const by = partition.type === 'some' ? partition.value.by : null;
+  return [
+    { path: [], index: none, source: none, partition: by === null ? none : some(variant('cut', { by })) },
+    { path: [], index: none, source: none, partition: by === null || mode === 'replace' ? none : some(variant('cut_case', { by, case: sourceName })) },
+  ];
+}
+
+/**
+ * Builds the deterministic task that emits a load's changes (`deltaIr`), or
+ * `null` when the source has no such program.
+ *
+ * @param sourceName - The source
+ * @param load - Its load
+ * @param mode - How the load writes it: a `replace` finds the rows that are
+ *   gone by reading every row held, so it is never cut
+ * @param merge - The hash of the delta's merge (`deltaMerge`), which sums what
+ *   the load's rows add to one total of a summary; `null` where the record has
+ *   no summary
+ * @returns The task
+ */
+export function buildLoadDeltaTaskObject(
+  sourceName: string,
+  load: RecordSourceLoad,
+  mode: LoadMode,
+  merge: string | null,
+): TaskObject | null {
   if (load.deltaIr === '') return null;
   return {
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: load.deltaIr }),
     runner: load.runner,
-    inputs: [
-      { path: [], index: none, source: none, partition: none },
-      { path: [], index: none, source: none, partition: none },
-    ],
-    output: { path: [], kind: variant('dict', { merge: none }) },
+    inputs: loadTaskInputs(sourceName, mode === 'replace' ? none : load.partition, mode),
+    output: { path: [], kind: variant('dict', { merge: merge === null ? none : some(merge) }) },
     role: variant('data', null),
     environment: none,
   };
@@ -332,20 +289,42 @@ export async function resolveLoadStage1Task(
   repo: string,
   sourceName: string,
   load: RecordSourceLoad,
-): Promise<{ readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject }> {
+): Promise<{ readonly taskHash: string; readonly mode: LoadMode; readonly task: TaskObject }> {
   const mode = await loadSourceMode(storage, repo, load);
   const task = buildLoadStage1TaskObject(sourceName, load, mode);
   return { taskHash: computeHash(encodeTaskObject(task)), mode, task };
 }
 
+/** The task that emits a load's changes ({@link resolveLoadDeltaTask}). */
+export interface LoadDeltaTask {
+  readonly taskHash: string;
+  readonly task: TaskObject;
+  /** The type of the delta it emits. */
+  readonly deltaType: EastTypeValue;
+  /** The merge its output names, as IR to store beside it; `null` where it
+   *  names none. */
+  readonly merge: Uint8Array | null;
+}
+
+/** Module-level decoder so `keptObject` keeps a delta program's type across calls. */
+function decodeDeltaType(bytes: Uint8Array): EastTypeValue {
+  return emittedCollectionType(bytes, 'dict');
+}
+
 /** Computes the deterministic `deltaIr` `TaskObject` and its SHA-256 hash
  *  without writing to storage, or `null` when `deltaIr === ''`. */
-export function resolveLoadDeltaTask(
+export async function resolveLoadDeltaTask(
+  storage: StorageBackend,
+  repo: string,
+  sourceName: string,
   load: RecordSourceLoad,
-): { readonly taskHash: string; readonly task: TaskObject } | null {
-  const task = buildLoadDeltaTaskObject(load);
-  if (task === null) return null;
-  return { taskHash: computeHash(encodeTaskObject(task)), task };
+): Promise<LoadDeltaTask | null> {
+  if (load.deltaIr === '') return null;
+  const mode = await loadSourceMode(storage, repo, load);
+  const deltaType = await keptObject(storage, repo, load.deltaIr, decodeDeltaType);
+  const merge = deltaMerge(deltaType);
+  const task = buildLoadDeltaTaskObject(sourceName, load, mode, merge === null ? null : computeHash(merge))!;
+  return { taskHash: computeHash(encodeTaskObject(task)), task, deltaType, merge };
 }
 
 // =============================================================================
@@ -360,7 +339,8 @@ export interface RecordLoadOptions {
   readonly feedVV?: ReadonlyMap<string, string>;
   /** Dataflow node label (`<record>.<source>`) forwarded to `TaskRunner.execute`. */
   readonly taskName?: string;
-  /** Bypass execution cache on Stage 1 / delta execution. */
+  /** Bypass execution cache on Stage 1 / delta execution. A fed `source.load`
+   *  is still given no delivery it holds. */
   readonly force?: boolean;
   /** Cancellation signal. */
   readonly signal?: AbortSignal;
@@ -372,7 +352,7 @@ export interface RecordLoadOptions {
   readonly tasksLock?: LockHandle;
   /** Whether to call `wakeWorkspace` on commit (default `true`; dataflow orchestrator passes `false`). */
   readonly wake?: boolean;
-  /** Wall-clock budget for Commit CAS retries (default 30s). */
+  /** How long, in ms, the commit is retried while other writers beat it, from the first that does (default 30s). */
   readonly maxRetryMs?: number;
   /** Optional hard wall-clock budget for the entire load call. */
   readonly budgetMs?: number;
@@ -390,11 +370,16 @@ export interface RecordLoadOptions {
   readonly whole?: boolean;
   /** Called whenever a stage yields a `(taskHash, inputsHash, executionId)` tuple so manual load workers record live/failure logs. */
   readonly onExecution?: (ref: RecordLoadExecutionRef) => void | Promise<void>;
-  /** Monotonic UUIDv7 load id when executing a queued manual load (enforces record-level stale-owner fencing). */
+  /** The id of the queued manual load this runs, which the record names once
+   *  the load lands: asked again under the id the record names, the load
+   *  answers how it ended and gives its delivery to nothing. */
   readonly loadId?: string;
   /** When `true`, refuse fed sources (guards queued manual loads against a redeploy turning a manual source into a fed source). */
   readonly manual?: boolean;
-  /** Optional lease-validity fence invoked right before swinging the live dataset ref; returning `false` aborts commit with `{ kind: 'fenced' }`. */
+  /** Whether the worker still holds the load, asked after the ref is read and
+   *  right before it is written; `false` ends the load `{ kind: 'fenced' }`.
+   *  With {@link recordLoadSettle}, which writes the ref once another worker
+   *  holds the load, it keeps a load that worker reported lost from landing. */
   readonly beforeCommit?: () => Promise<boolean>;
 }
 
@@ -518,6 +503,27 @@ async function isSmallManifest(storage: StorageBackend, repo: string, hash: stri
     && manifestByteSize(manifest) <= SMALL_DELIVERY_MAX_BYTES;
 }
 
+/**
+ * Whether a `source.load` writes its source anew rather than by its changes:
+ * its delivery holds more than {@link SMALL_DELIVERY_MAX_ROWS} rows, and more
+ * than one for every {@link REWRITE_SHARE} the source holds.
+ *
+ * @remarks
+ * By its changes, a load works out what each row it is delivered changes of
+ * every index, and launches then write again the segments those rows and
+ * entries lie in: for a share that large, nearly every one. Anew, the source
+ * is read and written once, and its indexes are built from what was written.
+ * Read from the two manifests, so it costs no row. A few rows are a moment's
+ * work either way, and by their changes they are fewer launches. A delivery
+ * that is no collection says nothing of how much it changes, and is taken by
+ * its changes.
+ */
+async function rewritesSource(storage: StorageBackend, repo: string, delivery: CollectionManifest | null, source: string): Promise<boolean> {
+  if (delivery === null || manifestElementCount(delivery) <= SMALL_DELIVERY_MAX_ROWS) return false;
+  const held = await readManifest(storage, repo, source);
+  return held !== null && manifestElementCount(delivery) * REWRITE_SHARE > manifestElementCount(held);
+}
+
 async function readFailureStderr(
   storage: StorageBackend,
   repo: string,
@@ -605,6 +611,55 @@ async function sleepBounded(
   });
 }
 
+/** The path of a record's ref, whatever package is deployed. */
+function recordRefPath(record: string): string {
+  return `records/${record}`;
+}
+
+/** Whether a load has given `source` anything between two reads of its
+ *  record's ref, though it left the same rows. */
+function loadedSince(base: ReadonlyMap<string, string>, latest: ReadonlyMap<string, string>, source: string): boolean {
+  return [loadSourceSlot(source), loadExecutionSlot(source)].some((slot) => base.get(slot) !== latest.get(slot));
+}
+
+/** How a manual load a record's ref names ended. */
+type LandedLoad =
+  | { readonly kind: 'committed'; readonly commitHash: string; readonly parentCommitHash: string | undefined; readonly stateHash: string }
+  | { readonly kind: 'noop'; readonly commitHash: string | undefined; readonly stateHash: string };
+
+/**
+ * How the manual load `id` ended, as the record's ref says: `null` when the ref
+ * names another load of the source, or none, and so no commit of this one's
+ * landed since the last that did.
+ *
+ * @remarks
+ * A load writes its id and the time with its commit, in the one write that
+ * lands it. One that changed nothing writes them too, and leaves the commit
+ * before it named, so the commit is this load's when it was made at that time.
+ * A compaction since cuts the commit out of the history: the load is then a
+ * no-op over the state the compaction kept.
+ */
+async function landedLoad(
+  storage: StorageBackend,
+  repo: string,
+  ref: { readonly hash: string; readonly versions: ReadonlyMap<string, string> },
+  { id, record, source }: Pick<RecordLoadJob, 'id' | 'record' | 'source'>,
+): Promise<LandedLoad | null> {
+  if (ref.versions.get(loadIdSlot(source)) !== id) return null;
+  const head = ref.versions.get(refPathToKeypath(recordRefPath(record)));
+  const named = ref.versions.get(loadCommitSlot(source));
+  const commit = named === undefined ? undefined : await keptObject(storage, repo, named, decodeCommit);
+  if (named === undefined || commit === undefined || printTime(commit.at) !== ref.versions.get(loadAsOfSlot(source))) {
+    return { kind: 'noop', commitHash: head, stateHash: ref.hash };
+  }
+  return {
+    kind: 'committed',
+    commitHash: named,
+    parentCommitHash: commit.parent.type === 'some' ? commit.parent.value : undefined,
+    stateHash: commit.state,
+  };
+}
+
 /** Updates ONLY `$load.<source>*` and `$pending` ref slots on a content-identical
  *  no-op load, without creating a commit or advancing `selfKeypath`. */
 async function commitNoopSlots(
@@ -615,14 +670,13 @@ async function commitNoopSlots(
   resolved: ResolvedRecord,
   sourceName: string,
   baseSourcePrimary: string,
-  baseLoadDelivery: string | undefined,
-  baseLoadExec: string | undefined,
+  base: ReadonlyMap<string, string>,
   deliveryHash: string,
   executionId: string,
   opts: RecordLoadOptions,
-  deadline: number,
+  beaten: (attempt: number) => Promise<RecordLoadOutcome | null>,
   hardDeadline: number | undefined,
-  attempts: { count: number },
+  attempts: { readonly count: number },
 ): Promise<
   | { readonly ok: true; readonly commitHash: string | undefined; readonly stateHash: string }
   | { readonly retryOuter: true }
@@ -639,21 +693,8 @@ async function commitNoopSlots(
     const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
     if (!latest || latest.ref.type !== 'value') return { outcome: noStateYet(recordName) };
     const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
-    if (latestState.kind !== 'composite') {
-      return { outcome: { kind: 'invalid', message: `record '${recordName}' is not a composite record` } };
-    }
     const curVersions = latest.ref.value.versions;
-    if (opts.loadId !== undefined) {
-      const existingLoadId = curVersions.get(loadIdSlot(sourceName));
-      if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-        return { outcome: { kind: 'fenced' } };
-      }
-    }
-    if (
-      latestState.sources.get(sourceName) !== baseSourcePrimary
-      || curVersions.get(loadSourceSlot(sourceName)) !== baseLoadDelivery
-      || curVersions.get(loadExecutionSlot(sourceName)) !== baseLoadExec
-    ) {
+    if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(base, curVersions, sourceName)) {
       return { retryOuter: true };
     }
 
@@ -711,25 +752,27 @@ async function commitNoopSlots(
       return { ok: true, commitHash: headCommit, stateHash: latest.ref.value.hash };
     } catch (err) {
       if (!(err instanceof DatasetRefConflictError)) throw err;
-      attempts.count++;
-      if (opts.signal?.aborted) return { outcome: { kind: 'cancelled' } };
-      const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-      if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-        return { outcome: { kind: 'conflict', attempts: attempts.count } };
-      }
-      await sleepBounded(casBackoffMs(cas + 1), hardDeadline, opts.signal);
+      const end = await beaten(cas + 1);
+      if (end !== null) return { outcome: end };
     }
   }
 }
 
 // =============================================================================
-// Main 3-Stage Record Load Engine
+// The Load
 // =============================================================================
 
 /**
  * Loads an external source of a composite record from a stored delivery object
- * (`deliveryHash`) using the 3-stage `TaskRunner` pipeline (or small-delivery
- * `deltaIr` fast path) and stateless Commit CAS reconciliation.
+ * (`deliveryHash`): by what the delivery changes, or by writing the source anew
+ * in three stages, as this module's description says, and commits it over
+ * whatever else the record's writers have made of it meanwhile.
+ *
+ * @remarks
+ * A fed source is given each delivery once ({@link deliveryDue}): asked for one
+ * the source holds, whoever gave it, the load answers `noop`, having written
+ * the feed's versions alone. A manual load is given what it is asked for: each
+ * is a delivery of its own.
  *
  * @param storage - Storage backend
  * @param runner - Task runner
@@ -743,7 +786,7 @@ async function commitNoopSlots(
  */
 export async function recordLoad(
   storage: StorageBackend,
-  runner: Pick<TaskRunner, 'execute'>,
+  runner: Pick<TaskRunner, 'execute' | 'executeMutation'>,
   repo: string,
   ws: string,
   recordName: string,
@@ -757,7 +800,7 @@ export async function recordLoad(
     return { kind: 'invalid', message: `delivery hash '${deliveryHash}' is not a valid SHA-256 object hash` };
   }
 
-  return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async () => {
+  return withSharedWorkspaceLock(storage, repo, ws, opts.lock, async (lock, tasksLock) => {
     const resolved = await resolveRecord(storage, repo, ws, recordName);
     if (!resolved) return { kind: 'invalid', message: `record '${recordName}' not found` };
     if (resolved.sources.size === 0) {
@@ -801,7 +844,7 @@ export async function recordLoad(
 
     const mode = await loadSourceMode(storage, repo, loadSpec);
     const stage1TaskObj = buildLoadStage1TaskObject(sourceName, loadSpec, mode);
-    const deltaTaskObj = buildLoadDeltaTaskObject(loadSpec);
+    const deltaTask = await resolveLoadDeltaTask(storage, repo, sourceName, loadSpec);
 
     // Pre-decode declared index objects once in deterministic key order.
     const indexNames = [...resolved.indexes.keys()].sort(compareString);
@@ -812,11 +855,10 @@ export async function recordLoad(
     });
 
     const maxLogBytes = opts.maxLogBytes ?? DEFAULT_LOAD_LOG_BYTES;
-    const deadline = Date.now() + (opts.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
     const hardDeadline = opts.budgetMs !== undefined ? Date.now() + opts.budgetMs : undefined;
     let emptyPrimaryHash: string | undefined;
     let stage1TaskHash: string | undefined;
-    let deltaTaskHash: string | undefined;
+    let deltaTaskStored = false;
 
     const getEmptyPrimary = async (): Promise<string> => {
       emptyPrimaryHash ??= await storeCollection(storage, repo, resolved.type, []);
@@ -824,7 +866,22 @@ export async function recordLoad(
     };
 
     const attempts = { count: 0 };
+    let deadline: number | undefined;
     let forceRetry = false;
+    /** Counts an attempt another writer beat, and waits before the next: how
+     *  the load ends when there is none, or `null`. The time it may retry for
+     *  counts from the first, whatever the build before it took. */
+    const beaten = async (attempt: number): Promise<RecordLoadOutcome | null> => {
+      attempts.count++;
+      deadline ??= Date.now() + (opts.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
+      if (opts.signal?.aborted) return { kind: 'cancelled' };
+      const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
+      if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
+        return { kind: 'conflict', attempts: attempts.count };
+      }
+      await sleepBounded(casBackoffMs(attempt), hardDeadline, opts.signal);
+      return null;
+    };
 
     for (let outerAttempt = 1; ; outerAttempt++) {
       if (opts.signal?.aborted) return { kind: 'cancelled' };
@@ -835,213 +892,196 @@ export async function recordLoad(
       const existing = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
       if (!existing || existing.ref.type !== 'value') return noStateYet(recordName);
 
-      if (opts.loadId !== undefined) {
-        const existingLoadId = existing.ref.value.versions.get(loadIdSlot(sourceName));
-        if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-          return { kind: 'fenced' };
+      const held = existing.ref.value;
+      /** The execution that gave the source what it holds. */
+      const heldExecution = async (): Promise<{ taskHash: string; inputsHash: string; executionId: string; deliveryHash: string }> => {
+        const executionId = held.versions.get(loadExecutionSlot(sourceName)) ?? '';
+        const tasks = [computeHash(encodeTaskObject(stage1TaskObj)), ...(deltaTask !== null ? [deltaTask.taskHash] : [])];
+        const gave = await resolveLoadExecutionById(storage, repo, tasks, executionId);
+        return { taskHash: gave?.taskHash ?? tasks[0]!, inputsHash: gave?.inputsHash ?? inputsHash([deliveryHash]), executionId, deliveryHash };
+      };
+
+      // A manual load the record names has landed: an earlier worker's commit,
+      // or this one's own, whose answer was lost. The workspace is woken again,
+      // since the worker may have stopped before it was.
+      const landed = opts.loadId === undefined ? null : await landedLoad(storage, repo, held, { id: opts.loadId, record: recordName, source: sourceName });
+      if (landed !== null) {
+        if (opts.wake !== false) await wakeWorkspace(storage, repo, ws);
+        return { ...landed, ...await heldExecution(), cached: false };
+      }
+
+      // A fed source is given a delivery once. Another run may have given it
+      // this one since the caller looked, or since this load read the ref it
+      // lost: the feed's versions are then all there is to write.
+      if (loadSpec.feed.type === 'some'
+        && !await deliveryDue(held.versions, sourceName, deliveryHash, opts.force === true, () => Promise.resolve(mode))) {
+        const advanced = opts.feedVV === undefined || await recordAdvanceLoadFeed(
+          storage, repo, ws, recordName, sourceName, deliveryHash, opts.feedVV, { lock, tasksLock },
+        );
+        if (!advanced) {
+          const end = await beaten(outerAttempt);
+          if (end !== null) return end;
+          continue;
         }
+        return { kind: 'noop', commitHash: held.versions.get(resolved.selfKeypath), stateHash: held.hash, ...await heldExecution(), cached: true };
       }
 
       const baseState = await readRecordState(storage, repo, existing.ref.value.hash);
-      if (baseState.kind !== 'composite') {
-        throw new Error(`composite record '${recordName}' stored state is not a '$composite_record' envelope — redeploy`);
-      }
-      assertRecordIndexesMatch(recordName, resolved.indexes, baseState.indexes);
-      const baseSourcePrimary = baseState.sources.get(sourceName);
-      if (baseSourcePrimary === undefined) {
-        throw new Error(`composite record '${recordName}' stored state is missing source '${sourceName}' — redeploy`);
-      }
-      const baseLoadDelivery = existing.ref.value.versions.get(loadSourceSlot(sourceName));
-      const baseLoadExec = existing.ref.value.versions.get(loadExecutionSlot(sourceName));
+      assertStateDeclared(recordName, resolved, baseState);
+      const baseSourcePrimary = baseState.sources.get(sourceName)!;
       const effectiveForce = forceRetry ? true : opts.force;
 
-      // Decide small-delivery incremental delta path vs bounded-RAM 3-stage pipeline.
-      let tryDelta = deltaTaskObj !== null
-        && loadSpec.partition.type === 'none'
-        && deliveryMeta.small;
-      if (tryDelta && mode === 'replace') {
-        // `replace` deltaIr iterates ALL of oldSource in RAM to emit deletions;
-        // gate it on oldSource also being small.
-        tryDelta = await isSmallManifest(storage, repo, baseSourcePrimary);
-      }
-
-      let primaryTaskHash: string;
-      let primaryInputsHash: string;
-      let primaryExecutionId: string;
+      /** The execution of the load's own program, which the load is known by. */
+      let program: { taskHash: string; inputsHash: string; executionId: string } | undefined;
       let allCached = true;
       let peakBytes: number | undefined;
 
+      /** What every execution of the load is given of its caller's. */
+      const common = {
+        ...(opts.verbose !== undefined && { verbose: opts.verbose }),
+        ...(opts.taskName !== undefined && { taskName: opts.taskName }),
+        ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
+        ...(opts.whole !== undefined && { whole: opts.whole }),
+      };
+      /** A stage's options: a task of the load's, which may be split. */
+      const stageOptions = (shared: SharedOptions): TaskExecuteOptions => ({
+        ...common,
+        ...shared,
+        ...(effectiveForce !== undefined && { force: effectiveForce }),
+        ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
+        ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
+        anyRuntime: true,
+      });
+      /** Runs a stage under the load's cancellation and its budget. */
+      const bounded = async <T>(stage: (shared: SharedOptions, timedOut: () => boolean) => Promise<T>): Promise<T> => {
+        const { signal, timedOut, dispose } = makeBoundedSignal(opts.signal, hardDeadline);
+        try {
+          return await stage({ ...(signal !== undefined && { signal }), ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }) }, timedOut);
+        } finally {
+          dispose();
+        }
+      };
+      /** How the load ends with an execution that did not succeed, `doing` said
+       *  before its own words; `null` with one that did. */
+      const endOf = async (
+        result: TaskResult, taskHash: string, inHash: string, timedOut: () => boolean, doing = '',
+      ): Promise<RecordLoadOutcome | null> => {
+        if (result.handedBack !== undefined) return { kind: 'handed_back', reason: result.handedBack };
+        const execution = { taskHash, inputsHash: inHash, executionId: result.executionId };
+        if (result.cancelled) return timedOut() ? { kind: 'conflict', attempts: attempts.count } : { kind: 'cancelled', ...execution };
+        if (result.state === 'success' && result.outputHash !== undefined) return null;
+        const stderr = await readFailureStderr(storage, repo, taskHash, inHash, result.executionId, result.error, maxLogBytes);
+        return { kind: 'failed', exitCode: result.exitCode ?? -1, stderr: `${doing}${stderr}`, ...execution };
+      };
+      /** How the load ends with a summary merge that gave no manifest; `null`
+       *  with one that did, whose cost is counted. */
+      const mergeEnd = (merged: SummaryMergeOutcome, timedOut: () => boolean): RecordLoadOutcome | null => {
+        if ('handedBack' in merged) return { kind: 'handed_back', reason: merged.handedBack };
+        if ('merged' in merged) {
+          peakBytes = combinePeak(peakBytes, merged.peakBytes);
+          return null;
+        }
+        if (timedOut()) return { kind: 'conflict', attempts: attempts.count };
+        if ('failure' in merged) return merged.failure;
+        const { taskHash, inputsHash, executionId } = merged;
+        return {
+          kind: 'cancelled',
+          ...(taskHash !== undefined && { taskHash }), ...(inputsHash !== undefined && { inputsHash }), ...(executionId !== undefined && { executionId }),
+        };
+      };
+      /** Runs the load's own program: its output, or how the load ends. */
+      const runProgram = (taskHash: string, inputs: string[]): Promise<{ output: string } | { end: RecordLoadOutcome }> => bounded(async (shared, timedOut) => {
+        const inHash = inputsHash(inputs);
+        const result = await runner.execute(storage, taskHash, inputs, {
+          ...stageOptions(shared),
+          ...(opts.onStdout !== undefined && { onStdout: opts.onStdout }),
+          ...(opts.onStderr !== undefined && { onStderr: opts.onStderr }),
+        });
+        const execution = { taskHash, inputsHash: inHash, executionId: result.executionId };
+        if (result.handedBack === undefined && result.executionId !== '') await opts.onExecution?.(execution);
+        const end = await endOf(result, taskHash, inHash, timedOut);
+        if (end !== null) return { end };
+        program = execution;
+        allCached = result.cached;
+        peakBytes = combinePeak(peakBytes, result.peakBytes);
+        return { output: result.outputHash! };
+      });
+
       let newSourcePrimary: string | undefined;
-      let newSourceIndexes = new Map<string, string>();
+      const newSourceIndexes = new Map<string, string>();
       const baseSummarySources = new Map<string, Map<string, string>>();
       const candidateSummaryMerged = new Map<string, string>();
       let deltaHash: string | undefined;
-      let ranThreeStage = false;
 
-      if (tryDelta) {
-        deltaTaskHash ??= await storage.objects.write(repo, encodeTaskObject(deltaTaskObj!));
-        const deltaInputs = [deliveryHash, baseSourcePrimary];
-        const deltaInHash = inputsHash(deltaInputs);
-        const bounded = makeBoundedSignal(opts.signal, hardDeadline);
-        let deltaRes: TaskResult;
+      // ── By its changes ──────────────────────────────────────────────────
+      const byChanges = deltaTask !== null && (mode === 'replace'
+        ? loadSpec.partition.type === 'none' && deliveryMeta.small && await isSmallManifest(storage, repo, baseSourcePrimary)
+        : !await rewritesSource(storage, repo, deliveryMeta.manifest, baseSourcePrimary));
+      if (byChanges) {
+        if (!deltaTaskStored) {
+          await storage.objects.writeMany(repo, [...(deltaTask.merge !== null ? [deltaTask.merge] : []), encodeTaskObject(deltaTask.task)]);
+          deltaTaskStored = true;
+        }
+        const emitted = await runProgram(deltaTask.taskHash, [deliveryHash, baseSourcePrimary]);
+        if ('end' in emitted) return emitted.end;
+        let applied: CompositeDeltaResult | null = null;
         try {
-          deltaRes = await runner.execute(storage, deltaTaskHash, deltaInputs, {
-            ...(effectiveForce !== undefined && { force: effectiveForce }),
-            ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-            ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-            ...(bounded.signal !== undefined && { signal: bounded.signal }),
-            ...(opts.onStdout !== undefined && { onStdout: opts.onStdout }),
-            ...(opts.onStderr !== undefined && { onStderr: opts.onStderr }),
-            ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-            anyRuntime: true,
+          const patched = await bounded(async (shared, timedOut) => {
+            const answer = await patchSource(storage, runner, repo, { state: baseState, source: sourceName, delta: emitted.output }, { ...common, ...shared });
+            if (answer.kind === 'patched') return answer;
+            const { target, taskHash, inputsHash: inHash, execution } = answer;
+            // It did not succeed, so the load ends with it
+            return { end: (await endOf(execution, taskHash, inHash, timedOut, `applying the changes to '${target}' of '${recordName}.${sourceName}': `))! };
           });
-        } finally {
-          bounded.dispose();
+          if ('end' in patched) return patched.end;
+          applied = patched.result;
+          peakBytes = combinePeak(peakBytes, patched.peakBytes);
+        } catch (err) {
+          if (err instanceof ExternalSourceWriteError) return { kind: 'invalid', message: err.message, ...program! };
+          // Written anew instead, where a summary's merge adds each source's
+          // totals exactly, in whatever order they pass an Integer's range
+          if (!(err instanceof SummaryIntegrityError || err instanceof DeltaConflictError)) throw err;
         }
-        if (deltaRes.handedBack !== undefined) return { kind: 'handed_back', reason: deltaRes.handedBack };
-        if (deltaRes.executionId !== '' && opts.onExecution !== undefined) {
-          await opts.onExecution({ taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId });
-        }
-        if (deltaRes.cancelled) {
-          if (bounded.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-          return { kind: 'cancelled', taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId };
-        }
-        if (deltaRes.state !== 'success' || deltaRes.outputHash === undefined) {
-          const stderr = await readFailureStderr(storage, repo, deltaTaskHash, deltaInHash, deltaRes.executionId, deltaRes.error, maxLogBytes);
-          return {
-            kind: 'failed',
-            exitCode: deltaRes.exitCode ?? -1,
-            stderr,
-            taskHash: deltaTaskHash,
-            inputsHash: deltaInHash,
-            executionId: deltaRes.executionId,
-          };
-        }
-
-        // Verify the emitted delta itself fits the small-delivery threshold
-        // before running in-process `applyCompositeDelta` (a tiny control
-        // delivery can emit a huge delta via `current.each`).
-        if (!(await isSmallManifest(storage, repo, deltaRes.outputHash))) {
-          ranThreeStage = true;
-        } else {
-          primaryTaskHash = deltaTaskHash;
-          primaryInputsHash = deltaInHash;
-          primaryExecutionId = deltaRes.executionId;
-          allCached = deltaRes.cached;
-          peakBytes = combinePeak(peakBytes, deltaRes.peakBytes);
-
-          try {
-            const applied = await applyCompositeDelta(storage, repo, baseState, deltaRes.outputHash, new Set([sourceName]));
-            deltaHash = deltaRes.outputHash;
-            newSourcePrimary = applied.sources.get(sourceName) ?? baseSourcePrimary;
-            for (const idxName of indexNames) {
-              const baseIdx = baseState.indexes.get(idxName)!;
-              const idxDelta = applied.indexes.get(idxName);
-              const updatedSourceIdx = idxDelta?.sources.get(sourceName) ?? baseIdx.sources.get(sourceName)!;
-              newSourceIndexes.set(idxName, updatedSourceIdx);
-              if (baseIdx.merged.type === 'some') {
-                const candSources = new Map(baseIdx.sources);
-                candSources.set(sourceName, updatedSourceIdx);
-                baseSummarySources.set(idxName, candSources);
-                candidateSummaryMerged.set(idxName, idxDelta?.merged ?? baseIdx.merged.value);
-              }
-            }
-          } catch (err) {
-            if (err instanceof ExternalSourceWriteError) {
-              return { kind: 'invalid', message: err.message, taskHash: deltaTaskHash, inputsHash: deltaInHash, executionId: deltaRes.executionId };
-            }
-            if (err instanceof SummaryIntegrityError || err instanceof DeltaConflictError) {
-              // Fall back to bounded-RAM 3-stage pipeline so exact Stage 3 merge eliminates
-              // non-associative intermediate overflow false positives or delta conflicts.
-              newSourcePrimary = undefined;
-              newSourceIndexes = new Map();
-              baseSummarySources.clear();
-              candidateSummaryMerged.clear();
-              deltaHash = undefined;
-              ranThreeStage = true;
-            } else {
-              throw err;
+        if (applied !== null) {
+          deltaHash = emitted.output;
+          newSourcePrimary = applied.sources.get(sourceName) ?? baseSourcePrimary;
+          for (const idxName of indexNames) {
+            const baseIdx = baseState.indexes.get(idxName)!;
+            const changed = applied.indexes.get(idxName);
+            const own = changed?.sources.get(sourceName) ?? baseIdx.sources.get(sourceName)!;
+            newSourceIndexes.set(idxName, own);
+            if (baseIdx.merged.type === 'some') {
+              baseSummarySources.set(idxName, new Map(baseIdx.sources).set(sourceName, own));
+              candidateSummaryMerged.set(idxName, changed?.merged ?? baseIdx.merged.value);
             }
           }
         }
-      } else {
-        ranThreeStage = true;
       }
 
-      if (ranThreeStage) {
+      // ── Anew, Stage 1: the source's rows ────────────────────────────────
+      if (deltaHash === undefined) {
         if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
-        // ── Stage 1: Primary build for `sourceName` ─────────────────────────
         stage1TaskHash ??= await storage.objects.write(repo, encodeTaskObject(stage1TaskObj));
-        const stage1OldInput = mode === 'replace' ? await getEmptyPrimary() : baseSourcePrimary;
-        const stage1Inputs = [deliveryHash, stage1OldInput];
-        const stage1InHash = inputsHash(stage1Inputs);
-        const bounded1 = makeBoundedSignal(opts.signal, hardDeadline);
-        let stage1Res: TaskResult;
-        try {
-          stage1Res = await runner.execute(storage, stage1TaskHash, stage1Inputs, {
-            ...(effectiveForce !== undefined && { force: effectiveForce }),
-            ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-            ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-            ...(bounded1.signal !== undefined && { signal: bounded1.signal }),
-            ...(opts.onStdout !== undefined && { onStdout: opts.onStdout }),
-            ...(opts.onStderr !== undefined && { onStderr: opts.onStderr }),
-            ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-            ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-            ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
-            ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-            ...(opts.whole !== undefined && { whole: opts.whole }),
-            anyRuntime: true,
-          });
-        } finally {
-          bounded1.dispose();
-        }
-        if (stage1Res.handedBack !== undefined) return { kind: 'handed_back', reason: stage1Res.handedBack };
-        if (stage1Res.executionId !== '' && opts.onExecution !== undefined) {
-          await opts.onExecution({ taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId });
-        }
-        if (stage1Res.cancelled) {
-          if (bounded1.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-          return { kind: 'cancelled', taskHash: stage1TaskHash, inputsHash: stage1InHash, executionId: stage1Res.executionId };
-        }
-        if (stage1Res.state !== 'success' || stage1Res.outputHash === undefined) {
-          const stderr = await readFailureStderr(storage, repo, stage1TaskHash, stage1InHash, stage1Res.executionId, stage1Res.error, maxLogBytes);
-          return {
-            kind: 'failed',
-            exitCode: stage1Res.exitCode ?? -1,
-            stderr,
-            taskHash: stage1TaskHash,
-            inputsHash: stage1InHash,
-            executionId: stage1Res.executionId,
-          };
-        }
-
-        primaryTaskHash = stage1TaskHash;
-        primaryInputsHash = stage1InHash;
-        primaryExecutionId = stage1Res.executionId;
-        allCached = stage1Res.cached;
-        peakBytes = combinePeak(peakBytes, stage1Res.peakBytes);
-        newSourcePrimary = stage1Res.outputHash;
+        const built = await runProgram(stage1TaskHash, [deliveryHash, mode === 'replace' ? await getEmptyPrimary() : baseSourcePrimary]);
+        if ('end' in built) return built.end;
+        newSourcePrimary = built.output;
       }
+      const { taskHash: primaryTaskHash, inputsHash: primaryInputsHash, executionId: primaryExecutionId } = program!;
 
       // ── No-op shortcut: source primary manifest unchanged ─────────────────
       if (newSourcePrimary === baseSourcePrimary) {
         const noop = await commitNoopSlots(
           storage, repo, ws, recordName, resolved, sourceName,
-          baseSourcePrimary, baseLoadDelivery, baseLoadExec,
-          deliveryHash, primaryExecutionId!,
-          opts, deadline, hardDeadline, attempts,
+          baseSourcePrimary, held.versions,
+          deliveryHash, primaryExecutionId,
+          opts, beaten, hardDeadline, attempts,
         );
         if ('retryOuter' in noop) {
-          attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'cancelled' };
-          const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-          if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-            return { kind: 'conflict', attempts: attempts.count };
-          }
-          await sleepBounded(casBackoffMs(outerAttempt), hardDeadline, opts.signal);
+          const end = await beaten(outerAttempt);
+          if (end !== null) return end;
           continue;
         }
         if ('outcome' in noop) return noop.outcome;
@@ -1050,94 +1090,32 @@ export async function recordLoad(
           commitHash: noop.commitHash,
           stateHash: noop.stateHash,
           deliveryHash,
-          taskHash: primaryTaskHash!,
-          inputsHash: primaryInputsHash!,
-          executionId: primaryExecutionId!,
+          taskHash: primaryTaskHash,
+          inputsHash: primaryInputsHash,
+          executionId: primaryExecutionId,
           cached: allCached,
           ...(peakBytes !== undefined && { peakBytes }),
         };
       }
 
-      // ── Stage 2 (per-source secondary indexes) & Stage 3 (summary merge) ──
-      if (ranThreeStage && indexNames.length > 0) {
+      // ── Anew, Stage 2 (the source's part of each index) & Stage 3 (summary merge) ──
+      if (deltaHash === undefined && indexNames.length > 0) {
         if (opts.signal?.aborted) return { kind: 'cancelled' };
         if (hardDeadline !== undefined && Date.now() >= hardDeadline) {
           return { kind: 'conflict', attempts: attempts.count };
         }
-        const stage2Abort = new AbortController();
-        const onOuterStage2 = (): void => { stage2Abort.abort(opts.signal?.reason); };
-        opts.signal?.addEventListener('abort', onOuterStage2, { once: true });
-        const stage2Waiting = new Map<string, number>();
-        const reportStage2Wait = (idxName: string, needs: number | null): void => {
-          if (opts.onWaiting === undefined) return;
-          if (needs === null) stage2Waiting.delete(idxName);
-          else stage2Waiting.set(idxName, needs);
-          if (stage2Waiting.size === 0) opts.onWaiting(null);
-          else opts.onWaiting(Math.max(...stage2Waiting.values()));
-        };
-        let stage2Failure: RecordLoadOutcome | undefined;
-        try {
-          await eachAtMost(indexNames, OBJECT_CONCURRENCY, async (idxName) => {
-            if (stage2Failure !== undefined || stage2Abort.signal.aborted) return;
-            const indexObj = indexObjs.get(idxName)!;
-            const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(buildLoadIndexTaskObject(indexObj)));
-            const bounded2 = makeBoundedSignal(stage2Abort.signal, hardDeadline);
-            let res: TaskResult;
-            try {
-              res = await runner.execute(storage, indexTaskHash, [newSourcePrimary!], {
-                ...(effectiveForce && { force: true }),
-                ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-                ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-                ...(bounded2.signal !== undefined && { signal: bounded2.signal }),
-                ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-                ...(opts.onWaiting !== undefined && { onWaiting: (n) => reportStage2Wait(idxName, n) }),
-                ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
-                ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-                ...(opts.whole !== undefined && { whole: opts.whole }),
-                anyRuntime: true,
-              });
-            } finally {
-              reportStage2Wait(idxName, null);
-              bounded2.dispose();
-            }
-            if (res.handedBack !== undefined) {
-              stage2Failure ??= { kind: 'handed_back', reason: res.handedBack };
-              stage2Abort.abort();
-              return;
-            }
-            if (res.cancelled) {
-              if (stage2Failure === undefined) {
-                stage2Failure = bounded2.timedOut()
-                  ? { kind: 'conflict', attempts: attempts.count }
-                  : { kind: 'cancelled', taskHash: indexTaskHash, inputsHash: inputsHash([newSourcePrimary!]), executionId: res.executionId };
-                stage2Abort.abort();
-              }
-              return;
-            }
-            if (res.state !== 'success' || res.outputHash === undefined) {
-              const idxInHash = inputsHash([newSourcePrimary!]);
-              const stderr = await readFailureStderr(storage, repo, indexTaskHash, idxInHash, res.executionId, res.error, maxLogBytes);
-              if (stage2Failure === undefined) {
-                stage2Failure = {
-                  kind: 'failed',
-                  exitCode: res.exitCode ?? -1,
-                  stderr: `building index '${idxName}' for '${recordName}.${sourceName}': ${stderr}`,
-                  taskHash: indexTaskHash,
-                  inputsHash: idxInHash,
-                  executionId: res.executionId,
-                };
-                stage2Abort.abort();
-              }
-              return;
-            }
-            allCached = allCached && res.cached;
-            peakBytes = combinePeak(peakBytes, res.peakBytes);
-            newSourceIndexes.set(idxName, res.outputHash);
-          });
-        } finally {
-          opts.signal?.removeEventListener('abort', onOuterStage2);
-        }
-        if (stage2Failure !== undefined) return stage2Failure;
+        const stage2End = await bounded((all, timedOut) => runTogether(indexNames, OBJECT_CONCURRENCY, all, async (idxName, shared) => {
+          const indexTaskHash = await storage.objects.write(repo, encodeTaskObject(indexBuildTask(indexObjs.get(idxName)!)));
+          const inputs = [newSourcePrimary!];
+          const res = await runner.execute(storage, indexTaskHash, inputs, stageOptions(shared));
+          const end = await endOf(res, indexTaskHash, inputsHash(inputs), timedOut, `building index '${idxName}' for '${recordName}.${sourceName}': `);
+          if (end !== null) return end;
+          allCached = allCached && res.cached;
+          peakBytes = combinePeak(peakBytes, res.peakBytes);
+          newSourceIndexes.set(idxName, res.outputHash!);
+          return undefined;
+        }));
+        if (stage2End !== undefined) return stage2End;
         if (opts.signal?.aborted) return { kind: 'cancelled' };
 
         // Stage 3: materialize candidate summary `merged` over `baseState` + `newSourceIndexes`
@@ -1151,44 +1129,20 @@ export async function recordLoad(
           const baseIdx = baseState.indexes.get(idxName)!;
           const candSources = new Map(baseIdx.sources);
           candSources.set(sourceName, newSourceIndexes.get(idxName)!);
-          const bounded3 = makeBoundedSignal(opts.signal, hardDeadline);
-          try {
-            const mergeOpts: SummaryMergeOptions = {
-              ...(bounded3.signal !== undefined && { signal: bounded3.signal }),
-              ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-              ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-              ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-              ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-              ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
-              ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-              ...(opts.whole !== undefined && { whole: opts.whole }),
-            };
-            const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, candSources, mergeOpts);
-            if ('handedBack' in merged) return { kind: 'handed_back', reason: merged.handedBack };
-            if ('cancelled' in merged) {
-              if (bounded3.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-              return {
-                kind: 'cancelled',
-                ...(merged.taskHash !== undefined && { taskHash: merged.taskHash }),
-                ...(merged.inputsHash !== undefined && { inputsHash: merged.inputsHash }),
-                ...(merged.executionId !== undefined && { executionId: merged.executionId }),
-              };
-            }
-            if ('failure' in merged) {
-              if (bounded3.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-              return merged.failure;
-            }
+          const mergedEnd = await bounded(async (shared, timedOut) => {
+            const merged = await mergeSummaryManifests(storage, runner, repo, indexObj, candSources, stageOptions(shared));
+            const end = mergeEnd(merged, timedOut);
+            if (end !== null || !('merged' in merged)) return end;
             allCached = allCached && (merged.cached ?? false);
-            peakBytes = combinePeak(peakBytes, merged.peakBytes);
             baseSummarySources.set(idxName, candSources);
             candidateSummaryMerged.set(idxName, merged.merged);
-          } finally {
-            bounded3.dispose();
-          }
+            return null;
+          });
+          if (mergedEnd !== null) return mergedEnd;
         }
       }
 
-      // ── Stage 4: Stateless Commit CAS with Sibling Reconciliation ─────────
+      // ── The commit: stateless CAS with sibling reconciliation ─────────────
       let retryOuter = false;
       for (let casAttempt = 0; ; casAttempt++) {
         if (opts.signal?.aborted) return { kind: 'cancelled' };
@@ -1196,37 +1150,18 @@ export async function recordLoad(
           return { kind: 'conflict', attempts: attempts.count };
         }
 
-        // After a multi-stage load, always re-read the live ref on casAttempt=0
-        // so concurrent `own` commits during Stages 1-3 reconcile cleanly on the first write.
-        const latest = (casAttempt === 0 && !ranThreeStage)
-          ? existing
-          : await storage.datasets.readVersioned(repo, ws, resolved.refPath);
+        // Read again for the first write too: another source's commits made
+        // while the load ran are then taken in by it, not by a second.
+        const latest = await storage.datasets.readVersioned(repo, ws, resolved.refPath);
         if (!latest || latest.ref.type !== 'value') return noStateYet(recordName);
 
-        const latestState = (casAttempt === 0 && !ranThreeStage)
-          ? baseState
-          : await readRecordState(storage, repo, latest.ref.value.hash);
-        if (latestState.kind !== 'composite') {
-          throw new Error(`composite record '${recordName}' stored state is not a '$composite_record' envelope — redeploy`);
-        }
-        assertRecordIndexesMatch(recordName, resolved.indexes, latestState.indexes);
-
-        // Record-level stale-owner fence: if a newer manual load already committed
-        // for this source, refuse to retry or overwrite its state.
-        if (opts.loadId !== undefined) {
-          const existingLoadId = latest.ref.value.versions.get(loadIdSlot(sourceName));
-          if (existingLoadId !== undefined && compareString(existingLoadId, opts.loadId) >= 0) {
-            return { kind: 'fenced' };
-          }
-        }
+        const latestState = await readRecordState(storage, repo, latest.ref.value.hash);
+        assertStateDeclared(recordName, resolved, latestState);
 
         // If the SAME source moved concurrently (including ABA delivery/exec changes),
-        // re-run from the outer loop so we never overwrite a newer load out of order.
-        if (
-          latestState.sources.get(sourceName) !== baseSourcePrimary
-          || latest.ref.value.versions.get(loadSourceSlot(sourceName)) !== baseLoadDelivery
-          || latest.ref.value.versions.get(loadExecutionSlot(sourceName)) !== baseLoadExec
-        ) {
+        // re-run from the outer loop so we never overwrite a newer load out of order,
+        // nor give the source again a delivery of this one's that landed.
+        if (latestState.sources.get(sourceName) !== baseSourcePrimary || loadedSince(held.versions, latest.ref.value.versions, sourceName)) {
           retryOuter = true;
           break;
         }
@@ -1235,7 +1170,7 @@ export async function recordLoad(
         nextSources.set(sourceName, newSourcePrimary!);
         const nextPrimary = await splicePrimaryManifest(storage, repo, nextSources, resolved.type);
 
-        const nextIndexes = new Map<string, CompositeRecordIndexState>();
+        const nextIndexes = new Map<string, RecordIndexRefs>();
         const newlyReconciledMerged: string[] = [];
         for (const idxName of indexNames) {
           const latestIdx = latestState.indexes.get(idxName)!;
@@ -1244,61 +1179,31 @@ export async function recordLoad(
           if (latestIdx.merged.type === 'none') {
             nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: none });
           } else {
-            const indexObj = indexObjs.get(idxName)!;
-            const boundedRec = makeBoundedSignal(opts.signal, hardDeadline);
-            try {
-              const mergeOpts: SummaryMergeOptions = {
-                ...(boundedRec.signal !== undefined && { signal: boundedRec.signal }),
-                ...(opts.verbose !== undefined && { verbose: opts.verbose }),
-                ...(opts.taskName !== undefined && { taskName: opts.taskName }),
-                ...(opts.onPartitionProgress !== undefined && { onPartitionProgress: opts.onPartitionProgress }),
-                ...(opts.onWaiting !== undefined && { onWaiting: opts.onWaiting }),
-                ...(opts.onRequeued !== undefined && { onRequeued: opts.onRequeued }),
-                ...(opts.splitScope !== undefined && { splitScope: opts.splitScope }),
-                ...(opts.whole !== undefined && { whole: opts.whole }),
-              };
+            const reconciledEnd = await bounded(async (shared, timedOut) => {
               const reconciled = await reconcileSummaryMerged(
                 storage,
                 runner,
                 repo,
                 idxName,
-                indexObj,
+                indexObjs.get(idxName)!,
                 baseSummarySources.get(idxName)!,
                 candidateSummaryMerged.get(idxName)!,
                 updatedSources,
                 sourceName,
-                mergeOpts,
+                stageOptions(shared),
               );
-              if ('handedBack' in reconciled) return { kind: 'handed_back', reason: reconciled.handedBack };
-              if ('cancelled' in reconciled) {
-                if (boundedRec.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-                return {
-                  kind: 'cancelled',
-                  ...(reconciled.taskHash !== undefined && { taskHash: reconciled.taskHash }),
-                  ...(reconciled.inputsHash !== undefined && { inputsHash: reconciled.inputsHash }),
-                  ...(reconciled.executionId !== undefined && { executionId: reconciled.executionId }),
-                };
-              }
-              if ('failure' in reconciled) {
-                if (boundedRec.timedOut()) return { kind: 'conflict', attempts: attempts.count };
-                return reconciled.failure;
-              }
+              const end = mergeEnd(reconciled, timedOut);
+              if (end !== null || !('merged' in reconciled)) return end;
               if (reconciled.cached !== undefined) allCached = allCached && reconciled.cached;
-              peakBytes = combinePeak(peakBytes, reconciled.peakBytes);
               newlyReconciledMerged.push(reconciled.merged);
               nextIndexes.set(idxName, { index: latestIdx.index, sources: updatedSources, merged: some(reconciled.merged) });
-            } finally {
-              boundedRec.dispose();
-            }
+              return null;
+            });
+            if (reconciledEnd !== null) return reconciledEnd;
           }
         }
 
-        const nextState: CompositeRecordStateRefs = {
-          kind: 'composite',
-          primary: nextPrimary,
-          sources: nextSources,
-          indexes: nextIndexes,
-        };
+        const nextState: RecordStateRefs = { kind: latestState.kind, primary: nextPrimary, sources: nextSources, indexes: nextIndexes };
         const now = new Date();
         const prevCommit = latest.ref.value.versions.get(resolved.selfKeypath);
         const { stateHash: newStateHash, commitHash } = await storeCommit(
@@ -1314,9 +1219,13 @@ export async function recordLoad(
           },
         );
 
-        // Touch ONLY the newly produced/reconciled roots (never `commitHash`,
-        // avoiding O(history) walks across sibling sources & prior commits),
-        // and verify every object is intact before swinging the live ref!
+        // Re-reference what this commit adds to the record, and check the store
+        // holds it, before the ref names it: a stage's output may have come from
+        // the execution cache, and been unreachable until now. What the ref
+        // names as `latest` read it is rooted already, and the write below is
+        // refused once the ref has moved, so it is passed over: a load costs
+        // what it adds, never a request for each segment the record holds. Nor
+        // is `commitHash` a root here, whose walk is the record's whole history.
         const newRoots = [
           newSourcePrimary!,
           ...newSourceIndexes.values(),
@@ -1324,7 +1233,7 @@ export async function recordLoad(
           ...newlyReconciledMerged,
           ...(deltaHash !== undefined ? [deltaHash] : []),
         ];
-        const intact = await touchReachable(storage, repo, newRoots);
+        const intact = await touchReachable(storage, repo, newRoots, { held: [latest.ref.value.hash] });
         if (!intact) {
           forceRetry = true;
           retryOuter = true;
@@ -1336,7 +1245,7 @@ export async function recordLoad(
           [loadSourceSlot(sourceName)]: deliveryHash,
           [loadCommitSlot(sourceName)]: commitHash,
           [loadAsOfSlot(sourceName)]: printTime(now),
-          [loadExecutionSlot(sourceName)]: primaryExecutionId!,
+          [loadExecutionSlot(sourceName)]: primaryExecutionId,
           ...(opts.loadId !== undefined ? { [loadIdSlot(sourceName)]: opts.loadId } : {}),
           [loadFeedSlot(sourceName)]: encodedFeed !== '' ? encodedFeed : undefined,
           [LOAD_PENDING_SLOT]: pendingWithout(latest.ref.value.versions, sourceName),
@@ -1368,32 +1277,22 @@ export async function recordLoad(
             parentCommitHash: prevCommit,
             stateHash: newStateHash,
             deliveryHash,
-            taskHash: primaryTaskHash!,
-            inputsHash: primaryInputsHash!,
-            executionId: primaryExecutionId!,
+            taskHash: primaryTaskHash,
+            inputsHash: primaryInputsHash,
+            executionId: primaryExecutionId,
             cached: allCached,
             ...(peakBytes !== undefined && { peakBytes }),
           };
         } catch (err) {
           if (!(err instanceof DatasetRefConflictError)) throw err;
-          attempts.count++;
-          if (opts.signal?.aborted) return { kind: 'cancelled' };
-          const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-          if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-            return { kind: 'conflict', attempts: attempts.count };
-          }
-          await sleepBounded(casBackoffMs(casAttempt + 1), hardDeadline, opts.signal);
+          const end = await beaten(casAttempt + 1);
+          if (end !== null) return end;
         }
       }
 
       if (retryOuter) {
-        attempts.count++;
-        if (opts.signal?.aborted) return { kind: 'cancelled' };
-        const budgetSpent = hardDeadline !== undefined && Date.now() >= hardDeadline;
-        if ((opts.maxAttempts !== undefined && attempts.count >= opts.maxAttempts) || Date.now() >= deadline || budgetSpent) {
-          return { kind: 'conflict', attempts: attempts.count };
-        }
-        await sleepBounded(casBackoffMs(outerAttempt), hardDeadline, opts.signal);
+        const end = await beaten(outerAttempt);
+        if (end !== null) return end;
       }
     }
   }, opts.tasksLock);
@@ -1432,11 +1331,10 @@ export async function recordAdvanceLoadFeed(
   if (!COMPOSITE_SOURCE_NAME.test(sourceName)) {
     throw new Error(`invalid composite source name '${sourceName}'`);
   }
-  const refPath = `records/${recordName}`;
+  const refPath = recordRefPath(recordName);
   const encodedFeed = encodeFeedSlot(feedVV);
   const desiredFeed = encodedFeed !== '' ? encodedFeed : undefined;
   const feedSlot = loadFeedSlot(sourceName);
-  const srcSlot = loadSourceSlot(sourceName);
   const maxAttempts = options?.maxAttempts ?? 16;
   const deadline = Date.now() + (options?.maxRetryMs ?? DEFAULT_LOAD_RETRY_MS);
 
@@ -1445,8 +1343,7 @@ export async function recordAdvanceLoadFeed(
       const latest = await storage.datasets.readVersioned(repo, ws, refPath);
       if (!latest || latest.ref.type !== 'value') return false;
       const curVersions = latest.ref.value.versions;
-      if (curVersions.get(srcSlot) !== deliveryHash) return false;
-      if (pendingSourcesOf(curVersions).has(sourceName)) return false;
+      if (!deliveryLoaded(curVersions, sourceName, deliveryHash)) return false;
       if (curVersions.get(feedSlot) === desiredFeed) return true;
 
       const updated = new Map(curVersions);
@@ -1487,8 +1384,6 @@ export const DEFAULT_RECORD_LOAD_KEEP: RecordLoadKeep = {
 const QUEUED_LOAD_TTL_PADDING_MS = 7 * 24 * 60 * 60 * 1000;
 /** Max allowed retention window on a load job (10 years) so `Date` arithmetic cannot overflow. */
 const MAX_RECORD_LOAD_KEEP_MS = BigInt(10 * 365 * 24 * 60 * 60 * 1000);
-/** Maximum allowed clock skew for caller-supplied UUIDv7 load IDs (60s) to prevent FIFO jumping or list pinning. */
-export const LOAD_ID_CLOCK_SKEW_MS = 60_000;
 
 /** Truncates UTF-8 text to at most `maxBytes` bytes without splitting a multi-byte code point. */
 function truncateUtf8(text: string, maxBytes: number): string {
@@ -1519,6 +1414,11 @@ function sameSubmitParams(
 /**
  * Resolves a manual external source on a deployed composite record and returns
  * its declared delivery type, refusing solution sources and fed sources.
+ *
+ * @throws {DatasetNotFoundError} When the package declares no record of the name
+ * @throws {RecordSourceNotFoundError} When the record declares no such source
+ * @throws {RecordSourceNotLoadedError} When people write the source, or the
+ *   dataflow feeds it
  */
 export async function resolveManualSourceDeliveryType(
   storage: StorageBackend,
@@ -1538,13 +1438,13 @@ export async function resolveManualSourceDeliveryType(
   }
   const src = resolved.sources.get(sourceName);
   if (src === undefined) {
-    throw new Error(`record '${recordName}' does not declare source '${sourceName}'`);
+    throw new RecordSourceNotFoundError(recordName, sourceName);
   }
   if (src.kind.type !== 'load') {
-    throw new Error(`source '${sourceName}' of record '${recordName}' is a solution mutation source, not an external load source`);
+    throw new RecordSourceNotLoadedError(recordName, sourceName, 'is a solution mutation source, not an external load source');
   }
   if (src.kind.value.feed.type === 'some') {
-    throw new Error(`source '${sourceName}' of record '${recordName}' is fed by the dataflow — run 'e3 dataflow run' instead of manual 'e3 load'`);
+    throw new RecordSourceNotLoadedError(recordName, sourceName, `is fed by the dataflow — run 'e3 dataflow run' instead of manual 'e3 load'`);
   }
   return {
     deliveryType: src.kind.value.deliveryType,
@@ -1556,7 +1456,8 @@ export async function resolveManualSourceDeliveryType(
 export interface RecordLoadSubmitOptions {
   /** Caller identity recorded on the `$load:<source>` commit (subject to `actorRefusal`). */
   readonly actor: string;
-  /** Optional caller-supplied UUIDv7 load id (minted when omitted). */
+  /** The UUIDv7 the load is asked of by, and sent again under (minted when
+   *  omitted). It has no say in when the load runs. */
   readonly id?: string;
   /** Optional delivery size in bytes (informational). */
   readonly deliveryBytes?: bigint;
@@ -1572,11 +1473,16 @@ export interface RecordLoadSubmitOptions {
 
 /**
  * Validates, pins reachability (`touchReachable` under `withRunningWork`), and
- * enqueues a manual composite-record load into `storage.loads` in strict
- * per-`(workspace, record, source)` FIFO order.
+ * enqueues a manual composite-record load into `storage.loads`, which gives it
+ * its place: a source's loads run in the order they were sent.
  *
- * Idempotent on duplicate `options.id`: if the same `id` already exists in
- * `(ws, record, source)` with identical target and options, returns the existing job.
+ * Idempotent on `options.id`, which is all the id is for: sent again with the
+ * same target and options, it answers the load the store keeps, at the place it
+ * has.
+ *
+ * @throws {RecordLoadIdUsedError} When the workspace keeps another load under
+ *   the id
+ * @throws As {@link resolveManualSourceDeliveryType} does
  */
 export async function recordLoadSubmit(
   storage: StorageBackend,
@@ -1619,15 +1525,7 @@ export async function recordLoadSubmit(
       if (sameSubmitParams(existing, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
         return existing;
       }
-      throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
-    }
-
-    // Guard caller-supplied UUIDv7 ids against clock-skew attacks (FIFO queue-jumping / list-pinning).
-    if (options.id !== undefined) {
-      const idMs = uuidv7Timestamp(id).getTime();
-      if (Math.abs(idMs - nowMs) > LOAD_ID_CLOCK_SKEW_MS) {
-        throw new InvalidNameError('load id', id, `timestamp deviates from server clock by more than ${LOAD_ID_CLOCK_SKEW_MS} ms`);
-      }
+      throw new RecordLoadIdUsedError(ws, id);
     }
 
     const { deliveryType, address } = await resolveManualSourceDeliveryType(storage, repo, ws, recordName, sourceName);
@@ -1659,7 +1557,7 @@ export async function recordLoadSubmit(
     const queuedAt = new Date(nowMs);
     const expiresAt = new Date(nowMs + Number(keep.failed) + QUEUED_LOAD_TTL_PADDING_MS);
 
-    const job: RecordLoadJob = {
+    const job: RecordLoadSent = {
       id,
       workspace: ws,
       record: recordName,
@@ -1681,17 +1579,106 @@ export async function recordLoadSubmit(
       keep,
     };
     try {
-      await storage.loads.enqueue(repo, job);
-      return job;
+      return await storage.loads.enqueue(repo, job);
     } catch (err) {
       if (err instanceof RecordLoadExistsError) {
         const raced = await storage.loads.get(repo, ws, id);
         if (raced !== null && sameSubmitParams(raced, recordName, sourceName, deliveryHash, options.actor, force, verbose)) {
           return raced;
         }
-        throw new Error(`workspace '${ws}' keeps a load ${id} for a different target already`);
+        throw new RecordLoadIdUsedError(ws, id);
       }
       throw err;
+    }
+  });
+}
+
+/** What a landed load's job ends as. */
+function landedState(landed: LandedLoad): RecordLoadState {
+  return landed.kind === 'committed'
+    ? variant('committed', { commitHash: landed.commitHash, stateHash: landed.stateHash, cached: false })
+    : variant('noop', { commitHash: landed.commitHash === undefined ? none : some(landed.commitHash), stateHash: landed.stateHash, cached: false });
+}
+
+/**
+ * How a queued load ended, as its record says it did: `null` when the record
+ * does not name it, and so holds nothing of it.
+ *
+ * @remarks
+ * What a worker asks before it ends a load of its own any other way than
+ * `committed` or `noop`: a commit may land and its answer be lost.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param job - The load
+ * @returns The state the load ends in, or `null`
+ */
+export async function recordLoadLanded(
+  storage: StorageBackend,
+  repo: string,
+  job: Pick<RecordLoadJob, 'id' | 'workspace' | 'record' | 'source'>,
+): Promise<RecordLoadState | null> {
+  const ref = await storage.datasets.read(repo, job.workspace, recordRefPath(job.record));
+  const landed = ref?.type === 'value' ? await landedLoad(storage, repo, ref.value, job) : null;
+  return landed === null ? null : landedState(landed);
+}
+
+/**
+ * How a load ends whose worker cannot say: the one before the worker that
+ * holds it now, which let its lease run out
+ * ({@link RecordLoadStore.claimNext}'s `left`), or this one, whose run threw.
+ *
+ * @remarks
+ * The record says: the load is `committed`, or the `noop` it was, when the
+ * record names it, and `lost` when it does not. A load is `lost` for good. Its
+ * ref is written again as it is before this says so, and a commit is
+ * conditional on the ref it read, so one of the load's still on its way is
+ * refused, and its worker finds it no longer holds the load
+ * ({@link RecordLoadOptions.beforeCommit}). The caller must hold the load.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param job - The load, held by the caller
+ * @param message - Why the load is `lost`, when it is
+ * @returns The state to end the load in (`RecordLoadStore.finish`)
+ * @throws {WorkspaceLockError} When a deploy or a removal holds the workspace
+ * @throws {DatasetRefConflictError} When other writers of the record's ref beat
+ *   this one for half a minute
+ *
+ * @example
+ * ```ts
+ * const claim = await storage.loads.claimNext(repo, 'main', 'orders', 'erp', { owner, now: new Date(), leaseMs: 60_000 });
+ * if (claim?.left) {
+ *   const state = await recordLoadSettle(storage, repo, claim.job, 'its worker stopped answering');
+ *   await storage.loads.finish(repo, 'main', claim.job.id, owner, { state, endedAt: new Date(), expiresAt });
+ * }
+ * ```
+ */
+export async function recordLoadSettle(
+  storage: StorageBackend,
+  repo: string,
+  job: Pick<RecordLoadJob, 'id' | 'workspace' | 'record' | 'source'>,
+  message: string,
+): Promise<RecordLoadState> {
+  const lost: RecordLoadState = variant('lost', { message: truncateUtf8(message, RECORD_LOAD_STDERR_MAX_BYTES) });
+  const refPath = recordRefPath(job.record);
+  return withSharedWorkspaceLock(storage, repo, job.workspace, undefined, async () => {
+    const deadline = Date.now() + DEFAULT_LOAD_RETRY_MS;
+    for (let attempt = 1; ; attempt++) {
+      const held = await storage.datasets.readVersioned(repo, job.workspace, refPath);
+      if (held?.ref.type !== 'value') return lost;
+      const landed = await landedLoad(storage, repo, held.ref.value, job);
+      if (landed !== null) {
+        await wakeWorkspace(storage, repo, job.workspace);
+        return landedState(landed);
+      }
+      try {
+        await storage.datasets.writeIf(repo, job.workspace, refPath, held.ref, held.revision);
+        return lost;
+      } catch (err) {
+        if (!(err instanceof DatasetRefConflictError) || Date.now() >= deadline) throw err;
+        await new Promise((resolve) => setTimeout(resolve, casBackoffMs(attempt)));
+      }
     }
   });
 }
@@ -1718,6 +1705,14 @@ export function recordLoadOutcomeToState(
   outcome: RecordLoadOutcome,
   cancelledBy?: RecordLoadJob['cancel'],
 ): { readonly state: RecordLoadState; readonly succeeded: boolean; readonly execution?: RecordLoadExecutionRef } {
+  const end = outcomeEnd(outcome, cancelledBy);
+  return { ...end, succeeded: loadSucceeded(end.state) };
+}
+
+function outcomeEnd(
+  outcome: RecordLoadOutcome,
+  cancelledBy: RecordLoadJob['cancel'] | undefined,
+): { readonly state: RecordLoadState; readonly execution?: RecordLoadExecutionRef } {
   switch (outcome.kind) {
     case 'committed':
       return {
@@ -1726,7 +1721,6 @@ export function recordLoadOutcomeToState(
           stateHash: outcome.stateHash,
           cached: outcome.cached,
         }),
-        succeeded: true,
         execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
       };
     case 'noop':
@@ -1736,13 +1730,11 @@ export function recordLoadOutcomeToState(
           stateHash: outcome.stateHash,
           cached: outcome.cached,
         }),
-        succeeded: true,
         execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId },
       };
     case 'invalid':
       return {
         state: variant('invalid', { message: truncateUtf8(outcome.message, RECORD_LOAD_STDERR_MAX_BYTES) }),
-        succeeded: false,
         ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
           ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
           : {}),
@@ -1753,17 +1745,14 @@ export function recordLoadOutcomeToState(
           attempts: BigInt(outcome.attempts),
           detail: outcome.detail !== undefined ? some(truncateUtf8(outcome.detail, RECORD_LOAD_STDERR_MAX_BYTES)) : none,
         }),
-        succeeded: false,
       };
     case 'handed_back':
       return {
         state: variant('lost', { message: truncateUtf8(`handed back: ${outcome.reason}`, RECORD_LOAD_STDERR_MAX_BYTES) }),
-        succeeded: false,
       };
     case 'fenced':
       return {
         state: variant('lost', { message: 'worker lease expired or superseded before commit' }),
-        succeeded: false,
       };
     case 'cancelled': {
       const execution = outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
@@ -1772,13 +1761,11 @@ export function recordLoadOutcomeToState(
       if (cancelledBy !== undefined && cancelledBy.type === 'some') {
         return {
           state: variant('cancelled', { by: cancelledBy.value.by }),
-          succeeded: true,
           ...(execution !== undefined ? { execution } : {}),
         };
       }
       return {
         state: variant('lost', { message: 'worker stopped before load completed' }),
-        succeeded: false,
         ...(execution !== undefined ? { execution } : {}),
       };
     }
@@ -1788,7 +1775,6 @@ export function recordLoadOutcomeToState(
           exitCode: BigInt(outcome.exitCode),
           stderr: truncateUtf8(outcome.stderr, RECORD_LOAD_STDERR_MAX_BYTES),
         }),
-        succeeded: false,
         ...(outcome.taskHash !== undefined && outcome.inputsHash !== undefined && outcome.executionId !== undefined
           ? { execution: { taskHash: outcome.taskHash, inputsHash: outcome.inputsHash, executionId: outcome.executionId } }
           : {}),

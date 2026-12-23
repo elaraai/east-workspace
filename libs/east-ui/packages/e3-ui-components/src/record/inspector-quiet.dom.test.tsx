@@ -6,19 +6,23 @@
  *
  * The Record's Details draw nothing again for what moves nothing they show (a hand test, 8 Dec 2026): over the vehicle
  * register on e3 itself (`recordVehicleRegister`), a form of some sixty fields is not drawn again as the pointer crosses
- * the grid's cells — the Sheet's hover — nor as the inspector is taken to the frame's whole body and back. Drawn again at
- * each, it held a frame some 70 ms in a browser, and the pane's opening and closing with it. React writes an input it
- * draws again — its `name` and its `type` — so a MutationObserver over Details hears a redraw that reaches the form.
+ * the grid's cells — the Sheet's hover — nor as the inspector is taken to the frame's whole body and back, nor as the
+ * Record's clock reads the time again at a minute's end (a hand probe, 21 Dec 2026). Drawn again at each, it held a
+ * frame some 70 ms in a browser, and the pane's opening and closing with it. React writes an input it draws again — its
+ * `name` and its `type` — so a MutationObserver over Details hears a redraw that reaches the form.
  */
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import * as ex from "@elaraai/e3-ui/examples/record/record-inspector-whole";
+import * as shifts from "@elaraai/e3-ui/examples/record/record";
 import { settle, sheetHarness, slot } from "../sheet/frame/harness.test-utils.js";
 // The Record is an extension: its renderer registers as it loads.
 import "./index.js";
 
 const h = sheetHarness({ modules: { "record/record-inspector-whole": ex }, frame: 2000 });
+/** The shift preferences, whose rows have an age and an audit: facts. */
+const people = sheetHarness({ modules: { "record/record": shifts }, frame: 2000 });
 
 /** A row's cell under a column, by the row's key. */
 const cellOf = (c: HTMLElement, id: string, key: string) =>
@@ -68,5 +72,69 @@ test("a hover across the grid's cells, and the inspector taken to the whole body
         expect(inspected(c)).toBe("V-101");
     } finally {
         observer.disconnect();
+    }
+});
+
+// The Record's clock reads the time again at each whole minute (`RecordClock`). The test above once failed whenever a
+// minute ended inside its window, one run in forty: the clock drew the Details' whole form again. The two below hold
+// the clock themselves, a minute's end brought on by the test.
+
+/** The clock held at an instant, the timers the Record's clock waits on with it; real time still moves it on. */
+function clockAt(instant: Date): void {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    vi.setSystemTime(instant);
+}
+
+/** The clock on by so many minutes: past each one's end, where the Record's clock reads the time again. */
+async function minutesOn(minutes: number): Promise<void> {
+    await act(async () => { vi.advanceTimersByTime(minutes * 60_000); });
+    await settle();
+}
+
+test("a minute's end, the Record's clock read again and nothing its Details show moved: nothing of Details is drawn again (a hand probe, 21 Dec 2026)", async () => {
+    clockAt(new Date(2027, 0, 18, 10, 14, 30));
+    try {
+        const { container: c } = await h.mount(ex.recordVehicleRegister, { storageKey: "record-inspector-minute" });
+        await press(cellOf(c, "V-101", "depot"));
+        await waitFor(() => expect(inspected(c)).toBe("V-101"));
+        const root = details(c)!;
+        expect(root.querySelectorAll("input").length).toBeGreaterThan(20);
+        const heard: string[] = [];
+        const observer = new MutationObserver((records) => {
+            for (const record of records) heard.push(record.type === "attributes" ? `${(record.target as Element).tagName.toLowerCase()} ${record.attributeName}` : record.type);
+        });
+        observer.observe(root, { attributes: true, childList: true, subtree: true, characterData: true });
+        try {
+            await minutesOn(1);
+            // An observer's records land a microtask on.
+            await act(async () => { await Promise.resolve(); });
+            expect(heard).toEqual([]);
+            expect(inspected(c)).toBe("V-101");
+        } finally {
+            observer.disconnect();
+        }
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+test("a minute's end that is the day's: a row's age is a day on in its facts, the clock read by them alone (IN6)", async () => {
+    // Half an hour short of midnight: however slow the mount, the day has not turned before the test turns it.
+    clockAt(new Date(2027, 0, 18, 23, 30));
+    try {
+        const { container: c } = await people.mount(shifts.recordShiftPreferences, { storageKey: "record-inspector-day" });
+        await press(cellOf(c, "P-0401", "role"));
+        await waitFor(() => expect(inspected(c)).toBe("P-0401"));
+        /** The age's fact: its count, and whether it warns. */
+        const age = () => {
+            const input = details(c)!.querySelector<HTMLInputElement>('[data-record-fact="days_since"] input')!;
+            return [input.value, input.hasAttribute("data-stale")];
+        };
+        expect(age()).toEqual(["89", false]);
+        await minutesOn(31);
+        // Its ninetieth day: the count a day on, and stale at its threshold.
+        await waitFor(() => expect(age()).toEqual(["90", true]));
+    } finally {
+        vi.useRealTimers();
     }
 });

@@ -16,10 +16,16 @@
  *  - `commit`  — bottom-bar secondary action (the outline look in a commit cluster).
  *  - `commit-primary` — the one committing action (the `solid` look).
  *
- * Sizes match pattern_spec hit-targets:
- *  - `xs` — 26 px (compact `.x-btn` / `.btn.compact`)
- *  - `sm` — 28 px
- *  - `md` — 32 px (default)
+ * Sizes:
+ *  - `xs` — 26 px: the design system's small button (the Button card's
+ *           `sm 26`: 8px inline padding, the body face at 11.5) — a popover's
+ *           foot, a 36px band, a compact or condensed row. Its words stay
+ *           11.5: at 12.5 an icon beside them stood a pixel lower against
+ *           them (measured 20 Dec 2026, and put back). Held to the card by
+ *           `button-sizes.test.ts`.
+ *  - `sm` — 28 px: the height every control in a toolbar's row stands
+ *           (`theme/toolbar-row.ts`)
+ *  - `md` — 32 px (default): the design system's button
  *  - `lg` — 40 px (Decision.Brief primary commit)
  *
  * @packageDocumentation

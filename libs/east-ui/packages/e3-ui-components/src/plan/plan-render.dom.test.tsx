@@ -91,11 +91,14 @@ function planRoot(rows: PlanWireRow[], opts?: { footer?: unknown[]; now?: Date |
         links: opts?.links ?? [],
         // The TIME arm by default (#631); the typed-axis tests pass their own.
         axis: opts?.axis ?? variant("time", {
-            window: some({ min: W27, max: W39 }),
-            resolution: variant("week", null),
-            resolutions: opts?.resolutions ?? [],
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }),
+                resolution: variant("week", null),
+                resolutions: opts?.resolutions ?? [],
+            }),
             now: opts?.now !== undefined ? some(opts.now) : (opts && "now" in opts ? none : some(NOW)),
             format: none,
+            bounds: none,
         }),
         grain: none,
         popover: opts?.popover !== undefined ? some(opts.popover) : none,

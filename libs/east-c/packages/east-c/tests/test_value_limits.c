@@ -273,7 +273,7 @@ static void test_variant_cases(void)
     /* A name in a buffer the caller frees: the value keeps the type's copy. */
     char *name = malloc(8);
     if (!name) return;
-    strcpy(name, "left");
+    memcpy(name, "left", sizeof "left");
     EastValue *payload = east_integer(5);
     EastValue *left = east_variant_new(name, payload, vt);
     memset(name, 'x', 4);

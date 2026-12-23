@@ -25,6 +25,7 @@
   "devDependencies": {
     "@elaraai/e3-api-server": "workspace:*",
     "@elaraai/e3-cli": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/node": "^22.18.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

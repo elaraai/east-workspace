@@ -27,13 +27,14 @@ describe("what a refused gesture shows", () => {
             noticeRefuses({ id: "editRefused", word: LOCKED }),
             noticeRefuses({ id: "clearRefused", n: 1, cleared: 2, word: LOCKED }),
             noticeRefuses({ id: "pasted", rows: 1, cols: 1, skipped: 1, wrote: false }),
-        ]).toEqual([true, true, true, true, true, true, true, true]);
+            noticeRefuses({ id: "deleted", n: 0, what: "rows", noun: undefined, nouns: undefined, again: false, left: [LOCKED.words] }),
+        ]).toEqual([true, true, true, true, true, true, true, true, true]);
         expect([
             noticeRefuses(null),
             noticeRefuses({ id: "newRow" }),
             noticeRefuses({ id: "pasted", rows: 2, cols: 2, skipped: 0 }),
             noticeRefuses({ id: "pasted", rows: 2, cols: 2, skipped: 1, wrote: true, refused: LOCKED }),
-            noticeRefuses({ id: "deleted", n: 1, what: "rows", noun: undefined, nouns: undefined, again: false }),
+            noticeRefuses({ id: "deleted", n: 1, what: "rows", noun: undefined, nouns: undefined, again: false, left: [LOCKED.words] }),
             noticeRefuses({ id: "renumbered", from: "J-104", to: "J-105", n: 1 }),
         ]).toEqual([false, false, false, false, false, false]);
     });

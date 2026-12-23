@@ -6,7 +6,7 @@ import type { HookInput } from "./hook-io.js";
 import { patchFiles, shellReadPaths, type PatchFile } from "./codex-tools.js";
 import { writtenPaths } from "./bash-writes.js";
 import { SEARCH_TOOLS, searchedInTranscript } from "./transcript.js";
-import { GATE_TEXT, READ_TEXT, isExampleCorpusRead } from "./search-guidance.js";
+import { GATE_TEXT, READ_TEXT, REMINDED, isExampleCorpusRead } from "./search-guidance.js";
 import type { SearchHookReply } from "./search-hooks.js";
 import { runtimeFile } from "./runtime-dir.js";
 
@@ -29,6 +29,8 @@ export interface CodexToolCall {
   filePath: string | undefined;
   /** Every file the call writes or reads, each once (a deleted file excluded). */
   paths: string[];
+  /** Those of `paths` it writes. */
+  written: string[];
 }
 
 /**
@@ -45,12 +47,17 @@ export function codexToolCall(event: HookInput): CodexToolCall {
   const patches = tool === 'apply_patch' ? patchFiles(command, cwd) : [];
   const shell = ['Bash', 'exec_command', 'shell_command'].includes(tool);
   const filePath = typeof input.file_path === 'string' ? resolve(cwd, input.file_path) : undefined;
-  const paths = [...new Set([
+  const written = [...new Set([
     ...patches.filter(p => !p.deleted).map(p => p.path),
-    ...(shell ? [...writtenPaths(command, cwd), ...shellReadPaths(command, cwd)] : []),
+    ...(shell ? writtenPaths(command, cwd) : []),
+    ...(filePath && ['Edit', 'Write'].includes(tool) ? [filePath] : []),
+  ])];
+  const paths = [...new Set([
+    ...written,
+    ...(shell ? shellReadPaths(command, cwd) : []),
     ...(filePath ? [filePath] : []),
   ])];
-  return { tool, command, shell, patches, filePath, paths };
+  return { tool, command, shell, patches, filePath, paths, written };
 }
 
 /** The Codex search gate's configuration. */
@@ -132,7 +139,7 @@ export async function codexSearchGate(
   }
   if (corpusWrite && !(marker !== null && existsSync(marker)) && !(event.transcript_path && await searchedInTranscript(event.transcript_path, options.searchTools))) {
     if (process.env[options.requireSearchEnv] === 'deny') return { decision: 'deny', text: options.gateText };
-    context.push(options.gateText);
+    context.push(`${options.gateText}\n${REMINDED}`);
   }
   return context.length > 0 ? { decision: 'context', text: context.join('\n\n') } : null;
 }

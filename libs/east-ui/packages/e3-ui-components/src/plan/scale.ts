@@ -66,8 +66,8 @@ export type PlanBucket = ScaleBucket<PlanInstantValue>;
  * @property ordinal - The declared values, one bucket each
  */
 export type PlanScaleSpec =
-    | { kind: "time"; window: PlanWindow; resolution: PlanResolution; now?: Date | undefined; format?: string | undefined; words?: PlanWords | undefined }
-    | { kind: "number"; window: { min: number; max: number }; step: number; now?: number | undefined; format?: TickFormat | undefined; words?: PlanWords | undefined }
+    | { kind: "time"; window: PlanWindow; resolution: PlanResolution; now?: Date | undefined; format?: string | undefined; bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined; words?: PlanWords | undefined }
+    | { kind: "number"; window: { min: number; max: number }; step: number; now?: number | undefined; format?: TickFormat | undefined; bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined; words?: PlanWords | undefined }
     | { kind: "ordinal"; values: readonly string[]; now?: string | undefined; words?: PlanWords | undefined };
 
 /**
@@ -109,6 +109,7 @@ function numberDomain(spec: Extract<PlanScaleSpec, { kind: "number" }>): ScaleDo
         overscan: OVERSCAN_BUCKETS,
         endInclusive: false,
         bounded: false,
+        ...(spec.bounds !== undefined ? { bounds: spec.bounds } : {}),
         resolution: undefined,
         now: spec.now,
     };
@@ -170,4 +171,24 @@ export function planScale(spec: PlanScaleSpec): PlanScale | undefined {
         : spec.kind === "number" ? numberDomain(spec)
             : ordinalDomain(spec);
     return dom !== undefined ? bucketScale(dom, PERIODS) : undefined;
+}
+
+/**
+ * A scale whose ruler, readouts and words say each instant in a host's own
+ * text: every place, bucket and period stays the scale's.
+ *
+ * @param scale - The scale
+ * @param text - What an instant is said as, given its number on the axis's domain (epoch ms, the value, the ordinal's index)
+ * @returns The scale, its buckets labelled so
+ */
+export function withTickText(scale: PlanScale, text: (at: number) => string): PlanScale {
+    return {
+        ...scale,
+        buckets: scale.buckets.map((bucket) => ({ ...bucket, label: text(scale.toNumber(bucket.start)) })),
+        bucketText: (bucket) => text(scale.toNumber(bucket.start)),
+        instantText: (at) => {
+            const n = scale.toNumber(at);
+            return Number.isFinite(n) ? text(n) : scale.instantText(at);
+        },
+    };
 }

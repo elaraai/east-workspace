@@ -11,7 +11,8 @@
  *   its wells** ({@link emptyView}, MOD-4).
  * - **A placed field's pill** ({@link placedPill}, MOD-6): a number in a value
  *   well summed, any other field counted by its values; a date grouped by month
- *   in time order, any other group highest first.
+ *   in time order, a number in its values' order, any other group highest
+ *   first.
  * - **The measures a field's value may take** ({@link fieldMeasures}, EDT-4).
  * - **A change of kind** ({@link switchedView}, EDT-8): within a view, every
  *   well that fits carries over; across views, the new kind starts empty.
@@ -40,24 +41,30 @@ import {
     StudioValueType,
     StudioViewType,
     StudioVisuals,
+    type StudioAxis,
+    type StudioAxisSpan,
     type StudioView,
 } from "./content.js";
 import { StudioKindType, StudioPillType, StudioWellType, type StudioKind, type StudioKindLiteral } from "./editors.js";
-import { StudioCellType } from "./pages.js";
+import { StudioCellType, placements } from "./pages.js";
 import { EMPTY_SERIES_STYLE } from "./series.js";
 import { StudioFieldType, StudioSourceType } from "./source.js";
 import { COUNT, EMPTY_GROUP } from "./wells.js";
 
-/** A value as a combo's column series (#1873): against the left axis, in its mark's own look, in the legend, split as given. */
-const columnSeries = East.function([StudioValueType, OptionType(StudioSeriesSplitType)], StudioSeriesType, (_$, value, split) => East.value({
-    value,
-    high: none,
-    mark: variant("column", null),
-    right: false,
-    style: EMPTY_SERIES_STYLE,
-    legend: true,
-    split,
-}, StudioSeriesType));
+/** A value as a combo's series (#1873): against the left axis, in the mark given, in its mark's own look, in the legend, split as given. */
+const markedSeries = East.function(
+    [StudioValueType, StudioSeriesType.fields.mark, OptionType(StudioSeriesSplitType)],
+    StudioSeriesType,
+    (_$, value, mark, split) => East.value({
+        value,
+        high: none,
+        mark,
+        right: false,
+        style: EMPTY_SERIES_STYLE,
+        legend: true,
+        split,
+    }, StudioSeriesType),
+);
 
 /** Each kind with nothing in its wells: what a dropped visual, and a change of view, start from (MOD-4). */
 const EMPTY_VIEWS: { readonly [K in StudioKindLiteral]: StudioView } = {
@@ -136,8 +143,14 @@ export const emptyView = East.function([StudioKindType], StudioViewType, (_$, ki
 }));
 
 /**
- * A field as a group (MOD-6): a date bucketed by month in time order, any
- * other field highest first; every group kept.
+ * A field as a group (MOD-6): a date bucketed by month in time order, a
+ * number in its values' order, any other field highest first; every group
+ * kept.
+ *
+ * @remarks
+ * A number in its values' order is what a line, an area and a combo draw
+ * along a number axis, which their Axes section sets (#1960): ordered any
+ * other way it stands a slot a group, with no axis to set.
  */
 export const fieldGroup = East.function([StudioFieldType], StudioGroupType, (_$, field) => East.value({
     field: field.id,
@@ -145,7 +158,7 @@ export const fieldGroup = East.function([StudioFieldType], StudioGroupType, (_$,
         () => East.value(some(variant("month", null)), OptionType(TimeResolutionType)),
         () => East.value(none, OptionType(TimeResolutionType)),
     ),
-    sort: field.kind.hasTag("date").ifElse(
+    sort: field.kind.hasTag("date").or(() => field.kind.hasTag("number")).ifElse(
         () => East.value(variant("natural", null), StudioSortType),
         () => East.value(variant("high", null), StudioSortType),
     ),
@@ -217,12 +230,22 @@ const groupOfId = East.function([StringType, ArrayType(StudioFieldType)], Studio
     });
 });
 
+/** A measure axis, or a number x axis, with nothing set (#1960): it fits the values, starts at zero as its kind draws it, and draws its default ticks. */
+const EMPTY_AXIS: StudioAxis = { least: none, greatest: none, zero: variant("auto", null), ticks: none };
+
+/** A time axis's span with neither end set (#1960): the data's first date to its last. */
+const EMPTY_SPAN: StudioAxisSpan = { start: none, end: none };
+
 /**
  * A chart's wells as the four series kinds hold them — what a change of chart
  * kind carries: a combo's series' values, in order — neither a band's high
  * nor a series' split; a scatter's
  * point as the axis and its two values; a pie's slices as the axis and its
- * value. Its legend stays hidden where it was, and is drawn where it was.
+ * value. Its legend stays hidden where it was, and is drawn where it was. Its
+ * axes (#1960): a combo's left axis, its span and its number x axis, a
+ * scatter's y axis as the value axis — a combo's right axis and a scatter's x
+ * are left behind, and a scatter or a pie gives a number x axis with nothing
+ * set.
  */
 const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, chart) => chart.match({
     column: (_$2, series) => series,
@@ -235,6 +258,7 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
         split: none,
         stack: combo.stack,
         legend: combo.legend,
+        axes: { value: combo.axes.left, x: combo.axes.x, number: combo.axes.number },
     }, StudioSeriesChartType),
     scatter: (_$2, scatter) => East.value({
         x: { field: scatter.point, bucket: none, sort: variant("natural", null), top: none },
@@ -242,6 +266,7 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
         split: scatter.split,
         stack: variant("none", null),
         legend: scatter.legend,
+        axes: { value: scatter.axes.y, x: EMPTY_SPAN, number: EMPTY_AXIS },
     }, StudioSeriesChartType),
     pie: (_$2, pie) => East.value({
         x: pie.slice,
@@ -252,19 +277,31 @@ const chartWells = East.function([StudioChartType], StudioSeriesChartType, (_$, 
             () => East.value(variant("hidden", null), StudioLegendType),
             () => East.value(variant("auto", null), StudioLegendType),
         ),
+        axes: { value: EMPTY_AXIS, x: EMPTY_SPAN, number: EMPTY_AXIS },
     }, StudioSeriesChartType),
 }));
 
+/** The mark a chart's series keep when switched into a combo (#1963): lines stay lines, areas stay areas, every other kind becomes columns. */
+const comboMarkOf = East.function([StudioChartType], StudioSeriesType.fields.mark, (_$, chart) => chart.match({
+    line: (_$2) => East.value(variant("line", null), StudioSeriesType.fields.mark),
+    area: (_$2) => East.value(variant("area", null), StudioSeriesType.fields.mark),
+}, (_$2) => East.value(variant("column", null), StudioSeriesType.fields.mark)));
+
 /**
  * A chart kind made from a series' wells (the Chart chapter): the four series
- * kinds keep them all, a line its stack too; a combo takes the values as its
- * column series, against the left axis — a split chart's one value as one
- * column series split by the same field; a scatter takes the axis's field as its
+ * kinds keep them all, a line its stack too; a combo takes the values in the
+ * mark its prior chart drew (`line` from a line, `area` from an area, `column`
+ * from any other), against the left axis — a split chart's one value as one
+ * series split by the same field; a scatter takes the axis's field as its
  * point and the first two values as its X and Y; a pie takes the axis as its
  * slices and the first value, its legend each slice's value and share unless
- * the series' was hidden. `none` for a kind that is no chart.
+ * the series' was hidden. The value axis (#1960) is a combo's left axis — its
+ * span and its number x axis the series' own, its right axis its own with
+ * nothing set — and a scatter's y axis, its x axis with nothing set: a
+ * scatter's x is a value's measure axis, so no number x axis is carried into
+ * it. `none` for a kind that is no chart.
  */
-const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], OptionType(StudioChartType), (_$, kind, series) => kind.match({
+const chartOfKind = East.function([StudioKindType, StudioSeriesChartType, StudioSeriesType.fields.mark], OptionType(StudioChartType), (_$, kind, series, mark) => kind.match({
     column: (_$2) => East.value(some(variant("column", series)), OptionType(StudioChartType)),
     bar: (_$2) => East.value(some(variant("bar", series)), OptionType(StudioChartType)),
     line: (_$2) => East.value(some(variant("line", series)), OptionType(StudioChartType)),
@@ -273,11 +310,12 @@ const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], Optio
         x: series.x,
         series: series.split.match({
             some: (_$3, field) => series.values.filter((_$4, _value, at) => at.less(1n))
-                .map((_$4, value) => columnSeries(value, East.value(some({ field, styles: new Map() }), OptionType(StudioSeriesSplitType)))),
-            none: (_$3) => series.values.map((_$4, value) => columnSeries(value, East.value(none, OptionType(StudioSeriesSplitType)))),
+                .map((_$4, value) => markedSeries(value, mark, East.value(some({ field, styles: new Map() }), OptionType(StudioSeriesSplitType)))),
+            none: (_$3) => series.values.map((_$4, value) => markedSeries(value, mark, East.value(none, OptionType(StudioSeriesSplitType)))),
         }),
         stack: series.stack,
         legend: series.legend,
+        axes: { left: series.axes.value, right: variant("own", EMPTY_AXIS), x: series.axes.x, number: series.axes.number },
     })), OptionType(StudioChartType)),
     scatter: (_$2) => East.value(some(variant("scatter", {
         point: series.x.field,
@@ -285,6 +323,7 @@ const chartOfKind = East.function([StudioKindType, StudioSeriesChartType], Optio
         y: series.values.get(1n, (_$3) => COUNT),
         split: series.split,
         legend: series.legend,
+        axes: { x: EMPTY_AXIS, y: series.axes.value },
     })), OptionType(StudioChartType)),
     pie: (_$2) => East.value(some(variant("pie", {
         slice: series.x,
@@ -379,7 +418,7 @@ export const switchedView = East.function(
             $2.return(view);
         });
         const carried = $.let(view.match({
-            chart: (_$2, chart) => chartOfKind(kind, chartWells(chart)).match({
+            chart: (_$2, chart) => chartOfKind(kind, chartWells(chart), comboMarkOf(chart)).match({
                 some: (_$3, next) => East.value(some(variant("chart", next)), OptionType(StudioViewType)),
                 none: (_$3) => East.value(none, OptionType(StudioViewType)),
             }),
@@ -404,10 +443,11 @@ export const mostUsedSource = East.function(
     [ArrayType(StudioCellType), ArrayType(StudioSourceType)],
     OptionType(StringType),
     ($, cells, sources) => {
+        const tiles = $.let(placements(cells));
         const best = $.let(none, OptionType(StringType));
         const most = $.let(-1n);
         $.for(sources, ($2, source) => {
-            const uses = $2.let(cells.filter((_$3, cell) => cell.content.match({
+            const uses = $2.let(tiles.filter((_$3, cell) => cell.content.match({
                 visual: (_$4, visual) => visual.source.equal(source.key),
             }, (_$4) => false)).size());
             $2.if(uses.greater(most), ($3) => {

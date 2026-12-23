@@ -35,7 +35,7 @@ import {
     type SubtypeExprOrValue,
 } from "@elaraai/east";
 import { TreePathType } from "@elaraai/e3-types";
-import type { BoundValue, PagedValue } from "./data.js";
+import type { BoundValue, DataBindHandleType, DataPagedHandleType, PagedValue } from "./data.js";
 import type { RecordBindingType } from "./record.js";
 
 /**
@@ -67,22 +67,29 @@ export type DataSourceType = typeof DataSourceType;
  * `Data.bindPaged` or `Record.bind` handle, over any value type.
  *
  * @remarks
- * The value type is `any` because a handle's East type is invariant in it: a
- * `PagedValue<ArrayType<Order>>` is not a `PagedValue<EastType>`. Each
- * source's type is read off its handle at build time ({@link dataSources}).
+ * A handle is told by its East type: an expression of the handle's struct
+ * over any value type. The handle's own TypeScript type will not say that,
+ * since it is invariant in its value type (a `PagedValue<ArrayType<Order>>`
+ * is not a `PagedValue<EastType>`: its methods take the value as well as give
+ * it), while an East type is plain data, so the struct over
+ * `ArrayType<Order>` is the struct over `EastType`. Each source's type is
+ * read off its handle at build time ({@link dataSources}).
  */
-export type BoundSource = BoundValue<any> | PagedValue<any> | BoundRecordSource;
+export type BoundSource =
+    | Expr<ReturnType<typeof DataBindHandleType<EastType>>>
+    | Expr<ReturnType<typeof DataPagedHandleType<EastType>>>
+    | Expr<RecordSourceType>;
 
 /**
- * A `Record.bind` handle as a data source reads it, whatever mutations it is
- * bound with: its `read`, its `mutate` — which tells it from a `Data.bind`
- * handle — and its `binding`, which names the record.
+ * The East type of a `Record.bind` handle as a data source reads it, whatever
+ * mutations it is bound with: its `read`, its `mutate` — which tells it from a
+ * `Data.bind` handle — and its `binding`, which names the record.
  */
-type BoundRecordSource = ExprType<StructType<{
-    read: FunctionType<[], any>;
+type RecordSourceType = StructType<{
+    read: FunctionType<[], EastType>;
     mutate: StructType<{ pending: FunctionType<[], BooleanType> }>;
     binding: RecordBindingType;
-}>>;
+}>;
 
 /** A name a jq program can read as a root field: `.orders`. */
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -103,7 +110,7 @@ export function assertRootField(component: string, name: string): void {
 
 /** The fields of a handle's East struct. */
 function handleFields(handle: BoundSource): Record<string, EastType> {
-    const type = Expr.type(handle as unknown as Expr) as EastType;
+    const type = Expr.type<EastType>(handle);
     if (type.type !== "Struct") throw new Error("Not a Data.bind, Data.bindPaged or Record.bind handle");
     return type.fields as Record<string, EastType>;
 }
@@ -171,7 +178,7 @@ export function dataSource(component: string, name: string, handle: BoundSource)
     const read = fields["read"] as FunctionType<[], EastType> | undefined;
     if (read === undefined) throw new Error(`${component}: the data source "${name}" is not a Data.bind, Data.bindPaged or Record.bind handle`);
     if (fields["mutate"] !== undefined) {
-        const record = handle as BoundRecordSource;
+        const record = handle as ExprType<RecordSourceType>;
         return { source: { name, source: variant("record", record.binding.name), type: toEastTypeValue(read.output) }, type: read.output };
     }
     const value = handle as BoundValue<EastType>;

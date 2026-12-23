@@ -1,5 +1,5 @@
 /*
- * The range builtins (#1616) — see key_range.h.
+ * The range builtins (#1616), and the end-key builtins — see key_range.h.
  */
 #include "key_range.h"
 #include "east/key_bound.h"
@@ -142,4 +142,55 @@ BuiltinImpl east_key_prefix_builtin(EastType *key, EastType *prefix)
     s_from_type = prefix;
     s_to_type = NULL;
     return key_prefix_impl;
+}
+
+/* Option<K> of the end-key builtin being called: made by its factory
+ * immediately before its impl runs. */
+static _Thread_local EastType *s_key_option_type = NULL;
+
+/* The least or the greatest key of a Dict or a Set, as an option. */
+static EastValue *end_key(EastValue *collection, bool greatest)
+{
+    if (reads_from_pager(collection)) {
+        EastValue *key = NULL;
+        int found = east_beast2_pages_end_key(collection->data.paged.pages, greatest, &key);
+        if (found == -1) return NULL; /* pager error already posted */
+        if (found == 0) return east_variant_new("none", east_null(), s_key_option_type);
+        EastValue *some = east_variant_new("some", key, s_key_option_type);
+        east_value_release(key);
+        return some;
+    }
+    collection = east_paged_hydrated(collection);
+    EastValue *key; /* borrowed from the collection */
+    if (collection && collection->kind == EAST_VAL_DICT) {
+        key = greatest ? east_dict_max_key(collection) : east_dict_min_key(collection);
+    } else if (collection && collection->kind == EAST_VAL_SET) {
+        key = greatest ? east_set_max(collection) : east_set_min(collection);
+    } else {
+        east_builtin_error("an end key is read of a Dict or a Set");
+        return NULL;
+    }
+    return key ? east_variant_new("some", key, s_key_option_type)
+               : east_variant_new("none", east_null(), s_key_option_type);
+}
+
+static EastValue *min_key_impl(EastValue **args, size_t n)
+{
+    (void)n;
+    return end_key(args[0], false);
+}
+
+static EastValue *max_key_impl(EastValue **args, size_t n)
+{
+    (void)n;
+    return end_key(args[0], true);
+}
+
+BuiltinImpl east_end_key_builtin(EastType *key, bool greatest)
+{
+    const char *names[] = {"none", "some"};
+    EastType *types[] = {&east_null_type, key};
+    if (s_key_option_type) east_type_release(s_key_option_type);
+    s_key_option_type = key ? east_variant_type(names, types, 2) : NULL;
+    return greatest ? max_key_impl : min_key_impl;
 }

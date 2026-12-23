@@ -67,11 +67,14 @@ export function rowIdOfKey(key: RowKey): PlanRowId | undefined {
  * path — the entry's own key — or, for a section header, its series.
  *
  * @param key - A canvas row key
+ * @param drawn - The key of an entry of the Plan's `data` as its rows draw it (`planRowKeyText`, east-workspace#2079): a
+ *   path's first segment is one, and what is beneath it names no type to draw it by
  * @returns Words a reader can follow; the key itself when it names no id
  */
-export function rowKeyWords(key: RowKey): string {
+export function rowKeyWords(key: RowKey, drawn: (key: string) => string): string {
     const id = rowIdOfKey(key);
     if (id === undefined) return key;
     const path = id.value.path;
-    return path.length > 0 ? path[path.length - 1]! : id.value.series;
+    if (path.length === 0) return id.value.series;
+    return path.length === 1 ? drawn(path[0]!) : path[path.length - 1]!;
 }

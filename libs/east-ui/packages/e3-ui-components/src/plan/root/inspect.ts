@@ -7,8 +7,8 @@
  * words — the values the canvas draws there, folded to the period as the row
  * draws them (#824), each said as its own cell says it to a reader (#819) —
  * a resource's name where the canvas does not hold its landing row, its
- * row read by its key (#1199, #1541), and a row's refusals holding Save
- * (#1541, U5).
+ * row read by its key (#1199, #1541), where a load wrote a row from
+ * (east-workspace#2079), and a row's refusals holding Save (#1541, U5).
  *
  * @packageDocumentation
  */
@@ -16,12 +16,14 @@
 import { StringType, equalFor, none, printFor, some, type option } from "@elaraai/east";
 import { getSomeorUndefined, type EditIssue } from "@elaraai/east-ui-components";
 import { windowedSourceOf } from "@elaraai/east-ui-components/internal";
+import type { RowOrigin } from "../../shared/lock.js";
 import { readKeyedEntry } from "../../shared/schedule/keyed-read.js";
 import type { KindKeys } from "../../shared/schedule/kind-keys.js";
-import { heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
+import { barsText, heatValueText, segmentsText, tablePartsText, weightValueText } from "../a11y.js";
 import type { PlanInstantValue } from "../instant.js";
 import { canvasRowsOf, rowKeyOf, type PlanDerived, type PlanRootValue, type PlanRowValue } from "../model.js";
 import type { RowKey } from "../plan-state.js";
+import { resolveBarStages } from "../rows/bar-stages.js";
 import { readoutTable } from "../rows/chart-geometry.js";
 import type { PlanScale } from "../scale.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
@@ -55,6 +57,16 @@ export interface PlanCanvasInspect {
      * @returns Its row; `undefined` for one the canvas does not hold — over rows read a page at a time, one not read
      */
     readonly resource: (ref: { readonly kind: string; readonly key: string }) => PlanRowValue | undefined;
+    /**
+     * A resource's key as its landing row draws it (east-workspace#2079): what the panes say while they know no name for
+     * it, and never as East prints a composite record's key.
+     *
+     * The same function while the kinds land on the same series.
+     *
+     * @param ref - The resource: its series' key and its key's text
+     * @returns Its key in words
+     */
+    readonly resourceKey: (ref: { readonly kind: string; readonly key: string }) => string;
     /**
      * A resource's name where the canvas does not hold its landing row (#1199, #1541): its row read by its key
      * ({@link landingNameByKey}) — among the canvas's rows, then, for one the slice's `rows` source leaves out, among
@@ -102,6 +114,13 @@ export interface PlanCanvasInspect {
      *   canvas does not hold, or a Plan whose rows save through no session
      */
     refusals(key: RowKey): readonly EditIssue[];
+    /**
+     * Where the entry a row came from was loaded from (east-workspace#2079).
+     *
+     * @param key - The row's key
+     * @returns Its record and source; `undefined` for a row no load wrote, one of no entry, or one the canvas does not hold
+     */
+    origin(key: RowKey): RowOrigin | undefined;
 }
 
 /** A String key as the rows' key search takes it: its `.east` literal. */
@@ -194,6 +213,18 @@ export function rowValueAt(row: PlanRowValue, derived: PlanDerived, scale: PlanS
                 case "segments": {
                     const cell = arm.value.cells.find((c) => scale.bucketOf(c.at) === bi);
                     return cell === undefined ? undefined : segmentsText(cell.segments, w, getSomeorUndefined(arm.value.format));
+                }
+                case "bars": {
+                    const cell = arm.value.cells.find((c) => scale.bucketOf(c.at) === bi);
+                    if (cell === undefined) return undefined;
+                    return barsText(
+                        cell,
+                        resolveBarStages(arm.value),
+                        getSomeorUndefined(arm.value.max),
+                        getSomeorUndefined(arm.value.warnAt),
+                        w,
+                        getSomeorUndefined(arm.value.format),
+                    );
                 }
             }
             return undefined;

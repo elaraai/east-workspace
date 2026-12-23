@@ -31,6 +31,9 @@
  * deployed the version declaring them, whose deploy builds every index over
  * them as `e3 reindex` does, reads page for page as the maintained one and
  * holds the same state, by its content hash.
+ *
+ * Both run over each form a record takes, a composite one's rows held under
+ * three sources.
  */
 
 import { describe, it } from 'node:test';
@@ -38,10 +41,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  IntegerType, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, diffFor, encodeBeast2For, equalFor, isTypeValueEqual, printFor,
-  toEastTypeValue, variant, none, PatchType, type PatchTypeOf, type ValueTypeOf,
+  DictType, IntegerType, OptionType, SortedMap, StringType, compareFor, encodeBeast2For, equalFor, isTypeValueEqual, printFor, toEastTypeValue,
+  variant, none, PatchType, type EastType, type PatchTypeOf, type ValueTypeOf,
 } from '@elaraai/east';
-import { indexWindowType } from '@elaraai/e3-types';
 import {
   packageImport,
   workspaceCreate,
@@ -64,9 +66,9 @@ import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
 import {
-  createEntriesRecordPackageZip, createKeyedRecordPackageZip, PlanRowType, PlanStatusKeyType, PlansType, STATION_SERVICES, StationServiceType,
-  StationType, StationsType,
+  createEntriesRecordPackageZip, createKeyedRecordPackageZip, PlanRowType, PlanStatusKeyType, STATION_SERVICES, StationServiceType, StationType,
 } from '../fixtures.js';
+import { indexEntries, RECORD_FORMS, recordRows, type IndexEntry, type RecordForm } from '../record-forms.js';
 
 const PKG = 'keyed-record-pkg';
 const VERSION = '1.0.0';
@@ -77,18 +79,11 @@ const plansPath = [variant('field', 'records'), variant('field', 'plans')];
 const ROWS = BigInt(process.env['E3_RECORD_ROWS'] ?? '10000');
 
 const encodeInt = encodeBeast2For(IntegerType);
-const encodePatch = encodeBeast2For(PatchType(PlansType));
-const decodePlans = decodeBeast2For(PlansType);
-/** The wire shape of an index page: ordered rows, in the INDEX's order. */
-const decodeStatusWindow = decodeBeast2For(
-  indexWindowType(StringType, PlanStatusKeyType, StringType, PlanRowType) as never) as
-  (data: Uint8Array) => Array<{ ik: { status: string; due: bigint }; key: string; value: string; row: unknown }>;
-const planKeys = compareFor(StringType);
 /** A conflict's detail, printed as East prints it. */
 const printDetail = printFor(OptionType(StringType));
 /** What one touched key of a plans patch carries — derived from the patch type
  *  rather than hand-written, so it follows the row type. */
-type PlanOp = Extract<ValueTypeOf<PatchTypeOf<typeof PlansType>>, { type: 'patch' }>['value'] extends Map<string, infer Op>
+type PlanOp = Extract<ValueTypeOf<PatchTypeOf<DictType<EastType, typeof PlanRowType>>>, { type: 'patch' }>['value'] extends Map<unknown, infer Op>
   ? Op : never;
 
 const ENTRIES_PKG = 'entries-record-pkg';
@@ -98,34 +93,42 @@ const STATIONS = 3000n;
 /** How many entries a read of an index's pages asks for at a time. */
 const PAGE = 1000;
 const encodeString = encodeBeast2For(StringType);
-const encodeStationsPatch = encodeBeast2For(PatchType(StationsType));
-const decodeStations = decodeBeast2For(StationsType);
-type Stations = ValueTypeOf<typeof StationsType>;
 type Station = ValueTypeOf<typeof StationType>;
 type StationService = ValueTypeOf<typeof StationServiceType>;
-/** A window of the entries index: each station's entry for a service, under the service's name, in the index's order. */
-const decodeServiceWindow = decodeBeast2For(indexWindowType(StringType, StringType, StationServiceType, StationType) as never) as
-  (data: Uint8Array) => Array<{ ik: string; key: string; value: StationService; row: unknown }>;
-/** A window of an index carrying the row, under a String: the lean rows, under each station's key, and `by_site`. */
-const decodeRowWindow = decodeBeast2For(indexWindowType(StringType, StringType, StationType, StationType) as never) as
-  (data: Uint8Array) => Array<{ ik: string; key: string; value: Station; row: unknown }>;
+/** The stations by their ids, in the record's order. */
+type Stations = ReadonlyMap<string, Station>;
+/** An entry of the entries index: a station's figures for a service, under the service's name. */
+type ServiceEntry = IndexEntry<typeof StringType, typeof StationServiceType, typeof StationType>;
 const stringOrder = compareFor(StringType);
 const stationEqual = equalFor(StationType);
 const serviceEqual = equalFor(StationServiceType);
 
 export function keyedRecordTests(setup: TestSetup<TestContext>): void {
+  for (const form of RECORD_FORMS) keyedRecordTestsOf(form, setup);
+}
+
+/** The suite over records in one form. */
+function keyedRecordTestsOf(form: RecordForm, setup: TestSetup<TestContext>): void {
+  const plans = recordRows(form, PlanRowType);
+  const byStatus = indexEntries(form, PlanStatusKeyType, StringType, PlanRowType);
+  const encodeKey = encodeBeast2For(form.KeyType);
+  /** The patch door's argument making one change, written by hand, to the plan of an id. */
+  const planPatch = (id: string, op: PlanOp): Uint8Array =>
+    encodeBeast2For(PatchType(DictType(form.KeyType, PlanRowType)))(
+      variant('patch', new SortedMap([[form.keyOf(id), op]], compareFor(form.KeyType))));
+
   /** The record's rows, read through the ordinary dataset door. */
-  async function readRows(ctx: TestContext, ws: string): Promise<Map<string, { title: string }>> {
+  async function readRows(ctx: TestContext, ws: string): Promise<Map<string, ValueTypeOf<typeof PlanRowType>>> {
     const opts = await ctx.opts();
     const { data } = await datasetGet(ctx.config.baseUrl, ctx.repoName, ws, plansPath, opts);
-    return decodePlans(data as Uint8Array) as Map<string, { title: string }>;
+    return plans.decode(data as Uint8Array);
   }
 
-  describe('keyed records', { concurrency: false }, () => {
+  describe(`keyed records: ${form.name}`, { concurrency: false }, () => {
     /** A copy of the deployed, seeded record, the test's own: deployed and seeded once for the suite. */
     const withRecord = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
-      const zipPath = await createKeyedRecordPackageZip(ctx.tempDir, PKG, VERSION);
+      const zipPath = await createKeyedRecordPackageZip(ctx.tempDir, PKG, VERSION, form);
       await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, ws, `${PKG}@${VERSION}`, opts);
@@ -164,7 +167,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
 
       const result = await workspaceRecordMutate(
         ctx.config.baseUrl, ctx.repoName, ws, 'plans', 'retitle',
-        { args: [encodeBeast2For(StringType)('p-7')], actor: none, limits: none }, opts,
+        { args: [encodeKey(form.keyOf('p-7'))], actor: none, limits: none }, opts,
       );
       assertMutationCommitted(result, 'the edit');
       assert.equal((await readRows(ctx, ws)).get('p-7')!.title, 'RETITLED');
@@ -178,16 +181,14 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       const { ctx, workspace: ws } = await withRecord(t);
       const opts = await ctx.opts();
 
-      const ops = new SortedMap<string, PlanOp>([
-        ['p-11', variant('update', variant('patch', {
-          status: variant('unchanged', null),
-          due: variant('unchanged', null),
-          title: variant('replace', { before: 'Plan 11', after: 'PATCHED' }),
-        }))],
-      ], planKeys);
+      const patch = planPatch('p-11', variant('update', variant('patch', {
+        status: variant('unchanged', null),
+        due: variant('unchanged', null),
+        title: variant('replace', { before: 'Plan 11', after: 'PATCHED' }),
+      })));
       const result = await workspaceRecordMutate(
         ctx.config.baseUrl, ctx.repoName, ws, 'plans', 'patch',
-        { args: [encodePatch(variant('patch', ops))], actor: none, limits: none }, opts,
+        { args: [patch], actor: none, limits: none }, opts,
       );
       assertMutationCommitted(result, 'the patch');
       assert.equal((await readRows(ctx, ws)).get('p-11')!.title, 'PATCHED');
@@ -197,12 +198,10 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       const { ctx, workspace: ws } = await withRecord(t);
       const opts = await ctx.opts();
 
-      const ops = new SortedMap<string, PlanOp>([
-        ['p-11', variant('delete', { status: 'ok', due: 11n, title: 'SOMETHING ELSE' })],
-      ], planKeys);
+      const patch = planPatch('p-11', variant('delete', { status: 'ok', due: 11n, title: 'SOMETHING ELSE' }));
       const result = await workspaceRecordMutate(
         ctx.config.baseUrl, ctx.repoName, ws, 'plans', 'patch',
-        { args: [encodePatch(variant('patch', ops))], actor: none, limits: none }, opts,
+        { args: [patch], actor: none, limits: none }, opts,
       );
       assert.ok(result.outcome.type === 'conflict', `expected conflict, got ${result.outcome.type}`);
       // A caller retries a lost race; it re-reads and resubmits a stale write.
@@ -218,7 +217,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       const opts = await ctx.opts();
       const page = await datasetGetPage(ctx.config.baseUrl, ctx.repoName, ws, plansPath,
         { offset: 0, limit: 5, index: 'by_status' }, opts);
-      const window = decodeStatusWindow(page.data);
+      const window = byStatus.decode(page.data);
       assert.equal(window.length, 5);
       assert.ok(window.every((entry) => entry.ik.status === 'late'),
         'every `late` entry precedes every `ok` one, whatever their primary keys');
@@ -258,7 +257,13 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
     });
   });
 
-  describe('a record filing a Dict field entry by entry (index.entries)', { concurrency: false }, () => {
+  describe(`a record filing a Dict field entry by entry (index.entries): ${form.name}`, { concurrency: false }, () => {
+    const stationRows = recordRows(form, StationType);
+    /** The windows of the entries index, of the lean rows beside it, each under its station's key, and of `by_site`. */
+    const byService = indexEntries(form, StringType, StationServiceType, StationType);
+    const leanRows = indexEntries(form, form.KeyType, StationType, StationType);
+    const bySite = indexEntries(form, StringType, StationType, StationType);
+
     /** Writes the stations through their patch door. */
     const writeStations = async (ctx: TestContext, ws: string, patch: Uint8Array): Promise<void> => {
       const written = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'stations', 'patch',
@@ -269,7 +274,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
     /** The stations, read whole through the ordinary dataset door. */
     const stationsOf = async (ctx: TestContext, ws: string): Promise<Stations> => {
       const { data } = await datasetGet(ctx.config.baseUrl, ctx.repoName, ws, stationsPath, await ctx.opts());
-      return decodeStations(data as Uint8Array);
+      return stationRows.decode(data as Uint8Array);
     };
 
     /** The content hash the stations hold now: the hash of their rows' and every index's collections. */
@@ -305,12 +310,12 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       assert.equal(found.hash, hash, 'every search is answered at the content pinned');
       let rest = found.results.filter((result) => result.count > 0)
         .map((result): [number, number] => [result.row, result.count]).sort((a, b) => a[0] - b[0]);
-      const entries: ReturnType<typeof decodeServiceWindow> = [];
+      const entries: ServiceEntry[] = [];
       while (rest.length > 0) {
         const read = await datasetGetRuns(...base, { runs: rest, hash, index: 'by_service' }, opts);
         assert.equal(read.hash, hash, 'the ranges are read at the content pinned');
         assert.ok(read.count > 0, 'a read of the ranges answers some of their entries');
-        entries.push(...decodeServiceWindow(read.data));
+        entries.push(...byService.decode(read.data));
         // The ranges named, less the entries in hand.
         let taken = read.count;
         const next: [number, number][] = [];
@@ -339,7 +344,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       const rebuilt = `rebuilt-${++rebuilds}`;
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, rebuilt, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, rebuilt, `${ENTRIES_PKG}@1.0.0`, opts);
-      await writeStations(ctx, rebuilt, encodeStationsPatch(diffFor(StationsType)(new SortedMap(undefined, stringOrder), await stationsOf(ctx, ws))));
+      await writeStations(ctx, rebuilt, stationRows.patch(new Map(), await stationsOf(ctx, ws)));
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, rebuilt, `${ENTRIES_PKG}@2.0.0`, opts);
       for (const index of ['by_service', 'by_service_rows', 'by_site']) {
         const maintained = await indexPages(ctx, ws, index);
@@ -357,7 +362,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
     const withStations = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
       for (const version of ['1.0.0', '2.0.0'] as const) {
-        const zipPath = await createEntriesRecordPackageZip(ctx.tempDir, ENTRIES_PKG, version);
+        const zipPath = await createEntriesRecordPackageZip(ctx.tempDir, ENTRIES_PKG, version, form);
         await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       }
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
@@ -374,10 +379,10 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       assert.deepEqual(indexes.map(({ name, multi, built }) => [name, multi, built]),
         [['by_service', true, true], ['by_service_rows', false, true], ['by_site', false, true]],
         'the deploy built the entries index, the lean rows it keeps beside it, and the index beside them');
-      const [byService, rows] = indexes;
-      assert.ok(isTypeValueEqual(byService!.keyType, toEastTypeValue(StringType)), 'the entries index is keyed by the field\'s own key');
-      assert.ok(isTypeValueEqual(byService!.valueType, toEastTypeValue(StationServiceType)), 'and carries the field\'s value');
-      assert.ok(isTypeValueEqual(rows!.keyType, toEastTypeValue(StringType)), 'the lean rows are keyed by the station');
+      const [entries, rows] = indexes;
+      assert.ok(isTypeValueEqual(entries!.keyType, toEastTypeValue(StringType)), 'the entries index is keyed by the field\'s own key');
+      assert.ok(isTypeValueEqual(entries!.valueType, toEastTypeValue(StationServiceType)), 'and carries the field\'s value');
+      assert.ok(isTypeValueEqual(rows!.keyType, toEastTypeValue(form.KeyType)), 'the lean rows are keyed by the station');
       assert.ok(isTypeValueEqual(rows!.valueType, toEastTypeValue(StationType)), 'and carry its row');
     });
 
@@ -390,7 +395,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
         const held = station.byService.get(service);
         return held === undefined ? [] : [{ ik: service, key, value: held }];
       });
-      const assertRange = (read: ReturnType<typeof decodeServiceWindow>, services: readonly string[], what: string) => {
+      const assertRange = (read: readonly ServiceEntry[], services: readonly string[], what: string) => {
         const expected = services.flatMap(filed);
         assert.deepEqual(read.map(({ ik, key }) => [ik, key]), expected.map(({ ik, key }) => [ik, key]),
           `${what}: every station holding it, in key order, and no other entry`);
@@ -412,15 +417,14 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
       const { ctx, workspace: ws } = await withStations(t);
       const stations = await stationsOf(ctx, ws);
       const emptied = (station: Station): Station => ({ ...station, byService: new SortedMap(undefined, stringOrder) });
-      const read = async (index: string) => (await indexPages(ctx, ws, index)).pages.flatMap((page) => decodeRowWindow(page));
-      const lean = await read('by_service_rows');
-      assert.deepEqual(lean.map(({ ik, key }) => [ik, key]), [...stations.keys()].map((key) => [key, key]), 'a lean row a station, under its key');
+      const lean = (await indexPages(ctx, ws, 'by_service_rows')).pages.flatMap((page) => leanRows.decode(page));
+      assert.deepEqual(lean.map(({ ik, key }) => [form.idOf(ik), key]), [...stations.keys()].map((key) => [key, key]), 'a lean row a station, under its key');
       lean.forEach((entry) => {
         assert.ok(stationEqual(entry.value, emptied(stations.get(entry.key)!)), `${entry.key}'s lean row holds its services empty, the rest whole`);
       });
-      const bySite = await read('by_site');
-      assert.equal(bySite.length, stations.size, 'a station a site');
-      bySite.forEach((entry) => {
+      const sited = (await indexPages(ctx, ws, 'by_site')).pages.flatMap((page) => bySite.decode(page));
+      assert.equal(sited.length, stations.size, 'a station a site');
+      sited.forEach((entry) => {
         assert.ok(stationEqual(entry.value, emptied(stations.get(entry.key)!)), `by_site carries ${entry.key} with none of its services`);
       });
       assert.ok([...stations.values()].some((station) => station.byService.size > 0), 'the record\'s own rows keep their services');
@@ -435,7 +439,7 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
 
       // A patch: a station gone and one come; one's services changed — the first gone, the rest recounted, Priority come; and
       // one moved to another site, its services as they were.
-      const next = new SortedMap(seeded, stringOrder);
+      const next = new Map(seeded);
       next.delete('s-1');
       const recounted = seeded.get('s-2')!;
       next.set('s-2', {
@@ -450,20 +454,20 @@ export function keyedRecordTests(setup: TestSetup<TestContext>): void {
         site: 'North', parcels: 3n,
         byService: new SortedMap<string, StationService>([['Priority', { parcels: 2n, waiting: 0n }], ['Standard', { parcels: 1n, waiting: 1n }]], stringOrder),
       });
-      await writeStations(ctx, ws, encodeStationsPatch(diffFor(StationsType)(seeded, next)));
+      await writeStations(ctx, ws, stationRows.patch(seeded, next));
       await assertRebuilt(ctx, ws, 'the patch');
 
       // An edit: a station holding no service given one.
       assert.equal(seeded.get('s-6')!.byService.size, 0, 's-6 holds no service');
       const edited = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'stations', 'set_service',
-        { args: [encodeString('s-6'), encodeString('International'), encodeInt(9n)], actor: none, limits: none }, opts);
+        { args: [encodeKey(form.keyOf('s-6')), encodeString('International'), encodeInt(9n)], actor: none, limits: none }, opts);
       assertMutationCommitted(edited, 'the edit');
       await assertRebuilt(ctx, ws, 'the edit');
 
       // A reduce: a station holding every service cleared of them.
       assert.equal(seeded.get('s-4')!.byService.size, STATION_SERVICES.length, 's-4 holds every service');
       const cleared = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'stations', 'clear',
-        { args: [encodeString('s-4')], actor: none, limits: none }, opts);
+        { args: [encodeKey(form.keyOf('s-4'))], actor: none, limits: none }, opts);
       assertMutationCommitted(cleared, 'the reduce');
       await assertRebuilt(ctx, ws, 'the reduce');
 

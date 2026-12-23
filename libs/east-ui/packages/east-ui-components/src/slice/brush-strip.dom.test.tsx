@@ -222,6 +222,19 @@ describe("the horizon brush's hover and gestures (#1438)", () => {
         fireEvent.pointerUp(track, { pointerId: 2 });
     });
 
+    test("a drag's moves and its release, heard on the window, are heard by active listeners: each move's default is prevented, as the strip asks, never refused as a passive listener's is", () => {
+        const added = vi.spyOn(window, "addEventListener");
+        const { track } = strip();
+        fireEvent.pointerDown(track, { clientX: 150, pointerId: 1, buttons: 1 });
+        // The listeners the drag added to the window: its moves, its release and its cancel, none passive.
+        const listeners = added.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup" || type === "pointercancel")
+            .map(([type, , options]) => [type, typeof options === "object" ? options.passive : options]);
+        expect(listeners).toEqual([["pointermove", false], ["pointerup", false], ["pointercancel", false]]);
+        // A move off the track, as a drag's are: its default prevented — `fireEvent` answers false for a prevented event.
+        expect(fireEvent.pointerMove(window, { clientX: 200, pointerId: 1, buttons: 1 })).toBe(false);
+        fireEvent.pointerUp(window, { clientX: 200, pointerId: 1 });
+    });
+
     test("a window narrower than its two zones marks the track narrow and sets each zone, its tab over it, beside its edge — outside it, or against the track's end just inside it, the other pushed along beside it", () => {
         // 200–218.75px of 400: each zone outside its edge.
         expect(placed(0.5, 0.546875)).toEqual({ narrow: true, sides: ["out", "out"], lefts: ["180px", "218.75px"] });

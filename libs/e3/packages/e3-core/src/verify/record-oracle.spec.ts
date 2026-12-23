@@ -67,7 +67,8 @@ import { repoGc } from '../gc.js';
 import { packageImport } from '../package-files.js';
 import { splicePrimaryManifest } from '../record-composite.js';
 import { verifyRecord } from '../record-verify.js';
-import { readRecordState, recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
+import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
+import { recordCompact, recordHistory, recordMutate, recordReindex, recordSystemCommit } from '../records.js';
 import { datasetWrite } from '../trees.js';
 import { workspaceCreate } from '../workspaces.js';
 import { workspaceDeploy } from '../workspace-files.js';
@@ -313,12 +314,11 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
   }
 
   describe('pure-data type validator, key immutability & adversarial mixer', () => {
-    it('rejects impure leaves, empty Variants, sibling recursive ID collisions, dangling refs, and mutable collection keys', () => {
+    it('rejects impure leaves, sibling recursive ID collisions, dangling refs, and mutable collection keys, and takes a Variant with no cases', () => {
       assert.notEqual(checkPureDataType(FunctionType([IntegerType], IntegerType)), null);
       assert.notEqual(checkPureDataType(AsyncFunctionType([StringType], NullType)), null);
       assert.notEqual(checkPureDataType(RefType(IntegerType)), null);
       assert.notEqual(checkPureDataType(NeverType), null);
-      assert.notEqual(checkPureDataType(VariantType({})), null);
 
       // Nested inside Struct / Array / Dict / Variant
       assert.notEqual(checkPureDataType(StructType({ ok: StringType, bad: FunctionType([], NullType) })), null);
@@ -359,7 +359,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       assert.equal(isValidCollectionKeyType(DictType(StringType, IntegerType)), false);
       assert.equal(isValidCollectionKeyType(StructType({ xs: ArrayType(StringType) })), false);
       assert.equal(isValidCollectionKeyType(RefType(StringType)), false);
-      assert.equal(isValidCollectionKeyType(VariantType({})), false);
+      assert.equal(isValidCollectionKeyType(VariantType({})), true);
       assert.equal(isValidCollectionKeyType(VariantType({ erp: StringType, own: IntegerType })), true);
       assert.equal(isValidCollectionKeyType(CompositeKeyType), true);
 
@@ -368,8 +368,14 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
       assert.equal(checkPureDataType(goodRec), null);
       assert.equal(checkPureDataType(JobRowType), null);
 
+      // A Variant with no cases is a type no value is ever written of: stored data may be of it, wherever it stands
+      assert.equal(checkPureDataType(VariantType({})), null);
+      assert.equal(checkPureDataType(StructType({ ids: OptionType(VariantType({})), n: IntegerType })), null);
+
       assert.throws(() => adversarialValueFor(badRecFn, { seed: 1 }), /refused impure type/);
-      assert.throws(() => adversarialValueFor(VariantType({}), { seed: 1 }), /refused impure type/);
+      for (const caseless of [VariantType({}), DictType(StringType, OptionType(VariantType({}))), RecursiveType((self) => StructType({ next: OptionType(self), id: VariantType({}) }))]) {
+        assert.throws(() => adversarialValueFor(caseless, { seed: 1 }), /refused a type holding a variant with no cases/);
+      }
     });
 
     it('adversarialValueFor satisfies isValueOf across all pure East types and stays deterministic when interleaved', () => {
@@ -585,7 +591,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         const postState = await readRecordState(cluster.rawStorage, cluster.repo, splitReindex.stateHash);
         if (postState.kind === 'composite') assert.fail('expected plain record state');
         for (const [idxName, preEntry] of preState.indexes) {
-          assert.equal(postState.indexes.get(idxName)?.manifest, preEntry.manifest, `multi-piece mergeIr mismatch on '${idxName}'`);
+          assert.equal(postState.indexes.get(idxName)?.sources.get(PLAIN_SOURCE), preEntry.sources.get(PLAIN_SOURCE), `multi-piece mergeIr mismatch on '${idxName}'`);
         }
       }
     } finally {
@@ -999,7 +1005,7 @@ describe('Layer 3: Multi-Segment Differential Oracle', () => {
         assert.equal(simState.primary, localState.primary, 'multi-segment primary manifest hash matches real runner byte-for-byte');
         assert.equal(simState.indexes.size, localState.indexes.size);
         for (const [name, entry] of localState.indexes) {
-          assert.equal(simState.indexes.get(name)?.manifest, entry.manifest, `index '${name}' manifest matches real runner byte-for-byte`);
+          assert.equal(simState.indexes.get(name)?.sources.get(PLAIN_SOURCE), entry.sources.get(PLAIN_SOURCE), `index '${name}' manifest matches real runner byte-for-byte`);
         }
       }
     } finally {

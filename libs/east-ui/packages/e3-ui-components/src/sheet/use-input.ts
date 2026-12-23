@@ -178,7 +178,7 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         // its value, as wide as a finger's press.
         const at = e.target instanceof Element ? e.target.closest("[data-step-value]") : null;
         const value = phoneFrame || (at !== null && e.currentTarget.contains(at));
-        // A press on a part of a cell that composes itself (east-workspace#1955) — a variant's case, or its value.
+        // A press on a part of a cell that composes itself (east-workspace#1955) — a variant's case or value.
         const partEl = e.target instanceof Element ? e.target.closest("[data-variant-zone]") : null;
         const partAttr = partEl !== null && e.currentTarget.contains(partEl) ? partEl.getAttribute("data-variant-zone") : null;
         const part = partAttr === "tag" || partAttr === "value" ? partAttr : undefined;
@@ -246,13 +246,16 @@ export function useSheetInput(sheetDecode: SheetDecode, sheetSession: SheetSessi
         }
         // The browser's own clipboard keys become copy / paste events.
         if (meta && (e.key === "c" || e.key === "v" || e.key === "x" || e.key === "a")) return;
-        // ⏎ on an action cell takes the offer's first case (K2): a button at once, a choice's Menu, a form's Popover.
+        // ⏎ on an action cell takes the offer's first case (K2): a button at once, a choice's Menu, a form's Popover. On a
+        // locked row it takes none, and the machine says why (east-workspace#2079).
         const single = store.ui.selEnd === null || (store.ui.selEnd.r === store.ui.sel.r && store.ui.selEnd.c === store.ui.sel.c);
         if (e.key === "Enter" && !e.shiftKey && !meta && !e.altKey && single && !store.ui.ringless) {
-            const at = ctxRef.current.kindAt(store.ui.sel.r, store.ui.sel.c) === "action" ? columns.list[store.ui.sel.c] : undefined;
+            const r = store.ui.sel.r;
+            const c = store.ui.sel.c;
+            const at = ctxRef.current.kindAt(r, c) === "action" && ctxRef.current.lockedAt?.(r, c) !== true ? columns.list[c] : undefined;
             if (at !== undefined) {
                 takeKey(e);
-                actionApi.current?.enter(store.ui.sel.r, at.key);
+                actionApi.current?.enter(r, at.key);
                 return;
             }
         }

@@ -25,7 +25,7 @@
  * its centre.
  */
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ArrayType, East, StringType, equalFor, printFor, some, variant } from "@elaraai/east";
@@ -185,13 +185,21 @@ test("given `inspector`, the end pane holds Details and Issues; nothing selected
     ]);
     // A rack's owner changed and saved: the drawing says when its record was saved — and by no one, where no one signed
     // in made the save (e3 writes it as `api`), never by that word.
-    await tap(canvasOf(container), CAM, 9.6, 2.9);
-    await retype(container, "row", "owner", "Harbour Labs");
-    await history(container, SAVE);
-    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
-    await settle();
-    expect(showing(container)).toBe("drawing");
-    await waitFor(() => expect(panel(container).querySelector("[data-inspector-saved='racks']")?.textContent).toMatch(/^Rack saved \d\d:\d\d$/u));
+    // The save's time alone, as its day is today: a clock from the afternoon, moving on, so no midnight passes between the
+    // save and what Details says of it (a CI run at 23:59, 16 Dec 2026, read "Rack saved Dec 16, 2026, 23:59").
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-10-06T14:02:00Z"));
+    try {
+        await tap(canvasOf(container), CAM, 9.6, 2.9);
+        await retype(container, "row", "owner", "Harbour Labs");
+        await history(container, SAVE);
+        await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
+        await settle();
+        expect(showing(container)).toBe("drawing");
+        await waitFor(() => expect(panel(container).querySelector("[data-inspector-saved='racks']")?.textContent).toMatch(/^Rack saved \d\d:\d\d$/u));
+    } finally {
+        vi.useRealTimers();
+    }
 });
 
 // ============================================================================

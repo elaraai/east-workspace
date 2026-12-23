@@ -73,21 +73,29 @@ const encodeTaskObject = encodeBeast2For(TaskObjectType);
 export const MAX_SUMMARY_DIFF_SEGMENTS = 8;
 
 /**
+ * A composite record's spliced primary manifest, named by its content's hash
+ * and not stored: what {@link primarySplice} answers.
+ *
+ * @internal
+ */
+export interface PrimarySplice {
+  /** The spliced primary `CollectionManifest`'s hash. */
+  readonly hash: string;
+  /** The objects that store it, each named by its content's hash: the
+   *  manifest, after the canonical header it names where no source holds a
+   *  segment. */
+  readonly objects: ReadonlyArray<{ readonly bytes: Uint8Array; readonly hash: string }>;
+}
+
+/**
  * Zero-copy primary manifest splicing across a composite record's per-source
- * primary manifests (`< 1 ms`, zero segment reads).
+ * primary manifests (`< 1 ms`, zero segment reads), stored.
  *
  * @remarks
- * Always-on Layer 4 commit-door assertions verify every source manifest before
- * encoding the spliced manifest:
- * - source count in `[1, MAX_COMPOSITE_SOURCES]` and every name valid;
- * - sources ordered strictly ascending by `compareFor(StringType)`;
- * - `level === 0n`, `rule === segmentRuleFor(type)`, canonical `header` hash
- *   identical across all sources, and structurally equal `Dict<Variant, Row>` type;
- * - every entry has `count >= 1n`, a valid 64-hex SHA-256 `hash`, and a decoded
- *   fence carrying `tag === source` strictly greater than the previous fence.
- *
- * Empty sources contribute zero entries; when all sources are empty the spliced
- * manifest holds `entries: []` under the canonical `header`.
+ * {@link primarySplice}, and its objects written: the header, where the splice
+ * has one to store, before the manifest that names it. A caller that stores
+ * the manifest with what names it (a record's Save, whose commit's batch takes
+ * it) calls {@link primarySplice} itself.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -102,6 +110,46 @@ export async function splicePrimaryManifest(
   sourceManifests: ReadonlyMap<string, string>,
   expectedType?: EastTypeValue,
 ): Promise<string> {
+  const splice = await primarySplice(storage, repo, sourceManifests, expectedType);
+  let stored = splice.hash;
+  for (const object of splice.objects) stored = await storage.objects.write(repo, object.bytes);
+  return stored;
+}
+
+/**
+ * Splices a composite record's per-source primary manifests into its primary
+ * manifest (`< 1 ms`, zero segment reads), and stores nothing: the manifest is
+ * named by its content's hash, so what names it is encoded before either is
+ * stored, and the two go to the store together.
+ *
+ * @remarks
+ * Always-on Layer 4 commit-door assertions verify every source manifest before
+ * encoding the spliced manifest:
+ * - source count in `[1, MAX_COMPOSITE_SOURCES]` and every name valid;
+ * - sources ordered strictly ascending by `compareFor(StringType)`;
+ * - `level === 0n`, `rule === segmentRuleFor(type)`, canonical `header` hash
+ *   identical across all sources, and structurally equal `Dict<Variant, Row>` type;
+ * - every entry has `count >= 1n`, a valid 64-hex SHA-256 `hash`, and a decoded
+ *   fence carrying `tag === source` strictly greater than the previous fence.
+ *
+ * Empty sources contribute zero entries; when all sources are empty the spliced
+ * manifest holds `entries: []` under the canonical `header`, which is then one
+ * of the objects to store.
+ *
+ * @param storage - Storage backend, which each source's manifest is read from
+ * @param repo - Repository identifier
+ * @param sourceManifests - Source name -> per-source primary `CollectionManifest` hash
+ * @param expectedType - Optional expected primary `EastTypeValue`
+ * @returns The spliced primary's hash, and the objects that store it
+ * @throws {Error} When any commit-door invariant is violated
+ * @internal
+ */
+export async function primarySplice(
+  storage: StorageBackend,
+  repo: string,
+  sourceManifests: ReadonlyMap<string, string>,
+  expectedType?: EastTypeValue,
+): Promise<PrimarySplice> {
   if (sourceManifests.size === 0) {
     throw new Error('splicePrimaryManifest: composite record must declare at least one source');
   }
@@ -201,10 +249,6 @@ export async function splicePrimaryManifest(
     }
   }
 
-  // Ensure the canonical header object exists in storage (for empty-all-sources splices).
-  if (splicedEntries.length === 0) {
-    await storage.objects.write(repo, canonicalHeader);
-  }
   const splicedBytes = encodeCollectionManifest({
     kind: COLLECTION_MANIFEST_KIND,
     level: 0n,
@@ -213,7 +257,16 @@ export async function splicePrimaryManifest(
     header: expectedHeaderHash,
     entries: splicedEntries,
   });
-  return storage.objects.write(repo, splicedBytes);
+  const hash = computeHash(splicedBytes);
+  return {
+    hash,
+    objects: [
+      // The canonical header is stored with the manifest of an
+      // empty-all-sources splice, which may be the first to name it
+      ...(splicedEntries.length === 0 ? [{ bytes: canonicalHeader, hash: expectedHeaderHash }] : []),
+      { bytes: splicedBytes, hash },
+    ],
+  };
 }
 
 /** Options forwarded to `TaskRunner.execute` during Stage 3 summary merges. */

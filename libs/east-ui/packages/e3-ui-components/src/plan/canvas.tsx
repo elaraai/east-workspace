@@ -99,18 +99,21 @@ import {
     PlanScaleContext, PlanDispatchContext, PlanCursorContext, PlanResolversContext, PlanGeometryContext,
     type PlanResolvers,
 } from "./context.js";
+import { NO_PLAN_COLUMNS, PlanColumnsContext, planColumnsWidth, type PlanColumn } from "./columns.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_GUTTER_VAR, planGeometry, planGeometryStyle, planGeometryVar } from "./geometry.js";
 import { brushedRange, type HeldEnd } from "../shared/time/period.js";
 import { PlanRunRow } from "./rows/RunRow.js";
 import { PlanPartBoundary } from "./rows/PartBoundary.js";
-import { axisNow, axisPeriods, axisResolutions, ordinalIndexOf } from "./axis.js";
-import type { PlanResolution } from "./scale.js";
+import {
+    axisBounds, axisNow, axisPeriods, axisResolutions, clampPeriodAnchor, clampPeriodRange, ordinalIndexOf, periodRangeOf,
+} from "./axis.js";
+import { withTickText, type PlanResolution } from "./scale.js";
 import type { PlanEvent } from "./plan-state.js";
 import type { PlanPart } from "./messages.js";
 import {
     bodyItemKey, canvasRowsOf, derivePlan, entriesAreGroups, focusGatheredKeys, focusRoleCounts, indexRows, isGroupGrainTop, linkedRowKeys, pinnedRows, pxOf,
     rowHeight, rowItemKey, rowKeyOf, rowKeyWords, spansWindows, visibleRows,
-    type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowIndex, type PlanRowValue, type VisibleRow,
+    type PlanBand, type PlanBodyItem, type PlanRootValue, type PlanRowId, type PlanRowIndex, type PlanRowValue, type VisibleRow,
 } from "./model.js";
 import { bandElements } from "./use-plan-paging.js";
 import type { PlanStanding, RowKey } from "./plan-state.js";
@@ -149,7 +152,7 @@ import {
     createPlanController, declaredCollapsedOf, declaredGrainOf, denseOf, elementRowsOf, planLevelDepths,
     type PlanController, type PlanFoldAnchor, type PlanReconcileModel, type PlanSnapshot,
 } from "./controller/index.js";
-import { planRowKeys } from "./controller/seek.js";
+import { planRowKeyText, planRowKeys } from "./controller/seek.js";
 import { PlanControllerContext, useControllerSelector } from "./controller/react.js";
 import { NOT_PERSISTED, persistedOf, type PlanPersisted } from "./persisted.js";
 import { sameUiView, uiViewOf, useStableDerived, useStableVisible } from "./root/view.js";
@@ -161,6 +164,8 @@ import {
 } from "./root/events.js";
 import { cellKinds, createCellSpanStore, seriesKinds, shownCellSpan } from "./root/cells.js";
 import { PlanBandCountsContext, PlanBandCountsReader, createBandCountsStore, createBandSpanStore, type PlanBandInView } from "./root/band-counts.js";
+import { PlanBarStageContext, collectBarLegend, createBarStageStore } from "./rows/bar-stages.js";
+import { PlanBarLegend } from "./shell/BarLegend.js";
 import { landingTargetOf, readLandingOf, readPathOf, readResourceOf, resourceKeyOf, type PlanLandingValue } from "./root/landings.js";
 import { scheduleCellId, type ScheduleCellSpan } from "../shared/schedule/cells.js";
 import { sessionEntryRefusals } from "../shared/schedule/refusals.js";
@@ -201,6 +206,8 @@ import { PlanTypingStore, type PlanTyping } from "./edit/typing.js";
 import { originOf, unmoved, usePlanCarry, type PlanMoveRequest } from "./edit/use-carry.js";
 import { PlanCarryAnnouncer } from "./edit/announce.js";
 import { PlanSelectableContext, elementKeyOf, elementKeys, holdsElement, selectableOf } from "./rows/element-select.js";
+import { rowEdits } from "./rows/element-lock.js";
+import { lockText, useRecordLocks, type RowOrigin } from "../shared/lock.js";
 import { PlanBoundedContext, PlanConflictCellsContext, PlanConflictedContext, PlanDraftedContext } from "./rows/element-draft.js";
 import { PlanOptimisedContext, type PlanOptimisedMarks } from "./rows/element-optimise.js";
 import { entryRowsByKey, landingNameByKey, rowValueAt, type PlanCanvasInspect } from "./root/inspect.js";
@@ -260,6 +267,8 @@ const NO_ROWS_WAITING: ReadonlySet<RowKey> = new Set();
 /** No link ends read through their rows (#1438). */
 const NO_LINK_ENDS: { readonly focus: string; readonly ids: readonly string[] } = { focus: "", ids: [] };
 const NO_LINK_ROWS: ReadonlyMap<string, Uint8Array> = new Map();
+/** No row wears the links control: a canvas that always draws its links has none to gather. */
+const NO_LINKED_KEYS: ReadonlySet<string> = new Set();
 /** No run of the optimiser has left anything on the canvas. */
 const NO_OPTIMISED_MARKS: PlanOptimisedMarks = { ops: new Map(), ghosts: new Map(), lit: false };
 /** No index of an event kind's source: a kind with none. */
@@ -427,6 +436,14 @@ export interface PlanCanvasArgs {
     canConnect?: ConnectVetoFn<PlanLinkEnd> | undefined;
     /** Hidden picks for the Plan's slice-backed event sources, keyed by source name (`HideSources`, #1904). */
     eventPicks?: HiddenPicks | undefined;
+    /** When the links draw: `focused` (the default), those a links focus gathers; `always`, every one of the rows shown, with no focus and no row folded away. */
+    links?: "focused" | "always" | undefined;
+    /** The columns a host sets between the rows' names and their plots (`columns.tsx`); none, the names alone. */
+    columns?: readonly PlanColumn[] | undefined;
+    /** The ruler's caption over the names; left out, the active grain's name. */
+    caption?: string | undefined;
+    /** What an instant of the axis is said as, in the ruler and wherever the canvas says one; left out, the axis's own format. */
+    tickText?: ((at: number) => string) | undefined;
 }
 
 /** No panel tab whose cards land on the rows. */
@@ -444,6 +461,7 @@ const NO_PANEL: readonly string[] = [];
 export function usePlanCanvas({
     value: hostValue, storageKey, events, hidden, rowsHidden, eventKinds, panel, kinds = NO_KINDS,
     landings = NO_LANDINGS, tabs = NO_TABS, optimise, autosave = false, searchRecords = true, linkKinds = NO_LINK_KINDS, canConnect, eventPicks,
+    links: linksDraw = "focused", columns = NO_PLAN_COLUMNS, caption, tickText,
 }: PlanCanvasArgs): PlanCanvasParts {
     planRootRenderProbe?.();
     // Changes identity on a DATA change only — read data fields through it,
@@ -502,9 +520,26 @@ export function usePlanCanvas({
     // with (#1344): the sources holding the window, the `rows` source, and
     // each event kind narrowed through its own. The canvas's rows' source, the
     // `rows` source, never holds the window.
-    const { chrome: slices, windowParts, lead: windowLead, affordances, scale, error: windowError } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
+    const { chrome: slices, windowParts, lead: windowLead, affordances, scale: axisScale, error: windowError, periodState } = usePlanWindow(hostValue, hostData, words, windowHold, PLAN_ROW_SOURCES);
+    // Its instants said in the host's own text, where it gives one.
+    const scale = useMemo(() => (axisScale === undefined || tickText === undefined ? axisScale : withTickText(axisScale, tickText)), [axisScale, tickText]);
     // A date the time navigator picks moves the window as the brush and the keys do: the sources', else the canvas's own.
-    const moveWindow = useCallback((min: number, max: number) => writePlanWindow(windowParts, min, max, windowHold), [windowParts, windowHold]);
+    const moveWindow = useCallback((min: number, max: number) => writePlanWindow(windowParts, min, max, windowHold, hostData.axis), [windowParts, windowHold, hostData.axis]);
+    const pickPeriodDate = useCallback((dateMs: number) => {
+        if (periodState === undefined) return;
+        const bounds = axisBounds(hostData.axis);
+        const clampedDate = clampPeriodAnchor(dateMs, bounds);
+        const clamped = clampPeriodRange(periodRangeOf(clampedDate, periodState.active), bounds);
+        if (clamped === undefined) return;
+        const [from, to] = clamped;
+        const nextAnchor = Math.max(from, Math.min(to - 1, clampedDate));
+        windowHold.setPeriod(periodState.active, nextAnchor, from, to);
+        if (windowParts.length > 0) writePlanWindow(windowParts, from, to, windowHold, hostData.axis);
+    }, [periodState, hostData.axis, windowHold, windowParts]);
+    const periodMode = useMemo(
+        () => (periodState === undefined ? undefined : { active: periodState.active, anchor: periodState.anchor, pickDate: pickPeriodDate }),
+        [periodState, pickPeriodDate],
+    );
     const rowsPart = useMemo(() => planPart(slices, ROWS_SOURCE), [slices]);
     const eventParts = useMemo(() => planEventParts(slices, kinds), [slices, kinds]);
     // Each event kind's Save notice counts what leaves its own source's narrowing.
@@ -520,8 +555,13 @@ export function usePlanCanvas({
     const indexRef = useRef<PlanRowIndex | undefined>(undefined);
     /** Each resource's landing row the canvas holds, as the latest render made them: what a drag names an event's row by. */
     const resourceRowsRef = useRef<{ readonly byRef: ReadonlyMap<string, PlanRowValue> } | undefined>(undefined);
+    // The key of an entry of `data` in words, as the latest render's root names them: what a row not at hand is named by,
+    // worked out as it is said.
+    const hostDataNow = useRef(hostData);
+    hostDataNow.current = hostData;
+    const rowKeyText = useCallback((key: string) => planRowKeyText(hostDataNow.current)(key), []);
     const labelOf = useCallback(
-        (key: RowKey) => indexRef.current?.byKey.get(key)?.gutter.label ?? rowKeyWords(key), []);
+        (key: RowKey) => indexRef.current?.byKey.get(key)?.gutter.label ?? rowKeyWords(key, rowKeyText), [rowKeyText]);
     // The session's entries are `data`'s: inline, the root's own rows; paged,
     // the rows the source's elements placed — never a fixed block's. The event
     // kinds' events joined into them below are their own records' (#1541).
@@ -584,6 +624,7 @@ export function usePlanCanvas({
     const following = useCallback<ScheduleFollowing>((moved) => linksFollow.current?.(moved) ?? { changes: [] }, []);
     const eventEditing = usePlanEventEditing({
         kinds, records: linkRecords, storageKey, joined, range: eventRange, recordSlices: eventSlices, held: heldCells, drawsLanded, rekeys, following, autosave,
+        words: words.m,
     });
     const history = eventEditing.history;
     historyRef.current = history;
@@ -617,8 +658,13 @@ export function usePlanCanvas({
     }, [scale]);
     // The window's label is the period: what the eye, the footer's line and a refusal name.
     const periodName = planWindow === undefined ? "" : format.range(planWindow.from, new Date(planWindow.to.getTime() - 1));
-    const latestOptimise = useRef({ optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef });
-    latestOptimise.current = { optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef };
+    const landingsByKey = useMemo(() => new Map(landings.map((landing) => [landing.key, landing] as const)), [landings]);
+    // A resource's key as its landing row draws it (east-workspace#2079): what it is said by where the canvas knows no name
+    // for it. One beneath another of `data`'s rows is no entry of theirs, and its key names no type to draw it by.
+    const resourceKey = useCallback<PlanCanvasInspect["resourceKey"]>((ref) => (landingsByKey.get(ref.kind)?.top === true ? rowKeyText(ref.key) : ref.key),
+        [landingsByKey, rowKeyText]);
+    const latestOptimise = useRef({ optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef, resourceKey });
+    latestOptimise.current = { optimised, eventEditing, kinds, landings, format, optimiseTypes, periodName, slices, scale, index: indexRef, resourceKey };
     const landAfter = useRef<(run: number) => void>(() => undefined);
     // Each kind's session, by the record it edits: what the run takes its drafts from, and waits on before its answer lands.
     const optimiseSessions = useMemo(() => {
@@ -639,7 +685,7 @@ export function usePlanCanvas({
                 kinds: now.kinds, types: now.optimiseTypes, editing: now.eventEditing,
                 held: (kind, id) => now.eventEditing.row(kind, id) ?? read(kind, id), request, result,
                 label: optimiseMessages.step({ run: runText }), period: now.periodName, runText,
-                rows: now.index.current?.rows ?? [], format: now.format, before: now.optimised,
+                rows: now.index.current?.rows ?? [], format: now.format, before: now.optimised, resourceKey: now.resourceKey,
             });
             // Events the page does not hold are read by their keys, and the answer lands once they are (rule 8).
             return optimiseLandedCounts(landed, (left) => { keepOptimised(left); landAfter.current(n); });
@@ -660,6 +706,8 @@ export function usePlanCanvas({
     // events beneath them reads — and the store each of those rows reads its own counts from.
     const [bandSpans] = useState(createBandSpanStore);
     const [bandCounts] = useState(createBandCountsStore);
+    // Hovered/focused legend stage for `Plan.barCells` (#1983): external store so only mounted bar rows re-render.
+    const [barStage] = useState(createBarStageStore);
     // Each read of the events that lands, with what it was read over (#1771): what the frame's footer counts the window's
     // events from — handed over by the reader, which the canvas renders nothing for.
     const [placings] = useState(createEventPlacings);
@@ -800,6 +848,7 @@ export function usePlanCanvas({
     const rows = drawnRowsOf(all, rowsHidden);
     const index = useMemo(() => indexRows(rows), [rows]);
     indexRef.current = index;
+    const barLegend = useMemo(() => collectBarLegend(index.rows), [index.rows]);
 
     // ── The UI state the body lays out from ───────────────────────────────
     // Reconciled against the rows rendered NOW: a new value's first render
@@ -870,7 +919,9 @@ export function usePlanCanvas({
         [index, ordinalIndex, axisKind, words, period, parentSubtotals, treeChildCounts]);
     const derived = useStableDerived(fresh);
     // The R1 link graph — rows an edge touches grow the `links` control.
-    const linkedKeys = useMemo(() => linkedRowKeys(data.links), [data.links]);
+    // With every link always drawn, none does: there is nothing for it to gather.
+    const linksAlways = linksDraw === "always";
+    const linkedKeys = useMemo(() => (linksAlways ? NO_LINKED_KEYS : linkedRowKeys(data.links)), [linksAlways, data.links]);
     // The element a link's end names, by (row, element) — where its ribbon
     // meets the row, as the element draws (#1258), and the ribbons'
     // off-window resolution: a run, or an event's element however it draws
@@ -1295,7 +1346,11 @@ export function usePlanCanvas({
     const declaredGutter = (style !== undefined && style.gutterWidth.type === "some" ? pxOf(style.gutterWidth.value) : undefined) ?? GUTTER_W;
     const gutterRange = useMemo(() => gutterBounds(declaredGutter, GUTTER_MIN, GUTTER_MAX), [declaredGutter]);
     const { state: draggedGutter, setState: keepGutter } = usePersistedState<number | null>(`${storageKey}.gutter`, null, keptGutter);
-    const gutterW = clampGutter(draggedGutter ?? declaredGutter, gutterRange);
+    // The columns a host sets stand after the names, in the gutter's own track: what is dragged, bounded and kept is the
+    // names' width, and the gutter is as much wider as they are.
+    const columnsPx = planColumnsWidth(columns);
+    const gutterW = clampGutter(draggedGutter ?? declaredGutter, gutterRange) + columnsPx;
+    const handleRange = useMemo(() => (columnsPx === 0 ? gutterRange : { min: gutterRange.min + columnsPx, max: gutterRange.max + columnsPx }), [gutterRange, columnsPx]);
     // The right axis's rail (#1750), where the Plan declares one: a column after every row's plot, which every band
     // takes — a chart row with a right axis reads its numbers in it, the ruler and every other band leave it blank — so
     // the plot is the rows' width less the gutter and the rail. The narrow layout's cards have none.
@@ -1305,7 +1360,7 @@ export function usePlanCanvas({
     const applyGutter = useCallback((width: number) => { focusBodyRef.current?.style.setProperty(PLAN_GUTTER_VAR, `${width}px`); }, []);
     // While the rule moves the links stand where it was: they go until it is let go (the `ribbons` slot).
     const dragGutter = useCallback((on: boolean) => { focusBodyRef.current?.toggleAttribute("data-plan-gutter-dragging", on); }, []);
-    const commitGutter = useCallback((width: number) => keepGutter(width), [keepGutter]);
+    const commitGutter = useCallback((width: number) => keepGutter(width - columnsPx), [keepGutter, columnsPx]);
     const height = parseCssSize(style !== undefined ? getSomeorUndefined(style.height) : undefined);
     const maxHeight = parseCssSize(style !== undefined ? getSomeorUndefined(style.maxHeight) : undefined);
     // A declared bound is the whole Plan's: it goes on the WRAPPER around its
@@ -1344,7 +1399,15 @@ export function usePlanCanvas({
     const keys = useMemo(() => planKeys(getSomeorUndefined(hostData.id)), [hostData.id]);
     // The Plan's one check of a drop (#1541, U7), over what it would do — an event kind's or one on `data`'s rows: the
     // root's `canDrop`, its answers kept while it is the same function.
-    const veto = useMemo(() => createPlanVeto(getSomeorUndefined(hostData.canDrop) as PlanCanDropFn | undefined), [hostData.canDrop]);
+    // A row loads write takes no drop (east-workspace#2063): the lock of its entry is asked first, in the canvas's words.
+    const entryLock = editing.lock;
+    // Where a load wrote a row's entry from (east-workspace#2079), on a Plan read only too.
+    const entryOrigin = editing.origin;
+    const rowLockText = useMemo(() => (entryLock === undefined ? undefined : (id: PlanRowId): string | undefined => {
+        const reason = entryLock.of(id);
+        return reason === undefined ? undefined : lockText(reason, words.m);
+    }), [entryLock, words]);
+    const veto = useMemo(() => createPlanVeto(getSomeorUndefined(hostData.canDrop) as PlanCanDropFn | undefined, rowLockText), [hostData.canDrop, rowLockText]);
     // Whether the canvas takes a write now: no run's call is out, and what it shows is no window being replaced.
     const takesWrites = !locked && !retained;
     // The tools (#1541, U10): Connect is offered while a link kind is edited here and draws its links — one past the cap
@@ -1400,7 +1463,7 @@ export function usePlanCanvas({
     const eventDrag = usePlanEventDrag({
         kinds, landings, tabs, keys, editing: eventEditing, indexes: sourceIndexes, veto, connect: connecting, connectVeto, linkValues, scale, words, store: editStore,
         rowOf: (key) => indexRef.current?.byKey.get(key),
-        resource: (ref) => resourceRowsRef.current?.byRef.get(scheduleCellId(ref.kind, ref.key)),
+        resource: (ref) => resourceRowsRef.current?.byRef.get(scheduleCellId(ref.kind, ref.key)), resourceKey,
         selected: () => controller.getSnapshot().store.ui.elements,
         select: (selected, row) => {
             controller.selectEvents(selected, row ?? null);
@@ -1452,7 +1515,8 @@ export function usePlanCanvas({
     // as the links layer measures it — at the weights its ribbons draw at. A click opens the focus, and its effects run
     // before the frame paints, so the first frame has the width. The reading is kept as the focus goes, read only under
     // one: a focus that goes commits once (#815).
-    const rowsWidth = useElementWidth(frameFills ? scrollElRef : focusBodyRef, view.focus?.kind === "links", true);
+    // A canvas that always draws its links reads it as it opens.
+    const rowsWidth = useElementWidth(frameFills ? scrollElRef : focusBodyRef, view.focus?.kind === "links" || linksAlways, true);
     const plotPx = rowsWidth !== undefined ? rowsWidth - gutterW - railPx : 0;
     const laneFamily = focusCtx?.kind === "links" ? focusCtx.links?.family : undefined;
     const lanes = useMemo(() => {
@@ -1494,10 +1558,20 @@ export function usePlanCanvas({
     // Its ribbons are laid out from THIS body — the heights the frame lays the
     // rows out at — and drawn in the rows' own coordinates, so they follow a
     // collapse or a landing window in the same render as the rows do.
+    // Always drawn (`links`), they are every link whose two elements the rows hold, over the rows as they stand: none is
+    // gathered, no rule opens for a lane, and a row folded away takes its links with it. An expand focus, which strips
+    // the rows around its own, draws none.
     const linksFocus = view.focus?.kind === "links";
+    const everyLink = useMemo(() => (!linksAlways || view.focus !== null ? undefined : {
+        links: data.links.filter((link) => linkedElementOf(rowKeyOf(link.from.row), link.from.run) !== undefined
+            && linkedElementOf(rowKeyOf(link.to.row), link.to.run) !== undefined),
+        rows: new Set(index.byKey.keys()),
+    }), [linksAlways, view.focus, data.links, linkedElementOf, index]);
+    const linksDrawn = linksFocus || (everyLink !== undefined && everyLink.links.length > 0);
+    const linkRowKeys = focusVisibleKeys ?? everyLink?.rows;
     const ribbonRows = useMemo(
-        () => (linksFocus ? ribbonBody(body.items, body.heights, geometry) : undefined),
-        [linksFocus, body.items, body.heights, geometry]);
+        () => (linksDrawn ? ribbonBody(body.items, body.heights, geometry) : undefined),
+        [linksDrawn, body.items, body.heights, geometry]);
     // The links stand back from each bar's label (#1680's review): laid out from the model as the bars draw it.
     const standBack = useMemo(
         () => (ribbonRows !== undefined && scale !== undefined && plotPx > 0
@@ -1739,8 +1813,7 @@ export function usePlanCanvas({
     // links as links built in code are drawn: none selects.
     const selectable = useMemo(() => selectableOf([...(eventKinds ?? []), ...editableLinkKinds(linkKinds).map((kind) => kind.key)]),
         [eventKinds, linkKinds]);
-    // The series the event kinds land on, by their keys; and the rows a resource the canvas does not hold is read from.
-    const landingsByKey = useMemo(() => new Map(landings.map((landing) => [landing.key, landing] as const)), [landings]);
+    // The rows a resource the canvas does not hold is read from.
     const rowsDrawn = data.rows;
     // Every row the slice's `rows` source narrows (#1541): where one the narrowing leaves out is read by its key.
     const rowsUnnarrowed = getSomeorUndefined(data.unnarrowed);
@@ -1894,6 +1967,7 @@ export function usePlanCanvas({
             return row === undefined || scale === undefined ? undefined : rowValueAt(row, derived, scale, words, at);
         },
         resource,
+        resourceKey,
         resourceByKey,
         entryRows,
         resources: (landing) => (paged ? undefined : resourceRows.bySeries.get(landing) ?? NO_RESOURCE_ROWS),
@@ -1905,7 +1979,11 @@ export function usePlanCanvas({
             const at = sourceEntries.get(key);
             return at === undefined || !editing.enabled ? NO_REFUSALS : sessionEntryRefusals(editing.session, at);
         },
-    }), [index, derived, scale, words, resource, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session]);
+        origin: (key) => {
+            const row = index.byKey.get(key);
+            return row === undefined ? undefined : entryOrigin(row.id);
+        },
+    }), [index, derived, scale, words, resource, resourceKey, resourceByKey, entryRows, resourceRows, paged, drawnEvents, sourceEntries, editing.enabled, editing.session, entryOrigin]);
     // Events selected from the frame (#1198) — the overlaps chip's pair, the
     // inspector's banner, a duplicate the inspector made (#1194): on the row
     // given, else the row that draws the first, which the controller brings
@@ -2000,7 +2078,7 @@ export function usePlanCanvas({
     // by its title.
     const rowOfIssue = useCallback(
         (issue: EditIssue) => sourceRows.find((r) => entryOf(r.id) === issue.entry), [sourceRows]);
-    const where = useCallback((issue: EditIssue) => rowOfIssue(issue)?.gutter.label ?? issue.entry, [rowOfIssue]);
+    const where = useCallback((issue: EditIssue) => rowOfIssue(issue)?.gutter.label ?? rowKeyText(issue.entry), [rowOfIssue, rowKeyText]);
     // The rows an issue's click looks for its entry among: this render's, read as it is clicked.
     const rowOfIssueNow = useRef(rowOfIssue);
     rowOfIssueNow.current = rowOfIssue;
@@ -2079,7 +2157,8 @@ export function usePlanCanvas({
     // a window landing makes the banners no new props.
     const readEvent = eventEditing.read;
     const heldEvent = eventEditing.heldEvent;
-    const naming = useMemo(() => ({ read: readEvent, heldEvent }), [readEvent, heldEvent]);
+    const drawnKey = eventEditing.drawnKey;
+    const naming = useMemo(() => ({ read: readEvent, heldEvent, drawnKey }), [readEvent, heldEvent, drawnKey]);
     const sessions = useMemo((): readonly PlanSessionBanner[] => {
         const actOn = (key: string) => (action: HistoryAction) => history.actOn(key, action);
         const out: PlanSessionBanner[] = editing.enabled
@@ -2573,13 +2652,33 @@ export function usePlanCanvas({
         : undefined), [rowDrop, typingStore, narrow, zooms, draftValue, words, labelOf]);
     // The input closes once the rows take no typing: a Save under way, a run of the optimiser out.
     useEffect(() => { if (typing === undefined) typingStore.close(); }, [typing, typingStore]);
+    // What a row's elements and cells ask of its lock (east-workspace#2063): none of a row whose series edits nothing.
+    const rowLock = useMemo(() => (entryLock === undefined ? undefined : (row: PlanRowValue): string | undefined => (rowEdits(row) ? entryLock.of(row.id) : undefined)), [entryLock]);
+    // Where a row's entry, and an event, came from, where a load wrote it (east-workspace#2079): what each is tagged with.
+    // An event's is read once, until a redeploy moves the sources loads write.
+    const rowOrigin = useCallback((row: PlanRowValue): RowOrigin | undefined => entryOrigin(row.id), [entryOrigin]);
+    const eventLocks = useRecordLocks(useMemo(() => kinds.map((kind) => kind.editing.sourceId), [kinds]));
+    const { origin: eventOriginOf } = eventEditing;
+    const eventOrigins = useMemo(() => {
+        const read = new Map<string, RowOrigin | undefined>();
+        return {
+            version: eventLocks,
+            of: (key: string): RowOrigin | undefined => {
+                if (!read.has(key)) {
+                    const ref = parseEventRef(key);
+                    read.set(key, ref.success ? eventOriginOf(ref.value.kind, ref.value.key) : undefined);
+                }
+                return read.get(key);
+            },
+        };
+    }, [eventOriginOf, eventLocks]);
     const editCtx = useMemo<PlanEditContextValue | null>(() => (scale !== undefined
         ? {
             store: editStore, surface: moveSurface, helpId, styles, words, scale,
-            dataMoves: rowDrop?.data === true, eventMove: rowDrop?.events?.rowMove, typing,
+            dataMoves: rowDrop?.data === true, rowLock, rowOrigin, eventOrigin: eventOrigins.of, eventMove: rowDrop?.events?.rowMove, typing,
             connecting: rowDrop?.events?.connecting === true ? connecting?.kind.name : undefined,
         }
-        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, typing, connecting]);
+        : null), [editStore, moveSurface, helpId, styles, words, scale, rowDrop, rowLock, rowOrigin, eventOrigins, typing, connecting]);
     /** Focus an element where it is now — else its row. */
     const focusElement = useCallback((rowKey: string, key: string) => {
         const bodyEl = focusBodyRef.current;
@@ -2746,7 +2845,11 @@ export function usePlanCanvas({
             <PlanEditContext.Provider value={editCtx}>
             <FieldAskProvider value={fieldAsks}>
             <PlanBandCountsContext.Provider value={bandCounts}>
+            <PlanBarStageContext.Provider value={barStage}>
+            <PlanColumnsContext.Provider value={columns}>
                 {children}
+            </PlanColumnsContext.Provider>
+            </PlanBarStageContext.Provider>
             </PlanBandCountsContext.Provider>
             </FieldAskProvider>
             </PlanEditContext.Provider>
@@ -2823,10 +2926,11 @@ export function usePlanCanvas({
 
     const header = (
         <PlanHeader styles={styles} gridTemplate={gridTemplate} headerRef={headerRef}
-            windowParts={windowParts} stated={stated} span={nestedSeam !== undefined ? nestedSpan : undefined} affordances={affordances} now={now}
+            windowParts={windowParts} stated={stated} span={nestedSeam !== undefined ? nestedSpan : undefined} affordances={affordances}
+            periodMode={periodMode !== undefined} now={now}
             brushed={brushed}
-            // The ruler's gutter caption is the active grain's name (the §1 mock).
-            rulerCaption={words.m.grainName({ grain })} cursorChipRef={cursorChipRef}
+            // The ruler's gutter caption is the active grain's name (the §1 mock), but where a host says its own.
+            rulerCaption={caption ?? words.m.grainName({ grain })} cursorChipRef={cursorChipRef}
             pinned={pinned.map((v) => (
                 <Box key={v.row.key} css={styles.header}>{renderPlanRow(v, rowCtx)}</Box>
             ))}
@@ -2835,7 +2939,7 @@ export function usePlanCanvas({
             // The focused row by name — its label, or its key's words while a
             // paged row is not resident (#822: a key is an id's text).
             focusLabel={view.focus !== null
-                ? index.byKey.get(view.focus.key)?.gutter.label ?? rowKeyWords(view.focus.key)
+                ? index.byKey.get(view.focus.key)?.gutter.label ?? rowKeyWords(view.focus.key, rowKeyText)
                 : undefined}
             linkCounts={linkCounts} />
     );
@@ -3162,9 +3266,9 @@ export function usePlanCanvas({
                     // omitted: the rows' box stays put, so no row
                     // remounts as the ribbons come and go.
                     overlay={<>
-                        {ribbonRows !== undefined && focusVisibleKeys !== undefined ? (
-                            <PlanPartBoundary part={LINKS_LAYER} resetKey={focusVisibleKeys} styles={styles}>
-                                <LinksOverlay styles={styles} links={data.links} visibleKeys={focusVisibleKeys}
+                        {ribbonRows !== undefined && linkRowKeys !== undefined ? (
+                            <PlanPartBoundary part={LINKS_LAYER} resetKey={linkRowKeys} styles={styles}>
+                                <LinksOverlay styles={styles} links={everyLink?.links ?? data.links} visibleKeys={linkRowKeys} every={everyLink !== undefined}
                                     body={ribbonRows} beyond={beyond} scale={scale} element={linkedElementOf}
                                     gutterPx={gutterW} railPx={railPx} lanes={lanes} standBack={standBack}
                                     frame={frameFills ? frameRefs : undefined} unlink={unlink} />
@@ -3189,9 +3293,10 @@ export function usePlanCanvas({
                     rootCss={styles.root}
                 />
                 {/* The gutter's right rule, a separator a drag or a key moves (#1680's review). */}
-                <GutterHandle styles={styles} width={gutterW} bounds={gutterRange} label={words.m.gutterHandle()}
+                <GutterHandle styles={styles} width={gutterW} bounds={handleRange} label={words.m.gutterHandle()}
                     apply={applyGutter} commit={commitGutter} dragging={dragGutter} />
             </>)}
+            {barLegend !== undefined && <PlanBarLegend legend={barLegend} styles={styles} />}
             <PlanOverlays anchors={anchors} styles={styles} storageKey={storageKey} />
             <PlanAnnouncer />
             {/* The keyboard's move (#825): what a carry does, said as it
@@ -3211,7 +3316,7 @@ export function usePlanCanvas({
         bound,
         main,
         chrome: {
-            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, rowsPart, eventParts, nouns, rowsNoun, countsGroups, windowError,
+            words, styles, storageKey, scale, slices, windowParts, lead: windowLead, moveWindow, knownTime, periodMode, rowsPart, eventParts, nouns, rowsNoun, countsGroups, windowError,
             affordances, resolutions,
             // The grain folds the canvas's root groups (#632); below 480px the
             // narrow layout's Groups · Rows tabs own them, so nothing is left

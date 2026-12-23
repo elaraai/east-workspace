@@ -15,7 +15,7 @@
 import { East, BlobType, SortedMap } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError, crc32 } from "@elaraai/east/internal";
+import { EastError, crc32, thrownMessage } from "@elaraai/east/internal";
 import { Zip, ZipDeflate, unzipSync } from "fflate";
 import { posix } from "node:path";
 import { ZipOptionsType, ZipEntriesType, ZipExtractedType } from "./types.js";
@@ -357,9 +357,9 @@ export const ZipImpl: PlatformFunction[] = [
                 : 6;
 
             return compressZip(entries, level);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`ZIP compression failed: ${err.message}`, {
+            throw new EastError(`ZIP compression failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "zip_compress", line: 0n, column: 0n }],
                 cause: err
             });
@@ -371,9 +371,9 @@ export const ZipImpl: PlatformFunction[] = [
     ) => {
         try {
             return decompressZip(zipData);
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) throw err;
-            throw new EastError(`ZIP decompression failed: ${err.message}`, {
+            throw new EastError(`ZIP decompression failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "zip_decompress", line: 0n, column: 0n }],
                 cause: err
             });

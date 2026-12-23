@@ -30,7 +30,8 @@ real, decoded East values. `printFor` / `parseFor`, `equalFor` / `compareFor`,
 `variant()` / `some()` / `none` — never `String()`, `new Date(text)`, `===`,
 `typeof`, a struct-keyed `Map` or a `{ type, value }` literal or cast. See
 [`docs/conventions/EAST_TS_INTEROP.md`](docs/conventions/EAST_TS_INTEROP.md);
-the UI packages' `make lint` fails on each of these.
+`make lint` fails on each of these in e3, the UI packages and the node, web
+and terminal packages its §11 lists.
 
 ## HARD RULE: never build a UI component from East UI components
 
@@ -120,6 +121,10 @@ Root config:
 - `docker/services/docker-compose.yml` — test services (Postgres, MySQL, MongoDB, Redis, MinIO, FTP, SFTP, httpbin)
 - `Makefile` — top-level orchestration
 - `east.code-workspace` — VS Code multi-root workspace
+- `AGENTS.md` — for the agents that read it in place of this file (Codex,
+  Antigravity): it holds no rule of its own, names the hard rules above and
+  sends its reader here and to each lib's `CLAUDE.md`. A hard rule added,
+  dropped or renamed here changes its list in the same change.
 
 `e3-cloud` (east-aws) is closed source — separate repo `elaraai/e3-cloud`.
 
@@ -195,10 +200,11 @@ files living in the skill catalog under `libs/east-plugin/skills/`:
   methodology, the node/link model, and `OntologyType` encoding.
 - `east:east-contribute` (`skills/east-contribute/SKILL.md`) — contribute a
   change to *this monorepo* from a GitHub issue (elaraai/east-workspace):
-  triage → lib(s)/skills, anti-duplication "feature register" discovery,
-  ensure East diagnostics/`tsserver-plugin-east` are live (the real gate is
-  `make lint`), the examples↔tests East-code contract, the full
-  build/test/lint loop + CI gates, and issue → branch → PR conventions.
+  the five hard rules, triage → lib(s)/skills, anti-duplication "feature
+  register" discovery, both East language servers (TypeScript and east-py)
+  live and their findings read after every edit (`make lint` is what CI
+  holds), the examples↔tests East-code contract, the full build/test/lint
+  loop + every CI check, and issue → branch → PR conventions.
 
 ## Workspace conventions
 
@@ -213,6 +219,18 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
 - [`docs/conventions/EAST_PY_INTEROP.md`](docs/conventions/EAST_PY_INTEROP.md)
   — Python sibling: `compare_for`/`equal_for`, `variant()`/`some`/`none`, eager
   methods delegate to east-c, `coerce_to`/`assert_value_of` at the boundary.
+- [`docs/conventions/EAST_C_INTEROP.md`](docs/conventions/EAST_C_INTEROP.md)
+  — C sibling: `east_value_equal`/`east_value_compare`, a float's text
+  through `east_strtod_c`/`east_fmt_double`, a Set or Dict through its
+  functions, writes sized to their buffer, no `assert` — with what holds
+  each: the compiler (a warning fails `make build`), East's rules for C and
+  clang-tidy in `make lint`, the gates under ASan.
+- [`docs/conventions/EAST_RULES.md`](docs/conventions/EAST_RULES.md)
+  — every rule of the three, against every language: the rule is there,
+  other rules hold the same mistake there, or a written reason says why
+  none does (it cannot be made, no rule can read it, or not yet). A rule
+  added, renamed or dropped changes its row in the same change, and its
+  line in the agent plugins' cheat-sheets; a test holds both.
 - [`docs/conventions/EXAMPLES_AUTHORING.md`](docs/conventions/EXAMPLES_AUTHORING.md)
   — the `*.spec.ts` ↔ `*.examples.ts` pattern.
 - [`docs/conventions/PYTHON_OPTIONAL_DEPS.md`](docs/conventions/PYTHON_OPTIONAL_DEPS.md)
@@ -251,6 +269,20 @@ naming convention, they use `SCREAMING_SNAKE_CASE.md` to signal
   `FunctionType` (never invoked at build time; capture only data +
   bind-handles); factories reify mapper callbacks via `shared/reify.ts`,
   never splice.
+- [`docs/conventions/EAST_UI_DESIGN_GATE.md`](docs/conventions/EAST_UI_DESIGN_GATE.md)
+  — the four steps before designing, mocking or writing any UI in
+  `libs/east-ui` (the design system's card, a mock in its own styles, the
+  part that already draws it, one sibling read in full), and the renderer
+  reuse map: each pattern of the design system and the shared part that
+  draws it (`SliceEditPopover`, `Fields.specs` into `FieldForm`,
+  `BannerView`, `BuilderFrame`, …). No dialogs and no command palette.
+- [`docs/conventions/PULL_REQUEST_CHECKS.md`](docs/conventions/PULL_REQUEST_CHECKS.md)
+  — the one status main requires, `all checks`: every workflow a pull
+  request's changed files start has run on its head commit and none failed,
+  so no lint, test or gate is optional and none runs for a change it is not
+  about; what "not started" means; and how a new check joins (a job of a
+  workflow whose `paths` name what it reads, the workflow named in
+  `pull-request-checks.yml`).
 
 ## Dependency management
 
@@ -293,5 +325,6 @@ duplicate it.
 - Per-lib CLAUDE.md has package-specific orientation; package-level
   CLAUDE.md is stub-or-detailed depending on whether unique guidance
   exists
-- GitHub Actions: per-lib test workflows with `paths` filters; single
+- GitHub Actions: per-lib test workflows with `paths` filters; one required
+  status over them all (`docs/conventions/PULL_REQUEST_CHECKS.md`); single
   publish workflow

@@ -1,6 +1,6 @@
 [project]
 name = "elaraai-east-py-datascience"
-version = "1.0.130"
+version = "1.0.147"
 description = "East Data Science - ML/optimization platform functions for East Python runtime"
 readme = "README.md"
 license = { text = "BUSL-1.1" }
@@ -128,6 +128,13 @@ filterwarnings = [
 [tool.mypy]
 python_version = "3.12"
 disallow_untyped_defs = false
+# `src/` holds the TypeScript beside the python package: `src/xgboost/`,
+# `src/optuna/`, `src/lightgbm/` and the rest are folders of `.ts` files. Read
+# as namespace packages they are what `import xgboost` finds wherever the real
+# library is not installed, and every name used from it is then an error. A
+# folder is a package here only with an `__init__.py`, so the check says the
+# same with the extras installed and without.
+namespace_packages = false
 
 # External optional dependencies - no stubs or incomplete stubs
 [[tool.mypy.overrides]]

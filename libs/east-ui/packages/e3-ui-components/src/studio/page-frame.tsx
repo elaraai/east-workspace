@@ -11,11 +11,16 @@
  *   draws it — in a `BuilderFrame` whose toolbar leads with Back to library.
  *   For an author it holds the page's status, View · Edit — Edit counting the
  *   builder's unsaved changes while they wait — and More, the page's actions.
- *   For a reader, Back to library alone. It says so where the record holds no
- *   such page, where the page is not published, and where it could not be
- *   read, with Retry.
+ *   While the saved draft has changed since the page was published, the
+ *   status reads `Published · draft has changes` and the switch `Published ·
+ *   Edit`, Published's tooltip saying it is the version last published
+ *   (#1958). For a reader, Back to library alone. It says so where the record
+ *   holds no such page, where the page is not published, and where it could
+ *   not be read, with Retry.
  * - **Edit** ({@link StudioEditFrame}): the builder over the page
  *   (`StudioBuilderView`), its lead the View's, its More the page's actions.
+ *   Its status is the builder's own (`Live · edited`); its switch reads
+ *   `Published · Edit`, with the same tooltip, while View's does (#1958).
  *
  * Neither reads the pages record whole (#1892). The page is one entry read by
  * key through the library's `rows` source (`entries.ts`), and so is what the
@@ -32,7 +37,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Button as ChakraButton, VisuallyHidden } from "@chakra-ui/react";
-import { faEllipsis } from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faArrowLeft, faEllipsis } from "@fortawesome/free-solid-svg-icons";
 import { SortedMap, StringType, compareFor, equalFor, none, some, type ValueTypeOf } from "@elaraai/east";
 import type { RecordSliceBindType } from "@elaraai/east-ui/internal";
 import {
@@ -70,6 +76,7 @@ type Pages = ValueTypeOf<typeof StudioPagesType>;
 type PagesWrite = ValueTypeOf<typeof StudioPagesWriteType>;
 
 const keyOrder = compareFor(StudioKeyType);
+const keyEqual = equalFor(StudioKeyType);
 const textEqual = equalFor(StringType);
 /** No filters: what a reader of a page with no starting filters starts with. */
 const NO_FILTERS: readonly PageFilter[] = [];
@@ -177,6 +184,8 @@ export interface StudioPageFrameProps {
     readonly author: StudioFrameAuthor | undefined;
     /** Back to library. */
     readonly onBack: () => void;
+    /** Optional back navigation to the source page that opened this page on click (#1963). */
+    readonly previous?: { readonly label: string; readonly onBack: () => void } | undefined;
     /** Told the key of the page a visual's click opens: the frame's host shows it. */
     readonly onOpen: (page: Key) => void;
     /** The structural storage key. */
@@ -190,7 +199,7 @@ export interface StudioPageFrameProps {
  * @param props - The source the page is read through, the page, what the surface lists, an author's lead, and who is told
  * @returns The frame
  */
-export function StudioPageFrame({ part, page, parts, alerts, author, onBack, onOpen, storageKey }: StudioPageFrameProps) {
+export function StudioPageFrame({ part, page, parts, alerts, author, onBack, previous, onOpen, storageKey }: StudioPageFrameProps) {
     const m = useStudioMessages();
     const east = studioEast();
     const styles = useSlotStyles("libraryFrame");
@@ -221,8 +230,10 @@ export function StudioPageFrame({ part, page, parts, alerts, author, onBack, onO
     // The toolbar: Back to library; for an author, the page's status, View · Edit and More.
     const sourceNames = useMemo(() => east.sourceNames(sources), [east, sources]);
     const componentNames = useMemo(() => east.componentNames(components), [east, components]);
-    const standing = useMemo(() => (entry === undefined || author === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m)),
+    const standing = useMemo(() => (entry === undefined || author === undefined ? undefined : pageStanding(entry, east, sourceNames, componentNames, m, "view")),
         [entry, author, east, sourceNames, componentNames, m]);
+    // Published and edited since: View draws the version last published, and its word says so (#1958).
+    const published = standing?.edited === true;
     const words = useFormatters();
     const unsaved = useUnsavedChanges(useKeptHistory<SnapGridEntryRef>(builderHistoryKey(author?.editKey ?? storageKey, page)));
     const row = useMemo((): PageRow | undefined => (entry === undefined ? undefined : { key: page, entry }), [page, entry]);
@@ -230,17 +241,29 @@ export function StudioPageFrame({ part, page, parts, alerts, author, onBack, onO
     const [moreHeld, setMoreHeld] = useState(false);
     const onSwitch = author?.onSwitch;
     const toolbar = useMemo((): ReadonlyArray<ToolbarItem | false | undefined> => [
-        ...backToLibraryItems(m.backToLibrary(), onBack, author !== undefined),
+        ...backToLibraryItems(m.backToLibrary(), onBack, author !== undefined || previous !== undefined),
+        previous !== undefined && {
+            key: "library-back-previous",
+            side: "start" as const,
+            version: previous.label,
+            forms: [
+                <ChakraButton type="button" variant="outline" size="sm" data-studio-back-page="" onClick={previous.onBack}>
+                    <Box as="span" css={styles.backIcon} aria-hidden><FontAwesomeIcon icon={faArrowLeft} /></Box>
+                    {previous.label}
+                </ChakraButton>,
+            ],
+        },
         standing !== undefined && pageStatusItem(standing, RANK_STATUS),
         onSwitch !== undefined && viewEditItem({
-            label: m.viewOrEdit(), view: m.viewPage(), edit: m.editPage(), active: "view", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            label: m.viewOrEdit(), view: published ? m.viewPublished() : m.viewPage(), edit: m.editPage(), active: "view", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            ...(published ? { viewHint: m.viewPublishedHint() } : {}),
             ...(unsaved > 0 ? { unsaved: { count: words.number(unsaved), name: m.editUnsaved({ n: unsaved, count: words.number(unsaved) }) } } : {}),
         }),
         row !== undefined && author !== undefined && {
             key: "page-more", side: "end" as const, held: moreHeld,
             forms: [<PageMore row={row} author={author} alerts={alerts} onHeld={setMoreHeld} />],
         },
-    ], [m, onBack, author, standing, onSwitch, unsaved, words, row, alerts, moreHeld]);
+    ], [m, onBack, previous, styles.backIcon, author, standing, onSwitch, published, unsaved, words, row, alerts, moreHeld]);
 
     const unread = unreadPage(read, entry, page, m);
     const frameKey = `${storageKey}.frame`;
@@ -290,10 +313,40 @@ export interface StudioEditFrameProps {
 export function StudioEditFrame(props: StudioEditFrameProps) {
     const { part, page, author, onBack } = props;
     const m = useStudioMessages();
+    const east = studioEast();
     // The page: one entry, read by its key, and again as the record moves.
     const shown = useMemo(() => [page], [page]);
     const read = useEntries(part, shown);
     const entry = entryOf(read.pages, page);
+    const unsaved = useUnsavedChanges(useKeptHistory<SnapGridEntryRef>(builderHistoryKey(author.editKey, page)));
+    // Remember the last loaded entry for this page so deleting it in another tab never silently discards unsaved edits (#1963).
+    const [retained, setRetained] = useState<{ readonly key: Key; readonly entry: Entry } | undefined>(undefined);
+    const [discardedDeleted, setDiscardedDeleted] = useState(false);
+    if (entry !== undefined && (retained === undefined || !keyEqual(retained.key, page) || !Object.is(retained.entry, entry))) {
+        setRetained({ key: page, entry });
+        if (discardedDeleted) setDiscardedDeleted(false);
+    } else if (retained !== undefined && !keyEqual(retained.key, page)) {
+        setRetained(undefined);
+        if (discardedDeleted) setDiscardedDeleted(false);
+    }
+    const deletedEntry = entry === undefined && read.ready && !discardedDeleted && retained !== undefined && keyEqual(retained.key, page) && unsaved > 0
+        ? retained.entry
+        : undefined;
+    const deletedElsewhere = useMemo((): StudioBuilderInPlace["deleted"] => {
+        if (deletedEntry === undefined) return undefined;
+        return {
+            onRecreate: async (draft) => {
+                const outcome = await author.pages.commit.patch("", east.newPage(page, page.page, some({ title: draft.title, cells: [...draft.cells], filters: [...draft.filters] }), deletedEntry.tags));
+                if (outcome.type === "conflict") return m.nameTaken({ name: page.page });
+                const refused = east.nameWriteRefusal(outcome, page.page);
+                return refused.type === "some" ? refused.value : undefined;
+            },
+            onDiscard: () => setDiscardedDeleted(true),
+        };
+    }, [deletedEntry, author.pages, east, page, m]);
+    if (deletedEntry !== undefined) {
+        return <EditFrameBuilder {...props} entry={deletedEntry} deleted={deletedElsewhere} />;
+    }
     const unread = unreadPage(read, entry, page, m);
     if (unread !== undefined || entry === undefined) {
         return <FrameMessage storageKey={author.editKey} onBack={onBack} busy={unread?.busy === true}>{unread?.said}</FrameMessage>;
@@ -302,7 +355,10 @@ export function StudioEditFrame(props: StudioEditFrameProps) {
 }
 
 /** The builder over a page that has been read: what it reads and writes of the record, and its frame's lead. */
-function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, entry }: StudioEditFrameProps & { readonly entry: Entry }) {
+function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, entry, deleted }: StudioEditFrameProps & {
+    readonly entry: Entry;
+    readonly deleted?: StudioBuilderInPlace["deleted"] | undefined;
+}) {
     const m = useStudioMessages();
     const east = studioEast();
     const { pages: write, editKey, onSwitch } = author;
@@ -344,14 +400,20 @@ function EditFrameBuilder({ part, page, parts, alerts, author, onBack, onOpen, e
     });
     const words = useFormatters();
     const template = entry.kind.type === "template";
+    // Published and edited since, as View says it: View · Edit's View reads Published here too (#1958).
+    const sourceNames = useMemo(() => east.sourceNames(parts.sources), [east, parts.sources]);
+    const componentNames = useMemo(() => east.componentNames(parts.components), [east, parts.components]);
+    const published = useMemo(() => pageStanding(entry, east, sourceNames, componentNames, m).edited, [entry, east, sourceNames, componentNames, m]);
     const inPlace = useMemo((): StudioBuilderInPlace => ({
         back: backToLibraryItems(m.backToLibrary(), onBack, true),
         viewEdit: template ? undefined : (unsaved) => viewEditItem({
-            label: m.viewOrEdit(), view: m.viewPage(), edit: m.editPage(), active: "edit", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            label: m.viewOrEdit(), view: published ? m.viewPublished() : m.viewPage(), edit: m.editPage(), active: "edit", onPick: onSwitch, rank: RANK_VIEW_EDIT,
+            ...(published ? { viewHint: m.viewPublishedHint() } : {}),
             ...(unsaved > 0 ? { unsaved: { count: words.number(unsaved), name: m.editUnsaved({ n: unsaved, count: words.number(unsaved) }) } } : {}),
         }),
         actions,
-    }), [m, onBack, template, onSwitch, words, actions]);
+        deleted,
+    }), [m, onBack, template, onSwitch, published, words, actions, deleted]);
     const value = useMemo((): StudioBuilderParts => ({
         components: parts.components, sources: parts.sources, project: page.project, id: parts.id,
         alerts: alerts === undefined ? none : some(alerts),

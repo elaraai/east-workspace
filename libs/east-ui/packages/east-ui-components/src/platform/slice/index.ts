@@ -335,7 +335,7 @@ export function boundRangeHistogram(key: string, buckets: number, extent?: { min
  * closure construction as the `Slice.bind` impl; the key registers in the
  * shared store, so the rail / editor / `Slice.rows` all interoperate.
  */
-export function buildSliceHandle(key: unknown, config: unknown, initial: unknown, data: unknown | (() => unknown), toMatch: unknown): Record<string, unknown> {
+export function buildSliceHandle(key: unknown, config: unknown, initial: unknown, data: unknown | (() => unknown), toMatch: unknown): SliceBind {
     return bindImpl(key, config, initial, data, toMatch);
 }
 
@@ -343,7 +343,7 @@ export function buildSliceHandle(key: unknown, config: unknown, initial: unknown
 // every reactive frame; the ~27 method IRs are a pure function of the store key,
 // and the methods resolve getStore() + the bound rows registry LIVE, so a cached
 // handle still re-binds. Module-level (the store is a singleton).
-const sliceHandleCache = new Map<string, Record<string, unknown>>();
+const sliceHandleCache = new Map<string, SliceBind>();
 
 /**
  * Compile the `Slice.bind` handle: every method is a thin IR-bearing
@@ -352,7 +352,7 @@ const sliceHandleCache = new Map<string, Record<string, unknown>>();
  * resolved by key — so the handle is plain serializable East data and re-binds to
  * the decoder's store after `decodeBeast2For({ platform })`.
  */
-function buildSliceHandleIR(key: string): Record<string, unknown> {
+function buildSliceHandleIR(key: string): SliceBind {
     const platform = getRegisteredPlatformImplementations();
     const keyExpr = East.value(key, StringType);
     const T = Slice.Types;
@@ -420,7 +420,7 @@ function buildSliceHandleIR(key: string): Record<string, unknown> {
     };
 }
 
-function bindImpl(key: unknown, config: unknown, initial: unknown, data: unknown, toMatch: unknown): Record<string, unknown> {
+function bindImpl(key: unknown, config: unknown, initial: unknown, data: unknown, toMatch: unknown): SliceBind {
     const k = key as string;
     const cfg = config as SliceConfig;
     const rowsSource = data as Row[] | (() => Row[]) | undefined;
@@ -493,14 +493,15 @@ const FIELD_HINT_CAP = 50;
  * Capped at {@link FIELD_HINT_CAP}. A value that is not a String (null or
  * undefined in an untyped row) is no hint. Pure + exported for testing.
  *
+ * @typeParam R - the rows' type, which the accessor takes
  * @param rows - the bound rows
  * @param accessor - the string field's value accessor
  * @param cap - max distinct values to collect
  * @returns the distinct String values (insertion order), capped
  */
-export function autoDeriveFieldHints(
-    rows: ReadonlyArray<unknown>,
-    accessor: (r: unknown) => unknown,
+export function autoDeriveFieldHints<R>(
+    rows: ReadonlyArray<R>,
+    accessor: (r: R) => unknown,
     cap: number = FIELD_HINT_CAP,
 ): string[] {
     const seen = new Set<string>();

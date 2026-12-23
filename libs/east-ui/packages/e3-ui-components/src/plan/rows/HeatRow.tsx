@@ -30,18 +30,22 @@
  * visually hidden text takes: a cell mounting works no style out.
  */
 
-import { variant, type ValueTypeOf } from "@elaraai/east";
-import { visuallyHiddenStyle } from "@chakra-ui/react";
+import type { CSSProperties } from "react";
+import { StringType, equalFor, variant, type ValueTypeOf } from "@elaraai/east";
+import { useChakraContext, visuallyHiddenStyle } from "@chakra-ui/react";
 import { Plan } from "@elaraai/e3-ui/internal";
-import { useSlotClass } from "@elaraai/east-ui-components/internal";
+import { resolveColor, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { usePlanDispatch, usePlanResolvers, usePlanScale, type PlanElementRefValue } from "../context.js";
 import { instantKey, type PlanInstantValue } from "../instant.js";
-import type { PlanBucket } from "../scale.js";
+import type { PlanBucket, PlanScale } from "../scale.js";
 import { maxOf, minOf } from "../reductions.js";
-import { cellName, heatValueText, segmentsText } from "../a11y.js";
+import { barsText, cellName, heatValueText, segmentsText } from "../a11y.js";
 import type { PlanRowId } from "../model.js";
-import { usePlanWords } from "../words.js";
+import { usePlanWords, type PlanWords } from "../words.js";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
+import { barArmMax, barCellTotal, resolveBarStages, usePlanBarStage, type BarsArmValue } from "./bar-stages.js";
+
+const stringEqual = equalFor(StringType);
 
 type Styles = Record<string, Record<string, unknown>>;
 type HeatCellsValue = ValueTypeOf<typeof Plan.Types.HeatCells>;
@@ -200,6 +204,23 @@ export function HeatCells({ rowKey, rowId, cells, styles, ctx, onCellClick }: He
         );
     }
 
+    if (cells.type === "bars") {
+        return (
+            <BarCells
+                arm={cells.value}
+                styles={styles}
+                ctxAttr={ctxAttr}
+                element={element}
+                cellBox={cellBox}
+                cellAttrs={cellAttrs}
+                clickCell={clickCell}
+                scale={scale}
+                w={w}
+                slot={slot}
+            />
+        );
+    }
+
     const segmentFormat = getSomeorUndefined(cells.value.format);
     return (
         <>
@@ -230,6 +251,88 @@ export function HeatCells({ rowKey, rowId, cells, styles, ctx, onCellClick }: He
                             );
                         })}
                         {cellWords(b, words)}
+                    </div>
+                );
+            })}
+        </>
+    );
+}
+
+interface BarCellsProps {
+    readonly arm: BarsArmValue;
+    readonly styles: Styles;
+    readonly ctxAttr: string | undefined;
+    readonly element: boolean;
+    readonly cellBox: (at: PlanInstantValue) => { left: string; width: string; bucket: PlanBucket } | undefined;
+    readonly cellAttrs: (at: PlanInstantValue, bucket: PlanBucket, value: string) => Record<string, unknown>;
+    readonly clickCell: (at: PlanInstantValue) => (e: React.MouseEvent) => void;
+    readonly scale: PlanScale;
+    readonly w: PlanWords;
+    readonly slot: ReturnType<typeof useSlotClass>;
+}
+
+/**
+ * Stacked vertical bar cells (#1983) — isolated in its own component so only
+ * mounted bar rows subscribe to the canvas's legend hover highlight store.
+ */
+function BarCells({ arm, styles, ctxAttr, element, cellBox, cellAttrs, clickCell, scale, w, slot }: BarCellsProps) {
+    const system = useChakraContext();
+    const activeStage = usePlanBarStage();
+    const stages = resolveBarStages(arm);
+    const format = getSomeorUndefined(arm.format);
+    const declaredMax = getSomeorUndefined(arm.max);
+    const warn = getSomeorUndefined(arm.warnAt);
+    const scaleMax = barArmMax(arm, stages);
+    const stageColors = stages.map((stage) => resolveColor(system, stage.color));
+
+    return (
+        <>
+            {arm.cells.map((c, i) => {
+                const box = cellBox(c.at);
+                if (box === undefined) return null;
+                const total = barCellTotal(c, stages);
+                const over = declaredMax !== undefined && declaredMax > 0 && total > declaredMax;
+                const warned = !over && warn !== undefined && total >= warn;
+                const denom = over ? total : scaleMax;
+                const words = barsText(c, stages, declaredMax, warn, w, format);
+                const name = cellName(scale, box.bucket, words, w);
+                const label = getSomeorUndefined(c.label);
+                return (
+                    <div
+                        key={i}
+                        className={slot(styles.barCell)}
+                        data-ctx={ctxAttr}
+                        data-plan-bucket={box.bucket.index}
+                        data-plan-bar-cell={i}
+                        data-outline={arm.outline ? "" : undefined}
+                        data-warn={warned ? "" : undefined}
+                        data-over={over ? "" : undefined}
+                        {...(element ? cellAttrs(c.at, box.bucket, words) : { role: "img", "aria-label": name })}
+                        style={{ left: box.left, width: box.width }}
+                        onClick={clickCell(c.at)}
+                    >
+                        <div className={slot(styles.barStack)} aria-hidden="true">
+                            {stages.map((stage, j) => {
+                                const v = c.values.get(stage.key);
+                                if (v === undefined || !Number.isFinite(v) || v <= 0) return null;
+                                const pct = (v / denom) * 100;
+                                const dim = activeStage !== undefined && !stringEqual(activeStage, stage.key);
+                                return (
+                                    <div
+                                        key={stage.key}
+                                        className={slot(styles.barSlice)}
+                                        data-bar-stage={stage.key}
+                                        data-dim={dim ? "" : undefined}
+                                        style={{ height: `${pct}%`, "--bar-slice-bg": stageColors[j] } as CSSProperties}
+                                    />
+                                );
+                            })}
+                        </div>
+                        {label !== undefined && (
+                            <div className={slot(styles.barCellLabelBox)} data-ctx={ctxAttr} aria-hidden="true">
+                                <span className={slot(styles.barCellLabel)} data-plan-label="">{label}</span>
+                            </div>
+                        )}
                     </div>
                 );
             })}

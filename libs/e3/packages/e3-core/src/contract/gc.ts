@@ -1006,6 +1006,43 @@ export function gcTests(setup: BackendSetup): void {
         assert.equal(await touchReachable(storage, repo, [computeHash(bytes('never written'))]), false);
       });
 
+      it('keeps what a ref names while a caller replaces it with much the same, having re-referenced only what it adds', async (t) => {
+        const { storage, repo } = await setup(t);
+        const start = Date.now();
+        const [shared, dropped, added] = await Promise.all(['in both', 'in the first', 'in the second'].map((text) => storage.objects.write(repo, bytes(text))));
+        const now = await storage.objects.write(repo, packageNaming([shared!, dropped!]));
+        const next = await storage.objects.write(repo, packageNaming([shared!, added!]));
+        await storage.refs.packageWrite(repo, 'replaced', '1.0.0', now);
+        await pastWrites(storage, repo);
+        // What the caller adds is unreachable, and noted so, long before
+        await gcBeside(storage, repo, at(start));
+        assert.equal((await scanned(storage, repo)).get(added!)?.unreachableSince, start);
+
+        const objects = storage.objects;
+        const touch = objects.touch.bind(objects);
+        const touched: string[] = [];
+        objects.touch = (r: string, hashes: readonly string[]) => {
+          touched.push(...hashes);
+          return touch(r, hashes);
+        };
+        try {
+          assert.equal(await touchReachable(storage, repo, [next], { held: [now] }), true);
+        } finally {
+          objects.touch = touch;
+        }
+        assert.deepEqual(touched, [next, added], 'and not what the ref names now');
+
+        // A sweep between the re-reference and the caller's write, and one
+        // once the ref names the next
+        await gcBeside(storage, repo, at(start + 2 * HOUR));
+        for (const hash of [now, next, shared!, dropped!, added!]) assert.ok(await storage.objects.exists(repo, hash), `${hash} survives until the ref moves`);
+        await storage.refs.packageWrite(repo, 'replaced', '1.0.0', next);
+        await gcBeside(storage, repo, at(start + 4 * HOUR));
+        await gcBeside(storage, repo, at(start + 6 * HOUR));
+        for (const hash of [next, shared!, added!]) assert.ok(await storage.objects.exists(repo, hash), `${hash} survives`);
+        for (const hash of [now, dropped!]) assert.equal(await storage.objects.exists(repo, hash), false, 'what only the first named goes');
+      });
+
       it('runs in steps a host keeps between invocations as beast2, and deletes its run when done', async (t) => {
         const { storage, repo } = await setup(t);
         const start = Date.now();

@@ -76,7 +76,10 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
         content: {
             /* A popover that appears at once, with no fade or scale (`SliceEditPopover`'s `still`: a Sheet action's form, N3). */
             "&[data-still]": { animation: "none" },
+            /* Close without an exit animation so Zag Presence hides immediately instead of risking an animationend race deadlock. */
+            _closed: { animation: "none" },
             padding: "0", minWidth: "0", maxWidth: "calc(100vw - {spacing.6})",
+            maxHeight: "min(var(--available-height, 80vh), calc(100vh - 16px))",
             background: "bg.surface",
             borderWidth: "1px",
             borderColor: "border.strong",
@@ -90,6 +93,7 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
            its padding, over its rule — so a popover whose head gains and loses it, as `+M more`'s does between its list
            and a filter's editor, moves nothing under it. */
         head: {
+            flex: "none",
             display: "flex",
             alignItems: "center",
             gap: "{spacing.2}",
@@ -119,6 +123,8 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
             "& svg": { fontSize: "{fontSizes.sm}" },
         },
         body: {
+            flex: "1 1 auto",
+            minHeight: "0",
             paddingX: "14px",
             paddingY: "12px",
             maxHeight: "50vh",
@@ -129,6 +135,7 @@ export const sliceEditSlotRecipe = defineSlotRecipe({
             "&:last-child": { borderBottomLeftRadius: "inherit", borderBottomRightRadius: "inherit" },
         },
         foot: {
+            flex: "none",
             display: "flex",
             alignItems: "center",
             gap: "{spacing.2}",

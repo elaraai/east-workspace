@@ -37,13 +37,14 @@
 import { useCallback, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Box, Button as ChakraButton, chakra, useRecipe } from "@chakra-ui/react";
-import { ArrayType, StructType, none, some, type JqNode } from "@elaraai/east";
+import { ArrayType, StructType, equalFor, none, some, type JqNode } from "@elaraai/east";
+import { StudioKeyType } from "@elaraai/e3-ui/internal";
 import { EastChakraCheckbox, EastChakraTable, useFormatters } from "@elaraai/east-ui-components";
 import { randomUuid, useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { ALERT_ROW_LIMIT, alertConditionOf, alertQuery, alertRowType, alertRowsStage, alertStart, printAlert, type AlertField } from "../query/visual/alert.js";
 import type { VisualAnswer } from "../query/visual/ask.js";
 import { useVisualAnswers, useVisualAsk, useVisualMinute, useVisualRoot, useVisualSource } from "../query/visual/answers.js";
-import { printStateOf, type ConditionDraft, type PageFilter } from "../query/visual/filters.js";
+import { filterChip, printStateOf, type ConditionDraft, type PageFilter } from "../query/visual/filters.js";
 import type { PrintSource, PrintState, VisualAsk } from "../query/visual/print.js";
 import type { StepQuery } from "../query/steps/values.js";
 import { useQueryWords } from "../query/words.js";
@@ -56,7 +57,7 @@ import { ConditionEditor } from "./filter-editor.js";
 import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { usePageFilters } from "./page-filters.js";
 import { problemOf } from "./visual/notes.js";
-import type { Visual, VisualSource } from "./visual/values.js";
+import { midSentence, type Visual, type VisualSource } from "./visual/values.js";
 
 /** No programs: what Now asks while its condition is unfinished. */
 const NO_ASKS: readonly VisualAsk[] = [];
@@ -64,6 +65,7 @@ const NO_ASKS: readonly VisualAsk[] = [];
 const NO_FIELDS: readonly AlertField[] = [];
 /** No filters: a new alert's on a page that holds none. */
 const NO_FILTERS: readonly PageFilter[] = [];
+const keyEqual = equalFor(StudioKeyType);
 
 /** One of a visual's alerts, by its name. */
 export interface HeldAlert {
@@ -196,6 +198,18 @@ export function AlertEditor({ visual, name, read, placement, studio, alerts, hel
     const asked = useVisualAnswers(nowAsks, visual.source);
     const trimmed = alertName.trim();
     const nameRefusal = alertNameRefusal(trimmed, alerts, held?.name);
+    const takenBy = nameRefusal === "taken" ? alerts.get(trimmed) : undefined;
+    const takenMessage = takenBy !== undefined && !keyEqual(takenBy.page, studio.page)
+        ? m.alertNameTakenOnPage({ name: trimmed, page: takenBy.page.page })
+        : m.alertNameTaken({ name: trimmed });
+    // Describe the page-filter scope this alert watches, so authors see whether page filters apply (#1963).
+    const scopeHint = useMemo(() => {
+        const ownFilters = filters.filter((filter) => filter.source === visual.source);
+        if (ownFilters.length === 0) return m.alertScopeAll();
+        const labels = source === undefined ? undefined : new Map(source.fields.map((field) => [field.id, midSentence(field.label)]));
+        const described = ownFilters.map((filter) => filterChip(filter.where, read, words, labels).words).join(", ");
+        return m.alertScopeFilters({ filters: described });
+    }, [filters, visual.source, source, read, words, m]);
     const writeOf = useCallback(async (writes: readonly AlertWrite[], label: string) => {
         const result = await save(alertChanges(writes, label, requestId()));
         if (result.type === "applied") return undefined;
@@ -292,12 +306,13 @@ export function AlertEditor({ visual, name, read, placement, studio, alerts, hel
                         <chakra.input id={`${formId}-name`} css={input} value={alertName} autoComplete="off" aria-invalid={nameRefusal === "taken" ? true : undefined}
                             data-studio-alert-name="" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAlertName(e.target.value)} />
                         {nameRefusal === "missing" && <Box as="span" css={edit.hint}>{m.alertNameMissing()}</Box>}
-                        {nameRefusal === "taken" && <Box as="span" css={edit.hintError}>{m.alertNameTaken({ name: trimmed })}</Box>}
+                        {nameRefusal === "taken" && <Box as="span" css={edit.hintError}>{takenMessage}</Box>}
                     </Box>
                     <Box css={edit.field}>
                         <Box as="span" css={edit.fieldLabel}>{m.alertCondition()}</Box>
                         <ConditionEditor id={`alert:${placement}:${held?.name ?? ""}`} query={query} held={opened} conditionOf={conditionOf} root={root} onDraft={onDraft} />
                         {condition === undefined && <Box as="span" css={edit.hint}>{m.alertUnfinished()}</Box>}
+                        <Box as="span" css={edit.hint} data-studio-alert-scope="">{scopeHint}</Box>
                     </Box>
                     <EastChakraCheckbox value={pausedBox} />
                     <AlertNow asked={asked} waiting={now === undefined} words={words} visual={visual} source={source}
@@ -332,9 +347,13 @@ function AlertNow({ asked, waiting, words, visual, source, fields, onRun }: Aler
     const m = useStudioMessages();
     const f = useFormatters();
     const styles = useSlotStyles("studioVisual");
+    const edit = useSlotStyles("sliceEdit");
     const answer: VisualAnswer | undefined = asked.status === "answered" ? asked.answers[0] : undefined;
     const table = useMemo(() => (answer?.kind !== "answered" ? undefined
         : alertRowsTable({ type: ArrayType(StructType([...answer.columns])), value: answer.rows }, visual, source, fields, words, m)), [answer, visual, source, fields, words, m]);
+    const overLimit = answer?.kind === "answered" && answer.groups > ALERT_ROW_LIMIT
+        ? m.alertTooMany({ count: f.number(answer.groups), limit: f.number(ALERT_ROW_LIMIT) })
+        : undefined;
     let note: string | undefined;
     // Nothing asked yet: while its condition is unfinished, what Run waits for; once it is finished, Run says the rest.
     if (waiting) note = onRun === undefined ? m.alertNowWaits() : undefined;
@@ -357,6 +376,7 @@ function AlertNow({ asked, waiting, words, visual, source, fields, onRun }: Aler
                 </Box>
             )}
             {note !== undefined && <Box as="span" css={styles.note}>{note}</Box>}
+            {overLimit !== undefined && <Box as="span" role="alert" css={edit.hintError} data-studio-alert-limit="">{overLimit}</Box>}
         </Box>
     );
 }

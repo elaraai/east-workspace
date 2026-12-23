@@ -7,7 +7,7 @@ specs export run here unchanged.
 
 | Family | Functions | On |
 |---|---|---|
-| Google OR-Tools | `google_or_cpsat_solve`, `google_or_cpsat_solve_all`, `google_or_cpsat_solve_columns`, `google_or_linear_solve`, `google_or_linear_solve_columns`, `google_or_linear_solve_with_duals`, `google_or_linear_solve_columns_with_duals` (Glop, SCIP, HiGHS by the same backend ids), `google_or_routing_solve`, `google_or_min_cost_flow`, `google_or_max_flow`, `google_or_assignment`, `google_or_min_cost_assignment` | OR-Tools' C++ API (incl. MathOpt for exact LP duals and MIP warm-start hints), the model built straight from the East values |
+| Google OR-Tools | `google_or_cpsat_solve`, `google_or_cpsat_solve_all`, `google_or_cpsat_solve_columns`, `google_or_linear_solve`, `google_or_linear_solve_columns`, `google_or_linear_solve_with_duals`, `google_or_linear_solve_columns_with_duals`, `google_or_linear_solve_columns_lexicographic`, `google_or_linear_solve_lexicographic` (Glop, SCIP, HiGHS by the same backend ids), `google_or_routing_solve`, `google_or_min_cost_flow`, `google_or_max_flow`, `google_or_assignment`, `google_or_min_cost_assignment` | OR-Tools' C++ API (incl. MathOpt `IncrementalSolver` with simplex basis warm-start, CSC lazy-cut separation, exact LP duals, and MIP warm-start hints), the model built straight from the East values |
 | XGBoost | `xgboost_train_regressor`, `xgboost_train_classifier`, `xgboost_train_quantile`, `xgboost_predict`, `xgboost_predict_class`, `xgboost_predict_proba`, `xgboost_predict_quantile`, `xgboost_resave` | XGBoost's C API; the model blob is XGBoost's own UBJSON model, so a model trained on one runner predicts on the other — and a seeded, single-threaded fit writes the same bytes on both. A blob from before the UBJSON form (a cloudpickle) is refused, naming `xgboost_resave`, which rewrites it on the python runner |
 | LightGBM | `lightgbm_train_regressor`, `lightgbm_train_classifier`, `lightgbm_predict`, `lightgbm_predict_class`, `lightgbm_predict_proba`, `lightgbm_resave` | LightGBM's C API (vendored static library, pinned to `uv.lock`); portable `E3LGB001` blob format carrying LightGBM's native model text + class labels so a model trained on either runner predicts on the other. A legacy cloudpickle blob is refused, naming `lightgbm_resave` |
 | GP | `gp_train`, `gp_predict`, `gp_predict_std` | Eigen 3.4 + LBFGSpp (all 6 kernels, analytical log-marginal-likelihood gradients, multi-restart L-BFGS-B); portable `E3GPR001` blob format shared with `east-py` |
@@ -24,8 +24,8 @@ The package ships beside the runner, as the runner itself does:
 
 - **`@elaraai/east-c-datascience`** — the package a project adds beside
   `@elaraai/east-c-cli`. Its command `east-c-datascience` fetches libtorch
-  (`fetch-libtorch [--variant cpu|cu128] [--force] [--archive <zip>]`) and
-  prints the libraries' directory (`path`).
+  (`fetch-libtorch [--variant cpu|cu132] [--force] [--archive <zip>] [--cudnn-archive <whl>]`)
+  and prints the libraries' directory (`path`).
 - **`@elaraai/east-c-datascience-linux-x64`** — its optional dependency, gated
   on os/cpu. `lib/` holds `libeast-c-datascience.so` (Google OR-Tools, XGBoost,
   LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna and the neural-network stubs),
@@ -34,9 +34,11 @@ The package ships beside the runner, as the runner itself does:
   the first `nn_*` call) and every library they load, built on the runner's
   glibc floor (AlmaLinux 9: glibc 2.34, GCC 11's libstdc++). Its postinstall
   fetches the pinned libtorch into `libtorch/` beside `lib/`, verified by
-  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu128`
-  takes the CUDA build). The 9 CPU families need none of it, and an `nn_*`
-  call without it fails naming the fetch.
+  SHA-256 (`EAST_LIBTORCH=skip` leaves it out; `EAST_LIBTORCH_VARIANT=cu132`
+  takes the CUDA build and also fetches and unpacks the pinned cuDNN 9 runtime
+  sub-libraries into `libtorch/lib/` so `conv1d`/`conv2d` work on CUDA out of
+  the box). The 9 CPU families need none of it, and an `nn_*` call without it
+  fails naming the fetch.
 
 ```bash
 npm install @elaraai/east-c-cli @elaraai/east-c-datascience
@@ -81,8 +83,10 @@ downloads anything (`scripts/check-native-sources.mjs` at the workspace root).
 libtorch is linked from a prebuilt install too (`scripts/fetch-libtorch.sh`,
 pinned by version and SHA-256 in `scripts/libtorch-pins.json` at the torch
 version of `libs/east-py/uv.lock`); a CUDA build is chosen with
-`EAST_LIBTORCH_VARIANT` and its SHA-256, and the neural networks then run on
-the GPU with no other change.
+`EAST_LIBTORCH_VARIANT` and its SHA-256 (automatically fetching and extracting
+the pinned cuDNN 9 runtime sub-libraries alongside `libcudnn.so.9` in
+`libtorch/lib/`), and the neural networks then run on the GPU with no other
+change.
 
 With the package built, the CLI takes `-p east-c-datascience` (or
 `datascience`) beside `-p std`, and a unit whose runner lists
@@ -102,6 +106,29 @@ wherever the runner's glibc floor admits; `scripts/check-glibc-floor.mjs`
 AlmaLinux 9 container (`.github/workflows/release.yml`, `publish-c-datascience`),
 and `test-east-c.yml` installs the packed packages in a clean `node:22-slim`
 and runs the suites through them.
+
+## On a rack's GPU
+
+An e3 task whose runner names `east-c-datascience` is delegated to a rack on
+the `c-datascience` tier (`e3 rack`, the e3-rack package's README). Its rule's
+`--gpu` asks for the rack's GPU there, as an `east-py` task's does on
+`py-datascience`:
+
+```bash
+e3 rack policy . set 'train_*' rack --size large --gpu
+e3 dataflow run . dev --rack
+```
+
+Its lease is of the `c-datascience` tier and asks for a GPU
+(`resources.gpu`). It goes only to a rack whose report names
+`c-datascience-gpu`, the word a rack says when its `c-datascience` guest runs
+the networks on its GPU (libtorch's CUDA build, above, and the GPU passed
+through); the `nn_*` calls then run on CUDA with no change to the task. A rack
+that does not name it is never given such work, whatever GPUs it has: while no
+rack that names it could hold the task, it runs on the launching machine, its
+`[LOCAL]` line saying `no-rack-holds:gpu`. An `east-c` task whose platforms do
+not name `east-c-datascience` runs on `c` and cannot ask for a GPU
+(`gpu-not-east-py`).
 
 ## Tests
 

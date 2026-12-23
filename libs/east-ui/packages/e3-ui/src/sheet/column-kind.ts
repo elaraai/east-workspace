@@ -51,6 +51,7 @@ import { buildPatchCells, type SheetBridge } from "./bridge.js";
 import { fieldUnits, type SheetColumnMeta } from "./column-meta.js";
 import { wrapArity, wrapCheck, wrapCustomParse, wrapCustomPrint, wrapOptions } from "./wrap-bridge.js";
 import { buildActionKind } from "./actions.js";
+import { buildCalculatedKind } from "./calculated.js";
 import { buildVariantKind } from "./variant.js";
 import { buttonPress, buttonShows } from "./button.js";
 import type { SheetMemberKindInput, SheetMultipleInput } from "./columns.js";
@@ -164,7 +165,7 @@ function domainOf(key: string, domain: NumberDomainInput | undefined): ExprType<
 
 /** The kinds a column and a variant case's value cell (east-workspace#1955) hold their settings alike on the wire. @internal */
 export type SheetSharedKindLiteral =
-    | "text" | "integer" | "boolean" | "date" | "quantity" | "reference" | "enum" | "set" | "link" | "custom" | "toggle"
+    | "text" | "integer" | "boolean" | "date" | "quantity" | "reference" | "enum" | "set" | "link" | "custom" | "calculated" | "toggle"
     | "cycle" | "person";
 
 /**
@@ -251,6 +252,7 @@ export function kindSettings(kind: SheetSharedKindLiteral, meta: SheetColumnMeta
             parse:   wrapCustomParse(bridge, meta, cfg.parse),
             print:   wrapCustomPrint(meta, cfg.print),
         };
+        case "calculated": return buildCalculatedKind(meta, bridge, driver, where);
         case "toggle": return { on: cfg.on, off: cfg.off, look: resolveTag(cfg.look ?? "chip", SheetLookType) };
         case "cycle":  return { register: meta.register, scale: cfg.scale === true, look: resolveTag(cfg.look ?? "chip", SheetLookType) };
         case "person": return { register: meta.register, unassigned: optionOf(cfg.unassigned, StringType) };
@@ -278,6 +280,7 @@ export function buildKind(meta: SheetColumnMeta, bridge: SheetBridge, driver: Sh
         case "set":
         case "link":
         case "custom":
+        case "calculated":
         case "toggle":
         case "cycle":
         case "person":  return kindOf(meta.kind, kindSettings(meta.kind, meta, bridge, driver, where, member));

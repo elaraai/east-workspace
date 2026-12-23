@@ -547,6 +547,144 @@ export const LinearColumnsDualResultType = StructType({
     wall_time: FloatType,
 });
 
+/** LP algorithm selection for MathOpt linear solvers. */
+export const LinearAlgorithmType = VariantType({
+    auto: NullType,
+    barrier: NullType,
+    dual_simplex: NullType,
+    first_order: NullType,
+    primal_simplex: NullType,
+});
+
+/** Solver configuration for persistent incremental lexicographic LP/MIP solving. */
+export const LinearLexConfigType = StructType({
+    solver: OptionType(LinearSolverType),
+    fallback_solver: OptionType(LinearSolverType),
+    max_time_seconds: OptionType(FloatType),
+    relative_gap_limit: OptionType(FloatType),
+    lp_algorithm: OptionType(LinearAlgorithmType),
+    presolve_first_pass: OptionType(BooleanType),
+    threads: OptionType(IntegerType),
+    log_passes: OptionType(BooleanType),
+});
+
+/** Per-pass telemetry returned by lexicographic linear solvers. */
+export const LinearLexPassResultType = StructType({
+    name: StringType,
+    status: GoogleOrStatusType,
+    objective_value: OptionType(FloatType),
+    wall_time: FloatType,
+    iterations: IntegerType,
+    cut_rounds: IntegerType,
+    cuts_added: IntegerType,
+    warm_started: BooleanType,
+    used_fallback: BooleanType,
+    solver_detail: StringType,
+});
+
+/** Contiguous row range `[start, end)` in a columnar lazy CSR matrix sharing a separation mode. */
+export const LinearLexLazyGroupRangeType = StructType({
+    start: IntegerType,
+    end: IntegerType,
+    island_midpoint: BooleanType,
+});
+
+/** Independent objective-floor/ceiling lock group for a columnar lexicographic pass. */
+export const LinearLexColumnsLockGroupType = StructType({
+    col_ix: VectorType(IntegerType),
+    coeff: VectorType(FloatType),
+    maximize: BooleanType,
+    rel_tolerance: FloatType,
+    abs_tolerance: FloatType,
+    use_objective_value: BooleanType,
+});
+
+/** One prioritized lexicographic pass over a shared columnar model (sparse objective vector). */
+export const LinearLexColumnsPassType = StructType({
+    name: StringType,
+    obj_col_ix: VectorType(IntegerType),
+    obj_coeff: VectorType(FloatType),
+    maximize: BooleanType,
+    lock: BooleanType,
+    lock_groups: OptionType(ArrayType(LinearLexColumnsLockGroupType)),
+    rel_tolerance: FloatType,
+    abs_tolerance: FloatType,
+    max_time_seconds: OptionType(FloatType),
+    halt_on_failure: BooleanType,
+});
+
+/** Shared columnar base model (static CSR + lazy CSR) for {@link google_or_linear_solve_columns_lexicographic}. */
+export const LinearLexColumnsModelType = StructType({
+    var_lower: VectorType(FloatType),
+    var_upper: VectorType(FloatType),
+    var_integer: VectorType(BooleanType),
+    row_lower: VectorType(FloatType),
+    row_upper: VectorType(FloatType),
+    row_ptr: VectorType(IntegerType),
+    col_ix: VectorType(IntegerType),
+    coeff: VectorType(FloatType),
+    lazy_row_lower: VectorType(FloatType),
+    lazy_row_upper: VectorType(FloatType),
+    lazy_row_ptr: VectorType(IntegerType),
+    lazy_col_ix: VectorType(IntegerType),
+    lazy_coeff: VectorType(FloatType),
+    lazy_groups: ArrayType(LinearLexLazyGroupRangeType),
+    lazy_tolerance: FloatType,
+});
+
+/** Complete output of {@link google_or_linear_solve_columns_lexicographic}. */
+export const LinearLexColumnsResultType = StructType({
+    status: GoogleOrStatusType,
+    pass_results: ArrayType(LinearLexPassResultType),
+    values: VectorType(FloatType),
+    build_time: FloatType,
+    solve_time: FloatType,
+    wall_time: FloatType,
+});
+
+/** Independent objective-floor/ceiling lock group for a named lexicographic pass. */
+export const LinearLexLockGroupType = StructType({
+    terms: ArrayType(LinearTermType),
+    maximize: BooleanType,
+    rel_tolerance: FloatType,
+    abs_tolerance: FloatType,
+    use_objective_value: BooleanType,
+});
+
+/** One prioritized lexicographic pass over a shared named-variable model. */
+export const LinearLexPassType = StructType({
+    name: StringType,
+    objective: LinearObjectiveType,
+    lock: BooleanType,
+    lock_groups: OptionType(ArrayType(LinearLexLockGroupType)),
+    rel_tolerance: FloatType,
+    abs_tolerance: FloatType,
+    max_time_seconds: OptionType(FloatType),
+    halt_on_failure: BooleanType,
+});
+
+/** Named lazy-constraint group sharing a separation mode. */
+export const LinearLazyGroupType = StructType({
+    constraints: ArrayType(LinearConstraintDefType),
+    island_midpoint: BooleanType,
+});
+
+/** Shared named-variable base model for {@link google_or_linear_solve_lexicographic}. */
+export const LinearLexModelType = StructType({
+    variables: ArrayType(LinearVarType),
+    constraints: ArrayType(LinearConstraintDefType),
+    lazy_groups: ArrayType(LinearLazyGroupType),
+    lazy_tolerance: FloatType,
+});
+
+/** Complete output of {@link google_or_linear_solve_lexicographic}. */
+export const LinearLexResultType = StructType({
+    status: GoogleOrStatusType,
+    pass_results: ArrayType(LinearLexPassResultType),
+    assignments: DictType(StringType, FloatType),
+    wall_time: FloatType,
+});
+
 // ============================================================================
 // Graph Algorithm Types
 // ============================================================================
@@ -709,6 +847,30 @@ export const google_or_linear_solve_columns_with_duals = East.platform(
     LinearColumnsDualResultType
 );
 
+/**
+ * Solve an ordered sequence of lexicographic LP/MIP passes over a shared
+ * columnar CSR model (with optional lazy CSR groups and multi-group objective
+ * locks) inside a persistent OR-Tools MathOpt `IncrementalSolver` session with
+ * simplex basis warm-starting and 4-stage numerical recovery.
+ */
+export const google_or_linear_solve_columns_lexicographic = East.platform(
+    "google_or_linear_solve_columns_lexicographic",
+    [LinearLexColumnsModelType, ArrayType(LinearLexColumnsPassType), LinearLexConfigType],
+    LinearLexColumnsResultType
+);
+
+/**
+ * Solve an ordered sequence of lexicographic LP/MIP passes over a shared
+ * named-variable model (with optional lazy-constraint groups and multi-group
+ * objective locks) inside a persistent OR-Tools MathOpt `IncrementalSolver`
+ * session with simplex basis warm-starting and 4-stage numerical recovery.
+ */
+export const google_or_linear_solve_lexicographic = East.platform(
+    "google_or_linear_solve_lexicographic",
+    [LinearLexModelType, ArrayType(LinearLexPassType), LinearLexConfigType],
+    LinearLexResultType
+);
+
 /** Solve a min-cost flow problem. */
 export const google_or_min_cost_flow = East.platform(
     "google_or_min_cost_flow",
@@ -779,6 +941,7 @@ export const GoogleOrTypes = {
     LinearObjectiveType,
     LinearModelType,
     LinearSolverType,
+    LinearAlgorithmType,
     LinearHintType,
     LinearConfigType,
     LinearResultType,
@@ -788,6 +951,18 @@ export const GoogleOrTypes = {
     LinearColumnsResultType,
     LinearDualResultType,
     LinearColumnsDualResultType,
+    LinearLexConfigType,
+    LinearLexPassResultType,
+    LinearLexLazyGroupRangeType,
+    LinearLexColumnsLockGroupType,
+    LinearLexColumnsPassType,
+    LinearLexColumnsModelType,
+    LinearLexColumnsResultType,
+    LinearLexLockGroupType,
+    LinearLexPassType,
+    LinearLazyGroupType,
+    LinearLexModelType,
+    LinearLexResultType,
     // Graph
     MinCostFlowInputType,
     MinCostFlowResultType,
@@ -1035,6 +1210,67 @@ export const GoogleOr = {
      * ```
      */
     linearSolveColumnsWithDuals: google_or_linear_solve_columns_with_duals,
+    /**
+     * Solve prioritized lexicographic LP/MIP passes over a shared columnar CSR
+     * model with persistent MathOpt `IncrementalSolver` basis warm-starting,
+     * lazy-constraint separation (`island_midpoint`), multi-group locks, and
+     * 4-stage numerical recovery.
+     *
+     * @example
+     * ```ts
+     * import { East, ArrayType, none, some, variant } from "@elaraai/east";
+     * import { GoogleOr } from "@elaraai/east-py-datascience";
+     *
+     * const solve = East.function(
+     *     [GoogleOr.Types.LinearLexColumnsModelType, ArrayType(GoogleOr.Types.LinearLexColumnsPassType)],
+     *     GoogleOr.Types.LinearLexColumnsResultType,
+     *     ($, model, passes) => {
+     *         const config = $.const({
+     *             solver: some(variant("glop", null)),
+     *             fallback_solver: some(variant("highs", null)),
+     *             max_time_seconds: none,
+     *             relative_gap_limit: none,
+     *             lp_algorithm: none,
+     *             presolve_first_pass: some(true),
+     *             threads: none,
+     *             log_passes: some(false),
+     *         }, GoogleOr.Types.LinearLexConfigType);
+     *         return $.return(GoogleOr.linearSolveColumnsLexicographic(model, passes, config));
+     *     }
+     * );
+     * ```
+     */
+    linearSolveColumnsLexicographic: google_or_linear_solve_columns_lexicographic,
+    /**
+     * Solve prioritized lexicographic LP/MIP passes over a shared named-variable
+     * model with persistent MathOpt `IncrementalSolver` basis warm-starting,
+     * lazy-constraint separation, multi-group locks, and 4-stage recovery.
+     *
+     * @example
+     * ```ts
+     * import { East, ArrayType, none, some, variant } from "@elaraai/east";
+     * import { GoogleOr } from "@elaraai/east-py-datascience";
+     *
+     * const solve = East.function(
+     *     [GoogleOr.Types.LinearLexModelType, ArrayType(GoogleOr.Types.LinearLexPassType)],
+     *     GoogleOr.Types.LinearLexResultType,
+     *     ($, model, passes) => {
+     *         const config = $.const({
+     *             solver: some(variant("glop", null)),
+     *             fallback_solver: some(variant("highs", null)),
+     *             max_time_seconds: none,
+     *             relative_gap_limit: none,
+     *             lp_algorithm: none,
+     *             presolve_first_pass: some(true),
+     *             threads: none,
+     *             log_passes: some(false),
+     *         }, GoogleOr.Types.LinearLexConfigType);
+     *         return $.return(GoogleOr.linearSolveLexicographic(model, passes, config));
+     *     }
+     * );
+     * ```
+     */
+    linearSolveLexicographic: google_or_linear_solve_lexicographic,
     /**
      * Solve a min-cost flow problem.
      *

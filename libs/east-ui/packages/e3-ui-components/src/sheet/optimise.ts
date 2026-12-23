@@ -39,6 +39,7 @@ import { optimiseMessages } from "@elaraai/east-ui-components";
 import { diffOptimisePatch, optimiseIdOf, recordOptimiseRun, type OptimiseFollow, type OptimiseLanded, type OptimiseRecorder } from "../shared/func/optimise-diff.js";
 import type { OptimiseSlice } from "../shared/func/optimise-slice.js";
 import type { OptimiseMissing, OptimiseRefused } from "../shared/func/use-optimise.js";
+import { rowLock } from "../shared/lock.js";
 import { SheetRefused } from "./creation.js";
 import { liftDraft } from "./draft-values.js";
 import { NULL_CELL, cellIsBlank, countNoun, lineId, parseLineId } from "./model.js";
@@ -46,7 +47,6 @@ import type { SheetNotice } from "./sheet-types.js";
 import type { EntryUpdate, EntryVersion, Origin, Placement } from "./transactions.js";
 import type { SheetCellValue, SheetNounValue, SheetRootValue, SheetRowValue } from "./values.js";
 import { noticeText, type SheetWords } from "./words.js";
-import { entryExternalLockForSheet, externalLockForSheetId, rowLockReason } from "./lock.js";
 
 /** A sheet's optimiser as its payload carries it: the function's binding, the record, the rows' type and the entry's key. */
 export type SheetOptimiseBound = ValueTypeOf<SheetOptimiseBindingType>;
@@ -186,7 +186,7 @@ export function sheetOptimiseRequest(types: Pick<SheetOptimiseTypes, "entry">, s
 /** What a landing is made over. */
 export interface SheetLanding {
     /** The sheet's editing declaration: its row projection and composite external-source metadata. */
-    readonly editing: Pick<SheetRootValue["editing"], "project"> & Partial<Pick<SheetRootValue["editing"], "sourceId" | "keyType" | "externalSources">>;
+    readonly editing: Pick<SheetRootValue["editing"], "project" | "sourceId" | "keyType" | "externalSources">;
     readonly types: SheetOptimiseTypes;
     /** The entries' draft type. */
     readonly draftType: EastType;
@@ -295,23 +295,13 @@ export function landSheetOptimise(args: SheetLanding,
     const updates: EntryUpdate[] = [];
     // Each row the answer leaves, as it drew before the run and as the answer leaves it: what the run marks on it.
     const answered: { readonly id: string; readonly row: unknown; readonly before: SheetRowValue | undefined; readonly wire: SheetRowValue }[] = [];
-    const isExternalLocked = (id: string): string | undefined => (
-        editing.sourceId !== undefined && editing.keyType !== undefined && editing.externalSources !== undefined
-            ? (entryExternalLockForSheet(editing as SheetRootValue["editing"]) ?? externalLockForSheetId(editing as SheetRootValue["editing"], id))
-            : undefined
-    );
     for (const op of diff.ops.values()) {
         const { id } = op;
         const before = versionOf(id);
+        if (rowLock(editing, id, before.wire?.locked ?? none) !== undefined) return { refused: optimiseMessages.refusedLocked({ row: nameOf(id) }) };
         if (op.op === "del") {
-            if (isExternalLocked(id) !== undefined || rowLockReason(before.wire) !== undefined) {
-                return { refused: optimiseMessages.refusedLocked({ row: nameOf(id) }) };
-            }
             updates.push({ id, before, after: { draft: undefined, wire: undefined, place: none } });
             continue;
-        }
-        if (isExternalLocked(id) !== undefined || rowLockReason(before.wire) !== undefined) {
-            return { refused: optimiseMessages.refusedLocked({ row: nameOf(id) }) };
         }
         const wire = project(op.row, id);
         const after: EntryVersion = { draft: liftDraft(draftType, op.row), wire, place: op.op === "add" ? place : before.place };

@@ -500,6 +500,8 @@ export interface SheetHostRowProps {
     r: number;
     /** The row; `undefined` for a blank padding row. */
     row: SheetRowValue | undefined;
+    /** The record the rows are of, as the sheet's editing names it: what a loaded row's tag is read by (east-workspace#2079). */
+    sourceId: string;
     /** The columns the grid draws. */
     columns: SheetColumnIndex;
     /** The registers, by name. */
@@ -899,6 +901,8 @@ export interface SheetInspect {
     drawCell: (r: number, key: string) => ReactNode;
     /** An action field as Details draws it (#1478): its state, the cases its row is offered, and a choice's or a form's inline. */
     drawAction: (r: number, key: string) => ReactNode;
+    /** The row's wire context (`calculate`, `initial`, dynamic notes and readouts for calculated columns). */
+    wireContextAt: (r: number) => SheetContextValue;
     /** Go to an issue's cell — seeking its row on a paged sheet, and, where the rail's filters hide it, clearing them (the hidden pick). */
     goToIssue: (issue: EditIssue) => void;
     /** What an issue's line says of its row while the rail's filters hide it — which, once e3 has said — or `undefined` while they do not, or it is not yet known. */

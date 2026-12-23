@@ -47,8 +47,11 @@
  * editor's precision.
  * An edit the host refuses — `onChange` returning why — leaves the field
  * showing what it holds, its control drawn afresh, and its words under the
- * field until its next edit or a new value from the host, as a reference's
- * choice its field can't hold does: the keyboard stays where the edit left it,
+ * field until its next edit, a new value from the host, or an edit of another
+ * field the host takes — what it was refused for may have been that field's
+ * value, a least over its greatest — as a reference's choice its field can't
+ * hold does; an edit refused leaves every other field's words where they are.
+ * The keyboard stays where the edit left it,
  * back on the field's control after Enter or a choice. Typed into a `live`
  * form, the words come at once, and the box shows what the field holds once
  * the keyboard leaves it, never under the keys typing into it.
@@ -94,7 +97,8 @@
  * its bounds don't hold, whatever gave it; and the field a
  * host names (`focus`) takes the keyboard as it is named — a new row's title —
  * or, where a tab or a fold still hides the form, once it shows, kept in view
- * while a pane sliding open widens the form under it. In a pane's body
+ * while a pane sliding open widens the form under it, until the person scrolls:
+ * the pane and the page are then where they left them. In a pane's body
  * (`DockPane`'s, `data-dock-body`) it comes into view as a pane opened afresh
  * shows it, whatever the subject before left the pane scrolled to: by the
  * least scroll from the pane's start, so what stands over the field — an
@@ -182,7 +186,8 @@ export interface FieldFormProps {
     options?: Readonly<Record<string, readonly FieldOption[]>> | undefined;
     /**
      * Told each edit: the field's path, and its new value, typed as the field — an Option's `some` or `none`. Returns why
-     * the host refuses it, where it does: the field shows what it holds again, and says so under it.
+     * the host refuses it, where it does: the field shows what it holds again, and says so under it until its next edit,
+     * a new value from the host, or an edit of another field the host takes.
      */
     onChange: (path: readonly string[], value: unknown) => string | void;
     /**
@@ -192,6 +197,11 @@ export interface FieldFormProps {
      * none either way.
      */
     takesUnset?: boolean | undefined;
+    /**
+     * Render unset numeric fields directly as empty `NumberInput` boxes (instead of disabled "Not set" + Set button)
+     * so calculator/parameter forms are immediately typeable and clear back to `undefined` live.
+     */
+    blankNumbers?: boolean | undefined;
     /**
      * Whether what the form edits can't stand outside its fields' bounds — an Allocation's parts, an action's values: a
      * number typed past them is refused, the field showing what it holds and saying the bound, as an edit the host
@@ -281,6 +291,8 @@ const pathEqual = equalFor(ArrayType(StringType));
 const compareStrings = compareFor(StringType);
 const compareIntegers = compareFor(IntegerType);
 const compareFloats = compareFor(FloatType);
+const parseInteger = parseFor(IntegerType);
+const parseFloatValue = parseFor(FloatType);
 
 /** A select's choice for none — no case or key can be it. */
 const NONE_CHOICE = "\u0000none";
@@ -334,12 +346,23 @@ function bringIntoView(field: HTMLElement, from: ScrolledFrom): void {
     field.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
+/** What a person scrolls with: a wheel, a finger, a press — a scrollbar's, or anywhere in the page — and a key. */
+const SCROLL_EVENTS = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+
+/** The keys that scroll a pane from inside a box: the others type in it. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["PageUp", "PageDown"]);
+
 /**
  * Keeps the field whose control took the keyboard in view — its label with it — while its form changes width, until
- * the control loses the keyboard: a pane sliding open shows the form narrow first, where the field sits far lower,
- * and widens it under the scroll that brought the control into view. Each width brings it into view again from where
- * the elements around it began as it took the keyboard, scrolled no further than a form already that wide would have
- * scrolled them — never left as far down as the narrow form needed.
+ * the control loses the keyboard or the person scrolls: a pane sliding open shows the form narrow first, where the
+ * field sits far lower, and widens it under the scroll that brought the control into view. Each width brings it into
+ * view again from where the elements around it began as it took the keyboard, scrolled no further than a form already
+ * that wide would have scrolled them — never left as far down as the narrow form needed.
+ *
+ * Once the person scrolls, where the pane and the page stand is theirs: a width that changes after it — the pane
+ * dragged wider, the window resized, a scrollbar's coming as the form grows — moves neither. Kept past it, the form
+ * took the pane back to its start and the page back to where it stood as the field took the keyboard, however far
+ * either had been scrolled since (a Record's Details scrolled under their pinned head, 21 Dec 2026).
  *
  * @param root - The form
  * @param field - The field
@@ -348,15 +371,25 @@ function bringIntoView(field: HTMLElement, from: ScrolledFrom): void {
  */
 function keepInView(root: HTMLElement, field: HTMLElement, control: HTMLElement, from: ScrolledFrom): void {
     if (typeof ResizeObserver !== "function") return;
+    const page = control.ownerDocument;
     let width = root.getBoundingClientRect().width;
+    const stop = (): void => {
+        observer.disconnect();
+        for (const type of SCROLL_EVENTS) page.removeEventListener(type, scrolled, true);
+    };
+    // The person scrolls: a key is a scroll only where it turns the pane.
+    const scrolled = (event: Event): void => {
+        if (event.type !== "keydown" || SCROLL_KEYS.has((event as globalThis.KeyboardEvent).key)) stop();
+    };
     const observer = new ResizeObserver(() => {
-        if (control.ownerDocument.activeElement !== control) { observer.disconnect(); return; }
+        if (page.activeElement !== control) { stop(); return; }
         const now = root.getBoundingClientRect().width;
         if (Math.abs(now - width) < 0.5) return;
         width = now;
         bringIntoView(field, from);
     });
     observer.observe(root);
+    for (const type of SCROLL_EVENTS) page.addEventListener(type, scrolled, { capture: true, passive: true });
 }
 
 /**
@@ -674,7 +707,7 @@ function printOf(
  * ```
  */
 export const FieldForm = memo(function FieldForm({
-    specs, value, baseline, options = NO_OPTIONS, onChange, takesUnset = false, refusesBreaches = false, readOnly = false, words, renderControl, live = false,
+    specs, value, baseline, options = NO_OPTIONS, onChange, takesUnset = false, blankNumbers = false, refusesBreaches = false, readOnly = false, words, renderControl, live = false,
     lines, issues, focus, breaches = "error",
 }: FieldFormProps) {
     const styles = useSlotRecipe({ key: "fieldForm" })() as Styles;
@@ -692,14 +725,17 @@ export const FieldForm = memo(function FieldForm({
         taking.current = takeWhenShown(rootRef.current, focus);
     }, [focus]);
     useEffect(() => () => taking.current?.(), []);
+    // What drops each field's refusal, while it says one: an edit of another field the host takes may be what it was
+    // refused for. One set for the form's life, so each field's memo holds; only a field saying a refusal is drawn again.
+    const [refusals] = useState(() => new Set<() => void>());
     // A field, and the specs under it where it is a variant's choice — never drawn on one line.
     const row = (spec: FieldSpecValue, under: readonly FieldSpecValue[] | undefined) => {
         const key = spec.path.join(".");
         return (
             <FieldRow key={spec.path.join("\u001f")} spec={spec} under={under} current={valueAt(value, spec.path, optionalVariants)}
                 base={baseline === undefined ? undefined : valueAt(baseline, spec.path, optionalVariants)} hasBaseline={baseline !== undefined}
-                options={options} onChange={onChange} takesUnset={takesUnset} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
-                renderControl={renderControl} live={live}
+                options={options} onChange={onChange} takesUnset={takesUnset} blankNumbers={blankNumbers} refusesBreaches={refusesBreaches} readOnly={readOnly} words={said} styles={styles}
+                renderControl={renderControl} live={live} refusals={refusals}
                 choices={under === undefined ? lines?.get(key) : undefined} issue={issues?.has(key) === true} reason={reasonOf(issues, key)} breaches={breaches} />
         );
     };
@@ -773,6 +809,7 @@ interface FieldRowProps {
     options: Readonly<Record<string, readonly FieldOption[]>>;
     onChange: FieldFormProps["onChange"];
     takesUnset: boolean;
+    blankNumbers: boolean;
     /** A number typed past its bounds is refused, in their words. */
     refusesBreaches: boolean;
     readOnly: boolean;
@@ -780,6 +817,8 @@ interface FieldRowProps {
     styles: Styles;
     renderControl: FieldFormProps["renderControl"];
     live: boolean;
+    /** What drops each field's refusal, while it says one: the form's, called as an edit of any of its fields is taken. */
+    refusals: Set<() => void>;
     /** Its choices, where it is drawn on one line. */
     choices: readonly FieldLineChoice[] | undefined;
     /** An issue names it. */
@@ -795,8 +834,8 @@ interface FieldRowProps {
  * checklist's items; or, drawn on one line, its label and its choices.
  */
 const FieldRow = memo(function FieldRow({
-    spec, under, current, base, hasBaseline, options, onChange, takesUnset, refusesBreaches, readOnly, words, styles, renderControl, live, choices, issue,
-    reason, breaches,
+    spec, under, current, base, hasBaseline, options, onChange, takesUnset, blankNumbers, refusesBreaches, readOnly, words, styles, renderControl, live, refusals,
+    choices, issue, reason, breaches,
 }: FieldRowProps) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
@@ -839,9 +878,15 @@ const FieldRow = memo(function FieldRow({
             .map(({ choice }) => choice);
     }, [listed, keyText]);
     // Why the field shows what it holds, not the edit last made — a reference's choice whose key reads as none of the
-    // field's values, or an edit the host refused, in its words — said under it until its next edit, or a new value
-    // from the host.
+    // field's values, or an edit the host refused, in its words — said under it until its next edit, a new value from
+    // the host, or an edit of another field the host takes (`refusals`).
     const [refusal, setRefusal] = useState<string | undefined>(undefined);
+    useEffect(() => {
+        if (refusal === undefined) return undefined;
+        const drop = () => setRefusal(undefined);
+        refusals.add(drop);
+        return () => { refusals.delete(drop); };
+    }, [refusal, refusals]);
     // Read-only, a value is printed; tags and a checklist keep their shape.
     const printed = editor.type === "readonly" || (readOnly && editor.type !== "tags" && editor.type !== "checklist");
 
@@ -881,16 +926,18 @@ const FieldRow = memo(function FieldRow({
     // One edit of the field: its value, `undefined` being an Option's none — a choice's at once, a typed one's as it is
     // committed, or in a `live` form as it is typed. One the host refuses is put back: a choice's and a committed one's at
     // once, the keyboard kept where the edit left it in the field; one typed into a live form's box once the keyboard
-    // leaves it, its words at once.
+    // leaves it, its words at once. One the host takes drops every field's refusal, the box being typed in left as it is.
     const emit = useCallback((next: unknown, how: "choice" | "typed" | "typing" = "choice") => {
         const out = spec.optional ? (next === undefined ? none : some(next)) : next;
         // A number typed past its bounds, where what the form edits can't stand outside them: refused, in their words.
         const breach = refusesBreaches && how !== "choice" && editor.type === "number" && next !== undefined
             ? breachOf(editor.value, next as bigint | number, isTypeEqual(inner, IntegerType)) : undefined;
-        const refused = same(out, current) ? undefined : breach !== undefined ? fieldBreachText(breach, words) : onChange(spec.path, out);
+        const unchanged = same(out, current);
+        const refused = unchanged ? undefined : breach !== undefined ? fieldBreachText(breach, words) : onChange(spec.path, out);
         if (refused === undefined) {
             stale.current = false;
             setRefusal(undefined);
+            if (!unchanged) for (const drop of [...refusals]) drop();
         } else if (how === "typing") {
             stale.current = true;
             setRefusal(refused);
@@ -898,9 +945,13 @@ const FieldRow = memo(function FieldRow({
             const row = rowRef.current;
             refuse(refused, how === "choice" || (row !== null && row.contains(row.ownerDocument.activeElement)));
         }
-    }, [spec.optional, spec.path, same, current, onChange, refuse, refusesBreaches, editor, inner, words]);
+    }, [spec.optional, spec.path, same, current, onChange, refuse, refusesBreaches, editor, inner, words, refusals]);
     // Live, each typed edit is told at once (`FieldFormProps.live`).
     const hold = useCallback((next: unknown) => { if (live) emit(next, "typing"); else pending.current = { value: next }; }, [live, emit]);
+    const blankNumberText = useCallback((raw: string) => {
+        const parsed = isTypeEqual(inner, IntegerType) ? parseInteger(raw) : parseFloatValue(raw);
+        if (!parsed.success) emit(undefined, "typing");
+    }, [inner, emit]);
     const commit = useCallback(() => {
         // Emptied, the number typed before it is no edit: an Option's box is none, any other field's no value — the
         // host's, where it takes a field unset; else refused, the keyboard kept where the edit left it in the field.
@@ -1059,8 +1110,9 @@ const FieldRow = memo(function FieldRow({
     const control = ((): Control => {
         const printedValue = (text: string): Control => variant("StringInput", { ...STRING_INPUT, value: text, style: INPUT_STYLE });
         if (printed || own !== undefined || plainText !== undefined) return printedValue(plainText ?? (printedText as string));
-        // No value — an empty Option, or a draft's field not given — in an input that cannot show none: Set gives it one.
-        if (held === undefined && editor.type !== "text" && editor.type !== "select" && editor.type !== "reference") {
+        // No value — an empty Option, or a draft's field not given — in an input that cannot show none: Set gives it one
+        // (except when `blankNumbers` lets numeric boxes open directly blank and typeable).
+        if (held === undefined && editor.type !== "text" && editor.type !== "select" && editor.type !== "reference" && !(blankNumbers && editor.type === "number")) {
             return variant("StringInput", { ...STRING_INPUT, placeholder: some(m.notSet()), disabled: some(true), style: INPUT_STYLE });
         }
         switch (editor.type) {
@@ -1085,7 +1137,7 @@ const FieldRow = memo(function FieldRow({
                 if (isTypeEqual(inner, IntegerType)) {
                     return variant("IntegerInput", {
                         ...INTEGER_INPUT,
-                        value: held as bigint,
+                        value: (held ?? 0n) as bigint,
                         min: min === undefined ? none : some(BigInt(Math.ceil(min))),
                         max: max === undefined ? none : some(BigInt(Math.floor(max))),
                         step: step === undefined ? none : some(BigInt(Math.max(1, Math.round(step)))),
@@ -1095,7 +1147,7 @@ const FieldRow = memo(function FieldRow({
                 }
                 return variant("FloatInput", {
                     ...FLOAT_INPUT,
-                    value: held as number,
+                    value: (held ?? 0) as number,
                     min: min === undefined ? none : some(min),
                     max: max === undefined ? none : some(max),
                     step: step === undefined ? none : some(step),
@@ -1186,9 +1238,10 @@ const FieldRow = memo(function FieldRow({
     // each change lands — but in a live form, whose host reads the box itself — and keeping a number its bounds don't
     // hold as the keyboard leaves it, for the field to say: a stored one the keyboard only passes through is no edit.
     // Any other through the dispatcher.
+    const numberOnText = live ? (blankNumbers ? blankNumberText : undefined) : typedText;
     const input = plainText !== undefined ? <Box as="span" css={styles.value} data-field-value="" aria-invalid={tone === "error" ? true : undefined}>{plainText}</Box>
-        : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
-            : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={live ? undefined : typedText} clampOnBlur={false} />
+        : control.type === "IntegerInput" ? <EastChakraIntegerInput value={control.value} onText={numberOnText} clampOnBlur={false} empty={blankNumbers && held === undefined} />
+            : control.type === "FloatInput" ? <EastChakraFloatInput value={control.value} onText={numberOnText} clampOnBlur={false} empty={blankNumbers && held === undefined} />
                 : <EastChakraComponent value={control} storageKey={`fieldForm.${key}.control`} />;
 
     // A choice of up to four empty cases is a radio group, each in view, chosen at once;
@@ -1247,7 +1300,7 @@ const FieldRow = memo(function FieldRow({
         ? printOf(inner, held, editor, options, words) : undefined;
     const whole = own !== undefined ? undefined : plainText ?? chosen ?? (editor.type === "text" ? (held ?? "") as string : undefined);
     // Beside an input that cannot show none: Set while it holds no value, and an Option's Clear while it does.
-    const side = own !== undefined || printed || readOnly || editor.type === "text" || editor.type === "select" || editor.type === "reference" ? undefined
+    const side = own !== undefined || printed || readOnly || editor.type === "text" || editor.type === "select" || editor.type === "reference" || (blankNumbers && editor.type === "number") ? undefined
         : held === undefined ? "set" : spec.optional ? "clear" : undefined;
     // The control's line: the control filling it — the host's own, or the input — and the Set or Clear at its end.
     const line = (

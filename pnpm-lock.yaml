@@ -6,7 +6,32 @@ settings:
 
 importers:
 
-  .: {}
+  .:
+    devDependencies:
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:libs/eslint-plugin-east
+      '@eslint/js':
+        specifier: ^9.0.0
+        version: 9.39.5
+      '@typescript-eslint/eslint-plugin':
+        specifier: ^8.47.0
+        version: 8.74.0(@typescript-eslint/parser@8.74.0(@typescript/typescript6@6.0.2)(eslint@9.39.5))(@typescript/typescript6@6.0.2)(eslint@9.39.5)
+      '@typescript-eslint/parser':
+        specifier: ^8.47.0
+        version: 8.74.0(@typescript/typescript6@6.0.2)(eslint@9.39.5)
+      eslint:
+        specifier: ^9.0.0
+        version: 9.39.5
+      eslint-plugin-headers:
+        specifier: ^1.3.3
+        version: 1.3.4(eslint@9.39.5)
+      globals:
+        specifier: ^14.0.0
+        version: 14.0.0
+      typescript:
+        specifier: npm:@typescript/typescript6@6.0.2
+        version: '@typescript/typescript6@6.0.2'
 
   libs/create: {}
 
@@ -708,6 +733,9 @@ importers:
         specifier: ^14.0.0
         version: 14.0.3
     devDependencies:
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -778,6 +806,9 @@ importers:
       '@elaraai/east-node-std':
         specifier: workspace:*
         version: link:../east-node-std
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13
@@ -818,6 +849,9 @@ importers:
         specifier: workspace:*
         version: link:../../../east
     devDependencies:
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -880,6 +914,9 @@ importers:
         specifier: workspace:*
         version: link:../../../east-node/packages/east-node-std
     devDependencies:
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -1030,6 +1067,9 @@ importers:
       '@elaraai/east-ui-components':
         specifier: workspace:*
         version: link:../east-ui-components
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@fontsource-variable/chivo-mono':
         specifier: ^5.3.0
         version: 5.3.0
@@ -1278,6 +1318,9 @@ importers:
       '@elaraai/east-node-cli':
         specifier: workspace:*
         version: link:../../../east-node/packages/east-node-cli
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22
         version: 22.19.15
@@ -1590,6 +1633,9 @@ importers:
       '@elaraai/e3-cli':
         specifier: workspace:*
         version: link:../../../e3/packages/e3-cli
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -1687,6 +1733,9 @@ importers:
       '@elaraai/e3-core':
         specifier: workspace:*
         version: link:../../../e3/packages/e3-core
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -1763,6 +1812,9 @@ importers:
       '@elaraai/east-node-std':
         specifier: workspace:*
         version: link:../../../east-node/packages/east-node-std
+      '@elaraai/eslint-plugin-east':
+        specifier: workspace:*
+        version: link:../../../eslint-plugin-east
       '@types/node':
         specifier: ^22.18.1
         version: 22.19.15
@@ -6556,7 +6608,7 @@ packages:
         optional: true
 
   xlsx@https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz:
-    resolution: {tarball: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz}
+    resolution: {integrity: sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==, tarball: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz}
     version: 0.20.3
     engines: {node: '>=0.8'}
     hasBin: true

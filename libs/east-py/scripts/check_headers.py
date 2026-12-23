@@ -20,7 +20,10 @@ PACKAGES = [
     "packages/east-py/tests",
     "packages/east-py-std/tests",
     "packages/east-py-io/tests",
+    "packages/east-py-cli/tests",
     "packages/east-py-datascience/tests",
+    "packages/east-py-datascience/bench",
+    "scripts",
 ]
 
 

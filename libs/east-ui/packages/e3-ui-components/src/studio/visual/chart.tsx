@@ -11,7 +11,10 @@
  * than its source has, a line that says how many of how many (CHT-9). A click
  * on a mark, a slice or a legend row tells the tile (CHT-8). While the tile
  * marks a group — its selection, or what the filter its click made holds —
- * the chart draws its other marks in the muted mark (#1673).
+ * the chart draws its other marks in the muted mark (#1673). A legend row whose
+ * series drew no point says so and takes no click; {@link useChartModel} gives
+ * the Configure tab the model its tile drew — which series drew none (#1959),
+ * and what each axis draws (#1960).
  *
  * @packageDocumentation
  */
@@ -21,13 +24,18 @@ import { Box } from "@chakra-ui/react";
 import { variant } from "@elaraai/east";
 import { EastVisxChart, type ChartMarkHandler, type ChartMarkedTest, type ChartNumberText } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
+import { useVisualAnswers } from "../../query/visual/answers.js";
+import { visualReadRows } from "../../query/visual/ask.js";
+import { printVisual, type VisualAsk } from "../../query/visual/print.js";
+import { printSourceOf } from "../../query/visual/source.js";
 import { useQueryWords } from "../../query/words.js";
 import { useStudioMessages } from "../messages.js";
-import { chartModel, type ChartView } from "./chart-spec.js";
+import { useTileState } from "../page-clicks.js";
+import { chartModel, type ChartModel, type ChartView } from "./chart-spec.js";
 import { useGroupClicks, useVisualClicks } from "./clicks.js";
 import { VisualMeta } from "./meta.js";
 import { ShownNote } from "./notes.js";
-import { shortNumber, type VisualAsked } from "./values.js";
+import { shortNumber, type Visual, type VisualAsked, type VisualSource } from "./values.js";
 
 /** Props of {@link ChartVisual}: the chart, its answers and its source. */
 export interface ChartVisualProps extends VisualAsked {
@@ -67,8 +75,37 @@ export function ChartVisual({ chart, asks, answers, source }: ChartVisualProps) 
         <Box css={styles.root} data-studio-chart={chart.type} onClickCapture={onClickCapture}>
             <VisualMeta view={variant("chart", chart)} source={source} shown={model.shown} />
             {model.caption !== undefined && <Box css={styles.caption} title={model.caption} data-studio-chart-caption="">{model.caption}</Box>}
-            <EastVisxChart value={model.spec} numberText={numberText} {...(onMark !== undefined ? { onMark } : {})} {...(marked !== undefined ? { marked } : {})} />
+            <EastVisxChart value={model.spec} numberText={numberText} noValues={m.chartNoValues()} {...(onMark !== undefined ? { onMark } : {})} {...(marked !== undefined ? { marked } : {})} />
             {model.shown !== undefined && <ShownNote shown={model.shown} />}
         </Box>
     );
+}
+
+/** Asks nothing: a visual that is no chart. */
+const NO_ASKS: readonly VisualAsk[] = [];
+
+/**
+ * A chart's model as its tile drew it; `undefined` while it waits or fails, or for a visual that is no chart.
+ *
+ * It asks what the visual's tile asks — under the same state — so the answer the tile drew is the one it reads: which
+ * series drew no point (#1959), and what each axis draws, where its Axes section's Set starts a part (#1960).
+ *
+ * @param placement - The visual's placement's key; `undefined` outside a layout
+ * @param visual - The visual
+ * @param source - Its source, as the surface lists it; `undefined` for one it does not list
+ * @returns The chart's model, as its tile's answer makes it
+ */
+export function useChartModel(placement: string | undefined, visual: Visual, source: VisualSource | undefined): ChartModel | undefined {
+    const m = useStudioMessages();
+    const words = useQueryWords();
+    const read = useMemo(() => (source === undefined ? undefined : printSourceOf(source)), [source]);
+    const state = useTileState(visual, read, placement);
+    const printed = useMemo(() => (read === undefined || visual.view.type !== "chart" ? undefined : printVisual(visual, read, state)), [visual, read, state]);
+    const asks = printed?.kind === "asks" ? printed.asks : NO_ASKS;
+    const asked = useVisualAnswers(asks, visual.source);
+    return useMemo(() => {
+        if (source === undefined || visual.view.type !== "chart" || asks.length === 0 || asked.status !== "answered") return undefined;
+        if (asked.answers.some((answer) => answer.kind === "problem") || !visualReadRows(asked.answers)) return undefined;
+        return chartModel(visual.view.value, asks, asked.answers, source, words, m);
+    }, [source, visual, asks, asked, words, m]);
 }

@@ -114,6 +114,7 @@ export {
     type PaneWidths,
     // The SnapGrid's editing canvas and its words (#990)
     SnapGridEditor,
+    type SnapGridEditorHandle,
     type SnapGridEditorProps,
     SnapGridMessagesProvider,
     snapGridMessages,
@@ -401,9 +402,6 @@ export {
     EastChakraHoverCard,
     type HoverCardValue,
     type EastChakraHoverCardProps,
-    EastChakraDialog,
-    type DialogValue,
-    type EastChakraDialogProps,
     EastChakraDrawer,
     type DrawerValue,
     type EastChakraDrawerProps,
@@ -417,7 +415,6 @@ export {
     // Programmatic overlay management
     OverlayManagerProvider,
     type OverlayManagerProviderProps,
-    DialogOpenImpl,
     DrawerOpenImpl,
     OverlayImpl,
 } from "./overlays/index.js";

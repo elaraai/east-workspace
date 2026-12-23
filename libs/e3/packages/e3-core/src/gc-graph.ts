@@ -767,6 +767,23 @@ export function gcObjectReaders(storage: StorageBackend, repo: string): {
   };
 }
 
+/** Options for {@link touchReachable}. */
+export interface TouchReachableOptions {
+  /**
+   * Objects a ref names now, whose graphs the walk passes over: what they
+   * reach is read from their manifests, and neither touched nor looked for.
+   *
+   * @remarks
+   * Only for a caller whose own write replaces that ref, and is refused once
+   * the ref has moved since the caller read it (`DatasetStore.writeIf`). Until
+   * the write, the ref keeps everything it reaches; from it, the caller's
+   * roots do. So an object both name is never unreachable, as one a record's
+   * Save carries from the state it read is not
+   * (`verify/model-check.ts`, `patchLaunchGcModel`).
+   */
+  readonly held?: Iterable<string>;
+}
+
 /**
  * Re-reference objects a caller is about to root without writing them, and
  * every object each names, so gc beside running work never deletes them before
@@ -792,17 +809,32 @@ export function gcObjectReaders(storage: StorageBackend, repo: string): {
  * looks once more a moment later ({@link TOUCHED_REREAD_MS}): a local delete
  * that raced the touch has the object aside, and puts it back.
  *
+ * A batch is one request only to a store that settles it as one, and a store
+ * may pay for each object of it. So a caller that replaces what a ref names
+ * with much the same — a load of a few rows into a record of millions — says
+ * what the ref names ({@link TouchReachableOptions.held}), and pays for what it
+ * adds.
+ *
  * @param storage - Storage backend
  * @param repo - Repository identifier
  * @param roots - The objects to re-reference
- * @returns true when the store holds every object reached, and false, once
- *   one is found gone
+ * @param options - What a ref the caller replaces names already
+ * @returns true when the store holds every object reached, but for those
+ *   `held` reaches, and false, once one is found gone
  * @throws {GcReadError} When an object cannot be read for a reason other than
  *   its absence, or names other objects and does not decode.
+ *
+ * @example
+ * ```ts
+ * const latest = await storage.datasets.readVersioned(repo, ws, path);
+ * if (await touchReachable(storage, repo, [next], { held: [latest.ref.value.hash] })) {
+ *   await storage.datasets.writeIf(repo, ws, path, variant('value', { hash: next, versions }), latest.revision);
+ * }
+ * ```
  */
-export async function touchReachable(storage: StorageBackend, repo: string, roots: Iterable<string>): Promise<boolean> {
+export async function touchReachable(storage: StorageBackend, repo: string, roots: Iterable<string>, options: TouchReachableOptions = {}): Promise<boolean> {
   const { readObject, readHead } = gcObjectReaders(storage, repo);
-  const touched = new Set<string>();
+  const touched = await markReachable(readObject, new Set(options.held), { readHead });
   const walk = { gone: false };
   let level: { hash: string; kind: GcChildKind }[] = [...roots].map((hash) => ({ hash, kind: 'value' }));
   while (level.length > 0) {

@@ -33,7 +33,7 @@
  * @packageDocumentation
  */
 
-import type { EastTypeValue } from "../../../type_of_type.js";
+import { type EastTypeValue, isDataTypeValue } from "../../../type_of_type.js";
 import { isTypeValueEqual } from "../../../type_value_equal.js";
 import { variant } from "../../../containers/variant.js";
 import { ref } from "../../../containers/ref.js";
@@ -62,36 +62,6 @@ const MAX_DEPTH = 256;
 /** Prints a type value for an error, without the cost of the printer. */
 function kindOf(type: EastTypeValue): string {
   return type.type;
-}
-
-/** Whether a type holds a function anywhere: a dropped field of one cannot be
- *  parsed past without decoding its IR, so a projection refuses it. */
-function holdsFunction(type: EastTypeValue, depth = 0): boolean {
-  if (depth > MAX_DEPTH) return false;
-  switch (type.type) {
-    case "Function":
-    case "AsyncFunction":
-      return true;
-    case "Array":
-    case "Set":
-    case "Ref":
-    case "Vector":
-    case "Matrix":
-      return holdsFunction(type.value as EastTypeValue, depth + 1);
-    case "Dict": {
-      const dict = type.value as { key: EastTypeValue; value: EastTypeValue };
-      return holdsFunction(dict.key, depth + 1) || holdsFunction(dict.value, depth + 1);
-    }
-    case "Struct":
-    case "Variant":
-      return (type.value as { type: EastTypeValue }[]).some((part) => holdsFunction(part.type, depth + 1));
-    case "Recursive": {
-      const node = type.value as { type: string; value: unknown };
-      return node.type === "wrapper" && holdsFunction((node.value as { inner: EastTypeValue }).inner, depth + 1);
-    }
-    default:
-      return false;
-  }
 }
 
 /**
@@ -239,7 +209,9 @@ function buildProjected(wire: EastTypeValue, proj: EastTypeValue, depth: number)
       const steps = wireFields.map(({ name, type }) => {
         const projected = kept.get(name);
         if (projected !== undefined) return { name, decode: buildProjected(type, projected, depth + 1), skip: null };
-        if (holdsFunction(type)) {
+        // A dropped field that holds a function — one that is no data type —
+        // cannot be parsed past without decoding its IR.
+        if (!isDataTypeValue(type)) {
           throw new TypeError(`beast2 v5 projection: cannot project away function-typed field '${name}' — function values must decode whole`);
         }
         return { name, decode: null, skip: buildSkipper(type, new Map()) };

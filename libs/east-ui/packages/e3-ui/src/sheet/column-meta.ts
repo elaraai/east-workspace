@@ -35,6 +35,7 @@ import { SheetCellType, SheetLinkType, type RecordMarkType, type SheetColumnKind
 import { SheetMembersType, SheetRegisterMembersType, parseLink } from "./link.js";
 import type { SheetAnyColumnConfig, SheetFieldUnits } from "./columns.js";
 import type { SheetActionCodec } from "./actions.js";
+import type { SheetCalculatedMeta } from "./calculated.js";
 import { projectVariantValue, type SheetVariantMeta } from "./variant.js";
 
 /** The wire cells dictionary type. */
@@ -115,6 +116,8 @@ export interface SheetColumnMeta {
     action?: SheetActionCodec;
     /** A variant column's metadata and cell codec (east-workspace#1955). */
     variant?: SheetVariantMeta;
+    /** A calculated column's validated input schema, items, and compiler metadata. */
+    calculated?: SheetCalculatedMeta;
     /** A cycle over a variant's steps: the register they make, and how a case and its key cross. */
     steps?: SheetStepsCodec;
     /**

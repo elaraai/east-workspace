@@ -184,6 +184,16 @@ describe("Sheet — variant columns (east-workspace#1955)", () => {
         expect(dialog.textContent).toContain("Min days");
         expect(dialog.textContent).toContain("Max days");
 
+        // The design system's edit popover: named for its column and case, its head saying so, Cancel · Apply in its foot.
+        expect(dialog.getAttribute("aria-label")).toBe("Lead time: Custom");
+        expect(dialog.querySelector("[data-slice-edit-label]")?.textContent).toBe("Lead time: Custom");
+        expect(Array.from(dialog.querySelectorAll("[data-slice-edit-actions] button"), (button) => button.textContent)).toEqual(["Cancel", "Apply"]);
+        // Two frames on, the keyboard is in its first field, its value selected — never on a stepper beside it.
+        await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }); });
+        const min = dialog.querySelector<HTMLInputElement>('[data-field="min"] input')!;
+        expect(document.activeElement).toBe(min);
+        expect([min.selectionStart, min.selectionEnd]).toEqual([0, min.value.length]);
+
         // Click Apply to close cleanly.
         const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-variant-apply]")!;
         await act(async () => {
@@ -191,6 +201,79 @@ describe("Sheet — variant columns (east-workspace#1955)", () => {
         });
         await settle();
         expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    test("the struct popover's Cancel, its head's × and Esc each end the edit and write nothing", async () => {
+        const { container: c } = await h.mount(ex.sheetVariant, { storageKey: "sheet-variant-struct-cancel" });
+        await settle();
+
+        for (const close of ["cancel", "×", "Esc"] as const) {
+            await act(async () => {
+                fireEvent.mouseDown(valueOf(c, "PO-104", "leadTime")!, { button: 0 });
+            });
+            await settle();
+            const dialog = screen.getByRole("dialog", { name: "Lead time: Custom" });
+            // Min days, 14, stepped up to 15 by its key, and told as the keyboard leaves it for the next field.
+            const min = dialog.querySelector<HTMLInputElement>('[data-field="min"] input')!;
+            min.focus();
+            await act(async () => { fireEvent.keyDown(min, { key: "ArrowUp" }); });
+            await act(async () => { dialog.querySelector<HTMLInputElement>('[data-field="max"] input')!.focus(); });
+            await settle();
+            expect(min.value, close).toBe("15");
+
+            await act(async () => {
+                if (close === "cancel") fireEvent.click(dialog.querySelector<HTMLElement>("[data-variant-cancel]")!);
+                else if (close === "×") fireEvent.click(dialog.querySelector<HTMLElement>("[data-slice-edit-head] button[aria-label='Close']")!);
+                else fireEvent.keyDown(min, { key: "Escape" });
+            });
+            await settle();
+            expect(screen.queryByRole("dialog"), close).toBeNull();
+            expect(valueOf(c, "PO-104", "leadTime")?.textContent, close).toContain("14–21d");
+        }
+    });
+
+    test("⏎ in a field of the struct popover is Apply: what the field holds unsaid is written with the rest, in one undoable step", async () => {
+        const { container: c } = await h.mount(ex.sheetVariant, { storageKey: "sheet-variant-struct-enter" });
+        await settle();
+
+        await act(async () => {
+            fireEvent.mouseDown(valueOf(c, "PO-104", "leadTime")!, { button: 0 });
+        });
+        await settle();
+        const dialog = screen.getByRole("dialog", { name: "Lead time: Custom" });
+
+        // Max days, 21, stepped down to 20 and told as the keyboard leaves it; Min days, 14, stepped up to 15 and
+        // not yet told — the keyboard is still in it as Enter comes.
+        const max = dialog.querySelector<HTMLInputElement>('[data-field="max"] input')!;
+        const min = dialog.querySelector<HTMLInputElement>('[data-field="min"] input')!;
+        max.focus();
+        await act(async () => { fireEvent.keyDown(max, { key: "ArrowDown" }); });
+        await act(async () => { min.focus(); });
+        await settle();
+        await act(async () => { fireEvent.keyDown(min, { key: "ArrowUp" }); });
+        await settle();
+        expect([min.value, max.value]).toEqual(["15", "20"]);
+        expect(document.activeElement).toBe(min);
+
+        // A modifier's Enter is not the form's: the popover stays, nothing written.
+        await act(async () => { fireEvent.keyDown(min, { key: "Enter", shiftKey: true }); });
+        await settle();
+        expect(screen.queryByRole("dialog")).not.toBeNull();
+        expect(valueOf(c, "PO-104", "leadTime")?.textContent).toContain("14–21d");
+
+        // Enter: the keyboard leaves the field for Apply, the field tells its 15, and both fields are written.
+        const went = await act(async () => fireEvent.keyDown(min, { key: "Enter" }));
+        expect(went).toBe(false);
+        await settle();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(valueOf(c, "PO-104", "leadTime")?.textContent).toContain("15–20d");
+
+        // One step: Undo puts both back.
+        await act(async () => {
+            fireEvent.keyDown(grid(c), { key: "z", metaKey: true });
+        });
+        await settle();
+        expect(valueOf(c, "PO-104", "leadTime")?.textContent).toContain("14–21d");
     });
 
     test("click-away commits changed variant draft instead of wiping, while untouched open-then-click-away is a no-op", async () => {

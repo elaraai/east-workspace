@@ -177,10 +177,16 @@ export function DeckStatuses({ visual, deck, source, onChange }: DeckStatusesPro
                             {row.rows !== undefined && <Box as="span" css={styles.fieldUnit} data-studio-deck-status-rows="">{m.statusRows({ n: row.rows, count: f.number(row.rows) })}</Box>}
                         </Box>
                         <Box css={styles.statusControls}>
-                            <SegStrip label={m.statusColors({ value: row.value })} name="status-colors" options={colors} current={status?.color.type}
+                            <SegStrip label={m.statusColors({ value: row.value })} name="status-colors" options={colors} current={status?.color.type} toggleable
                                 onPick={(key) => {
                                     const color = COLORS.find((held) => stringEqual(held, key));
-                                    if (color !== undefined) write(row, (was) => ({ ...was, color: variant(color, null) }));
+                                    if (color === undefined) return;
+                                    // Clicking the active colour swatch clears the status back to uncoloured (#1963).
+                                    if (status !== undefined && row.at !== undefined && stringEqual(status.color.type, color)) {
+                                        onChange(colored.filter((_held, at) => at !== row.at));
+                                        return;
+                                    }
+                                    write(row, (was) => ({ ...was, color: variant(color, null) }));
                                 }} />
                             <YesNo checked={status?.pulse ?? false} label={m.statusPulse()} onChange={(pulse) => write(row, (was) => ({ ...was, pulse }))} />
                         </Box>

@@ -64,14 +64,16 @@ import type { TaskRunner } from '../execution/interfaces.js';
 import { repoGc } from '../gc.js';
 import { computeHash } from '../objects.js';
 import { mergeSummaryManifests, splicePrimaryManifest } from '../record-composite.js';
+import { PLAIN_SOURCE, readRecordState } from '../record-state.js';
 import {
-  readRecordState,
   recordCompact,
   recordHistory,
   recordMutate,
   recordReindex,
   recordSystemCommit,
   resolveRecord,
+  type MutationOutcome,
+  type RecordMutateOptions,
 } from '../records.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { manifestCutElsewhere } from '../store-collection.js';
@@ -189,6 +191,25 @@ export interface AdversarialValueOptions {
 
 const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
 
+/** Whether a type holds a variant with no cases: stored data may be of one, but no value of it can be drawn. */
+function holdsCaselessVariant(node: EastTypeValue): boolean {
+  switch (node.type) {
+    case 'Variant':
+      return node.value.length === 0 || node.value.some((c) => holdsCaselessVariant(c.type));
+    case 'Struct':
+      return node.value.some((field) => holdsCaselessVariant(field.type));
+    case 'Array':
+    case 'Set':
+      return holdsCaselessVariant(node.value);
+    case 'Dict':
+      return holdsCaselessVariant(node.value.key) || holdsCaselessVariant(node.value.value);
+    case 'Recursive':
+      return node.value.type === 'wrapper' && holdsCaselessVariant(node.value.value.inner);
+    default:
+      return false;
+  }
+}
+
 /**
  * Builds a deterministic value generator for any pure East type that combines
  * `@elaraai/east/internal`'s `randomValueFor` with targeted boundary values
@@ -204,7 +225,7 @@ const TWO_YEAR_SPAN_MS = 2 * 365 * 24 * 3600 * 1000;
  * @param type - Target pure East type
  * @param options - Seed and adversarial mixing knobs
  * @returns Function producing one deterministic value per call
- * @throws {Error} When `type` fails {@link checkPureDataType}
+ * @throws {Error} When `type` fails {@link checkPureDataType}, or holds a variant with no cases, which no value can be drawn of
  */
 export function adversarialValueFor<T extends EastType>(
   type: T,
@@ -214,6 +235,7 @@ export function adversarialValueFor<T extends EastType>(
   if (refusal !== null) throw new Error(`adversarialValueFor refused impure type: ${refusal}`);
 
   const typeValue = toEastTypeValue(type);
+  if (holdsCaselessVariant(typeValue)) throw new Error('adversarialValueFor refused a type holding a variant with no cases: no value of it can be drawn');
   const baseGen = randomValueFor(type, { maxDepth: options.maxDepth ?? 3 });
   const rand = randomStream(options.seed ^ 0x9e37_79b9);
   const rate = options.adversarialRate ?? 0.25;
@@ -965,16 +987,18 @@ export async function verifyRecordInvariants<K, V>(
       if (held === undefined) throw new Error(`${recordName}: missing stored index '${idxName}'`);
       if (held.index !== idxHash) throw new Error(`${recordName}: index '${idxName}' hash mismatch`);
 
-      const verifiedIdx = await verifyCollectionManifest(storage, repo, held.manifest, `${recordName}.${idxName}`);
+      const heldManifest = held.sources.get(PLAIN_SOURCE);
+      if (heldManifest === undefined) throw new Error(`${recordName}: index '${idxName}' names no manifest`);
+      const verifiedIdx = await verifyCollectionManifest(storage, repo, heldManifest, `${recordName}.${idxName}`);
       indexSegments.set(idxName, verifiedIdx.segmentCount);
 
       const rebuilt = await scratchRunner.execute(scratch, buildTaskHash, [state.primary], { force: true, anyRuntime: true });
       if (rebuilt.state !== 'success' || rebuilt.outputHash === undefined) {
         throw new Error(`${recordName}.${idxName}: forced reference rebuild failed: ${rebuilt.error ?? rebuilt.state}`);
       }
-      if (held.manifest !== rebuilt.outputHash) {
+      if (heldManifest !== rebuilt.outputHash) {
         throw new Error(
-          `${recordName}.${idxName}: maintained index manifest ${held.manifest} != forced rebuild ${rebuilt.outputHash} ` +
+          `${recordName}.${idxName}: maintained index manifest ${heldManifest} != forced rebuild ${rebuilt.outputHash} ` +
           `(primary segments=${verifiedPrimary.segmentCount}, index segments=${verifiedIdx.segmentCount})`,
         );
       }
@@ -1151,6 +1175,9 @@ export async function runRecordOracleFuzz<K, V>(
   const resolved = await resolveRecord(storage, repo, workspace, recordName);
   if (resolved === null) throw new Error(`runRecordOracleFuzz: record '${recordName}' disappeared`);
 
+  const mutate = (mutation: string, args: Uint8Array[], options: RecordMutateOptions): Promise<MutationOutcome> =>
+    recordMutate(storage, runner, repo, workspace, recordName, mutation, args, options);
+
   for (let op = 1; op <= config.operations; op++) {
     const roll = rand();
 
@@ -1182,12 +1209,7 @@ export async function runRecordOracleFuzz<K, V>(
       recentKeyed = recentKeyed.map((entry) => ({ ...entry, commitHash: res.commitHash }));
       if (recentKeyed.length > 0) {
         const saved = recentKeyed[recentKeyed.length - 1]!;
-        const replay = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const replay = await mutate(
           config.patchMutation,
           [saved.patchBytes],
           { actor: 'oracle:patch', idempotencyKey: saved.idempotencyKey },
@@ -1211,42 +1233,31 @@ export async function runRecordOracleFuzz<K, V>(
       if (postState.primary !== preState.primary) {
         throw new Error(`op ${op}: recordReindex unexpectedly changed primary ${preState.primary} -> ${postState.primary}`);
       }
-      if (preState.kind === 'composite' && postState.kind === 'composite') {
-        for (const [idxName, preEntry] of preState.indexes) {
-          const postEntry = postState.indexes.get(idxName);
-          if (postEntry === undefined) {
-            throw new Error(`op ${op}: incremental index '${idxName}' disappeared on recordReindex`);
-          }
-          for (const [srcName, preSrcHash] of preEntry.sources) {
-            const postSrcHash = postEntry.sources.get(srcName);
-            if (postSrcHash !== preSrcHash) {
-              throw new Error(
-                `op ${op}: incremental index '${idxName}'[${srcName}] diverged from fresh recordReindex! ` +
-                `pre=${preSrcHash}, post=${postSrcHash ?? 'missing'}`,
-              );
-            }
-          }
-          const preMerged = preEntry.merged.type === 'some' ? preEntry.merged.value : null;
-          const postMerged = postEntry.merged.type === 'some' ? postEntry.merged.value : null;
-          if (preMerged !== postMerged) {
+      if (preState.kind !== postState.kind) {
+        throw new Error(`op ${op}: recordReindex unexpectedly changed state kind ${preState.kind} -> ${postState.kind}`);
+      }
+      for (const [idxName, preEntry] of preState.indexes) {
+        const postEntry = postState.indexes.get(idxName);
+        if (postEntry === undefined) {
+          throw new Error(`op ${op}: incremental index '${idxName}' disappeared on recordReindex`);
+        }
+        for (const [srcName, preSrcHash] of preEntry.sources) {
+          const postSrcHash = postEntry.sources.get(srcName);
+          if (postSrcHash !== preSrcHash) {
             throw new Error(
-              `op ${op}: incremental summary index '${idxName}' merged diverged from fresh recordReindex! ` +
-              `pre=${preMerged ?? 'none'}, post=${postMerged ?? 'none'}`,
+              `op ${op}: incremental index '${idxName}'[${srcName}] diverged from fresh recordReindex! ` +
+              `pre=${preSrcHash}, post=${postSrcHash ?? 'missing'}`,
             );
           }
         }
-      } else if (preState.kind !== 'composite' && postState.kind !== 'composite') {
-        for (const [idxName, preEntry] of preState.indexes) {
-          const postEntry = postState.indexes.get(idxName);
-          if (postEntry === undefined || postEntry.manifest !== preEntry.manifest) {
-            throw new Error(
-              `op ${op}: incremental index '${idxName}' diverged from fresh recordReindex! ` +
-              `pre=${preEntry.manifest}, post=${postEntry?.manifest ?? 'missing'}`,
-            );
-          }
+        const preMerged = preEntry.merged.type === 'some' ? preEntry.merged.value : null;
+        const postMerged = postEntry.merged.type === 'some' ? postEntry.merged.value : null;
+        if (preMerged !== postMerged) {
+          throw new Error(
+            `op ${op}: incremental summary index '${idxName}' merged diverged from fresh recordReindex! ` +
+            `pre=${preMerged ?? 'none'}, post=${postMerged ?? 'none'}`,
+          );
         }
-      } else {
-        throw new Error(`op ${op}: recordReindex unexpectedly changed state kind ${preState.kind ?? 'plain'} -> ${postState.kind ?? 'plain'}`);
       }
       rollbackChain.push({ commitHash: res.commitHash, snapshot: new SortedMap<K, V>([...oracle], keyCmp) });
     } else if (roll < compactProb + reindexProb + rollbackProb && rollbackChain.length >= 2) {
@@ -1275,12 +1286,7 @@ export async function runRecordOracleFuzz<K, V>(
         const preVersioned = await storage.datasets.readVersioned(repo, workspace, resolved.refPath);
         const staleOps = new SortedMap<K, unknown>([[victimKey, variant('delete', bogusVal)]], keyCmp);
         const stalePatch = variant('patch', staleOps);
-        const res = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const res = await mutate(
           config.patchMutation,
           [encodePatch(stalePatch as never)],
           { actor: 'oracle:stale', maxAttempts: 1 },
@@ -1303,16 +1309,7 @@ export async function runRecordOracleFuzz<K, V>(
       const keys = writableKeys();
       const key = keys[Math.floor(rand() * keys.length)]!;
       const { args, applyOracle } = config.editMutation.makeArgs(key, rand, oracle);
-      const res = await recordMutate(
-        storage,
-        runner,
-        repo,
-        workspace,
-        recordName,
-        config.editMutation.name,
-        args,
-        { actor: 'oracle:edit' },
-      );
+      const res = await mutate(config.editMutation.name, args, { actor: 'oracle:edit' });
       if (res.kind !== 'committed') throw new Error(`op ${op}: edit mutation failed: ${JSON.stringify(res)}`);
       applyOracle(oracle);
       committedMutations++;
@@ -1390,12 +1387,7 @@ export async function runRecordOracleFuzz<K, V>(
       const useIdem = rand() < idemProb;
       const idempotencyKey = useIdem ? `oracle-idem-${config.seed}-${op}` : undefined;
 
-      const res = await recordMutate(
-        storage,
-        runner,
-        repo,
-        workspace,
-        recordName,
+      const res = await mutate(
         config.patchMutation,
         [patchBytes],
         {
@@ -1415,12 +1407,7 @@ export async function runRecordOracleFuzz<K, V>(
 
       if (idempotencyKey !== undefined) {
         // Immediate replay test (`$idem` slot)
-        const replay = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const replay = await mutate(
           config.patchMutation,
           [patchBytes],
           { actor: 'oracle:patch', idempotencyKey },
@@ -1434,12 +1421,7 @@ export async function runRecordOracleFuzz<K, V>(
       } else if (recentKeyed.length >= 2 && rand() < 0.06) {
         // Delayed multi-commit replay test (`$idem.log` memory across intervening commits!)
         const older = recentKeyed[0]!;
-        const delayed = await recordMutate(
-          storage,
-          runner,
-          repo,
-          workspace,
-          recordName,
+        const delayed = await mutate(
           config.patchMutation,
           [older.patchBytes],
           { actor: 'oracle:patch', idempotencyKey: older.idempotencyKey },

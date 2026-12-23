@@ -81,18 +81,6 @@ function reifyUnion(ctx: Ctx, members: readonly ts.Type[]): unknown {
   }
 }
 
-// A struct's fields are listed, in the type's order: an object would list a
-// name like an integer first, and `StructType` refuses one (#1574).
-function structFromProperties(ctx: Ctx, type: ts.Type): unknown {
-  const fields: [string, unknown][] = [];
-  for (const prop of ctx.checker.getPropertiesOfType(type)) {
-    const name = prop.getName();
-    if (name.startsWith("__@")) continue; // unique-symbol members (type ids etc.)
-    fields.push([name, walk(ctx, ctx.checker.getTypeOfSymbol(prop))]);
-  }
-  return ctx.east.StructType(fields);
-}
-
 function reifyEncoding(ctx: Ctx, type: ts.Type, tag: string): unknown {
   const { east, checker } = ctx;
   if (PRIMITIVE_TAGS.has(tag)) return east[`${tag}Type` as "NeverType"];
@@ -124,10 +112,12 @@ function reifyEncoding(ctx: Ctx, type: ts.Type, tag: string): unknown {
     }
     case "Struct": {
       const fieldsType = propType(ctx, type, "fields") ?? bail();
+      // A struct's fields are listed, in the type's order: an object would
+      // list a name like an integer first, and `StructType` refuses one (#1574).
       const fields: [string, unknown][] = [];
       for (const prop of checker.getPropertiesOfType(fieldsType)) {
         const name = prop.getName();
-        if (name.startsWith("__@")) continue;
+        if (name.startsWith("__@")) continue; // unique-symbol members (type ids etc.)
         fields.push([name, reifyUnion(ctx, stripAbsent(ctx, checker.getTypeOfSymbol(prop)))]);
       }
       return east.StructType(fields);

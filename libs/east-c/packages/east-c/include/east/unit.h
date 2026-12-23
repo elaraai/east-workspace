@@ -8,8 +8,9 @@
  * program's output through its sink, so the two write the same bytes.
  *
  * A unit runs a program on its inputs, merges the parts of one output that
- * earlier units wrote, or takes a delivered collection in, and names where its
- * output and its result go. A program's output is written by its kind:
+ * earlier units wrote, takes a delivered collection in, or patches stored
+ * collections, and names where its output and its result go. A program's
+ * output is written by its kind:
  *
  *   value  the program's result: a collection as a manifest directory at the
  *          path, anything else as one blob;
@@ -37,6 +38,13 @@
  *
  * A delivery taken in is read a segment at a time and written through the
  * Writer as the manifest directory the unit names (east_beast2_intake).
+ *
+ * A patch unit's jobs each apply ops to the Set or Dict a base manifest
+ * names, and write the manifest of what the Writer writes for the patched
+ * value, beside it only the segments the base does not hold already
+ * (east_unit_patch). It calls no platform function, and it ends one of three
+ * ways: every job's manifest written, a conflict — a job's ops do not apply to
+ * its base — or a failure.
  *
  * Errors are posted through east_builtin_error.
  */
@@ -72,9 +80,21 @@ typedef struct {
     char *combine; /* fold: the (T, T) -> T function's IR file */
 } EastUnitOutput;
 
+/* One job of a patch unit. Paths are resolved: see east_unit_read. */
 typedef struct {
-    bool merge;    /* merge `inputs` as parts */
-    bool intake;   /* take `inputs[0]` in, as `type` declares it; else run `program` */
+    char *base;   /* the manifest of the Set or Dict the ops apply to */
+    char *ops;    /* the ops, a Dict by the base's key, in key order */
+    char *fold;   /* the (K, Option<V>, A) -> Option<V> function's IR file, which makes each
+                     op a value; NULL when the ops are a patch of the base */
+    char *output; /* where the patched collection's manifest goes */
+} EastUnitPatchJob;
+
+typedef struct {
+    bool merge;             /* merge `inputs` as parts */
+    bool intake;            /* take `inputs[0]` in, as `type` declares it */
+    bool patch;             /* do `jobs`; with none of the three, run `program` */
+    EastUnitPatchJob *jobs; /* patch: the jobs, in the unit's order */
+    size_t num_jobs;
     char *program; /* run: the program's IR file */
     char **inputs; /* run: one file per parameter; merge: the parts, in order; intake:
                       the delivery */
@@ -111,8 +131,11 @@ typedef struct {
 /* What a runner reports for a unit. */
 typedef struct {
     bool ok;
-    const char *message;               /* a failure's message */
-    const EastUnitLocation *locations; /* a failure's source locations, innermost first */
+    bool conflict;       /* not ok: a patch job's ops do not apply to its base (the outcome
+                            `conflict`), rather than the unit failing (`failed`) */
+    int64_t job;         /* a conflict's job: its place in the unit's jobs */
+    const char *message; /* a failure's or a conflict's message */
+    const EastUnitLocation *locations; /* its source locations, innermost first */
     size_t num_locations;
     uint64_t peak_bytes; /* the process's peak resident memory */
     double load_ms, compile_ms, execute_ms, output_ms;
@@ -169,5 +192,52 @@ bool east_unit_merge_runs(const EastUnit *unit, EastCompiledFn *merge_fn);
  * sizes. False with the refusal posted, in the words every runner uses.
  * `stats`, when given, says what it came to. */
 bool east_unit_intake(const EastUnit *unit, EastBeast2IntakeStats *stats);
+
+/* How a patch unit ended. */
+typedef enum {
+    EAST_UNIT_PATCH_OK,       /* every job's manifest is written */
+    EAST_UNIT_PATCH_CONFLICT, /* a job's ops do not apply to its base */
+    EAST_UNIT_PATCH_FAILED,   /* a job could not do its work */
+} EastUnitPatchStatus;
+
+/* What a patch unit came to: the outcome a runner reports for it. */
+typedef struct {
+    EastUnitPatchStatus status;
+    int64_t job;                 /* a conflict's job: its place in the unit's jobs */
+    char *message;               /* a conflict's or a failure's message; owned */
+    EastUnitLocation *locations; /* where a job's fold raised its conflict, innermost first;
+                                    owned, and so is each filename */
+    size_t num_locations;
+    double load_ms, compile_ms, execute_ms, output_ms; /* the time each phase took */
+} EastUnitPatchOutcome;
+
+/* Does a patch unit's jobs, one after another in the unit's order, and writes
+ * every job's manifest once every job has done its work. A unit that names
+ * platforms fails before any job, since a patch calls no platform function:
+ * the refusal is here, so every host that runs a unit gives it. Each job, in this
+ * order: its base's manifest is read and held to what the Writer writes; its
+ * fold, when it has one, is loaded, held to the base's types and to calling no
+ * platform function, and compiled; its ops' type is read and held to the type
+ * a patch of the base holds, or the type its fold takes; its ops' keys are read
+ * whole, which finds the segments of the base they land in — every one asked
+ * for at once when the unit's host places segments (`fetch`); then the ops are
+ * applied in key order, each segment read as the first op that lands in it is
+ * reached, and held to its name and its manifest entry before any op is
+ * applied to it. A segment no op lands in is carried by its entry, never read;
+ * a segment written is written to `<output>.segments/<hash>.beast2`, unless
+ * the base's manifest names that hash already.
+ *
+ * The first job, in the unit's order, that does not do its work ends the
+ * unit: with a conflict when its ops do not apply to its base, the first such
+ * op in key order giving the message — a fold's error is its conflict, with
+ * where it was raised — and with a failure otherwise, in the words every
+ * runner uses, each after `patch: job <n>: `. No job's manifest is then
+ * written; the segments an earlier job wrote stay, and no manifest names them.
+ *
+ * Segments deflate on a pool the unit's grant sizes (east_set_thread_limit).
+ * `outcome` is always filled; free what it owns with
+ * east_unit_patch_outcome_free. */
+void east_unit_patch(const EastUnit *unit, EastUnitPatchOutcome *outcome);
+void east_unit_patch_outcome_free(EastUnitPatchOutcome *outcome);
 
 #endif

@@ -1370,7 +1370,7 @@ Each wire changed under this rule, with the kind it is.
   entries, one answer each, which the builders' shared recorder asks of the
   row a gesture finds. A locked event is not moved, resized, changed or
   removed in any builder, and an optimiser's answer that changes it is
-  refused; a Plan also draws it with a lock. Nothing is stored of it: the rule
+  refused; a Plan also says why on hover. Nothing is stored of it: the rule
   is the application's, over its own rows. A UI value encoded under either type does not decode under the
   other: packages are re-exported, and the dataflow computes each UI task's
   output again under the new type. A UI task's output is not stored state, so
@@ -1999,6 +1999,52 @@ Each wire changed under this rule, with the kind it is.
   under either type does not decode under the other: packages are
   re-exported, and the dataflow computes each UI task's output again under
   the new type.
+- **e3-ui's Studio charts store their axes (#1960)** — an application's
+  record, and package-borne. Every chart of series (`column`, `bar`, `line`
+  and `area`), every combo and every scatter in `Studio.Types.Entry` gains
+  `axes`, last: a chart of series `{ value, x, number }`, a combo
+  `{ left, right, x, number }` and a scatter `{ x, y }`. A measure axis is
+  `StudioAxisType` — `least` and
+  `greatest`, each an `Option<Float>`, `zero` (`StudioAxisZeroType`: `auto`,
+  `include` or `omit`) and `ticks`, an `Option<Integer>`; a combo's right axis
+  is `StudioRightAxisType`, `own`, an axis of its own, or `shared`, the left's
+  scale; a time axis's span is `StudioAxisSpanType`, `start` and `end`,
+  each an `Option<DateTime>`; and `number`, a `StudioAxisType`, is a chart
+  of series' and a combo's x axis where x groups by a number — an Integer or
+  a Float field. A pie keeps its form. A pages record an earlier
+  release wrote is carried by that record's own migration: the release ships
+  the step, `Studio.migrations.chartAxes` — listed as
+  `migration.rows("chart_axes", …)`, its types frozen copies (`e3-ui`'s
+  `studio/migrations.ts`: `AxisZeroV4`, `AxisV4`, `RightAxisV4` and
+  `AxisSpanV4`; `SeriesV4`, `ComboV4` and `ScatterV4`, each the fields
+  `entry_published` left it, then `axes`; `ChartV4`, its pie `cell_content`'s;
+  `ViewV4`, its deck `entry_published`'s; `VisualV4`, `ContentV4`, `CellV4`,
+  `PageV4`, `LiveV4` and `EntryV4Impl`) — which a deploy runs, giving every
+  chart of series, combo and scatter in an entry's draft, its live version
+  and its templates its axes with nothing set: each measure axis fitting its
+  values, `zero` `auto` and no `ticks`, a combo's right axis `own` with
+  nothing set, a time axis's span neither end, and a chart of series' and a
+  combo's `number` with nothing set as a measure axis is, so each axis that
+  was drawn draws as it did. What a chart draws along a number is the
+  renderers' own, and no part of the step: from this release a line, an area
+  and a combo with no column series draw an x that groups by an Integer or a
+  Float field in its values' own order on a number axis, where each drew a
+  label a group. A
+  pie, every other view and everything else are carried as they were. The
+  step takes an entry as `StudioEntryV3Type` and leaves it as
+  `StudioEntryV4Type`, which is `Studio.Types.Entry`; the step and
+  `StudioEntryV4Type` are exported from `@elaraai/e3-ui` and
+  `@elaraai/e3-ui/internal`. A record lists the steps it has not applied and
+  no others, in order: `chart_axes` after `entry_published` where it lists
+  that step or still holds the form before it, and alone where it was first
+  declared once an entry said whether it is published. A record declared at
+  the new type without the step is refused at the deploy, the workspace
+  keeping what it held; a seed written by hand writes the new form, or
+  `Studio.value`, which builds it. The type travels in the builder's, the
+  page library's and the page's payloads, as before, so a UI value encoded
+  under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under
+  the new type.
 - **e3-ui's page library and query library show what a card opens in their
   own frame (#1890)** — package-borne. The `StudioLibrary` extension's
   payload: `pages`, the record's write, becomes an option of its history and
@@ -2519,3 +2565,215 @@ Each wire changed under this rule, with the kind it is.
     an optional `task`, a step task's name within its loop, and e3-core's
     `ExecuteOptions` and `TaskExecuteOptions` gain `loopScope` and `width`;
     none is encoded.
+- **east-ui's `SnapGrid` and e3-ui's Studio pages lay out as rows and columns
+  that nest, on a px grid (#1962)** — an application's record, and
+  package-borne.
+  - **An application's record.** A placement of `Studio.Types.Entry` — in an
+    entry's draft, its live version and its templates (`Studio.Types.Cell`)
+    — trades `row`, `through`, `span`, `height` and `align` for `parent`, an
+    `Option<String>` after `key` (the group it sits in, by key; `none`, the
+    page), and `width` and `height`, each a `SnapGrid.Types.Size` (`share`, a
+    Float percent; `fixed`, Integer px on the 20 px grid; `content`, Null;
+    `fill`, Null, the room left): it is `{ key, parent, width, height, title,
+    content }`. What a placement
+    holds (`Studio.Types.Content`) gains `group`, a `SnapGrid.Types.Direction`
+    (`across | down`), which sorts after `component`, so `text` and `visual`
+    each move down one: a group is a placement that lays out the placements
+    whose `parent` names it, in the page's order. A pages record an earlier
+    release wrote is carried by that record's own migration: the release ships
+    the step, `Studio.migrations.entryLayout` — listed as
+    `migration.rows("entry_layout", …)`, its types frozen copies (`e3-ui`'s
+    `studio/migrations.ts`: `SizeV5`, `DirectionV5`, `ContentV5`, `CellV5`,
+    `PageV5`, `LiveV5` and `EntryV5Impl`; a visual and a text block read from
+    `chart_axes`'s copies) — which a deploy runs, laying out each entry's draft
+    and its live version by `layoutCells`, where today's layout draws each
+    placement: its rows and the rows a placement reaches become `down` and
+    `across` groups, each placement's columns a share and its px height
+    snapped to 20 px, so a page draws as it did, but for `center` alignment,
+    the 960 px rule and a px height as a stretched placement's floor, which
+    are not carried. A page whose draft is its live version stays published.
+    The step takes an entry as `StudioEntryV4Type` and leaves it as
+    `StudioEntryV5Type`, which is `Studio.Types.Entry`; the step,
+    `StudioEntryV5Type` and `layoutCells` are exported from `@elaraai/e3-ui`'s
+    internal entry, and the step from the `Studio` namespace. A record lists
+    the steps it has not applied and no others, in order: `entry_layout` after
+    `chart_axes` where it lists that step or still holds the form before it,
+    and alone where it was first declared once a chart held its axes. A record
+    declared at the new type without the step is refused at the deploy, the
+    workspace keeping what it held; a seed written by hand writes the new
+    form, or `Studio.value`, with `Studio.across` and `Studio.down` to build
+    its groups.
+  - **Package-borne.** east-ui's SnapGrid cell (`SnapGridCellOf`) trades
+    `row`, `through`, `span`, `height` and `align` for `parent`, `width`,
+    `height` (`SnapGridSizeType`) and `direction` (an `Option` of
+    `SnapGridDirectionType`, `some` for a group), gains `minWidth`, and holds
+    its `content` as an `Option`, `none` for a group; `SnapGridAlignType` is
+    gone. The editing session's fields (`SnapGridEditFieldsType`) are `key`,
+    `parent`, `width` and `height`; a drop's place (`SnapGridPlaceType`) holds
+    `parent`, `direction`, `edge`, `width` and `height` where it held `row`;
+    the session gains `group` (`SnapGridGroupPlaceType`), the author's builder
+    of a group's entry; and a host's request (`SnapGridRequestType`) changes a
+    tile's or a group's `width`, `height`, `widthAs`, `heightAs`, `direction`
+    or `equal` where it changed `span`, `row`, `height`, `align` and `rows`.
+    In e3-ui, `Studio.Types.Change` loses `height`, `aligned` and `reached`;
+    the inspector's layout (`InspectorLayoutType`) is `{ width, height,
+    direction, children, within }` where it held a placement's columns, rows
+    and reach; what the inspector shows (`InspectorContentType`) gains
+    `group`; and the inspector's payload gains `onSelect`. They travel in
+    east-ui's `SnapGrid` arm and in Studio's `StudioBuilder`, `StudioLibrary`
+    and `StudioPage` extensions' payloads, which carry the pages record's
+    entry, so a UI value encoded under either type does not decode under the
+    other: packages are re-exported, and the dataflow computes each UI task's
+    output again under the new type. Because `historyKeyOf` hashes the
+    entry's type, a Studio draft a browser kept under the earlier cell is not
+    restored after the upgrade.
+- **e3-ui's `StudioComponentType` gains `minHeight` (#1967)** —
+  package-borne. A Studio component gains `minHeight`, an `Option<Integer>`
+  after `frame`: a placement of it given a height is laid out no lower than
+  the least height it declares, in px, rounded up to the 20 px grid, and no
+  lower than 160 px where it declares none. A placement sized by its content
+  is laid out as it was. It travels in Studio's `StudioBuilder`,
+  `StudioLibrary` and `StudioPage` extensions' payloads, each of which lists
+  the solution's components, so a UI value encoded under either type does not
+  decode under the other: packages are re-exported, and the dataflow computes
+  each UI task's output again under the new type. A placement holds its
+  component's key alone (`Studio.Types.Content`'s `component`, a String), so
+  no pages record holds a component, and a UI task's output is not stored
+  state: no `Studio.migrations` step and no repository upgrade step ship with
+  it.
+- **e3-ui's `SheetColumnKindType` and `SheetVariantSubcellType` gain
+  `calculated`** — package-borne. Both `SheetColumnKindType` and
+  `SheetVariantSubcellType` gain the `calculated` arm carrying
+  `SheetCalculatedKindType` (for `Sheet.column.calculated` and
+  `Record.column.calculated`, standalone or as a `column.variant` case value
+  subcell). Because `calculated` sorts after `boolean` / `button` and before
+  `custom` / `cycle` / `date`, later variant tags in those two closed wire
+  unions shift by one; `SheetCellType` and `SheetVariantValueType` are
+  unchanged (calculated cells store their target output value in its normal
+  cell arm). A UI value encoded under either type does not decode under the
+  other: packages are re-exported, and the dataflow computes each UI task's
+  output again under the new type. A UI task's output is not stored state, so
+  no repository upgrade step ships with it.
+- **e3's `RecordNestedTotalsType` gains `byKey` for keyed-dict summary totals (#1983)** —
+  package-borne. `RecordNestedTotalsType` gains `byKey`, an
+  `Option<Dict<String, RecordNestedKeyTotalsType>>` after `values`, holding
+  per-key `{ count, positive, sum, min, max, last, atLast }` aggregates for
+  `index.nestedSeries.values()` collections of `Dict<DateTime, Dict<String, Float | Integer>>`
+  at each declared summary period (`none` for scalar and item collections).
+  Because `RecordNestedTotalsType` is carried inside a nested series index's
+  `NestedEntryType`, each nested series index changes type and is rebuilt on
+  deploy when the package is re-exported; indexes are derived from their
+  records, so no repository upgrade step ships with it.
+- **e3-ui's `<Plan>` gains `Plan.barCells` (with past-cap `bars` shading), `Plan.axis` `bounds`, and `Plan.axis.period` (#1983, #1985)** —
+  package-borne. `PlanHeatCellsType` gains its `bars` arm (sorting first before
+  `heat`, `segments` and `weight`), `PlanNestedUseType.shade` gains its `bars`
+  arm, `PlanNestedShadingType` holds `PlanNestedShadeType` (adding `bars: Option<Dict<String, Float>>`
+  beside `at` and `value`), `PlanTimeAxisType` groups its navigation mode into
+  `mode: PlanTimeModeType` (`resolution | period`) and gains `bounds: Option<PlanTimeBoundsType>`
+  after `format`, and `PlanNumberAxisType` gains `bounds: Option<PlanNumberBoundsType>`
+  after `format`. Each travels in the `Plan` extension's payload, so a UI value
+  encoded under either type does not decode under the other: packages are
+  re-exported, and the dataflow computes each UI task's output again under the
+  new type. A UI task's output is not stored state, so no repository upgrade
+  step ships with it.
+- **The runner protocol's unit gains a `patch` work, and its result a
+  `conflict` outcome (#1990)** — neither package-borne nor stored. A unit
+  file and its result (`UnitType`, `UnitResultType`, east's
+  `runner_protocol.ts`) are written and read within one launch, by an e3-core
+  and the runner it started, and nothing keeps either. A reader takes a blob
+  whose variant holds the first cases of the type it asks for, and refuses any
+  other; `patch` sorts between `merge` and `run`, and `conflict` before
+  `failed`. So a runner of an earlier release refuses every unit file this
+  release writes, whatever its work, exiting 2 with no result, and an e3-core
+  of an earlier release refuses this release's result. Any case added to the
+  work or to the outcome does the same, as does any field added to the unit:
+  the protocol is tied to one release, and e3 starts the runners its own
+  release installs. east-node, east-c and east-py take the cases in one
+  change, held to one corpus (`libs/east/test/runner_corpus.spec.ts`), and
+  the checked-in unit fixtures of east-c's and east-py's CLI tests are
+  generated again, a case's place having moved. A patch reads stored
+  collections and writes them as the Writer does, under the manifests and
+  segments already stored: no stored form changes, so no repository upgrade
+  step ships.
+- **e3-ui's `SheetCalculatedKindType` gains `overrideSpec`** — package-borne.
+  `SheetCalculatedKindType` gains `overrideSpec: Option<FieldSpecType>` after
+  `items`, carrying the optional `FieldForm` spec for a manual override input of
+  type `Option<V>` rendered inside the calculated cell's output card (`none`
+  when `override` is not configured). Because `SheetCalculatedKindType` travels
+  in `SheetColumnKindType.calculated` and `SheetVariantSubcellType.calculated`
+  inside UI task payloads, a UI value encoded under either type does not decode
+  under the other: packages are re-exported, and the dataflow computes each UI
+  task's output again under the new type. A UI task's output is not stored
+  state, so no repository upgrade step ships with it.
+- **east-ui's `UIComponentType` loses its `Dialog` and `CommandPalette`
+  arms** — package-borne. East has no dialog, no command palette and no
+  modal: a confirmation, a form and a picker are each a `Popover` anchored to
+  the control that opened it, so nothing replaces either by name. The two
+  arms go, with their factories and tags (`Dialog`, `CommandPalette`), their
+  types (`DialogStyleType`, `CommandPaletteType`, `CommandPaletteStyleType`,
+  `CommandType`) and the UI platform function `dialog_open`, which
+  `Dialog.open` called; east-ui-components loses their renderers and
+  `DialogOpenImpl`, so `OverlayImpl` holds the drawer's alone. `Drawer` and
+  `drawer_open` stay. A variant's cases are in name order, so every case from
+  `Configurator` to `DeckRows` moves down one and every case from
+  `Disclosure` on moves down two, and a UI value encoded under either type
+  does not decode under the other: packages are re-exported, and the dataflow
+  computes each UI task's output again under the new type. Re-exporting does
+  not carry a page that wrote `<Dialog>`, `Dialog.open` or
+  `<CommandPalette>`: it does not compile until each is written as a
+  `Popover`. Until a package is re-exported, a reader that decodes its UI
+  outputs against the type the package declares, as `UITaskPreview` does,
+  still reads them; one holding a `Dialog` or a `CommandPalette` draws
+  nothing in its place, the renderer having no arm for it, and one whose
+  handler calls `Dialog.open` fails, the `dialog_open` platform function it
+  calls being gone. A UI task's output is not stored state, so no repository
+  upgrade step ships with it.
+- **A composite record's ref names a record feed's delivery by the record's
+  rows, and marks no `source.load` to be given a delivery again (#2053)** —
+  stored state, and no type changes. A composite record's ref holds, in its
+  version vector, what each fed source was last given (`$load.<source>`) and
+  the sources whose last delivery the next run gives them again (`$pending`).
+  Where the feed is a record that has had an index, `$load.<source>` named the
+  record's state, another object once the record gains an index though its rows
+  are the same; it names the rows, the state's `primary`. And a deploy marked
+  every load whose object changed in `$pending`, a `source.load` among them,
+  which may add each delivery to the rows it holds and so counted the last one
+  twice; only a `source.loadDiff` is marked. The release ships the repository
+  upgrade step `composite-load-deliveries` (e3-core
+  `upgrades/composite-load-deliveries.ts`): each `$load.<source>` that names a
+  record's state is written as that state's rows, and each `source.load` that
+  holds a delivery is taken out of `$pending`, whether its source is one read
+  from the workspace's deployed package. Without it the first run of this
+  release would find a delivery it had not given, and give it. A unit of the
+  step is a workspace, 16 at a time, and only a ref a slot of which changes is
+  written. A slot whose object gc has taken is left as it is, and so is the
+  mark of a workspace whose package this release does not read, which is
+  deployed again before it runs. An earlier release refuses a repository that
+  has had the step, naming this release.
+- **A kept manual load holds its place among its workspace's (#2057)** — stored
+  state, and API wire. `RecordLoadJobType` (e3-types `record-load.ts`), what
+  `StorageBackend.loads` keeps and `GET …/records/:rec/loads/:id` answers, gains
+  `place` (Integer) after `id`: the order loads were sent in, which the store
+  gives each as it takes it. A source's loads run in that order, and a
+  workspace's are listed by it. They ran in the order of their ids, whose times
+  are the clocks of the callers that made them. The release ships the repository
+  upgrade step `record-load-places` (e3-core `upgrades/record-load-places.ts`):
+  each load an earlier release kept is given its position among its workspace's
+  in the order of their ids, the order that release ran them in, whatever its
+  state and though its retention has ended. A unit of the step is a load, 16 at
+  a time, by `<workspace>/<id>`. A page of loads (`RecordLoadPageType`) keeps
+  its type: its `next` is the place the next page goes on from, printed, where
+  it was a load's id, and a request that gives a load's id as `before` is
+  refused as a bad request. Servers and clients upgrade together. An earlier
+  release refuses a repository that has had the step, naming this release.
+- **e3-ui's `Record.bind` tags a composite record's load sources (#2079)** —
+  package-borne, and no type changes. A binding that gives tags calls a new UI
+  platform function, `record_bind_tagged`: `record_bind`'s two arguments, then
+  the tags (`RecordSourceTagsType`), a `label` or an `icon` by source. One that
+  gives none calls `record_bind` as it did. The tags are no third argument of
+  `record_bind`, for a program is held to the arguments its platform functions
+  take, so every UI exported before them would be refused. A UI exported by an
+  earlier SDK binds as it was, each load source drawn by its own name, and is
+  exported again only to give tags; one that gives them needs this release's
+  renderer. A tag is in no builder's payload and in nothing stored, so no
+  repository upgrade step ships with it.

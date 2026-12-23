@@ -31,6 +31,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static int failures = 0;
+
+/* A check that holds in every build. assert() is compiled out of a Release
+ * build, which is the build the gates run in, and its checks went with it. */
+static void check(bool ok, const char *what)
+{
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        failures++;
+    }
+}
+
 /* item = EastValue* (8 bytes); a,b point at EastValue* slots. */
 static int cmp_ev(const void *a, const void *b, void *udata)
 {
@@ -70,7 +82,7 @@ static struct btree *new_tree(size_t fanout)
     struct btree *bt = btree_new_with_allocator(east_alloc, east_realloc2, east_free,
                                                 sizeof(EastValue *), fanout, cmp_ev, NULL);
     if (!bt) {
-        printf("GATE FAIL: a tree could not be made\n");
+        printf("GATE FAIL: btree_new_with_allocator gave no tree\n");
         exit(1);
     }
     btree_set_item_callbacks(bt, NULL, free_ev);
@@ -92,7 +104,6 @@ static EastValue *make_day(long day)
 int main(void)
 {
     enum { N = 1000, FANOUT = 32 };
-    int failures = 0;
 
     /* Insert N distinct integers in a shuffled, non-sorted order. 7919 is prime
      * and coprime to 1000, so i*7919 % N is a permutation. Each value's
@@ -102,10 +113,8 @@ int main(void)
         long k = (i * 7919) % N;
         EastValue *v = east_integer(k); /* ref=1, GC-tracked */
         const void *replaced = btree_set(bt, &v);
-        if (replaced != NULL || btree_oom(bt)) { /* all distinct -> never a replace */
-            printf("FAIL insert %ld: %s\n", k, replaced ? "replaced" : "out of memory");
-            failures++;
-        }
+        check(replaced == NULL, "insert: a distinct key replaced one"); /* all distinct */
+        check(!btree_oom(bt), "insert: out of memory");
     }
     if (btree_count(bt) != N) {
         printf("FAIL insert count: %zu != %d\n", btree_count(bt), N);
@@ -148,11 +157,9 @@ int main(void)
     for (long k = 0; k < N; k += 2) {
         EastValue *key = east_integer(k);
         const void *removed = btree_delete(bt, &key);
-        if (removed == NULL || btree_oom(bt)) { /* present */
-            printf("FAIL delete %ld: %s\n", k, removed ? "out of memory" : "absent");
-            failures++;
-        }
+        check(removed != NULL, "delete: a present key was not found");
         east_value_release(key); /* our lookup key (NOT the stored value) */
+        check(!btree_oom(bt), "delete: out of memory");
     }
     if (btree_count(bt) != N / 2) {
         printf("FAIL delete count: %zu != %d\n", btree_count(bt), N / 2);
@@ -164,10 +171,8 @@ int main(void)
     {
         EastValue *dup = east_integer(1); /* odd -> still present */
         const void *replaced = btree_set(bt, &dup);
-        if (replaced == NULL) { /* replaced -> old returned + item_free'd */
-            printf("FAIL overwrite: the equal value was not replaced\n");
-            failures++;
-        }
+        /* replaced -> old returned + item_free'd */
+        check(replaced != NULL, "overwrite: the stored value was not replaced");
     }
     if (btree_count(bt) != N / 2) {
         printf("FAIL overwrite count: %zu != %d\n", btree_count(bt), N / 2);
@@ -179,10 +184,7 @@ int main(void)
     for (long k = 0; k < N; k++) {
         EastValue *v = east_integer(k);
         btree_load(bt2, &v);
-        if (btree_oom(bt2)) {
-            printf("FAIL load %ld: out of memory\n", k);
-            failures++;
-        }
+        check(!btree_oom(bt2), "load: out of memory");
     }
     if (btree_count(bt2) != N) {
         printf("FAIL load count: %zu != %d\n", btree_count(bt2), N);
@@ -208,10 +210,8 @@ int main(void)
         long k = (i * 7919) % N;
         EastValue *s = make_day(k);
         const void *replaced = btree_set(bt3, &s);
-        if (replaced != NULL || btree_oom(bt3)) {
-            printf("FAIL struct insert %ld: %s\n", k, replaced ? "replaced" : "out of memory");
-            failures++;
-        }
+        check(replaced == NULL, "struct insert: a distinct key replaced one");
+        check(!btree_oom(bt3), "struct insert: out of memory");
     }
     EastValue **seen3 = malloc(N * sizeof *seen3);
     struct collect c3 = {seen3, 0};

@@ -93,8 +93,8 @@ import { getSomeorUndefined, type Origin } from "@elaraai/east-ui-components";
 import { LoadingFailedBox, LoadingWash, useSurfaceGestures } from "@elaraai/east-ui-components/internal";
 import { placedVertices, type SchematicPaintEffect } from "./paint";
 import { parallelLanes as paintParallelLanes } from "./routes";
-import { EMPTY_STRING_SET, type ItemBox, linkIndex } from "./selection";
-import { type LodTier, type WorldBox, buildCenterTree, declutterTiers, matchesExtent, tierSize } from "./model";
+import { EMPTY_STRING_SET, NO_LOADED_ROWS, NO_LOCKED_ROWS, type ItemBox, linkIndex } from "./selection";
+import { type LodTier, type WorldBox, buildCenterTree, declutterTiers, matchesExtent, taggedCards, tierSize } from "./model";
 import { refOfId, type SchematicDrawn, type SchematicRef } from "./drawn";
 import { boxCss } from "./camera";
 import { SchematicCardLayer } from "./card-layer";
@@ -114,6 +114,7 @@ import type { NetLeg, SchematicEdit, SchematicKeyRefusal } from "../edits.js";
 import type { SchematicWords } from "../messages.js";
 import type { SchematicNarrowedLook } from "../narrowing.js";
 import type { SchematicTool } from "../tools.js";
+import { lockText, type RowOrigin } from "../../shared/lock.js";
 import type { ZoomRange } from "../../shared/schedule/zoom.js";
 
 const stringEqual = equalFor(StringType);
@@ -231,8 +232,13 @@ export interface SchematicCanvasProps {
     readonly conflicted?: ReadonlySet<string> | undefined;
     /** The items whose rows break their fields' bounds (#1585), stored or changed, by key: each wears the same warn ring. None by default. */
     readonly bounded?: ReadonlySet<string> | undefined;
-    /** Entities whose underlying rows are locked against writes (remain selectable & inspectable, unlike layer-locked entities). */
-    readonly lockedRows?: ReadonlySet<string> | undefined;
+    /** The entities whose rows are locked against writes, each with why: they stay selectable, unlike a locked layer's. None by default. */
+    readonly lockedRows?: ReadonlyMap<string, string> | undefined;
+    /**
+     * Those of them a load wrote, each with where it came from (east-workspace#2079): an item's card says so by its
+     * source's tag, where it has room for one. None by default.
+     */
+    readonly loadedRows?: ReadonlyMap<string, RowOrigin> | undefined;
     /** The tool held. */
     readonly tool: SchematicTool;
     /** The link kind Connect draws; `undefined` where no link kind is editable. */
@@ -351,7 +357,7 @@ const NO_FIT: SchematicCanvasFit = { key: undefined, reading: false, box: undefi
  * the editing's history.
  */
 export const SchematicCanvas = memo(function SchematicCanvas({
-    value, data, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, lockedRows = EMPTY_STRING_SET, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
+    value, data, layers, narrowing, conflicted = EMPTY_STRING_SET, bounded = EMPTY_STRING_SET, lockedRows = NO_LOCKED_ROWS, loadedRows = NO_LOADED_ROWS, tool, linkKind, words, editing, onRefused, onAction, onSelection, onOpen,
     onZoneInView, drop, connectValues,
     viewport, density = NO_DENSITY, overview = NO_DENSITY, reading = false, standing = NO_STANDING, fit = NO_FIT, unread = NO_UNREAD, failure, stale = false,
     retained = false, onZoomRange, narrow = false, onElement, ref,
@@ -554,6 +560,11 @@ export const SchematicCanvas = memo(function SchematicCanvas({
         if (look.dot) for (const key of context) if (base.has(key)) base.set(key, "dot");
         return base;
     }, [visibleItems, centerTree, lod, ppu, selected, look.dot, context]);
+    // The cards that draw their source's tag, each with the line it stands on (east-workspace#2079): where the tag fits, by
+    // the declutter's rule. And why each locked row is locked, in the Schematic's words: what its card and its tag say.
+    const tagged = useMemo(() => (loadedRows.size === 0 ? undefined : taggedCards(visibleItems, centerTree, tiers, ppu, selected, (id) => loadedRows.has(id))),
+        [loadedRows, visibleItems, centerTree, tiers, ppu, selected]);
+    const lockedWords = useMemo(() => new Map([...lockedRows].map(([key, reason]) => [key, lockText(reason, words.m)] as const)), [lockedRows, words]);
 
     // --- The narrowing (#1392, §10.3): context faded, the matches ringed, framed and flown to. ---
     // The matches the canvas draws: what the frame boxes, at the zoom — each item by what it draws as, a card, a pin or
@@ -766,7 +777,7 @@ export const SchematicCanvas = memo(function SchematicCanvas({
                         per-card React re-layout (issue #57, invariant 6). It
                         holds the widest card too, which the recipe reads. */}
                     <SchematicCardLayer cardLayerRef={cardLayerRef} styles={styles} visibleItems={visibleItems} tiers={tiers} lod={lod} context={context}
-                        look={look} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} layerAlpha={layerAlpha}
+                        look={look} matches={matches} conflicted={conflicted} bounded={bounded} renderSelected={renderSelected} lockedKeys={lockedKeys} lockedRows={lockedWords} tagged={tagged} loadedRows={loadedRows} layerAlpha={layerAlpha}
                         connectDraft={connectDraft} dropMark={dropMark} centers={centers} cardSizesRef={cardSizesRef} applyCamera={applyCardSizes} />
                     {/* Drag box overlay — zoom (#153) or marquee (#159). The marquee
                         carries a live hit-count badge. Screen-space, host-relative. */}

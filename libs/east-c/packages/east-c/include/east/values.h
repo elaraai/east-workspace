@@ -395,6 +395,13 @@ EastValue *east_set_range(EastValue *set, EastKeyTest from, void *from_ctx, East
  * Set, the positions are not within `from`, the run does not start past
  * `set`'s last element, or memory cannot be had. */
 bool east_set_extend_sorted(EastValue *set, EastValue *from, size_t lo, size_t hi);
+/* The least and the greatest element of a set, borrowed from it; NULL for an
+ * empty set, and for a value that is no Set. Read off the store as it stands:
+ * the ends of `items` while the set is small, a walk down the tree's one edge
+ * past that. Neither collects a tree's `items`, so asking between changes
+ * costs the depth of the tree and never the set's length. */
+EastValue *east_set_min(EastValue *set);
+EastValue *east_set_max(EastValue *set);
 
 /* Releases a set's elements and frees its store (and elem_type), nulling the
  * fields. Shared by the refcount release path and the GC cycle-collector. */
@@ -439,6 +446,11 @@ EastValue *east_dict_range(EastValue *dict, EastKeyTest from, void *from_ctx, Ea
  * when either is no Dict, the positions are not within `from`, the run does
  * not start past `dict`'s last key, or memory cannot be had. */
 bool east_dict_extend_sorted(EastValue *dict, EastValue *from, size_t lo, size_t hi);
+/* The least and the greatest key of a dict, borrowed from it, read as
+ * east_set_min and east_set_max read a set's; NULL for an empty dict, and for
+ * a value that is no Dict. */
+EastValue *east_dict_min_key(EastValue *dict);
+EastValue *east_dict_max_key(EastValue *dict);
 
 /* Releases a dict's keys+values and frees its store (and key/val types),
  * nulling the fields. Shared by the refcount release path and the GC collector. */

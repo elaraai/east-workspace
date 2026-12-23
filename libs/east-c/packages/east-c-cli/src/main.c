@@ -1446,12 +1446,28 @@ static EvalResult exec_intake(const EastUnit *unit, ExecClock *clock)
     return ok ? eval_ok(east_null()) : exec_error("exec: the delivery cannot be taken in");
 }
 
+/* A patch unit: its jobs done by the library, which loads each job's fold
+ * itself, since a patch calls no platform function. `patched` takes how the
+ * unit ended — a conflict is its own outcome, never a failure — and the time
+ * each phase took is added to the clock's. */
+static EvalResult exec_patch(const EastUnit *unit, ExecClock *clock, EastUnitPatchOutcome *patched)
+{
+    east_unit_patch(unit, patched);
+    clock->load += patched->load_ms;
+    clock->compile += patched->compile_ms;
+    clock->execute += patched->execute_ms;
+    clock->output += patched->output_ms;
+    clock_gettime(CLOCK_MONOTONIC, &clock->mark);
+    if (patched->status == EAST_UNIT_PATCH_OK) return eval_ok(east_null());
+    return eval_error(patched->message ? patched->message : "exec: the patch cannot be applied");
+}
+
 /* `exec <unit>`: the unit's work done, its output written and its result
- * recorded where it says. Exits 0 for an ok outcome and 1 for a failure, whose
- * message and locations also go to stderr; a unit that cannot be read, or a
- * result that cannot be written, leaves no result and exits 2. With `profile`,
- * or EAST_PROFILE set, the work is profiled and its report printed on stderr
- * after the outcome. */
+ * recorded where it says. Exits 0 for an ok outcome and 1 for a failure or a
+ * patch's conflict, whose message and locations also go to stderr; a unit that
+ * cannot be read, or a result that cannot be written, leaves no result and
+ * exits 2. With `profile`, or EAST_PROFILE set, the work is profiled and its
+ * report printed on stderr after the outcome. */
 static int cmd_exec(const char *unit_path, bool verbose, bool profile)
 {
     east_type_of_type_init();
@@ -1475,26 +1491,39 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
     memset(&clock, 0, sizeof(clock));
     clock_gettime(CLOCK_MONOTONIC, &clock.mark);
     bool profiling = east_profile_start(profile);
+    EastUnitPatchOutcome patched;
+    memset(&patched, 0, sizeof(patched));
     EvalResult outcome = unit->intake  ? exec_intake(unit, &clock)
                          : unit->merge ? exec_merge(unit, &clock)
+                         : unit->patch ? exec_patch(unit, &clock, &patched)
                                        : exec_run(unit, &clock, verbose);
     east_profile_enable(false);
 
     bool ok = outcome.status != EVAL_ERROR;
-    size_t num_locations = ok ? 0 : outcome.num_locations;
+    bool conflict = !ok && patched.status == EAST_UNIT_PATCH_CONFLICT;
+    /* A patch brings its own locations: where a job's fold raised its
+     * conflict. */
+    size_t num_locations = ok ? 0 : unit->patch ? patched.num_locations : outcome.num_locations;
     EastUnitLocation *locations =
         num_locations > 0 ? calloc(num_locations, sizeof(EastUnitLocation)) : NULL;
     if (!locations) num_locations = 0;
     for (size_t i = 0; i < num_locations; i++) {
-        locations[i].filename = outcome.locations[i].filename ? outcome.locations[i].filename : "";
-        locations[i].line = outcome.locations[i].line;
-        locations[i].column = outcome.locations[i].column;
+        if (unit->patch) {
+            locations[i] = patched.locations[i];
+        } else {
+            locations[i].filename = outcome.locations[i].filename;
+            locations[i].line = outcome.locations[i].line;
+            locations[i].column = outcome.locations[i].column;
+        }
+        if (!locations[i].filename) locations[i].filename = "";
     }
     const char *message = ok                      ? NULL
                           : outcome.error_message ? outcome.error_message
                                                   : "unknown error";
     EastUnitResult result = {
         .ok = ok,
+        .conflict = conflict,
+        .job = patched.job,
         .message = message,
         .locations = locations,
         .num_locations = num_locations,
@@ -1512,7 +1541,10 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         free(err);
         code = 2;
     } else if (!ok) {
-        fprintf(stderr, "Error: %s\n", message);
+        if (conflict)
+            fprintf(stderr, "Conflict: job %ld: %s\n", (long)patched.job, message);
+        else
+            fprintf(stderr, "Error: %s\n", message);
         for (size_t i = 0; i < num_locations; i++)
             fprintf(stderr, "  at %s:%ld:%ld\n", locations[i].filename, (long)locations[i].line,
                     (long)locations[i].column);
@@ -1530,6 +1562,7 @@ static int cmd_exec(const char *unit_path, bool verbose, bool profile)
         fprintf(stderr, "  Peak RSS: %8.1f MB\n", (double)result.peak_bytes / (1024.0 * 1024.0));
     }
     free(locations);
+    east_unit_patch_outcome_free(&patched);
     if (outcome.value) east_value_release(outcome.value);
     eval_result_free(&outcome);
     east_unit_free(unit);
@@ -1889,10 +1922,11 @@ static void print_usage(const char *prog)
             "Commands:\n"
             "  run      Run an East IR program\n"
             "  exec     Execute a unit, the runner protocol: run a program, merge the parts\n"
-            "           of an output, or take a delivered collection in, as the unit file\n"
-            "           says, write the output and record the result; exit 0 when it is\n"
-            "           ok and 1 when it failed. Relative paths in the unit are relative\n"
-            "           to its directory.\n"
+            "           of an output, take a delivered collection in, or patch stored\n"
+            "           collections, as the unit file says, write the output and record\n"
+            "           the result; exit 0 when it is ok and 1 when it failed, or a patch\n"
+            "           met a conflict. Relative paths in the unit are relative to its\n"
+            "           directory.\n"
             "  convert  Decode a value file and re-encode in another format.\n"
             "           Output format is determined by -o's extension; omit -o to\n"
             "           print east-text to stdout. Auto-extracts the type from\n"

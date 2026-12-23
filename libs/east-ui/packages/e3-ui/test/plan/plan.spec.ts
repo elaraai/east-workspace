@@ -70,11 +70,12 @@ describeEast("Plan", (test) => {
         // `Plan.axis({ … })` is the TIME shorthand — the arm IS the declaration (#631).
         $(Assert.equal(root.axis.getTag(), "time"));
         const axis = $.let(root.axis.unwrap("time"));
-        $(Assert.equal(axis.window.unwrap("some").min, W27));
-        $(Assert.equal(axis.window.unwrap("some").max, END));
-        $(Assert.equal(axis.resolution.hasTag("week"), true));
-        $(Assert.equal(axis.resolutions.length(), 2n));
-        $(Assert.equal(axis.resolutions.get(1n).hasTag("day"), true));
+        const mode = $.let(axis.mode.unwrap("resolution"));
+        $(Assert.equal(mode.window.unwrap("some").min, W27));
+        $(Assert.equal(mode.window.unwrap("some").max, END));
+        $(Assert.equal(mode.resolution.hasTag("week"), true));
+        $(Assert.equal(mode.resolutions.length(), 2n));
+        $(Assert.equal(mode.resolutions.get(1n).hasTag("day"), true));
         $(Assert.equal(axis.now.unwrap("some"), W31));
         $(Assert.equal(axis.format.unwrap("some"), "W"));
         $(Assert.equal(root.grain.unwrap("some").hasTag("group"), true));
@@ -127,7 +128,7 @@ describeEast("Plan", (test) => {
         $(Assert.equal(ordinal.axis.getTag(), "ordinal"));
         // A stated window builds, inline or paged alike.
         const stated = $.let(Plan.Root({ axis: Plan.axis({ window: { min: W27, max: END }, resolution: "week" }), data, series: [] }));
-        $(Assert.equal(stated.axis.unwrap("time").window.hasTag("some"), true));
+        $(Assert.equal(stated.axis.unwrap("time").mode.unwrap("resolution").window.hasTag("some"), true));
     });
 
     test("the root carries the link graph (R1); Plan.link maps over data — a key, two run refs and a quantity (#824)", $ => {

@@ -551,7 +551,7 @@ static EvalResult fetch_perform(FetchRequest *rq, FetchResponse *rs)
         bool get_or_head = strcmp(rq->method, "GET") == 0 || strcmp(rq->method, "HEAD") == 0;
         if (((rs->status == 301 || rs->status == 302) && strcmp(rq->method, "POST") == 0) ||
             (rs->status == 303 && !get_or_head)) {
-            strcpy(rq->method, "GET");
+            snprintf(rq->method, sizeof rq->method, "GET");
             rq->body = NULL;
             rq->body_len = 0;
             static const char *const body_headers[4] = {"content-encoding", "content-language",

@@ -20,7 +20,7 @@ export CMAKE_GENERATOR := Ninja
 .PHONY: install install-cli test test-east-py test-east-py-std test-east-py-io test-east-py-datascience \
         test-east-py-cli test-conformance \
         reinstall-east-py reinstall-east-py-std reinstall-east-py-io build-deps \
-        test-export lint lint-headers lint-headers-fix format typecheck check \
+        test-export lint lint-ruff lint-east lint-headers lint-headers-fix format typecheck check \
         vendor build-wheels clean build help
 
 # ── Setup ─────────────────────────────────────────────────────────────
@@ -143,14 +143,28 @@ test:
 
 # ── Code Quality ─────────────────────────────────────────────────────
 
-## Run linter: ruff, then the East rules (#638) over every package's own
-## East bodies — the build's refusals at edit time, as an editor sees them.
-EAST_LINT_PATHS = packages/east-py/east packages/east-py-std packages/east-py-io \
-	packages/east-py-cli/east_py_cli packages/east-py-datascience/src
-lint: lint-headers
-	uv run ruff check packages/
-	uv run east-py lint $(EAST_LINT_PATHS)
+## Run linter. The python first: the license headers, ruff, the East rules
+## and mypy, each a target below. Then east-py-datascience's TypeScript, whose
+## lint runs TypeScript's East rules: east-diagnostics, and the eslint plugin
+## that loads them from its dist, are built first.
+lint: lint-headers lint-ruff lint-east typecheck
+	pnpm --filter @elaraai/east-diagnostics --filter @elaraai/eslint-plugin-east run build
 	cd packages/east-py-datascience && pnpm run lint
+
+## ruff over every python file in the checkout, wherever it sits: this lib's by
+## its own configuration, the rest (the release scripts, docker's checks, a
+## package's python tests) by the root's ruff.toml, which is this lib's rule set
+lint-ruff:
+	uv run ruff check $(REPO_ROOT)
+
+## The East rules (#638) over this lib's python, as `east-py lint` walks it:
+## every rule over the packages' sources, bench and scripts — the build's
+## refusals at edit time, as an editor sees them — and the rules over python's
+## own handling of East values over each test tree. No path is listed: a new
+## package or folder is walked with nothing added. What the walk passes over is
+## in pyproject.toml ([tool.east-py]), with why.
+lint-east:
+	uv run east-py lint packages scripts
 
 ## Check license headers (fails if any files need updating)
 lint-headers:
@@ -164,7 +178,9 @@ lint-headers-fix:
 format:
 	uv run ruff format packages/
 
-## Type check
+## Type check: mypy over each package's source, by the package's own
+## configuration. Part of `lint`. It says the same with the optional libraries
+## installed (`make install`) and without them (CI's lint job).
 typecheck:
 	cd packages/east-py && uv run mypy east
 	cd packages/east-py-std && uv run mypy east_py_std
@@ -173,7 +189,7 @@ typecheck:
 	cd packages/east-py-datascience && uv run mypy src/east_py_datascience
 
 ## Run all quality checks
-check: lint typecheck test
+check: lint test
 
 # ── Build ─────────────────────────────────────────────────────────────
 
@@ -248,12 +264,14 @@ help:
 	@echo "  test-east-py-datascience - Run east-py-datascience tests"
 	@echo "  test-export       - Export test IR from TypeScript packages"
 	@echo ""
-	@echo "  lint              - Run linter (license headers, ruff, east-py lint over the East bodies)"
+	@echo "  lint              - Run linter (license headers, ruff, the East rules, mypy, then the TypeScript)"
+	@echo "  lint-ruff         - ruff over every python file in the checkout"
+	@echo "  lint-east         - The East rules over this lib's python (east-py lint packages scripts)"
 	@echo "  lint-headers      - Check license headers only"
 	@echo "  lint-headers-fix  - Add missing license headers"
 	@echo "  format            - Format code"
-	@echo "  typecheck         - Type check"
-	@echo "  check             - Run lint + typecheck + test"
+	@echo "  typecheck         - Type check (mypy over each package's source); part of lint"
+	@echo "  check             - Run lint + test"
 	@echo ""
 	@echo "  build             - Build wheels for all packages"
 	@echo "  vendor            - Stage east-c (+ east-py .pxd) into _vendor/ for packaged builds"

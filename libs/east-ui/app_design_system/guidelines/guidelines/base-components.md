@@ -10,7 +10,7 @@ east-ui doesn't have yet is named here and marked "no east-ui slot".
 
 ## Buttons (`<Button>`, `<IconButton>`) — four roles, never invent a fifth
 
-- **Primary** — commits a patch, or confirms in a `<Dialog>` · `--brand-d`
+- **Primary** — commits a patch, or confirms in a Confirmation · `--brand-d`
   fill, `--paper` text, hover `--brand-dd` · one per surface
 - **Default** — non-destructive route · `--paper` fill, `--rule-strong`
   border, hover `--paper-2`
@@ -19,12 +19,17 @@ east-ui doesn't have yet is named here and marked "no east-ui slot".
 - **Link/ghost** — navigation only · `--brand-d` text, hover `--brand-dd` ·
   trailing `→` if onward
 
-**Sizes** — md 32 (default): 12px inline padding, icon 16 · sm 24: 8px
-inline padding, icon 14. Both Inter Tight 12.5px (`--fs-body-sm`),
+**Sizes** — md 32 (default): 12px inline padding, Inter Tight 12.5px
+(`--fs-body-sm`) · sm 26: 8px inline padding, Inter Tight 11.5px. Both
 `--r-md`. sm is only for a 36px band — the eyebrow row, the 36 footer
-band — for rows at compact 32 and condensed 28, and for the slice
-toolbar's band and its popovers' feet (Toolbar & slice). Comfortable 36 rows
-keep the md 32 ghost icon button. Primary and Override are always md.
+band — for rows at compact 32 and condensed 28, and for a popover's foot
+(Toolbar & slice). Comfortable 36 rows keep the md 32 ghost icon button.
+Primary and Override are always md. **In a toolbar's row** a button stands
+the row's 28, with md's padding and face, as tall as the search pill
+beside it (Toolbar & slice). These are east-ui's sizes (`button` recipe:
+`md`, `xs`, and `sm` for the row), and a test holds the recipe and the
+Button card to each other; the small button's words are 11.5 because at
+12.5 an icon beside them stands a pixel low against them.
 
 **Loading** — an action that hasn't answered after `--dur-base` keeps its
 label and fill; an 8px live dot in the label's colour (the Status pulse)
@@ -36,23 +41,26 @@ leaving). No spinner, no progress text.
 **Commit cluster**: `Override · Modify · Apply`, left→right, increasing
 commitment — every commit surface, always this order (trains a motor habit).
 
-**Destructive actions** — there is no red button. The action (a menu item,
-a row action) opens a `<Dialog>`; its Primary carries the named verb
+**Destructive actions** — there is no red button, and no dialog. The action
+(a menu item, a row action) opens a Confirmation, a popover anchored to it
+(Overlays › Confirmation); its Primary carries the named verb
 (`Archive roster`, `Delete scenario`). `--neg` appears only on the
 destructive menu item, as `--neg-text`.
 
-**Icon buttons**: 32×32 (24×24 at sm) with `aria-label` and a Tooltip that
-names them, toolbars and row-end only; ghost variant (no border, `--ink-3`,
-hover `--paper-3` + `--ink`) for repeated in-row controls. Labelled
-icon+text buttons: icon leading, 8px gap; trailing icons only for onward
-navigation (arrow) or disclosure (chevron).
+**Icon buttons**: 32×32 (24×24 at sm; 26×26 beside a small labelled
+button, so the two stand one height; 28×28 in a toolbar's row), the icon
+14 in each, with `aria-label` and a Tooltip that names them,
+toolbars and row-end only; ghost variant (no border, `--ink-3`, hover
+`--paper-3` + `--ink`) for repeated in-row controls. Labelled icon+text
+buttons: icon leading, the words' size, 8px gap; trailing icons only for
+onward navigation (arrow) or disclosure (chevron).
 
-## Keyboard (`<Hotkey>`, `<Kbd>`, `<CommandPalette>`)
+## Keyboard (`<Hotkey>`, `<Kbd>`)
 
 `⏎` apply/commit · `⌫` clear selection · `esc` discard dirty · `⌥`+drag
-duplicate · `⌘ /` search · `⌘ k` command palette · `j`/`k` queue next/prev ·
+duplicate · `⌘ /` search · `j`/`k` queue next/prev ·
 `[`/`]` page prev/next · `g`/`G` first/last page. No key toggles the
-sidebar — its chevron does.
+sidebar — its chevron does. There is no command palette.
 
 **Kbd** — every key the UI shows is a Kbd cap: in running text, in the
 search Input's hint, as a Menu accelerator and inside a Tooltip. Cap 20
@@ -94,8 +102,8 @@ marker and a loading button.
 - **Radio group** — form choice from a small set; selected mark `--brand-d`.
 - **Segmented control** (`<SegmentGroup>`, the SegmentGroup card) —
   view-state toggle (horizon, view-mode): 2–4 options, applies
-  immediately, never inside a form. md 32 in toolbars, sm 24 in a 36px
-  band. 1px `--rule-strong` box, `--r-md`, options split by 1px
+  immediately, never inside a form. md 32, sm 24 in a 36px band, and the
+  row's 28 in a toolbar's row (Toolbar & slice). 1px `--rule-strong` box, `--r-md`, options split by 1px
   `--rule-strong`; mono uppercase 600 / 0.16em, 11px at md and 10.5px at
   sm; rest `--ink-4`, hover `--paper-2` + `--ink-2`, active `--brand-tint`
   fill + `--brand-dd` text, focus ring, disabled `--ink-5`.
@@ -107,7 +115,7 @@ marker and a loading button.
   it, Inter Tight 13 `--ink`. In a collection it leads the row in a 46px
   column (20 + 14 + 12); `⇧`-click selects a range.
 - **Search input** (`<Input>` · search, the Input card) — 240 × 32 in a
-  form, dialog or panel, `--paper`, 1px `--rule-strong`, `--r-md`, pad 0 12, gap 8:
+  form, popover or panel, `--paper`, 1px `--rule-strong`, `--r-md`, pad 0 12, gap 8:
   `fa-magnifying-glass` 14 `--ink-4`, query 13 `--ink`, placeholder
   `--ink-4`, the `⌘ /` Kbd hint at the end while empty and unfocused.
   Hover `--paper-2`, focus ring (hint hidden), filled shows a `×` clear
@@ -183,7 +191,10 @@ clips horizontally only, with 3px of clip room at each end so focus rings
 show. It takes its width from its container, never its content. Items are
 `flex: none`; the first end item takes the slack. Gap md 10 (the Plan) · lg
 12 (every other host). Overlays float over the page: the band never
-changes height.
+changes height. Every control in the row stands 28, so the row reads as one
+line: a chip, the chip a row folds into, a seg strip, the search pill, key
+search and every button. Outside a row each keeps its own height. This is
+east-ui's rule (`theme/toolbar-row.ts`).
 
 **Bands** — eyebrow (`frameEyebrow`: Table, Deck, Library, Chart,
 Schematic) ≥ 44, pad 8 12, `--paper`, hairline `--rule` below; Table, Deck
@@ -218,8 +229,8 @@ its summary chip and caret (the Plan's range cluster at Range, the Sheet's
 default rail at Search). Series, the history bar, key search, diagnostics
 and the paged badge never fold.
 
-**Rail chip** (east-ui `chip`, not the `<ChipRail>` chip) — 22, pad 0 10,
-gap 6, 1px `--rule-strong`, `--r-sm`, `--paper`, Inter Tight 12.5/500
+**Rail chip** (east-ui `chip`, not the `<ChipRail>` chip) — 22, and the
+row's 28 in a toolbar's row, pad 0 10, gap 6, 1px `--rule-strong`, `--r-sm`, `--paper`, Inter Tight 12.5/500
 `--ink-2`. Numeric: mono 11. Caps: mono 10.5/600/0.1em, a control's own
 label (`+ FILTER`, `+ DIMENSION`, `+ COHORT`). Tones: neutral · brand
 (`--brand-tint`, 1px `--brand-d`, `--brand-dd`) · dashed (`--ink-4`) · more
@@ -229,7 +240,7 @@ Every chip and trigger is a button and takes `--shadow-focus`; segments,
 tabs and context options take the inset ring. One caret everywhere:
 `fa-chevron-down` 8 in its part's ink, `--ink-4` after a trigger. Every part
 that sits in the row is `--r-sm`: chips, the search pill, the seg strip,
-the context switch, `+ TAB`, the badge; buttons (sm 24) and the edit
+the context switch, `+ TAB`, the badge; buttons (the row's 28) and the edit
 popover are `--r-md`. No chip has a disabled look: an unavailable part is
 hidden.
 
@@ -244,7 +255,7 @@ rail) · focused (standalone) · editor (the sectioned editor).
   with `×`, then `+N more`, then `+ FILTER`. Folded: `Filter`, `N filters`.
 - **search** — the pill: 28, 200–480, mono 11, `/` hint, no magnifier
   inside. Folded: `Search`, `"query"`. On a paged source that declares
-  `seek`, key search replaces it: a 26 combobox, `N matches`, `k of n`,
+  `seek`, key search replaces it: a 28 combobox, `N matches`, `k of n`,
   Previous / Next match.
 - **range** — one numeric chip (`All time`, or `JUN 29 – SEP 20` + `84d`),
   the seg strip beside it when it has resolutions. Folded: `Range`.
@@ -272,7 +283,7 @@ says `~N` in its tab counts instead.
 nested editor opens inline, never as a popover on a popover.
 SliceEditPopover: `--paper`, 1px `--rule-strong`, `--r-md`, no shadow, sm
 320 · lg 380, 12 arrow; head mono 10.5/600/0.04em with `×`; body pad 12
-14, 50vh (flush 0); foot `--paper-2`, a link left, Default sm 24 actions
+14, 50vh (flush 0); foot `--paper-2`, a link left, Default sm 26 actions
 right, never a Primary. Presets, compare, resolution, picks, typing, `×`,
 Clear all, toggles, the legend and the brush apply at once; Add, Apply and
 Save wait for their button.
@@ -280,8 +291,8 @@ Save wait for their button.
 **Plan** — start: the cluster (cohort · filter · search), `scope`, `seek`,
 the grain strip `GROUP · RESOURCE`, the range cluster, the resolution strip
 `WEEK · DAY`, diagnostics (≤ 360, truncated); end: the summary, Series
-(Default sm 24), the history bar. Under 480 wide there is no band: one
-wrapping row, gap 8, pad 10 12 8, of the rail as one cluster (range
+(Default, the row's 28), the history bar. Under 480 wide there is no band:
+one wrapping row, gap 8, pad 10 12 8, of the rail as one cluster (range
 included), the resolution menu, diagnostics and history. **Sheet** —
 start: the view tabs, the context switch (`CONTEXT none ± 1 ± 3`), the
 count line; end: `seek`, the rail (default `search`), the badge, history.
@@ -326,9 +337,9 @@ horizon as a slice affordance, and the host table above.
 - **Row gap** — the Plan's md 10 → 12, as every host. Reason: the 4px scale.
 - **Sheet tabs** — 30 tall in a 46 band, mono 10.5/600/0.12em, pad 0 2, gap 7 → the Tabs part, 11/600/0.16em, at the band's full height with the underline on its hairline; pad 0 4, gap 8; hover `--paper-2` + `--ink-2`; focus inset, kept with the underline. Reason: the Tabs part; the underline should mark the sheet beneath.
 - **Tab ×** — on every tab → visible on the active, hovered and focused tab; its 14 box always kept. Reason: noise; hover never re-folds.
-- **`+ TAB`** — solid 22, mono 9.5 → the dashed caps chip (`+ FILTER`'s), a 22 square when compact. Reason: one add affordance.
-- **Context switch** — a hand-built 22 strip of tinted pills → SegmentGroup sm 24 after a `CONTEXT` caption (mono 10/600/0.14em), the caption being what drops at rank 12. Reason: view modes → SegmentGroup (component-rules §5).
-- **Grain and resolution strips** — 25, pad 5 11, mono 10/600/0.1em, `--rule` splits, `--r-sm` → SegmentGroup sm 24: pad 0 8, mono 10.5/600/0.16em, `--rule-strong` splits, `--r-md`, the outside focus ring, disabled `--ink-5`; folded, the caps chip. Supersedes the earlier 6 → 4 radius change. Reason: the SegmentGroup card.
+- **`+ TAB`** — solid 22, mono 9.5 → the dashed caps chip (`+ FILTER`'s), a square when compact. Reason: one add affordance.
+- **Context switch** — a hand-built 22 strip of tinted pills → SegmentGroup at the row's 28 after a `CONTEXT` caption (mono 10/600/0.14em), the caption being what drops at rank 12. Reason: view modes → SegmentGroup (component-rules §5).
+- **Grain and resolution strips** — 25, pad 5 11, mono 10/600/0.1em, `--rule` splits, `--r-sm` → SegmentGroup at the row's 28: pad 0 8, mono 10.5/600/0.16em, `--rule-strong` splits, `--r-md`, the outside focus ring, disabled `--ink-5`; folded, the caps chip. Supersedes the earlier 6 → 4 radius change. Reason: the SegmentGroup card.
 - **Plan summary, Sheet count line** — mono 10/600/0.1em caps `--ink-4`, and mono 10.5 `--ink-4` → Slice.Summary's voice: mono 10.5 `--ink-3`, tabular, the counts 600 `--ink`, sentence case. Reason: caps numerals at 10 read slowly; one voice for every count.
 - **Paged badge** — 20, pad 0 6, `--paper-3`, mono 9.5/600/0.1em caps `--ink-4` → the Tag with a dashed edge: 20, pad 0 8, `--paper-3`, 1px dashed `--rule-strong`, mono 10/500 `--ink-3`, `Loaded rows only`, and a Tooltip with the n. Reason: a named fact is a Tag; dashed means partial; `--ink-3` at 10 reads.
 - **Loading** — none → past `--dur-base`, the Loading Status takes the slot of the count it will change (the Plan's summary, the Sheet's count line, Slice.Summary's N of M), held at that count's width. Reason: a slice change had no in-flight state; nothing re-folds.
@@ -357,12 +368,12 @@ horizon as a slice affordance, and the host table above.
 - **Head ×** — 22, `--ink` → the ghost icon button sm 24 (`--ink-3`, hover `--paper-3` + `--ink`).
 - **Section captions** — mono 11/600/0.18em → 10/600/0.14em. Reason: they outranked the popover's own 10.5 head.
 - **Fields** — 26 → the Input's 32, mono 13/500 for ids and numbers, tags as 22 brand chips. Reason: the Field and Input parts.
-- **Actions** — Add filter's body Add + foot Done, Edit's body Apply + foot Cancel, the disclosure's body Apply + Cancel → one row per editor, in its foot: Cancel · Add, Cancel · Apply. The cohort builder's clause Add stays in the body at md 32. Reason: sm 24 only in feet (component-rules §4); no duplicate closers.
+- **Actions** — Add filter's body Add + foot Done, Edit's body Apply + foot Cancel, the disclosure's body Apply + Cancel → one row per editor, in its foot: Cancel · Add, Cancel · Apply. The cohort builder's clause Add stays in the body at md 32. Reason: sm 26 only in feet (component-rules §4); no duplicate closers.
 - **Edit · {fieldId}** — the locked field repeated as a `--brand-dd` label → dropped; the head names it. Reason: brand means interactive.
 - **Hints** — all mono 10 `--ink-3` → missing input stays help; invalid input (a start after its end, a non-whole number) is the Field's error: 1px `--neg` edge, `--neg-text`. Reason: Field › invalid.
 - **Range presets** — Inter Tight 12.5 → the rail chip, mono 11. Reason: numerals are mono.
 - **Split by** — link-style names 12 apart and a Done foot → a flush list of Menu items (32, pad 0 12, hover `--paper-2`, focus inset, the current dimension checked `--brand-d`), no foot. Reason: Links are navigation only; a pick applies and closes.
-- **Remove cohort** — a `--neg-text` foot link → a Default sm 24 `Remove cohort…` that opens the Dialog. Reason: destructive → Dialog; `--neg` only on a destructive menu item.
+- **Remove cohort** — a `--neg-text` foot link → a Default sm 26 `Remove cohort…` that asks first, inline in the popover (never a popover on a popover): `Can't be undone` · `Remove cohort "Late"?` · Cancel + `Remove cohort`. Reason: destructive → a Confirmation; `--neg` only on a destructive menu item.
 - **Row ×** — a 20 glyph in `N active filters` and the cohort clause boxes → the ghost icon button sm 24, in 32 rows. Reason: target size.
 - **Saving** — none → Save, Apply and Add take the Button's loading form past `--dur-base`.
 - **Foot link** — mono 11 → the Link, Inter Tight 12.5/500 `--brand-d`. Reason: the foot's buttons are Inter Tight; the Link part.
@@ -388,17 +399,17 @@ horizon as a slice affordance, and the host table above.
 **History bar**
 
 - **Messages** — a mono 11 status sentence before the buttons, and an error line that grows the band → no sentence in the band: stale, unknown outcome, rejected and conflict each raise the Banner band under the toolbar (stale; guard `Unconfirmed`; error `Rejected`, `Conflict`, the latest error joining the message); reconciling shows the Loading Status; applying shows only Apply's loading form. Reason: the band never changes height; the row keeps its width for the slice; Banner is the in-flow notice.
-- **Buttons** — five Default icon squares (a hidden issues slot, Undo, Redo, Discard ×, Apply ✓ in `--pos`) → Undo and Redo ghost icon sm 24, Discard a Default icon `fa-trash-can`, Apply a labelled Default sm 24, at the same width; Retry request and Retry refresh (`fa-rotate`) → `Retry`, the aria-label keeping which. Reason: the commit reads as a word; × read as close; the check isn't a state icon.
+- **Buttons** — five Default icon squares (a hidden issues slot, Undo, Redo, Discard ×, Apply ✓ in `--pos`) → Undo and Redo ghost icon buttons, Discard a Default icon `fa-trash-can`, Apply a labelled Default, each the row's 28, at the same width; Retry request and Retry refresh (`fa-rotate`) → `Retry`, the aria-label keeping which. Reason: the commit reads as a word; × read as close; the check isn't a state icon.
 - **Issues** — icon-only in a reserved 24 slot → icon + count (mono 11/600), only while there are issues.
 - **Applying** — everything disabled, aria-busy only → Apply's loading form; Undo, Redo and Discard disabled.
-- **Discard** — immediate → the Dialog (`Can't be undone` · `Discard N draft changes?` · Cancel + `Discard changes`). Reason: it clears the drafts and the history (component-rules §4).
+- **Discard** — immediate → asks first, in a Confirmation anchored to Discard; in a phone's frame, where nothing is anchored, in a band under the row (`Can't be undone` · `Discard N draft changes?` · Cancel + `Discard changes`). Never a dialog. Reason: it clears the drafts and the history (component-rules §4).
 
 **Pick panel**
 
 - **Series button** — `fa-layer-group`, Split's family icon in the same row → `fa-eye`; `4 of 7` meta while any series is hidden; open `--paper-2` → `--paper-3`.
 - **Rows** — hover `--paper-3` → `--paper-2` (`--paper-3` on a row means selected); focus the inset ring, ↑ ↓ move, Space toggles; pad 8 14 → 8 12, at least 44; eye 9 → 12 in a 14 slot.
 - **Search** — the rail pill with a magnifier inside → the Search Input, 32.
-- **Show all** — none → a foot `Show all` (Default sm 24) while any series is hidden.
+- **Show all** — none → a foot `Show all` (Default sm 26) while any series is hidden.
 
 **Drawing fix** — the cards' Tooltip gains the Tooltip card's 1px `--rule-strong` edge.
 
@@ -518,10 +529,11 @@ pill.
   circles for avatars. Labels, headers and units stay real; the Loading
   Status in the eyebrow carries the pulse. No shimmer.
 
-## Overlays (`<Tooltip>`, `<Popover>`, `<HoverCard>`, `<Menu>`, `<Dialog>`)
+## Overlays (`<Tooltip>`, `<Popover>`, `<HoverCard>`, `<Menu>`)
 
 No overlay casts a shadow; each separates from the page with a 1px
-`--rule-strong` edge.
+`--rule-strong` edge. Every overlay is anchored to the control that opened
+it: there is no dialog, no command palette and no modal of any kind.
 
 - **Tooltip** — text only: a definition, a formula, an n, or the name of
   an icon-only control (the collapsed sidebar, icon buttons), with its
@@ -535,21 +547,29 @@ No overlay casts a shadow; each separates from the page with a 1px
   arrow. Widths xs 240 · sm 280 (default; the map's overlay card) · md 320
   · lg 360; the slice editor's own sm 320 · lg 380 (Toolbar & slice).
   Sections pad 12 split by 1px `--rule`; body is the key/value
-  part. Links and Default actions, never a Primary. Trust chip → full
-  stamp is the canonical popover.
+  part. Links and Default actions, never a Primary, the Confirmation's
+  foot aside. Trust chip → full stamp is the canonical popover.
 - **Menu** — secondary/tertiary actions; kebab trigger (`fa-ellipsis`, the
   ghost icon button); 200–280 wide; group headers mono 9.5/600 caps; items
   32, pad 0 12; accelerators are Kbd caps, right-aligned, 24 clear of the
   label; a disabled item's reason sits in the accelerator slot in mono
   `--ink-4`; destructive items in `--neg-text` at the bottom after a
-  hairline, no accelerator, each opening a `<Dialog>`.
-- **Dialog** — the ONLY modal, and a confirmation step, not a commit
-  surface: it confirms an irreversible or destructive action started
-  elsewhere (publish, archive, delete) and never holds fields, edits or
-  the `Override · Modify · Apply` cluster. `--paper` · 1px `--rule-strong`
-  · `--r-lg` · no shadow. Mono eyebrow naming the irreversibility · DM
-  Sans 20px title (`--fs-title-lg`) · concrete consequence in human terms
-  · exactly Cancel (Default) + Primary carrying the named verb. No close-X.
+  hairline, no accelerator, each opening its Confirmation.
+- **Confirmation** (`<Popover>`) — a popover anchored to the control that
+  asked, never a dialog and never modal: nothing dims, and the page behind
+  it stays live. A confirmation step, not a commit surface: it confirms an
+  irreversible or destructive action (publish, archive, delete) and never
+  holds fields, edits or the `Override · Modify · Apply` cluster. The edit
+  popover's chrome (Toolbar & slice › Editing): `--paper` · 1px
+  `--rule-strong` · `--r-md` · no shadow. Head: the mono label naming the
+  irreversibility (`Can't be undone`), no close-×. Body: what it asks
+  (`Archive roster "Night"?`), then the concrete consequence in human
+  terms. Foot: exactly Cancel (Default) + the Primary carrying the named
+  verb, the one popover foot that holds a Primary. Focus is on Cancel as
+  it opens; `esc` and a press outside are Cancel. While the action runs
+  the Primary takes its loading form and Cancel is off; refused, it says
+  why and stays. One asked from inside a popover is drawn inline, in that
+  popover's body, never as a popover on a popover.
   **Toast is forbidden** — transient feedback is a Banner in the
   originating surface. Drawer is only the rail's presentation at ≤560px.
 - **Accordion** — long Configure surfaces only; headers carry eyebrow +
@@ -631,8 +651,10 @@ mono (provenance is non-negotiable); errors in the help slot, not a toast.
 
 ## Icons
 
-Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px inline, 16px in
-buttons. Icon colour inherits `currentColor`; only the three state icons
+Font Awesome 6 Free, `fa-solid` only, from the CDN — 14px, inline and
+alone in a button; beside a button's words, the words' size. Icon colour
+inherits `currentColor`;
+only the three state icons
 carry semantic colour (warn `triangle-exclamation`, neg
 `circle-exclamation`, pos `check`). Every icon has an accessible label. No
 `fa-regular`/`fa-brands`, no SVG, no emoji.
@@ -644,7 +666,7 @@ frames 12px, table cells 12px horizontally (the first and last take the
 Frame's padding), internal gaps 8px. Radii: `--r-sm` 4px
 chips, counts, NEW, DeltaPill, kbd, run bars · `--r-md` 6px buttons,
 controls, menus, popovers, and the cards and columns inside a Frame (Item
-card, Board column, graph node) · `--r-lg` 10px frames, dialogs, the
+card, Board column, graph node) · `--r-lg` 10px frames, the
 Commit bar, the Stamp. The focus ring is the only shadow: outside on
 controls (`--shadow-focus`), inset on cells and rows
 (`--shadow-focus-inset`).

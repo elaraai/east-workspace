@@ -138,7 +138,7 @@ function groupedRows(shape: ViewShape, source: PrintSource, values: readonly Val
     for (const ask of values) {
         const name = named(valueName(fieldShape, ask));
         fields.push({ name, kind: "value", index: ask.index });
-        entries.push({ name, value: valueOf(ask, "null") });
+        entries.push({ name, value: valueOf(ask, "null", source) });
     }
     const grouped = shape.groups.length === 0 ? [`[${totalRow(source, values)}]`] : groupStages(source, shape.groups, shape.extras, values, "values", extraPeriod);
     return { fields, stages: [...grouped, namedRow(entries)] };

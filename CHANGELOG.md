@@ -323,6 +323,30 @@ requests; this file is the record of behaviour. Changes land under
 
 ### e3
 
+- **A Save of a record with indexes is applied on the record's runner**, in the
+  launch that runs its mutation (#1990): east-c reads and writes the segments
+  the change touches, in the primary and in each index, where e3's own process
+  did. A browser's e3 does it on a worker. The record, its indexes, its history
+  and every refusal are what they were, byte for byte and word for word, and
+  nothing is to be migrated. What a caller may notice: a mutation's time limit
+  (`limits.timeoutMs`, `budgetMs`) covers an apply its launch makes; its execution's
+  peak memory is the higher of the two units'; and its log has a line where its
+  launch left the apply to e3's process, saying why. *Wire:* the runner
+  protocol's unit gains a `patch` work and its result a `conflict` outcome,
+  neither package-borne nor stored, so a runner of an earlier release refuses
+  this release's units.
+- **A deploy that stops part way no longer loses the workspace's records**
+  (#1998). A deploy removed every dataset ref and then wrote them again, so
+  one whose process was killed, whose host ran out of time, or whose store
+  failed a write in between left records without their state. The next deploy
+  took each as new and started it from the package's initial value, and said
+  nothing. A deploy now writes each ref once, over the one the workspace
+  holds, and removes those the package no longer declares last. Deploying
+  again finishes one that stopped, migrations included, and a reader never
+  finds a dataset gone meanwhile. *Wire:* none.
+- **A deploy refuses a record its workspace has lost**, naming it, where it
+  made one from the package's initial value: one the deployed package declares
+  and the workspace has no ref for. `--schema=reset` makes it anew.
 - `STOCK_PLATFORMS_BY_RUNNER.east_c` lists `east-c-datascience`, and rack
   routing sends a runner listing it to the new `c-datascience` tier.
 - The export's check of an imported function's platform calls knows which of
@@ -333,3 +357,44 @@ requests; this file is the record of behaviour. Changes land under
   at export, naming the package and the function, where it passed and failed
   at run time. `runnerProvides` takes the function's name; without one it
   answers as before.
+- **A rack rule's `--gpu` takes an `east-c` task whose platforms name
+  `east-c-datascience`**, on the `c-datascience` tier (`resources.gpu` true),
+  where it was refused for every runner but `east-py` (`gpu-not-east-py`,
+  which still names every other runner's refusal: east-node, east-c without
+  `east-c-datascience`, custom). Such a lease goes only to a rack whose report
+  names `c-datascience-gpu` (`RACK_C_DATASCIENCE_GPU`), the word a rack says
+  when its guest gives the GPU to east-c-datascience's work: a rack with a GPU
+  that does not name it is never granted one, nor a rack run whose tasks ask
+  for one, and the work runs locally, `no-rack-holds:gpu`, while no rack that
+  names it could hold it. `py-datascience` GPU work asks no word, as before.
+  `rackEverHolds(needs, all, tier, features)` takes the lease's tier and the
+  rack's features (`rackGivesGpu`, `RACK_GPU_FEATURES`), and the routes'
+  `canEverHold` is given the lease. *Wire:* none; the lease carries no new
+  field, and the word is one more in a report's JSON list.
+
+### east-node-io and the agent plugins (libraries off vulnerable releases)
+
+- **east-node-io moves to `mongodb` 7, `basic-ftp` 6 and SheetJS `xlsx`
+  0.20.3, and to `fflate` in place of `adm-zip`; east-plugin and the two
+  plugins to zod 4 with `@modelcontextprotocol/sdk` 1.32**, releases that fix
+  what a dependency audit flags in the ones before. What a program sees is
+  unchanged but for:
+  - `xlsx` is fetched from SheetJS's CDN
+    (`https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`), where SheetJS
+    publishes its fixed releases (npm has none after 0.18.5), so an install
+    needs that host. This repository's lockfile holds the tarball to a
+    pinned SHA-512, which pnpm checks on every install here, and
+    `make check-version` (`scripts/check-pinned-tarballs.mjs`) fails when the
+    lockfile's hash is missing or not the one pinned. A project installing
+    east-node-io fetches the same URL: npm writes the tarball's SHA-512 into
+    its own `package-lock.json` at the first install and checks it after;
+    pnpm 10 writes none for a tarball, so a pnpm project holds it to a hash
+    only by adding the `integrity` to its own lockfile. `Format.XLSX` reads
+    and writes dates as it did.
+  - `Compression.Zip` writes and reads archives as it did, and still refuses
+    an encrypted entry and one whose bytes do not match their CRC-32.
+  - FTP: a PASV answer naming another host than the one connected to is
+    refused, as an FTP bounce would be; EPSV, which is tried first, names
+    none.
+  - MongoDB: `authMechanism=MONGODB-AWS` takes no credentials in the URI and
+    needs `@aws-sdk/credential-providers` installed beside the driver.

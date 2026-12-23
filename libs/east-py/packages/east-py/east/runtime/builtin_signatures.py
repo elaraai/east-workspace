@@ -32,6 +32,7 @@ from __future__ import annotations
 from typing import Any
 
 from east.datetime_format import DateTimeFormatTokenType
+from east.distance import DistanceMeasureType
 from east.types.types import (
     ArrayType,
     BlobType,
@@ -84,6 +85,8 @@ _SIGNATURES: dict[str, Any] = {
     "LessEqual": lambda T: [T, T],
     "Greater": lambda T: [T, T],
     "GreaterEqual": lambda T: [T, T],
+    # How far apart two values of T are, by the measure given (#2029).
+    "Distance": lambda T: [T, T, DistanceMeasureType],
     # ── patch ──
     "Diff": lambda T, P: [T, T],
     "ApplyPatch": lambda T, P: [T, P],
@@ -251,6 +254,8 @@ _SIGNATURES: dict[str, Any] = {
     # parameter the call carries; a range's end left out is `none`.
     "SetRange": lambda K, F, T: [SetType(K), OptionType(F), OptionType(T)],
     "SetPrefix": lambda K, P: [SetType(K), P],
+    "SetMinKey": lambda K: [SetType(K)],
+    "SetMaxKey": lambda K: [SetType(K)],
     "SetForEach": lambda K, T2: [SetType(K), FN],
     "SetMap": lambda K, T2: [SetType(K), FN],
     "SetFilter": lambda K: [SetType(K), FN],
@@ -292,6 +297,8 @@ _SIGNATURES: dict[str, Any] = {
     "DictCopy": lambda K, V: [DictType(K, V)],
     "DictRange": lambda K, V, F, T: [DictType(K, V), OptionType(F), OptionType(T)],
     "DictPrefix": lambda K, V, P: [DictType(K, V), P],
+    "DictMinKey": lambda K, V: [DictType(K, V)],
+    "DictMaxKey": lambda K, V: [DictType(K, V)],
     "DictMap": lambda K, V, V2: [DictType(K, V), FN],
     "DictFilter": lambda K, V: [DictType(K, V), FN],
     "DictFilterMap": lambda K, V, V2: [DictType(K, V), FN],

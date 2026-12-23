@@ -61,8 +61,11 @@ function planRoot(rows: PlanWireRow[], popover?: unknown): PlanRootValue {
         rows: variant("inline", oneBlock(rows)),
         links: [],
         axis: variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: [], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: [],
+            }),
+            now: none, format: none, bounds: none,
         }),
         grain: none,
         popover: popover !== undefined ? some(popover) : none,

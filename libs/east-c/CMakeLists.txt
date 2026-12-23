@@ -30,12 +30,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-ffp-contract=off)
 endif()
 
-# The fuzz targets (fuzz/README.md): clang only, built with
+# The fuzz targets (packages/east-c-fuzz/README.md): clang only, built with
 # -fsanitize=fuzzer,address,undefined over a library built for coverage. Every
 # target below, the vendored libraries' included, is then instrumented — ASan,
 # UBSan and libFuzzer's coverage — and east_c_harden leaves the hardening
 # flags to the sanitizers.
-option(EAST_BUILD_FUZZERS "Build the libFuzzer targets in fuzz/ (clang)" OFF)
+option(EAST_BUILD_FUZZERS "Build the libFuzzer targets in packages/east-c-fuzz (clang)" OFF)
 if(EAST_BUILD_FUZZERS)
     add_compile_options(-fsanitize=address,undefined -fsanitize=fuzzer-no-link
                         -fno-omit-frame-pointer -g)
@@ -161,6 +161,17 @@ if(WIN32)
     endif()
 endif()
 
+# A warning fails the build where this is ON: `make build` and CI turn it on,
+# so no warning is left to scroll past. It is OFF for anyone else building the
+# sources (east-py's wheels, a release, a packager), whose compiler may be newer
+# than any this repository has met and warn of something new. It comes after
+# the third-party sources above, so it holds this repository's own targets
+# (added below) alone. GNU and Clang; MSVC's warnings are not held yet.
+option(EAST_C_WERROR "Fail the build on a compiler warning in east-c's own sources" OFF)
+if(EAST_C_WERROR AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Werror)
+endif()
+
 # east-c-datascience: east-py-datascience's platform functions on this runtime
 # (OR-Tools, XGBoost, the neural networks on libtorch), a C++ package built on
 # request as shared libraries the CLI opens at run time for
@@ -191,5 +202,5 @@ foreach(_vendored btreec pcre2-8-static pcre2-posix-static)
 endforeach()
 
 if(EAST_BUILD_FUZZERS)
-    add_subdirectory(fuzz)
+    add_subdirectory(packages/east-c-fuzz)
 endif()

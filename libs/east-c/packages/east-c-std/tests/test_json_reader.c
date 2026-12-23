@@ -237,14 +237,13 @@ int main(void)
     {
         char doc[512];
         char want[512];
-        strcpy(doc, "{\"v\":\"");
-        for (int i = 0; i < 250; i++)
-            strcat(doc, "x");
-        strcat(doc, "\"}");
-        strcpy(want, "/v: \"");
-        for (int i = 0; i < 200; i++)
-            strcat(want, "x");
-        strcat(want, "\xE2\x80\xA6\" is not a 64-bit integer in East JSON's form");
+        int at = snprintf(doc, sizeof doc, "{\"v\":\"");
+        memset(doc + at, 'x', 250);
+        snprintf(doc + at + 250, sizeof doc - (size_t)at - 250, "\"}");
+        at = snprintf(want, sizeof want, "/v: \"");
+        memset(want + at, 'x', 200);
+        snprintf(want + at + 200, sizeof want - (size_t)at - 200,
+                 "\xE2\x80\xA6\" is not a 64-bit integer in East JSON's form");
         refuses_with(doc, int_struct, want);
     }
 
@@ -552,14 +551,16 @@ int main(void)
         size_t len = 9 + pairs * 6 + 1 + pairs * 2 + 11;
         char *deep = malloc(len + 1);
         if (deep) {
+            /* Each piece written within what is left of the buffer */
             char *w = deep;
-            w += sprintf(w, "{\"junk\":");
+            const char *end = deep + len + 1;
+            w += snprintf(w, (size_t)(end - w), "{\"junk\":");
             for (size_t i = 0; i < pairs; i++)
-                w += sprintf(w, "{\"a\":[");
-            w += sprintf(w, "1");
+                w += snprintf(w, (size_t)(end - w), "{\"a\":[");
+            w += snprintf(w, (size_t)(end - w), "1");
             for (size_t i = 0; i < pairs; i++)
-                w += sprintf(w, "]}");
-            w += sprintf(w, ",\"data\":[]}");
+                w += snprintf(w, (size_t)(end - w), "]}");
+            w += snprintf(w, (size_t)(end - w), ",\"data\":[]}");
             char *err = NULL;
             EastJsonReader *r =
                 east_json_reader_open(deep, (size_t)(w - deep), "/data", true, &err);

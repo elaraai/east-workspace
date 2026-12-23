@@ -38,10 +38,15 @@
  * them. What the narrowing draws as context (`"dim"`) raises no issue: no path
  * selects it.
  *
+ * An issue names a row by its key as its row draws it, a composite record's
+ * inside its source (`KindKeys.drawnOfText`, east-workspace#2079); what a click
+ * on it selects is the row under its key.
+ *
  * A Save's conflict names each side's value as the canvas names that row — a
  * state's lane by the lane's label, a transition's ends by their states' and
- * its decision by the decision's — never a key ({@link conflictValueName}),
- * each read at the key type of the kind it names (#1549).
+ * its decision by the decision's, by its key for one with none
+ * ({@link conflictValueName}), each read at the key type of the kind it names
+ * (#1549).
  *
  * @packageDocumentation
  */
@@ -51,7 +56,7 @@ import type { EditIssue, EditSession, FieldBreach } from "@elaraai/east-ui-compo
 import { breachOf } from "../shared/bounds.js";
 import type { FlowchartBinsRefusalWord, FlowchartDetailsFinding } from "./details.js";
 import type { FlowchartWaiting } from "./drafted.js";
-import type { FlowchartDecisionRoles, FlowchartModel, FlowchartRow, FlowchartTransitionRoles } from "./model.js";
+import { endsLabel, rowLabel, type FlowchartDecisionRoles, type FlowchartModel, type FlowchartRow, type FlowchartTransitionRoles } from "./model.js";
 import type { FlowchartSort } from "./read.js";
 import type { FlowchartSelection } from "./selection.js";
 
@@ -65,7 +70,7 @@ export interface FlowchartHiding {
     readonly key: string;
 }
 
-/** What an issue says, before its words. */
+/** What an issue says, before its words: each key in it as its row draws it. */
 export type FlowchartIssueWord =
     /** A transition, named by its ends, naming states no row is keyed by — by their keys. */
     | { readonly issue: "end"; readonly link: string; readonly missing: readonly string[] }
@@ -171,7 +176,7 @@ export function selectionOf(sort: FlowchartSort, key: string): FlowchartSelectio
 interface IssueReader {
     /**
      * A row's name, as the inspector's head names it: a state by its key, a transition by its ends' keys, a lane by its
-     * label — else its key — and a decision by its diamond's letter.
+     * label — else its key — and a decision by its diamond's letter; each key as its row draws it.
      */
     readonly nameOf: (sort: FlowchartSort, key: string) => string;
     /** The rows of the rail's sources whose narrowing leaves out a row waiting in its session; none for a row drawn. */
@@ -195,25 +200,26 @@ function readerOf(args: FlowchartIssueArgs): IssueReader {
     const waits = (sort: FlowchartSort, key: string): FlowchartWaiting | undefined =>
         waiting.find((row) => row.sort === sort && keyEqual(row.key, key));
     const nameOf = (sort: FlowchartSort, key: string): string => {
+        const drawnKey = (): string => model.keys[sort].drawnOfText(key);
         switch (sort) {
-            case "states": return key;
+            case "states": return drawnKey();
             case "transitions": {
                 const drawn = transitions.find((t) => keyEqual(t.key, key))?.roles;
                 const row = waits("transitions", key);
                 const roles = drawn ?? (row?.sort === "transitions" ? row.roles : undefined);
-                return roles === undefined ? key : `${roles.from} → ${roles.to}`;
+                return roles === undefined ? drawnKey() : endsLabel(model.keys, roles);
             }
             case "lanes": {
                 const lane = model.lanes.find((l) => l.band === "lane" && keyEqual(l.key, key));
                 if (lane !== undefined) return lane.label;
                 const row = waits("lanes", key);
-                return row?.sort === "lanes" && row.roles.label.length > 0 ? row.roles.label : key;
+                return row?.sort === "lanes" && row.roles.label.length > 0 ? row.roles.label : drawnKey();
             }
             case "decisions": {
                 const trigger = model.triggers.get(key);
                 if (trigger !== undefined) return trigger.letter;
                 const row = waits("decisions", key);
-                return row?.sort === "decisions" ? letterOf(row.roles) : key;
+                return row?.sort === "decisions" ? letterOf(row.roles) : drawnKey();
             }
         }
     };
@@ -254,7 +260,8 @@ export function flowchartIssues(args: FlowchartIssueArgs): FlowchartIssue[] {
     for (const key of model.noLane) {
         const node = model.nodesByKey.get(key);
         if (node === undefined || node.dimmed) continue;
-        warn({ kind: "state", key }, { sort: "states", name: key }, { issue: "lane", state: key, lane: node.lane });
+        const name = nameOf("states", key);
+        warn({ kind: "state", key }, { sort: "states", name }, { issue: "lane", state: name, lane: node.lane === undefined ? undefined : model.keys.lanes.drawnOfText(node.lane) });
     }
     const ghost = (key: string): boolean => model.nodesByKey.get(key)?.ghost === true;
     const byKey = new Map(transitions.map((transition) => [transition.key, transition] as const));
@@ -266,10 +273,10 @@ export function flowchartIssues(args: FlowchartIssueArgs): FlowchartIssue[] {
         const link = nameOf("transitions", key);
         const where = { sort: "transitions" as const, name: link };
         const missing = [from, to].filter((end, i) => ghost(end) && (i === 0 || !keyEqual(from, to)));
-        if (missing.length > 0) warn({ kind: "link", key }, where, { issue: "end", link, missing });
+        if (missing.length > 0) warn({ kind: "link", key }, where, { issue: "end", link, missing: missing.map(model.keys.states.drawnOfText) });
         const decision = transition.roles.decision;
         if (decisions && decision.type === "some" && !model.triggers.has(decision.value)) {
-            warn({ kind: "link", key }, where, { issue: "decision", link, decision: decision.value });
+            warn({ kind: "link", key }, where, { issue: "decision", link, decision: model.keys.decisions.drawnOfText(decision.value) });
         }
     }
     // What the narrowing draws as context raises none: no path selects it.
@@ -373,15 +380,15 @@ export interface FlowchartKeyFields {
 /**
  * A conflict's value as the canvas names that row, where the value is a key
  * (#1503): a state's lane by the lane's label, a transition's end by its
- * state's label and its decision by the decision's — never a key, as the
- * history bar's conflict card shows each side and what it was.
+ * state's label and its decision by the decision's, as the history bar's
+ * conflict card shows each side and what it was.
  *
  * @param sort - The kind whose row conflicts
  * @param path - The conflict's path in the row: one field, through the case of an Option
  * @param value - The value on one side: a key at the key type of the kind its field names (#1549), or an `Option` of one
  * @param fields - The fields the kinds' roles name a key in
  * @param model - The flowchart as its drafts stand, which names each row and holds each kind's keys
- * @returns Its name, or the key's text for a row the flowchart holds none of; `undefined` for any other value, which the card reads as it is
+ * @returns Its name, or its key as its row would draw it for a row the flowchart holds none of; `undefined` for any other value, which the card reads as it is
  */
 export function conflictValueName(sort: FlowchartSort, path: PatchPath, value: unknown, fields: FlowchartKeyFields, model: FlowchartModel): string | undefined {
     let named: string | undefined;
@@ -408,10 +415,5 @@ export function conflictValueName(sort: FlowchartSort, path: PatchPath, value: u
         if (held.type === "some") key = { at: held.value };
     }
     if (key === undefined) return undefined;
-    const text = keys.textOf(key.at);
-    switch (names) {
-        case "lanes": return model.lanes.find((lane) => keyEqual(lane.key, text))?.label ?? text;
-        case "states": return model.nodesByKey.get(text)?.label ?? text;
-        case "decisions": return model.triggers.get(text)?.label ?? text;
-    }
+    return rowLabel(model, names, keys.textOf(key.at));
 }

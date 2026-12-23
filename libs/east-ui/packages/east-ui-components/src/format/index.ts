@@ -156,12 +156,14 @@ export interface Formatters {
 // The one interpreter
 // ============================================================================
 
-/** Adds an `exceptZero` sign when `showSign` is set and the spec doesn't pin
- *  its own sign display. (The spec's options carry `signDisplay` even when it
- *  is unset, so the sign goes on AFTER them — spread first, it would be
- *  overwritten by that `undefined`.) */
+/** Adds an `exceptZero` sign when `showSign` is set, or `negative` otherwise
+ *  so `-0` and small negative values that round to zero never print `-0` / `-0%`,
+ *  unless the spec pins its own `signDisplay`. (The spec's options carry
+ *  `signDisplay` even when it is unset, so the sign goes on AFTER them —
+ *  spread first, it would be overwritten by that `undefined`.) */
 function withSign(options: Intl.NumberFormatOptions, showSign: boolean): Intl.NumberFormatOptions {
-    return showSign && options.signDisplay === undefined ? { ...options, signDisplay: "exceptZero" } : options;
+    if (options.signDisplay !== undefined) return options;
+    return { ...options, signDisplay: showSign ? "exceptZero" : "negative" };
 }
 
 /** An optional East integer as a JS number. */
@@ -473,17 +475,17 @@ function build(locale: string, zone: string | undefined): Formatters {
         }
         return nf;
     };
-    const plain = numberFormat({});
+    const plain = numberFormat({ signDisplay: "negative" });
     // The locale's decimal separator, for the bare form: the shortest digits
     // that round-trip (`String`), which `Intl` cannot give — a
     // `maximumFractionDigits` wide enough for every float prints 0.1 as
     // 0.1000000000000000055….
     const decimal = plain.formatToParts(1.5).find((p) => p.type === "decimal")?.value ?? ".";
     const group = plain.formatToParts(1234567).find((p) => p.type === "group")?.value ?? ",";
-    const pct = numberFormat({ style: "percent", maximumFractionDigits: 0 });
-    const compact = numberFormat({ notation: "compact", maximumFractionDigits: 1 });
+    const pct = numberFormat({ style: "percent", maximumFractionDigits: 0, signDisplay: "negative" });
+    const compact = numberFormat({ notation: "compact", maximumFractionDigits: 1, signDisplay: "negative" });
     // The short form: a plain amount under ten thousand, three significant digits of its magnitude from there.
-    const amount = numberFormat({ maximumFractionDigits: 2 });
+    const amount = numberFormat({ maximumFractionDigits: 2, signDisplay: "negative" });
     const magnitude = { notation: "compact", minimumSignificantDigits: 3, maximumSignificantDigits: 3 } as const;
     const short = numberFormat(magnitude);
     // The same in Latin digits: what a number's magnitude is read from, whatever digits the locale writes.

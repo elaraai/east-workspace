@@ -21,8 +21,8 @@
 
 import { expect, test } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
-import { layOut } from "../../testing/drag-layer.js";
-import { canvasTestSetup, clickTile, key, layRows, mountSnapGrid, selectedTile, settle, spanOf, tileEl, type EditingSnapGrid } from "./snap-grid-editing.test-utils.js";
+import { variant } from "@elaraai/east";
+import { boxOf, canvasTestSetup, clickTile, fixedOf, key, mountSnapGrid, pageEl, selectedTile, settle, shareOf, tileEl, tileOf, type EditingSnapGrid } from "./snap-grid-editing.test-utils.js";
 
 canvasTestSetup();
 
@@ -36,30 +36,32 @@ const finger = (type: Sent, on: Element | Window, pointerId: number, clientX = 0
 const mouse = (type: Sent, on: Element | Window, clientX: number, buttons = held(type)) =>
     act(async () => { fireEvent[type](on, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointerMove" ? -1 : 0, buttons, clientX, clientY: 0 }); });
 
-/** The page mounted, the trend selected and its rows laid out: its right-edge handle, a column 100px wide. */
+/** A tile's width as drawn, its gap in it. */
+const widthOf = (c: HTMLElement, key: string): number => boxOf(c, key).w;
+
+/** The page mounted and the trend — 600 px of the page's 1000 — selected: its right-edge handle. */
 async function open(): Promise<{ canvas: EditingSnapGrid; c: HTMLElement; handle: () => HTMLElement | null }> {
     const canvas = await mountSnapGrid();
     const c = canvas.container;
     await clickTile(c, "trend");
-    layOut(layRows(c));
     return { canvas, c, handle: () => tileEl(c, "trend").querySelector<HTMLElement>('[data-handle="span"]') };
 }
 
 test("another pointer's move and lift over the handle neither snap the tile nor land the resize; its own pointer's lift lands it, one gesture", async () => {
     const { canvas, c, handle } = await open();
     await finger("pointerDown", handle()!, 3);
-    await finger("pointerMove", handle()!, 3, 600);
-    expect(spanOf(c, "trend")).toBe(6);
+    await finger("pointerMove", handle()!, 3, 200);
+    expect(widthOf(c, "trend")).toBe(800);
     // Another finger passes over the handle, and lifts there.
-    await finger("pointerMove", handle()!, 9, 300);
-    await finger("pointerUp", handle()!, 9, 300);
+    await finger("pointerMove", handle()!, 9, 100);
+    await finger("pointerUp", handle()!, 9, 100);
     await settle();
-    expect([spanOf(c, "trend"), canvas.patches.length]).toEqual([6, 0]);
+    expect([widthOf(c, "trend"), canvas.patches.length]).toEqual([800, 0]);
     // Its own goes on, and lifts: the resize lands where it stood.
-    await finger("pointerMove", handle()!, 3, 500);
-    await finger("pointerUp", handle()!, 3, 500);
+    await finger("pointerMove", handle()!, 3, 100);
+    await finger("pointerUp", handle()!, 3, 100);
     await settle();
-    expect([spanOf(c, "trend"), canvas.patches.map((p) => p.label)]).toEqual([5, ["Resize Revenue trend"]]);
+    expect([widthOf(c, "trend"), canvas.patches.map((p) => p.label)]).toEqual([700, ["Resize Revenue trend"]]);
 });
 
 test("a resize is let go of, landing nothing, as the browser takes its pointer back, as a mouse moves with its button no longer held, as the window loses the page and at Esc — the tile drawn as it was, and no later pointer over the handle resizing it", async () => {
@@ -73,38 +75,90 @@ test("a resize is let go of, landing nothing, as the browser takes its pointer b
     for (const [how, by, end] of ends) {
         if (by === "finger") {
             await finger("pointerDown", handle()!, 3);
-            await finger("pointerMove", handle()!, 3, 600);
+            await finger("pointerMove", handle()!, 3, 200);
         } else {
             await mouse("pointerDown", handle()!, 0);
-            await mouse("pointerMove", handle()!, 600);
+            await mouse("pointerMove", handle()!, 200);
         }
-        expect(spanOf(c, "trend"), how).toBe(6);
+        expect(widthOf(c, "trend"), how).toBe(800);
         await end();
         // Let go: the tile as it was, still selected, nothing recorded.
-        expect([spanOf(c, "trend"), selectedTile(c), canvas.patches.length], how).toEqual([8, "trend", 0]);
+        expect([widthOf(c, "trend"), selectedTile(c), canvas.patches.length], how).toEqual([600, "trend", 0]);
         // Its pointer's later moves and lift, and another's, resize nothing.
         await finger("pointerMove", handle()!, 3, 300);
         await mouse("pointerMove", handle()!, 300);
         await finger("pointerUp", handle()!, 3, 300);
         await mouse("pointerUp", handle()!, 300);
         await settle();
-        expect([spanOf(c, "trend"), canvas.patches.length], how).toEqual([8, 0]);
+        expect([widthOf(c, "trend"), canvas.patches.length], how).toEqual([600, 0]);
     }
 });
 
 test("a resize whose handle goes under it — the host lets go of the selection — still ends as its pointer lifts: it lands, and no preview is left standing", async () => {
     const { canvas, c, handle } = await open();
     await finger("pointerDown", handle()!, 3);
-    await finger("pointerMove", handle()!, 3, 600);
-    expect(spanOf(c, "trend")).toBe(6);
+    await finger("pointerMove", handle()!, 3, 200);
+    expect(widthOf(c, "trend")).toBe(800);
     // The host deselects: the tile's handles go, the pressed one among them.
     await canvas.hostSelects(null);
     expect(handle()).toBeNull();
     // The finger lifts, wherever the page hears it: the resize lands, one gesture.
-    await finger("pointerUp", window, 3, 600);
+    await finger("pointerUp", window, 3, 200);
     await settle();
-    expect([spanOf(c, "trend"), canvas.patches.map((p) => p.label)]).toEqual([6, ["Resize Revenue trend"]]);
+    expect([widthOf(c, "trend"), canvas.patches.map((p) => p.label)]).toEqual([800, ["Resize Revenue trend"]]);
     // Undone, the tile is as it was: what it drew was the draft, never a preview left behind.
     await key(c, { key: "z", ctrlKey: true }, "trend");
-    expect(spanOf(c, "trend")).toBe(8);
+    expect(widthOf(c, "trend")).toBe(600);
 });
+
+test("SnapGridEditor preserves scrollTop and avoids pageLetGo during virtual-scroll mutations inside [data-table-scroll] (#1986)", async () => {
+    const canvas = await mountSnapGrid({
+        seed: [
+            tileOf("records", "Records", shareOf(100), fixedOf(320)),
+            tileOf("autoTable", "Auto table", shareOf(100), variant("content", null)),
+        ],
+        renderContent: (cell) => (
+            <div>
+                <div data-table-scroll="" data-testid={`ed-scroll-${cell.key}`}>
+                    <div data-testid={`ed-rows-${cell.key}`} />
+                </div>
+            </div>
+        ),
+    });
+    const c = canvas.container;
+    const rows = pageEl(c);
+    const fixedScroller = c.querySelector<HTMLElement>('[data-testid="ed-scroll-records"]')!;
+    const autoScroller = c.querySelector<HTMLElement>('[data-testid="ed-scroll-autoTable"]')!;
+    const fixedRows = c.querySelector<HTMLElement>('[data-testid="ed-rows-records"]')!;
+    const autoRows = c.querySelector<HTMLElement>('[data-testid="ed-rows-autoTable"]')!;
+
+    let hiddenCount = 0;
+    const styleProto = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "display");
+    let curDisplay = rows.style.display;
+    Object.defineProperty(rows.style, "display", {
+        configurable: true,
+        get: () => curDisplay,
+        set: (val: string) => {
+            if (val === "none") hiddenCount += 1;
+            curDisplay = val;
+            styleProto?.set?.call(rows.style, val);
+        },
+    });
+
+    fixedScroller.scrollTop = 240;
+    autoScroller.scrollTop = 180;
+
+    await act(async () => {
+        const r1 = document.createElement("div");
+        r1.textContent = "row-20";
+        fixedRows.append(r1);
+        const r2 = document.createElement("div");
+        r2.textContent = "row-40";
+        autoRows.append(r2);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+
+    expect(hiddenCount).toBe(0);
+    expect(fixedScroller.scrollTop).toBe(240);
+    expect(autoScroller.scrollTop).toBe(180);
+}, 30_000);

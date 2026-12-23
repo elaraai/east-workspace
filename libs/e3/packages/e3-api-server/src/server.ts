@@ -133,10 +133,14 @@ export interface ServerConfig {
  * Server instance handle.
  */
 export interface Server {
-  /** Start the server */
+  /** Start the server, and go on with the loads an earlier one left queued:
+   *  the single repository's at once, and each of several's at the first
+   *  request to it */
   start(): Promise<void>;
-  /** Stop the server, and let go of the walked segments it kept to a budget
-   *  of its own (`keptSegmentsBytes`); a start again keeps to the same */
+  /** Stop the server: it answers no more requests, starts no more queued
+   *  loads, and has stopped once the loads it runs have ended. Lets go of the
+   *  walked segments it kept to a budget of its own (`keptSegmentsBytes`); a
+   *  start again keeps to the same */
   stop(): Promise<void>;
   /** The underlying HTTP server */
   readonly httpServer: ServerType;
@@ -325,7 +329,9 @@ export async function createServer(config: ServerConfig): Promise<Server> {
     app.route('/api/repos', createSingleRepositoryRoutes());
     app.use('/api/repos/:repo/*', createSingleRepositoryGate());
   } else {
-    app.use('/api/repos/:repo/*', createRepositoryGate(storage, getRepoPath));
+    app.use('/api/repos/:repo/*', createRepositoryGate(storage, getRepoPath, {
+      onOpened: (repo) => transferBackend.recordLoads.resume?.(repo),
+    }));
     app.route('/api/repos', createRepositoriesRoutes(storage));
   }
 
@@ -430,6 +436,8 @@ export async function createServer(config: ServerConfig): Promise<Server> {
 
   const server: Server = {
     async start() {
+      transferBackend.recordLoads.open?.();
+      if (isSingleRepoMode) transferBackend.recordLoads.resume?.('default');
       return new Promise((resolve) => {
         httpServer = serve({
           fetch: app.fetch,
@@ -459,7 +467,7 @@ export async function createServer(config: ServerConfig): Promise<Server> {
         });
       });
       try {
-        await closed;
+        await Promise.all([closed, transferBackend.recordLoads.close?.()]);
       } finally {
         // Its storage is held past its stop (the routes' opened datasets name
         // it), so release both its decoded segments and cached manifests.

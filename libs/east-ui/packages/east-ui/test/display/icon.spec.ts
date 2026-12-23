@@ -5,10 +5,10 @@
 
 import { Icon } from "../../src/display/icon/index.js";
 import { describeEast as describe, Assert, TestImpl } from "@elaraai/east-node-std";
-import { East, NullType, none, type ExprType } from "@elaraai/east";
+import { East, none, type ExprType } from "@elaraai/east";
 import { UIComponentType } from "@elaraai/east-ui";
 import {
-    Banner, Button, CommandPalette, EditableChip, EmptyState, IconButton, List, MetricChip, NavList, Stat, Status, Text,
+    Banner, Button, EditableChip, EmptyState, IconButton, List, MetricChip, NavList, Stat, Status, Text,
     Toggle, TreeView,
 } from "@elaraai/east-ui/internal";
 import * as ex from "./icon.examples.js";
@@ -113,7 +113,6 @@ describe("Icon", (test) => {
         // whose prefix the types leave a string: the refusal holds both.
         const payload = { prefix: "far", name: "bookmark" } as never;
         const value = { prefix: "far", name: "bookmark", label: none, style: none };
-        const noop = East.function([], NullType, (_$) => { /* noop */ });
         const builds: Record<string, () => unknown> = {
             "IconButton": () => IconButton.Root({ prefix: "far", name: "bookmark", label: "Save" } as never),
             "IconButton loadingIcon": () => IconButton.Root({ prefix: "fas", name: "rotate", label: "Refresh", loadingIcon: value }),
@@ -132,7 +131,6 @@ describe("Icon", (test) => {
             "List markerIcon": () => List.Root(["Item"], { markerIcon: value }),
             "MetricChip icon": () => MetricChip.Root(Text.Root("+12.5%"), { tone: "positive", icon: value }),
             "EditableChip trigger": () => EditableChip.Root(Text.Root("Scenario"), { trigger: value }),
-            "CommandPalette command icon": () => CommandPalette.Root([{ id: "x", label: "X", action: noop, icon: value }]),
         };
         for (const [where, build] of Object.entries(builds)) {
             $(Assert.equal(East.value(refusal(build)), refused(where, "far", "bookmark")));
@@ -141,7 +139,6 @@ describe("Icon", (test) => {
 
     test("each factory builds a solid icon it is given as it did (#1263)", $ => {
         const solid = { prefix: "fas", name: "bookmark", label: none, style: none };
-        const noop = East.function([], NullType, (_$) => { /* noop */ });
         const builds: (() => unknown)[] = [
             () => IconButton.Root({ prefix: "fas", name: "bookmark", label: "Save", loadingIcon: solid }),
             () => Button.Root("Save", { startIcon: solid, endIcon: { prefix: "fas", name: "bookmark" }, loadingIcon: solid }),
@@ -156,7 +153,6 @@ describe("Icon", (test) => {
             () => List.Root(["Item"], { markerIcon: solid }),
             () => MetricChip.Root(Text.Root("+12.5%"), { tone: "positive", icon: solid }),
             () => EditableChip.Root(Text.Root("Scenario"), { trigger: solid }),
-            () => CommandPalette.Root([{ id: "x", label: "X", action: noop, icon: solid }]),
         ];
         $(Assert.equal(East.value(builds.map(refusal)), builds.map(() => "")));
     });

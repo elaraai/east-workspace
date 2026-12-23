@@ -63,11 +63,20 @@ const ROUND_TRIP_MS = 100;
 /** Whether the write is held to its budget of rounds, which are read off the clock. */
 const timed = process.env.E3_WRITE_ROUNDS === '1';
 
-/** The most calls the write may make: 94 before #1573, 61 since, +1 for post-commit durable wake. */
-const CALL_BUDGET = 64;
+/** The most calls the write may make: 94 before #1573, 61 since, +1 for
+ *  post-commit durable wake, and 81 with the delta applied in its program's
+ *  launch (#1990). The runner leaves each segment it wrote as a file, and each
+ *  is stored by a call of its own, 24 of them side by side, where the process
+ *  stored the same segments by a few calls of many. */
+const CALL_BUDGET = 84;
 
-/** The most rounds the write may take: 56 before #1573, 23 since, +1 for post-commit durable wake, +1 for strict L1->L2 lock acquisition order. */
-const ROUND_BUDGET = 28;
+/** The most rounds the write may take: 56 before #1573, 23 since, +1 for
+ *  post-commit durable wake, +1 for strict L1->L2 lock acquisition order. With
+ *  the delta applied in its program's launch (#1990) it takes 23 on east-c and
+ *  26 on east-node, whose start parts calls that overlap on east-c, and at most
+ *  29 there on a machine running 36 of these at once. A patch unit that asked
+ *  for each segment its re-cut came to one at a time took 32 on east-c. */
+const ROUND_BUDGET = 30;
 
 /** An entry, its key's `i`th in its group: eight hours long, an hour after the one before. */
 function entry(i: number, group: string): [string, EntryRow] {

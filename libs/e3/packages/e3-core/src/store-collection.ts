@@ -34,6 +34,14 @@
  *   layout survives into the store.
  * - Elements in memory are written through the Writer.
  *
+ * A record's write changes a collection the store holds rather than storing
+ * one anew ({@link storePatchedCollection}): the segments its operations land
+ * in are read, changed and cut again, and every other is carried over by
+ * reference, so the manifest is the one the Writer writes for the value after.
+ * Where a runner made that change, in a `patch` unit, what it wrote is stored
+ * the same way ({@link storePatchOutput}): the segments it made are placed,
+ * and every other is the base's, named again.
+ *
  * No source is decoded whole: a foreign source is read front to back, and a
  * segment of it larger than the platform's limit is refused before it is read.
  *
@@ -42,28 +50,34 @@
 
 import {
   Beast2ElementWriter,
+  CollectionManifestEntryType,
   EastTypeValueType,
   decodeBeast2ElementsFor,
   encodeBeast2FenceFor,
+  equalFor,
   isTypeValueStructurallyEqual,
   isVariant,
+  patchBeast2LanderFor,
   printFor,
   readBeast2Type,
   segmentKeyTypeOf,
   segmentRuleFor,
   toEastTypeValue,
+  type Beast2PatchFold,
   type EastType,
   type EastTypeValue,
 } from '@elaraai/east';
 import {
+  decodeCollectionManifest,
   isCollectionRoot,
+  patchCollectionManifest,
   writeCollectionManifest,
   type CollectionManifest,
   type CollectionPiece,
   type CollectionSegmentRef,
 } from '@elaraai/e3-types';
 import { computeHash } from './objects.js';
-import { OBJECT_CONCURRENCY } from './concurrency.js';
+import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { openDatasetObject } from './dataset-open.js';
 import type { StorageBackend } from './storage/interfaces.js';
 
@@ -79,8 +93,16 @@ export const READ_CHUNK_BYTES = 1024 * 1024;
  * the cut mostly realigns at once; one that has gone on to the next goes on
  * until the cut realigns, a segment or a few later, and on a remote store each
  * would be a round trip after the last (#1573).
+ * @internal
  */
-const SEAM_READ_AHEAD = 2;
+export const SEAM_READ_AHEAD = 2;
+
+/**
+ * How many of a patch's operations are taken ahead of the one it applies: the
+ * segments they land in are read while it applies the ones before, rather than
+ * each when the patch reaches it, a round trip each on a remote store (#1573).
+ */
+const PATCH_OPS_AHEAD = 4096;
 
 /**
  * One source of a collection, in order, as {@link storeCollection} takes it.
@@ -238,46 +260,8 @@ export async function storeCollectionThrough<S extends object>(
     }
   };
 
-  /** A current manifest's segments `[from, to)`, by reference: each carries
-   *  the entry that names it, and the fence that followed it, which decides a
-   *  seam after it without a read when the same key follows again. A read of
-   *  one that follows a read of the one before it reads the next
-   *  {@link SEAM_READ_AHEAD} of the run with it. */
-  const manifestRefs = (manifest: CollectionManifest, from: number, to: number, omitEndNextFence = false): CollectionSegmentRef[] => {
-    const entries = manifest.entries;
-    const reads = new Map<number, Promise<Uint8Array>>();
-    /** The segment of the run read last. */
-    let last: number | undefined;
-    /** Segment `i`'s bytes, and the reads of the next of the run begun when
-     *  the re-cut is going through it. */
-    const readSegment = (i: number): Promise<Uint8Array> => {
-      const ahead = last !== undefined && i === last + 1 ? SEAM_READ_AHEAD : 0;
-      last = i;
-      for (let j = i; j < Math.min(to, i + 1 + ahead); j++) {
-        if (reads.has(j)) continue;
-        const reading = storage.objects.read(repo, entries[j]!.hash);
-        reading.catch(() => { /* raised when its segment is read */ });
-        reads.set(j, reading);
-      }
-      const reading = reads.get(i)!;
-      // Read once: the re-cut holds what it read for as long as it needs it
-      reads.delete(i);
-      return reading;
-    };
-    const refs: CollectionSegmentRef[] = [];
-    for (let i = from; i < to; i++) {
-      const entry = entries[i]!;
-      const includeNext = i + 1 < entries.length && !(omitEndNextFence && i + 1 === to);
-      refs.push({
-        count: Number(entry.count),
-        fence: entry.fence,
-        ...(includeNext && { nextFence: entries[i + 1]!.fence }),
-        read: () => readSegment(i),
-        entry,
-      });
-    }
-    return refs;
-  };
+  const manifestRefs = (manifest: CollectionManifest, from: number, to: number, omitEndNextFence = false): CollectionSegmentRef[] =>
+    manifestSegmentRefs(storage, repo, manifest, from, to, omitEndNextFence);
 
   /** A collection stored whole, read front to back. */
   async function* objectChunks(hash: string): AsyncGenerator<Uint8Array> {
@@ -325,6 +309,275 @@ export async function storeCollectionThrough<S extends object>(
   const manifest = await writeCollectionManifest(typeValue, pieces(), (objects) => storage.objects.writeMany(repo, objects),
     { batch: OBJECT_CONCURRENCY });
   return storage.objects.write(repo, manifest);
+}
+
+/**
+ * A current manifest's segments `[from, to)`, by reference: each carries the
+ * entry that names it, and the fence that followed it, which decides a seam
+ * after it without a read when the same key follows again. A read of one that
+ * follows a read of the one before it reads the next {@link SEAM_READ_AHEAD}
+ * of the run with it.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param manifest - The manifest
+ * @param from - The first segment
+ * @param to - The segment after the last
+ * @param omitEndNextFence - Leaves the fence that followed segment `to - 1`
+ *   out, so the cut rule is asked again across the seam after it
+ * @returns The segments' references
+ */
+function manifestSegmentRefs(
+  storage: StorageBackend,
+  repo: string,
+  manifest: CollectionManifest,
+  from: number,
+  to: number,
+  omitEndNextFence = false,
+): CollectionSegmentRef[] {
+  const entries = manifest.entries;
+  const reads = new Map<number, Promise<Uint8Array>>();
+  /** The segment of the run read last. */
+  let last: number | undefined;
+  /** Segment `i`'s bytes, and the reads of the next of the run begun when
+   *  the re-cut is going through it. */
+  const readSegment = (i: number): Promise<Uint8Array> => {
+    const ahead = last !== undefined && i === last + 1 ? SEAM_READ_AHEAD : 0;
+    last = i;
+    for (let j = i; j < Math.min(to, i + 1 + ahead); j++) {
+      if (reads.has(j)) continue;
+      const reading = storage.objects.read(repo, entries[j]!.hash);
+      reading.catch(() => { /* raised when its segment is read */ });
+      reads.set(j, reading);
+    }
+    const reading = reads.get(i)!;
+    // Read once: the re-cut holds what it read for as long as it needs it
+    reads.delete(i);
+    return reading;
+  };
+  const refs: CollectionSegmentRef[] = [];
+  for (let i = from; i < to; i++) {
+    const entry = entries[i]!;
+    const includeNext = i + 1 < entries.length && !(omitEndNextFence && i + 1 === to);
+    refs.push({
+      count: Number(entry.count),
+      fence: entry.fence,
+      ...(includeNext && { nextFence: entries[i + 1]!.fence }),
+      read: () => readSegment(i),
+      entry,
+    });
+  }
+  return refs;
+}
+
+/**
+ * Store a Set or a Dict the store holds with operations applied to it, and
+ * return the new manifest's hash.
+ *
+ * @remarks
+ * The manifest is the one the Writer writes for the value `applyFor` gives
+ * for the collection and the operations (`patchCollectionManifest`): a
+ * segment no operation lands in is named again and never read, and the
+ * segments the operations land in are read once, changed and cut again. So a
+ * write costs the segments it touches, whatever the collection holds, and the
+ * result shares every other segment with the collection it came from.
+ *
+ * The operations are taken up to {@link PATCH_OPS_AHEAD} ahead of the one
+ * applied, and the segments they land in are read ahead of it,
+ * {@link OBJECT_CONCURRENCY} at most read and not yet applied. That, a segment
+ * of the collection and the open segment of the result is what a patch holds.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param base - The collection: its manifest's hash, and the manifest, which
+ *   the caller vouches is the one the hash names
+ * @param ops - The operations, each a key and what to do at it, in key order:
+ *   East's patch operations for the collection, or a fold's changes
+ * @param options - `fold`, which takes every operation in place of East's
+ *   patch operations and gives the value its key then holds
+ * @returns The manifest object's hash
+ * @throws {TypeError} When the collection is an Array, which has no keys to
+ *   address.
+ * @throws {ConflictError} When the collection refuses an operation, in
+ *   `applyFor`'s words: the first in key order.
+ * @throws {Error} When the manifest was cut under another rule or header,
+ *   which an older e3 wrote; the operations do not ascend; a segment is not
+ *   the one the manifest describes; or the fold throws.
+ *
+ * @example
+ * ```ts
+ * const segments = await DatasetSegments.open(storage, repo, hash);
+ * const ops = new SortedMap([['m', variant('insert', 7n)]], compareFor(StringType));
+ * const next = await storePatchedCollection(storage, repo, { stored: segments.hash, manifest: segments.manifest }, ops);
+ * ```
+ */
+export async function storePatchedCollection(
+  storage: StorageBackend,
+  repo: string,
+  base: { readonly stored: string; readonly manifest: CollectionManifest },
+  ops: Iterable<readonly [key: unknown, op: unknown]> | AsyncIterable<readonly [key: unknown, op: unknown]>,
+  options: { fold?: Beast2PatchFold } = {},
+): Promise<string> {
+  const { manifest } = base;
+  const typeValue = manifest.type;
+  const keyType = segmentKeyTypeOf(typeValue);
+  if (keyType === null) {
+    throw new TypeError(`store: a patch addresses Set and Dict collections by key, and manifest ${base.stored.slice(0, 8)} holds ${typeValue.type}`);
+  }
+  const cut = manifestCutElsewhere(manifest);
+  if (cut !== null) {
+    throw new Error(`store: manifest ${base.stored.slice(0, 8)} was cut ${cut}: ` +
+      'an older e3 wrote this repository — re-create it: deploy again and import its data again');
+  }
+  const entries = manifest.entries;
+
+  // The segments the operations taken ahead land in, whose reads are yet to
+  // begin, in order and each once.
+  const landing: number[] = [];
+  /** The walk of where the operations land (`patchBeast2LanderFor`), until it
+   *  refuses one. */
+  let lander: ((key: unknown) => number | null) | null = patchBeast2LanderFor(typeValue)(entries);
+  /** The segment the operation taken last landed in. */
+  let landed: number | null = null;
+  const land = (key: unknown): void => {
+    if (lander === null) return;
+    let at: number | null;
+    try {
+      at = lander(key);
+    } catch {
+      // Keys or fences that do not ascend. The patch refuses them too, where
+      // it comes to them among the operations, which may be after an
+      // operation it refuses first: nothing more is read ahead, and nothing
+      // is raised from here.
+      lander = null;
+      return;
+    }
+    if (at !== null && at !== landed) {
+      landing.push(at);
+      landed = at;
+    }
+  };
+
+  // The reads of those segments, begun ahead of the patch: at most
+  // OBJECT_CONCURRENCY read and not yet taken.
+  const reads = new Map<number, Promise<Uint8Array>>();
+  const begin = (): void => {
+    while (landing.length > 0 && reads.size < OBJECT_CONCURRENCY) {
+      const i = landing.shift()!;
+      const reading = storage.objects.read(repo, entries[i]!.hash);
+      reading.catch(() => { /* raised when its segment is read */ });
+      reads.set(i, reading);
+    }
+  };
+  // Every segment by reference. A segment an operation lands in is read by
+  // the read begun for it; one the re-cut looks inside at a seam, as the door
+  // reads a stored run's.
+  const refs: CollectionSegmentRef[] = manifestSegmentRefs(storage, repo, manifest, 0, entries.length).map((ref, i) => ({
+    ...ref,
+    read: () => {
+      const reading = reads.get(i);
+      if (reading === undefined) return ref.read();
+      reads.delete(i);
+      begin();
+      return reading;
+    },
+  }));
+
+  /** The operations as the patch takes them, with those after each taken
+   *  ahead of it. */
+  async function* ahead(): AsyncGenerator<readonly [unknown, unknown]> {
+    const source: Iterator<readonly [unknown, unknown]> | AsyncIterator<readonly [unknown, unknown]> = Symbol.asyncIterator in ops
+      ? ops[Symbol.asyncIterator]()
+      : ops[Symbol.iterator]();
+    const taken: Array<readonly [unknown, unknown]> = [];
+    let ended = false;
+    try {
+      for (;;) {
+        while (!ended && taken.length < PATCH_OPS_AHEAD) {
+          const step = await source.next();
+          if (step.done === true) {
+            ended = true;
+            break;
+          }
+          taken.push(step.value);
+          land(step.value[0]);
+        }
+        begin();
+        if (taken.length === 0) return;
+        // Half of what is taken ahead is given before more is taken, so the
+        // operations are not asked for one at a time behind a full window.
+        const give = ended ? taken.length : Math.max(1, taken.length >> 1);
+        for (const op of taken.splice(0, give)) yield op;
+      }
+    } finally {
+      await source.return?.();
+      // A read begun for a segment the patch never reached settles unobserved
+      reads.clear();
+    }
+  }
+
+  const bytes = await patchCollectionManifest(typeValue, refs, ahead(), (objects) => storage.objects.writeMany(repo, objects),
+    { batch: OBJECT_CONCURRENCY, ...(options.fold !== undefined && { fold: options.fold }) });
+  return storage.objects.write(repo, bytes);
+}
+
+const sameEntry = equalFor(CollectionManifestEntryType);
+
+/**
+ * Store what a job of a `patch` unit wrote, and return its manifest's hash:
+ * the manifest the runner wrote, and the segments it made.
+ *
+ * @remarks
+ * A job's output is sparse. Its manifest names every segment of the result,
+ * and only those its base does not hold are beside it. So a segment the base
+ * names is carried by reference, with no read and no write, and every other
+ * must have been written: one that was not is refused here, before anything
+ * names it. The runner's cut is taken as the Writer's, as any stock runner's
+ * output is.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param base - The collection the job patched: its manifest's hash, and the
+ *   manifest, which the caller vouches is the one the hash names
+ * @param output - The manifest the job wrote, as its bytes
+ * @param place - Stores a segment the job made under the hash it is given,
+ *   answering whether the job wrote it
+ * @returns The manifest object's hash
+ * @throws {Error} When the output is no manifest of the base's type as the
+ *   Writer cuts it, it names a segment neither the base nor the job holds, or
+ *   it describes a segment of the base otherwise than the base does.
+ *
+ * @example
+ * ```ts
+ * const next = await storePatchOutput(storage, repo, base, files.get('patched-0.beast2')!, async (hash) => {
+ *   const segment = files.get(`patched-0.beast2.segments/${hash}.beast2`);
+ *   if (segment !== undefined) await storage.objects.write(repo, segment);
+ *   return segment !== undefined;
+ * });
+ * ```
+ */
+export async function storePatchOutput(
+  storage: StorageBackend,
+  repo: string,
+  base: { readonly stored: string; readonly manifest: CollectionManifest },
+  output: Uint8Array,
+  place: (hash: string) => Promise<boolean>,
+): Promise<string> {
+  const patch = `store: the patch of manifest ${base.stored.slice(0, 8)}`;
+  const manifest = decodeCollectionManifest(output);
+  const cut = manifestCutElsewhere(manifest);
+  if (cut !== null) throw new Error(`${patch} was cut ${cut}`);
+  const held = new Map(base.manifest.entries.map((entry) => [entry.hash, entry]));
+  const made = new Set<string>();
+  for (const entry of manifest.entries) {
+    const carried = held.get(entry.hash);
+    if (carried === undefined) made.add(entry.hash);
+    else if (!sameEntry(carried, entry)) throw new Error(`${patch} describes segment ${entry.hash.slice(0, 8)} otherwise than its base does`);
+  }
+  await eachAtMost([...made], OBJECT_CONCURRENCY, async (hash) => {
+    if (!await place(hash)) throw new Error(`${patch} names segment ${hash.slice(0, 8)}, which it did not write and its base does not hold`);
+  });
+  return storeCollection(storage, repo, base.manifest.type, [{ stored: computeHash(output), manifest }]);
 }
 
 /** Whether a source is of a kind the door reads itself: a stored collection,

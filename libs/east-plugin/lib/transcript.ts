@@ -7,7 +7,9 @@ export const SEARCH_TOOLS = ["mcp__plugin_east_east__search_east_examples", "mcp
 
 /**
  * Whether the session's transcript records a call of an example-search tool
- * (the whole file, once).
+ * (the whole file, once). Claude Code records the call by its full name.
+ * Antigravity records `call_mcp_tool`, and the tool's own name in its
+ * arguments.
  *
  * @param transcriptPath - The session's transcript
  * @param tools - The tools whose call counts as a search (default East's)
@@ -20,7 +22,8 @@ export async function searchedInTranscript(transcriptPath: string, tools: readon
   } catch {
     return false;
   }
-  return tools.some((tool) => raw.includes(`"name":"${tool}"`) || raw.includes(`"name": "${tool}"`));
+  return tools.some((tool) => raw.includes(`"name":"${tool}"`) || raw.includes(`"name": "${tool}"`)
+    || raw.includes(`"ToolName":"${tool.slice(tool.lastIndexOf("__") + 2)}"`));
 }
 
 interface ContentBlock {

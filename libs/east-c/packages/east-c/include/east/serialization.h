@@ -838,6 +838,16 @@ bool east_beast2_pages_range(Beast2Pages *p, EastValue *from, EastType *from_typ
 EastValue *east_beast2_pages_range_rows(Beast2Pages *p, EastValue *from, EastType *from_type,
                                         bool from_past, EastValue *to, EastType *to_type,
                                         bool to_past);
+// The least key of a Set or Dict root, or its greatest. The least is the first
+// fence, which decodes no segment; the greatest the last key of the last
+// segment, the one segment it decodes, through the cache. A view's are those of
+// its own rows: placing its ends may read a segment for each, as any read of it
+// does, and leaves them in the cache. Read as a keyed read reads — the fences
+// verified first, a decoded segment checked against the next — so a corrupt
+// blob is refused, never answered with a key that is not the end. Returns 1
+// with the key in *key_out (retained), 0 when there is none, -1 on an error
+// (message via east_builtin_get_error), an Array root among them.
+int east_beast2_pages_end_key(Beast2Pages *p, bool greatest, EastValue **key_out);
 
 // The eager collection behind a paged value, decoding the whole blob on
 // first use (cached on the wrapper; iteration locks carry over). Every read

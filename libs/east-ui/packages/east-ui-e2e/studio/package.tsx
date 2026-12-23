@@ -77,16 +77,16 @@ const byRegion = vis.of("orders", vis.bar({ x: vis.group("region", { sort: "high
     click: variant("open", { project: "Sales desk", page: "Region orders" }),
 });
 
-/** The Regions page's placements: the regions' bars, and the revenue beside them. */
-const regionCells = [
-    { key: "g-regions", row: "r1", span: 8n, height: some(260n), align: variant("stretch", null), title: some("Revenue by region"), content: byRegion },
-    { key: "g-total", row: "r1", span: 4n, height: none, align: variant("stretch", null), title: none, content: vis.component("revenue_total") },
-];
+/** The Regions page's placements: one row — the regions' bars, two thirds of it, and the revenue beside them, as tall as the bars. */
+const regionCells = Studio.across([
+    { key: "g-regions", width: variant("share", 66.67), height: variant("fixed", 260n), title: some("Revenue by region"), content: byRegion },
+    { key: "g-total", width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: vis.component("revenue_total") },
+], { height: variant("content", null) });
 
 /** The Region orders page's placements: the orders' revenue, and the orders — narrowed to the region whose bar opened it. */
 const regionOrderCells = [
-    { key: "o-revenue", row: "r1", span: 12n, height: none, align: variant("stretch", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("revenue") })) },
-    { key: "o-records", row: "r2", span: 12n, height: some(300n), align: variant("stretch", null), title: none,
+    { key: "o-revenue", width: variant("share", 100.0), height: variant("content", null), title: none, content: vis.of("orders", vis.kpi({ value: vis.sum("revenue") })) },
+    { key: "o-records", width: variant("share", 100.0), height: variant("fixed", 300n), title: none,
         content: vis.of("orders", vis.records({ columns: ["ordered_at", "region", "channel", "revenue", "units"], sort: "ordered_at" })) },
 ];
 
@@ -105,8 +105,8 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
             draft: {
                 title: "Overview",
                 cells: [
-                    { key: "v-total", row: "r1", span: 4n, height: none, align: variant("top", null), title: none, content: vis.component("revenue_total") },
-                    { key: "v-table", row: "r2", span: 12n, height: some(320n), align: variant("stretch", null), title: some("Orders"), content: vis.component("orders_table") },
+                    { key: "v-total", width: variant("share", 33.33), height: variant("content", null), title: none, content: vis.component("revenue_total") },
+                    { key: "v-table", width: variant("share", 100.0), height: variant("fixed", 320n), title: some("Orders"), content: vis.component("orders_table") },
                 ],
                 filters: [],
             },
@@ -115,7 +115,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
                 page: {
                     title: "Overview",
                     cells: [
-                        { key: "v-table", row: "r1", span: 12n, height: some(320n), align: variant("stretch", null), title: some("Orders"), content: vis.component("orders_table") },
+                        { key: "v-table", width: variant("share", 100.0), height: variant("fixed", 320n), title: some("Orders"), content: vis.component("orders_table") },
                     ],
                     filters: [],
                 },
@@ -138,7 +138,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
             draft: {
                 title: "Pipeline",
                 cells: [
-                    { key: "p-total", row: "r1", span: 4n, height: none, align: variant("top", null), title: none, content: vis.component("revenue_total") },
+                    { key: "p-total", width: variant("share", 33.33), height: variant("content", null), title: none, content: vis.component("revenue_total") },
                 ],
                 filters: [],
             },
@@ -148,8 +148,8 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
             template: {
                 title: "Summary",
                 cells: [
-                    { key: "t-total", row: "r1", span: 4n, height: none, align: variant("top", null), title: none, content: vis.component("revenue_total") },
-                    { key: "t-table", row: "r2", span: 12n, height: some(320n), align: variant("stretch", null), title: none, content: vis.component("orders_table") },
+                    { key: "t-total", width: variant("share", 33.33), height: variant("content", null), title: none, content: vis.component("revenue_total") },
+                    { key: "t-table", width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: vis.component("orders_table") },
                 ],
                 filters: [],
             },
@@ -159,7 +159,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
             draft: {
                 title: "Ledger",
                 cells: [
-                    { key: "l-table", row: "r1", span: 12n, height: some(320n), align: variant("top", null), title: none, content: vis.component("orders_table") },
+                    { key: "l-table", width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: vis.component("orders_table") },
                 ],
                 filters: [],
             },
@@ -168,7 +168,7 @@ const pages = e3.record("lab_pages", Studio.Types.Pages, {
                 page: {
                     title: "Ledger",
                     cells: [
-                        { key: "l-table", row: "r1", span: 12n, height: some(320n), align: variant("top", null), title: none, content: vis.component("orders_table") },
+                        { key: "l-table", width: variant("share", 100.0), height: variant("fixed", 320n), title: none, content: vis.component("orders_table") },
                     ],
                     filters: [],
                 },

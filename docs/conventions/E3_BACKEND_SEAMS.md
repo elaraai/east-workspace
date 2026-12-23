@@ -37,7 +37,7 @@ rest: the logic, the routes and the tests.
 | Seam | Declared in | What it gives | e3-core's and e3-api-server's | e3-web's |
 |---|---|---|---|---|
 | `StorageBackend` | e3-core `storage/interfaces.ts` | objects, and whether placing one is a link on this machine or a download, and their re-reference; refs, the repository record and the upgrade under way among them; locks (4-level hierarchy: L1 repo → L2 workspace → L3 dataflow → L4 per-source load queue); logs; the repository lifecycle and gc's primitives, for gc beside running work too; dataset refs; the calls of named functions a workspace keeps, each until its `expiresAt` (`calls`, a `FunctionCallStore`), and gc's scan of what a live call names (`RepoStore.gcScanCallRoots`); durable manual composite-record load queues (`loads`, a `RecordLoadStore`), and gc's scan of what live loads name (`RepoStore.gcScanLoadRoots`); the backend's own upgrade steps; the store a repository's dataflow runs keep their state in (`runStates`) | `LocalStorage` (`LocalRecordLoadStore` in `workspaces/<ws>/loads/`), `InMemoryStorage` (`InMemoryRecordLoadStore`) | `WebStorage` (`openWebStorage`): objects as OPFS files, records in IndexedDB (`WebRecordLoadStore` under `load` keys), locks through Web Locks; placing an object is a download |
-| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task — a loop and the task that collects its steps among them, on the shared loop driver — a unit of a split task, or a detached call; takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
+| `TaskRunner` | e3-core `execution/interfaces.ts` | runs a task — a loop and the task that collects its steps among them, on the shared loop driver — a unit of a split task, or a detached call; runs a mutation's program and applies its delta beside it, where it can (`executeMutation`); takes a delivered collection in, or a run of its segments, through an intake unit, and says the largest delivery it takes in whole; says whether an execution recorded `running` can still finish | `LocalTaskRunner`, and `MockTaskRunner` for tests | `WebTaskRunner`: every unit on a pool of Web Workers (`UnitPool`), each running east's `executeUnit` |
 | `ExecutionStateStore` | e3-core `dataflow/state-store/interfaces.ts` | a dataflow run's state, and its events kept apart from it — a write of the state appends the run's new ones, a segment at most rewritten, and a poll reads those past its cursor, never the state — and every run of a repository as stored, which an upgrade step rewrites (`readStored`, `writeEvents`) | `FileStateStore`, `InMemoryStateStore`, over the shared segments (`dataflow/state-store/events.ts`) | `WebStateStore`, in IndexedDB, a record per segment |
 | `DataflowOrchestrator` | e3-core `dataflow/orchestrator/interfaces.ts` | starts, polls, cancels and resumes a run | `LocalOrchestrator`, over the storage, state store and runner it is given | `LocalOrchestrator`, as it is: its host's owner is the tab's session |
 | `TransferBackend` | e3-core `transfer/interfaces.ts` | uploads and downloads, an upload's commit (`datasetUploads` for datasets, `objectUploads` — an `ObjectUploadStore` — for unreferenced content-addressed delivery objects), and the jobs that outlast a request: import, export, deploy, gc, split calls; where a call of a named function runs, and what is heard of its end (`functionCalls`, a `FunctionCallDispatch`); and where manual composite-record loads drain their per-source FIFO queues (`recordLoads`, a `RecordLoadDispatch`) | `InMemoryTransferBackend`, the local server's; its calls run in its process (`InProcessFunctionCallDispatch`) and its manual loads drain in its process (`InProcessRecordLoadDispatch`) | `WebTransferBackend`: staging in OPFS (`WebObjectUploadStore`), each job's status a record in IndexedDB; its calls (`InProcessFunctionCallDispatch`) and manual loads (`InProcessRecordLoadDispatch`) run in the e3 worker |
@@ -84,8 +84,12 @@ clears. So shared code that roots an object it did not write — an import
 skipping one the store holds, an adoption the memo answers, a restored
 record's state, a split call's object argument — touches it first, with
 everything it names (`touchReachable`): a level of the graph at a time, a batch
-of objects per `touch`, which a store may settle as one request. A store whose
-delete moves an object aside for a moment, as the local one's does, may answer
+of objects per `touch`, which a store may settle as one request, or pay for each
+object of. So a caller that replaces what a ref names with much the same, by a
+write refused once the ref has moved, touches only what it adds: it names what
+the ref holds (`held`), which the ref keeps until that write and the caller's
+own roots keep from it, as a load of a few rows into a large record does. A
+store whose delete moves an object aside for a moment, as the local one's does, may answer
 a read right after a touch that found the object with nothing, so what shared
 code reads right after its touch it reads once more before it takes the object
 for gone (`readTouched`). What an
@@ -189,6 +193,32 @@ orchestrator may say how far each loop of a run in flight is through its steps
 answers a poll that names no loop. The driver's own behaviour is e3-core's
 `execution/loop.spec.ts`; a runner's is e3-web's runner cases
 (`runner-cases.ts`), and a server's the `loops` suite of e3-api-tests.
+
+**A Save's delta is applied in its program's launch, by a runner that can.**
+`TaskRunner.executeMutation` is optional: a runner without it runs the program
+with `execute`, and e3-core applies the delta in its own process, to the same
+bytes. A runner that has it runs the program as `execute` does, then a `patch`
+unit beside it, and shares everything but the running: the portable entry's
+`launchMutation` is what its launch is given and tells, and its `applyInMemory`,
+given how the runner runs a unit, routes the delta and reads the answer back for
+a runner whose units hold their files in memory, as e3-web's `WebTaskRunner`
+does. The local runner does the same over files, spawning each unit
+(`execution/mutation-launch.ts`), and a backend whose container runs
+`LocalTaskRunner` has it there. A launch that cannot apply a delta says `left`
+and why, and never half applies one. A composite record's load made by its
+changes is applied by the same method, a launch for each collection it changes
+(`patchSource`): what the launch is given then is one collection
+(`LaunchTargets`' `collection`), and its program's output is that collection's
+operations, not a delta to route. So a backend that carries a launch to another
+host carries that kind too, with its answer (`LaunchWritten`), and shares
+`launchMutation` and `applyInMemory` for it as they are. A launch on another host must be let read
+the collections the delta may change, whole, beside its program's closure,
+since which segments its changes land in is known only once the program has
+run: e3-rack's `mutationClosure` says which those are, and its runner event's
+`mutation` mode carries the launch, though nothing sends that mode yet and a rack
+refuses it by name. A runner's behaviour is e3-web's runner cases and e3-core's
+`execution/mutation-launch.spec.ts`; a record's, the record oracle run over the
+runner (`verify/record-oracle.ts`).
 
 **What a poll reads lives in a store, never in a process.** A request may
 reach any instance of a server, so a job's status is its `TransferBackend`
@@ -295,21 +325,47 @@ before upload by `deliveryAdoptKnown`), committing an unreferenced content-addre
 object (a manifest for collections via `deliveryAdoptStored` / `objectAdoptFile`,
 or the validated BEAST2 blob for scalars). Submitting a load (`recordLoadSubmit`)
 validates the source and delivery type, roots the delivery via `touchReachable`,
-and files a `queued` `RecordLoadJob` in `StorageBackend.loads` (`RecordLoadStore`),
-idempotent by caller-supplied UUIDv7 `id`. Workers drain a source strictly in
-UUIDv7 FIFO order via `RecordLoadStore.claimNext`, `heartbeat`,
-`recordExecution`, `finish`, and `requestCancel`, sharing the portable transition
-rules in `storage/record-load-transitions.ts` (`planFifoClaim`,
-`loadHeartbeated`, `loadExecutionRecorded`, `loadFinished`, `loadCancelRequested`):
-each active worker carries an owner token (`leaseOwner`) and lease (`leaseUntil`,
-60 s TTL), all state mutations are owner-fenced (and record commits are fenced by
-the per-source monotonic `$load.<source>.loadId` slot and `beforeCommit` lease
-check) so a stale or paused worker cannot mutate the live record or overwrite a
-later claim, and an expired lease lets the next worker mark the dead head `lost`
-and claim the FIFO tail in one atomic step. Sibling sources and solution mutations
-run concurrently; only the same `(record, source)` queue serializes (locally under
-L4 lock `${ws}~load~${record}~${source}`, strictly below L3 dataflow in the
-4-level lock hierarchy). `RepoStore.gcScanLoadRoots` (via `recordLoadRoots`)
+and files a `queued` load in `StorageBackend.loads` (`RecordLoadStore`),
+idempotent by the caller's UUIDv7 `id`, which is all the id is for. The store
+gives each load its `place` as it takes it, above every other its workspace
+keeps, in one atomic step (`loadPlaced`), and a source's loads run in the order
+of their places: a caller's clock has no say in it. Workers drain a source via
+`RecordLoadStore.claimNext`, `heartbeat`, `recordExecution`, `finish`, and
+`requestCancel`, sharing the portable transition rules in
+`storage/record-load-transitions.ts` (`planFifoClaim`, `loadHeartbeated`,
+`loadExecutionRecorded`, `loadFinished`, `loadCancelRequested`, and `loadPage`,
+which lists them): each active worker carries an owner token (`leaseOwner`) and
+lease (`leaseUntil`, 60 s TTL), and a store refuses every write of a worker that
+does not hold the load.
+
+A load's commit and its job's end are two writes, so a store never says how a
+load ended whose worker stopped: `claimNext` hands it to the next worker as
+`left`, still `running`, and that worker ends it as the record says
+(`recordLoadSettle`). A load that lands writes its id to the record's ref in the
+one write that lands it (`$load.<source>.loadId`), so the ref says whether it
+did. When it did not, the ref is written again as it is before the load is ended
+`lost`: a commit reads the ref, checks the lease (`beforeCommit`) and writes the
+ref only if no one has since, so one still on its way is refused, and its worker
+finds it no longer holds the load. A worker whose own run throws settles its load
+the same way, and one whose run ends any other way than landing asks the record
+first (`recordLoadLanded`). `recordLoadQueueModel` proves the protocol, and
+`manualLoadTests` holds each backend to it with a worker stopped at every write.
+
+A stored load that does not decode fails every read of its workspace's queue
+(`loadRead`), naming it: one passed over could be the one a worker holds, and
+names a delivery GC would sweep. A dispatch retries an error of the queue, and
+raises it to whoever waits on a load of it once a few tries in a row have failed.
+A process that opens a repository goes on with what an earlier one left queued
+(`RecordLoadDispatch.resume`, which the repository gate's `onOpened` calls), and
+one that stops ends the load it runs and starts no other (`close`). The time a
+commit is retried for counts from the first write that beats it, so what the
+build took costs it none.
+
+Sibling sources and solution mutations run concurrently; only the same
+`(record, source)` queue serializes (locally under L4 lock
+`${ws}~load~${record}~${source}`, strictly below L3 dataflow in the 4-level lock
+hierarchy, with a workspace's places given under `${ws}~load` inside it).
+`RepoStore.gcScanLoadRoots` (via `recordLoadRoots`)
 yields every unexpired load's `deliveryHash`, `commitHash`, `stateHash`, and
 `execution.taskHash` — while `pruneHistory` retains every unexpired load's
 `execution` attempt — so GC never sweeps a queued or kept load's inputs, outputs,
@@ -322,8 +378,8 @@ identity) and derive the authoritative `actor` from the verified identity (or
 `callerOf`) rather than trusting client-supplied fields. Another backend (such as
 `e3-cloud`, tracking `elaraai/e3-cloud#280`) implements `RecordLoadStore`,
 `RepoStore.gcScanLoadRoots`, `ObjectUploadStore`, `RecordLoadDispatch`, and
-`LoadAccess`, and is pinned by `recordLoadStoreTests`, `objectUploadStoreTests`,
-and e3-api-tests' `recordLoads` suite.
+`LoadAccess`, and is pinned by `recordLoadStoreTests`, `manualLoadTests`,
+`objectUploadStoreTests`, and e3-api-tests' `recordLoads` suite.
 
 **A job over compute with a time limit hands over between calls.** Each job's
 processor takes a signal its caller aborts at the deadline, and a call stopped

@@ -10,7 +10,8 @@
  * ({@link PlanCanvasInspect.resourceByKey}), tracked, so a pane names it once
  * the read lands. Until then — and for a key the rows do not hold, or a
  * resource nested beneath another of their rows, which is no entry of theirs —
- * no name is known, and the pane says its key.
+ * no name is known, and the pane says its key, as its row draws it
+ * ({@link PlanCanvasInspect.resourceKey}, east-workspace#2079).
  *
  * @packageDocumentation
  */
@@ -26,8 +27,8 @@ import { resourceKeyOf } from "../root/landings.js";
 /** A resource: its landing series' key, and its key's text. */
 export type PlanResourceRef = ValueTypeOf<typeof ScheduleResourceRefType>;
 
-/** A resource's name by its landing and its key: `undefined` while none is known. */
-export type PlanResourceNames = (ref: PlanResourceRef) => string | undefined;
+/** A resource's name by its landing and its key: its key, as its row draws it, while no name is known. */
+export type PlanResourceNames = (ref: PlanResourceRef) => string;
 
 /** A resource as East prints it: what its read is kept under. */
 const printRef = printFor(ScheduleResourceRefType);
@@ -103,7 +104,7 @@ export function usePlanEntryRows(
  * @param entryRows - Optional parent-entry rows read by key ({@link usePlanEntryRows}) so nested resources whose group
  *   entry is not loaded on the canvas still resolve by name (#1815)
  * @returns A resource's name: its landing row's on the canvas, else its derived entry row's, else its top-level row's
- *   once read by its key; `undefined` until then
+ *   once read by its key; until then its key, as its row draws it
  */
 export function usePlanResourceNames(
     inspect: PlanCanvasInspect | undefined, wanted: readonly PlanResourceRef[],
@@ -113,6 +114,7 @@ export function usePlanResourceNames(
     // the function returned made again, as the rows move — never as the canvas's drafts, scale or derivations do.
     const resource = inspect?.resource;
     const resourceByKey = inspect?.resourceByKey;
+    const resourceKey = inspect?.resourceKey;
     const byEntryResource = useMemo(() => {
         if (entryRows === undefined || entryRows.size === 0) return NOTHING_READ;
         const out = new Map<string, string>();
@@ -152,6 +154,6 @@ export function usePlanResourceNames(
     }, [result]);
     return useCallback((ref: PlanResourceRef) => {
         const key = printRef(ref);
-        return resource?.(ref)?.gutter.label ?? byEntryResource.get(key) ?? named.get(key);
-    }, [resource, byEntryResource, named]);
+        return resource?.(ref)?.gutter.label ?? byEntryResource.get(key) ?? named.get(key) ?? resourceKey?.(ref) ?? ref.key;
+    }, [resource, resourceKey, byEntryResource, named]);
 }

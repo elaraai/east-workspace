@@ -35,6 +35,7 @@ import { noHostParseToEastValues } from "./no-host-parse-to-east-values.js";
 import { noJsTypeDispatchOnEastValues } from "./no-js-type-dispatch-on-east-values.js";
 import { noJsCollectionForEastCollection } from "./no-js-collection-for-east-collection.js";
 import { noStructTypeFromObject } from "./no-struct-type-from-object.js";
+import { noComparisonByJsonText } from "./no-comparison-by-json-text.js";
 
 export { noRedundantEastCast } from "./no-redundant-east-cast.js";
 export { preferExplicitEastType } from "./prefer-explicit-east-type.js";
@@ -68,6 +69,7 @@ export { noHostParseToEastValues } from "./no-host-parse-to-east-values.js";
 export { noJsTypeDispatchOnEastValues } from "./no-js-type-dispatch-on-east-values.js";
 export { noJsCollectionForEastCollection } from "./no-js-collection-for-east-collection.js";
 export { noStructTypeFromObject } from "./no-struct-type-from-object.js";
+export { noComparisonByJsonText } from "./no-comparison-by-json-text.js";
 
 export const allRules: readonly EastRule[] = [
   // East-side idiom hygiene (original set)
@@ -113,22 +115,26 @@ export const allRules: readonly EastRule[] = [
   // a struct's fields in their order, whatever their names (#1574): never an
   // object built at run time
   noStructTypeFromObject,
+  // two values compared by their JSON text (#2023): read by no type, so it
+  // holds a value the rules above cannot tell is East's
+  noComparisonByJsonText,
 ];
 
 /**
  * The rules over host code that builds or holds DECODED East values (#963): build
  * variants and options with East's constructors, and print, read, dispatch on,
- * collect, compare and type values through East; and declare a struct's fields
- * as a list wherever they are known only at run time, which keeps their order
- * (#1574). The set the UI packages' and e3's source and tests run with `only`:
+ * collect, compare and type values through East, never by their JSON text
+ * (#2023); and declare a struct's fields as a list wherever they are known only
+ * at run time, which keeps their order (#1574). The set the UI packages' and
+ * e3's source and tests run with `only`:
  * their code handles values and types, and where it builds East programs (a
  * factory, a handle builder) it is the library the IR-authoring rules are
  * written for, not a program they check.
  *
  * Plain names, so a bundle importing anything else from this package leaves the
  * rules out: mapped from the rule objects at load, the list is a call a bundler
- * must keep, and every plugin hook carried all nine. The spec checks each name
- * is a rule's.
+ * must keep, and every plugin hook carried the whole set. The spec checks each
+ * name is a rule's.
  */
 export const hostValueRuleNames: readonly string[] = [
   "prefer-some-none",
@@ -140,4 +146,5 @@ export const hostValueRuleNames: readonly string[] = [
   "no-host-comparison-on-east-values",
   "no-handrolled-value-type-mirror",
   "no-struct-type-from-object",
+  "no-comparison-by-json-text",
 ];

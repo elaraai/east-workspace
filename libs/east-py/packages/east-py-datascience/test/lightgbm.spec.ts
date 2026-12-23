@@ -6,7 +6,7 @@
 /**
  * LightGBM platform function tests
  */
-import { East, variant } from "@elaraai/east";
+import { East, variant, none, some } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { LightGBM } from "@elaraai/east-py-datascience";
 import * as ex from "./lightgbm.examples.js";
@@ -29,17 +29,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new Float64Array([2.0, 4.0, 6.0, 8.0, 10.0]));
 
         const config = $.let({
-            n_estimators: variant('some', 100n),
-            max_depth: variant('some', 4n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(100n),
+            max_depth: some(4n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         // Train model
@@ -74,17 +74,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new BigInt64Array([0n, 0n, 0n, 0n, 0n, 1n, 1n, 1n, 1n, 1n]));
 
         const config = $.let({
-            n_estimators: variant('some', 100n),
-            max_depth: variant('some', 4n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(100n),
+            max_depth: some(4n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         // Train model
@@ -120,17 +120,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new BigInt64Array([0n, 0n, 0n, 0n, 0n, 1n, 1n, 1n, 1n, 1n]));
 
         const config = $.let({
-            n_estimators: variant('some', 100n),
-            max_depth: variant('some', 4n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(100n),
+            max_depth: some(4n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         // Train model
@@ -164,17 +164,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 2.0, 3.0, 4.0]));
 
         const config = $.let({
-            n_estimators: variant('some', 10n),
-            max_depth: variant('some', 2n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 123n),
-            n_jobs: variant('none', null),
+            n_estimators: some(10n),
+            max_depth: some(2n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(123n),
+            n_jobs: none,
         });
 
         // Train two models with same seed
@@ -194,17 +194,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new Float64Array([1.0, 2.0]));  // 2 samples
 
         const config = $.let({
-            n_estimators: variant('none', null),
-            max_depth: variant('none', null),
-            learning_rate: variant('none', null),
-            num_leaves: variant('none', null),
-            min_child_samples: variant('none', null),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('none', null),
-            n_jobs: variant('none', null),
+            n_estimators: none,
+            max_depth: none,
+            learning_rate: none,
+            num_leaves: none,
+            min_child_samples: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: none,
+            n_jobs: none,
         });
 
         $(Assert.throws(LightGBM.trainRegressor(X, y, config), /lightgbm_train_regressor.*X has 3 samples.*y has 2 samples/));
@@ -215,17 +215,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new BigInt64Array([0n, 1n]));  // 2 samples
 
         const config = $.let({
-            n_estimators: variant('none', null),
-            max_depth: variant('none', null),
-            learning_rate: variant('none', null),
-            num_leaves: variant('none', null),
-            min_child_samples: variant('none', null),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('none', null),
-            n_jobs: variant('none', null),
+            n_estimators: none,
+            max_depth: none,
+            learning_rate: none,
+            num_leaves: none,
+            min_child_samples: none,
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: none,
+            n_jobs: none,
         });
 
         $(Assert.throws(LightGBM.trainClassifier(X, y, config), /lightgbm_train_classifier.*X has 3 samples.*y has 2 samples/));
@@ -236,17 +236,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new BigInt64Array([0n, 0n, 1n, 1n]));
 
         const config = $.let({
-            n_estimators: variant('some', 10n),
-            max_depth: variant('some', 2n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(10n),
+            max_depth: some(2n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const classifierModel = $.let(LightGBM.trainClassifier(X, y, config));
@@ -258,17 +258,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new Float64Array([2.0, 4.0, 6.0, 8.0]));
 
         const config = $.let({
-            n_estimators: variant('some', 10n),
-            max_depth: variant('some', 2n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(10n),
+            max_depth: some(2n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const regressorModel = $.let(LightGBM.trainRegressor(X, y, config));
@@ -280,17 +280,17 @@ describeEast("LightGBM platform functions", (test) => {
         const y = $.let(new Float64Array([2.0, 4.0, 6.0, 8.0]));
 
         const config = $.let({
-            n_estimators: variant('some', 10n),
-            max_depth: variant('some', 2n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 31n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(10n),
+            max_depth: some(2n),
+            learning_rate: some(0.1),
+            num_leaves: some(31n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const regressorModel = $.let(LightGBM.trainRegressor(X, y, config));
@@ -305,17 +305,17 @@ describeEast("LightGBM platform functions", (test) => {
         ]));
         const y = $.let(new BigInt64Array([10n, 10n, 10n, 10n, 20n, 20n, 20n, 20n, 30n, 30n, 30n, 30n]));
         const config = $.let({
-            n_estimators: variant('some', 50n),
-            max_depth: variant('some', 3n),
-            learning_rate: variant('some', 0.1),
-            num_leaves: variant('some', 15n),
-            min_child_samples: variant('some', 1n),
-            subsample: variant('none', null),
-            colsample_bytree: variant('none', null),
-            reg_alpha: variant('none', null),
-            reg_lambda: variant('none', null),
-            random_state: variant('some', 42n),
-            n_jobs: variant('none', null),
+            n_estimators: some(50n),
+            max_depth: some(3n),
+            learning_rate: some(0.1),
+            num_leaves: some(15n),
+            min_child_samples: some(1n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: none,
         });
 
         const model = $.let(LightGBM.trainClassifier(X, y, config));
@@ -379,17 +379,17 @@ describeEast("LightGBM platform functions", (test) => {
         const X = $.let(East.Matrix.fromArray(rows));
         const y = $.let(new Float64Array(ys));
         const m = $.let(LightGBM.trainRegressor(X, y, {
-            n_estimators: variant("some", 60n),
-            num_leaves: variant("some", 8n),
-            max_depth: variant("some", 4n),
-            learning_rate: variant("some", 0.15),
-            min_child_samples: variant("some", 2n),
-            subsample: variant("some", 0.8),
-            colsample_bytree: variant("some", 0.9),
-            reg_alpha: variant("some", 0.1),
-            reg_lambda: variant("some", 0.5),
-            random_state: variant("some", 42n),
-            n_jobs: variant("some", 1n),
+            n_estimators: some(60n),
+            num_leaves: some(8n),
+            max_depth: some(4n),
+            learning_rate: some(0.15),
+            min_child_samples: some(2n),
+            subsample: some(0.8),
+            colsample_bytree: some(0.9),
+            reg_alpha: some(0.1),
+            reg_lambda: some(0.5),
+            random_state: some(42n),
+            n_jobs: some(1n),
         }));
         const pred = $.let(LightGBM.predict(m, East.Matrix.fromArray([[1.0, 1.0], [6.0, 2.0]])));
         $(Assert.less(pred.get(0n).subtract(East.value(5.0)).abs(), East.value(2.5)));
@@ -430,17 +430,17 @@ describeEast("LightGBM platform functions", (test) => {
             }
         }
         const mReg = $.let(LightGBM.trainRegressor(East.Matrix.fromArray(rows), new Float64Array(ys), {
-            n_estimators: variant("some", 120n),
-            num_leaves: variant("some", 15n),
-            max_depth: variant("some", 5n),
-            learning_rate: variant("some", 0.12),
-            min_child_samples: variant("some", 3n),
-            subsample: variant("some", 0.85),
-            colsample_bytree: variant("some", 0.9),
-            reg_alpha: variant("some", 0.01),
-            reg_lambda: variant("some", 0.1),
-            random_state: variant("some", 42n),
-            n_jobs: variant("some", 1n),
+            n_estimators: some(120n),
+            num_leaves: some(15n),
+            max_depth: some(5n),
+            learning_rate: some(0.12),
+            min_child_samples: some(3n),
+            subsample: some(0.85),
+            colsample_bytree: some(0.9),
+            reg_alpha: some(0.01),
+            reg_lambda: some(0.1),
+            random_state: some(42n),
+            n_jobs: some(1n),
         }));
         // Resave on regressor preserves exact predictions
         const mRegResaved = $.let(LightGBM.resave(mReg));
@@ -461,17 +461,17 @@ describeEast("LightGBM platform functions", (test) => {
         ]));
         const yc = $.let(new BigInt64Array([10n, 10n, 10n, 10n, 20n, 20n, 20n, 20n, 30n, 30n, 30n, 30n]));
         const mClf = $.let(LightGBM.trainClassifier(Xc, yc, {
-            n_estimators: variant("some", 30n),
-            num_leaves: variant("some", 7n),
-            max_depth: variant("some", 3n),
-            learning_rate: variant("some", 0.2),
-            min_child_samples: variant("some", 2n),
-            subsample: variant("none", null),
-            colsample_bytree: variant("none", null),
-            reg_alpha: variant("none", null),
-            reg_lambda: variant("none", null),
-            random_state: variant("some", 42n),
-            n_jobs: variant("some", 1n),
+            n_estimators: some(30n),
+            num_leaves: some(7n),
+            max_depth: some(3n),
+            learning_rate: some(0.2),
+            min_child_samples: some(2n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: some(1n),
         }));
         const prob = $.let(LightGBM.predictProba(mClf, Xc));
         const cls = $.let(LightGBM.predictClass(mClf, Xc));
@@ -489,17 +489,17 @@ describeEast("LightGBM platform functions", (test) => {
         // Error contracts: feature mismatch and single-class training
         $(Assert.throws(LightGBM.predict(mReg, East.Matrix.fromArray([[1.0, 2.0]])), /feature|mismatch|expected/i));
         $(Assert.throws(LightGBM.trainClassifier(Xc, new BigInt64Array(12).fill(5n), {
-            n_estimators: variant("some", 10n),
-            num_leaves: variant("some", 4n),
-            max_depth: variant("some", 2n),
-            learning_rate: variant("some", 0.1),
-            min_child_samples: variant("some", 2n),
-            subsample: variant("none", null),
-            colsample_bytree: variant("none", null),
-            reg_alpha: variant("none", null),
-            reg_lambda: variant("none", null),
-            random_state: variant("some", 42n),
-            n_jobs: variant("some", 1n),
+            n_estimators: some(10n),
+            num_leaves: some(4n),
+            max_depth: some(2n),
+            learning_rate: some(0.1),
+            min_child_samples: some(2n),
+            subsample: none,
+            colsample_bytree: none,
+            reg_alpha: none,
+            reg_lambda: none,
+            random_state: some(42n),
+            n_jobs: some(1n),
         }), /class|unique|2/i));
     });
 

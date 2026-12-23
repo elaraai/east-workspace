@@ -27,7 +27,7 @@ void beast2_dec_ctx_init(Beast2DecodeCtx *ctx)
     /* The dedup table is a cache: without room for it (NULL), nothing is
      * deduplicated, and the decode is otherwise the same. */
     ctx->dedup_mask = 4095;
-    ctx->dedup_slots = calloc((size_t)(ctx->dedup_mask + 1), sizeof(Beast2DedupSlot));
+    ctx->dedup_slots = calloc((size_t)ctx->dedup_mask + 1, sizeof(Beast2DedupSlot));
     /* No row is being filled: the rows' second pass sets it. */
     ctx->filling = SIZE_MAX;
 #ifdef BEAST2_PROFILE_DEDUP

@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 
 import {
-    ArrayType, East, FloatType, StringType, StructType, equalFor, some, variant,
+    ArrayType, East, FloatType, StringType, StructType, equalFor, none, some, variant,
     type ValueTypeOf,
 } from "@elaraai/east";
 import { TreePathType } from "@elaraai/e3-types";
@@ -65,6 +65,21 @@ describe("Studio.component (#991)", () => {
             [d.span, d.frame.type, d.tags, d.collections, d.deprecated, d.description.type],
             [12n, "card", [], [], false, "none"]);
         assert.equal(East.compile(East.function([], Studio.Types.Component, (_$) => revenue), [])().span, 8n);
+    });
+
+    test("holds the least height a placement given a height is laid out at as declared, and none where the meta declares none", () => {
+        const minHeightEqual = equalFor(Studio.Types.Component.fields.minHeight);
+        const strip = East.compile(East.function([], Studio.Types.Component, (_$) => Studio.component("strip", {
+            name: "Strip", category: "Charts", icon: "chart-line", minHeight: 100n,
+        }, visitsFn)), [])();
+        const plain = East.compile(East.function([], Studio.Types.Component, (_$) => traffic), [])();
+        assert.ok(minHeightEqual(strip.minHeight, some(100n)));
+        assert.ok(minHeightEqual(plain.minHeight, none));
+        // Written as given: the renderer rounds it to the grid, and the factory checks nothing.
+        const odd = East.compile(East.function([], Studio.Types.Component, (_$) => Studio.component("odd", {
+            name: "Odd", category: "Charts", icon: "chart-line", minHeight: 5n,
+        }, visitsFn)), [])();
+        assert.ok(minHeightEqual(odd.minHeight, some(5n)));
     });
 
     test("its reads are what its code binds — deriveManifest over its function", () => {

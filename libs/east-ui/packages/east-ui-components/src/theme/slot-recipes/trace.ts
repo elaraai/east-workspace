@@ -29,6 +29,11 @@
  * A step with no value (east-workspace#1915) keeps that edge and nothing else:
  * no fill, the edge solid in the strong rule, at the step's own size and place.
  *
+ * Its layers are its own (a hand test, 11 Dec 2026): a zone under its steps, a
+ * value on its step, the now-line over them. Its root is a stacking context,
+ * so none of them stands over what its host draws over the trace — a head
+ * pinned over the form it is a field of, a table's held header.
+ *
  * @packageDocumentation
  */
 
@@ -42,6 +47,8 @@ export const traceSlotRecipe = defineSlotRecipe({
         root: {
             position: "relative",
             display: "inline-block",
+            // Its zone, its steps' values and its now-line are layered among themselves alone.
+            isolation: "isolate",
             fontFamily: "mono",
             // The diverging scale's warm pole, above each track's midpoint: the warning hue, and its text step, on which
             // the paper's ink reads in both themes — where on the hue itself no one ink reads in both.

@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { createDiagnosticsService, runEastLsp } from "../src/index.js";
+import type { JsonRpcMessage } from "../src/jsonrpc-stdio.js";
+import { published, syncsOpenClose } from "./lsp-wire.js";
 
 const PROJ = join(process.cwd(), "test-fixtures", "proj");
 // A virtual buffer (never on disk) inside the fixture project — exercises the
@@ -30,18 +32,10 @@ export const f = East.function([], IntegerType, ($) => {
 });
 `;
 
-interface LspMessage {
-  id?: number;
-  method?: string;
-  params?: any;
-  result?: any;
-  error?: any;
-}
-
 function startServer() {
   const input = new PassThrough();
   const output = new PassThrough();
-  const messages: LspMessage[] = [];
+  const messages: JsonRpcMessage[] = [];
   let buffer = Buffer.alloc(0);
   output.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -53,7 +47,7 @@ function startServer() {
       const length = Number(match[1]);
       const bodyStart = headerEnd + 4;
       if (buffer.length < bodyStart + length) return;
-      messages.push(JSON.parse(buffer.subarray(bodyStart, bodyStart + length).toString("utf8")) as LspMessage);
+      messages.push(JSON.parse(buffer.subarray(bodyStart, bodyStart + length).toString("utf8")) as JsonRpcMessage);
       buffer = buffer.subarray(bodyStart + length);
     }
   });
@@ -66,11 +60,11 @@ function startServer() {
     input.write(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`);
   }
 
-  async function waitFor<T extends LspMessage>(predicate: (m: LspMessage) => boolean, fromIndex = 0, timeoutMs = 60_000): Promise<{ message: T; index: number }> {
+  async function waitFor(predicate: (m: JsonRpcMessage) => boolean, fromIndex = 0, timeoutMs = 60_000): Promise<{ message: JsonRpcMessage; index: number }> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       for (let i = fromIndex; i < messages.length; i++) {
-        if (predicate(messages[i]!)) return { message: messages[i] as T, index: i };
+        if (predicate(messages[i]!)) return { message: messages[i]!, index: i };
       }
       if (Date.now() > deadline) throw new Error(`timed out waiting; saw: ${JSON.stringify(messages.map((m) => m.method ?? m.id))}`);
       await new Promise((r) => setTimeout(r, 25));
@@ -83,6 +77,8 @@ function startServer() {
   return {
     send,
     waitFor,
+    /** Every message the server has sent so far. */
+    sent: (): readonly JsonRpcMessage[] => messages,
     dispose: () => {
       input.end();
       service.dispose();
@@ -96,26 +92,22 @@ test("LSP lifecycle: initialize, overlay diagnostics, clean after change, shutdo
 
   server.send({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(PROJ).href, capabilities: {} } });
   const init = await server.waitFor((m) => m.id === 1);
-  assert.ok(init.message.result.capabilities.textDocumentSync.openClose, "advertises open/close sync");
+  assert.ok(syncsOpenClose(init.message), "advertises open/close sync");
 
   server.send({ method: "initialized", params: {} });
   server.send({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "typescript", version: 1, text: BAD_SOURCE } } });
 
-  const bad = await server.waitFor(
-    (m) => m.method === "textDocument/publishDiagnostics" && m.params.uri.endsWith("overlay-only.ts") && m.params.diagnostics.length > 0,
-  );
-  const ruleNames = bad.message.params.diagnostics.map((d: any) => d.code);
+  const bad = await server.waitFor((m) => (published(m, "overlay-only.ts")?.length ?? 0) > 0);
+  const diagnostics = published(bad.message, "overlay-only.ts") ?? [];
+  const ruleNames = diagnostics.map((d) => d.code);
   assert.ok(ruleNames.includes("no-redundant-east-cast"), `rule diagnostics over the overlay buffer: ${ruleNames.join(", ")}`);
   assert.ok(ruleNames.includes("no-unexecuted-east-expression"), "unexecuted expression rule");
-  const first = bad.message.params.diagnostics[0];
+  const first = diagnostics[0]!;
   assert.equal(first.source, "east");
   assert.equal(typeof first.range.start.line, "number");
 
   server.send({ method: "textDocument/didChange", params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: GOOD_SOURCE }] } });
-  await server.waitFor(
-    (m) => m.method === "textDocument/publishDiagnostics" && m.params.uri.endsWith("overlay-only.ts") && m.params.diagnostics.length === 0,
-    bad.index + 1,
-  );
+  await server.waitFor((m) => published(m, "overlay-only.ts")?.length === 0, bad.index + 1);
 
   server.send({ method: "textDocument/didClose", params: { textDocument: { uri } } });
   server.send({ id: 2, method: "shutdown" });
@@ -133,8 +125,8 @@ test("LSP ignores non-East files", async () => {
   await server.waitFor((m) => m.id === 1);
   server.send({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "typescript", version: 1, text: "const s: string = 1;\n" } } });
 
-  const publish = await server.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri.endsWith("not-east.ts"));
-  assert.equal(publish.message.params.diagnostics.length, 0, "non-East file gets no diagnostics from the East server");
+  const publish = await server.waitFor((m) => published(m, "not-east.ts") !== undefined);
+  assert.deepEqual(published(publish.message, "not-east.ts"), [], "non-East file gets no diagnostics from the East server");
   server.dispose();
 });
 
@@ -145,8 +137,35 @@ test("unknown requests get MethodNotFound, unknown notifications are ignored", a
   server.send({ method: "$/setTrace", params: { value: "off" } });
   server.send({ id: 9, method: "textDocument/hover", params: {} });
   const err = await server.waitFor((m) => m.id === 9);
-  assert.equal(err.message.error.code, -32601);
+  assert.equal(err.message.error?.code, -32601);
   server.dispose();
+});
+
+test("a message whose params are not the protocol's shape is read as far as it goes, and answered", async () => {
+  const server = startServer();
+  try {
+    // Folders that are no list, a folder with no uri, a root that is no string
+    server.send({ id: 1, method: "initialize", params: { rootUri: 7, workspaceFolders: { uri: 3 }, capabilities: {} } });
+    const init = await server.waitFor((m) => m.id === 1);
+    assert.ok(syncsOpenClose(init.message), "initialize is answered");
+    server.send({ id: 2, method: "initialize", params: { workspaceFolders: [null, { uri: 3 }, "x"] } });
+    assert.ok(syncsOpenClose((await server.waitFor((m) => m.id === 2)).message));
+    // Documents with no uri, a uri that is no string, text that is no string: nothing is published for them
+    server.send({ method: "textDocument/didOpen", params: { textDocument: { uri: 5, text: BAD_SOURCE } } });
+    server.send({ method: "textDocument/didOpen", params: { textDocument: { uri: pathToFileURL(OVERLAY_FILE).href, text: 5 } } });
+    server.send({ method: "textDocument/didChange", params: { textDocument: { uri: pathToFileURL(OVERLAY_FILE).href }, contentChanges: "all of it" } });
+    server.send({ method: "textDocument/didChange", params: null });
+    server.send({ method: "textDocument/didSave" });
+    // The server is still up, and has said nothing of any of them, once
+    // a publish it had put off would have gone out
+    await new Promise((r) => setTimeout(r, 300));
+    server.send({ id: 3, method: "shutdown" });
+    const shutdown = await server.waitFor((m) => m.id === 3);
+    assert.equal(shutdown.message.result, null);
+    assert.deepEqual(server.sent().filter((m) => m.method !== undefined), [], "no publish for a document it could not read");
+  } finally {
+    server.dispose();
+  }
 });
 
 test("a python document is another server's: cleared, never judged, no child spawned", async () => {
@@ -157,8 +176,8 @@ test("a python document is another server's: cleared, never judged, no child spa
     server.send({ id: 1, method: "initialize", params: { capabilities: {} } });
     await server.waitFor((m) => m.id === 1);
     server.send({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "python", version: 1, text: "from east import East\nx = 1 // 2\n" } } });
-    const publish = await server.waitFor((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri.endsWith("not-mine.py"));
-    assert.deepEqual(publish.message.params.diagnostics, []);
+    const publish = await server.waitFor((m) => published(m, "not-mine.py") !== undefined);
+    assert.deepEqual(published(publish.message, "not-mine.py"), []);
   } finally {
     server.dispose();
   }

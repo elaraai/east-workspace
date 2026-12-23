@@ -9,7 +9,12 @@ Types used across multiple OR-Tools solvers (CP-SAT, routing, linear, graph).
 
 
 from east.types.types import (
+    ArrayType,
+    BooleanType,
+    FloatType,
     NullType,
+    StringType,
+    StructType,
     VariantType,
 )
 
@@ -46,9 +51,81 @@ not proven optimal), ``infeasible`` (no feasible solution exists),
 (the model description is malformed or the requested backend is unavailable).
 """
 
+LinearVarType = StructType(
+    [
+        ("name", StringType),
+        ("lower_bound", FloatType),
+        ("upper_bound", FloatType),
+        ("is_integer", BooleanType),
+    ]
+)
+"""Declaration of a decision variable for an LP or MIP model.
+
+Fields: ``name`` (``String`` unique identifier), ``lower_bound``
+(``Float``), ``upper_bound`` (``Float``), ``is_integer`` (``Boolean`` —
+true triggers MIP mode for the whole model).
+"""
+
+LinearTermType = StructType(
+    [
+        ("var", StringType),
+        ("coeff", FloatType),
+    ]
+)
+"""One term in a linear expression: ``coeff * var``.
+
+Fields: ``var`` (``String`` variable name), ``coeff`` (``Float``
+coefficient).
+"""
+
+LinearConstraintDefType = StructType(
+    [
+        ("terms", ArrayType(LinearTermType)),
+        ("lower_bound", FloatType),
+        ("upper_bound", FloatType),
+    ]
+)
+"""A linear constraint expressed as a range: ``lower_bound <= expr <= upper_bound``.
+
+Fields: ``terms`` (``Array<LinearTermType>``), ``lower_bound`` (``Float``),
+``upper_bound`` (``Float`` — set equal to ``lower_bound`` for an equality
+constraint).
+"""
+
+LinearObjectiveType = StructType(
+    [
+        ("terms", ArrayType(LinearTermType)),
+        ("maximize", BooleanType),
+    ]
+)
+"""Objective function for an LP or MIP model.
+
+Fields: ``terms`` (``Array<LinearTermType>`` linear expression to optimize),
+``maximize`` (``Boolean`` — true maximizes, false minimizes).
+"""
+
+LinearSolverType = VariantType(
+    [
+        ("glop", NullType),
+        ("scip", NullType),
+        ("highs", NullType),
+    ]
+)
+"""Backend solver to use for the linear or MIP problem.
+
+Cases: ``glop`` (Google Simplex LP — pure LP only), ``scip`` (SCIP
+mixed-integer programming), ``highs`` (HiGHS LP/MIP). Defaults to ``glop``
+for pure-LP models and ``scip`` for MIP models when omitted.
+"""
+
 
 __all__ = [
     "GoogleOrStatusType",
+    "LinearVarType",
+    "LinearTermType",
+    "LinearConstraintDefType",
+    "LinearObjectiveType",
+    "LinearSolverType",
     "_check_google_or_support",
     "_check_google_or_columns_support",
 ]

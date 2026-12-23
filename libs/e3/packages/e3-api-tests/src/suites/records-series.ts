@@ -36,6 +36,9 @@
  * beside the machines' nested index (#1739): each collection's totals across
  * every machine, a month, a quarter and a year at a time, each period read as
  * one range of it and kept as a job moves.
+ *
+ * Both run over each form a record takes, a composite one's rows held under
+ * three sources.
  */
 
 import { describe, it } from 'node:test';
@@ -43,10 +46,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ArrayType, DateTimeType, FloatType, IntegerType, NullType, OptionType, PatchType, SortedMap, StringType, StructType, VariantType, compareFor,
-  decodeBeast2For, diffFor, encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, parseFor, printFor, printType, some,
+  ArrayType, DateTimeType, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType, compareFor,
+  decodeBeast2For, encodeBeast2For, equalFor, isTypeEqual, isTypeValueEqual, none, parseFor, printFor, printType, some,
   toEastTypeValue, variant,
-  type ValueTypeOf,
+  type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import {
   NestedEntryKeyType, NestedEntryType, NestedIdType, NestedSpanKeyType, RecordLevelType, RecordNestedPathType, RecordNestedRunType,
@@ -74,10 +77,10 @@ import type { TestContext } from '../context.js';
 import type { TestSetup } from '../setup.js';
 import { templateWorkspace } from '../template.js';
 import {
-  AssembliesType, AssemblyType, HallType, HallsType, MachineType, MachinesType, MemberType, NestedJobType,
-  createNestedSeriesPackageZip, createSeriesRecordPackageZip, JOBS_FROM, JobPressLevelTileKeyType, JobPressWeekKeyType, JobRowType, JobsType,
-  JobWeekKeyType,
+  AssembliesType, AssemblyType, HallType, MachineType, MemberType, NestedJobType,
+  createNestedSeriesPackageZip, createSeriesRecordPackageZip, JOBS_FROM, JobPressLevelTileKeyType, JobPressWeekKeyType, JobRowType, JobWeekKeyType,
 } from '../fixtures.js';
+import { indexEntries, keyLiteral, RECORD_FORMS, recordRows, type IndexEntry, type RecordForm } from '../record-forms.js';
 
 const PKG = 'series-record-pkg';
 const VERSION = '1.0.0';
@@ -92,24 +95,21 @@ const TOTALS = 'jobs_by_press_week_totals';
 const WEEK_TOTALS = 'jobs_week_totals';
 
 type Job = ValueTypeOf<typeof JobRowType>;
-type Jobs = ValueTypeOf<typeof JobsType>;
+/** The jobs by their ids, in the record's order. */
+type Jobs = ReadonlyMap<string, Job>;
 type PressWeek = ValueTypeOf<typeof JobPressWeekKeyType>;
 type Totals = ValueTypeOf<typeof RecordSummaryTotalsType>;
 
-/** A series window's entries: the job's key under a press, a level and a tile, its row carried whole. The first test holds it to `indexWindowType`. */
-const SeriesWindowType = ArrayType(StructType({ ik: JobPressLevelTileKeyType, key: StringType, value: JobRowType, row: OptionType(JobRowType) }));
 /** A summary window's entries: each press and week, standing for every job of it — its `key` Null — with its totals. */
 const TotalsWindowType = ArrayType(StructType({ ik: JobPressWeekKeyType, key: NullType, value: RecordSummaryTotalsType, row: OptionType(JobRowType) }));
 /** The summary with no key's window (#1732): each week, standing for every job of it on any press, with its totals. */
 const WeekTotalsWindowType = ArrayType(StructType({ ik: JobWeekKeyType, key: NullType, value: RecordSummaryTotalsType, row: OptionType(JobRowType) }));
-type SeriesEntry = ValueTypeOf<typeof SeriesWindowType>[number];
+/** A series window's entry: a job's id under a press, a level and a tile, its row carried whole. */
+type SeriesEntry = IndexEntry<typeof JobPressLevelTileKeyType, typeof JobRowType, typeof JobRowType>;
 type TotalsEntry = ValueTypeOf<typeof TotalsWindowType>[number];
 type WeekTotalsEntry = ValueTypeOf<typeof WeekTotalsWindowType>[number];
 
 const encodeInt = encodeBeast2For(IntegerType);
-const encodePatch = encodeBeast2For(PatchType(JobsType));
-const decodeJobs = decodeBeast2For(JobsType);
-const decodeSeriesWindow = decodeBeast2For(SeriesWindowType);
 const decodeTotalsWindow = decodeBeast2For(TotalsWindowType);
 const decodeWeekTotalsWindow = decodeBeast2For(WeekTotalsWindowType);
 const printDateTime = printFor(DateTimeType);
@@ -230,10 +230,11 @@ function recordAt(name: string): typeof jobsPath {
   return [variant('field', 'records'), variant('field', name)];
 }
 
-type Machines = ValueTypeOf<typeof MachinesType>;
+/** Each nested record's rows by their ids, in its order. */
+type Machines = ReadonlyMap<string, Machine>;
 type Machine = ValueTypeOf<typeof MachineType>;
 type NestedJob = ValueTypeOf<typeof NestedJobType>;
-type Halls = ValueTypeOf<typeof HallsType>;
+type Halls = ReadonlyMap<string, Hall>;
 type Hall = ValueTypeOf<typeof HallType>;
 type Member = ValueTypeOf<typeof MemberType>;
 type Assemblies = ValueTypeOf<typeof AssembliesType>;
@@ -244,23 +245,19 @@ const HOUR_MS = 3_600_000;
 const JOB_HOURS = [4, 30, 80, 200, 1_000] as const;
 
 /**
- * Each nested index's entry key, at the records' String keys: its ids (#1540) a case for each collection keyed by an
- * id, by its place — the machines' jobs, the halls' members, the assemblies' parts and their jobs.
+ * Each nested index's entry key, at its record's keys: its ids (#1540) a case for each collection keyed by an id, by
+ * its place — the machines' jobs, the halls' members, the assemblies' parts and their jobs.
  */
-const MachinesKeyType = NestedEntryKeyType(StringType, NestedIdType({ jobs: StringType }));
-const HallsKeyType = NestedEntryKeyType(StringType, NestedIdType({ members: StringType }));
-const AssembliesKeyType = NestedEntryKeyType(StringType, NestedIdType({ parts: StringType, 'parts.jobs': StringType }));
+const machinesKey = <K extends EastType>(row: K) => NestedEntryKeyType(row, NestedIdType({ jobs: StringType }));
+const hallsKey = <K extends EastType>(row: K) => NestedEntryKeyType(row, NestedIdType({ members: StringType }));
+const assembliesKey = <K extends EastType>(row: K) => NestedEntryKeyType(row, NestedIdType({ parts: StringType, 'parts.jobs': StringType }));
+/** An entry's item and its node's path, which name no row: the same whatever the record's keys. */
+const MachineItemType = machinesKey(StringType).fields.item;
+const { item: AssemblyItemType, path: AssemblyPathType } = assembliesKey(StringType).fields;
 /** What each nested index files, by place, nesting as its declaration nests. */
 const MachinePlacesType = VariantType({ jobs: NestedJobType, load: FloatType });
 const HallPlacesType = VariantType({ members: VariantType({ load: FloatType }) });
 const AssemblyPlacesType = VariantType({ parts: VariantType({ jobs: NestedJobType }) });
-/** Each nested index's window: an entry's key, its row's key, what it carries, and no row — a nested index is read alone. */
-const MachinesWindowType = ArrayType(StructType({ ik: MachinesKeyType, key: StringType, value: NestedEntryType(MachinePlacesType), row: OptionType(MachineType) }));
-const HallsWindowType = ArrayType(StructType({ ik: HallsKeyType, key: StringType, value: NestedEntryType(HallPlacesType), row: OptionType(HallType) }));
-const AssembliesWindowType = ArrayType(StructType({
-  ik: AssembliesKeyType, key: StringType, value: NestedEntryType(AssemblyPlacesType), row: OptionType(AssemblyType),
-}));
-type AssembliesEntry = ValueTypeOf<typeof AssembliesWindowType>[number];
 /**
  * The window of the span beside the machines' nested index (#1739): a collection's place, a period and a tile of it,
  * standing for every machine's items of it — its `key` Null — with their totals. Its test holds it to `indexWindowType`.
@@ -269,21 +266,15 @@ const SpanWindowType = ArrayType(StructType({ ik: NestedSpanKeyType, key: NullTy
 /** The periods a nested series index keeps its record's totals at when it names none. */
 const SPAN_PERIODS = ['month', 'quarter', 'year'] as const;
 
-const decodeMachinesWindow = decodeBeast2For(MachinesWindowType);
 const decodeSpanWindow = decodeBeast2For(SpanWindowType);
 const printTotals = printFor(RecordSummaryTotalsType);
 const levelEqual = equalFor(RecordLevelType);
 const machineUnjoined = equalFor(OptionType(MachineType));
-const decodeHallsWindow = decodeBeast2For(HallsWindowType);
-const decodeAssembliesWindow = decodeBeast2For(AssembliesWindowType);
-const encodeMachinesPatch = encodeBeast2For(PatchType(MachinesType));
-const encodeHallsPatch = encodeBeast2For(PatchType(HallsType));
-const encodeAssembliesPatch = encodeBeast2For(PatchType(AssembliesType));
 const printPath = printFor(RecordNestedPathType);
 const printRun = printFor(RecordNestedRunType);
-const printMachineItem = printFor(MachinesKeyType.fields.item);
-const printAssemblyItem = printFor(AssembliesKeyType.fields.item);
-const printAssemblyPath = printFor(AssembliesKeyType.fields.path);
+const printMachineItem = printFor(MachineItemType);
+const printAssemblyItem = printFor(AssemblyItemType);
+const printAssemblyPath = printFor(AssemblyPathType);
 const machineEntryEqual = equalFor(NestedEntryType(MachinePlacesType));
 const assemblyEntryEqual = equalFor(NestedEntryType(AssemblyPlacesType));
 const hallEntryEqual = equalFor(NestedEntryType(HallPlacesType));
@@ -314,9 +305,9 @@ const ROW_ITSELF = printPath(pathOf([]) as never);
 /** The part `p1` of an assembly, as a search names its path. */
 const PART_P1 = printAssemblyPath(nodePath('parts', ['p1']) as never);
 
-/** A nested key's leading fields, as a search names them: the collection's place, the row, the node's path, the run and the level. */
+/** A nested key's leading fields, as a search names them: the collection's place, the row's key — its literal — the node's path, the run and the level. */
 function nestedLead(collection: readonly string[], row: string, path: string, run: unknown, level: Level): string[] {
-  return [printPath(pathOf(collection) as never), printString(row), path, printRun(run as never), printLevel(variant(level, null))];
+  return [printPath(pathOf(collection) as never), row, path, printRun(run as never), printLevel(variant(level, null))];
 }
 
 /** A search over one run of a nested index at one level: its tiles from `from` to before `to`. */
@@ -420,6 +411,17 @@ function nestedAssemblies(): Assemblies {
 }
 
 export function seriesRecordTests(setup: TestSetup<TestContext>): void {
+  for (const form of RECORD_FORMS) seriesRecordTestsOf(form, setup);
+}
+
+/** The suite over records in one form. */
+function seriesRecordTestsOf(form: RecordForm, setup: TestSetup<TestContext>): void {
+  const jobRows = recordRows(form, JobRowType);
+  // The series' windows: the first test holds their type to e3-types' `indexWindowType`.
+  const series = indexEntries(form, JobPressLevelTileKeyType, JobRowType, JobRowType);
+  /** A row's key as a search names it, by its id. */
+  const printKey = keyLiteral(form);
+
   /** The content hash the record holds now. */
   const hashOf = async (ctx: TestContext, ws: string): Promise<string> => {
     const status = await datasetGetStatus(ctx.config.baseUrl, ctx.repoName, ws, jobsPath, await ctx.opts());
@@ -430,7 +432,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
   /** The record's jobs, read whole through the ordinary dataset door. */
   const jobsOf = async (ctx: TestContext, ws: string): Promise<Jobs> => {
     const { data } = await datasetGet(ctx.config.baseUrl, ctx.repoName, ws, jobsPath, await ctx.opts());
-    return decodeJobs(data as Uint8Array);
+    return jobRows.decode(data as Uint8Array);
   };
 
   /**
@@ -470,7 +472,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
 
   /** The series entries a block's searches select ({@link readRuns}). */
   const readSeries = (ctx: TestContext, ws: string, searches: DatasetKeySearch[], hash: string): Promise<SeriesEntry[]> =>
-    readRuns(ctx, ws, jobsPath, SERIES, searches, hash, decodeSeriesWindow);
+    readRuns(ctx, ws, jobsPath, SERIES, searches, hash, series.decode);
 
   /** Every total the summary holds, paged through at the hash given. */
   const readTotals = async (ctx: TestContext, ws: string, hash: string): Promise<TotalsEntry[]> => {
@@ -523,11 +525,11 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
     }
   };
 
-  describe('records read in two dimensions', { concurrency: false }, () => {
+  describe(`records read in two dimensions: ${form.name}`, { concurrency: false }, () => {
     /** The record of {@link JOBS} jobs, deployed and seeded once for the suite. */
     const record = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
-      const zipPath = await createSeriesRecordPackageZip(ctx.tempDir, PKG, VERSION);
+      const zipPath = await createSeriesRecordPackageZip(ctx.tempDir, PKG, VERSION, form);
       await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, ws, `${PKG}@${VERSION}`, opts);
@@ -556,12 +558,23 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       assert.ok(isTypeValueEqual(sig.indexes[2]!.valueType, toEastTypeValue(RecordSummaryTotalsType)), 'it holds its totals too');
       assert.ok(isTypeValueEqual(sig.indexes[0]!.valueType, toEastTypeValue(JobRowType)), 'the series carries the row whole');
       assert.ok(isTypeValueEqual(sig.indexes[1]!.valueType, toEastTypeValue(RecordSummaryTotalsType)), 'the summary holds its totals');
-      assert.ok(isTypeEqual(SeriesWindowType, indexWindowType(StringType, JobPressLevelTileKeyType, JobRowType, JobRowType)),
+      assert.ok(isTypeEqual(series.WindowType, indexWindowType(form.KeyType, JobPressLevelTileKeyType, JobRowType, JobRowType)),
         'the series window is e3-types\' index window');
       assert.ok(isTypeEqual(TotalsWindowType, indexWindowType(NullType, JobPressWeekKeyType, RecordSummaryTotalsType, JobRowType)),
         'the summary\'s is too, its key Null');
       const page = await datasetGetPage(ctx.config.baseUrl, ctx.repoName, ws, jobsPath, { offset: 0, limit: 1, index: SERIES, hash }, opts);
       assert.ok(page.segmentCount >= 2, `the series spans segments, got ${page.segmentCount}`);
+    });
+
+    it('answers a page, and a read of runs, as full as asked: every job\'s entry, their stored bytes well inside a page\'s', async (t) => {
+      const { ctx, ws, hash } = await withJobs(t);
+      const opts = await ctx.opts();
+      const base = [ctx.config.baseUrl, ctx.repoName, ws, jobsPath] as const;
+      const page = await datasetGetPage(...base, { offset: 0, limit: 10_000, index: SERIES, hash }, opts);
+      assert.equal(BigInt(page.totalElements), JOBS, 'no job is past a year long: an entry each');
+      assert.equal(BigInt(page.count), JOBS, 'every entry in one page: what bounds a page is its bytes as stored, whatever the record\'s form');
+      const run = await datasetGetRuns(...base, { runs: [[0, page.totalElements]], hash, index: SERIES }, opts);
+      assert.equal(BigInt(run.count), JOBS, 'and in one read of the run holding them');
     });
 
     it('reads a block of presses over three weeks from the series alone: a range a press a level, every job filed there once with its row, every job of the block overlapping the weeks among them', async (t) => {
@@ -653,7 +666,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       next.set(moved, { ...job, start: new Date(job.start.getTime() + 3 * WEEK_MS), end: new Date(job.end.getTime() + 3 * WEEK_MS) });
       // Another session moves it, through the record's patch door.
       const patched = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'jobs', 'patch',
-        { args: [encodePatch(diffFor(JobsType)(jobs, next))], actor: none, limits: none }, opts);
+        { args: [jobRows.patch(jobs, next)], actor: none, limits: none }, opts);
       assertMutationCommitted(patched, 'the move');
       const movedHash = await hashOf(ctx, ws);
       assert.notEqual(movedHash, hash, 'the move gives the record another state');
@@ -687,7 +700,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       long.set('job-season', { press: 'P-1005', start: new Date(from), end: new Date(from + 100 * DAY_MS), title: 'A season' });
       long.set('job-years', { press: 'P-1005', start: new Date(from - DAY_MS), end: new Date(from + 3 * 365 * DAY_MS), title: 'Three years' });
       const patched = await workspaceRecordMutate(ctx.config.baseUrl, ctx.repoName, ws, 'jobs', 'patch',
-        { args: [encodePatch(diffFor(JobsType)(jobs, long))], actor: none, limits: none }, opts);
+        { args: [jobRows.patch(jobs, long)], actor: none, limits: none }, opts);
       assertMutationCommitted(patched, 'the long jobs');
       const hash = await hashOf(ctx, ws);
       // A hundred days is past a quarter's ninety: filed once, under its year; three years under each of the four it touches.
@@ -721,7 +734,14 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
     return status.hash.value;
   };
 
-  describe('records nesting what they file, read through their nested series index', { concurrency: false }, () => {
+  describe(`records nesting what they file, read through their nested series index: ${form.name}`, { concurrency: false }, () => {
+    const machineRows = recordRows(form, MachineType);
+    // Each nested index's windows: an entry's key, its row's, what it carries, and no row — a nested index is read alone.
+    const MachinesKeyType = machinesKey(form.KeyType);
+    const machinesInTime = indexEntries(form, MachinesKeyType, NestedEntryType(MachinePlacesType), MachineType);
+    const hallsInTime = indexEntries(form, hallsKey(form.KeyType), NestedEntryType(HallPlacesType), HallType);
+    const assembliesInTime = indexEntries(form, assembliesKey(form.KeyType), NestedEntryType(AssemblyPlacesType), AssemblyType);
+
     /** The rows the records hold, as written. */
     const machines = nestedMachines();
     const halls = nestedHalls();
@@ -730,13 +750,13 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
     /** The records nesting what they file, deployed and written through their patch doors once for the suite. */
     const records = templateWorkspace(setup, async (ctx, ws) => {
       const opts = await ctx.opts();
-      const zipPath = await createNestedSeriesPackageZip(ctx.tempDir, NESTED_PKG, VERSION);
+      const zipPath = await createNestedSeriesPackageZip(ctx.tempDir, NESTED_PKG, VERSION, form);
       await packageImport(ctx.config.baseUrl, ctx.repoName, readFileSync(zipPath), opts);
       await workspaceCreate(ctx.config.baseUrl, ctx.repoName, ws, opts);
       await workspaceDeploy(ctx.config.baseUrl, ctx.repoName, ws, `${NESTED_PKG}@${VERSION}`, opts);
-      await writeNested(ctx, ws, 'machines', encodeMachinesPatch(diffFor(MachinesType)(new SortedMap(undefined, stringOrder), machines)));
-      await writeNested(ctx, ws, 'halls', encodeHallsPatch(diffFor(HallsType)(new SortedMap(undefined, stringOrder), halls)));
-      await writeNested(ctx, ws, 'assemblies', encodeAssembliesPatch(diffFor(AssembliesType)(new SortedMap(undefined, stringOrder), assemblies)));
+      await writeNested(ctx, ws, 'machines', machineRows.patch(new Map(), machines));
+      await writeNested(ctx, ws, 'halls', recordRows(form, HallType).patch(new Map(), halls));
+      await writeNested(ctx, ws, 'assemblies', recordRows(form, AssemblyType).patch(new Map(), assemblies));
     });
 
     /** A copy of the records, the test's own, and the rows written. */
@@ -754,17 +774,17 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       assert.ok(nested !== undefined && nested.built && nested.multi, 'the nested index is built, a row filing many entries');
       assert.ok(isTypeValueEqual(nested.keyType, toEastTypeValue(MachinesKeyType)), 'keyed by place, row, path, run, level, tile and item, its jobs\' ids in their own type');
       assert.ok(isTypeValueEqual(nested.valueType, toEastTypeValue(NestedEntryType(MachinePlacesType))), 'carrying an item, its totals or a subtotal');
-      assert.ok(isTypeEqual(MachinesWindowType, indexWindowType(StringType, MachinesKeyType, NestedEntryType(MachinePlacesType), MachineType)),
+      assert.ok(isTypeEqual(machinesInTime.WindowType, indexWindowType(form.KeyType, MachinesKeyType, NestedEntryType(MachinePlacesType), MachineType)),
         'its window is e3-types\' index window');
       assert.ok(bySite !== undefined && isTypeValueEqual(bySite.keyType, toEastTypeValue(StringType)), 'machines_by_site is keyed by the site');
       assert.ok(isTypeValueEqual(bySite.valueType, toEastTypeValue(MachineType)), 'machines_by_site carries a machine');
       // A page of it, read without a join: each machine without its jobs and its load.
-      const SiteWindowType = ArrayType(StructType({ ik: StringType, key: StringType, value: MachineType, row: OptionType(MachineType) }));
-      assert.ok(isTypeEqual(SiteWindowType, indexWindowType(StringType, StringType, MachineType, MachineType)), 'its window too');
+      const sited = indexEntries(form, StringType, MachineType, MachineType);
+      assert.ok(isTypeEqual(sited.WindowType, indexWindowType(form.KeyType, StringType, MachineType, MachineType)), 'its window too');
       const hash = await nestedHash(ctx, ws, 'machines');
       const page = await datasetGetPage(ctx.config.baseUrl, ctx.repoName, ws, recordAt('machines'),
         { offset: 0, limit: 100, index: 'machines_by_site', hash }, opts);
-      const entries = decodeBeast2For(SiteWindowType)(page.data);
+      const entries = sited.decode(page.data);
       assert.equal(entries.length, machines.size, 'every machine, once');
       const jobs = new SortedMap<string, NestedJob>(undefined, stringOrder);
       const load = new SortedMap<Date, number>(undefined, dateOrder);
@@ -782,9 +802,9 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const to = from + 3 * WEEK_MS;
       const runs = levelRuns(from, to);
       const block = [...machines.keys()].slice(5, 55);
-      const searches = block.flatMap((row) => runs.map((run) => nestedRange(['jobs'], row, ROW_ITSELF, ITEMS, run.level, run.from, run.to)));
+      const searches = block.flatMap((row) => runs.map((run) => nestedRange(['jobs'], printKey(row), ROW_ITSELF, ITEMS, run.level, run.from, run.to)));
       assert.equal(searches.length, 50 * 4, 'a range a machine a level, whatever the span');
-      const entries = await readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', searches, hash, decodeMachinesWindow);
+      const entries = await readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', searches, hash, machinesInTime.decode);
       const read: string[] = [];
       for (const entry of entries) {
         assert.ok(entry.ik.item.type === 'id', `${entry.key}: a job, by its id`);
@@ -809,15 +829,15 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const from = tileStep('month', tileStart('month', JOBS_FROM.getTime()), -2);
       const to = tileStep('month', from, 8);
       const searches = [...machines.keys()].flatMap((row) => [
-        nestedRange(['jobs'], row, ROW_ITSELF, TOTALS_RUN, 'month', from, to), nestedRange(['load'], row, ROW_ITSELF, TOTALS_RUN, 'month', from, to),
+        nestedRange(['jobs'], printKey(row), ROW_ITSELF, TOTALS_RUN, 'month', from, to), nestedRange(['load'], printKey(row), ROW_ITSELF, TOTALS_RUN, 'month', from, to),
       ]);
-      const entries = await readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', searches, hash, decodeMachinesWindow);
+      const entries = await readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', searches, hash, machinesInTime.decode);
       // Worked out from the rows: each machine's jobs a month, and its load's values in key order.
       const where = (row: string, collection: string, month: number) => `${row} ${collection} ${printDateTime(new Date(month))}`;
       const expected = new Map<string, unknown>();
       for (const [row, machine] of machines) {
         for (const [month, totals] of tileTotals('month', machine.jobs.values())) {
-          expected.set(where(row, 'jobs', month), variant('totals', { count: totals.count, ms: totals.ms, values: none }));
+          expected.set(where(row, 'jobs', month), variant('totals', { count: totals.count, ms: totals.ms, values: none, byKey: none }));
         }
         const loads = new Map<number, { count: bigint; sum: number; min: number; max: number; last: number }>();
         for (const [at, value] of machine.load) {
@@ -827,7 +847,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
             : { count: held.count + 1n, sum: held.sum + value, min: Math.min(held.min, value), max: Math.max(held.max, value), last: value });
         }
         for (const [month, { count, sum, min, max, last }] of loads) {
-          expected.set(where(row, 'load', month), variant('totals', { count, ms: 0n, values: some({ sum, min, max, last }) }));
+          expected.set(where(row, 'load', month), variant('totals', { count, ms: 0n, values: some({ sum, min, max, last }), byKey: none }));
         }
       }
       assert.equal(entries.length, expected.size, 'a total for each month a machine\'s jobs or load touch, and no other');
@@ -845,7 +865,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const from = tileStep('week', weekHolding(JOBS_FROM.getTime()), -2);
       const to = tileStep('week', from, 12);
       const entries = await readRuns(ctx, ws, recordAt('halls'), 'halls_in_time',
-        [nestedRange(['members', 'load'], 'H-1', ROW_ITSELF, MEAN, 'week', from, to)], hash, decodeHallsWindow);
+        [nestedRange(['members', 'load'], printKey('H-1'), ROW_ITSELF, MEAN, 'week', from, to)], hash, hallsInTime.decode);
       // Worked out from the rows: each member's values a week, in key order, their mean; the hall's, its members' means' mean, in theirs.
       const means = new Map<number, number[]>();
       for (const member of halls.get('H-1')!.members.values()) {
@@ -871,9 +891,9 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const { ctx, ws } = await withNested(t);
       const hash = await nestedHash(ctx, ws, 'assemblies');
       const runs = levelRuns(JOBS_FROM.getTime(), JOBS_FROM.getTime() + 8 * WEEK_MS);
-      const searches = runs.map((run) => nestedRange(['parts', 'jobs'], 'A-0', PART_P1, SUBTREE, run.level, run.from, run.to));
+      const searches = runs.map((run) => nestedRange(['parts', 'jobs'], printKey('A-0'), PART_P1, SUBTREE, run.level, run.from, run.to));
       assert.equal(searches.length, 4, 'a range a level');
-      const entries: AssembliesEntry[] = await readRuns(ctx, ws, recordAt('assemblies'), 'assemblies_in_time', searches, hash, decodeAssembliesWindow);
+      const entries = await readRuns(ctx, ws, recordAt('assemblies'), 'assemblies_in_time', searches, hash, assembliesInTime.decode);
       // Beneath p1: p1.1's two jobs and p1.1.1's one — p1's own is in its items, not its subtree.
       const beneath = [{ path: ['p1.1'], letter: 'b' }, { path: ['p1.1'], letter: 'c' }, { path: ['p1.1', 'p1.1.1'], letter: 'd' }] as const;
       const expected = beneath.flatMap(({ path, letter }) => filingsOf(partJob(0, letter)).map((filed) =>
@@ -901,11 +921,11 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const next = new SortedMap(machines, stringOrder);
       next.set(row, { ...machine, jobs });
       // Another session moves it, through the record's patch door.
-      await writeNested(ctx, ws, 'machines', encodeMachinesPatch(diffFor(MachinesType)(machines, next)));
+      await writeNested(ctx, ws, 'machines', machineRows.patch(machines, next));
       const hash = await nestedHash(ctx, ws, 'machines');
-      const itemEqual = equalFor(MachinesKeyType.fields.item);
+      const itemEqual = equalFor(MachineItemType);
       const tile = (filed: { level: Level; tile: number }) =>
-        readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', [nestedTile(['jobs'], row, ROW_ITSELF, ITEMS, filed)], hash, decodeMachinesWindow);
+        readRuns(ctx, ws, recordAt('machines'), 'machines_in_time', [nestedTile(['jobs'], printKey(row), ROW_ITSELF, ITEMS, filed)], hash, machinesInTime.decode);
       for (const filed of filingsOf(job)) {
         const read = await tile(filed);
         assert.ok(!read.some((entry) => itemEqual(entry.ik.item, variant('id', variant('jobs', id)))), `${id} has left the ${filed.level} of ${printDateTime(new Date(filed.tile))}`);
@@ -917,12 +937,12 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       }
       const from = tileStep('month', tileStart('month', JOBS_FROM.getTime()), -2);
       const totals = await readRuns(ctx, ws, recordAt('machines'), 'machines_in_time',
-        [nestedRange(['jobs'], row, ROW_ITSELF, TOTALS_RUN, 'month', from, tileStep('month', from, 8))], hash, decodeMachinesWindow);
+        [nestedRange(['jobs'], printKey(row), ROW_ITSELF, TOTALS_RUN, 'month', from, tileStep('month', from, 8))], hash, machinesInTime.decode);
       const expected = tileTotals('month', jobs.values());
       assert.equal(totals.length, expected.size, 'a total for each month its jobs touch');
       for (const entry of totals) {
         const want = expected.get(entry.ik.tile.getTime());
-        assert.ok(want !== undefined && machineEntryEqual(entry.value, variant('totals', { count: want.count, ms: want.ms, values: none })),
+        assert.ok(want !== undefined && machineEntryEqual(entry.value, variant('totals', { count: want.count, ms: want.ms, values: none, byKey: none })),
           `${printDateTime(entry.ik.tile)}: ${printFor(NestedEntryType(MachinePlacesType))(entry.value)}`);
       }
     });
@@ -985,7 +1005,7 @@ export function seriesRecordTests(setup: TestSetup<TestContext>): void {
       const next = new SortedMap(machines, stringOrder);
       next.set(row, { ...machine, jobs });
       assert.notEqual(tileStart('year', jobs.get(id)!.start.getTime()), tileStart('year', job.start.getTime()), 'the move crosses a year, so every period\'s totals change');
-      await writeNested(ctx, ws, 'machines', encodeMachinesPatch(diffFor(MachinesType)(machines, next)));
+      await writeNested(ctx, ws, 'machines', machineRows.patch(machines, next));
       await assertSpan(next, 'a job moved');
     });
   });

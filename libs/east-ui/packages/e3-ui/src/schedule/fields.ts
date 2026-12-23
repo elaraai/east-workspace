@@ -13,11 +13,11 @@
  * reference holds it as its text, a String key as itself and any other as
  * East prints it, and a write reads it back at the field's type.
  *
- * Schedule's event kinds (`events.ts`, a resource field) and the Schematic's
- * links (a link's ends) check and read such a field through these, each
- * naming the option and what the keys are of in its own words. An event
- * kind's resource field holds a resource's key as text, so it takes a String
- * or String cases alone, and says so itself.
+ * Schedule's event kinds (`events.ts`, a resource field), the Plan's links and
+ * the Schematic's links (a link's ends) check and read such a field through
+ * these, each naming the option and what the keys are of in its own words.
+ * Builders that take String resource keys alone (`Calendar`, `Roster`,
+ * `Allocation`) check that on their own side.
  *
  * A row's fields are written by name too ({@link fieldSetters}): a setter for
  * every field at any depth, and for the value of a variant's case (#1549),

@@ -64,12 +64,30 @@ export const components = [
 export const OVERVIEW: Key = { project: "ops", page: "a-overview" };
 export const REGIONAL: Key = { project: "ops", page: "f-regional" };
 
+/** A size: a share of the room its group gives a placement, a px size, its content's own, or the room its group has left. */
+export type Size = Cell["width"];
+/** The whole of a group's room. */
+export const FULL: Size = variant("share", 100.0);
+/** A placement's content's own size. */
+export const CONTENT: Size = variant("content", null);
+/** A share of a group's room, in percent. */
+export const share = (p: number): Size => variant("share", p);
+/** A size in px. */
+export const fixed = (px: bigint): Size => variant("fixed", px);
+
+/**
+ * A placement on the page, under no title of its own (#1962): the full width unless given, its content's height unless
+ * given. `Studio.across` and `Studio.down` set placements in a group.
+ */
+export const placed = (key: string, content: Cell["content"], width: Size = FULL, height: Size = CONTENT): Cell =>
+    ({ key, parent: none, width, height, title: none, content });
+
 /**
  * In ops: the Overview (never published — the page the builder opens first),
  * the Weekly (live as v1, as it stands), the Monthly (live as v3, its draft
- * resized since), the Double (the trend placed twice), a template, and the
- * Regional (live as v3; its draft resizes the trend and adds the bars).
- * Another project's page.
+ * resized since), the Double (the trend placed twice, side by side in a row),
+ * a template, and the Regional (live as v3; its draft narrows the trend and
+ * sets the bars beside it, in a row). Another project's page.
  */
 export const PAGES: Pages = Studio.value([
     {
@@ -77,30 +95,30 @@ export const PAGES: Pages = Studio.value([
         draft: {
             title: "Overview",
             cells: [
-                { key: "c-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                placed("c-kpi", variant("component", "kpi_rail")),
+                placed("c-trend", variant("component", "revenue_trend"), share(66.67)),
             ],
             filters: [],
         },
     },
     {
         key: { project: "ops", page: "b-weekly" },
-        draft: { title: "Weekly", cells: [{ key: "w-orders", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") }], filters: [] },
-        live: { version: 1n, page: { title: "Weekly", cells: [{ key: "w-orders", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") }], filters: [] } },
+        draft: { title: "Weekly", cells: [placed("w-orders", variant("component", "orders_by_week"))], filters: [] },
+        live: { version: 1n, page: { title: "Weekly", cells: [placed("w-orders", variant("component", "orders_by_week"))], filters: [] } },
     },
     {
         key: { project: "ops", page: "c-monthly" },
-        draft: { title: "Monthly", cells: [{ key: "m-orders", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") }], filters: [] },
-        live: { version: 3n, page: { title: "Monthly", cells: [{ key: "m-orders", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "orders_by_week") }], filters: [] } },
+        draft: { title: "Monthly", cells: [placed("m-orders", variant("component", "orders_by_week"), share(50))], filters: [] },
+        live: { version: 3n, page: { title: "Monthly", cells: [placed("m-orders", variant("component", "orders_by_week"))], filters: [] } },
     },
     {
         key: { project: "ops", page: "d-double" },
         draft: {
             title: "Double",
-            cells: [
-                { key: "d-trend-1", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                { key: "d-trend-2", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-            ],
+            cells: Studio.across([
+                placed("d-trend-1", variant("component", "revenue_trend"), share(50), FULL),
+                placed("d-trend-2", variant("component", "revenue_trend"), share(50), FULL),
+            ], { height: CONTENT }),
             filters: [],
         },
     },
@@ -108,7 +126,7 @@ export const PAGES: Pages = Studio.value([
         key: { project: "ops", page: "e-starter" },
         template: {
             title: "Starter",
-            cells: [{ key: "s-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") }],
+            cells: [placed("s-kpi", variant("component", "kpi_rail"))],
             filters: [],
         },
     },
@@ -117,9 +135,11 @@ export const PAGES: Pages = Studio.value([
         draft: {
             title: "Regional",
             cells: [
-                { key: "p-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "p-trend", row: "r2", span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                { key: "p-bars", row: "r2", span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
+                placed("p-kpi", variant("component", "kpi_rail")),
+                ...Studio.across([
+                    placed("p-trend", variant("component", "revenue_trend"), share(66.67), FULL),
+                    placed("p-bars", variant("component", "breakdown_bars"), share(33.33), FULL),
+                ], { height: CONTENT }),
             ],
             filters: [],
         },
@@ -128,8 +148,8 @@ export const PAGES: Pages = Studio.value([
             page: {
                 title: "Regional",
                 cells: [
-                    { key: "p-kpi", row: "r1", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "p-trend", row: "r2", span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                    placed("p-kpi", variant("component", "kpi_rail")),
+                    placed("p-trend", variant("component", "revenue_trend")),
                 ],
                 filters: [],
             },
@@ -278,20 +298,20 @@ export async function openTab(c: HTMLElement, name: "Configure" | "Layout") {
 export const groupHeads = (c: HTMLElement, names: readonly string[]) => [...palette(c).querySelectorAll(`[data-library='${builderKeys(undefined).components}'] span`)]
     .filter((span) => names.includes(span.textContent ?? ""))
     .map((span) => `${span.textContent} ${span.nextElementSibling?.textContent}`);
-/** A tile's span, as the canvas draws it. */
-export const spanOf = (c: HTMLElement, key: string) => tile(c, key).style.getPropertyValue("--snap-grid-span");
-/** The rows as the canvas draws them: each row's tiles, by key. */
-export const rowsDrawn = (c: HTMLElement) => [...c.querySelectorAll("[data-snap-grid-rows] [data-snap-grid-row]")]
-    .map((row) => [...row.querySelectorAll("[data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile")));
+/** A tile's width and height as the canvas names it — `33%`, `320 px`, `content`, `fill` — read from its name. */
+export const sizeOf = (c: HTMLElement, key: string): { width: string; height: string } | undefined => {
+    const said = /, (.+) wide, (.+) high$/.exec(tile(c, key).getAttribute("aria-label") ?? "");
+    return said === null ? undefined : { width: said[1]!, height: said[2]! };
+};
+/** A tile's width as the canvas names it. */
+export const widthOf = (c: HTMLElement, key: string) => sizeOf(c, key)?.width;
+/** The canvas's tiles, by key, in the order it draws them: the page's reading order. */
+export const tilesDrawn = (c: HTMLElement) => [...c.querySelectorAll("[data-snap-grid-rows] [data-snap-grid-tile]")].map((t) => t.getAttribute("data-snap-grid-tile"));
 /** A text block's heading and paragraphs, as drawn in an element. */
 export const textIn = (el: Element) => [
     el.querySelector("[data-studio-text-heading]")?.textContent,
     ...[...el.querySelectorAll("[data-studio-text-paragraph]")].map((p) => p.textContent),
 ];
-/** A placement at the top of its row, under no title of its own. */
-export const placed = (key: string, row: string, span: bigint, content: Cell["content"]): Cell =>
-    ({ key, row, through: none, span, height: none, align: variant("top", null), title: none, content });
-
 /** Select a placement on the canvas. */
 export async function select(c: HTMLElement, key: string) {
     await act(async () => { fireEvent.click(tile(c, key)); });
@@ -325,17 +345,27 @@ export async function pickFromMenu(trigger: HTMLElement, name: string) {
     await act(async () => { fireEvent.keyDown(menu, { key: "Enter" }); });
 }
 
-/** Drag an element onto another, as a pointer does: let go there, or held over it. */
-export async function dragOnto(from: HTMLElement, onto: Element, drop = true) {
+/** Drag an element onto another, as a pointer does: let go there, or held over it — at a client point, (10, 10) unless given. */
+export async function dragOnto(from: HTMLElement, onto: Element, drop = true, at: { x: number; y: number } = { x: 10, y: 10 }) {
     await act(async () => {
         fireEvent.pointerDown(from, { clientX: 0, clientY: 0 });
         (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => onto;
-        fireEvent.pointerMove(document, { clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(document, { clientX: at.x, clientY: at.y });
     });
     if (!drop) return;
-    await act(async () => { fireEvent.pointerUp(document, { clientX: 10, clientY: 10 }); });
+    await act(async () => { fireEvent.pointerUp(document, { clientX: at.x, clientY: at.y }); });
     await settle();
 }
 
-/** Drop a palette card on the canvas's end zone, as a pointer drags it there. */
-export const dropCard = (c: HTMLElement, name: string) => dragOnto(cardOf(c, name), c.querySelector<HTMLElement>("[data-snap-grid-end]")!);
+/**
+ * Drop a palette card at the page's foot, as a pointer drags it there (L11): on an empty page its end zone, which
+ * stands over the page's room; on a page that holds a tile — which draws no end zone — 10 px over the page's bottom edge,
+ * inside the band along it. jsdom lays the page at the client's origin, so its own px are the client's.
+ */
+export function dropCard(c: HTMLElement, name: string) {
+    const end = c.querySelector<HTMLElement>("[data-snap-grid-end]");
+    if (end !== null) return dragOnto(cardOf(c, name), end);
+    const page = c.querySelector<HTMLElement>("[data-snap-grid-rows]")!;
+    const px = (property: string) => Number.parseFloat(page.style.getPropertyValue(property));
+    return dragOnto(cardOf(c, name), page, true, { x: px("--snap-grid-w") / 2, y: px("--snap-grid-h") - 10 });
+}

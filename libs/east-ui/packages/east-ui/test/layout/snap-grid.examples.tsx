@@ -8,33 +8,39 @@ import { BarStrip, Box, Chart, Dock, Format, HStack, Library, MetricChip, Reacti
 
 export const snapGridPage = example({
     keywords: [
-        "SnapGrid", "tiles", "tile", "grid", "12-column", "columns", "span", "row", "rows", "cell", "page", "canvas",
-        "frame", "height", "align", "stretch", "responsive", "Studio", "KPI", "Stat", "MetricChip", "Chart", "Area",
+        "SnapGrid", "tiles", "tile", "grid", "px grid", "page", "canvas", "cell", "SnapGrid.cell", "SnapGrid.group", "group",
+        "row", "rows", "column", "across", "down", "parent", "nested", "width", "height", "share", "fixed", "content",
+        "Size", "Direction", "frame", "stretch", "responsive", "Studio", "KPI", "Stat", "MetricChip", "Chart", "Area",
         "BarStrip", "Table", "Status", "placement", "kind", "match",
     ],
-    description: "A page of tiles on the 12-column grid — four KPI tiles, the revenue trend beside the regional breakdown, and the accounts table below; each tile is a cell mapped from a placement, and its content is chosen by the placement's kind",
+    description: "A page of tiles in rows on the px grid — a row of four KPI tiles a quarter of its width each, as tall as the tallest; the revenue trend 220 px high beside the regional breakdown, as tall as its row; and the accounts table below at its content's height — each placement a group or a tile, a tile's content chosen by its kind",
     fn: East.function([], UIComponentType, ($) => {
         const Kpi = StructType({ label: StringType, value: FloatType, format: Format.Types.Tick, change: StringType, tone: MetricChip.Types.Tone });
         const Kind = VariantType({ kpi: Kpi, trend: NullType, breakdown: NullType, accounts: NullType });
-        const Placement = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType), align: SnapGrid.Types.Align, kind: Kind });
+        // A placement is a group — a row, across — or a tile of a kind; `parent` names the group it sits in, and the
+        // placements with none are the page's column, top to bottom.
+        const Node = VariantType({ group: SnapGrid.Types.Direction, tile: Kind });
+        const Placement = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size, node: Node });
         const placements = $.const([
-            { id: "revenue", row: "kpis", span: 3n, height: none, align: variant("top", null), kind: variant("kpi", {
+            { id: "kpis", parent: none, width: variant("share", 100.0), height: variant("content", null), node: variant("group", variant("across", null)) },
+            { id: "revenue", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), node: variant("tile", variant("kpi", {
                 label: "Revenue", value: 1284000.0, format: Format.Currency({ currency: "USD", compact: "short", maximumFractionDigits: 2n }),
                 change: "▲ 6.4% vs Q2", tone: variant("positive", null),
-            }) },
-            { id: "orders", row: "kpis", span: 3n, height: none, align: variant("top", null), kind: variant("kpi", {
+            })) },
+            { id: "orders", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), node: variant("tile", variant("kpi", {
                 label: "Orders", value: 8412.0, format: Format.Number(), change: "▲ 2.1%", tone: variant("positive", null),
-            }) },
-            { id: "avg-ticket", row: "kpis", span: 3n, height: none, align: variant("top", null), kind: variant("kpi", {
+            })) },
+            { id: "avg-ticket", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), node: variant("tile", variant("kpi", {
                 label: "Avg ticket", value: 152.0, format: Format.Currency({ currency: "USD", maximumFractionDigits: 0n }),
                 change: "▼ 1.3%", tone: variant("negative", null),
-            }) },
-            { id: "fill-rate", row: "kpis", span: 3n, height: none, align: variant("top", null), kind: variant("kpi", {
+            })) },
+            { id: "fill-rate", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), node: variant("tile", variant("kpi", {
                 label: "Fill rate", value: 0.94, format: Format.Percent({ maximumFractionDigits: 0n }), change: "— on target", tone: variant("neutral", null),
-            }) },
-            { id: "revenue-trend", row: "charts", span: 8n, height: some(220n), align: variant("top", null), kind: variant("trend", null) },
-            { id: "breakdown", row: "charts", span: 4n, height: none, align: variant("stretch", null), kind: variant("breakdown", null) },
-            { id: "accounts", row: "accounts", span: 12n, height: none, align: variant("top", null), kind: variant("accounts", null) },
+            })) },
+            { id: "charts", parent: none, width: variant("share", 100.0), height: variant("content", null), node: variant("group", variant("across", null)) },
+            { id: "revenue-trend", parent: some("charts"), width: variant("share", 66.67), height: variant("fixed", 220n), node: variant("tile", variant("trend", null)) },
+            { id: "breakdown", parent: some("charts"), width: variant("share", 33.33), height: variant("share", 100.0), node: variant("tile", variant("breakdown", null)) },
+            { id: "accounts", parent: none, width: variant("share", 100.0), height: variant("content", null), node: variant("tile", variant("accounts", null)) },
         ], ArrayType(Placement));
         const Day = StructType({ day: DateTimeType, revenue: FloatType });
         const revenue = $.const([
@@ -65,47 +71,50 @@ export const snapGridPage = example({
         return (
             <SnapGrid
                 data={placements}
-                cell={p => SnapGrid.cell({
-                    key: p.id, row: p.row, span: p.span, height: p.height, align: p.align,
-                    content: p.kind.match({
-                        kpi: (_$, k) => (
-                            <Box padding={{ top: some("3"), right: some("4"), bottom: some("3"), left: some("4") }}>
-                                <Stat label={k.label} value={k.value} format={k.format}
-                                    baseline={<MetricChip tone={k.tone}><Text>{k.change}</Text></MetricChip>} />
-                            </Box>
-                        ),
-                        trend: () => (
-                            <Box padding="4" height="100%">
-                                <Chart height="fill" grid
-                                    layers={Chart.Area(revenue, { x: r => r.day, y: r => r.revenue }, { color: "brand.solid", fillOpacity: 0.08, curve: "linear" })}
-                                    x={{
-                                        format: Chart.format.date("MMM D"),
-                                        tickValues: [
-                                            new Date("2026-02-12T00:00:00Z"), new Date("2026-02-26T00:00:00Z"),
-                                            new Date("2026-03-11T00:00:00Z"), new Date("2026-03-22T00:00:00Z"),
-                                        ],
-                                    }}
-                                    y={{ format: Chart.format.compact(), domain: [2400000, 3600000], tickValues: [2400000, 2800000, 3200000, 3600000] }}
-                                />
-                            </Box>
-                        ),
-                        breakdown: () => (
-                            <Box padding={{ top: some("5"), right: some("4"), bottom: some("5"), left: some("4") }}>
-                                <BarStrip showValues={false} items={[
-                                    { label: <Text>North</Text>, value: 42.0, trailing: <Text>42%</Text> },
-                                    { label: <Text>South</Text>, value: 31.0, trailing: <Text>31%</Text> },
-                                    { label: <Text>West</Text>, value: 27.0, trailing: <Text>27%</Text> },
-                                ]} />
-                            </Box>
-                        ),
-                        accounts: () => (
-                            <Table data={accounts} columns={{
-                                account: { header: "Account" },
-                                owner: { header: "Owner" },
-                                revenue: { header: "Revenue", format: Format.Currency({ currency: "USD", maximumFractionDigits: 0n }) },
-                                status: { header: "Status", render: statusCell },
-                            }} />
-                        ),
+                cell={p => p.node.match({
+                    group: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                    tile: (_$, kind) => SnapGrid.cell({
+                        key: p.id, parent: p.parent, width: p.width, height: p.height,
+                        content: kind.match({
+                            kpi: (_$2, k) => (
+                                <Box padding={{ top: some("3"), right: some("4"), bottom: some("3"), left: some("4") }}>
+                                    <Stat label={k.label} value={k.value} format={k.format}
+                                        baseline={<MetricChip tone={k.tone}><Text>{k.change}</Text></MetricChip>} />
+                                </Box>
+                            ),
+                            trend: () => (
+                                <Box padding="4" height="100%">
+                                    <Chart height="fill" grid
+                                        layers={Chart.Area(revenue, { x: r => r.day, y: r => r.revenue }, { color: "brand.solid", fillOpacity: 0.08, curve: "linear" })}
+                                        x={{
+                                            format: Chart.format.date("MMM D"),
+                                            tickValues: [
+                                                new Date("2026-02-12T00:00:00Z"), new Date("2026-02-26T00:00:00Z"),
+                                                new Date("2026-03-11T00:00:00Z"), new Date("2026-03-22T00:00:00Z"),
+                                            ],
+                                        }}
+                                        y={{ format: Chart.format.compact(), domain: [2400000, 3600000], tickValues: [2400000, 2800000, 3200000, 3600000] }}
+                                    />
+                                </Box>
+                            ),
+                            breakdown: () => (
+                                <Box padding={{ top: some("5"), right: some("4"), bottom: some("5"), left: some("4") }}>
+                                    <BarStrip showValues={false} items={[
+                                        { label: <Text>North</Text>, value: 42.0, trailing: <Text>42%</Text> },
+                                        { label: <Text>South</Text>, value: 31.0, trailing: <Text>31%</Text> },
+                                        { label: <Text>West</Text>, value: 27.0, trailing: <Text>27%</Text> },
+                                    ]} />
+                                </Box>
+                            ),
+                            accounts: () => (
+                                <Table data={accounts} columns={{
+                                    account: { header: "Account" },
+                                    owner: { header: "Owner" },
+                                    revenue: { header: "Revenue", format: Format.Currency({ currency: "USD", maximumFractionDigits: 0n }) },
+                                    status: { header: "Status", render: statusCell },
+                                }} />
+                            ),
+                        }),
                     }),
                 })}
             />
@@ -115,49 +124,72 @@ export const snapGridPage = example({
 });
 
 export const snapGridWireframe = example({
-    keywords: ["SnapGrid", "wireframe", "thumbnail", "outline", "template", "preview", "page library", "variant", "tiles", "grid", "miniature", "blank", "empty"],
-    description: "Pages as wireframes — each cell drawn as an outline at its tile's size and its content left out, the page library's thumbnails of three pages, each framed by its host; the last, with no cells, is the blank page",
+    keywords: [
+        "SnapGrid", "wireframe", "thumbnail", "outline", "template", "preview", "page library", "variant", "tiles", "grid",
+        "miniature", "blank", "empty", "group", "SnapGrid.group", "across", "share",
+    ],
+    description: "Pages as wireframes — each tile drawn as an outline at its size and its content left out, the page library's thumbnails of three pages, each framed by its host: rows of shares, a row of facts over a table, and a trend over a row of two regions; the last, with no cells, is the blank page",
     fn: East.function([], UIComponentType, ($) => {
-        const Placement = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType) });
+        // `direction` is `some` for a group; each placement's sizes are shares of the room its group gives it.
+        const Placement = StructType({
+            id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size,
+            direction: OptionType(SnapGrid.Types.Direction),
+        });
         const overview = $.const([
-            { id: "revenue", row: "kpis", span: 3n, height: some(12n) },
-            { id: "orders", row: "kpis", span: 3n, height: some(12n) },
-            { id: "avg-ticket", row: "kpis", span: 3n, height: some(12n) },
-            { id: "fill-rate", row: "kpis", span: 3n, height: some(12n) },
-            { id: "revenue-trend", row: "charts", span: 8n, height: some(64n) },
-            { id: "breakdown", row: "charts", span: 4n, height: some(64n) },
-            { id: "accounts", row: "accounts", span: 12n, height: some(20n) },
+            { id: "kpis", parent: none, width: variant("share", 100.0), height: variant("share", 16.0), direction: some(variant("across", null)) },
+            { id: "revenue", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+            { id: "orders", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+            { id: "avg-ticket", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+            { id: "fill-rate", parent: some("kpis"), width: variant("share", 25.0), height: variant("share", 100.0), direction: none },
+            { id: "charts", parent: none, width: variant("share", 100.0), height: variant("share", 56.0), direction: some(variant("across", null)) },
+            { id: "revenue-trend", parent: some("charts"), width: variant("share", 66.67), height: variant("share", 100.0), direction: none },
+            { id: "breakdown", parent: some("charts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+            { id: "accounts", parent: none, width: variant("share", 100.0), height: variant("share", 28.0), direction: none },
         ], ArrayType(Placement));
         const accountDetail = $.const([
-            { id: "header", row: "header", span: 12n, height: some(10n) },
-            { id: "owner", row: "facts", span: 4n, height: some(14n) },
-            { id: "revenue", row: "facts", span: 4n, height: some(14n) },
-            { id: "status", row: "facts", span: 4n, height: some(14n) },
-            { id: "orders", row: "orders", span: 12n, height: some(68n) },
+            { id: "header", parent: none, width: variant("share", 100.0), height: variant("share", 12.0), direction: none },
+            { id: "facts", parent: none, width: variant("share", 100.0), height: variant("share", 18.0), direction: some(variant("across", null)) },
+            { id: "owner", parent: some("facts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+            { id: "revenue", parent: some("facts"), width: variant("share", 33.33), height: variant("share", 100.0), direction: none },
+            { id: "status", parent: some("facts"), width: variant("share", 33.34), height: variant("share", 100.0), direction: none },
+            { id: "orders", parent: none, width: variant("share", 100.0), height: variant("share", 70.0), direction: none },
         ], ArrayType(Placement));
         const regionalRollup = $.const([
-            { id: "trend", row: "trend", span: 12n, height: some(84n) },
-            { id: "north", row: "regions", span: 6n, height: some(16n) },
-            { id: "south", row: "regions", span: 6n, height: some(16n) },
+            { id: "trend", parent: none, width: variant("share", 100.0), height: variant("share", 84.0), direction: none },
+            { id: "regions", parent: none, width: variant("share", 100.0), height: variant("share", 16.0), direction: some(variant("across", null)) },
+            { id: "north", parent: some("regions"), width: variant("share", 50.0), height: variant("share", 100.0), direction: none },
+            { id: "south", parent: some("regions"), width: variant("share", 50.0), height: variant("share", 100.0), direction: none },
         ], ArrayType(Placement));
         const blank = $.const([], ArrayType(Placement));
         return (
             <HStack gap="4" align="stretch">
-                <Box display="flex" flexDirection="column" padding="3.5" background="bg.subtle">
-                    <SnapGrid data={overview} variant="wireframe" width="160px"
-                        cell={p => SnapGrid.cell({ key: p.id, row: p.row, span: p.span, height: p.height, content: <Text>{p.id}</Text> })} />
+                <Box display="flex" flexDirection="column" width="160px" padding="3.5" background="bg.subtle">
+                    <SnapGrid data={overview} variant="wireframe"
+                        cell={p => p.direction.match({
+                            some: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                            none: () => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, height: p.height, content: <Text>{p.id}</Text> }),
+                        })} />
                 </Box>
-                <Box display="flex" flexDirection="column" padding="3.5" background="bg.subtle">
-                    <SnapGrid data={accountDetail} variant="wireframe" width="160px"
-                        cell={p => SnapGrid.cell({ key: p.id, row: p.row, span: p.span, height: p.height, content: <Text>{p.id}</Text> })} />
+                <Box display="flex" flexDirection="column" width="160px" padding="3.5" background="bg.subtle">
+                    <SnapGrid data={accountDetail} variant="wireframe"
+                        cell={p => p.direction.match({
+                            some: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                            none: () => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, height: p.height, content: <Text>{p.id}</Text> }),
+                        })} />
                 </Box>
-                <Box display="flex" flexDirection="column" padding="3.5" background="bg.subtle">
-                    <SnapGrid data={regionalRollup} variant="wireframe" width="160px"
-                        cell={p => SnapGrid.cell({ key: p.id, row: p.row, span: p.span, height: p.height, content: <Text>{p.id}</Text> })} />
+                <Box display="flex" flexDirection="column" width="160px" padding="3.5" background="bg.subtle">
+                    <SnapGrid data={regionalRollup} variant="wireframe"
+                        cell={p => p.direction.match({
+                            some: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                            none: () => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, height: p.height, content: <Text>{p.id}</Text> }),
+                        })} />
                 </Box>
-                <Box display="flex" flexDirection="column" padding="3.5" background="bg.subtle">
-                    <SnapGrid data={blank} variant="wireframe" width="160px"
-                        cell={p => SnapGrid.cell({ key: p.id, row: p.row, span: p.span, height: p.height, content: <Text>{p.id}</Text> })} />
+                <Box display="flex" flexDirection="column" width="160px" padding="3.5" background="bg.subtle">
+                    <SnapGrid data={blank} variant="wireframe"
+                        cell={p => p.direction.match({
+                            some: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                            none: () => SnapGrid.cell({ key: p.id, parent: p.parent, width: p.width, height: p.height, content: <Text>{p.id}</Text> }),
+                        })} />
                 </Box>
             </HStack>
         );
@@ -167,32 +199,37 @@ export const snapGridWireframe = example({
 
 export const snapGridEditor = example({
     keywords: [
-        "SnapGrid", "edit", "editing", "builder", "canvas", "drag", "drop", "move", "resize", "span", "height", "select",
-        "Library", "palette", "component library", "create", "onUpdate", "undo", "Save", "guides", "ruler", "Studio",
-        "toolbar", "selection bar", "panes", "Dock", "zoom", "design width", "Desktop", "Tablet", "view", "viewState", "icon", "meta",
+        "SnapGrid", "edit", "editing", "builder", "canvas", "drag", "drop", "move", "resize", "width", "height", "share",
+        "fixed", "content", "parent", "group", "nest", "row", "column", "edit.group", "select", "Library", "palette",
+        "component library", "create", "Place", "GroupPlace", "onUpdate", "undo", "Save", "guides", "px grid", "Studio",
+        "toolbar", "selection bar", "panes", "Dock", "zoom", "design width", "Desktop", "Tablet", "view", "viewState",
+        "icon", "meta", "minWidth", "minHeight",
     ],
-    description: "The builder's canvas — an editable SnapGrid over the page's tiles in the builder's frame: one toolbar across it (a status, the grid chip, the width readout, the zoom, the history item and Desktop · Tablet), the component library in a pane beside the grid, and the selection bar naming the selected tile; a component dropped on the grid becomes a tile, and every move, resize and removal is a draft the history item undoes, redoes, discards and saves",
+    description: "The builder's canvas — an editable SnapGrid over the page's tiles and groups in the builder's frame: one toolbar across it (a status, the grid chip, the width readout, the zoom, the history item and Desktop · Tablet), the component library in a pane beside the page, and the selection bar naming the selected tile; a component dropped beside a tile lands at the sizes the drop gives it — a KPI rail in a column at its content's height — in a new row or column where the drop makes one, and every move, resize and removal is a draft the history item undoes, redoes, discards and saves",
     fn: East.function([], UIComponentType, (_$) => (
         <Reactive>{$ => {
             const Kind = VariantType({ kpis: NullType, breakdown: NullType, trend: NullType, orders: NullType, visits: NullType, board: NullType, roster: NullType });
-            const Component = StructType({ id: StringType, name: StringType, meta: StringType, icon: StringType, group: StringType, span: IntegerType, kind: Kind });
-            // The component library: what the operator can place, grouped, and each one's span when it lands.
+            const Component = StructType({ id: StringType, name: StringType, meta: StringType, icon: StringType, group: StringType, kind: Kind });
+            // The component library: what the operator can place, grouped.
             const library = $.const([
-                { id: "kpi", name: "KPI rail", meta: "Stat ×4 · metrics.today", icon: "gauge-high", group: "Display", span: 12n, kind: variant("kpis", null) },
-                { id: "region", name: "Breakdown bars", meta: "BarStrip · by region", icon: "chart-bar", group: "Display", span: 4n, kind: variant("breakdown", null) },
-                { id: "trend", name: "Revenue trend", meta: "Chart.Area · 90 d", icon: "chart-area", group: "Charts", span: 8n, kind: variant("trend", null) },
-                { id: "orders", name: "Orders by week", meta: "Chart.Column · 8 wk", icon: "chart-column", group: "Charts", span: 6n, kind: variant("orders", null) },
-                { id: "spark", name: "Visits sparkline", meta: "Sparkline · 14 d", icon: "chart-line", group: "Charts", span: 4n, kind: variant("visits", null) },
-                { id: "board", name: "Assignment board", meta: "Table · areas × shifts", icon: "border-all", group: "Collections", span: 12n, kind: variant("board", null) },
-                { id: "roster", name: "Shift roster", meta: "Table · people × days", icon: "calendar-week", group: "Collections", span: 12n, kind: variant("roster", null) },
+                { id: "kpi", name: "KPI rail", meta: "Stat ×4 · metrics.today", icon: "gauge-high", group: "Display", kind: variant("kpis", null) },
+                { id: "region", name: "Breakdown bars", meta: "BarStrip · by region", icon: "chart-bar", group: "Display", kind: variant("breakdown", null) },
+                { id: "trend", name: "Revenue trend", meta: "Chart.Area · 90 d", icon: "chart-area", group: "Charts", kind: variant("trend", null) },
+                { id: "orders", name: "Orders by week", meta: "Chart.Column · 8 wk", icon: "chart-column", group: "Charts", kind: variant("orders", null) },
+                { id: "spark", name: "Visits sparkline", meta: "Sparkline · 14 d", icon: "chart-line", group: "Charts", kind: variant("visits", null) },
+                { id: "board", name: "Assignment board", meta: "Table · areas × shifts", icon: "border-all", group: "Collections", kind: variant("board", null) },
+                { id: "roster", name: "Shift roster", meta: "Table · people × days", icon: "calendar-week", group: "Collections", kind: variant("roster", null) },
             ], ArrayType(Component));
-            // The page's tiles, held where the canvas writes them back.
-            const Tile = StructType({ id: StringType, row: StringType, span: IntegerType, height: OptionType(IntegerType), name: StringType, kind: Kind });
+            // The page's tiles and groups, held where the canvas writes them back: a group lays out the entries whose
+            // `parent` names it, across or down.
+            const Node = VariantType({ group: SnapGrid.Types.Direction, tile: Kind });
+            const Tile = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size, name: StringType, node: Node });
             const tiles = $.let(State.bind([ArrayType(Tile)], "snap-grid-editor.tiles", [
-                { id: "kpi", row: "kpis", span: 12n, height: none, name: "KPI rail", kind: variant("kpis", null) },
-                { id: "trend", row: "charts", span: 8n, height: none, name: "Revenue trend", kind: variant("trend", null) },
-                { id: "region", row: "charts", span: 4n, height: none, name: "Breakdown bars", kind: variant("breakdown", null) },
-                { id: "board", row: "board", span: 12n, height: none, name: "Assignment board", kind: variant("board", null) },
+                { id: "kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), name: "KPI rail", node: variant("tile", variant("kpis", null)) },
+                { id: "charts", parent: none, width: variant("share", 100.0), height: variant("content", null), name: "Row", node: variant("group", variant("across", null)) },
+                { id: "trend", parent: some("charts"), width: variant("share", 66.67), height: variant("content", null), name: "Revenue trend", node: variant("tile", variant("trend", null)) },
+                { id: "region", parent: some("charts"), width: variant("share", 33.33), height: variant("share", 100.0), name: "Breakdown bars", node: variant("tile", variant("breakdown", null)) },
+                { id: "board", parent: none, width: variant("share", 100.0), height: variant("content", null), name: "Assignment board", node: variant("tile", variant("board", null)) },
             ]));
             const selection = $.let(State.bind([SnapGrid.Types.UiState], "snap-grid-editor.selection", SnapGrid.uiState({ selected: "trend" })));
             // The design width and the zoom the toolbar sets, held where a preview beside it could read them.
@@ -252,92 +289,111 @@ export const snapGridEditor = example({
                             </Dock>
                         ),
                     }}
-                    cell={t => SnapGrid.cell({
-                        key: t.id, row: t.row, span: t.span, height: t.height, label: some(t.name),
-                        icon: some(byKind.get(t.kind.getTag()).icon),
-                        meta: some(byKind.get(t.kind.getTag()).meta),
-                        // A chart shrinks to 120px, a sparkline to 80px; any other tile stops at its content.
-                        minHeight: t.kind.match({
-                            kpis: () => none, breakdown: () => none, trend: () => some(120n), orders: () => some(120n),
-                            visits: () => some(80n), board: () => none, roster: () => none,
-                        }),
-                        content: t.kind.match({
-                            kpis: () => (
-                                <HStack gap="0" align="stretch">
-                                    {kpis.map(($2, k, i) => (
-                                        <Box flex="1" borderColor="border.subtle"
-                                            borderWidth={i.equal(kpis.size().subtract(1n)).ifElse(_$3 => "0", _$3 => "0 1px 0 0")}
-                                            padding={{ top: some("3"), right: some("4"), bottom: some("3"), left: some("4") }}>
-                                            <Stat label={k.label} value={k.value} format={k.format}
-                                                baseline={<MetricChip tone={k.tone}><Text>{k.change}</Text></MetricChip>} />
-                                        </Box>
-                                    ))}
-                                </HStack>
-                            ),
-                            breakdown: () => (
-                                <Box padding="4">
-                                    <BarStrip showValues={false} items={[
-                                        { label: <Text>North</Text>, value: 42.0, trailing: <Text>42%</Text> },
-                                        { label: <Text>South</Text>, value: 31.0, trailing: <Text>31%</Text> },
-                                        { label: <Text>West</Text>, value: 27.0, trailing: <Text>27%</Text> },
-                                    ]} />
-                                </Box>
-                            ),
-                            // A plot's natural height is its box's; a tile given a height gives it that one.
-                            trend: () => (
-                                <Box height="168px" padding={{ top: some("4"), right: some("4"), bottom: some("3"), left: some("3") }}>
-                                    <Chart height="fill" grid
-                                        layers={Chart.Area(revenue, { x: r => r.day, y: r => r.revenue }, { color: "brand.solid", fillOpacity: 0.08, curve: "linear" })}
-                                        x={{
-                                            format: Chart.format.date("MMM D"),
-                                            tickValues: [
-                                                new Date("2026-02-12T00:00:00Z"), new Date("2026-02-26T00:00:00Z"),
-                                                new Date("2026-03-11T00:00:00Z"), new Date("2026-03-22T00:00:00Z"),
-                                            ],
-                                        }}
-                                        y={{ format: Chart.format.compact(), domain: [2400000, 3600000], tickValues: [2400000, 2800000, 3200000, 3600000] }}
-                                    />
-                                </Box>
-                            ),
-                            orders: () => (
-                                <Box height="168px" padding={{ top: some("4"), right: some("4"), bottom: some("3"), left: some("3") }}>
-                                    <Chart height="fill" grid layers={Chart.Column(orders, { x: w => w.week, y: w => w.orders }, { color: "brand.solid" })}
-                                        y={{ format: Chart.format.compact() }} />
-                                </Box>
-                            ),
-                            visits: () => (
-                                <HStack gap="5" align="center" padding={{ top: some("3"), right: some("5"), bottom: some("3"), left: some("5") }}>
-                                    <Stat label="Visits · 14 d" value={9840.0} format={Format.Number()} />
-                                    <Box flex="1" minWidth="0" height="48px">
-                                        <Sparkline data={visits} type="area" height="100%" />
+                    cell={t => t.node.match({
+                        group: (_$2, direction) => SnapGrid.group({ key: t.id, parent: t.parent, direction, width: t.width, height: t.height, label: some(t.name) }),
+                        tile: (_$2, kind) => SnapGrid.cell({
+                            key: t.id, parent: t.parent, width: t.width, height: t.height, label: some(t.name),
+                            icon: some(byKind.get(kind.getTag()).icon),
+                            meta: some(byKind.get(kind.getTag()).meta),
+                            // The least each tile is laid out at, a drag included: four stats side by side, a chart's plot, a table's columns.
+                            minWidth: kind.match({
+                                kpis: () => some(560n), breakdown: () => some(160n), trend: () => some(200n), orders: () => some(200n),
+                                visits: () => some(240n), board: () => some(240n), roster: () => some(240n),
+                            }),
+                            minHeight: kind.match({
+                                kpis: () => some(100n), breakdown: () => some(120n), trend: () => some(140n), orders: () => some(140n),
+                                visits: () => some(80n), board: () => some(160n), roster: () => some(160n),
+                            }),
+                            content: kind.match({
+                                kpis: () => (
+                                    <HStack gap="0" align="stretch">
+                                        {kpis.map(($3, k, i) => (
+                                            <Box flex="1" borderColor="border.subtle"
+                                                borderWidth={i.equal(kpis.size().subtract(1n)).ifElse(_$4 => "0", _$4 => "0 1px 0 0")}
+                                                padding={{ top: some("3"), right: some("4"), bottom: some("3"), left: some("4") }}>
+                                                <Stat label={k.label} value={k.value} format={k.format}
+                                                    baseline={<MetricChip tone={k.tone}><Text>{k.change}</Text></MetricChip>} />
+                                            </Box>
+                                        ))}
+                                    </HStack>
+                                ),
+                                breakdown: () => (
+                                    <Box padding="4">
+                                        <BarStrip showValues={false} items={[
+                                            { label: <Text>North</Text>, value: 42.0, trailing: <Text>42%</Text> },
+                                            { label: <Text>South</Text>, value: 31.0, trailing: <Text>31%</Text> },
+                                            { label: <Text>West</Text>, value: 27.0, trailing: <Text>27%</Text> },
+                                        ]} />
                                     </Box>
-                                </HStack>
-                            ),
-                            board: () => (
-                                <Table data={[
-                                    { area: "North", shift: "AM", people: "A.F., R.Y.", required: 2n },
-                                    { area: "North", shift: "PM", people: "Open", required: 1n },
-                                    { area: "North", shift: "Night", people: "M.L.", required: 1n },
-                                    { area: "South", shift: "AM", people: "K.A.", required: 1n },
-                                    { area: "South", shift: "PM", people: "T.I., P.R.", required: 2n },
-                                    { area: "South", shift: "Night", people: "Open", required: 1n },
-                                ]} columns={["area", "shift", "people", "required"]} />
-                            ),
-                            roster: () => (
-                                <Table data={[
-                                    { person: "A.F.", Mon: 8n, Tue: 8n, Wed: 0n, Thu: 0n, Fri: 0n },
-                                    { person: "K.A.", Mon: 0n, Tue: 0n, Wed: 6n, Thu: 0n, Fri: 0n },
-                                    { person: "M.L.", Mon: 0n, Tue: 0n, Wed: 0n, Thu: 8n, Fri: 6n },
-                                ]} columns={["person", "Mon", "Tue", "Wed", "Thu", "Fri"]} />
-                            ),
+                                ),
+                                // A plot's natural height is its box's; a tile given a height gives it that one.
+                                trend: () => (
+                                    <Box height="168px" padding={{ top: some("4"), right: some("4"), bottom: some("3"), left: some("3") }}>
+                                        <Chart height="fill" grid
+                                            layers={Chart.Area(revenue, { x: r => r.day, y: r => r.revenue }, { color: "brand.solid", fillOpacity: 0.08, curve: "linear" })}
+                                            x={{
+                                                format: Chart.format.date("MMM D"),
+                                                tickValues: [
+                                                    new Date("2026-02-12T00:00:00Z"), new Date("2026-02-26T00:00:00Z"),
+                                                    new Date("2026-03-11T00:00:00Z"), new Date("2026-03-22T00:00:00Z"),
+                                                ],
+                                            }}
+                                            y={{ format: Chart.format.compact(), domain: [2400000, 3600000], tickValues: [2400000, 2800000, 3200000, 3600000] }}
+                                        />
+                                    </Box>
+                                ),
+                                orders: () => (
+                                    <Box height="168px" padding={{ top: some("4"), right: some("4"), bottom: some("3"), left: some("3") }}>
+                                        <Chart height="fill" grid layers={Chart.Column(orders, { x: w => w.week, y: w => w.orders }, { color: "brand.solid" })}
+                                            y={{ format: Chart.format.compact() }} />
+                                    </Box>
+                                ),
+                                visits: () => (
+                                    <HStack gap="5" align="center" padding={{ top: some("3"), right: some("5"), bottom: some("3"), left: some("5") }}>
+                                        <Stat label="Visits · 14 d" value={9840.0} format={Format.Number()} />
+                                        <Box flex="1" minWidth="0" height="48px">
+                                            <Sparkline data={visits} type="area" height="100%" />
+                                        </Box>
+                                    </HStack>
+                                ),
+                                board: () => (
+                                    <Table data={[
+                                        { area: "North", shift: "AM", people: "A.F., R.Y.", required: 2n },
+                                        { area: "North", shift: "PM", people: "Open", required: 1n },
+                                        { area: "North", shift: "Night", people: "M.L.", required: 1n },
+                                        { area: "South", shift: "AM", people: "K.A.", required: 1n },
+                                        { area: "South", shift: "PM", people: "T.I., P.R.", required: 2n },
+                                        { area: "South", shift: "Night", people: "Open", required: 1n },
+                                    ]} columns={["area", "shift", "people", "required"]} />
+                                ),
+                                roster: () => (
+                                    <Table data={[
+                                        { person: "A.F.", Mon: 8n, Tue: 8n, Wed: 0n, Thu: 0n, Fri: 0n },
+                                        { person: "K.A.", Mon: 0n, Tue: 0n, Wed: 6n, Thu: 0n, Fri: 0n },
+                                        { person: "M.L.", Mon: 0n, Tue: 0n, Wed: 0n, Thu: 8n, Fri: 6n },
+                                    ]} columns={["person", "Mon", "Tue", "Wed", "Thu", "Fri"]} />
+                                ),
+                            }),
                         }),
                     })}
                     edit={{
-                        key: "id", row: "row", span: "span", height: "height",
-                        // A component dropped on the grid: its library entry's name, span and kind.
+                        key: "id", parent: "parent", width: "width", height: "height",
+                        // A component dropped on the page: its library entry's name and kind, at the sizes the drop gives
+                        // it — but a KPI rail landing in a column takes its content's height.
                         create: ($2, card, at) => {
                             const placed = $2.let(library.filter((_$3, c) => c.id.equal(card.key)).get(0n));
-                            return { id: at.key, row: at.row, span: placed.span, height: none, name: placed.name, kind: placed.kind };
+                            const height = $2.let(at.height, SnapGrid.Types.Size);
+                            $2.if(placed.kind.hasTag("kpis"), ($3) => {
+                                $3.if(at.direction.hasTag("down"), ($4) => { $4.assign(height, variant("content", null)); });
+                            });
+                            const node = $2.let(variant("tile", placed.kind), Node);
+                            return { id: at.key, parent: at.parent, width: at.width, height, name: placed.name, node };
+                        },
+                        // A group the canvas makes, or turns: a row across, a column down.
+                        group: ($2, at) => {
+                            const name = $2.let(at.direction.hasTag("across").ifElse(_$3 => "Row", _$3 => "Column"));
+                            const node = $2.let(variant("group", at.direction), Node);
+                            return { id: at.key, parent: at.parent, width: at.width, height: at.height, name, node };
                         },
                     }}
                     editing={{ onUpdate: tiles.write }}
@@ -348,20 +404,24 @@ export const snapGridEditor = example({
     inputs: [],
 });
 
-export const snapGridReach = example({
+export const snapGridNested = example({
     keywords: [
-        "SnapGrid", "through", "reach", "span rows", "rows", "row span", "tall", "beside", "stacked", "column", "side",
-        "master-detail", "list", "detail", "support desk", "tickets", "messages", "response times", "Table", "Chart", "Line",
+        "SnapGrid", "nested", "group", "SnapGrid.group", "across", "down", "row", "column", "beside", "stacked", "side",
+        "fixed", "share", "320 px", "40 60", "parent", "width", "height", "minWidth", "minHeight", "master-detail", "list",
+        "detail", "support desk", "tickets", "messages", "response times", "Table", "Chart", "Line",
     ],
-    description: "A cell that reaches down the grid — a support desk's open tickets as a list in columns 1 to 3, running the page's height through its last row (`through`), beside the picked ticket's messages as a table and, under it, the response times as a line chart, which take the columns the list leaves them",
+    description: "Rows and columns that nest — a support desk: its open tickets as a list 320 px wide down the page's side, beside a column of the picked ticket's messages as a table over its response times as a line chart, at 40 and 60 percent of the column's height; the list keeps its width on any screen wide enough, and the column takes the rest",
     fn: East.function([], UIComponentType, ($) => {
         const Kind = VariantType({ tickets: NullType, messages: NullType, response: NullType });
-        // `through` names the last row a placement reaches; `none` keeps it to its own row.
-        const Placement = StructType({ id: StringType, row: StringType, through: OptionType(StringType), span: IntegerType, height: OptionType(IntegerType), kind: Kind });
+        // A placement is a group — across or down — or a tile of a kind; `parent` names the group it sits in.
+        const Node = VariantType({ group: SnapGrid.Types.Direction, tile: Kind });
+        const Placement = StructType({ id: StringType, parent: OptionType(StringType), width: SnapGrid.Types.Size, height: SnapGrid.Types.Size, node: Node });
         const placements = $.const([
-            { id: "open-tickets", row: "detail", through: some("trend"), span: 3n, height: none, kind: variant("tickets", null) },
-            { id: "ticket-messages", row: "detail", through: none, span: 9n, height: none, kind: variant("messages", null) },
-            { id: "response-times", row: "trend", through: none, span: 9n, height: some(220n), kind: variant("response", null) },
+            { id: "desk", parent: none, width: variant("share", 100.0), height: variant("share", 100.0), node: variant("group", variant("across", null)) },
+            { id: "open-tickets", parent: some("desk"), width: variant("fixed", 320n), height: variant("share", 100.0), node: variant("tile", variant("tickets", null)) },
+            { id: "ticket-detail", parent: some("desk"), width: variant("share", 100.0), height: variant("share", 100.0), node: variant("group", variant("down", null)) },
+            { id: "ticket-messages", parent: some("ticket-detail"), width: variant("share", 100.0), height: variant("share", 40.0), node: variant("tile", variant("messages", null)) },
+            { id: "response-times", parent: some("ticket-detail"), width: variant("share", 100.0), height: variant("share", 60.0), node: variant("tile", variant("response", null)) },
         ], ArrayType(Placement));
         const Ticket = StructType({ ticket: StringType, subject: StringType, priority: StringType });
         const tickets = $.const([
@@ -387,16 +447,22 @@ export const snapGridReach = example({
         return (
             <SnapGrid
                 data={placements}
-                cell={p => SnapGrid.cell({
-                    key: p.id, row: p.row, through: p.through, span: p.span, height: p.height,
-                    content: p.kind.match({
-                        tickets: () => <Table data={tickets} columns={["ticket", "subject", "priority"]} />,
-                        messages: () => <Table data={messages} columns={["sent", "from", "text"]} />,
-                        response: () => (
-                            <Box padding="4" height="100%">
-                                <Chart height="fill" grid layers={Chart.Line(response, { x: d => d.day, y: d => d.minutes }, { color: "brand.solid" })} />
-                            </Box>
-                        ),
+                cell={p => p.node.match({
+                    group: (_$, direction) => SnapGrid.group({ key: p.id, parent: p.parent, direction, width: p.width, height: p.height }),
+                    tile: (_$, kind) => SnapGrid.cell({
+                        key: p.id, parent: p.parent, width: p.width, height: p.height,
+                        // The least each is laid out at: a list's and a table's rows, a chart's plot.
+                        minWidth: kind.match({ tickets: () => some(160n), messages: () => some(240n), response: () => some(200n) }),
+                        minHeight: kind.match({ tickets: () => some(160n), messages: () => some(160n), response: () => some(140n) }),
+                        content: kind.match({
+                            tickets: () => <Table data={tickets} columns={["ticket", "subject", "priority"]} />,
+                            messages: () => <Table data={messages} columns={["sent", "from", "text"]} />,
+                            response: () => (
+                                <Box padding="4" height="100%">
+                                    <Chart height="fill" grid layers={Chart.Line(response, { x: d => d.day, y: d => d.minutes }, { color: "brand.solid" })} />
+                                </Box>
+                            ),
+                        }),
                     }),
                 })}
             />

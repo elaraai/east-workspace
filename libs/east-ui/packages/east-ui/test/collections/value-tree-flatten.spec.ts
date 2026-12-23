@@ -44,6 +44,7 @@ import {
     pathKey,
     itemTitle,
     summaryOf,
+    fmtLeaf,
     childrenOf,
     keyRangePredicates,
     parseKeyInput,
@@ -116,6 +117,21 @@ describe("ValueTree row model", () => {
         assert.equal(summaryOf(dict), "2 entries");
         const bare = ValueTree.materialize(StructType({ a: NullType, b: NullType }), { a: null, b: null });
         assert.equal(summaryOf(bare), "2 fields");
+    });
+
+    test("fmtLeaf reads a number as East writes it: a Float of 5 is 5.0, told from the Integer 5", () => {
+        assert.equal(fmtLeaf(variant("float", 5)), "5.0");
+        assert.equal(fmtLeaf(variant("integer", 5n)), "5");
+        assert.equal(fmtLeaf(variant("float", 2.5)), "2.5");
+        assert.equal(fmtLeaf(variant("float", -0)), "-0.0");
+        assert.equal(fmtLeaf(variant("float", NaN)), "NaN");
+        assert.equal(fmtLeaf(variant("string", "as held")), "as held");
+        assert.equal(fmtLeaf(variant("boolean", false)), "false");
+        assert.equal(fmtLeaf(variant("datetime", new Date("2025-09-01T10:15:30.250Z"))), "2025-09-01 10:15:30");
+        assert.equal(fmtLeaf(variant("null", null)), "—");
+        // A struct's preview, which a row's summary is, reads its numbers the same way.
+        const node = ValueTree.materialize(StructType({ name: StringType, rate: FloatType, count: IntegerType }), { name: "Press", rate: 3, count: 3n });
+        assert.equal(summaryOf(node), "Press · 3.0 · 3");
     });
 
     test("itemTitle is the first non-empty string leaf, else Item N", () => {

@@ -25,6 +25,7 @@ import { useSheetWords } from "../words.js";
 import { EMPTY_LINK, cellIsBlank, cellText, memberIsDashed, memberLabel, type SheetColumnMeta } from "../model.js";
 import { ChipLine } from "./ChipLine.js";
 import { LinkCell } from "./LinkCell.js";
+import { CalculatedCell } from "./CalculatedCell.js";
 import { actualAgainst, formatWhen, type WhenLevel } from "../parse/date.js";
 import type { LinkVocabulary } from "../link/grammar.js";
 import type { LinkHalves } from "../link/sides.js";
@@ -62,10 +63,12 @@ export interface SheetCellContentProps {
     marked?: boolean | undefined;
     /** A set's or a link's members on as many lines as they take, none folded into `+n`: Details', where the grid's cell keeps one line. */
     wrap?: boolean | undefined;
+    /** Whether a calculated cell is currently editable (shows the calculator edit cue). */
+    editable?: boolean | undefined;
 }
 
 /** Renders a cell's content. */
-export const SheetCellContent = memo(function SheetCellContent({ styles, meta, cell, rowBlank, unit, member, ghost, link, when, marked, wrap }: SheetCellContentProps) {
+export const SheetCellContent = memo(function SheetCellContent({ styles, meta, cell, rowBlank, unit, member, ghost, link, when, marked, wrap, editable }: SheetCellContentProps) {
     const classOf = useSlotClass();
     // Numbers in the viewer's language — the one its edit box reads back (#852) — and the sheet's words (#861).
     const words = useSheetWords();
@@ -171,6 +174,19 @@ export const SheetCellContent = memo(function SheetCellContent({ styles, meta, c
                     ghost={isGhost}
                     driverName={link.driverName}
                     wrap={wrap}
+                />
+            );
+        }
+        case "calculated": {
+            return (
+                <CalculatedCell
+                    styles={styles}
+                    meta={meta}
+                    cell={shown}
+                    rowBlank={rowBlank}
+                    editable={editable === true && !isGhost}
+                    unit={unit}
+                    marked={marked}
                 />
             );
         }

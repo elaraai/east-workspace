@@ -411,9 +411,10 @@ describe("child rows step down by field, and a tree names its own (#1436)", () =
     });
 
     test("a tree of parts five deep, its children named by field, rolls up as before: every parent's runs and bands, each leaf its own", () => {
-        const runsOf = (p: ExprType<typeof Part> extends never ? never : any) => p.jobs.toArray((_$: unknown, job: any, id: any) =>
-            Plan.run({ key: id, start: job.start, end: job.end, label: job.product, state: job.state }));
-        const before = Plan.series.span(Part, { key: "parts", title: "Parts", label: (p) => p.name, children: "parts", rollup: "union", runs: runsOf });
+        const before = Plan.series.span(Part, {
+            key: "parts", title: "Parts", label: (p) => p.name, children: "parts", rollup: "union",
+            runs: (p) => p.jobs.toArray((_$, job, id) => Plan.run({ key: id, start: job.start, end: job.end, label: job.product, state: job.state })),
+        });
         const after = Plan.series.span(Part, {
             key: "parts", title: "Parts", label: (p) => p.name, children: "parts", rollup: "union",
             runs: Plan.items("jobs", { from: "start", to: "end" }, (job) => ({ label: job.product, state: job.state })),

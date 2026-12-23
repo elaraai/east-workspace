@@ -172,6 +172,11 @@ Task → What do you need?
     │   │   East.less / compare / equal(T, a, b) — never python's str / re / datetime / // / < for these
     │   │                                                        → "East.<Type> namespaces", "Scalars: use the `East.<Type>` utilities"
     │   ├─ Diff / patch two values → East.diff / apply_patch / compose_patch / invert_patch(T, …) → "East.<Type> namespaces"
+    │   ├─ How far apart two values are → East.distance(T, a, b, measure=None) · distance_for(T, measure)(a, b): 0 for equal
+    │   │   values, the float every runtime gives. normalized (the default) is from 0 to 1, so 1 - d is a similarity;
+    │   │   variant("max", None) compares to a tolerance whatever the values hold; variant("l1" | "l2", None) are the sum
+    │   │   and the root of squares. Dual-mode: in a body it is the Distance builtin — never a walk of your own over a
+    │   │   value or its patch                                                              → "East.<Type> namespaces"
     │   ├─ Query one with jq → East.jq(value, "jq", T) runs now · evaluate_jq(program, value, input_type=T) · check_jq checks
     │   │   without running                                                    → "Queries — East.jq"
     │   ├─ A JSON contract another system validates against → json_schema_for · type_from_json_schema   → "A JSON contract"

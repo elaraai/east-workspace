@@ -26,7 +26,7 @@
  * @packageDocumentation
  */
 
-import { none, some, variant, type ValueTypeOf } from "@elaraai/east";
+import { SortedMap, StringType, compareFor, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { instantKey, instantOrder, type PlanInstantValue } from "./instant.js";
@@ -41,6 +41,8 @@ type HeatCellValue = ValueTypeOf<typeof Plan.Types.HeatCell>;
 type WeightCellValue = ValueTypeOf<typeof Plan.Types.WeightCell>;
 type SegmentCellValue = ValueTypeOf<typeof Plan.Types.SegmentCell>;
 type SegmentValue = ValueTypeOf<typeof Plan.Types.Segment>;
+type BarCellValue = ValueTypeOf<typeof Plan.Types.BarCell>;
+const compareString = compareFor(StringType);
 type TableCellValue = ValueTypeOf<typeof Plan.Types.TableCell>;
 type TableSeriesValue = ValueTypeOf<typeof Plan.Types.TableSeries>;
 type ChartLayerValue = ValueTypeOf<typeof Plan.Types.ChartLayer>;
@@ -272,7 +274,55 @@ export function foldSegmentCells(
 }
 
 /**
- * Fold any heat-kind arm — heat, weight or segments — by its own fold.
+ * Fold a stacked bar arm's cells (#1983) — each category key folded independently
+ * across the members in each bucket (a member missing a key contributes `0`;
+ * `count` counts members holding a positive value for that key), returning real
+ * East `SortedMap` dictionaries. A folded cell drops any per-cell label override.
+ *
+ * @param cells - The bar cells
+ * @param fold - The arm's fold
+ * @param period - The canvas's period
+ * @param ordinal - The ordinal axis's value → index map, when the axis is ordinal
+ * @returns The folded cells — `cells` itself when nothing folds
+ */
+export function foldBarCells(
+    cells: BarCellValue[],
+    fold: PlanFold,
+    period: PlanPeriod | undefined,
+    ordinal: ReadonlyMap<string, number> | undefined,
+): BarCellValue[] {
+    const groups = bucketGroups(cells, (c) => c.at, period, ordinal);
+    if (keepsAll(groups, fold)) return cells;
+    return groups.map((g): BarCellValue => {
+        if (g.members.length === 1 && fold !== "count") return g.members[0]!;
+        const keys: string[] = [];
+        const byKey = new Map<string, (number | undefined)[]>();
+        g.members.forEach((c, i) => {
+            for (const [k, raw] of c.values) {
+                if (!Number.isFinite(raw)) continue;
+                let vals = byKey.get(k);
+                if (vals === undefined) {
+                    vals = new Array<number | undefined>(g.members.length).fill(undefined);
+                    byKey.set(k, vals);
+                    keys.push(k);
+                }
+                vals[i] = (vals[i] ?? 0) + raw;
+            }
+        });
+        const folded = new SortedMap<string, number>([], compareString);
+        for (const k of keys) {
+            const vals = byKey.get(k)!;
+            const value = fold === "count"
+                ? vals.filter((v) => v !== undefined && v > 0).length
+                : foldNumbers(vals.map((v) => v ?? 0), fold) ?? 0;
+            folded.set(k, value);
+        }
+        return { at: g.at, values: folded, label: none };
+    });
+}
+
+/**
+ * Fold any heat-kind arm — heat, weight, segments or bars — by its own fold.
  *
  * @param arm - The arm
  * @param period - The canvas's period
@@ -301,6 +351,10 @@ export function foldHeatArm(
         case "segments": {
             const cells = foldSegmentCells(arm.value.cells, arm.value.fold.type, period, ordinal);
             return Object.is(cells, arm.value.cells) ? arm : variant("segments", { ...arm.value, cells });
+        }
+        case "bars": {
+            const cells = foldBarCells(arm.value.cells, arm.value.fold.type, period, ordinal);
+            return Object.is(cells, arm.value.cells) ? arm : variant("bars", { ...arm.value, cells });
         }
     }
 }

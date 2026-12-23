@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/create-e3",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "Scaffold a new e3 project (BUSL-1.1, Node + Python, durable execution): npm create @elaraai/e3",
   "type": "module",
   "bin": {
@@ -16,6 +16,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node build.mjs",
     "test": "node --test \"dist/**/*.spec.js\"",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json"
   },
   "license": "BUSL-1.1",

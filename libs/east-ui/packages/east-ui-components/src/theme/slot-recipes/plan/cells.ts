@@ -18,6 +18,7 @@ import { coarseHitArea } from "../../../style/hit-area.js";
 import { fontAwesomeSize } from "../../icon-size.js";
 import { centredLine } from "../../one-line-box.js";
 import { CONFLICT_RING_INSET, CONFLICT_RING_INSIDE_FOCUS } from "../../conflict-ring.js";
+import { refusedEdit } from "../../refused-mark.js";
 import { fieldInRingedControl } from "../../field-chrome.js";
 import { STATE_EDGE, lifecycleStates } from "./states.js";
 import { planElementConflicts, planElementOverlap, planElementStatus } from "./status.js";
@@ -35,7 +36,9 @@ export const BOOKED_FILL = "{colors.brand.solid}";
 
 /** The slots this part styles. */
 export const cellsSlots = [
-    "heatCell", "heatLabel", "weightBar", "weightFill", "weightLabel", "segmentTrack", "segmentPart", "cell", "cellTiles",
+    "heatCell", "heatLabel", "weightBar", "weightFill", "weightLabel", "segmentTrack", "segmentPart",
+    "barCell", "barStack", "barSlice", "barCellLabelBox", "barCellLabel",
+    "cell", "cellTiles",
     "tile", "tileLabel", "tileMore", "markerIcon", "cardChip", "cardChipIcon", "cardChipLabel", "tableCellText", "tableCellGroup", "tableCellPart", "tableCellDot",
     "tableCellInput", "tableCellField", "tableCellFieldInput", "tableCellRefusal", "tableCellPopover",
 ] as const;
@@ -234,6 +237,100 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         },
         "&[data-fill='free']": { background: "color-mix(in srgb, {colors.fg} 5%, transparent)", color: "fg.muted" },
     },
+    // ── Stacked vertical bar cells (#1983) — capacity-scaled multi-category bars ──
+    barCell: {
+        position: "absolute",
+        top: "2px",
+        bottom: "2px",
+        borderRadius: "2px",
+        overflow: "hidden",
+        boxSizing: "border-box",
+        zIndex: 2,
+        "&[data-outline]": {
+            background: "bg.subtle",
+        },
+        "&[data-outline]::after": {
+            content: '""',
+            position: "absolute",
+            inset: 0,
+            borderRadius: "inherit",
+            boxShadow: "inset 0 0 0 1px {colors.border.subtle}",
+            pointerEvents: "none",
+            zIndex: 2,
+        },
+        "&[data-warn]::after": {
+            content: '""',
+            position: "absolute",
+            inset: 0,
+            borderRadius: "inherit",
+            boxShadow: "inset 0 0 0 1.5px {colors.status.warn}",
+            pointerEvents: "none",
+            zIndex: 2,
+        },
+        "&[data-over]::after": {
+            content: '""',
+            position: "absolute",
+            inset: 0,
+            borderRadius: "inherit",
+            boxShadow: "inset 0 0 0 1.5px {colors.status.neg}",
+            pointerEvents: "none",
+            zIndex: 2,
+        },
+        "&[data-ctx]": {
+            top: "50%",
+            bottom: "auto",
+            transform: "translateY(-50%)",
+            height: "var(--plan-strip-mark-h)",
+            borderRadius: "1px",
+            "&::after": { display: "none" },
+            transition: "height {durations.slow} {easings.out}",
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        },
+        ...planElementFocus,
+    },
+    barStack: {
+        position: "absolute",
+        inset: 0,
+        display: "flex",
+        flexDirection: "column-reverse",
+        justifyContent: "flex-start",
+        alignItems: "stretch",
+        pointerEvents: "none",
+    },
+    barSlice: {
+        width: "100%",
+        flex: "none",
+        minHeight: "1px",
+        background: "var(--bar-slice-bg)",
+        transition: "opacity {durations.fast} {easings.out}",
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        "&[data-dim]": { opacity: 0.22 },
+    },
+    barCellLabelBox: {
+        position: "absolute",
+        inset: 0,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        pointerEvents: "none",
+        zIndex: 1,
+        ...wholeOrNone,
+        "&[data-ctx]": { display: "none" },
+    },
+    barCellLabel: {
+        flex: "none",
+        paddingInline: "3px",
+        borderRadius: "2px",
+        background: "color-mix(in srgb, {colors.bg.surface} 86%, transparent)",
+        fontFamily: "mono",
+        fontSize: "label.xs",
+        lineHeight: "13px",
+        fontWeight: "semibold",
+        fontVariantNumeric: "tabular-nums",
+        whiteSpace: "nowrap",
+        color: "fg",
+    },
     // ── Bucket rows (K2), to the task tiles' spec (#1735) ──
     // A cell is a day of a lane: the day's room in the lane's, which the
     // renderer places on whole pixels, the rules under the row its grid — it
@@ -266,8 +363,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
     // A tile (#1735): in its slot of its cell — the renderer sets its left
     // and width — 20 tall, centred in its lane's room on the whole pixel the
     // row works out (`--plan-tile-top`; unmeasured, by halves), 2px inside
-    // every rule, its corners the gap's 2px. Its parts — its lock, its icon,
-    // its label — stand from its left, 6px in with 6 clear on its right, the
+    // every rule, its corners the gap's 2px. Its parts — its icon, its label,
+    // a loaded one's source's tag — stand from its left, 6px in with 6 clear on its right, the
     // border its state draws standing in that (`states.ts`), on ONE line of
     // its height which the strut before them holds: a part with no room on
     // that line wraps below it, where the tile clips it whole, so parts drop
@@ -305,7 +402,11 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         // An icon 10px across and down (#1735), the geometry's, its glyph fitted to it: Font Awesome's own rule draws an
         // icon `1em` tall and `--fa-width` across, and comes after a recipe's, so the icon's face and that width are what
         // set it.
-        "& svg": { ...fontAwesomeSize("var(--plan-tile-icon-w)"), flex: "none" },
+        "& > svg": { ...fontAwesomeSize("var(--plan-tile-icon-w)"), flex: "none" },
+        // A loaded tile's source's tag, its last part (east-workspace#2079): whole, or up to half the tile, or not at all.
+        // The hover of a tile that says why it takes no edit is the tile's, over the tag too.
+        "& > [data-slot=sourceTag]": { flex: "none" },
+        "&[data-plan-note] > [data-slot=sourceTag]": { pointerEvents: "none" },
         // The lifecycle axis (§4.3), shared (`states.ts`), to the spec's looks (#1735), every one upright in the label's
         // face. Observed: the third paper, the strong rule inside it, the ink. Confirmed: the paper, the brand's rule
         // inside it. A proposal — a removal too (ruled 23 Nov 2026) — the tint, 1.5px dashed in the brand, the brand's
@@ -356,6 +457,7 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
             padding: 0,
             color: "transparent",
             "& > * + *": { marginInlineStart: 0 },
+            "& > [data-slot=sourceTag]": { display: "none" },
             "& [data-plan-done]": { color: "transparent" },
             _coarse: { ...LONE_MARK_HALO._coarse, overflow: "visible" },
         },
@@ -382,6 +484,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         // A conflict's ring, last: a confirmed tile keeps its inset brand ring inside the warn, a done one its strong
         // rule, an open one its own.
         ...planElementConflicts(CONFIRMED, OBSERVED),
+        // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
+        ...refusedEdit,
     },
     // A tile's label (`data-plan-label`) — a labelled tile's, or a resting
     // proposal's `plan` — whole or not at all (#1735): with no room on its
@@ -470,6 +574,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...planElementFocus,
         _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: 0 },
         "&[data-no-room]:focus-visible": { outlineOffset: "-2px" },
+        // Refused a Delete of a tile it holds (east-workspace#2079).
+        ...refusedEdit,
     },
     // Corner status icon of a marked cell (the Planner marker, verbatim).
     markerIcon: {
@@ -498,7 +604,9 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
     //    radius, brand tint + 1px brand ring, mono 10/500, text left ──
     // A chip too short for its padding draws the canvas's narrowest chip, and
     // a link meets it where it ends as drawn (#1258). A container, so its
-    // icon and its label read the width inside it (#1264).
+    // icon and its label read the width inside it (#1264). A loaded one's
+    // source's tag stands at its end, in what they leave (`sourceRoom`,
+    // east-workspace#2079).
     cardChip: {
         position: "absolute",
         top: "50%",
@@ -510,6 +618,7 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         alignItems: "center",
         justifyContent: "flex-start",
         gap: "4px",
+        "--source-gap": "4px",
         borderRadius: "5px",
         fontFamily: "mono",
         fontSize: "10px",
@@ -564,6 +673,8 @@ export const cellsBase: Record<(typeof cellsSlots)[number], SystemStyleObject> =
         ...planElementFocus,
         // A conflict's ring, last: a confirmed chip keeps its inset brand ring inside the warn, an open one its own.
         ...planElementConflicts(CONFIRMED),
+        // Refused a drag or a Delete, while its reason stands under it (east-workspace#2079).
+        ...refusedEdit,
     },
     // A chip's icon (`data-plan-icon`) — Font Awesome's, 1.25em wide in the
     // chip's font; a chip narrower inside than that draws none, never a part

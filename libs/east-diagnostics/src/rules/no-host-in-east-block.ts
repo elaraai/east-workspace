@@ -105,7 +105,60 @@ function isEastCall(call: ts.CallExpression, ctx: RuleContext): boolean {
   // is an East package's own. Any other member handed `$` — `console.log($)`,
   // a utility library's `inspect($)` — is a host call, however it is declared.
   if (t.isPropertyAccessExpression(f) && takesBlockBuilder(call, ctx) && isEastLibraryMember(f, ctx)) return true;
+  // A12 — an EAST library's block-bound IR builder/handle (e.g. `NetBuilder`,
+  // `TensorRef`, `MultiOutputRef`): constructed from a `BlockBuilder` `$` (and
+  // rebindable to inner blocks via `.at($: BlockBuilder)`) and declared in an
+  // `@elaraai/*` package. Its methods emit pure East IR into the held block
+  // even when returning another handle rather than an `Expr`.
+  if (t.isPropertyAccessExpression(f) && isEastBlockBuilderHandle(f, ctx)) return true;
   return false;
+}
+
+/** Does `type` declare an `at($: BlockBuilder)` rebinding method or a
+ * `BlockBuilder`-taking construct signature — the contract of a block-bound
+ * East IR builder/handle (clause A12)? */
+function declaresBlockBuilderHandle(type: ts.Type, location: ts.Node, ctx: RuleContext): boolean {
+  const atProp = type.getProperty("at");
+  if (atProp !== undefined) {
+    const atType = ctx.checker.getTypeOfSymbolAtLocation(atProp, location);
+    for (const sig of atType.getCallSignatures()) {
+      const first = sig.parameters[0];
+      if (first !== undefined && isBlockBuilderType(ctx.checker.getTypeOfSymbolAtLocation(first, location))) {
+        return true;
+      }
+    }
+  }
+  for (const sig of type.getConstructSignatures()) {
+    const first = sig.parameters[0];
+    if (first !== undefined && isBlockBuilderType(ctx.checker.getTypeOfSymbolAtLocation(first, location))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Is `sf` an `@elaraai/*` package file — either on disk (`inEastPackage`) or
+ * resolved from an `@elaraai/*` import in the checked file (for virtual test
+ * programs without a `package.json`)? */
+function isEastPackageSourceFile(sf: ts.SourceFile, ctx: RuleContext): boolean {
+  if (inEastPackage(sf.fileName)) return true;
+  const t = ctx.ts;
+  for (const stmt of ctx.sourceFile.statements) {
+    if (!t.isImportDeclaration(stmt) || !t.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (!stmt.moduleSpecifier.text.startsWith("@elaraai/")) continue;
+    const modSym = ctx.checker.getSymbolAtLocation(stmt.moduleSpecifier);
+    if ((modSym?.declarations ?? []).some((d) => d.getSourceFile() === sf)) return true;
+  }
+  return false;
+}
+
+/** Is the receiver of `f` an East library's block-bound IR builder/handle? */
+function isEastBlockBuilderHandle(f: ts.PropertyAccessExpression, ctx: RuleContext): boolean {
+  const receiverType = ctx.checker.getTypeAtLocation(f.expression);
+  const sym = receiverType.aliasSymbol ?? receiverType.symbol;
+  if (sym === undefined) return false;
+  if (!(sym.declarations ?? []).some((d) => isEastPackageSourceFile(d.getSourceFile(), ctx))) return false;
+  return declaresBlockBuilderHandle(receiverType, f, ctx);
 }
 
 /** Is the call handed the block builder at a parameter its callee DECLARES as

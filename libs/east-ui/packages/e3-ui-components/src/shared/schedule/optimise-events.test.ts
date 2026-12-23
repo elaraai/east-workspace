@@ -53,7 +53,7 @@ function landing(held: { job: SortedMap<string, JobValue>; stop: SortedMap<strin
             return row === undefined ? undefined : some(row);
         },
         eventOf: (_kind, _id, row) => asEvent(row as JobValue),
-        window: week, period,
+        window: week, period, drawnKey: (_kind, id) => id,
     };
 }
 

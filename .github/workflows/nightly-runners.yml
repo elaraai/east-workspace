@@ -1,0 +1,217 @@
+name: Runners (nightly)
+
+# What a pull request's tests do a little of, done at length: the runner
+# protocol's generated cases on all three runners, a patch unit's memory at ten
+# million rows, Saves of a record of a million rows, and the fuzzer over what a
+# patch unit reads (#1990).
+#
+# - nightly on main;
+# - by hand (Run workflow), with the number of seeds a part takes;
+# - on a pull request that changes this file, with fewer seeds and less time,
+#   so that a change to it is run before it is merged.
+#
+# A generated case that fails is named for its seed, `patch-fuzz-<seed>`. Write
+# it again with
+#   EAST_RUNNER_FUZZ=0 EAST_RUNNER_FUZZ_SEEDS=<seed> make -C libs/east test-export
+# and keep it: PINNED_FUZZ_SEEDS in libs/east/test/runner_corpus.spec.ts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: How many generated cases each part runs
+        type: number
+        default: 1500
+  schedule:
+    - cron: "43 16 * * *"
+  pull_request:
+    paths:
+      - ".github/workflows/nightly-runners.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  runners:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # `fixed` runs the seeds from 1, the same every night, so it fails for
+        # a change; `fresh` runs seeds no night has run, so it finds what no
+        # change made. `memory` is no generated case: the patch units of ten
+        # million rows and of a million operations, each runner's held.
+        part: [fixed, fresh-1, fresh-2, memory]
+    env:
+      SEEDS: ${{ inputs.seeds || (github.event_name == 'pull_request' && 200) || 1500 }}
+      UV_PYTHON: "3.12"
+      CMAKE_GENERATOR: Ninja
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential ninja-build libcurl4-openssl-dev
+      - run: pnpm install
+
+      - name: Build east-node's runner
+        run: pnpm --filter "@elaraai/east-node-cli..." run build
+      - name: Build east-c
+        working-directory: libs/east-c
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+      - name: Build east-py
+        working-directory: libs/east-py
+        run: |
+          uv venv
+          uv pip install scikit-build-core cython numpy setuptools ninja
+          uv sync --all-packages --no-build-isolation \
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
+
+      - name: Choose the seeds
+        if: matrix.part != 'memory'
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "$PART" = fixed ]; then
+            echo "EAST_RUNNER_FUZZ=$SEEDS" >> "$GITHUB_ENV"
+            echo "seeds 1 to $SEEDS"
+          else
+            # Each night's own range, and each part's within it
+            first=$(( (GITHUB_RUN_NUMBER * 10 + ${PART#fresh-}) * 100000 ))
+            last=$(( first + SEEDS - 1 ))
+            echo "EAST_RUNNER_FUZZ=0" >> "$GITHUB_ENV"
+            echo "EAST_RUNNER_FUZZ_SEEDS=$(seq -s, "$first" "$last")" >> "$GITHUB_ENV"
+            echo "seeds $first to $last"
+          fi
+
+      # Into EAST_TEST_IR_DIR, which the root paths.mk puts under tmp/. Each
+      # case is held to `applyFor` and the Writer as it is written.
+      - name: Write the corpus
+        if: matrix.part != 'memory'
+        run: make -C libs/east test-export
+
+      # Each runner runs whatever the others did, so a failure says whether
+      # one runner differs or all do.
+      - name: The corpus on east-c
+        if: matrix.part != 'memory' && !cancelled()
+        working-directory: libs/east-c/build/packages/east-c-cli
+        run: ./test_cli_exec "$PWD/east-c" "$GITHUB_WORKSPACE/tmp/east-test-ir/runner_corpus"
+      - name: The corpus on east-py
+        if: matrix.part != 'memory' && !cancelled()
+        working-directory: libs/east-py/packages/east-py-cli
+        env:
+          EAST_TEST_IR_DIR: ${{ github.workspace }}/tmp/east-test-ir
+          EAST_CONFORMANCE_REQUIRED: "1"
+        run: uv run pytest tests/test_exec_corpus.py -q --no-cov
+      - name: The corpus on east-node
+        if: matrix.part != 'memory' && !cancelled()
+        working-directory: libs/east-node/packages/east-node-cli
+        env:
+          EAST_RUNNER_CORPUS: ${{ github.workspace }}/tmp/east-test-ir/runner_corpus
+        run: node --enable-source-maps --test-reporter=spec --test dist/exec.spec.js
+
+      - name: A patch unit's memory on east-c
+        if: matrix.part == 'memory' && !cancelled()
+        working-directory: libs/east-c
+        env:
+          EAST_SCALE_TESTS: "1"
+        run: ctest --test-dir build --output-on-failure --verbose -R '^unit_patch_memory$'
+      - name: A patch unit's memory on east-py
+        if: matrix.part == 'memory' && !cancelled()
+        working-directory: libs/east-py/packages/east-py-cli
+        env:
+          EAST_SCALE_TESTS: "1"
+        run: uv run pytest tests/test_exec_memory.py -q --no-cov
+      - name: A patch unit's memory on east-node
+        if: matrix.part == 'memory' && !cancelled()
+        working-directory: libs/east-node/packages/east-node-cli
+        env:
+          EAST_SCALE_TESTS: "1"
+        run: node --enable-source-maps --test-reporter=spec --test dist/exec-memory.spec.js
+
+  # A record's Saves, each on east-c, on east-node and in e3's own process: one
+  # row of a million read and written in as many segments as one of ten
+  # thousand, and every state held to a rebuild. The log has each Save's time
+  # and its launch's memory, by size and by way.
+  records:
+    name: records
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      E3_RECORD_SCALE_ROWS: ${{ github.event_name == 'pull_request' && '10000,100000' || '10000,1000000' }}
+      E3_RECORD_SCALE_SAVE: "10000"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+      - run: pnpm install
+      - name: Build e3 and east-node's runner
+        run: pnpm --filter "e3-integration-tests..." --filter "@elaraai/east-node-cli..." run build
+      - name: Build east-c
+        run: make -C libs/east-c install-cli
+      - name: Saves at scale
+        run: pnpm --filter e3-integration-tests run test:specs dist/record-scale.spec.js
+
+  # Half an hour from where the last night stopped: the inputs that reached
+  # something new are kept between runs, and the short run every pull request
+  # gets (test-east-c.yml) starts from them too.
+  fuzz:
+    name: fuzz (libFuzzer/ASan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && 120 || 1800 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install build deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential clang libcurl4-openssl-dev
+      - name: The inputs found so far
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: libs/east-c/build-fuzz/corpus
+          key: fuzz-patch-corpus-${{ github.run_id }}
+          restore-keys: fuzz-patch-corpus-
+      - name: Fuzz
+        run: make -C libs/east-c fuzz FUZZ_SECONDS="$FUZZ_SECONDS"
+      # `build-fuzz/packages/east-c/fuzz_patch_replay <file>` replays one.
+      - name: Keep an input that failed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-patch-failures
+          path: |
+            libs/east-c/build-fuzz/crash-*
+            libs/east-c/build-fuzz/leak-*
+            libs/east-c/build-fuzz/oom-*
+            libs/east-c/build-fuzz/timeout-*
+          if-no-files-found: ignore

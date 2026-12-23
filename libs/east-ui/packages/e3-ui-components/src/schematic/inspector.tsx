@@ -148,9 +148,10 @@ import {
 import { PinnedBar, PlaceholderShape, type PlaceholderKind } from "@elaraai/east-ui-components/internal";
 import { breachTone } from "../shared/bounds.js";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
+import { lockLeftText, lockRefusedText, lockText, type LockWords } from "../shared/lock.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { KeySetButton, useKeyDraft } from "../shared/schedule/key-draft.js";
-import { keyFieldSpecs, kindKeys } from "../shared/schedule/kind-keys.js";
+import { keyFieldSpecs, kindKeysOf } from "../shared/schedule/kind-keys.js";
 import { askHiding, hiddenLine, hiddenOf, type RowHidden, type RowHiding, type SourceHiding } from "../shared/schedule/hidden.js";
 import type { HiddenPicks } from "../shared/schedule/hidden-pick.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
@@ -159,7 +160,7 @@ import { entryRefusals, refusedFields, type RefusedFields } from "../shared/sche
 import { kindPlural } from "../shared/schedule/words.js";
 import { sameDay } from "../shared/schedule/window.js";
 import { authorOf } from "../shared/records/author.js";
-import { entityId, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type SchematicDrawn, type SchematicRef } from "./canvas/drawn.js";
+import { entityId, refOfId, type DrawnItem, type DrawnLink, type DrawnNet, type DrawnZone, type SchematicDrawn, type SchematicKeyWords, type SchematicRef } from "./canvas/drawn.js";
 import type { SchematicCounts, SchematicDrawingCount, SchematicSavedRecord, SchematicUncounted } from "./counts.js";
 import type { SchematicValue } from "./data.js";
 import {
@@ -231,6 +232,8 @@ export interface SchematicInspectorProps {
      * collapsed rail and the lists name it — a link by its ends, a net by its label or its ends, never a key it minted.
      */
     readonly names: ReadonlyMap<string, string>;
+    /** An entity's key in words (`canvas/drawn.ts`' `keyWordsOf`): what one the drawing doesn't draw is named by. */
+    readonly keyOf: SchematicKeyWords;
     /** The drawing as its lists show it, what the rail's narrowing leaves out left out (#1392): what a Chooser offers, and what an item is joined to. */
     readonly listed: SchematicDrawn;
     /** The editing: each record's session and drafts, and how an edit is recorded. */
@@ -281,6 +284,8 @@ export interface SchematicInspectorProps {
     readonly reveal: (id: string | undefined, leg?: NetLeg) => void;
     /** Says why an edit was refused, in the footer; `undefined` clears it. */
     readonly refuse: (words: string | undefined) => void;
+    /** Says at an item's card, by its id, why its lock refused an edit made on it, in the Schematic's words (east-workspace#2079). */
+    readonly refuseAt: (id: string, words: string) => void;
     /** Says why an edit records nothing, its new row's key refused (#1549), in the footer, and hands back the words. */
     readonly keyRefused: (refusal: SchematicKeyRefusal) => string;
     /** Selects an entity alone, by its id, once the drawing draws it, the camera where it is: an item under the key typed for it (#1549). */
@@ -307,6 +312,8 @@ export interface SchematicInspectorProps {
     readonly place: (id: string) => void;
     /** Whether an entity row is locked against writes, resolving bytes across windows, held rows, backlog, and selection. */
     readonly locked?: ((ref: SchematicRef, bytes?: Uint8Array) => string | undefined) | undefined;
+    /** Why a row of a kind's record, or its details', is locked for its source, read only too (`../shared/lock.ts`); `undefined` for one no load wrote. */
+    readonly sourceLocked: (record: string, key: string) => string | undefined;
 }
 
 /** Each view's props: the inspector's, and the recipe's styles. */
@@ -321,7 +328,7 @@ function whatOf(props: SchematicInspectorProps): string | undefined {
         case "drawing": return undefined;
         case "several": return words.m.inspectorSeveral({ n: inspected.entities.length, count: words.number(inspected.entities.length) });
         case "entity":
-        case "leg": return nameOfEntity(names, inspected.id);
+        case "leg": return nameOfEntity(names, inspected.id, props.keyOf);
         case "unplaced": return inspected.label;
     }
 }
@@ -512,10 +519,11 @@ function refusalWords(refusal: EditRefusal, words: SchematicWords): string {
 /**
  * The edits a view records: each one step, a recorded one clearing the
  * footer's refusal — refused, why, where the Schematic says (`false` where
- * nothing does) — and Delete, as the canvas's Del, refused in its words.
+ * nothing does) — and Delete, as the canvas's Del, refused in its words, at
+ * the locked item's card too with nothing else to delete.
  */
 function useCommit(props: SchematicInspectorProps) {
-    const { editing, refuse, value, drawn, words, locked } = props;
+    const { editing, refuse, refuseAt, value, drawn, words, locked } = props;
     const commit = useCallback((edits: readonly SchematicEdit[], origin: Origin, label: string): boolean | string => {
         if (edits.length === 0) return false;
         const recorded = editing.record(edits, origin, label);
@@ -523,13 +531,27 @@ function useCommit(props: SchematicInspectorProps) {
         return recorded;
     }, [editing, refuse]);
     const remove = useCallback((selection: DeleteSelection, label: string): boolean => {
-        const result = deleteEdits(editKinds(value), drawn, selection, (ref) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key)) !== undefined);
+        const lockOf = (ref: SchematicRef) => (locked !== undefined ? locked(ref) : editing.schedule.locked(ref.kind, ref.key));
+        const result = deleteEdits(editKinds(value), drawn, selection, lockOf);
         if ("refusal" in result) {
             refuse(refusalWords(result.refusal, words));
             return false;
         }
-        return commit(result.edits, "remove", label) === true;
-    }, [value, drawn, editing, locked, words, refuse, commit]);
+        if (result.edits.length === 0) {
+            refuse(lockRefusedText(result.left, words.m, words.number));
+            for (const id of selection.items) {
+                const ref = refOfId(id);
+                const reason = ref === undefined ? undefined : lockOf(ref);
+                if (reason === undefined) continue;
+                refuseAt(id, lockText(reason, words.m));
+                break;
+            }
+            return false;
+        }
+        if (commit(result.edits, "remove", label) !== true) return false;
+        if (result.left.length > 0) refuse(lockLeftText(result.left, words.m, words.number));
+        return true;
+    }, [value, drawn, editing, locked, words, refuse, refuseAt, commit]);
     return { commit, remove };
 }
 
@@ -629,11 +651,10 @@ function detailsView(view: ViewProps): ReactNode {
 }
 
 /** A locked row banner in Details: surfaces composite external source or author lock reason. */
-function LockedBanner({ styles, reason }: { styles: Styles; reason: string }) {
+function LockedBanner({ styles, m, reason }: { styles: Styles; m: LockWords; reason: string }) {
     return (
         <Box css={styles.section} data-inspector-locked="">
-            <BannerView status="neutral" title={stringEqual(reason, "Locked") || stringEqual(reason, "") ? "Locked" : reason}
-                description="It can't be moved, changed or deleted." />
+            <BannerView status="neutral" title={lockText(reason, m)} description={m.lockStops()} />
         </Box>
     );
 }
@@ -658,7 +679,8 @@ function useSide(props: ViewProps, ref: SchematicRef, name: string, side: Record
         : state.bytes === undefined
             ? editing.schedule.externalLock(record, ref.key)
             : editing.schedule.locked(record, ref.key, state.bytes);
-    const shownLockedReason = state.reading ? editing.schedule.externalLock(record, ref.key) : lockedReason;
+    // Read only, no session holds the row: its source says it still.
+    const shownLockedReason = (state.reading ? undefined : lockedReason) ?? props.sourceLocked(record, ref.key);
     const writes = side !== undefined && side.editable && !value.readOnly && lockedReason === undefined;
     const available = writes && editing.available(record);
     const { commit } = useCommit(props);
@@ -728,7 +750,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
     const { commit, remove } = useCommit(props);
     // A new item whose key the viewer types (#1549): its key field, while it is new — washed, and taking the keyboard,
     // while it waits under a placeholder.
-    const keys = kindKeys(kind.keyType);
+    const keys = kindKeysOf(kind);
     const waiting = !keys.isKey(item.ref.key);
     const keyed = self.state.chip === "new" && self.writes && editing.keysTyped(kind.key);
     const keySpecs = useMemo(() => (keyed
@@ -742,7 +764,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
         const from = item.ref.key;
         if (stringEqual(to, from)) return undefined;
         if (editing.stands(kind.key, to)) {
-            const said = m.inspectorKeyRefused({ name: kind.name.toLocaleLowerCase(words.locale), key: to });
+            const said = m.inspectorKeyRefused({ name: kind.name.toLocaleLowerCase(words.locale), key: keys.drawnOfText(to) });
             say(said);
             return said;
         }
@@ -755,7 +777,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
         if (recorded === true) select(entityId({ kind: kind.key, key: to }));
         else if (recorded === false) bumpKey();
         return recorded === true || recorded === false ? undefined : recorded;
-    }, [item.ref, item.label, kind, editing, commit, say, select, m, words.locale, bumpKey]);
+    }, [item.ref, item.label, kind, keys, editing, commit, say, select, m, words.locale, bumpKey]);
     const keyDraft = useKeyDraft(keys, item.ref.key, takeKey);
     // Its centre as its record holds it — what the position is tinted against; nothing for a new row.
     const stored = rowsOf(rows, item.ref).row;
@@ -818,7 +840,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon }} title={item.label}
                 when={m.inspectorAt({ zone: zoneAt(item.x, item.y), x: coordinate(item.x, words), y: coordinate(item.y, words), unit })}
                 status={status} pending={self.state.chip} writes={self.writes} home />
-            {self.lockedReason !== undefined && <LockedBanner styles={styles} reason={self.lockedReason} />}
+            {self.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={self.lockedReason} />}
             <Edits styles={styles} available={self.available} actions={actions}>
                 {/* A placeholder's key holds no value: its field is Not set, with Set, until it is typed. */}
                 <Form styles={styles} head={undefined} section="key" specs={keySpecs} value={{ key: keyDraft.value }} baseline={NEW_ROW}
@@ -837,7 +859,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
             {props.narrow && <ConnectTo {...props} item={item} />}
             {details !== undefined && (
                 <>
-                    {theirs.lockedReason !== undefined && <LockedBanner styles={styles} reason={theirs.lockedReason} />}
+                    {theirs.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={theirs.lockedReason} />}
                     <Edits styles={styles} available={theirs.available} actions={undefined}>
                         <SideBody styles={styles} head={m.inspectorSection({ section: "details", name: kind.name })} section="details" side={details}
                             own={theirs.own} state={theirs.state} onField={theirs.onField} writes={theirs.writes}
@@ -853,7 +875,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
                         {joins.links.map((link) => (
                             <Box as="li" key={link.key}>
                                 <chakra.button type="button" css={styles.link} data-inspector-join={link.key} onClick={() => reveal(link.key)}>
-                                    <Box as="span" css={styles.linkText}>{nameOfEntity(entityNames, link.key)}</Box>
+                                    <Box as="span" css={styles.linkText}>{nameOfEntity(entityNames, link.key, props.keyOf)}</Box>
                                     <Box as="span" css={styles.linkMeta}>{m.inspectorJoin({ kind: names.get(link.ref.kind) ?? link.ref.kind, end: undefined })}</Box>
                                 </chakra.button>
                             </Box>
@@ -861,7 +883,7 @@ function ItemView(props: ViewProps & { readonly item: DrawnItem; readonly kind: 
                         {joins.nets.map(({ net, end }) => (
                             <Box as="li" key={net.key}>
                                 <chakra.button type="button" css={styles.link} data-inspector-join={net.key} onClick={() => reveal(net.key)}>
-                                    <Box as="span" css={styles.linkText}>{nameOfEntity(entityNames, net.key)}</Box>
+                                    <Box as="span" css={styles.linkText}>{nameOfEntity(entityNames, net.key, props.keyOf)}</Box>
                                     <Box as="span" css={styles.linkMeta}>{m.inspectorJoin({ kind: names.get(net.ref.kind) ?? net.ref.kind, end })}</Box>
                                 </chakra.button>
                             </Box>
@@ -895,8 +917,8 @@ function ConnectTo(props: ViewProps & { readonly item: DrawnItem }) {
     const options = useMemo(() => ({
         kind: choices.map((choice) => ({ key: choice.key, label: choice.name })),
         // The items its end may hold, but the item itself: a link joins two.
-        to: kind === undefined ? [] : itemChoices(listed, kind.ends.to, names, []).filter((choice) => !stringEqual(choice.key, item.key)),
-    }), [choices, kind, listed, names, item.key]);
+        to: kind === undefined ? [] : itemChoices(listed, kind.ends.to, names, [], kinds.keyOf).filter((choice) => !stringEqual(choice.key, item.key)),
+    }), [choices, kind, listed, names, item.key, kinds]);
     const specs = useMemo(() => Fields.specs(ConnectFormType, {
         kind: Fields.reference({ of: "kind", label: m.inspectorField({ field: "kind" }) }),
         to: Fields.reference({ of: "to", label: m.inspectorField({ field: "to" }) }),
@@ -921,7 +943,7 @@ function ConnectTo(props: ViewProps & { readonly item: DrawnItem }) {
             say(said);
             return said;
         }
-        const step = connectStep(kinds, { session: undefined, shift: false, linkKind: kind.key, from, to, drawn: NO_SESSION, labelOf: (ref) => ref.key },
+        const step = connectStep(kinds, { session: undefined, shift: false, linkKind: kind.key, from, to, drawn: NO_SESSION, labelOf: kinds.keyOf },
             (made) => editing.newKey(made), connectValues);
         if (step !== undefined && "refused" in step) return keyRefused(step.refused);
         const recorded = step === undefined ? false : commit(step.edits, "insert", m.step({ step: "connect", name: kind.name.toLocaleLowerCase(words.locale), n: 1 }));
@@ -946,14 +968,14 @@ function ConnectTo(props: ViewProps & { readonly item: DrawnItem }) {
 function UnplacedView(props: ViewProps & { readonly item: SchematicUnplaced; readonly kind: SchematicValue["items"][number] }) {
     const { item, kind, styles, words, value, editing, place } = props;
     const m = words.m;
-    const lockedReason = props.locked !== undefined ? props.locked(item.ref) : editing.schedule.locked(kind.key, item.ref.key);
+    const lockedReason = (props.locked !== undefined ? props.locked(item.ref) : editing.schedule.locked(kind.key, item.ref.key)) ?? props.sourceLocked(kind.key, item.ref.key);
     const writes = kind.editable && !value.readOnly && lockedReason === undefined;
     const actions = !writes ? undefined : <Action action="place" words={words} onClick={() => place(item.id)} />;
     return (
         <Box css={styles.root} data-schematic-inspector="unplaced">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: item.icon ?? (kind.icon === "" ? "cube" : kind.icon) }} title={item.label}
                 when={m.inspectorUnplaced()} home />
-            {lockedReason !== undefined && <LockedBanner styles={styles} reason={lockedReason} />}
+            {lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={lockedReason} />}
             <Edits styles={styles} available={writes && editing.available(kind.key)} actions={actions}>{null}</Edits>
         </Box>
     );
@@ -973,7 +995,7 @@ function ZoneView(props: ViewProps & { readonly zone: DrawnZone; readonly kind: 
         <Box css={styles.root} data-schematic-inspector="zone">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "vector-square" : kind.icon }} title={zone.label}
                 when={m.inspectorSize({ width: coordinate(zone.width, words), height: coordinate(zone.height, words), unit })} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={undefined}>
                 <SideBody styles={styles} head={m.inspectorSection({ section: "fields", name: kind.name })} section="row" side={form} own={own.own}
                     state={own.state} onField={own.onField} writes={own.writes} storageKey={`${storageKey}.inspector.${kind.key}`} empty={m.inspectorNoRow()}
@@ -986,12 +1008,15 @@ function ZoneView(props: ViewProps & { readonly zone: DrawnZone; readonly kind: 
 // ── A link ──────────────────────────────────────────────────────────────────
 
 /** The items of some slots, as a Chooser offers them: each by its id, its label — with its kind's name, among several kinds. */
-function itemChoices(drawn: SchematicDrawn, slots: readonly string[], names: ReadonlyMap<string, string>, also: readonly string[]): FieldOption[] {
+function itemChoices(drawn: SchematicDrawn, slots: readonly string[], names: ReadonlyMap<string, string>, also: readonly string[], keyOf: SchematicKeyWords): FieldOption[] {
     const out: FieldOption[] = drawn.items.filter((item) => slots.some((slot) => stringEqual(slot, item.ref.kind))).map((item) => ({
         key: item.key, label: slots.length > 1 ? `${item.label} · ${names.get(item.ref.kind) ?? item.ref.kind}` : item.label,
     }));
     // What the row names now, drawn or not: a Chooser always holds its own value.
-    for (const id of also) if (!out.some((option) => stringEqual(option.key, id))) out.push({ key: id, label: refOfId(id)?.key ?? id });
+    for (const id of also) {
+        const ref = refOfId(id);
+        if (!out.some((option) => stringEqual(option.key, id))) out.push({ key: id, label: ref === undefined ? id : keyOf(ref) });
+    }
     return out;
 }
 
@@ -1000,17 +1025,17 @@ function itemChoices(drawn: SchematicDrawn, slots: readonly string[], names: Rea
  * or own Details, and Delete.
  */
 function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: SchematicValue["links"][number] }) {
-    const { link, kind, styles, words, value, names: entityNames, listed, rows, storageKey, veto, refuse: say } = props;
+    const { link, kind, styles, words, value, names: entityNames, keyOf, listed, rows, storageKey, veto, refuse: say } = props;
     const m = words.m;
-    const name = nameOfEntity(entityNames, link.key);
+    const name = nameOfEntity(entityNames, link.key, keyOf);
     const own = useSide(props, link.ref, name, kind, false);
     const { commit, remove } = useCommit(props);
     const [refused, refuse] = useRefused();
     const names = useMemo(() => new Map(value.items.map((k) => [k.key, k.name] as const)), [value.items]);
     const options = useMemo(() => ({
-        from: itemChoices(listed, kind.ends.from, names, [link.from]),
-        to: itemChoices(listed, kind.ends.to, names, [link.to]),
-    }), [listed, kind.ends, names, link.from, link.to]);
+        from: itemChoices(listed, kind.ends.from, names, [link.from], keyOf),
+        to: itemChoices(listed, kind.ends.to, names, [link.to], keyOf),
+    }), [listed, kind.ends, names, link.from, link.to, keyOf]);
     const specs = useMemo(() => Fields.specs(EndsFormType, {
         from: Fields.reference({ of: "from", label: m.inspectorField({ field: "from" }) }),
         to: Fields.reference({ of: "to", label: m.inspectorField({ field: "to" }) }),
@@ -1031,7 +1056,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
         // An item waiting for its key to be typed is no end (#1549); the new pair is held to the host's veto in the link's
         // own direction, as a Retarget's drag is (#1394), and a key its ends build another link holds refuses it (#1549):
         // refused, the Chooser shows the end it has, saying why under it as the footer does.
-        const waiting = edits.length === 0 ? undefined : placeholderRefusal(kinds, { ref: target, label: target.key });
+        const waiting = edits.length === 0 ? undefined : placeholderRefusal(kinds, { ref: target, label: keyOf(target) });
         const said = waiting !== undefined ? refusalWords(waiting, words)
             : edits.length === 0 ? undefined : end === "from" ? veto(link.ref.kind, next as string, link.to) : veto(link.ref.kind, link.from, next as string);
         if (said !== undefined) {
@@ -1041,7 +1066,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
         const recorded = commit(edits, "move", m.inspectorStep({ edit: "edit", name }));
         if (recorded === false) refuse();
         return recorded === true || recorded === false ? undefined : recorded;
-    }, [link, kinds, words, commit, m, name, refuse, veto, say]);
+    }, [link, kinds, keyOf, words, commit, m, name, refuse, veto, say]);
     const actions = !own.writes ? undefined : (
         <Action action="delete" words={words} onClick={() => {
             remove({ items: new Set(), link: { key: link.key, leg: null } }, m.inspectorStep({ edit: "delete", name }));
@@ -1051,7 +1076,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
         <Box css={styles.root} data-schematic-inspector="link">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "link" : kind.icon }}
                 title={name} when={captionText(getSomeorUndefined(link.label), getSomeorUndefined(link.metric))} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={actions}>
                 <Form styles={styles} head={m.inspectorSection({ section: "ends", name: kind.name })} section="ends" specs={specs}
                     value={{ from: link.from, to: link.to }} baseline={baseline} options={options}
@@ -1070,7 +1095,7 @@ function LinkView(props: ViewProps & { readonly link: DrawnLink; readonly kind: 
 function NetView(props: ViewProps & { readonly net: DrawnNet; readonly kind: SchematicValue["nets"][number] }) {
     const { net, kind, styles, words, value, names: entityNames, listed, rows, storageKey, veto, refuse: say } = props;
     const m = words.m;
-    const name = nameOfEntity(entityNames, net.key);
+    const name = nameOfEntity(entityNames, net.key, props.keyOf);
     const own = useSide(props, net.ref, name, kind, false);
     const { commit, remove } = useCommit(props);
     const [refused, refuse] = useRefused();
@@ -1104,7 +1129,7 @@ function NetView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
         // An item waiting for its key to be typed is no member (#1549); each pair the sides newly join is held to the host's
         // veto, as an Extend's is (#1394), and a key its sides build another net holds refuses them (#1549): refused, the
         // tags show the sides as they stand, saying why under them as the footer does.
-        const waiting = written.reduce<EditRefusal | undefined>((found, ref) => found ?? placeholderRefusal(kinds, { ref, label: ref.key }), undefined);
+        const waiting = written.reduce<EditRefusal | undefined>((found, ref) => found ?? placeholderRefusal(kinds, { ref, label: kinds.keyOf(ref) }), undefined);
         const said = waiting !== undefined ? refusalWords(waiting, words)
             : vetoOfPairs(veto, net.ref.kind, joinedPairs({ sources: refs(net.sources), destinations: refs(net.destinations) }, sides));
         if (said !== undefined) {
@@ -1125,7 +1150,7 @@ function NetView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
         <Box css={styles.root} data-schematic-inspector="net">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "diagram-project" : kind.icon }} title={name}
                 when={m.inspectorSides({ sources: count(net.sources.length), destinations: count(net.destinations.length) })} pending={own.state.chip} writes={own.writes} home />
-            {own.lockedReason !== undefined && <LockedBanner styles={styles} reason={own.lockedReason} />}
+            {own.lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={own.lockedReason} />}
             <Edits styles={styles} available={own.available} actions={actions}>
                 <Form styles={styles} head={m.inspectorSection({ section: "sides", name: kind.name })} section="sides" specs={specs}
                     value={{ sources: keysOf(net.sources), destinations: keysOf(net.destinations) }} baseline={baseline}
@@ -1142,12 +1167,13 @@ function NetView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
 function LegView(props: ViewProps & { readonly net: DrawnNet; readonly kind: SchematicValue["nets"][number]; readonly leg: NetLeg }) {
     const { net, kind, leg, styles, words, value, names: entityNames, reveal } = props;
     const m = words.m;
-    const name = nameOfEntity(entityNames, net.key);
-    const member = nameOfEntity(entityNames, leg.item);
+    const name = nameOfEntity(entityNames, net.key, props.keyOf);
+    const member = nameOfEntity(entityNames, leg.item, props.keyOf);
     const { remove } = useCommit(props);
     const netRow = rowsOf(props.rows, net.ref).row;
     const netBytes = netRow.state === "held" ? netRow.row : undefined;
-    const lockedReason = props.locked !== undefined ? props.locked(net.ref, netBytes) : props.editing.schedule.locked(kind.key, net.ref.key, netBytes);
+    const lockedReason = (props.locked !== undefined ? props.locked(net.ref, netBytes) : props.editing.schedule.locked(kind.key, net.ref.key, netBytes))
+        ?? props.sourceLocked(kind.key, net.ref.key);
     const writes = kind.editable && !value.readOnly && lockedReason === undefined;
     const available = writes && props.editing.available(kind.key);
     const actions = !writes ? undefined : (
@@ -1159,7 +1185,7 @@ function LegView(props: ViewProps & { readonly net: DrawnNet; readonly kind: Sch
         <Box css={styles.root} data-schematic-inspector="leg">
             <ScheduleInspectorHead styles={styles} kind={{ name: kind.name, icon: kind.icon === "" ? "diagram-project" : kind.icon }} title={name}
                 when={m.inspectorLeg({ end: leg.end })} home />
-            {lockedReason !== undefined && <LockedBanner styles={styles} reason={lockedReason} />}
+            {lockedReason !== undefined && <LockedBanner styles={styles} m={words.m} reason={lockedReason} />}
             <Box css={styles.section} data-inspector-member="">
                 <Box css={styles.sectionHead}>{m.inspectorSection({ section: "member", name: kind.name })}</Box>
                 <chakra.button type="button" css={styles.link} data-inspector-join={leg.item} onClick={() => reveal(leg.item)}>
@@ -1202,8 +1228,7 @@ function SeveralView(props: ViewProps & { readonly entities: readonly (Schematic
             {lockedCount > 0 && (
                 <Box css={styles.section} data-inspector-locked="">
                     <BannerView status="neutral"
-                        title={lockedCount === n ? (n === 1 ? "Locked" : "All selected are locked") : `${words.number(lockedCount)} locked`}
-                        description={lockedCount === n ? "Selected items can't be changed or deleted." : "Locked items stay unchanged when you delete."} />
+                        title={m.lockLeft({ n: lockedCount, count: words.number(lockedCount) })} />
                 </Box>
             )}
             <Box css={styles.section}>

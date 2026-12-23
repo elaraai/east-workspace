@@ -534,12 +534,13 @@ test("an item's colour token draws its card's dot and its marks alike; one that 
 });
 
 /**
- * What the canvas may set inline: geometry — positions and sizes — and the camera's, the grid's cells', a layer's and the
- * widest card's custom properties: the grid's rules are the recipe's, drawn from its cells and the camera (#1398).
+ * What the canvas may set inline: geometry — positions and sizes — and the camera's, the grid's cells', a layer's, and the
+ * widest card's and the widest source's tag's (east-workspace#2079) custom properties: the grid's rules are the recipe's,
+ * drawn from its cells and the camera (#1398).
  */
 const GEOMETRY = new Set([
     "left", "top", "width", "height", "transform",
-    "--cam-ppu", "--cam-tx", "--cam-ty", "--schematic-grid-major", "--schematic-grid-minor", "--schematic-layer-opacity", "--schematic-card-max",
+    "--cam-ppu", "--cam-tx", "--cam-ty", "--schematic-grid-major", "--schematic-grid-minor", "--schematic-layer-opacity", "--schematic-card-max", "--schematic-tag-max",
 ]);
 
 /** The floor's racks, drawn at a card's own width, beside the network frames at their items' widths. */

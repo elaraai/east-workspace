@@ -76,6 +76,8 @@ import { NowLine } from "../../shared/time/now-line.js";
 import { usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
 import { usePlanSelector } from "../controller/react.js";
 import type { PlanSnapshot } from "../controller/index.js";
+import { usePlanEdit } from "../edit/store.js";
+import { PlanSourceTag } from "../rows/element-source.js";
 import { GridSeparators } from "../rows/RowShell.js";
 import { HeatCells } from "../rows/HeatRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
@@ -92,6 +94,7 @@ import { usePlanWords } from "../words.js";
 import type { RowKey } from "../plan-state.js";
 import type { PlanUiView } from "../root/view.js";
 import type { PlanDraftMark } from "../use-plan-editing.js";
+import type { RowOrigin } from "../../shared/lock.js";
 import { newTwoFingerPan, twoFingerPan } from "./pan.js";
 import { NarrowRowCard } from "./cards.js";
 import { NarrowRuler } from "./chrome.js";
@@ -128,7 +131,7 @@ type TabCount = number | "pending" | "notCounted";
  *  list is unscoped, bare when it is one group's rows. */
 interface RowSection {
     key: string;
-    header?: { scope: RowKey; label: string; meta: ReactNode | undefined; value: string | undefined; tone: string | undefined };
+    header?: { scope: RowKey; label: string; meta: ReactNode | undefined; value: string | undefined; tone: string | undefined; origin: RowOrigin | undefined };
     rows: PlanRowValue[];
 }
 
@@ -267,6 +270,8 @@ export function PlanNarrow({
     // The selection is read HERE, not passed down: a tap re-renders the list,
     // and each card's memo lets through only the two whose selection moved.
     const selected = usePlanSelector(selectSelected);
+    // Where a group's entry came from, where a load wrote it: its card and its header name the source (east-workspace#2079).
+    const rowOrigin = usePlanEdit()?.rowOrigin;
     // Paged demand (#812): row cards and the load-more card enrol here.
     const watch = useListDemand(paging);
 
@@ -336,6 +341,7 @@ export function PlanNarrow({
                         : (members !== undefined && members > 0 ? membersMeta(members, countPartial(root)) : undefined),
                     value: root.gutter.value.type === "some" ? root.gutter.value.value : undefined,
                     tone: root.status.type === "some" ? root.status.value.type : undefined,
+                    origin: rowOrigin?.(root),
                 },
                 rows: dataRowsUnder(index, root.key),
             });
@@ -343,13 +349,13 @@ export function PlanNarrow({
         if (other.length > 0) {
             out.push({
                 key: "other",
-                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(ungrouped.length, false), value: undefined, tone: undefined },
+                header: { scope: OTHER_SCOPE, label: words.m.otherRows(), meta: membersMeta(ungrouped.length, false), value: undefined, tone: undefined, origin: undefined },
                 rows: other,
             });
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps -- `membersMeta` reads only `words`, which is a dependency
-    }, [scope, index, ungrouped, hasGroups, derived, partial, words]);
+    }, [scope, index, ungrouped, hasGroups, derived, partial, words, rowOrigin]);
 
     // Keep the last revealed row by key. Prefetch may prepend an earlier
     // window: a fixed count would then remove the card the reader jumped to,
@@ -519,6 +525,7 @@ export function PlanNarrow({
                             <div className={slot(styles.narrowCardHead)}>
                                 <div className={slot(styles.narrowCardTitle)} data-group="">{row.gutter.label}</div>
                                 {meta !== undefined && <span className={slot(styles.gutterMeta)}>{meta}</span>}
+                                <PlanSourceTag origin={rowOrigin?.(row)} styles={styles} />
                                 <div className={slot(styles.narrowCardEnd)}>
                                     {statusTone !== undefined && <span className={slot(styles.statusDot)} data-tone={statusTone}
                                         role="img" aria-label={statusText(statusTone, words)} />}
@@ -580,6 +587,7 @@ export function PlanNarrow({
                         onClick={() => openGroup(h.scope)}>
                         <div className={slot(styles.narrowSectionTitle)}>{h.label}</div>
                         {h.meta !== undefined && <span className={slot(styles.gutterMeta)}>{h.meta}</span>}
+                        <PlanSourceTag origin={h.origin} styles={styles} />
                         <div className={slot(styles.narrowCardEnd)}>
                             {h.tone !== undefined && <span className={slot(styles.statusDot)} data-tone={h.tone}
                                 role="img" aria-label={statusText(h.tone, words)} />}
@@ -619,6 +627,7 @@ export function PlanNarrow({
                             </button>
                         )}
                         <div className={slot(styles.narrowScopeTitle)}>{scopeGroup !== undefined ? scopeGroup.gutter.label : words.m.otherRows()}</div>
+                        <PlanSourceTag origin={scopeGroup === undefined ? undefined : rowOrigin?.(scopeGroup)} styles={styles} />
                         <div className={slot(styles.narrowScopeMeta)}>
                             {[members !== undefined && members > 0 ? membersText(members) : undefined, scopeValue].filter(Boolean).join(" · ")}
                         </div>
@@ -669,7 +678,7 @@ export function PlanNarrow({
         <Tabs.Root asChild value={activeTab} onValueChange={(d) => setTab(d.value as NarrowTab)}
             variant="line" size="md">
             <Box css={styles.narrowRoot} data-plan-narrow data-plan-fill={fill ? "" : undefined}>
-                <Tabs.List data-slot="narrowTabs" flexShrink={0}>
+                <Tabs.List css={styles.narrowTabs} data-slot="narrowTabs">
                     {tabs.map((t) => (
                         <Tabs.Trigger key={t.key} value={t.key} data-plan-tab={t.key}>
                             {t.label}

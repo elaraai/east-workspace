@@ -71,9 +71,11 @@ import {
 } from "@elaraai/east-ui-components";
 import { Chooser, PinnedBar, PlaceholderShape, formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { FOCUS_HOME_PROPS, useFocusHome, viewSubject } from "../shared/focus-home.js";
+import { lockText } from "../shared/lock.js";
 import type { PeriodRead } from "../shared/loading.js";
 import { useFieldAsk } from "../shared/schedule/field-ask.js";
 import { ScheduleInspectorHead } from "../shared/schedule/inspector-head.js";
+import { editedKeysOf } from "../shared/schedule/kind-keys.js";
 import { NO_REFUSED_FIELDS, refusalsOfEntry, refusalsText, refusedFields, type RefusedFields } from "../shared/schedule/refusals.js";
 import { drawnStatus, type DrawnStatus } from "../shared/status.js";
 import { Seg } from "../shared/schedule/segments.js";
@@ -224,6 +226,12 @@ function refusalsOf(args: InspectorArgs, id: string): BinRefusals {
     };
 }
 
+/** A bin's notice of why it takes no edit: its lock's reason and what it stops — a loaded bin's read only too (east-workspace#2079). */
+function lockBannerOf({ commands, m }: InspectorArgs, id: string): InspectorBanner[] {
+    const says = commands.binSays(id);
+    return says === undefined ? [] : [{ status: "neutral", title: lockText(says, m), text: m.lockStops() }];
+}
+
 /**
  * The end pane (see the module docs).
  *
@@ -239,7 +247,8 @@ export function useAllocationInspector(args: InspectorArgs): BuilderFrameDock | 
     const words = useMemo((): InspectorWords => ({
         nouns: value.labels, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""),
         lane: key => value.lanes.find(l => l.key === key)?.label ?? key, load: (fill, row) => board.load(fill, row, unit),
-    }), [value.labels, value.lanes, board, unit]);
+        key: id => editedKeysOf(value.bin.kind).drawnOfText(id),
+    }), [value.labels, value.lanes, value.bin.kind, board, unit]);
     // The Timeline's resource axis's end: what `none planned to` names (A58, A85).
     const horizon = value.settings.horizon;
     const horizonEnd = useMemo(() => resourceAxis(args.day, Number(board.ms(horizon.before)), Number(board.ms(horizon.after))).to, [args.day, board, horizon]);
@@ -310,11 +319,11 @@ function resourcesAt(args: InspectorArgs, keys: readonly string[]): ResourceAt[]
 /** A head's status, as the shared head draws it. */
 const statusOf = (status: InspectorStatus): DrawnStatus => drawnStatus(status.word, status.tone, status.ring);
 
-/** The banners, each the shared banner in its section (A56, A62). */
+/** The banners, each the shared banner in its section (A56, A62): a warning's or an error's with its mark, a lock's neutral notice as every builder says it. */
 function Banners({ styles, banners }: { styles: Styles; banners: readonly InspectorBanner[] }) {
     return <>{banners.map((banner, i) => <Box key={i} css={styles.banner} data-allocation-banner={banner.title}>
-        <BannerView status={banner.status} icon={{ prefix: "fas", name: banner.status === "error" ? "circle-exclamation" : "triangle-exclamation" }}
-            title={banner.title} description={banner.text} />
+        <BannerView status={banner.status} title={banner.title} description={banner.text}
+            {...(banner.status === "neutral" ? {} : { icon: { prefix: "fas", name: banner.status === "error" ? "circle-exclamation" : "triangle-exclamation" } as const })} />
     </Box>)}</>;
 }
 
@@ -382,7 +391,7 @@ function BinDetails({ id, bin, ...part }: Part & { id: string; bin: Bin }) {
     const code = binCode(context, bin, nouns);
     const arrival = bin.arrival.type === "some" ? context.arrivals.get(bin.arrival.value) : undefined;
     const refused = refusalsOf(args, id);
-    const lockBanner: InspectorBanner[] = binLock === undefined ? [] : [{ status: "neutral", title: binLock, text: "It can't be moved, changed or deleted." }];
+    const lockBanner = lockBannerOf(args, id);
     const banners = [...lockBanner, ...refused.banners, ...bannersOf({ issues, bin: { id, code }, resources: at, day, words })];
     // Its connector's question (A23, F1): asked as the bin was selected; its answer ranks the other gaps (A59).
     const asked = placeAsk(plan, { kind: "port", bin: id });
@@ -526,9 +535,10 @@ function BinSection({ id, bin, committed, refused, breaches, ...part }: Part & {
         if (path[0] !== "quantity" || setQuantity(id, next as number)) return undefined;
         return compareFloat(next as number, min) < 0 ? fieldBreachText({ side: "min", bound: min }, fieldWords) : undefined;
     }, [setQuantity, id, min, fieldWords]);
-    const shownValue = useMemo(() => ({ key: id, lane: bin.lane, at: bin.at, quantity: bin.quantity }), [id, bin.lane, bin.at, bin.quantity]);
+    const shownKey = words.key(id);
+    const shownValue = useMemo(() => ({ key: shownKey, lane: bin.lane, at: bin.at, quantity: bin.quantity }), [shownKey, bin.lane, bin.at, bin.quantity]);
     // What the drafts began from: the bin as the day holds it, or nothing for a new one, every field of which is a draft.
-    const baseline = useMemo(() => committed === undefined ? {} : { key: id, lane: committed.lane, at: committed.at, quantity: committed.quantity }, [committed, id]);
+    const baseline = useMemo(() => committed === undefined ? {} : { key: shownKey, lane: committed.lane, at: committed.at, quantity: committed.quantity }, [committed, shownKey]);
     // Off while main is retained (CL8): the board takes no edit until it lands.
     return <chakra.fieldset css={[styles.edits, styles.fields]} disabled={args.retained} data-allocation-bin-section="">
         <Box css={styles.sectionHead}>{nouns.bin.one}</Box>
@@ -863,14 +873,15 @@ function ReservationDetails({ id, bin, ...part }: Part & { id: string; bin: Bin 
     // Its key, printed, as a bin's is among its facts: what Search Records finds it by (#1398) — a new one's a draft, as its every field is.
     const keyLabel = args.m.binKey();
     const keySpecs = useMemo(() => Fields.specs(RESERVATION_FIELDS, { key: Fields.readonly({ label: keyLabel }) }), [keyLabel]);
-    const keyValue = useMemo(() => ({ key: id }), [id]);
-    const keyBaseline = useMemo(() => committed === undefined ? {} : { key: id }, [committed, id]);
+    const shownKey = words.key(id);
+    const keyValue = useMemo(() => ({ key: shownKey }), [shownKey]);
+    const keyBaseline = useMemo(() => committed === undefined ? {} : { key: shownKey }, [committed, shownKey]);
     return <>
         <ScheduleInspectorHead styles={styles} kind={{ name: committed === undefined ? `New ${one(nouns.reservation)}` : `${nouns.reserved} slot`, icon: "bookmark" }}
             title={`${words.lane(bin.lane)} · ${timeText(bin.at)}`} when={name === undefined ? `${nouns.reserved} · no ${one(nouns.arrival)} yet` : `${nouns.reserved} on ${name} · no ${one(nouns.arrival)} yet`}
             status={statusOf(status)} pending={status.pending} home />
         {/* Its lock and refusals holding Save (#1525), over what it holds. */}
-        <Banners styles={styles} banners={[...(binLock === undefined ? [] : [{ status: "neutral" as const, title: binLock, text: "It can't be moved, changed or deleted." }]), ...refused.banners]} />
+        <Banners styles={styles} banners={[...lockBannerOf(args, id), ...refused.banners]} />
         {/* Off while main is retained (CL8), as a bin's fields are. */}
         <chakra.fieldset css={[styles.edits, styles.fields]} disabled={args.retained} data-allocation-reservation="">
             <Box css={styles.sectionHead}>{nouns.reservation.one}</Box>

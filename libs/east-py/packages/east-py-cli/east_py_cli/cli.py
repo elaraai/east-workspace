@@ -143,9 +143,10 @@ def create_parser() -> argparse.ArgumentParser:
     # exec command: the runner protocol
     exec_parser = subparsers.add_parser(
         "exec",
-        help="Execute a unit, the runner protocol: run a program, or merge the parts of an "
-        "output, as the unit file says, write the output by its kind and record the result; "
-        "exit 0 when it is ok and 1 when it failed. A run unit's inputs are read as its "
+        help="Execute a unit, the runner protocol: run a program, merge the parts of an "
+        "output, take a delivery in or patch collections, as the unit file says, write the "
+        "output by its kind and record the result; exit 0 when it is ok and 1 when it failed "
+        "or a patch's ops do not apply to its base. A run unit's inputs are read as its "
         "`decode` says",
     )
     exec_parser.add_argument(
@@ -193,8 +194,10 @@ def create_parser() -> argparse.ArgumentParser:
         help="Skip a rule by name (can be repeated)")
     lint_parser.add_argument(
         "--exclude", action="append", default=[], metavar="DIR",
-        help="A directory name to skip when walking (can be repeated; .venv, node_modules, "
-        "build, tests, … are always skipped)")
+        help="A directory not to walk: a name, for every directory called that, or the path "
+        "of one (can be repeated; .venv, node_modules, build, … are always skipped). A "
+        "directory named tests or test is walked, and held to the rules over python's own "
+        "handling of East values alone; name it here to skip it")
     lint_parser.add_argument(
         "--list-rules", action="store_true", help="List the rules and exit")
 
@@ -316,11 +319,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_exec(args: argparse.Namespace) -> int:
     """``east-py exec <unit>``: the runner protocol. The unit's work is done,
     its output written and its result recorded where it says; the exit status
-    is 0 for an ok outcome and 1 for a failure, whose message and locations
-    also go to stderr. A unit that cannot be read, or a result that cannot be
-    written, leaves no result: exit 2. The profile (``--profile``,
-    ``EAST_PROFILE``) follows the outcome, and the verbose account of where
-    the time went comes last, in east-c's order."""
+    is 0 for an ok outcome and 1 for a failure or a patch's conflict, whose
+    message and locations also go to stderr, a conflict's naming its job. A
+    unit that cannot be read, or a result that cannot be written, leaves no
+    result: exit 2. The profile (``--profile``, ``EAST_PROFILE``) follows the
+    outcome, and the verbose account of where the time went comes last, in
+    east-c's order."""
     from east.runtime._compiler_eastc import profile_finish
 
     _start_lifeline(args)
@@ -331,7 +335,10 @@ def cmd_exec(args: argparse.Namespace) -> int:
         profile_finish()
         return 2
     if not result["ok"]:
-        lines = [f"Error: {result['message']}"]
+        if result["conflict"] is not None:
+            lines = [f"Conflict: job {result['conflict']}: {result['message']}"]
+        else:
+            lines = [f"Error: {result['message']}"]
         lines.extend(f"  at {filename}:{line}:{column}" for filename, line, column in result["locations"])
         print("\n".join(lines), file=sys.stderr)
     profile_finish()
@@ -565,6 +572,10 @@ def cmd_lint(args: argparse.Namespace) -> int:
     a JSON record with ``--format json``. The exit code is 1 when there is
     any finding (a warning included — the gate is the same as ruff's), 0
     when the tree is clean, 2 for a usage error.
+
+    A test tree — what a walk finds under a directory named ``tests`` or
+    ``test`` — is held to the host value rules alone (``HOST_VALUE_RULES``);
+    a path given is diagnosed as given, by every rule.
     """
     import json
 

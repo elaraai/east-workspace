@@ -27,6 +27,8 @@ import { useSheetWords } from "../words.js";
 import type { SheetRegisterIndex } from "../model.js";
 import { verbOf, type ActionCase } from "./model.js";
 import { FIRST_CONTROL, emptyRequired, getAt, setAt } from "./form-check.js";
+import { useFirstControlFocus } from "./form-focus.js";
+import { takeOnEnter } from "./form-keys.js";
 
 /**
  * The overlay open on an action — a cell's, or one a host opened for the rows it acts on by their ids
@@ -283,18 +285,7 @@ export const ActionForm = memo(function ActionForm({ state, registers, consequen
     };
     useOutsideDismiss(insideOverlay, onClose);
     // On open, the focus in the first field, its value selected (K5) — once the control that opened it has let it go.
-    useEffect(() => {
-        let second = 0;
-        const first = requestAnimationFrame(() => {
-            second = requestAnimationFrame(() => {
-                // A date's first segment is its control (F1 of the hand retest).
-                const field = bodyRef.current?.querySelector<HTMLElement>(FIRST_CONTROL);
-                field?.focus({ preventScroll: true });
-                if (field instanceof HTMLInputElement) field.select();
-            });
-        });
-        return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-    }, []);
+    useFirstControlFocus(bodyRef, true);
     const anchor = state.anchor;
     // Anchor on the real control's centre so the virtual reference stays onscreen; F3's −24 px left offset is applied
     // via `positioning.offset` before Floating UI `shift()`, which clamps the popover inside the frame/viewport near
@@ -324,17 +315,8 @@ export const ActionForm = memo(function ActionForm({ state, registers, consequen
                 </>
             )}>
             <chakra.div ref={bodyRef} css={styles.formBody} data-sheet-action-form="" data-case={c.name} onInput={onInput}
-                // ⏎ in a field takes the action (K5, F9) — heard before the field, which may keep its own Enter (a date's
-                // segments do: F1 of the hand retest). A text area keeps its line breaks; an open list, its pick.
-                onKeyDownCapture={(event: KeyboardEvent<HTMLDivElement>) => {
-                    if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
-                    const at = event.target as HTMLElement;
-                    if (at.tagName === "TEXTAREA" || at.closest("[aria-expanded=true]") !== null) return;
-                    if (at.tagName === "BUTTON" && at.getAttribute("role") !== "radio") return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    queueMicrotask(take);
-                }}>
+                // ⏎ in a field takes the action (K5, F9), as every form of the Sheet takes its Enter (`form-keys.ts`).
+                onKeyDownCapture={(event: KeyboardEvent<HTMLDivElement>) => { takeOnEnter(event, take); }}>
                 <FieldForm specs={specs} value={value} options={options} onChange={onChange} live refusesBreaches />
                 {missingSpec !== undefined && <chakra.span css={styles.formError} data-slot="actionFormError" role="alert">{m.issueRequired()} — {missingSpec.label}</chakra.span>}
             </chakra.div>

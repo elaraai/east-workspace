@@ -24,7 +24,10 @@
  * On a row whose series declares a move's fields (#825) a mark moves to
  * another instant, or another row of its item type, by its glyph; an event
  * kind's mark moves its event (#1196), and wears the brand tint's ring while
- * its drafts change it. A locked mark (#1541, U9) takes no move.
+ * its drafts change it. A locked mark (#1541, U9) takes no move, and a drag of
+ * it is refused at its glyph. A mark a load wrote names its source after its
+ * label, in the room that has, or alone there where it has no label
+ * (`element-source.tsx`, east-workspace#2079).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a mark mounting works no style out.
@@ -42,6 +45,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
+import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 import { lockedTipFor, markName } from "../a11y.js";
 import { statusAttributes } from "../../shared/status.js";
 import type { PlanRowId } from "../model.js";
@@ -89,7 +93,8 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
     const movable = useMemo<PlanMovable | undefined>(() => (move !== undefined && !isLocked
         ? { rowKey, key: mark.key, label: label ?? mark.key, kind: "mark", span: { start: mark.at, end: mark.at }, items: move.items, resize: false }
         : undefined), [move, rowKey, mark, label, isLocked]);
-    const { handle, carried } = usePlanMovable(movable);
+    const locked = lockedTipFor(mark.locked, words);
+    const { handle, refused, carried } = usePlanMovable(movable, false, move !== undefined ? locked : undefined);
     const ref = variant("mark", { row: rowId, mark: mark.key }) as PlanElementRefValue;
     // An event's mark selects its event (#1197); any other mark, its row.
     const select = usePlanElementSelect(rowKey, mark.key, ref);
@@ -113,9 +118,10 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
         ...statusAttributes(getSomeorUndefined(mark.status)),
         // A mark that moves takes the recipe's grab cursor, by its handle's `data-draggable`; any other, its hand.
         ...handle,
+        ...refused,
         "data-dragging": carried ? "" : undefined,
         "data-locked": isLocked ? "" : undefined,
-        "data-plan-note": lockedTipFor(mark.locked, words),
+        "data-plan-note": locked,
         "data-selected": select.selected ? "" : undefined,
         "data-overlap": overlap ? "" : undefined,
         "data-draft": drafted ? "" : undefined,
@@ -147,9 +153,28 @@ function MarkGlyph({ mark, x, rowKey, rowId, styles, ctx, move }: {
     return <div className={slot(styles.milestoneDot)} data-ctx={ctxAttr} {...common} />;
 }
 
+/** What stands beside a mark's glyph: its label, then its source's tag, in the room to the next mark; nothing, for one with neither. */
+function MarkLabel({ mark, x, until, styles, ctx }: {
+    mark: MarkValue; x: number;
+    /** Where its room ends: the next mark's place, short of its glyph, or the window's end. */
+    until: number;
+    styles: Styles; ctx: boolean | undefined;
+}) {
+    const slot = useSlotClass();
+    const label = mark.label.type === "some" ? mark.label.value : undefined;
+    const origin = usePlanElementOrigin(mark.key, ctx);
+    if (label === undefined && origin === undefined) return null;
+    return (
+        <div className={slot(styles.markLabel)} data-ctx={ctx === true ? "" : undefined} data-mark={mark.key} aria-hidden="true"
+            style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)`, width: `calc(${(until - x) * 100}% - ${MARK_LABEL_AT + (until < 1 ? MARK_LABEL_AT : 0)}px)` }}>
+            {label !== undefined && <span className={slot(styles.markLabelText)}>{label}</span>}
+            <PlanSourceTag origin={origin} styles={styles} />
+        </div>
+    );
+}
+
 /** The event-row plot content — kind-glyph marks + labels. */
 export function EventsRow({ rowKey, rowId, kind, styles, ctx, move }: EventsRowProps) {
-    const ctxAttr = ctx === true ? "" : undefined;
     const scale = usePlanScale();
     const slot = useSlotClass();
     // Render-bounds cull (#619): overscan marks sit clipped at rest and slide in on a brush pan.
@@ -162,22 +187,14 @@ export function EventsRow({ rowKey, rowId, kind, styles, ctx, move }: EventsRowP
     return (
         <>
             {placed.map(({ mark, x }, i) => {
-                const label = mark.label.type === "some" ? mark.label.value : undefined;
                 // Its label's room (see the module docs): to the next mark short of its glyph, or to the window's end; none
                 // for a mark outside the window.
                 const next = nextAt[i];
-                const until = next !== undefined && next < 1 ? next : 1;
-                const room = label !== undefined && x >= 0 && x < 1 ? `calc(${(until - x) * 100}% - ${MARK_LABEL_AT + (until < 1 ? MARK_LABEL_AT : 0)}px)` : undefined;
                 return (
                     // The mark and its label, as one: the group draws no box of its own.
                     <span key={mark.key} className={slot(styles.markGroup)}>
                         <MarkGlyph mark={mark} x={x} rowKey={rowKey} rowId={rowId} styles={styles} ctx={ctx} move={move} />
-                        {room !== undefined && (
-                            <div className={slot(styles.markLabel)} data-ctx={ctxAttr} data-mark={mark.key} aria-hidden="true"
-                                style={{ left: `calc(${x * 100}% + ${MARK_LABEL_AT}px)`, width: room }}>
-                                <span className={slot(styles.markLabelText)}>{label}</span>
-                            </div>
-                        )}
+                        {x >= 0 && x < 1 && <MarkLabel mark={mark} x={x} until={next !== undefined && next < 1 ? next : 1} styles={styles} ctx={ctx} />}
                     </span>
                 );
             })}

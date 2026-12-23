@@ -274,8 +274,11 @@ def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) 
     after the outcome, as east-c's does.
 
     Returns the result: ``ok``, a failure's ``message`` and ``locations``
-    (``(filename, line, column)``, innermost first), ``peak_bytes`` and
-    ``timings``. A failure is the result's, never a raise.
+    (``(filename, line, column)``, innermost first), ``conflict`` (the place
+    of the job, in a patch unit's jobs, whose ops do not apply to its base —
+    an outcome of its own, with the message and locations — or None),
+    ``peak_bytes`` and ``timings``. A failure or a conflict is the result's,
+    never a raise.
 
     Raises:
         ValueError: If the file does not hold a unit.
@@ -312,28 +315,33 @@ def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) 
     result: dict[str, Any]
     profile_start(profile)
     try:
-        platform_fns: list[PlatformFunction] = []
-        for package in unit["platforms"]:
-            platform_fns.extend(load_platform(package))
-        if unit["intake"]:
-            _intake_work(unit, lap)
-        elif unit["merge"]:
-            _merge_work(unit, platform_fns, lap)
+        if unit["patch"]:
+            # A patch loads no platform: east-c refuses a unit that names one.
+            result = _patch_work(unit, timings)
         else:
-            _run_work(unit, platform_fns, lap, verbose)
-        result = {"ok": True, "message": None, "locations": []}
+            platform_fns: list[PlatformFunction] = []
+            for package in unit["platforms"]:
+                platform_fns.extend(load_platform(package))
+            if unit["intake"]:
+                _intake_work(unit, lap)
+            elif unit["merge"]:
+                _merge_work(unit, platform_fns, lap)
+            else:
+                _run_work(unit, platform_fns, lap, verbose)
+            result = {"ok": True, "message": None, "locations": [], "conflict": None}
     except EastError as e:
         result = {
             "ok": False,
             "message": e.message,
             "locations": [(frame["filename"], frame["line"], frame["column"]) for frame in e.location],
+            "conflict": None,
         }
     except Exception as e:  # noqa: BLE001 - every failure is the result's
-        result = {"ok": False, "message": str(e), "locations": []}
+        result = {"ok": False, "message": str(e), "locations": [], "conflict": None}
     result["peak_bytes"] = _peak_bytes()
     result["timings"] = timings
     _write_unit_result(unit["result"], result["ok"], result["message"], result["locations"],
-                       result["peak_bytes"], timings)
+                       result["peak_bytes"], timings, conflict=result["conflict"])
     return result
 
 
@@ -471,6 +479,27 @@ def _intake_work(unit: dict[str, Any], lap: Callable[[str], None]) -> None:
     lap("load")
     _unit_intake(unit["inputs"][0], unit["type"], unit["segments"], unit["output"]["path"])
     lap("execute")
+
+
+def _patch_work(unit: dict[str, Any], timings: dict[str, float]) -> dict[str, Any]:
+    """A patch unit: each job's ops applied to the Set or Dict its base
+    manifest names, and the patched collection's manifest written beside the
+    segments the base does not hold — east-c's patch, the code the east-c CLI
+    runs, a job's fold compiled there. Answers the unit's outcome, a conflict
+    one of its own, and adds the time each phase took to ``timings``."""
+    from east.serialization._beast2_eastc import _unit_patch
+
+    outcome = _unit_patch(unit["jobs"], unit["platforms"])
+    for phase, took in outcome["timings"].items():
+        timings[phase] += took
+    if outcome["status"] == "ok":
+        return {"ok": True, "message": None, "locations": [], "conflict": None}
+    return {
+        "ok": False,
+        "message": outcome["message"],
+        "locations": outcome["locations"],
+        "conflict": outcome["job"] if outcome["status"] == "conflict" else None,
+    }
 
 
 def run_program(

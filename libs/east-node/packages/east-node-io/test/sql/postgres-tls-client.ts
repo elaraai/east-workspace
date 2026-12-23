@@ -36,7 +36,7 @@ const config: ValueTypeOf<typeof SQL.Postgres.Types.Config> = {
 
 try {
     await connectAndClose.toIR().compile(SQL.Postgres.Implementation)(config);
-} catch (err: any) {
-    console.error(err.message);
+} catch (err) {
+    console.error(err instanceof Error ? err.message : err);
     process.exit(1);
 }

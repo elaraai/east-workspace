@@ -1,0 +1,37 @@
+<!-- @dsCard height=288 -->
+<link rel="stylesheet" href="../../styles.css">
+<style>
+  html, body { margin: 0; background: var(--paper-2); }
+  .cover { position: relative; width: 960px; height: 288px; overflow: hidden; background: var(--paper-2); }
+  .cover svg { position: absolute; inset: 0; }
+  .b-d { fill: var(--brand-d); } .b-dd { fill: var(--brand-dd); } .b { fill: var(--brand); } .ink { fill: var(--ink); }
+  .blk { rx: var(--r-lg); ry: var(--r-lg); }
+  .dot { fill: var(--paper); }
+  .text { position: absolute; left: var(--sp-8); bottom: var(--sp-8); max-width: 440px; display: grid; gap: var(--sp-2); }
+  .name { margin: 0; font-family: var(--font-brand); font-size: 120px; font-weight: var(--fw-bold); line-height: .92; letter-spacing: -0.02em; color: var(--ink); }
+  .tag { margin: 0; font-family: var(--font-body); font-size: var(--fs-body-lg); line-height: var(--lh-normal); color: var(--ink-3); }
+</style>
+<div class="cover">
+  <svg viewBox="0 0 960 288" width="960" height="288" aria-hidden="true">
+    <!-- blocks: brand-d 272×200 (the slab) · brand-dd 192×112 · ink 192×160 · brand 128×80 — sides on sp steps, gaps sp-2, corners r-lg (the Frame)
+         arrangement: one tall slab with satellites, bleeding off the top and right edges, all right of x = 480
+         pattern: "precise, technical, mono, a 4px grid" — East's data voice and 4px scale → a dot grid cut out of the slab in paper
+         scales: dot pitch sp-6 (24), dot 4×4 (sp-1), slab inset sp-5 (20); radii r-lg on blocks -->
+    <rect class="blk b-d" x="496" y="-12" width="272" height="212"/>
+    <rect class="blk b-dd" x="776" y="-12" width="196" height="124"/>
+    <rect class="blk ink" x="776" y="120" width="196" height="180"/>
+    <rect class="blk b" x="640" y="208" width="128" height="92"/>
+    <g class="dot">
+      <rect x="516" y="16" width="4" height="4"/><rect x="540" y="16" width="4" height="4"/><rect x="564" y="16" width="4" height="4"/><rect x="588" y="16" width="4" height="4"/><rect x="612" y="16" width="4" height="4"/><rect x="636" y="16" width="4" height="4"/><rect x="660" y="16" width="4" height="4"/><rect x="684" y="16" width="4" height="4"/><rect x="708" y="16" width="4" height="4"/><rect x="732" y="16" width="4" height="4"/>
+      <rect x="516" y="40" width="4" height="4"/><rect x="540" y="40" width="4" height="4"/><rect x="564" y="40" width="4" height="4"/><rect x="588" y="40" width="4" height="4"/><rect x="612" y="40" width="4" height="4"/><rect x="636" y="40" width="4" height="4"/><rect x="660" y="40" width="4" height="4"/><rect x="684" y="40" width="4" height="4"/><rect x="708" y="40" width="4" height="4"/><rect x="732" y="40" width="4" height="4"/>
+      <rect x="516" y="64" width="4" height="4"/><rect x="540" y="64" width="4" height="4"/><rect x="564" y="64" width="4" height="4"/><rect x="588" y="64" width="4" height="4"/><rect x="612" y="64" width="4" height="4"/><rect x="636" y="64" width="4" height="4"/><rect x="660" y="64" width="4" height="4"/><rect x="684" y="64" width="4" height="4"/><rect x="708" y="64" width="4" height="4"/><rect x="732" y="64" width="4" height="4"/>
+      <rect x="516" y="88" width="4" height="4"/><rect x="540" y="88" width="4" height="4"/><rect x="564" y="88" width="4" height="4"/><rect x="588" y="88" width="4" height="4"/><rect x="612" y="88" width="4" height="4"/><rect x="636" y="88" width="4" height="4"/>
+      <rect x="516" y="112" width="4" height="4"/><rect x="540" y="112" width="4" height="4"/><rect x="564" y="112" width="4" height="4"/><rect x="588" y="112" width="4" height="4"/>
+      <rect x="516" y="136" width="4" height="4"/><rect x="540" y="136" width="4" height="4"/>
+    </g>
+  </svg>
+  <div class="text">
+    <p class="name">East</p>
+    <p class="tag">Elara's decision-intelligence surface.</p>
+  </div>
+</div>

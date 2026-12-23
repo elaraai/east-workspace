@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ArrayType, IntegerType, encodeCollectionManifest } from '@elaraai/east';
-import { LocalStorage, datasetWrite, openDatasetObject, repoInit } from '@elaraai/e3-core';
-import { callClosure, closureHashes, recordClosure } from './closure.js';
+import { ArrayType, East, IntegerType, encodeCollectionManifest, none, some } from '@elaraai/east';
+import e3 from '@elaraai/e3';
+import { decodeTaskObject } from '@elaraai/e3-types';
+import { LocalStorage, datasetWrite, openDatasetObject, packageImport, packageRead, repoInit } from '@elaraai/e3-core';
+import { callClosure, closureHashes, mutationClosure, recordClosure, taskClosure } from './closure.js';
 
 const homes: string[] = [];
 afterEach(async () => { for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true }); });
@@ -30,4 +32,59 @@ it('includes every descendant of a nested collection manifest and records large 
   const large = Array.from({ length: 513 }, (_, n) => n.toString(16).padStart(64, '0'));
   const closure = await recordClosure(storage, repo, large); assert('object' in closure);
   assert.deepEqual(await closureHashes(closure, (hash) => storage.objects.read(repo, hash)), [closure.object, ...large]);
+});
+
+it('admits of a mutation\'s launch its program\'s objects and, whole, the collections its delta may change, and no other source\'s', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'e3-closure-')); homes.push(repo);
+  assert(repoInit(repo).success);
+  const storage = new LocalStorage();
+  const NumbersType = ArrayType(IntegerType);
+  const zip = join(repo, 'program.zip');
+  const numbers = e3.input('numbers', NumbersType);
+  await e3.export(e3.package('program', '1.0.0', e3.task('size', [numbers], East.function([NumbersType], IntegerType, (_$, value) => value.size()))), zip);
+  await packageImport(storage, repo, zip);
+  const taskHash = (await packageRead(storage, repo, 'program', '1.0.0')).tasks.get('size')!;
+  const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
+
+  /** A collection of its own, of several segments, and every object it is. */
+  let made = 0n;
+  const collection = async (): Promise<{ hash: string; objects: string[]; segments: string[] }> => {
+    const from = made++ * 1_000_000n;
+    const hash = await datasetWrite(storage, repo, Array.from({ length: 20_000 }, (_, i) => from + BigInt(i)), NumbersType);
+    const { manifest } = await openDatasetObject(storage, repo, hash); assert(manifest);
+    const segments = manifest.entries.map((entry) => entry.hash);
+    assert(segments.length > 1, 'it has several segments');
+    return { hash, objects: [hash, manifest.header, ...segments], segments };
+  };
+  const input = await collection();
+  const program = await taskClosure(storage, repo, taskHash, task, [input.hash]);
+  const admits = async (targets: Parameters<typeof mutationClosure>[3]['targets'], of: ReadonlyArray<Awaited<ReturnType<typeof collection>>>): Promise<void> => {
+    const parts = new Set<string>();
+    assert.deepEqual(await mutationClosure(storage, repo, task, { taskHash, inputHashes: [input.hash], targets }, parts),
+      [...new Set([...program, ...of.flatMap(({ objects }) => objects)])].sort());
+    assert.deepEqual([...parts].sort(), [input, ...of].flatMap(({ segments }) => segments).sort(), 'its parts are every segment it may read');
+  };
+
+  const primary = await collection();
+  const index = await collection();
+  await admits({ kind: 'plain', targets: new Map([['primary', primary.hash], ['by_press', index.hash]]) }, [primary, index]);
+
+  // The external source's collections are no write's to change: none is admitted
+  const external = await collection();
+  const externalIndex = await collection();
+  const merged = await collection();
+  await admits({
+    kind: 'composite',
+    state: {
+      sources: new Map([['erp', external.hash], ['own', primary.hash]]),
+      indexes: new Map([
+        ['by_press', { index: 'a'.repeat(64), sources: new Map([['erp', externalIndex.hash], ['own', index.hash]]), merged: none }],
+        ['press_load', { index: 'b'.repeat(64), sources: new Map([['erp', externalIndex.hash], ['own', index.hash]]), merged: some(merged.hash) }],
+      ]),
+    },
+    allowed: new Set(['own']),
+  }, [primary, index, merged]);
+
+  // A launch of one collection reads it alone
+  await admits({ kind: 'collection', target: 'by_press', base: index.hash, summary: false }, [index]);
 });

@@ -392,6 +392,9 @@ export interface RecordLoadDispatch {
   /**
    * Kick the FIFO drain for `(repo, workspace, record, source)` and wait up to
    * `waitMs` for `id` to reach a terminal state.
+   *
+   * @throws What the queue cannot be read for, once a few tries in a row have
+   *   failed so: the load is queued still
    */
   execute(
     repo: string,
@@ -402,7 +405,8 @@ export interface RecordLoadDispatch {
     options: { waitMs: number; signal?: AbortSignal },
   ): Promise<RecordLoadJob | null>;
 
-  /** Wait up to `waitMs` for `id` to reach a terminal state. */
+  /** Wait up to `waitMs` for `id` to reach a terminal state. Throws as
+   *  {@link execute} does. */
   wait(
     repo: string,
     workspace: string,
@@ -413,8 +417,25 @@ export interface RecordLoadDispatch {
   /** Signal an active worker running `id` in this process to abort promptly. */
   cancel(repo: string, workspace: string, id: string): Promise<void>;
 
-  /** Stop background timers and abort in-flight local workers on shutdown. */
-  close?(): void;
+  /**
+   * Runs what a repository's queues hold that no worker is running: the loads
+   * an earlier process of the host left queued, or was running when it stopped.
+   * A server calls it as it first opens a repository. Returns at once, and
+   * asked again of one repository does nothing more. A host whose queues run
+   * without it, off its own compute's triggers, leaves it out.
+   */
+  resume?(repo: string): void;
+
+  /**
+   * Stops the dispatch: it starts no more loads, which stay queued for the next
+   * to {@link resume}, and answers every wait. Resolves once the loads this
+   * process runs have ended, each as it would have: none is cut short, unless
+   * `abort` stops them.
+   */
+  close?(options?: { abort?: boolean }): Promise<void>;
+
+  /** Runs loads again after a {@link close} has resolved. */
+  open?(): void;
 }
 
 // =============================================================================

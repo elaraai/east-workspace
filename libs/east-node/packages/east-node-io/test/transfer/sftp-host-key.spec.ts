@@ -30,6 +30,27 @@ import { Transfer } from "@elaraai/east-node-io";
 const require = createRequire(import.meta.url);
 const ssh2 = createRequire(require.resolve("ssh2-sftp-client"))("ssh2");
 
+/** A login ssh2's server is asked for, as this file answers one. */
+interface Login {
+    method: string;
+    username: string;
+    password?: string;
+    accept(): void;
+    reject(methods: string[]): void;
+}
+
+/** A connection to ssh2's server, as this file serves one. */
+interface Connection {
+    on(event: "error" | "ready", listener: () => void): void;
+    on(event: "authentication", listener: (login: Login) => void): void;
+    on(event: "session", listener: (accept: () => Session) => void): void;
+}
+
+/** A session a client opens on a connection, and the SFTP it asks for in it. */
+interface Session {
+    on(event: "sftp", listener: (accept: () => void) => void): void;
+}
+
 /** A host key pair, as OpenSSH writes it. */
 interface HostKey {
     /** The private key, which the server signs with. */
@@ -67,18 +88,18 @@ const OTHER = hostKey("ed25519");
 async function startServer(keys: HostKey[]): Promise<{ close: () => void; port: number; connections: () => number; authenticated: () => number[] }> {
     let connections = 0;
     const authenticated = new Set<number>();
-    const server = new ssh2.Server({ hostKeys: keys.map((key) => key.private) }, (client: any) => {
+    const server = new ssh2.Server({ hostKeys: keys.map((key) => key.private) }, (client: Connection) => {
         connections += 1;
         const connection = connections;
         client.on("error", () => { });
-        client.on("authentication", (ctx: any) => {
+        client.on("authentication", (ctx) => {
             authenticated.add(connection);
             if (ctx.method === "password" && ctx.username === "testuser" && ctx.password === "testpass") ctx.accept();
             else ctx.reject(["password"]);
         });
         client.on("ready", () => {
-            client.on("session", (acceptSession: any) => {
-                acceptSession().on("sftp", (acceptSftp: any) => { acceptSftp(); });
+            client.on("session", (acceptSession) => {
+                acceptSession().on("sftp", (acceptSftp) => { acceptSftp(); });
             });
         });
     });
@@ -281,7 +302,7 @@ async function startProxy(port: number, drop: number): Promise<{ close: () => vo
 async function countingWaits(connect: () => Promise<unknown>): Promise<{ waits: number; error: unknown }> {
     const realSetTimeout = globalThis.setTimeout;
     let waits = 0;
-    globalThis.setTimeout = ((callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    globalThis.setTimeout = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
         if (ms === RECONNECT_DELAY_MS) {
             waits += 1;
             return realSetTimeout(callback, 0, ...args);

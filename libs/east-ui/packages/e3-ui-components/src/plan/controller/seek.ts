@@ -14,17 +14,27 @@
  * no one key (east-workspace#1696), once its first match's own key is read
  * too, which the canvas then goes to.
  *
+ * # Matches in several runs
+ *
+ * The source is searched through the one search of a paged source
+ * (`seekKeyRuns`), which finds a run for each source of a composite record the
+ * text starts keys of (east-workspace#2063). The box is answered the matches
+ * as one stretch of rows from the first run's start, as one run's are: its row
+ * `k` past that start is the `k`-th match, which {@link SeekDriver.elementAt}
+ * says the place of.
+ *
  * @packageDocumentation
  */
 
-import { StringType, equalFor } from "@elaraai/east";
+import { StringType, equalFor, none } from "@elaraai/east";
 import type { DatasetKeyMatchRange, DatasetKeyQuery, DatasetKeySearchProps } from "@elaraai/east-ui-components";
-import { toSeekQuery, type SeekQueryValue } from "@elaraai/east-ui/internal";
+import { seekKeyRuns } from "@elaraai/east-ui/internal";
 import { createTrackedRead } from "@elaraai/east-ui-components/internal";
 import type { PlanRootValue, PlanRowValue } from "../model.js";
 import type { PlanPagedSourceValue } from "../use-plan-paging.js";
 import { soughtKeyOf } from "../use-seek.js";
-import { STRING_KEYS, kindKeys, type KindKeys } from "../../shared/schedule/kind-keys.js";
+import { STRING_KEYS, editedKeysOf, kindKeys, type KindKeys } from "../../shared/schedule/kind-keys.js";
+import { foundRange, stretchesAt } from "../../shared/schedule/match-runs.js";
 
 const stringEqual = equalFor(StringType);
 
@@ -41,6 +51,22 @@ const stringEqual = equalFor(StringType);
  */
 export function planRowKeys(keyType: PlanRootValue["rowsKeyType"]): KindKeys {
     return keyType.type === "some" ? kindKeys(keyType.value) : STRING_KEYS;
+}
+
+/** No source of `data`'s is known to be one loads write. */
+const NO_SOURCES: readonly string[] = [];
+
+/**
+ * How a Plan says the key of an entry of its `data` where it has no row to name it by (east-workspace#2079): as its rows
+ * draw it, a composite record's inside its source, which the row's tag names — of one the Plan saves through, whose
+ * editing names the sources loads write. Any other is said by its label, its case with it.
+ *
+ * @param root - The root's key type and its editing
+ * @returns An entry's key in words, from its text
+ */
+export function planRowKeyText({ rowsKeyType, editing }: Pick<PlanRootValue, "rowsKeyType" | "editing">): (key: string) => string {
+    const externalSources = editing.type === "some" ? editing.value.externalSources : NO_SOURCES;
+    return editedKeysOf({ editing: { keyType: rowsKeyType }, externalSources, solutionSource: none }).drawnOfText;
 }
 
 /**
@@ -92,7 +118,15 @@ export interface SeekDriver {
     find(query: DatasetKeyQuery): Promise<DatasetKeyMatchRange>;
     /** Read the bounded head of the match run, whether or not its canvas window is resident. */
     listRange: DatasetKeySearchProps["onListRange"];
-    /** A previously labelled source position's key, for an exact jump. */
+    /**
+     * The source position of a match, by the row the box names it by: that row
+     * itself where the matches are one run, and with no search standing.
+     *
+     * @param row - The box's row: the first match's, and one more for each after it
+     * @returns The position; `undefined` past the last match of several runs
+     */
+    elementAt(row: number): number | undefined;
+    /** A previously labelled match's key, by the box's row, for an exact jump. */
     keyAt(row: number): string | undefined;
     /** Drop the query and its jump target. */
     clear(): void;
@@ -164,9 +198,28 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
     const labels = new Map<number, string | undefined>();
     type Labels = { row: number; label: string; text?: string }[];
     const labelRequests = new Set<{
-        row: number; limit: number; raw?: boolean; resolve: (labels: Labels) => void; reject: (error: unknown) => void;
+        lines: readonly { readonly row: number; readonly element: number }[]; raw?: boolean; resolve: (labels: Labels) => void; reject: (error: unknown) => void;
     }>();
+    // The runs the standing search's matches are in, where they are in several.
+    let runs: readonly { readonly row: number; readonly count: number }[] = [];
     const labelRead = createTrackedRead(() => readLabels());
+
+    function elementAt(row: number): number | undefined {
+        const first = runs[0];
+        if (first === undefined) return row;
+        const [stretch] = stretchesAt(runs, row - first.row, 1);
+        return stretch === undefined ? undefined : stretch.run.row + stretch.offset;
+    }
+
+    /** The matches the box's rows `[row, row + limit)` name, each with its source position. */
+    function linesOf(row: number, limit: number): { row: number; element: number }[] {
+        const lines: { row: number; element: number }[] = [];
+        for (let i = row; i < row + limit; i++) {
+            const element = elementAt(i);
+            if (element !== undefined) lines.push({ row: i, element });
+        }
+        return lines;
+    }
 
     function dropLabels(error: unknown): void {
         labelRead.release();
@@ -181,7 +234,7 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         const out = labelRead.run(() => {
             const needed = new Set<number>();
             for (const request of labelRequests) {
-                for (let i = request.row; i < request.row + request.limit; i++) if (!labels.has(i)) needed.add(i);
+                for (const { element } of request.lines) if (!labels.has(element)) needed.add(element);
             }
             for (const row of needed) {
                 // One source element can emit many canvas rows, or none. Read
@@ -211,15 +264,15 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
             const result: Labels = [];
             let complete = true;
             const keys = request.raw ? undefined : options.keys();
-            for (let i = request.row; i < request.row + request.limit; i++) {
-                if (!labels.has(i)) { complete = false; break; }
-                const key = labels.get(i);
+            for (const { row, element } of request.lines) {
+                if (!labels.has(element)) { complete = false; break; }
+                const key = labels.get(element);
                 if (key !== undefined) {
                     if (keys === undefined || keys.text) {
-                        result.push({ row: i, label: key });
+                        result.push({ row, label: key });
                     } else {
                         const label = keys.labelOfText(key);
-                        result.push({ row: i, label, text: keys.complex ? label : key });
+                        result.push({ row, label, text: keys.complex ? label : key });
                     }
                 }
             }
@@ -230,7 +283,7 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         }
         if (labelRequests.size === 0) labelRead.release();
     }
-    let query: SeekQueryValue | null = null;
+    let query: DatasetKeyQuery | null = null;
     // The sought key is written SYNCHRONOUSLY in `find()`: the control awaits
     // `onFind` and then calls `onListRange`, and the labels must answer for
     // THIS search, not the previous one (#614).
@@ -253,6 +306,7 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         pending = null;
         soughtKey = "";
         query = null;
+        runs = [];
         tracked.release();
         dropLabels(new Error(why));
     }
@@ -261,10 +315,12 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
 
     /** Ask `seek` (tracked); settle the pending promise when the answer lands. */
     function read(): void {
-        if (seekFn === undefined || query === null) return;
-        const fn = seekFn;
+        if (source === undefined || seekFn === undefined || query === null) return;
+        const { keyType } = options.keys();
+        // An answer indexes the snapshot of the data alone, which stands where the windows are read again over it.
+        const from = { seek: seekFn, revision: source.snapshot ?? source.revision };
         const q = query;
-        const out = tracked.run(() => fn(q));
+        const out = tracked.run(() => seekKeyRuns(keyType, q, from));
         const waiting = pending;
         if (waiting === null) return;
         if (!out.ok) {
@@ -279,21 +335,22 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         // `none` = still searching: the channel is tracked, and its landing
         // runs this read again.
         if (answer.type !== "some") return;
-        const range = answer.value;
         pending = null;
-        const answered: DatasetKeyMatchRange = { found: range.found, row: Number(range.row), count: Number(range.count) };
+        const found = answer.value.runs.map((run) => ({ row: Number(run.row), count: Number(run.count) }));
+        runs = found.length > 1 ? found : [];
+        const answered: DatasetKeyMatchRange = { ...foundRange(found), row: Number(answer.value.row) };
         const settle = (key: string) => {
             if (snapshot.sought !== null) publish({ ...snapshot, sought: { key, row: answered.row } });
             waiting.resolve(answered);
         };
-        if (!namesNone || !range.found) {
+        if (!namesNone || !answered.found) {
             settle(snapshot.sought?.key ?? soughtKey);
             return;
         }
         // The first match's own key, read before the search answers: what the canvas goes to — never a sought key no row's
         // text sorts beside, which places nothing.
         labelRequests.add({
-            row: answered.row, limit: 1, raw: true, reject: waiting.reject,
+            lines: linesOf(answered.row, 1), raw: true, reject: waiting.reject,
             resolve: (resolved) => {
                 soughtKey = resolved[0]?.label ?? soughtKey;
                 settle(soughtKey);
@@ -319,7 +376,8 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
                 const named = soughtKeyOf(q, options.keys());
                 namesNone = named === undefined;
                 soughtKey = named ?? "";
-                query = toSeekQuery(q);
+                query = q;
+                runs = [];
                 publish({ sought: { key: soughtKey, row: 0 }, searchError: undefined, again: snapshot.again });
                 read();
             });
@@ -327,11 +385,15 @@ export function createSeekDriver(options: SeekDriverOptions): SeekDriver {
         listRange(row, limit) {
             return new Promise<Labels>((resolve, reject) => {
                 if (source === undefined) { resolve([]); return; }
-                labelRequests.add({ row, limit: Math.min(20, Math.max(0, limit)), resolve, reject });
+                labelRequests.add({ lines: linesOf(row, Math.min(20, Math.max(0, limit))), resolve, reject });
                 readLabels();
             });
         },
-        keyAt: (row) => labels.get(row),
+        elementAt,
+        keyAt(row) {
+            const element = elementAt(row);
+            return element === undefined ? undefined : labels.get(element);
+        },
         clear() {
             drop("search cleared");
             publish({ ...NO_SEEK, again: snapshot.again });

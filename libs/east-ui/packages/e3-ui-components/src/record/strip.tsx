@@ -57,6 +57,7 @@ import { faArrowTurnDown } from "@fortawesome/free-solid-svg-icons";
 import { IntegerType, StringType, equalFor } from "@elaraai/east";
 import { getSomeorUndefined, useCoarsePointer } from "@elaraai/east-ui-components";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import type { SheetHostStripCell, SheetHostStripProps } from "../sheet/index.js";
 import { cellIsBlank, cellText, cellWritable, clearEmpties, markOf, resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
 import { variantCellText } from "../sheet/variant.js";
@@ -96,6 +97,8 @@ export interface RecordStripInput {
     title: string | undefined;
     /** The Record's word for its rows. */
     noun: RecordNoun;
+    /** The rows' keys. */
+    keys: KindKeys;
     /** Whether the Record has an inspector. */
     inspector: boolean;
     /** The Sheet's words. */
@@ -130,7 +133,7 @@ function valueText(
  * @returns The words; `undefined` for any other kind (SP7)
  */
 export function recordStripOf(input: RecordStripInput): RecordStripText | undefined {
-    const { at, columns, registers, writable, title, noun, inspector, words, time } = input;
+    const { at, columns, registers, writable, title, noun, keys, inspector, words, time } = input;
     if (at === undefined) {
         const steps = writable && columns.list.some((meta) => meta.editable && stepsInPlace(meta));
         return { label: title ?? "", text: m.stripRest({ steps, inspector }), keys: "" };
@@ -141,7 +144,7 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
         const held = meta.fold.columns;
         return {
             label: m.foldStripLabel({ group: meta.header, filled: words.number(foldFilled(meta.fold, row)), total: words.number(held.length) }),
-            text: m.foldStripText({ row: nameOf(row, columns), columns: held.map((each) => each.header) }),
+            text: m.foldStripText({ row: nameOf(row, columns, keys), columns: held.map((each) => each.header) }),
             keys: m.foldStripKeys(),
         };
     }
@@ -157,7 +160,7 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
             : kind.type === "toggle" || kind.type === "boolean" ? "click" as const : inspector ? "inspector" as const : undefined;
         return { label: meta.header, text: m.stripRequired({ noun: noun.singular, how }), keys: m.stripRemoveRow() };
     }
-    const name = nameOf(row, columns);
+    const name = nameOf(row, columns, keys);
     // What the record holds while a draft changed the cell.
     const held = changes !== undefined && changes.dirty.has(meta.key) ? changes.held?.get(meta.key) : undefined;
     switch (kind.type) {
@@ -208,7 +211,7 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
                 detail = valueText(other, value, registers, words, row.cells);
                 break;
             }
-            return { label: m.stripTitle({ noun: noun.singular, id: row.id }), text: m.stripTitleText({ title: name, detail, inspector }), keys: "" };
+            return { label: m.stripTitle({ noun: noun.singular, id: keys.drawnOfText(row.id) }), text: m.stripTitleText({ title: name, detail, inspector }), keys: "" };
         }
         case "age": {
             const age = changes?.added === true ? undefined : ageOf(meta, cell, time);
@@ -259,14 +262,14 @@ export function recordStripOf(input: RecordStripInput): RecordStripText | undefi
 
 /** Renders the Record's strip — see the module docs. */
 export const RecordStrip = memo(function RecordStrip({ styles: sheetStyles, model, onAction, own, at, columns, registers, writable }: SheetHostStripProps) {
-    const { styles, title, noun, inspector } = useRecordGrid();
+    const { styles, title, noun, rowKeys, inspector } = useRecordGrid();
     const words = useSheetWords();
     const time = useRecordTime();
     // A coarse pointer has no keys to press: its strip names none (east-workspace#1743).
     const coarse = useCoarsePointer();
     // What is in hand, or the column's own detail of the cell: the Sheet's strip.
     if (own || model.on) return <SheetStrip styles={sheetStyles} model={model} onAction={onAction} />;
-    const said = recordStripOf({ at, columns, registers, writable, title, noun, inspector, words, time });
+    const said = recordStripOf({ at, columns, registers, writable, title, noun, keys: rowKeys, inspector, words, time });
     // Any other kind (SP7): its column and its value, so the band stays.
     const line = said ?? (at === undefined ? undefined : { label: at.column.header, text: valueText(at.column, at.row.cells.get(at.column.key), registers, words, at.row.cells, at.wireContext), keys: "" });
     if (line === undefined) return null;

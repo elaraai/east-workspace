@@ -231,12 +231,13 @@ export async function openRackRunner(options: OpenRackRunnerOptions): Promise<Ra
       if (given === undefined || options.selected === true || options.signal?.aborted === true) return;
       const hosts = compatibleRacks(attached.capacity()).filter((rack) => rack.features.includes(RACK_RUNS) && rack.busy < rack.capacity);
       if (hosts.length === 0) return;
-      // Granted the tiers of the rack that boots the most: a lease of a tier
-      // no rack that hosts runs boots is claimed by none
+      // Granted the tiers of the rack that boots the most, and the GPU work it
+      // takes: a lease of a tier no rack that hosts runs boots, or of GPU work
+      // its rack does not take, is claimed by none
       const host = hosts.reduce((best, rack) => (rack.tiers.length > best.tiers.length ? rack : best));
       const opened = await openRackRun({
         repoPath: options.repoPath, workspace: options.workspace, storage: options.storage, policy, inner: body, detached,
-        tiers: new Set(host.tiers),
+        tiers: new Set(host.tiers), features: host.features,
         onPlacement: delegation.onPlacement,
         onHandOffToInner: (name) => { handedOff.add(name); },
         ...(options.budget !== undefined && { budget: options.budget }),

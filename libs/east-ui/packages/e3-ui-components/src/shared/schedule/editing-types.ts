@@ -17,6 +17,7 @@ import type { ScheduleKindType, ScheduleItemType, ScheduleDraftsType, ScheduleGe
 import type { EditHistory, EditHistoryJoined, EditPoint, EditSession, Origin } from "@elaraai/east-ui-components";
 import type { FieldSpecValue, RecordSliceBindType } from "@elaraai/east-ui/internal";
 import type { ScheduleInstantValue, ScheduleRange } from "./instant.js";
+import type { LockWords, RowOrigin } from "../lock.js";
 
 export type { ScheduleInstantValue, ScheduleRange };
 
@@ -100,20 +101,20 @@ export function heldRowOf(held: ScheduleHeldRows | undefined, kind: string, id: 
  * title, read with the drafts in place; for an event the drafts removed, its
  * title as its record held it when last read ({@link ScheduleEditing.heldEvent}):
  * a conflict's card names the event a person removed, never its key — or its
- * key's text while the event is read, or where its read fails; empty for the
- * source as a whole.
+ * key as its kind's rows draw it ({@link ScheduleEditing.drawnKey}) while the
+ * event is read, or where its read fails; empty for the source as a whole.
  *
  * @param editing - The shared editing
  * @param kind - The kind's slot
  * @param entry - The issue's entry: its event's key's text
  * @returns The event's name
  */
-export function scheduleIssueName(editing: Pick<ScheduleEditing, "read" | "heldEvent">, kind: string, entry: string): string {
+export function scheduleIssueName(editing: Pick<ScheduleEditing, "read" | "heldEvent" | "drawnKey">, kind: string, entry: string): string {
     if (entry === "") return "";
     try {
-        return (editing.read(kind, entry) ?? editing.heldEvent(kind, entry))?.item.title ?? entry;
+        return (editing.read(kind, entry) ?? editing.heldEvent(kind, entry))?.item.title ?? editing.drawnKey(kind, entry);
     } catch {
-        return entry;
+        return editing.drawnKey(kind, entry);
     }
 }
 
@@ -290,9 +291,10 @@ export type ScheduleLanded = ReadonlyMap<string, ScheduleLandedRows>;
 export type ScheduleRenumbered = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
 /**
- * Why a gesture added or moved no row (east-workspace#1709): the key its row builds (`rowKey`), or the one the app's rule
- * gave (`newKey`), is `taken` — by the row of that key — making it `failed`, or rows that name the row by its key cannot
- * follow it (`named`).
+ * Why a gesture was refused, in words a builder says: the key its row builds (`rowKey`), or the one the app's rule gave
+ * (`newKey`), is `taken` — by the row of that key — making it `failed`, or rows that name the row by its key cannot follow
+ * it (`named`) (east-workspace#1709); or a row it changes is `locked`, or would stand under a source loads write
+ * (east-workspace#2063).
  */
 export interface ScheduleKeyRefusal {
     /** The kind's slot, or the record's key. */
@@ -302,10 +304,11 @@ export interface ScheduleKeyRefusal {
     /** The row the gesture changed, by its key's text; empty for a row it would have added. */
     readonly id: string;
     /**
-     * The key taken, as its text; what making one threw; or the record `named` whose rows name the row by its key and
-     * cannot follow it under another — read only, or not held whole.
+     * The key taken, as its text, and as its kind's rows draw it ({@link ScheduleEditing.drawnKey}) where that is known;
+     * what making one threw; or the record `named` whose rows name the row by its key and cannot follow it under another
+     * — read only, or not held whole; or why the row, or the source its key names, is locked, in the builder's words.
      */
-    readonly why: { readonly taken: string } | { readonly failed: unknown } | { readonly named: string };
+    readonly why: { readonly taken: string; readonly drawn?: string | undefined } | { readonly failed: unknown } | { readonly named: string } | { readonly locked: string };
 }
 
 /**
@@ -395,22 +398,34 @@ export interface ScheduleEditing<I extends Item = Item> {
      */
     available(kind: string): boolean;
     /**
-     * Whether an entry is locked (by composite external source or its kind's/record's `locked` callback) —
-     * fail-closed: returns the lock reason string if locked or if the lock check fails, or `undefined` if writable.
+     * Why an entry is locked as it stands — its source, or its kind's or its record's own `locked` rule over the row
+     * its drafts hold (`../lock.ts`) — in the builder's words. Fail-closed: a rule that throws, or a row the page does
+     * not hold yet, locks it.
      *
      * @param kind - The kind's slot, or the record's key
      * @param id - The entry's key's text
-     * @param rowBytes - Optional pre-encoded row bytes to pass to the lock callback
+     * @param rowBytes - The entry's row, encoded, where its caller holds it; its drafts stand over it
+     * @returns The reason; `undefined` for an entry that takes edits
      */
     locked(kind: string, id: string, rowBytes?: Uint8Array): string | undefined;
     /**
-     * Whether an entry's key belongs to an external composite source — consulting both compiled
-     * `externalSources` and any newly-external sources from a refreshed deployed signature.
+     * Why an entry a builder has read is locked — its source, whatever the row says, then what the read says of the
+     * app's own rule (`../lock.ts`) — in the builder's words: a read event's `locked`, handed back.
      *
      * @param kind - The kind's slot, or the record's key
      * @param id - The entry's key's text
+     * @param said - What its read says of the app's rule; its source alone by default
+     * @returns The reason; `undefined` for an entry that takes edits
      */
-    externalLock(kind: string, id: string): string | undefined;
+    externalLock(kind: string, id: string, said?: option<string>): string | undefined;
+    /**
+     * Where an entry came from, if a load wrote it (`../lock.ts`): what its tag says (`../source-tag.tsx`).
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The entry's key's text
+     * @returns The record and the source; `undefined` for an entry of one's own
+     */
+    origin(kind: string, id: string): RowOrigin | undefined;
     /**
      * Whether a kind's session — or a record's — has yet to judge its drafts where its record reads now (#1599): it is
      * carrying them over to a record that moved, or — from the very render the record moves in, before the session is
@@ -468,6 +483,15 @@ export interface ScheduleEditing<I extends Item = Item> {
      * @throws {Error} When the kind's read of the row fails
      */
     heldEvent(kind: string, id: string): ScheduleRead<I> | undefined;
+    /**
+     * A row's key as its kind's rows draw it (`KindKeys.drawnOfText`, east-workspace#2079): what a builder names a row by
+     * that it has no name for — one still being read, or that it can't place. Drawn, and never what a row is told by.
+     *
+     * @param kind - The kind's slot, or the record's key
+     * @param id - The key's text
+     * @returns The key in words; its text for a kind the editing does not hold, and for a placeholder
+     */
+    drawnKey(kind: string, id: string): string;
     /**
      * A row read as its kind reads an event — its title, its start and its end — with nothing read of the record or of
      * the drafts: what names a row an optimiser's answer gives or changes, and says where it stood and where the answer
@@ -542,7 +566,7 @@ export interface ScheduleEditing<I extends Item = Item> {
      * @param minted - The keys a gesture has made already
      * @returns The key's text; `undefined` for a kind keyed by neither String nor Integer and given no rule, while an
      *   Integer kind read a window at a time has its largest key read, and where the app's rule throws or gives a key
-     *   that is taken
+     *   that is taken, or one of a source loads write
      */
     mint(kind: string, from: string, minted: ReadonlySet<string>): string | undefined;
     /**
@@ -554,7 +578,8 @@ export interface ScheduleEditing<I extends Item = Item> {
      * A kind that builds its keys from its rows (`rowKey`) has each row stand under the key its row builds: a row the
      * gesture makes, under whatever key it was made, and a row whose edit changes the key its row builds
      * ({@link ScheduleEditing.renumbered}). Where another row stands under that key, or building it fails, nothing of the
-     * gesture is recorded, and {@link ScheduleEditing.keyRefusal} says why.
+     * gesture is recorded, and {@link ScheduleEditing.keyRefusal} says why. So is one that changes a locked row, or
+     * would add one to a source loads write.
      *
      * @param changes - Each event or row it changes, and how; one changed twice composes, in order
      * @param origin - The gesture
@@ -564,10 +589,10 @@ export interface ScheduleEditing<I extends Item = Item> {
      */
     record(changes: readonly ScheduleChange[], origin: Origin, label: string): boolean;
     /**
-     * Why the last {@link ScheduleEditing.record} or {@link ScheduleEditing.mint} added or moved no row for its key
-     * (east-workspace#1709): what a builder says on its page.
+     * Why the last {@link ScheduleEditing.record} or {@link ScheduleEditing.mint} was refused for a key
+     * (east-workspace#1709) or a row's lock (east-workspace#2063): what a builder says on its page.
      *
-     * @returns The refusal; `undefined` where the last of them made its key, or was refused for another reason
+     * @returns The refusal; `undefined` where the last of them went ahead, or was refused for another reason
      */
     keyRefusal(): ScheduleKeyRefusal | undefined;
     /**
@@ -695,4 +720,6 @@ export interface ScheduleEditingArgs<I extends Item = Item> {
      * `useEditHistory`).
      */
     autosave: boolean;
+    /** The builder's words for a lock, its message table's: what every lock it is told is said in. English by default. */
+    words?: LockWords | undefined;
 }

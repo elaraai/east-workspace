@@ -29,6 +29,7 @@ import {
     useOptimise, type OptimiseCounts, type OptimiseMissing, type OptimiseRefused, type OptimiseRowRead, type OptimiseWaiting,
 } from "../shared/func/use-optimise.js";
 import { useOptimiseMarks, type OptimiseFollowing } from "../shared/func/use-optimise-marks.js";
+import { useRecordLocks } from "../shared/lock.js";
 import { sheetMarksUnder, sheetOptimiseTypes, type SheetOptimiseRequest, type SheetOptimiseResult, type SheetOptimised } from "./optimise.js";
 import type { LensGeometry, LensWords } from "./lens-layout.js";
 import { useRecordLens } from "./use-lens.js";
@@ -41,7 +42,7 @@ import { draftDaysOf, useDraftsElsewhere } from "./draft-days.js";
 import { draftChanges, draftPresentation, type DraftPresentation } from "./draft-state.js";
 import { normalizeDraft } from "./draft-values.js";
 import { entryBreaches, sheetBoundsOf, type SheetBreach } from "./bounds.js";
-import { stampLiveExternalLocks, useSheetRecordDriftVersion } from "./lock.js";
+import { lockedRows } from "./lock.js";
 import type { EntryVersion } from "./transactions.js";
 import type { SheetRowValue, SheetRootValue } from "./values.js";
 import type { SheetHost, SheetRowChanges } from "./parts.js";
@@ -100,7 +101,7 @@ interface SheetSessionValues {
 export function useSheetSession(value: SheetRootValue, storageKey: string, host: SheetHost, sheetDecode: SheetDecode) {
     const {
         activeView, bandPx, blanks, canInsertRows, columns, declaredNoun, decodedRows, driverColumn, group, hostGrid, keyOrder,
-        lensWanted, loose, makeKey, pagedSource, readOnly, rowPx, rowsPart, rowsWhere, subRowPx, words,
+        lensWanted, loose, makeKey, pagedSource, readOnly, rowKeys, rowPx, rowsPart, rowsWhere, subRowPx, words,
     } = sheetDecode;
     // ── What survives a remount (#857) ────────────────────────────────────
     // Under the sheet's `storageKey`: the folds the viewer left, with the tab
@@ -263,8 +264,8 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
         renumberedSaid.current = renumbered;
         const first = [...renumbered][0];
         if (first === undefined) return;
-        dispatchStore({ t: "patch", patch: { msg: { id: "renumbered", from: first[0], to: first[1], n: renumbered.size } } });
-    }, [renumbered, dispatchStore]);
+        dispatchStore({ t: "patch", patch: { msg: { id: "renumbered", from: rowKeys.drawnOfText(first[0]), to: rowKeys.drawnOfText(first[1]), n: renumbered.size } } });
+    }, [renumbered, rowKeys, dispatchStore]);
     // ── The app's optimiser (#1409, #1418, east-workspace#1622) ───────────
     // One run over the rows the sheet saves — asked the rail's narrowing and, over one entry's rows, the entry's key, the
     // sheet's unsaved edits sent as a draft of the record it saves to — its answer's patch landed on the rows as one edit
@@ -493,11 +494,12 @@ export function useSheetSession(value: SheetRootValue, storageKey: string, host:
     const layerRef = useRef(layer);
     layerRef.current = layer;
     const setLayer = useCallback((fn: (prev: LocalLayer) => LocalLayer) => { layerRef.current = fn(layerRef.current); }, []);
-    const recordDriftVersion = useSheetRecordDriftVersion(value.editing.sourceId);
+    // A redeploy moves the sources loads write, and the locks with them, though no row is read again.
+    const locks = useRecordLocks([value.editing.sourceId]);
     const rows = useMemo(() => {
-        void recordDriftVersion;
-        return stampLiveExternalLocks(value.editing, applyLayer(sourceRows, layer, keyOrder));
-    }, [sourceRows, layer, keyOrder, value.editing, recordDriftVersion]);
+        void locks;
+        return lockedRows(value.editing, applyLayer(sourceRows, layer, keyOrder));
+    }, [sourceRows, layer, keyOrder, value.editing, locks]);
     // The rows' numbers outside their bounds that hold no Save (#1585): each of a row nobody changed — whose readiness
     // raises none — an issue the Issues tab lists amber beside its cell's wash, naming the row and the field in the
     // hint's own words. A changed row's are its readiness's, which hold Save.

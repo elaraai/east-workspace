@@ -132,7 +132,7 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
     sheetBody: SheetBody, sheetMachine: SheetMachine, sheetWrites: SheetWrites, sheetEffects: SheetEffects,
     sheetInput: SheetInput) {
     const {
-        allColumns, columns, decodedRows, gridId, group, hostGrid, phoneFrame, readOnly, registers, words,
+        allColumns, columns, decodedRows, gridId, group, hostGrid, phoneFrame, readOnly, registers, rowKeys, words,
     } = sheetDecode;
     const {
         barClosedAt, canEdit, day, dispatchStore, draftVersion, drawnOf, editingState, layer, lens, lensDrawn, paging, recordGesture, rows, session,
@@ -404,7 +404,7 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
             if (cell === undefined || cellEqual(t.row.cells.get(meta.key) ?? NULL_CELL, cell)) continue;
             facts.push(`${meta.header} ${said(cell, meta)}`);
         }
-        const groupName = t.lg !== undefined ? t.lg.row.id : undefined;
+        const groupName = t.lg !== undefined ? rowKeys.drawnOfText(t.lg.row.id) : undefined;
         for (const [k, cell] of updates?.group ?? []) {
             const meta = group?.cells.get(k);
             if (meta === undefined || (t.lg !== undefined && cellEqual(t.lg.row.cells.get(k) ?? NULL_CELL, cell))) continue;
@@ -444,18 +444,18 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
     const actionHead = (r: number, key: string): { name: string | undefined; title: string | undefined } => {
         const a = actionAt(r, key);
         if (a === undefined) return { name: undefined, title: undefined };
-        const name = ruleText(a.it.row, a.column.name) ?? (a.lg !== undefined ? words.m.lineName({ number: String(a.lg.number), group: ruleText(a.lg.row, TITLE_KEY) ?? a.lg.row.id }) : words.m.rowName({ number: String(a.it.position + 1) }));
+        const name = ruleText(a.it.row, a.column.name) ?? (a.lg !== undefined ? words.m.lineName({ number: String(a.lg.number), group: ruleText(a.lg.row, TITLE_KEY) ?? rowKeys.drawnOfText(a.lg.row.id) }) : words.m.rowName({ number: String(a.it.position + 1) }));
         return { name, title: ruleText(a.it.row, a.column.title) };
     };
     /**
      * A row as a refusal names it (B5-10): as the host names its rows — a Record's by its title — else, drawn, as its
-     * action column's Menu does; else by its name rule, its title or its text; else by its id.
+     * action column's Menu does; else by its name rule, its title or its text; else by its key.
      */
     const nameOf = (id: string, t: ActionTarget | undefined, held: ReadonlyMap<string, EntryVersion> | undefined): string => {
         const row = t?.row ?? held?.get(id)?.wire ?? session.originals.get(id)?.wire;
-        if (row === undefined) return id;
+        if (row === undefined) return rowKeys.drawnOfText(id);
         const named = hostGrid?.name?.(row, columns) ?? (t?.r !== undefined ? actionHead(t.r, t.meta.key).name : ruleText(row, t?.column.name));
-        return named ?? rowNameOf(row, allColumns) ?? id;
+        return named ?? rowNameOf(row, allColumns) ?? rowKeys.drawnOfText(id);
     };
     /** Whether every row may take a case now: else nothing is, and the footer says the first that may not, and why (B5-10). */
     const mayTake = (targets: readonly { id: string; t: ActionTarget | undefined }[], held: ReadonlyMap<string, EntryVersion> | undefined, c: ActionCase): boolean => {
@@ -918,7 +918,7 @@ export function useSheetActions(host: SheetHost, sheetDecode: SheetDecode, sheet
     const barHeadOf = (r: number, key: string) => {
         const head = actionHead(r, key);
         const lg = actionAt(r, key)?.lg;
-        return lg === undefined || head.name === undefined ? head : { ...head, name: `${lg.row.id} · ${head.name}` };
+        return lg === undefined || head.name === undefined ? head : { ...head, name: `${rowKeys.drawnOfText(lg.row.id)} · ${head.name}` };
     };
     const barHead = barKey !== undefined && barRow !== undefined ? barHeadOf(ringR, barKey) : undefined;
     // The inspector's action field (#1478): the same host and the same command as the grid's.

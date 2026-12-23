@@ -9,18 +9,12 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { library, type IconName } from "@fortawesome/fontawesome-svg-core";
 import { fas, faChevronLeft, faChevronRight } from "@fortawesome/free-solid-svg-icons";
 import { type PlatformFunction } from "@elaraai/east/internal";
-import { dialog_open, drawer_open } from "@elaraai/east-ui/internal";
-import { DialogContent, type DialogOpenInputValue } from "./dialog/index.js";
+import { drawer_open } from "@elaraai/east-ui/internal";
 import { DrawerContent, type DrawerOpenInputValue } from "./drawer/index.js";
 import { getSomeorUndefined } from "../utils";
 
 // Stack-rail icons (#328) are dynamic FA names; register the free-solid set.
 library.add(fas);
-
-interface PendingDialog {
-    id: string;
-    value: DialogOpenInputValue;
-}
 
 interface PendingDrawer {
     id: string;
@@ -28,7 +22,6 @@ interface PendingDrawer {
 }
 
 interface OverlayManagerContextValue {
-    openDialog: (value: DialogOpenInputValue) => void;
     openDrawer: (value: DrawerOpenInputValue) => void;
 }
 
@@ -125,15 +118,14 @@ export interface OverlayManagerProviderProps {
     children: ReactNode;
 }
 
-let dialogIdCounter = 0;
 let drawerIdCounter = 0;
 
 /**
- * Provider component for programmatic dialog and drawer management.
+ * Provider component for programmatic drawer management.
  *
  * @remarks
  * Wrap your application with this provider to enable programmatic
- * opening of dialogs and drawers via `Dialog.open` and `Drawer.open`.
+ * opening of drawers via `Drawer.open`.
  *
  * @example
  * ```tsx
@@ -149,7 +141,6 @@ let drawerIdCounter = 0;
  * ```
  */
 export function OverlayManagerProvider({ children }: OverlayManagerProviderProps) {
-    const [dialogs, setDialogs] = useState<PendingDialog[]>([]);
     const [drawers, setDrawers] = useState<PendingDrawer[]>([]);
     // #328 — fullscreen is tracked per drawer id HERE, not as local DrawerContent
     // state, so a stacked drawer's fullscreen survives the unmount/remount when the
@@ -181,15 +172,6 @@ export function OverlayManagerProvider({ children }: OverlayManagerProviderProps
         });
     }, [drawers]);
 
-    const openDialog = useCallback((value: DialogOpenInputValue) => {
-        const id = `dialog-${++dialogIdCounter}`;
-        setDialogs(prev => [...prev, { id, value }]);
-    }, []);
-
-    const closeDialog = useCallback((id: string) => {
-        setDialogs(prev => prev.filter(d => d.id !== id));
-    }, []);
-
     const openDrawer = useCallback((value: DrawerOpenInputValue) => {
         const id = `drawer-${++drawerIdCounter}`;
         setDrawers(prev => [...prev, { id, value }]);
@@ -209,7 +191,6 @@ export function OverlayManagerProvider({ children }: OverlayManagerProviderProps
     }, []);
 
     const contextValue: OverlayManagerContextValue = {
-        openDialog,
         openDrawer,
     };
 
@@ -219,15 +200,6 @@ export function OverlayManagerProvider({ children }: OverlayManagerProviderProps
     return (
         <OverlayManagerContext.Provider value={contextValue}>
             {children}
-
-            {/* Render programmatic dialogs */}
-            {dialogs.map(({ id, value }) => (
-                <ProgrammaticDialog
-                    key={id}
-                    value={value}
-                    onClose={() => closeDialog(id)}
-                />
-            ))}
 
             {/* Render programmatic drawers — a `stacked` ancestor (any drawer
               * that is NOT the deepest) collapses to a vertical rail (#328) that
@@ -267,36 +239,6 @@ export function OverlayManagerProvider({ children }: OverlayManagerProviderProps
 }
 
 // ============================================================================
-// Programmatic Dialog Component
-// ============================================================================
-
-interface ProgrammaticDialogProps {
-    value: DialogOpenInputValue;
-    onClose: () => void;
-}
-
-function ProgrammaticDialog({ value, onClose }: ProgrammaticDialogProps) {
-    // Mount closed, then open after commit. Under StrictMode the dialog machine
-    // is mounted twice; if it is born open both instances call preventBodyScroll
-    // and the second early-returns without a cleanup, leaking the body scroll-lock
-    // (overflow/pointer-events) after close. Settling closed first means only the
-    // single surviving instance ever locks the body.
-    const [open, setOpen] = useState(false);
-    useEffect(() => { setOpen(true); }, []);
-    const handleClose = useCallback(() => setOpen(false), []);
-    const handleExitComplete = useCallback(() => onClose(), [onClose]);
-    return (
-        <DialogContent
-            value={value}
-            storageKey="programmatic-dialog"
-            open={open}
-            onClose={handleClose}
-            onExitComplete={handleExitComplete}
-        />
-    );
-}
-
-// ============================================================================
 // Programmatic Drawer Component
 // ============================================================================
 
@@ -309,7 +251,11 @@ interface ProgrammaticDrawerProps {
 }
 
 function ProgrammaticDrawer({ value, onClose, railsSlot, fullscreen, onToggleFullscreen }: ProgrammaticDrawerProps) {
-    // Mount closed, then open after commit — see ProgrammaticDialog for why.
+    // Mount closed, then open after commit. Under StrictMode the drawer's machine
+    // is mounted twice; if it is born open both instances call preventBodyScroll
+    // and the second early-returns without a cleanup, leaking the body scroll-lock
+    // (overflow/pointer-events) after close. Settling closed first means only the
+    // single surviving instance ever locks the body.
     const [open, setOpen] = useState(false);
     useEffect(() => { setOpen(true); }, []);
     const handleClose = useCallback(() => setOpen(false), []);
@@ -333,20 +279,6 @@ function ProgrammaticDrawer({ value, onClose, railsSlot, fullscreen, onToggleFul
 // ============================================================================
 
 /**
- * Platform implementation for dialog_open.
- *
- * @remarks
- * Requires the application to be wrapped in {@link OverlayManagerProvider}.
- */
-export const DialogOpenImpl: PlatformFunction = dialog_open.implement((input) => {
-    if (!globalOverlayManager) {
-        console.warn("Dialog.open called but OverlayManagerProvider is not mounted. Wrap your app in <OverlayManagerProvider>.");
-        return;
-    }
-    globalOverlayManager.openDialog(input);
-});
-
-/**
  * Platform implementation for drawer_open.
  *
  * @remarks
@@ -365,7 +297,7 @@ export const DrawerOpenImpl: PlatformFunction = drawer_open.implement((input) =>
  *
  * @remarks
  * Pass this to `ir.compile()` along with other implementations to enable
- * programmatic dialog and drawer opening.
+ * programmatic drawer opening.
  *
  * @example
  * ```ts
@@ -375,7 +307,7 @@ export const DrawerOpenImpl: PlatformFunction = drawer_open.implement((input) =>
  * const compiled = myFunction.toIR().compile([...State.Implementation, ...OverlayImpl]);
  * ```
  */
-export const OverlayImpl: PlatformFunction[] = [DialogOpenImpl, DrawerOpenImpl];
+export const OverlayImpl: PlatformFunction[] = [DrawerOpenImpl];
 
 // Register Overlay platform implementation at module load
 import { registerPlatformImplementation } from "../platform/registry.js";

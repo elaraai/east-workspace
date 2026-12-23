@@ -9,7 +9,9 @@
  *
  * The lens laid out over a record (#1349, B§8), a filtered spreadsheet: the
  * record's stretches from where e3 placed a narrowing's rows, the reads they
- * take and which of them a view demands, and the layout — only the rows the
+ * take and which of them a view demands, whether a placement still on its way
+ * has reached a view — exhaustively, over a small record: a view it has
+ * reached draws every row of the narrowing in it — and the layout — only the rows the
  * narrowing keeps, one after another, each at its row number; a band as tall
  * as the rows it stands for over what is not read or placed yet; a failed
  * band, the same size, for a read that failed or a segment whose rows
@@ -20,7 +22,7 @@
 import { describe, test, expect } from "vitest";
 import { none } from "@elaraai/east";
 import {
-    LENS_PIECE_ROWS, layoutLens, lensBodyItems, lensDemand, lensPieces, lensReadInTurns, lensRegions,
+    LENS_PIECE_ROWS, layoutLens, lensBodyItems, lensDemand, lensPieces, lensReaches, lensReadInTurns, lensRegions,
     type LensFacts, type LensGeometry, type LensItem, type LensLayout, type LensPiece, type LensPlacement, type LensRow, type LensSegmentState,
 } from "./lens-layout.js";
 import type { SheetRowValue } from "./values.js";
@@ -104,6 +106,14 @@ describe("the record's stretches and their reads", () => {
         // A view past the end wants the last segment.
         expect(keys(lensDemand(pieces, 20_000, 20_100, 0))).toEqual(["c"]);
         expect(lensDemand([], 0, 10, 2)).toEqual([]);
+        // While the placement goes on, a view past every segment listed so far wants none: its own are still to be
+        // listed, and the last one listed is none of its rows'. A view that meets a listed segment wants it as ever.
+        expect(lensDemand(pieces, 20_000, 20_100, 0, false)).toEqual([]);
+        expect(lensDemand(pieces, 20_000, 20_100, 2, false)).toEqual([]);
+        expect(lensDemand(pieces, 9000, 9000, 2, false)).toEqual([]);
+        expect(keys(lensDemand(pieces, 8999, 9000, 0, false))).toEqual(["c"]);
+        expect(keys(lensDemand(pieces, 6500, 6600, 1, false))).toEqual(["b", "c", "a1+a2"]);
+        expect(keys(lensDemand(pieces, 7500, 7600, 0, false))).toEqual(["c"]);
     });
 
     test("the wanted reads are asked in turns, at most the budget in flight: a segment past it waits whole, a landing frees room, and what lands as it is asked takes none", () => {
@@ -212,6 +222,110 @@ describe("the layout", () => {
         const layout = layoutLens(counted, G, WORDS);
         expect(looks).toBeLessThan(3 * 1000);
         expect(shape(layout)).toEqual(["0", "band 500000-500999 ×4"]);
+    });
+});
+
+describe("a placement reaching a view", () => {
+    test("it has reached a view once no stretch the view meets is still to be placed; a complete one has reached every view", () => {
+        // Rows 40–59 placed, the stretches either side still to be.
+        const going = lensRegions(ONE_SEGMENT(2, false));
+        expect([lensReaches(going, 40, 59), lensReaches(going, 45, 50), lensReaches(going, 40, 40), lensReaches(going, 59, 59)]).toEqual([true, true, true, true]);
+        // A view that meets a stretch not placed yet, by one row or by all of them.
+        expect([lensReaches(going, 39, 45), lensReaches(going, 55, 60), lensReaches(going, 0, 99), lensReaches(going, 70, 80), lensReaches(going, 0, 0)]).toEqual([false, false, false, false, false]);
+        // Complete: a stretch between the segments holds none of the narrowing's rows, and is placed as much as they are.
+        const whole = lensRegions(ONE_SEGMENT(2));
+        expect([lensReaches(whole, 0, 0), lensReaches(whole, 39, 45), lensReaches(whole, 70, 80), lensReaches(whole, 0, 99)]).toEqual([true, true, true, true]);
+        // A narrowing that holds no row is placed whole by its first window.
+        expect(lensReaches(lensRegions({ records: 100, segments: [], matches: 0, placed: 0, complete: true }), 0, 99)).toBe(true);
+    });
+
+    test("a view it has reached, the reads it wants landed, draws every row of the narrowing in it — over every narrowing of a record, every order its index lists them in, every window of the placement and every view; a view it has not reached is the one whose rows a layout would lose", () => {
+        // A record of ten rows in five segments of two, a placement's window placing two entries.
+        const ROWS = 10;
+        const SEGMENT = 2;
+        const WINDOW = 2;
+        const BEYOND = 1;
+        // The orders an index lists a narrowing's rows in: the record's own (an index on one field), its reverse, and
+        // one scattered over the record (an index on two fields, the second in another order).
+        const orders: [string, (rows: number[]) => number[]][] = [
+            ["the record's order", (rows) => rows],
+            ["the reverse of it", (rows) => [...rows].reverse()],
+            ["an order scattered over it", (rows) => [...rows].sort((a, b) => ((a * 7) % ROWS) - ((b * 7) % ROWS))],
+        ];
+        /** The placement once `windows` of its windows have landed, the narrowing's rows listed in `listed`. */
+        const placedSoFar = (listed: number[], windows: number): LensPlacement => {
+            const placed = listed.slice(0, windows * WINDOW);
+            const counts = new Map<number, number>();
+            for (const p of placed) counts.set(p - (p % SEGMENT), (counts.get(p - (p % SEGMENT)) ?? 0) + 1);
+            return {
+                records: ROWS,
+                segments: [...counts].sort((a, b) => a[0] - b[0]).map(([offset, matches]) => ({ offset, count: SEGMENT, matches })),
+                matches: listed.length, placed: placed.length, complete: placed.length === listed.length,
+            };
+        };
+        /** The rows a layout draws, once the reads `wanted` have landed as the record holds them and no other has. */
+        const drawnWith = (placement: LensPlacement, held: number[], wanted: LensPiece[][]): { rows: Set<number>; failed: boolean } => {
+            const read = new Set(wanted.map((group) => group[0]!.segment));
+            const states: Record<number, LensSegmentState> = {};
+            for (const segment of placement.segments) if (!read.has(segment.offset)) states[segment.offset] = { kind: "unread" };
+            const layout = layoutLens(factsOf(placement, [...read].map((offset) => ({ from: offset, to: offset + SEGMENT - 1, hits: held })), states), G, WORDS);
+            return {
+                rows: new Set(layout.items.flatMap((it) => (it.kind === "row" ? [it.position] : []))),
+                failed: layout.items.some((it) => it.kind === "failed"),
+            };
+        };
+        const wrong: string[] = [];
+        const said = (what: string) => { if (wrong.length < 5) wrong.push(what); };
+        let reached = 0;
+        let notReached = 0;
+        // What the rule keeps off the sheet: views a layout made of the reads near them, the placement only begun,
+        // would have taken rows out of.
+        let lost = 0;
+        for (let narrowing = 0; narrowing < 2 ** ROWS; narrowing++) {
+            const held = Array.from({ length: ROWS }, (_x, p) => p).filter((p) => (narrowing >> p) % 2 === 1);
+            for (const [order, list] of orders) {
+                const listed = list(held);
+                const windows = Math.max(1, Math.ceil(listed.length / WINDOW));
+                const before = new Set<string>();
+                for (let landed = 1; landed <= windows; landed++) {
+                    const placement = placedSoFar(listed, landed);
+                    const regions = lensRegions(placement);
+                    const pieces = lensPieces(regions);
+                    const listedAt = new Set(placement.segments.map((segment) => segment.offset));
+                    for (let from = 0; from < ROWS; from++) {
+                        for (let to = from; to < Math.min(ROWS, from + 4); to++) {
+                            const state = `rows ${held.join(",")} in ${order}, ${landed} of ${windows} windows, a view of ${from}–${to}`;
+                            const view = Array.from({ length: to - from + 1 }, (_x, i) => from + i);
+                            const reaches = lensReaches(regions, from, to);
+                            // By the rows, not the stretches: whole, or every row of the view in a segment listed.
+                            if (reaches !== (placement.complete || view.every((p) => listedAt.has(p - (p % SEGMENT))))) said(`${state}: reached ${reaches}`);
+                            // Reached once, reached from then on: a window only lists more.
+                            if (before.has(`${from}-${to}`) && !reaches) said(`${state}: no longer reached`);
+                            const inView = held.filter((p) => p >= from && p <= to);
+                            if (reaches) {
+                                reached++;
+                                before.add(`${from}-${to}`);
+                                const drawn = drawnWith(placement, held, lensDemand(pieces, from, to, BEYOND, placement.complete));
+                                if (drawn.failed || !inView.every((p) => drawn.rows.has(p))) said(`${state}: drew ${[...drawn.rows].join(",")}${drawn.failed ? " and a failed band" : ""}`);
+                            } else {
+                                notReached++;
+                                // What the placement's last segment listed so far, read for the view, would have drawn.
+                                const drawn = drawnWith(placement, held, lensDemand(pieces, from, to, BEYOND));
+                                if (!inView.every((p) => drawn.rows.has(p))) lost++;
+                                // Past every segment listed, the view wants no read until the placement is whole.
+                                const past = pieces.every((p) => p.from + p.count <= from);
+                                if (past && lensDemand(pieces, from, to, BEYOND, false).length > 0) said(`${state}: wants a read`);
+                            }
+                        }
+                    }
+                    // Whole: every view reached.
+                    if (placement.complete && !lensReaches(regions, 0, ROWS - 1)) said(`rows ${held.join(",")} in ${order}: whole, and a view not reached`);
+                }
+            }
+        }
+        expect(wrong).toEqual([]);
+        // Both are met: views reached before the placement is whole, and views a layout would have emptied.
+        expect([reached > 0, notReached > 0, lost > 0]).toEqual([true, true, true]);
     });
 });
 

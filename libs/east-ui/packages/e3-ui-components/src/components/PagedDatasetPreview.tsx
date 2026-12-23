@@ -26,7 +26,7 @@ import { ApiError, DatasetHashMismatchError, datasetFindKey, datasetGetPage } fr
 import type { DatasetPage, RequestOptions } from '@elaraai/e3-api-client';
 import { none, some, variant, decodeBeast2For, printFor, type EastTypeValue } from '@elaraai/east';
 import { ValueTree } from '@elaraai/east-ui';
-import { expandKeyQueries, formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
+import { findKeyRuns, formatKeyLabel, pruneRetainedPages } from '@elaraai/east-ui/internal';
 import {
     EastChakraValueTree,
     useFormatters,
@@ -39,6 +39,7 @@ import { DatasetKeySearch, type DatasetKeyMatchRange, type DatasetKeyQuery } fro
 import { DownloadButton, formatSize } from './DatasetPreview.js';
 import { SEARCH_DEBOUNCE_MS, useControlledKeySearch } from './controlled-search.js';
 import { usePageReads } from './page-reads.js';
+import { foundRange, stretchesAt } from '../shared/schedule/search-records.js';
 import { treeControlsOf, type PreviewControls } from './preview-controls.js';
 import { pagingDebug } from '../debug.js';
 
@@ -294,29 +295,18 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
         : null
     ), [type]);
     const pathParts = useMemo(() => path.split('.').filter(Boolean).map((v) => variant('field', v)), [path]);
+    // The runs the last find's matches are in, where they are in several (a search of a record's keys over its sources):
+    // the box's rows are then its matches, one run after another. In one run, they are the collection's own rows.
     const matchedRunsRef = useRef<readonly { row: number; count: number }[] | null>(null);
     useEffect(() => { matchedRunsRef.current = null; }, [hash]);
-    const resolveMatchedRow = useCallback((virtualRow: number | undefined): number | undefined => {
-        if (virtualRow === undefined) return undefined;
-        const runs = matchedRunsRef.current;
-        if (runs === null) return virtualRow;
-        let offset = virtualRow;
-        for (const run of runs) {
-            if (offset < run.count) return run.row + offset;
-            offset -= run.count;
-        }
-        return runs[0]?.row;
-    }, []);
     const handleJump = useCallback((row: number | undefined) => {
-        setJumpRow(resolveMatchedRow(row));
-    }, [resolveMatchedRow]);
+        const runs = matchedRunsRef.current;
+        if (row === undefined || runs === null) { setJumpRow(row); return; }
+        const [stretch] = stretchesAt(runs, row, 1);
+        setJumpRow(stretch === undefined ? runs[0]?.row : stretch.run.row + stretch.offset);
+    }, []);
     const onFindKey = useCallback(async (query: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
         const reqOpts = requestOptions ?? { token: null };
-        const parts = keyType !== null ? expandKeyQueries(keyType, query) : [query];
-        if (parts.length === 0) {
-            matchedRunsRef.current = null;
-            return { found: false, row: 0, count: 0 };
-        }
         const fetchPart = async (part: DatasetKeyQuery): Promise<DatasetKeyMatchRange> => {
             const queryTag = JSON.stringify(part);
             const result = await queryClient.fetchQuery({
@@ -327,19 +317,11 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
             pagingDebug(`find ${queryTag}: found=${result.found} row=${result.row} count=${result.count}`);
             return result;
         };
-        if (parts.length === 1) {
-            matchedRunsRef.current = null;
-            return fetchPart(parts[0]!);
-        }
-        const results = await Promise.all(parts.map(fetchPart));
-        const runs = results.filter((r) => r.found && r.count > 0).sort((a, b) => a.row - b.row);
-        if (runs.length === 0) {
-            matchedRunsRef.current = null;
-            return { found: false, row: 0, count: 0 };
-        }
-        matchedRunsRef.current = runs;
-        const total = runs.reduce((acc, r) => acc + r.count, 0);
-        return { found: true, row: 0, count: total };
+        // No key type, no box: nothing asks.
+        if (keyType === null) return { found: false, row: 0, count: 0 };
+        const { runs, row } = await findKeyRuns(keyType, query, fetchPart);
+        matchedRunsRef.current = runs.length > 1 ? runs : null;
+        return runs.length > 1 ? foundRange(runs) : { ...foundRange(runs), row };
     }, [queryClient, apiUrl, repo, workspace, path, hash, pathParts, requestOptions, keyType]);
     const onListRange = useCallback(async (row: number, limit: number): Promise<Array<string | { row: number; label: string; text?: string }>> => {
         if (keyType === null) return [];
@@ -357,29 +339,10 @@ export const PagedDatasetPreview = memo(function PagedDatasetPreview({
         };
         const runs = matchedRunsRef.current;
         if (runs !== null) {
-            const slices: { virtualStart: number; realStart: number; count: number }[] = [];
-            let cursor = 0;
-            let remaining = limit;
-            for (const run of runs) {
-                if (remaining <= 0) break;
-                const runEnd = cursor + run.count;
-                if (runEnd > row) {
-                    const takeFrom = Math.max(0, row - cursor);
-                    const takeCount = Math.min(remaining, run.count - takeFrom);
-                    slices.push({ virtualStart: cursor + takeFrom, realStart: run.row + takeFrom, count: takeCount });
-                    remaining -= takeCount;
-                }
-                cursor = runEnd;
-            }
-            const fetched = await Promise.all(slices.map((s) => fetchSlice(s.realStart, s.count)));
             const print = printFor(keyType);
-            const items: { row: number; label: string; text?: string }[] = [];
-            slices.forEach((s, idx) => {
-                fetched[idx]!.forEach((k, i) => {
-                    items.push({ row: s.virtualStart + i, label: formatKeyLabel(keyType, k), text: print(k) });
-                });
-            });
-            return items;
+            const read = await Promise.all(stretchesAt(runs, row, limit).map(async ({ run, offset, n, at }) => (await fetchSlice(run.row + offset, n))
+                .map((k, i) => ({ row: at + i, label: formatKeyLabel(keyType, k), text: print(k) }))));
+            return read.flat();
         }
         const keys = await fetchSlice(row, limit);
         if (keyType.type === 'String') return keys as string[];

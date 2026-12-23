@@ -90,8 +90,11 @@ function planRoot(rows: PlanWireRow[], opts: { popover?: unknown; hover?: unknow
         rows: variant("inline", oneBlock(rows)),
         links: [],
         axis: variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: [], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: [],
+            }),
+            now: none, format: none, bounds: none,
         }),
         grain: none,
         popover: opts.popover !== undefined ? some(opts.popover) : none,
@@ -531,6 +534,43 @@ describe("a cut label says itself in the tooltip (#1264, #1266)", () => {
         await waitFor(() => expect(screen.queryByText("HOV · run:m1/j4642")).toBeNull());
         await user.hover(container.querySelector<HTMLElement>('[data-run="c7"]')!);
         await waitFor(() => expect(tooltip()?.textContent).toBe("C7 · m1 · Aug 3, 2026, 00:00 – Aug 10, 2026, 00:00"));
+    });
+
+    test("a popover open on the element takes the space over it: its tooltip gives way — one open as the click comes, and one asked for after it — and says itself again once the popover closes", async () => {
+        const armed = watchPopoverArming();
+        const pop = recording("POP");
+        const { container } = renderPlan(planRoot([planRow("m1", spanKind([run("j4642", 1, 4), run("c7", 5, 6)]))], { popover: pop.fn }), "plan-popover-tip");
+        const bar = container.querySelector<HTMLElement>('[data-run="j4642"]')!;
+        const other = container.querySelector<HTMLElement>('[data-run="c7"]')!;
+        const own = "J4642 · m1 · Jul 6, 2026, 00:00 – Jul 27, 2026, 00:00";
+        const user = userEvent.setup();
+
+        // The pointer rests on the bar: its tooltip. The click: its popover, and no tooltip lying on it.
+        await user.hover(bar);
+        await waitFor(() => expect(tooltip()?.textContent).toBe(own));
+        await user.click(bar);
+        expect(await screen.findByText("POP · run:m1/j4642")).toBeTruthy();
+        expect(tooltip()).toBeNull();
+
+        // Off the bar and onto it again, the popover still open: the tooltip asked for now is not drawn either.
+        await user.unhover(bar);
+        await user.hover(bar);
+        await settle();
+        expect(tooltip()).toBeNull();
+        expect(screen.getByText("POP · run:m1/j4642")).toBeTruthy();
+
+        // Another bar's tooltip is its own: the popover is not over it.
+        await user.hover(other);
+        await waitFor(() => expect(tooltip()?.textContent).toBe("C7 · m1 · Aug 3, 2026, 00:00 – Aug 10, 2026, 00:00"));
+
+        // Back on the bar, and its popover closed: what hovering it says is said again.
+        await user.hover(bar);
+        await settle();
+        expect(tooltip()).toBeNull();
+        await armed();
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByText("POP · run:m1/j4642")).toBeNull());
+        await waitFor(() => expect(tooltip()?.textContent).toBe(own));
     });
 
     test("a chip's label and a rollup band's caption say themselves the same way", async () => {

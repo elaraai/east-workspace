@@ -83,7 +83,7 @@ export function finestFirst(offered: readonly TimeResolution[]): readonly TimeRe
  * @returns The count; none for an empty or inverted range
  */
 export function periodColumns(period: TimeResolution, from: number, to: number): number {
-    if (!(to > from)) return 0;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) return 0;
     const interval = resolutionInterval(period);
     const first = interval.floor(new Date(from));
     const last = interval.ceil(new Date(to));
@@ -165,12 +165,17 @@ function keptInside(
 ): readonly [number, number] {
     let from = first;
     if (within !== undefined && within[1] > within[0]) {
-        const lo = interval.floor(new Date(within[0]));
-        const hi = interval.ceil(new Date(within[1]));
-        if (periodColumns(period, lo.getTime(), hi.getTime()) <= columns) return [lo.getTime(), hi.getTime()];
-        const last = interval.offset(hi, -columns);
-        if (from.getTime() < lo.getTime()) from = lo;
-        else if (from.getTime() > last.getTime()) from = last;
+        const lo = Number.isFinite(within[0]) ? interval.floor(new Date(within[0])) : undefined;
+        const hi = Number.isFinite(within[1]) ? interval.ceil(new Date(within[1])) : undefined;
+        if (lo !== undefined && hi !== undefined && periodColumns(period, lo.getTime(), hi.getTime()) <= columns) {
+            return [lo.getTime(), hi.getTime()];
+        }
+        if (lo !== undefined && from.getTime() < lo.getTime()) from = lo;
+        if (hi !== undefined) {
+            const last = interval.offset(hi, -columns);
+            if (from.getTime() > last.getTime()) from = last;
+            if (lo !== undefined && from.getTime() < lo.getTime()) from = lo;
+        }
     }
     return [from.getTime(), interval.offset(from, columns).getTime()];
 }

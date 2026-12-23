@@ -5,6 +5,9 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 import browserFloor from '../../../east/eslint/browser-floor.js';
 import inlinePlaces from '../east-ui-components/eslint/inline-places.js';
+import recipeStyles from '../east-ui-components/eslint/recipe-styles.js';
+import { ONLY_SOLID_ICONS } from '../east-ui-components/eslint/icon-set.js';
+import { NO_MODAL_MODULES, NO_MODAL_SYNTAX } from '../east-ui-components/eslint/no-modals.js';
 
 // East values through East (#963): source and tests run the rules over host code
 // that builds or holds East values. The IR-authoring rules are for East programs,
@@ -14,6 +17,16 @@ import inlinePlaces from '../east-ui-components/eslint/inline-places.js';
 // them, as they always have.
 const EAST_HOST_VALUES = ['error', { only: hostValueRules }];
 const TESTS = ['**/*.test.ts', '**/*.test.tsx', '**/*.test-utils.ts', '**/*.test-utils.tsx'];
+
+// The licence header every source file opens with.
+const LICENCE_HEADER = ['error', {
+  source: 'string',
+  content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
+}];
+
+// The harnesses beside the source: the snapshot page and the standalone
+// export, each a Vite entry, what it draws and its Vite config.
+const HARNESSES = ['snapshot/**/*.ts', 'snapshot/**/*.tsx', 'standalone-export/**/*.ts', 'standalone-export/**/*.tsx'];
 
 // One formatter for every component (#850): numbers and dates print through
 // @elaraai/east-ui-components' shared formatters — in the app's locale, dates in UTC. These
@@ -97,6 +110,87 @@ const NO_STAND_INS = [
   }
 ];
 
+// This is a BROWSER renderer package. The bare '@elaraai/e3-ui' barrel
+// re-exports ui(), which value-imports the Node-only '@elaraai/e3' (node:fs
+// via sha256/export) and so drags node:fs into browser bundles (issue #99).
+// The e3-free '@elaraai/e3-ui/internal' entry exposes the same factories and
+// types for renderers — always import from there.
+const E3_UI_BARREL = {
+  name: '@elaraai/e3-ui',
+  message: "Import from '@elaraai/e3-ui/internal' instead — the bare '@elaraai/e3-ui' barrel pulls Node-only '@elaraai/e3' (node:fs) into the browser bundle (issue #99)."
+};
+
+// No dialogs and no modals of any kind (libs/east-ui/CLAUDE.md › No dialogs):
+// east-ui-components' eslint/no-modals.js lists what is refused — a dialog or
+// a modal by name from any module, drawn or written here, the <dialog>
+// element, a `modal` overlay, and the packages that draw one — and ESLint's
+// `no-alert` refuses the browser's own beside them. Every
+// `no-restricted-syntax` list below carries NO_MODAL_SYNTAX, since a later
+// block replaces a rule's options.
+//
+// And no popover built by hand. An anchored edit, form or picker is
+// SliceEditPopover; a confirmation before a destructive or irreversible act
+// is ConfirmPopover with ConfirmSentence (src/shared/library-frame.tsx); a
+// name asked for is NamePopover (src/shared/name-popover.tsx). Chakra's
+// `Popover` is imported only by the files of RAW_POPOVER_FILES, each listed
+// with what it draws. A file joins that list with what it draws and why no
+// shared part draws it, never to get past the rule.
+const RAW_POPOVER = {
+  name: '@chakra-ui/react',
+  importNames: ['Popover'],
+  message: "No popover built by hand: an anchored edit, form or picker is SliceEditPopover (@elaraai/east-ui-components), a confirmation is ConfirmPopover with ConfirmSentence (src/shared/library-frame.tsx), and a name asked for is NamePopover (src/shared/name-popover.tsx). Chakra's Popover is imported only by the files eslint.config.js lists in RAW_POPOVER_FILES — see docs/conventions/EAST_UI_DESIGN_GATE.md."
+};
+const RAW_POPOVER_FILES = [
+  // The app's own popover body on a drawn element of the Plan's canvas: hung
+  // from the element's rect, beside its hover card and its tooltip.
+  'src/plan/root/overlays.tsx',
+  // A table cell's typing field on a narrow canvas, floated over its cell:
+  // the field alone, written as it is left, with no form around it.
+  'src/plan/rows/TableRow.tsx',
+  // A variant cell's list of cases: a listbox under its trigger, the keyboard
+  // staying on the trigger, with no head, body or foot to it. Its struct form
+  // and its calculator are SliceEditPopover.
+  'src/sheet/cells/VariantEditor.tsx'
+];
+
+// One icon set (libs/east-ui/app_design_system/README.md › Icons): Font
+// Awesome 6 Free, solid only. east-ui-components' eslint/icon-set.js lists
+// Font Awesome's other styles and the other icon sets, each refused where it
+// is imported. Every `no-restricted-imports` below carries REFUSED_MODULES,
+// since a later block replaces a rule's options.
+const REFUSED_MODULES = [...NO_MODAL_MODULES, ...ONLY_SOLID_ICONS];
+
+// What a component draws is styled by its slot recipe (`east-ui/recipe-styles`,
+// east-ui-components' eslint/recipe-styles.js): no Chakra style prop on an
+// element, and no `css` object written in place. A new file holds none.
+//
+// A file below was written before the recipes and holds some still: the task
+// and dataset previews, the Decide loop and the Ontology, 1,087 between them.
+// Every builder holds none. A file's number is how many it holds, and it is
+// a ceiling: at it the file passes; one more fails; and one fewer fails too,
+// until the number here is lowered to match, so a ceiling only ever goes
+// down and is removed at none. No file is added to this list, and no number
+// in it is raised.
+const RECIPE_STYLE_CEILINGS = {
+  'src/components/DatasetPreview.tsx': 25,
+  'src/components/DataTaskPreview.tsx': 13,
+  'src/components/EastValueViewer.tsx': 102,
+  'src/components/InputPreview.tsx': 15,
+  'src/components/PagedDatasetPreview.tsx': 27,
+  'src/components/StatusDisplay.tsx': 51,
+  'src/components/TaskPreview.tsx': 16,
+  'src/components/UITaskPreview.tsx': 4,
+  'src/decision/facets.tsx': 201,
+  'src/decision/journal.tsx': 43,
+  'src/decision/lever-editor.tsx': 15,
+  'src/decision/queue.tsx': 69,
+  'src/ontology/index.tsx': 106,
+  'src/ontology/NodePropertiesDrawer.tsx': 65,
+  'src/ontology/OntologyEdge.tsx': 14,
+  'src/ontology/OntologyNode.tsx': 67,
+  'src/ontology/OntologyTable.tsx': 254
+};
+
 export default [
   {
     ignores: ['dist/**', 'node_modules/**', 'coverage/**']
@@ -118,13 +212,17 @@ export default [
       'headers': headers,
       'react-hooks': reactHooks,
       'east': east,
-      // A place a renderer works out goes through `style`, never a Chakra style prop (#1440).
-      'east-ui': { rules: { 'inline-places': inlinePlaces } }
+      // A place a renderer works out goes through `style`, never a Chakra style prop (#1440); every other style is
+      // its slot recipe's.
+      'east-ui': { rules: { 'inline-places': inlinePlaces, 'recipe-styles': recipeStyles } }
     },
     rules: {
       ...tseslint.configs.recommended.rules,
       ...reactHooks.configs.recommended.rules,
-      '@typescript-eslint/no-explicit-any': 'off',
+      // `any` is refused, here and in the tests, the tools and the harnesses
+      // below (docs/conventions/EAST_TS_INTEROP.md §11): the East rules read a
+      // value's type, and one typed `any` is one they cannot see.
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
@@ -132,47 +230,35 @@ export default [
       'react-hooks/exhaustive-deps': 'warn',
       'east/east-rules': EAST_HOST_VALUES,
       'east-ui/inline-places': 'error',
-      // This is a BROWSER renderer package. The bare '@elaraai/e3-ui' barrel
-      // re-exports ui(), which value-imports the Node-only '@elaraai/e3'
-      // (node:fs via sha256/export) and so drags node:fs into browser bundles
-      // (issue #99). The e3-free '@elaraai/e3-ui/internal' entry exposes the
-      // same factories/types for renderers — always import from there.
-      // No modals: the design system's one modal is east-ui's <Dialog>, a
-      // confirmation step before a destructive or irreversible act. A form
-      // that makes or names something is the edit popover (SliceEditPopover)
-      // hanging from the control that starts it.
-      'no-restricted-imports': ['error', {
-        paths: [{
-          name: '@elaraai/e3-ui',
-          message: "Import from '@elaraai/e3-ui/internal' instead — the bare '@elaraai/e3-ui' barrel pulls Node-only '@elaraai/e3' (node:fs) into the browser bundle (issue #99).",
-        }, {
-          name: '@chakra-ui/react',
-          importNames: ['Dialog'],
-          message: "No modals: a form that makes or names something is the edit popover (SliceEditPopover) hanging from its trigger. The one modal is east-ui's <Dialog>, a confirmation step before a destructive or irreversible act — never Chakra's Dialog in a renderer.",
-        }],
-      }],
-      'headers/header-format': ['error', {
-        source: 'string',
-        content: 'Copyright (c) 2025 Elara AI Pty Ltd\nDual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.'
-      }],
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER]
+      'east-ui/recipe-styles': ['error', { ceilings: RECIPE_STYLE_CEILINGS }],
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL, RAW_POPOVER], patterns: REFUSED_MODULES }],
+      'no-alert': 'error',
+      'headers/header-format': LICENCE_HEADER,
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER]
+    }
+  },
+  {
+    // The files that may import Chakra's Popover: the rule without that one path.
+    files: RAW_POPOVER_FILES,
+    rules: {
+      'no-restricted-imports': ['error', { paths: [E3_UI_BARREL], patterns: REFUSED_MODULES }]
     }
   },
   {
     // A later block REPLACES a rule's options for the files it matches, so the
-    // Plan's list carries the formatter guard as well as its own (#810).
+    // Plan's list carries the modal and formatter guards as well as its own (#810).
     files: ['src/plan/**/*.ts', 'src/plan/**/*.tsx'],
     ignores: TESTS,
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...PLAN_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...PLAN_NO_SPREAD]
     }
   },
   {
-    // The Sheet's own block, carrying the formatter guard as well as its own (#859).
+    // The Sheet's own block, carrying the modal and formatter guards as well as its own (#859).
     files: ['src/sheet/**/*.ts', 'src/sheet/**/*.tsx'],
     ignores: TESTS,
     rules: {
-      'no-restricted-syntax': ['error', ...ONE_FORMATTER, ...SHEET_NO_SPREAD]
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX, ...ONE_FORMATTER, ...SHEET_NO_SPREAD]
     }
   },
   {
@@ -196,11 +282,65 @@ export default [
       }
     },
     plugins: {
+      '@typescript-eslint': tseslint,
       'east': east
     },
     rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
       'east/east-rules': EAST_HOST_VALUES,
       'no-restricted-syntax': ['error', ...NO_STAND_INS]
+    }
+  },
+  {
+    // The package's tools — its probes and its snapshot script, and the build
+    // and test configs beside the source — hold decoded East values too. They
+    // type-check under the tests' project; the in-memory APIs are theirs to use.
+    files: ['scripts/**/*.ts', '*.ts'],
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        project: './tsconfig.typecheck.json'
+      }
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+      'east': east
+    },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      'east/east-rules': EAST_HOST_VALUES
+    }
+  },
+  {
+    // The harnesses. Vite bundles them and no project type-checks them (the
+    // snapshot's shim imports e3's sources by their paths), so the rules that
+    // read types are not theirs yet. The rest are: the header, unused names,
+    // the hooks' rules, one icon set and no modal.
+    files: HARNESSES,
+    languageOptions: {
+      parser: tsparser,
+      parserOptions: {
+        ecmaFeatures: {
+          jsx: true
+        }
+      }
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+      'headers': headers,
+      'react-hooks': reactHooks
+    },
+    rules: {
+      ...tseslint.configs.recommended.rules,
+      ...reactHooks.configs.recommended.rules,
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+      'no-restricted-imports': ['error', { patterns: REFUSED_MODULES }],
+      'no-alert': 'error',
+      'no-restricted-syntax': ['error', ...NO_MODAL_SYNTAX],
+      'headers/header-format': LICENCE_HEADER
     }
   }
 ];

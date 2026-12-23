@@ -50,13 +50,14 @@ export function stepsInPlace(meta: SheetColumnMeta | undefined): boolean {
 
 /**
  * Whether a column's cells compose themselves in an editor of their own rather than take text (east-workspace#1955):
- * a variant's, its case beside its value. What the machine's `composesAt` asks.
+ * a variant's (its case beside its value) or a calculated column's (its input form and preview). What the machine's
+ * `composesAt` asks.
  *
  * @param meta - The column
- * @returns Whether its cell is a variant's
+ * @returns Whether its cell composes itself
  */
 export function composesItself(meta: SheetColumnMeta | undefined): boolean {
-    return meta?.kind === "variant";
+    return meta?.kind === "variant" || meta?.kind === "calculated";
 }
 
 /**

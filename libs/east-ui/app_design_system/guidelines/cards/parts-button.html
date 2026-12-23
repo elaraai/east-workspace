@@ -1,4 +1,4 @@
-<!-- @dsCard group="Parts · Actions & data voice" viewport="700x920" subtitle="Four roles · md 32 / sm 24 · rest, hover, focus, disabled, loading · icon 32×32 and ghost in-row · Override · Modify · Apply" name="Button" -->
+<!-- @dsCard group="Parts · Actions & data voice" viewport="700x1060" subtitle="Four roles · md 32 / sm 26 / 28 in a toolbar's row · rest, hover, focus, disabled, loading · icon 32×32 and ghost in-row · Override · Modify · Apply" name="Button" -->
 <!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="../../styles.css"><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 <style>
 html, body { background: var(--paper); }
@@ -14,7 +14,7 @@ body { margin: 0; padding: 16px 20px; }
 .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .line.end { justify-content: flex-end; }
 .btn { height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: var(--r-md); border: 1px solid var(--rule-strong); background: var(--paper); font-family: var(--font-body); font-size: var(--fs-body-sm); font-weight: 500; color: var(--ink); white-space: nowrap; }
-.btn i { font-size: 16px; }
+.btn i { font-size: 1em; }
 .btn.override { border-color: var(--ink-3); color: var(--ink-2); font-weight: 600; }
 .btn.primary { background: var(--brand-d); border-color: var(--brand-d); color: var(--paper); font-weight: 600; }
 .btn.link { height: 20px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--brand-d); }
@@ -24,10 +24,13 @@ body { margin: 0; padding: 16px 20px; }
 .btn.focus { box-shadow: var(--shadow-focus); }
 .btn.dis, .btn.primary.dis { background: var(--paper); border-color: var(--rule); color: var(--ink-5); }
 .btn.link.dis { background: none; }
-.btn.sm { height: 24px; padding: 0 8px; }
-.btn.sm i { font-size: 14px; }
+.btn.sm { height: 26px; padding: 0 8px; font-size: 11.5px; }
+.btn.row { height: 28px; }
 .btn.ib { width: 32px; padding: 0; justify-content: center; }
-.btn.sm.ib { width: 24px; }
+.btn.ib i { font-size: 14px; }
+.btn.sm.ib { width: 24px; height: 24px; padding: 0; }
+.btn.sm.ib.pair { width: 26px; height: 26px; }
+.btn.row.ib { width: 28px; }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--ink-3); }
 .btn.ghost.hover { background: var(--paper-3); color: var(--ink); }
 .btn.ghost.dis { border-color: transparent; background: transparent; color: var(--ink-5); }
@@ -66,8 +69,9 @@ body { margin: 0; padding: 16px 20px; }
 </div>
 <div class="two">
 <div class="stack">
-<div class="item"><div class="line"><span class="btn"><i class="fa-solid fa-download" aria-hidden="true"></i>Export</span><span class="btn">Compare<i class="fa-solid fa-angle-down" aria-hidden="true"></i></span><span class="btn primary">Apply</span></div><div class="cap"><span class="f">md · 32 — default</span> · <span class="f">pad 0 12</span> · <span class="f">icon 16, gap 8</span></div></div>
-<div class="item"><div class="line"><span class="btn sm"><i class="fa-solid fa-download" aria-hidden="true"></i>Export</span><span class="btn sm">Compare<i class="fa-solid fa-angle-down" aria-hidden="true"></i></span><span class="btn sm ib ghost" role="button" aria-label="More actions"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></span></div><div class="cap"><span class="f">sm · 24</span> · <span class="f">pad 0 8</span> · <span class="f">icon 14</span> · <span class="f">36px bands: the eyebrow row, the footer band</span> · <span class="f">compact and condensed rows</span> · <span class="f">never Primary or Override</span></div></div>
+<div class="item"><div class="line"><span class="btn"><i class="fa-solid fa-download" aria-hidden="true"></i>Export</span><span class="btn">Compare<i class="fa-solid fa-angle-down" aria-hidden="true"></i></span><span class="btn primary">Apply</span></div><div class="cap"><span class="f">md · 32 — default</span> · <span class="f">pad 0 12</span> · <span class="f">Inter Tight 12.5</span> · <span class="f">an icon the words' size, gap 8</span></div></div>
+<div class="item"><div class="line"><span class="btn sm"><i class="fa-solid fa-download" aria-hidden="true"></i>Export</span><span class="btn sm">Compare<i class="fa-solid fa-angle-down" aria-hidden="true"></i></span><span class="btn sm ib ghost pair" role="button" aria-label="More actions"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></span></div><div class="cap"><span class="f">sm · 26</span> · <span class="f">pad 0 8</span> · <span class="f">Inter Tight 11.5</span> · <span class="f">an icon the words' size</span> · <span class="f">an icon button beside it 26×26</span> · <span class="f">36px bands: the eyebrow row, the footer band</span> · <span class="f">compact and condensed rows</span> · <span class="f">a popover's foot</span> · <span class="f">never Primary or Override</span></div></div>
+<div class="item"><div class="line"><span class="btn row"><i class="fa-solid fa-download" aria-hidden="true"></i>Export</span><span class="btn row">Compare<i class="fa-solid fa-angle-down" aria-hidden="true"></i></span><span class="btn row ib ghost" role="button" aria-label="More actions"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></span></div><div class="cap"><span class="f">in a toolbar's row · 28</span> · <span class="f">pad 0 12</span> · <span class="f">Inter Tight 12.5</span> · <span class="f">every button in the row, as tall as the search pill beside it</span></div></div>
 <div class="item"><div class="line"><span class="btn primary" aria-busy="true"><span class="slot"><span class="ld"></span></span>Apply</span><span class="btn" aria-busy="true"><span class="slot"><span class="ld"></span></span>Export</span></div><div class="cap"><span class="f">loading · after --dur-base</span> · <span class="f">label and fill stay</span> · <span class="f">the live dot takes the icon slot, in the label's colour</span> · <span class="f">aria-busy, no hover, no clicks</span></div></div>
 </div>
 <div class="item">
@@ -75,7 +79,7 @@ body { margin: 0; padding: 16px 20px; }
 <span class="btn ib" role="button" aria-label="Download CSV"><i class="fa-solid fa-download" aria-hidden="true"></i></span><span class="btn ib hover" role="button" aria-label="Download CSV"><i class="fa-solid fa-download" aria-hidden="true"></i></span><span class="btn ib focus" role="button" aria-label="Download CSV"><i class="fa-solid fa-download" aria-hidden="true"></i></span><span class="btn ib dis" role="button" aria-label="Download CSV" aria-disabled="true"><i class="fa-solid fa-download" aria-hidden="true"></i></span><span class="btn sm ib" role="button" aria-label="Download CSV"><i class="fa-solid fa-download" aria-hidden="true"></i></span>
 <span class="cap">rest</span><span class="cap">hover</span><span class="cap">focus</span><span class="cap">disabled</span><span class="cap">sm 24</span>
 </div>
-<div class="cap"><span class="f">icon button · 32×32</span> · <span class="f">aria-label</span> · <span class="f">toolbars, row-end</span></div>
+<div class="cap"><span class="f">icon button · 32×32</span> · <span class="f">sm 24×24</span> · <span class="f">icon 14</span> · <span class="f">aria-label</span> · <span class="f">toolbars, row-end</span></div>
 </div>
 </div>
 <div class="item">
@@ -89,9 +93,9 @@ body { margin: 0; padding: 16px 20px; }
 <div class="cap"><span class="f">ghost in-row · 32×32 in a 36px row, 4 apart</span> · <span class="f">the row hovers --paper-2, the button --paper-3</span> · <span class="f">on a selected row the icon carries the hover</span></div>
 </div>
 <div class="two">
-<div class="item"><div class="line"><span class="btn">Cancel</span><span class="btn primary">Archive roster</span></div><div class="cap"><span class="f">dialog pair · Cancel + Primary</span> · <span class="f">verb and object</span></div></div>
+<div class="item"><div class="line"><span class="btn">Cancel</span><span class="btn primary">Archive roster</span></div><div class="cap"><span class="f">confirmation · Cancel + Primary</span> · <span class="f">verb and object</span></div></div>
 <div class="item"><div class="line end"><span class="btn override">Override</span><span class="btn">Modify</span><span class="btn primary">Apply</span></div><div class="cap"><span class="f">commit cluster · always this order</span> · <span class="f">gap 8</span></div></div>
 </div>
 </div>
-<div class="ann"><b>&lt;Button&gt; · &lt;IconButton&gt;</b> · <span class="f">md 32, sm 24 in 36px bands and compact or condensed rows; Primary and Override always md</span> · <span class="f">pad 0 12, sm 0 8</span> · <span class="f">Inter Tight 12.5</span> · <span class="f">--r-md</span> · <span class="f">primary --brand-d, --paper 600, hover --brand-dd</span> · <span class="f">default --paper, 1px --rule-strong, --ink 500</span> · <span class="f">override 1px --ink-3, --ink-2 600</span> · <span class="f">link --brand-d 500, hover --brand-dd + underline</span> · <span class="f">hover --paper-2</span> · <span class="f">focus --shadow-focus</span> · <span class="f">disabled 1px --rule, --ink-5</span> · <span class="f">icon 16 (sm 14), gap 8</span> · <span class="f">loading: live dot in the icon slot, label kept, aria-busy</span> · <span class="f">ghost --ink-3, hover --paper-3</span> · <span class="f">clusters gap 8, right-aligned</span> · <span class="f">--dur-fast</span></div>
+<div class="ann"><b>&lt;Button&gt; · &lt;IconButton&gt;</b> · <span class="f">md 32, sm 26 in 36px bands, compact or condensed rows and a popover's foot; Primary and Override always md</span> · <span class="f">28 in a toolbar's row</span> · <span class="f">pad 0 12, sm 0 8</span> · <span class="f">Inter Tight 12.5, sm 11.5</span> · <span class="f">--r-md</span> · <span class="f">primary --brand-d, --paper 600, hover --brand-dd</span> · <span class="f">default --paper, 1px --rule-strong, --ink 500</span> · <span class="f">override 1px --ink-3, --ink-2 600</span> · <span class="f">link --brand-d 500, hover --brand-dd + underline</span> · <span class="f">hover --paper-2</span> · <span class="f">focus --shadow-focus</span> · <span class="f">disabled 1px --rule, --ink-5</span> · <span class="f">an icon beside words the words' size, gap 8; alone 14</span> · <span class="f">loading: live dot in the icon slot, label kept, aria-busy</span> · <span class="f">ghost --ink-3, hover --paper-3</span> · <span class="f">clusters gap 8, right-aligned</span> · <span class="f">--dur-fast</span></div>
 </body></html>

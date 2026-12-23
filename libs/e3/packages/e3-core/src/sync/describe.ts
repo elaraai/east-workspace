@@ -18,19 +18,25 @@
  * A replica's loop takes its edge for root inputs, so it cannot tell that two
  * of them were made from two values of one input. The origin's run would make
  * the older one again first; a replica's cannot, so such a selection is
- * refused.
+ * refused. A composite record's rows come from the values its sources were
+ * last loaded from, which its ref keeps beside its head commit, so they count
+ * as what a task's output was made from does.
  */
 
-import { variant } from '@elaraai/east';
+import { StringType, equalFor, variant } from '@elaraai/east';
 import { E3_RELEASE, type DatasetRef, type SyncDescription, type SyncSelection, type VersionVector } from '@elaraai/e3-types';
 import { dataflowGetGraph } from '../dataflow.js';
-import { checkVersionConsistency, inputVersionVector, keypathToRefPath } from '../dataset-refs.js';
+import { checkVersionConsistency, inputVersionVector, keypathToRefPath, mergeVersionVectors } from '../dataset-refs.js';
 import { SyncSelectionError, WorkspaceLockError, checkHash, checkName, lockStateToHolderInfo } from '../errors.js';
 import { packageObjectRead } from '../packages.js';
+import { decodeFeedSlot, loadFeedSlot } from '../record-load-slots.js';
 import { withRunningWork } from '../running-work.js';
 import type { LockHandle, StorageBackend } from '../storage/interfaces.js';
 import { readStateOrThrow } from '../workspaces.js';
 import { selectionCut } from './selection.js';
+
+/** Whether two of a version vector's hashes are the same. */
+const sameHash = equalFor(StringType);
 
 /**
  * Options for {@link syncDescribe}.
@@ -69,7 +75,8 @@ export interface SyncDescribeOptions {
  * @throws {WorkspaceNotDeployedError} When no package is deployed to it
  * @throws {WorkspaceLockError} When something holds it exclusively
  * @throws {SyncSelectionError} When the selection cannot be cut, or a task of
- *   it would read values made from two values of one input, naming it
+ *   it would read values made from two values of one input, a composite
+ *   record's among them, naming it
  *
  * @example
  * ```ts
@@ -104,6 +111,50 @@ export async function syncDescribe(
       const graph = await dataflowGetGraph(storage, repo, ws);
       const cut = selectionCut(pkg, graph, selection);
 
+      // Each ref is read once, so what is checked is what is described
+      const refs = new Map<string, Promise<DatasetRef | null>>();
+      const refOf = (keypath: string): Promise<DatasetRef | null> => {
+        let ref = refs.get(keypath);
+        if (ref === undefined) {
+          ref = storage.datasets.read(repo, ws, keypathToRefPath(keypath));
+          refs.set(keypath, ref);
+        }
+        return ref;
+      };
+
+      // The sources a dataflow loads of each composite record, by its keypath
+      const loadedSources = new Map<string, string[]>();
+      for (const task of graph.tasks) {
+        if (task.load.type === 'some') loadedSources.set(task.output, [...loadedSources.get(task.output) ?? [], task.load.value.source]);
+      }
+      // Version vectors merged as the origin's loop merges them, when they
+      // name one value of each input, and so does what each composite record
+      // they name was loaded from, a record that was made from another
+      // followed in turn. What a commit its record has moved past was loaded
+      // from is kept nowhere: each input counts there at a version of that
+      // commit's own, which nothing else was made from.
+      const mergeOf = async (vectors: VersionVector[]): Promise<ReturnType<typeof checkVersionConsistency>> => {
+        const named = [...vectors];
+        const followed = new Set<string>();
+        for (let i = 0; i < named.length; i++) {
+          for (const [keypath, commit] of named[i]!) {
+            const sources = loadedSources.get(keypath);
+            const at = `${keypath}@${commit}`;
+            if (sources === undefined || followed.has(at)) continue;
+            followed.add(at);
+            const ref = await refOf(keypath);
+            if (ref?.type !== 'value') continue;
+            const held = sameHash(ref.value.versions.get(keypath) ?? ref.value.hash, commit);
+            for (const source of sources) {
+              const feed = decodeFeedSlot(ref.value.versions.get(loadFeedSlot(source)));
+              named.push(held ? feed : new Map([...feed.keys()].map((input) => [input, commit])));
+            }
+          }
+        }
+        const checked = checkVersionConsistency(named);
+        return checked.consistent ? { consistent: true, merged: mergeVersionVectors(vectors) } : checked;
+      };
+
       // Each keypath's version vector, as the origin's loop gives it. A root
       // input's is its own entry: its ref's, which for a record names its head
       // commit, or its value's hash. A task's output's is its ref's, or, for a
@@ -117,7 +168,7 @@ export async function syncDescribe(
         if (vector === undefined) {
           vector = (async (): Promise<VersionVector> => {
             const given = options.values?.get(keypath);
-            const ref = await storage.datasets.read(repo, ws, keypathToRefPath(keypath));
+            const ref = await refOf(keypath);
             const producer = producers.get(keypath);
             if (producer === undefined) {
               const hash = given ?? (ref?.type === 'value' ? ref.value.hash : undefined);
@@ -128,7 +179,7 @@ export async function syncDescribe(
             const holds = ref !== null && ref.type !== 'unassigned' && (given === undefined || (ref.type === 'value' && ref.value.hash === given));
             if (holds) return ref.value.versions;
             if (given === undefined) return new Map();
-            const merged = checkVersionConsistency(await Promise.all(producer.inputs.map(vectorOf)));
+            const merged = await mergeOf(await Promise.all(producer.inputs.map(vectorOf)));
             if (!merged.consistent) {
               throw new SyncSelectionError(`the value given for '${keypath}' was made from two values of '${merged.conflictPath}'`);
             }
@@ -149,7 +200,7 @@ export async function syncDescribe(
         let vector = made.get(keypath);
         if (vector === undefined) {
           vector = (async (): Promise<VersionVector> => {
-            const merged = checkVersionConsistency(await Promise.all(task.inputs.map(madeOf)));
+            const merged = await mergeOf(await Promise.all(task.inputs.map(madeOf)));
             if (!merged.consistent) {
               throw new SyncSelectionError(`'${task.name}' would read values made from two values of '${merged.conflictPath}': the origin makes the older again first`);
             }
@@ -165,7 +216,7 @@ export async function syncDescribe(
       for (const keypath of cut.edge) {
         const refPath = keypathToRefPath(keypath);
         const given = options.values?.get(keypath);
-        const ref = given !== undefined ? null : await storage.datasets.read(repo, ws, refPath);
+        const ref = given !== undefined ? null : await refOf(keypath);
         const hash = given ?? (ref?.type === 'value' ? ref.value.hash : undefined);
         if (hash !== undefined) {
           datasets.set(refPath, variant('value', { hash, versions: await vectorOf(keypath) }));

@@ -69,7 +69,11 @@ import { recordSliceDomain, recordSliceWindow, recordSliceWindowFits, setRecordS
 import { columnPeriod, periodColumns, squeezedPeriod } from "../../shared/time/period.js";
 import { MAX_BUCKETS, resolutionInterval } from "../../shared/time/scale.js";
 import { coarserThan } from "../../shared/time/zoom.js";
-import { axisNow, axisPeriods, resolveScale, type PlanAxisValue } from "../axis.js";
+import {
+    axisBounds, axisMinStep, axisNow, axisPeriods, axisTimePeriodMode, clampNumberWindow, clampPeriodAnchor, clampPeriodRange,
+    periodColumnResolution, periodRangeOf, resolveScale,
+    type PlanAxisValue, type PlanTimePeriod,
+} from "../axis.js";
 import { PLAN_COLUMN_WIDTHS, PLAN_UNLAID_PLOT } from "../geometry.js";
 import type { PlanResolution, PlanScale } from "../scale.js";
 import { instantOrder, type PlanAxisKind } from "../instant.js";
@@ -131,6 +135,14 @@ export interface PlanWindowHold {
      * a pan while those sources' dates are read again. `undefined` before any.
      */
     known: { readonly of: string; readonly time: readonly [number, number] } | undefined;
+    /** Active calendar period in `Plan.axis.period` mode; `undefined` in resolution/number/ordinal modes. */
+    readonly activePeriod: PlanTimePeriod | undefined;
+    /** Current anchor instant (epoch ms) in `Plan.axis.period` mode, kept across period switches. */
+    readonly periodAnchor: number | undefined;
+    /** Moves to a period-locked calendar span (`Plan.axis.period`) and notifies subscribers. */
+    setPeriod(period: PlanTimePeriod, anchor: number, min: number, max: number): void;
+    /** Synchronizes period state from an external slice write without notifying subscribers mid-render. */
+    syncPeriod(period: PlanTimePeriod, anchor: number, min: number, max: number): void;
     /**
      * Moves the canvas's own window — no source of its slice holds one — and
      * tells its render. The window it shows already moves nothing.
@@ -241,6 +253,8 @@ export function createPlanWindowHold(initial?: readonly [number, number]): PlanW
     // pressed it over a time shorter than its preset shows (#1740).
     let kept: { from: number; to: number; offered: readonly PlanResolution[]; period: PlanResolution; fell: boolean } | undefined;
     let pressed: PlanWindowHold["pressed"];
+    let activePeriod: PlanTimePeriod | undefined;
+    let periodAnchor: number | undefined;
     const tell = () => {
         version += 1;
         for (const listener of [...listeners]) listener();
@@ -256,6 +270,20 @@ export function createPlanWindowHold(initial?: readonly [number, number]): PlanW
         get version() { return version; },
         get plot() { return plot; },
         get pressed() { return pressed; },
+        get activePeriod() { return activePeriod; },
+        get periodAnchor() { return periodAnchor; },
+        setPeriod(period, anchor, min, max) {
+            if (activePeriod === period && periodAnchor === anchor && hold.last !== undefined && hold.last[0] === min && hold.last[1] === max) return;
+            activePeriod = period;
+            periodAnchor = anchor;
+            hold.last = [min, max];
+            tell();
+        },
+        syncPeriod(period, anchor, min, max) {
+            activePeriod = period;
+            periodAnchor = anchor;
+            hold.last = [min, max];
+        },
         move(min, max) {
             if (hold.last !== undefined && hold.last[0] === min && hold.last[1] === max) return;
             hold.last = [min, max];
@@ -360,18 +388,25 @@ const justPast = (value: number): number => value + Math.max(Number.MIN_VALUE, M
 export function planKnownTime(
     parts: readonly PlanWindowPart[], axis: PlanAxisValue, span: readonly [number, number] | undefined,
 ): readonly [number, number] | undefined {
+    const bounds = axisBounds(axis);
     const domain = parts.length > 0 ? windowPartsDomain(parts) : undefined;
     // A domain's last value is one the data holds, where a span's end is past its last: the time ends just after it.
     const data = domain !== undefined ? [domain.min, domain.kind === "float" ? justPast(domain.max) : domain.max + 1] as const
         : parts.length > 0 ? undefined : span;
-    if (data === undefined || !(data[1] > data[0])) return undefined;
+    if (data === undefined || !(data[1] > data[0])) {
+        if (bounds === undefined) return undefined;
+        return [bounds.min ?? -Infinity, bounds.max ?? Infinity];
+    }
     const stated = statedWindow(axis);
     const now = axisNow(axis);
     const at = now === undefined ? NaN : instantOrder(now);
-    return [
-        Math.min(data[0], stated?.[0] ?? data[0], Number.isNaN(at) ? data[0] : at),
-        Math.max(data[1], stated?.[1] ?? data[1], Number.isNaN(at) ? data[1] : axis.type === "time" ? at + 1 : justPast(at)),
-    ];
+    const baseLo = Math.min(data[0], stated?.[0] ?? data[0], Number.isNaN(at) ? data[0] : at);
+    const baseHi = Math.max(data[1], stated?.[1] ?? data[1], Number.isNaN(at) ? data[1] : axis.type === "time" ? at + 1 : justPast(at));
+    if (bounds === undefined) return [baseLo, baseHi];
+    // On a bounded axis (#1985), hard bounds both cap out-of-range data and keep the whole declared domain reachable.
+    const lo = bounds.min !== undefined ? bounds.min : baseLo;
+    const hi = bounds.max !== undefined ? bounds.max : baseHi;
+    return hi > lo ? [lo, hi] : [bounds.min ?? -Infinity, bounds.max ?? Infinity];
 }
 
 /**
@@ -442,9 +477,12 @@ export function panWithin(scale: PlanScale, known: readonly [number, number] | u
     if (known === undefined || !(asked > 0)) return buckets;
     const later = buckets > 0;
     // The time in the scale's whole columns: from the one holding its start to the one holding its last instant.
-    const first = scale.toNumber(scale.floor(scale.fromNumber(known[0])));
-    const edge = scale.floor(scale.fromNumber(known[1]));
-    const end = scale.toNumber(edge) >= known[1] ? scale.toNumber(edge) : scale.toNumber(scale.offset(edge, 1));
+    // Guard against one-sided numeric bounds (`-Infinity` / `Infinity`, #1985).
+    const first = Number.isFinite(known[0]) ? scale.toNumber(scale.floor(scale.fromNumber(known[0]))) : -Infinity;
+    const end = Number.isFinite(known[1]) ? (() => {
+        const edge = scale.floor(scale.fromNumber(known[1]));
+        return scale.toNumber(edge) >= known[1] ? scale.toNumber(edge) : scale.toNumber(scale.offset(edge, 1));
+    })() : Infinity;
     let steps = 0;
     while (steps < asked && (later
         ? scale.toNumber(scale.offset(scale.window.max, steps + 1)) <= end
@@ -466,6 +504,8 @@ export interface PlanWindow {
     scale: PlanScale | undefined;
     /** Why the window could not be written to a source: its indexes answer none beside its choices. */
     error: string | undefined;
+    /** Active period and anchor instant when `axis` is in `Plan.axis.period` mode. */
+    periodState: { readonly active: PlanTimePeriod; readonly anchor: number } | undefined;
 }
 
 /** Whether a source's window speaks the axis's arm. */
@@ -499,7 +539,12 @@ export function leadingWindow(parts: readonly PlanWindowPart[], axis: PlanAxisKi
 export function statedWindow(axis: PlanAxisValue): readonly [number, number] | undefined {
     switch (axis.type) {
         case "time": {
-            const w = getSomeorUndefined(axis.value.window);
+            if (axis.value.mode.type === "period") {
+                const mode = axis.value.mode.value;
+                const anchor = getSomeorUndefined(mode.date) ?? getSomeorUndefined(axis.value.now);
+                return anchor !== undefined ? periodRangeOf(anchor.getTime(), mode.period.type) : undefined;
+            }
+            const w = getSomeorUndefined(axis.value.mode.value.window);
             return w !== undefined ? [w.min.getTime(), w.max.getTime()] : undefined;
         }
         case "number": {
@@ -529,17 +574,31 @@ export function statedWindow(axis: PlanAxisValue): readonly [number, number] | u
 export function restoredWindow(kept: PlanOwnWindow | undefined, value: PlanRootValue, rows: readonly string[]): readonly [number, number] | undefined {
     if (kept === undefined || value.axis.type !== kept.kind) return undefined;
     const chrome = planSlices(value);
-    // A canvas with no slice keeps the axis's stated window, and one whose sources hold the window shows theirs.
-    if (chrome === undefined || planWindowParts(chrome, value.axis.type, rows).length > 0) return undefined;
+    const periodMode = axisTimePeriodMode(value.axis);
+    // A canvas with no slice keeps the axis's stated window — except period-locked axes, which hold their own
+    // period navigation without a slice — and one whose sources hold the window shows theirs.
+    if ((chrome === undefined && periodMode === undefined) || (chrome !== undefined && planWindowParts(chrome, value.axis.type, rows).length > 0)) return undefined;
     const window = [kept.min, kept.max] as const;
+    const bounds = axisBounds(value.axis);
     if (value.axis.type === "time") {
+        if (value.axis.value.mode.type === "period") {
+            const period = value.axis.value.mode.value.period.type;
+            const aligned = periodRangeOf(clampPeriodAnchor(kept.min, bounds), period);
+            return clampPeriodRange(aligned, bounds);
+        }
+        const clamped = bounds !== undefined
+            ? clampNumberWindow(kept.min, kept.max, bounds, axisMinStep(value.axis))
+            : window;
         const offered = axisPeriods(value.axis);
         const coarsest = offered[offered.length - 1];
-        const columns = coarsest === undefined ? 0 : periodColumns(coarsest, kept.min, kept.max);
-        return columns > 0 && columns <= MAX_BUCKETS ? window : undefined;
+        const columns = coarsest === undefined ? 0 : periodColumns(coarsest, clamped[0], clamped[1]);
+        return columns > 0 && columns <= MAX_BUCKETS ? clamped : undefined;
     }
-    const scale = resolveScale({ axis: value.axis, sliceWindow: window });
-    return scale === undefined || scale.truncated !== undefined ? undefined : window;
+    const clamped = value.axis.type === "number" && bounds !== undefined
+        ? clampNumberWindow(kept.min, kept.max, bounds, value.axis.value.step)
+        : window;
+    const scale = resolveScale({ axis: value.axis, sliceWindow: clamped });
+    return scale === undefined || scale.truncated !== undefined ? undefined : clamped;
 }
 
 /**
@@ -565,16 +624,61 @@ export function usePlanWindow(value: PlanRootValue, data: PlanRootValue, words: 
     const affordances = useMemo(() => chrome?.affordances.map((a) => a.type) ?? [], [chrome]);
     // Read as numbers, never as the decoded state's objects, which are new every read: a memo keyed on them would
     // rebuild the scale — and hand every mounted row a new one — on every render (#812).
-    const lead = leadingWindow(windowParts, axis);
-    if (lead !== undefined) hold.last = lead;
-    const from = (lead ?? hold.last)?.[0];
-    const to = (lead ?? hold.last)?.[1];
-    const stated = statedWindow(data.axis);
+    const bounds = axisBounds(data.axis);
+    const step = axisMinStep(data.axis);
+    const periodMode = axisTimePeriodMode(data.axis);
+    const clampWindow = (w: readonly [number, number] | undefined): readonly [number, number] | undefined => (
+        w === undefined || bounds === undefined ? w
+            : periodMode !== undefined
+                ? clampPeriodRange(w, bounds)
+                : clampNumberWindow(w[0], w[1], bounds, step)
+    );
+    const rawLead = leadingWindow(windowParts, axis);
+    const lead = periodMode !== undefined ? rawLead : clampWindow(rawLead);
+    if (lead !== undefined && periodMode === undefined) hold.last = lead;
+    const heldLast = clampWindow(hold.last);
+    if (heldLast !== undefined && hold.last !== undefined && (heldLast[0] !== hold.last[0] || heldLast[1] !== hold.last[1])) {
+        hold.last = heldLast;
+    }
+    let activePeriod: PlanTimePeriod | undefined;
+    let periodAnchor: number | undefined;
+    let from: number | undefined;
+    let to: number | undefined;
+    if (periodMode !== undefined) {
+        activePeriod = hold.activePeriod !== undefined && (periodMode.periods.length === 0 || periodMode.periods.includes(hold.activePeriod))
+            ? hold.activePeriod
+            : periodMode.period;
+        const nowInstant = axisNow(data.axis);
+        const nowMs = nowInstant !== undefined ? instantOrder(nowInstant) : undefined;
+        // Adopt an external slice range update whenever `lead` diverges from the window the hold last drove.
+        const leadChanged = lead !== undefined && (hold.last === undefined || lead[0] !== hold.last[0] || lead[1] !== hold.last[1]);
+        const rawAnchor = leadChanged
+            ? lead[0]
+            : (hold.periodAnchor ?? lead?.[0] ?? heldLast?.[0] ?? periodMode.date?.getTime() ?? nowMs);
+        if (rawAnchor !== undefined) {
+            const clampedAnchor = clampPeriodAnchor(rawAnchor, bounds);
+            const aligned = clampPeriodRange(periodRangeOf(clampedAnchor, activePeriod), bounds);
+            if (aligned !== undefined) {
+                from = aligned[0];
+                to = aligned[1];
+                periodAnchor = Math.max(from, Math.min(to - 1, clampedAnchor));
+                hold.syncPeriod(activePeriod, periodAnchor, from, to);
+            }
+        }
+    } else {
+        from = (lead ?? heldLast)?.[0];
+        to = (lead ?? heldLast)?.[1];
+    }
+    const stated = clampWindow(statedWindow(data.axis));
     const targetFrom = from ?? stated?.[0];
     const targetTo = to ?? stated?.[1];
-    // The period the window's columns take (#1740): the hold's, picked at the last change of range on the plot as laid out.
+    // The period the window's columns take (#1740): canonical column unit in `Plan.axis.period` mode, else the hold's.
     const offered = useMemo(() => axisPeriods(data.axis), [data.axis]);
-    const period = axis !== "time" || targetFrom === undefined || targetTo === undefined ? undefined : hold.periodFor(targetFrom, targetTo, offered);
+    const period = axis !== "time" || targetFrom === undefined || targetTo === undefined
+        ? undefined
+        : activePeriod !== undefined
+            ? periodColumnResolution(activePeriod)
+            : hold.periodFor(targetFrom, targetTo, offered);
     // `resolveScale` owns the ladder: the sources' window — or the canvas's own — ▸ the stated window, per axis kind. The
     // rows are no input (#822), so windows landing keep one scale rather than handing every mounted row a new one (#812).
     const scale = useMemo(() => resolveScale({
@@ -602,6 +706,10 @@ export function usePlanWindow(value: PlanRootValue, data: PlanRootValue, words: 
         // `version` moves with every source's state: a range cleared or written there is followed here.
     }, [windowParts, targetFrom, targetTo, version]);
     const leadPart = windowParts[0];
-    return useMemo(() => ({ chrome, windowParts, lead: leadPart, affordances, scale, error }),
-        [chrome, windowParts, leadPart, affordances, scale, error]);
+    const periodState = useMemo(
+        () => (activePeriod !== undefined && periodAnchor !== undefined ? { active: activePeriod, anchor: periodAnchor } : undefined),
+        [activePeriod, periodAnchor],
+    );
+    return useMemo(() => ({ chrome, windowParts, lead: leadPart, affordances, scale, error, periodState }),
+        [chrome, windowParts, leadPart, affordances, scale, error, periodState]);
 }

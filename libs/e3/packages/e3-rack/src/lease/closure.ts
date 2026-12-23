@@ -16,6 +16,8 @@
  *   its output kind folds with (a dict's merge, a fold's zero and combine);
  *   its environment's spec and the files that names; and each object it
  *   stages (a task's inputs, a piece's inputs, a merge's range and parts);
+ * - a mutation's launch: its program's, as a task's; and each collection of the
+ *   record the delta it emits may change, as a staged dataset;
  * - a function call: its program, its environment, and each stored dataset
  *   argument;
  * - a staged dataset: the object, and, for a record state, its primary; for a
@@ -26,7 +28,16 @@
  */
 
 import { ArrayType, StringType, decodeBeast2For, encodeBeast2For } from '@elaraai/east';
-import { openDatasetObject, type DetachedArg, type SplitUnit, type StorageBackend } from '@elaraai/e3-core';
+import {
+  OBJECT_CONCURRENCY,
+  eachAtMost,
+  openDatasetObject,
+  type DetachedArg,
+  type LaunchTargets,
+  type MutationSpec,
+  type SplitUnit,
+  type StorageBackend,
+} from '@elaraai/e3-core';
 import { decodeEnvironmentSpec, environmentSpecObjectHashes, type TaskObject } from '@elaraai/e3-types';
 import type { RackLeaseClosure } from '../protocol/task-envelope.js';
 
@@ -106,6 +117,52 @@ export async function taskClosure(
   if (task.environment.type === 'some') await addEnvironment(storage, repo, task.environment.value, into);
   for (const hash of new Set(staged)) await addValue(storage, repo, hash, into, parts);
   return [...into].sort();
+}
+
+/**
+ * The closure of a mutation's launch (`TaskRunner.executeMutation`): its
+ * program's, and, whole, each collection of the record the delta may change.
+ *
+ * @remarks
+ * Which segments a delta's changes land in is known only once its program has
+ * run, so every segment of those collections is admitted; admitting one fetches
+ * nothing, and the launch downloads those its patch unit asks for. Of a
+ * composite record only the sources the write may change are admitted, with
+ * each summary's `merged`: a change to any other is refused unread. A launch of
+ * one collection is given the run of its segments it changes, as a manifest of
+ * their own, and no other is admitted.
+ *
+ * @param storage - The repository's storage
+ * @param repo - Repository identifier
+ * @param task - The program's task object
+ * @param spec - The launch: the task object's hash, the program's inputs, and
+ *   what its delta is applied to
+ * @param parts - Collects the closure's collection parts, as {@link taskClosure}'s
+ * @returns The objects it reads, sorted
+ * @throws {Error} When an object it names cannot be read
+ */
+export async function mutationClosure(
+  storage: StorageBackend,
+  repo: string,
+  task: TaskObject,
+  spec: MutationSpec,
+  parts?: Set<string>,
+): Promise<string[]> {
+  const into = new Set(await taskClosure(storage, repo, spec.taskHash, task, spec.inputHashes, parts));
+  await eachAtMost([...new Set(changeable(spec.targets))], OBJECT_CONCURRENCY, (hash) => addValue(storage, repo, hash, into, parts));
+  return [...into].sort();
+}
+
+/** The manifests of the collections a launch may change. */
+function changeable(targets: LaunchTargets): string[] {
+  if (targets.kind === 'plain') return [...targets.targets.values()];
+  if (targets.kind === 'collection') return [targets.base];
+  const { state, allowed } = targets;
+  const ofAllowed = (sources: ReadonlyMap<string, string>): string[] => [...sources].flatMap(([source, hash]) => allowed.has(source) ? [hash] : []);
+  return [
+    ...ofAllowed(state.sources),
+    ...[...state.indexes.values()].flatMap(({ sources, merged }) => [...ofAllowed(sources), ...(merged.type === 'some' ? [merged.value] : [])]),
+  ];
 }
 
 /**

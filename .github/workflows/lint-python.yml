@@ -1,0 +1,70 @@
+name: Lint Python
+
+# ruff and the license headers over every python file in the repo.
+#
+# Python sits outside libs/east-py too: the release scripts, docker's checks,
+# a package's python tests and scripts. ruff reads them all by one rule set,
+# east-py's (the root's ruff.toml), so one job lints them, for a change to
+# any python file or to what configures the lint. It installs ruff from
+# east-py's lock and builds nothing. What reads the built packages stays in
+# Test east-py: the East rules and mypy.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**/*.py"
+      - "ruff.toml"
+      - "libs/east-py/pyproject.toml"
+      - "libs/east-py/packages/*/pyproject.toml"
+      - "libs/east-py/uv.lock"
+      - ".github/workflows/lint-python.yml"
+  # Every PR, whatever its base: a PR stacked on another PR's branch is
+  # checked as one into main is.
+  pull_request:
+    paths:
+      - "**/*.py"
+      - "ruff.toml"
+      - "libs/east-py/pyproject.toml"
+      - "libs/east-py/packages/*/pyproject.toml"
+      - "libs/east-py/uv.lock"
+      - ".github/workflows/lint-python.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint Python (ruff, license headers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.12"
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
+      # releases, whose downloads time out; its cache stays off, as in Test
+      # east-py.
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+
+      # `make lint-ruff` and `make lint-headers` in libs/east-py, with the dev
+      # tools alone installed, at the lock's versions: the workspace's own
+      # packages, which build native code, are not.
+      - name: ruff, over every python file in the checkout
+        working-directory: libs/east-py
+        run: uv run --frozen --only-dev ruff check ../..
+
+      - name: License headers
+        working-directory: libs/east-py
+        run: uv run --frozen --only-dev python scripts/check_headers.py

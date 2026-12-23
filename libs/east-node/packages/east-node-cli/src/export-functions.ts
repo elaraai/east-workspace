@@ -81,5 +81,5 @@ export async function exportFunctionsFromModule(modulePath: string, options: Exp
             'pass the implementing package with -p');
     }
     const name = options.name ?? basename(path, extname(path));
-    return East.exportFunctions(name, options.version ?? '0.0.0', functions as any, { providers });
+    return East.exportFunctions(name, options.version ?? '0.0.0', functions, { providers });
 }

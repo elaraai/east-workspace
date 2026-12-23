@@ -78,14 +78,15 @@
  */
 
 import {
-  SortedMap, SortedSet, compareFor, decodeAsyncEastIR, decodeBeast2ElementsFor, decodeEastIR, none, segmentKeyTypeOf, some, variant, walkIR,
-  type AsyncFunctionIR, type FunctionIR,
+  SortedMap, SortedSet, StringType, compareFor, decodeAsyncEastIR, decodeBeast2ElementsFor, decodeEastIR, none, segmentKeyTypeOf, some, variant, walkIR,
+  type AsyncFunctionIR, type FunctionIR, type IR,
 } from '@elaraai/east';
 import { decodedWeightFor } from '@elaraai/east/internal';
 import {
   UNIT_PLAN_KIND,
   decodeUnitPlan,
   encodeUnitPlan,
+  manifestByteSize,
   pathToString,
   type ExecutionOwner,
   type ExecutionStatus,
@@ -98,9 +99,10 @@ import { inputsHash } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import { DatasetSegments } from '../dataset-open.js';
+import { keptObject } from '../memo.js';
 import { storeCollection, storeDatasetBytes } from '../store-collection.js';
 import { probeExecutionCache, type ExecuteOptions, type ExecutionIds, type ExecutionResult } from './cache.js';
-import type { ExecutionLiveness, MergeParts, SplitScope, SplitUnit } from './interfaces.js';
+import type { ExecutionLiveness, ExpectedPeakWatch, MergeParts, SplitScope, SplitUnit } from './interfaces.js';
 import { planForEach, planPieces, pieceSizes, type ForEachPlan, type PiecePlan, type PieceSizes } from './pieces.js';
 import { mergeComponents, mergeTreeGroups, mergeTreeLevels, planMergeRanges } from './steps.js';
 import { emittedCollectionType } from './unit-forms.js';
@@ -191,7 +193,8 @@ const PAGER_CACHE_BYTES = 256 * 2 ** 20;
  * lazily holds of it:
  * - `none`: nothing — the program never reads it, or only its size, which its
  *   index gives;
- * - `scan`: a segment at a time — the program only loops over it (`$.for`);
+ * - `scan`: a segment at a time — the program only loops over it (`$.for`), or
+ *   reads its first or its last key;
  * - `keyed`: the segments its reads by key or position reach (`get`, `has`,
  *   `range`, `prefix` and the like), as many as the runner's pager keeps — the
  *   program reads it so, and may loop over it too;
@@ -199,6 +202,17 @@ const PAGER_CACHE_BYTES = 256 * 2 ** 20;
  *   runner decodes it whole.
  */
 export type InputRead = 'none' | 'scan' | 'keyed' | 'whole';
+
+/** How a program uses one of its inputs ({@link inputUses}). */
+export interface InputUse {
+  /** What a runner that opens it lazily holds of it. */
+  readonly read: InputRead;
+  /** Whether the program goes over its rows: a loop over it, or a use a runner
+   *  decodes it whole for. One it only looks keys up in, or asks its size, its
+   *  first or its last key, it does not go over, and takes no longer over the
+   *  more of it there is. */
+  readonly walked: boolean;
+}
 
 /** The reads, from the least a runner holds to the most. */
 const READS: readonly InputRead[] = ['none', 'scan', 'keyed', 'whole'];
@@ -216,90 +230,451 @@ const KEYED_BUILTINS: ReadonlySet<string> = new Set([
   'ArrayHas', 'ArrayGet', 'ArrayTryGet', 'ArrayGetOrDefault',
 ]);
 
+/** The builtins that read a lazily opened input's two ends: its index gives
+ *  the first key and its last segment the last, so a runner holds no more of
+ *  it than a loop over it does. */
+const END_BUILTINS: ReadonlySet<string> = new Set(['DictMinKey', 'DictMaxKey', 'SetMinKey', 'SetMaxKey']);
+
+/** What a builtin that takes an input as its collection reads of it; none for
+ *  one a runner decodes the input whole for. */
+function builtinRead(builtin: string): InputRead | undefined {
+  if (SIZE_BUILTINS.has(builtin)) return 'none';
+  if (END_BUILTINS.has(builtin)) return 'scan';
+  return KEYED_BUILTINS.has(builtin) ? 'keyed' : undefined;
+}
+
+/** Maximum memoized call-context signatures per helper function in {@link inputReads}. */
+const MAX_FN_MEMO = 1024;
+
+const compareString = compareFor(StringType);
+
 /**
  * How a program reads each of its first `count` parameters — a task's inputs
- * — found from where each use of it stands in its IR.
+ * — found by lexically scoped, inter-procedural analysis of its IR.
  *
  * @remarks
  * A loop over a parameter is a scan; a builtin that takes the parameter as its
- * collection reads none of it when the index answers it (its size) and is a
- * keyed read when the input serves it by key or position — a key range among
- * them, which is how a body reads an index of a record. Any other use —
- * passing it on, binding it to another name, any other builtin, which may
- * build as much again — reads it whole, as a runner then decodes it. A
- * closure's capture of it is not a use; what the closure does with it is. A
- * parameter used in several ways is read the most of them.
+ * collection reads none of it when the index answers it (its size), is a scan
+ * when it reads its first or last key, and is a keyed read when the input
+ * serves it by key or position — a key range among them, which is how a body
+ * reads an index of a record. Analysis follows
+ * immutable `Let` variable aliases (`$.const`), immutable `Let`-bound functions
+ * (including `East.importFunction` helpers), inline `Function`/`AsyncFunction`
+ * callees, and lexical shadowing across parameters, loops, `Match`, `TryCatch`,
+ * and `Let` bindings, memoized by `(callee, boundTrackedParams)`. Any other
+ * use — binding to a mutable variable (`$.let`), passing to an unknown callee,
+ * returning, storing in a container, or any other builtin, which may build as
+ * much again — reads it whole, as a runner then decodes it. A closure's capture
+ * of it is not a use; what the closure does with it is. A parameter used in
+ * several ways is read the most of them.
  *
  * @param program - The program's root function
  * @param count - How many of its parameters are inputs
  * @returns How each input is read, in parameter order
  */
 export function inputReads(program: FunctionIR | AsyncFunctionIR, count: number): InputRead[] {
-  const names = program.value.parameters.slice(0, count).map((parameter) => parameter.value.name);
-  const reads: InputRead[] = names.map(() => 'none');
-  walkIR(program.value.body, (node, { parent }) => {
-    if (node.type !== 'Variable') return;
-    const index = names.indexOf(node.value.name);
-    if (index < 0) return;
-    let read: InputRead = 'whole';
-    if (parent !== null) {
-      // The node itself at the place: what is looped over, or the builtin's
-      // collection.
-      if ((parent.type === 'ForArray' && Object.is(parent.value.array, node))
-        || (parent.type === 'ForSet' && Object.is(parent.value.set, node))
-        || (parent.type === 'ForDict' && Object.is(parent.value.dict, node))) {
-        read = 'scan';
-      } else if (parent.type === 'Builtin' && Object.is(parent.value.arguments[0], node)) {
-        if (SIZE_BUILTINS.has(parent.value.builtin)) read = 'none';
-        else if (KEYED_BUILTINS.has(parent.value.builtin)) read = 'keyed';
-      }
-    }
-    if (READS.indexOf(read) > READS.indexOf(reads[index]!)) reads[index] = read;
-  });
-  return reads;
+  return inputUses(program, count).map(({ read }) => read);
 }
 
 /**
- * What a row of a stored collection weighs decoded, in bytes: the decoded
- * weight of a few of its segments (east's `decodedWeightFor`, by its type —
- * east-c's layout, so in east-c the memory they hold), over their rows.
+ * How a program uses each of its first `count` parameters: how it reads each,
+ * as {@link inputReads} says, and whether it goes over its rows.
+ *
+ * @param program - The program's root function
+ * @param count - How many of its parameters are inputs
+ * @returns How each input is used, in parameter order
+ */
+export function inputUses(program: FunctionIR | AsyncFunctionIR, count: number): InputUse[] {
+  type FnIR = FunctionIR | AsyncFunctionIR;
+  type Binding =
+    | { readonly kind: 'input'; readonly index: number; readonly sig: string }
+    | { readonly kind: 'fn'; readonly node: FnIR; readonly env: ReadonlyMap<string, Binding>; readonly sig: string };
+
+  const params = program.value.parameters.slice(0, Math.max(0, count));
+  const uses: { read: InputRead; walked: boolean }[] = params.map(() => ({ read: 'none', walked: false }));
+  if (uses.length === 0) return uses;
+
+  /** Notes a use of an input: a loop over it, and a use of it whole, go over it. */
+  const mark = (index: number, read: InputRead, walked = read === 'scan' || read === 'whole'): void => {
+    const use = uses[index]!;
+    if (READS.indexOf(read) > READS.indexOf(use.read)) use.read = read;
+    use.walked ||= walked;
+  };
+
+  const fnIds = new Map<FnIR, number>();
+  const fnId = (node: FnIR): number => {
+    let id = fnIds.get(node);
+    if (id === undefined) {
+      id = fnIds.size;
+      fnIds.set(node, id);
+    }
+    return id;
+  };
+
+  const fnNames = new Map<FnIR, ReadonlySet<string>>();
+  const referencedNames = (fn: FnIR): ReadonlySet<string> => {
+    let names = fnNames.get(fn);
+    if (names === undefined) {
+      const found = new Set<string>();
+      walkIR(fn.value.body as IR, (node) => {
+        if (node.type === 'Variable') found.add(node.value.name);
+      });
+      names = found;
+      fnNames.set(fn, names);
+    }
+    return names;
+  };
+
+  const envSig = (env: ReadonlyMap<string, Binding>): string => {
+    if (env.size === 0) return '';
+    return [...env.entries()]
+      .sort(([a], [b]) => compareString(a, b))
+      .map(([name, binding]) => `${name}=${binding.sig}`)
+      .join(',');
+  };
+
+  const makeClosure = (node: FnIR, env: ReadonlyMap<string, Binding>): Extract<Binding, { kind: 'fn' }> => {
+    const needed = referencedNames(node);
+    const paramNames = new Set(node.value.parameters.map((p) => p.value.name));
+    const captured = new Map<string, Binding>();
+    for (const [name, binding] of env) {
+      if (needed.has(name) && !paramNames.has(name)) captured.set(name, binding);
+    }
+    return { kind: 'fn', node, env: captured, sig: `f${fnId(node)}(${envSig(captured)})` };
+  };
+
+  const markReachableWhole = (env: ReadonlyMap<string, Binding>, seen = new Set<string>()): void => {
+    for (const binding of env.values()) {
+      if (binding.kind === 'input') {
+        mark(binding.index, 'whole');
+      } else if (!seen.has(binding.sig)) {
+        seen.add(binding.sig);
+        markReachableWhole(binding.env, seen);
+      }
+    }
+  };
+
+  const memo = new Map<FnIR, Set<string>>();
+
+  const analyzeFunction = (fn: FnIR, env: ReadonlyMap<string, Binding>): void => {
+    const needed = referencedNames(fn);
+    const scoped = new Map<string, Binding>();
+    for (const [name, binding] of env) {
+      if (needed.has(name)) scoped.set(name, binding);
+    }
+    const sig = envSig(scoped);
+    let seen = memo.get(fn);
+    if (seen?.has(sig)) return;
+    if (seen !== undefined && seen.size >= MAX_FN_MEMO) {
+      markReachableWhole(scoped);
+      return;
+    }
+    if (seen === undefined) {
+      seen = new Set<string>();
+      memo.set(fn, seen);
+    }
+    seen.add(sig);
+    analyze(fn.value.body as IR, scoped);
+  };
+
+  const resolveValue = (node: IR, env: ReadonlyMap<string, Binding>): Binding | undefined => {
+    if (node.type === 'Variable') return env.get(node.value.name);
+    if (node.type === 'Function' || node.type === 'AsyncFunction') return makeClosure(node, env);
+    if (node.type === 'Block') {
+      const statements = node.value.statements as IR[];
+      if (statements.length === 0) return undefined;
+      const blockEnv = new Map(env);
+      for (let i = 0; i < statements.length - 1; i++) analyzeStmt(statements[i]!, blockEnv);
+      const last = statements[statements.length - 1]!;
+      if (last.type === 'Let') {
+        analyzeStmt(last, blockEnv);
+        return undefined;
+      }
+      return resolveValue(last, blockEnv);
+    }
+    analyze(node, env);
+    return undefined;
+  };
+
+  const analyzeLoopTarget = (target: IR, env: ReadonlyMap<string, Binding>): void => {
+    const binding = resolveValue(target, env);
+    if (binding?.kind === 'input') mark(binding.index, 'scan');
+    else if (binding?.kind === 'fn') analyzeFunction(binding.node, binding.env);
+  };
+
+  const analyzeStmt = (stmt: IR, env: Map<string, Binding>): void => {
+    if (stmt.type === 'Let') {
+      const { variable, value } = stmt.value;
+      const name = variable.value.name;
+      if (!variable.value.mutable) {
+        const binding = resolveValue(value as IR, env);
+        if (binding !== undefined) env.set(name, binding);
+        else env.delete(name);
+      } else {
+        analyze(value as IR, env);
+        env.delete(name);
+      }
+      return;
+    }
+    analyze(stmt, env);
+  };
+
+  const analyze = (node: IR, env: ReadonlyMap<string, Binding>): void => {
+    switch (node.type) {
+      case 'Value':
+      case 'Continue':
+      case 'Break':
+        return;
+
+      case 'Variable': {
+        const binding = env.get(node.value.name);
+        if (binding?.kind === 'input') mark(binding.index, 'whole');
+        else if (binding?.kind === 'fn') analyzeFunction(binding.node, binding.env);
+        return;
+      }
+
+      case 'Error':
+        analyze(node.value.message as IR, env);
+        return;
+
+      case 'TryCatch': {
+        analyze(node.value.try_body as IR, env);
+        const catchEnv = new Map(env);
+        catchEnv.delete(node.value.message.value.name);
+        catchEnv.delete(node.value.stack.value.name);
+        analyze(node.value.catch_body as IR, catchEnv);
+        analyze(node.value.finally_body as IR, env);
+        return;
+      }
+
+      case 'Let':
+        analyzeStmt(node, new Map(env));
+        return;
+
+      case 'Assign': {
+        const target = env.get(node.value.variable.value.name);
+        if (target?.kind === 'input') mark(target.index, 'whole');
+        else if (target?.kind === 'fn') analyzeFunction(target.node, target.env);
+        analyze(node.value.value as IR, env);
+        return;
+      }
+
+      case 'As':
+      case 'NewRef':
+      case 'Variant':
+      case 'UnwrapRecursive':
+      case 'WrapRecursive':
+      case 'Return':
+        analyze(node.value.value as IR, env);
+        return;
+
+      case 'GetField':
+        analyze(node.value.struct as IR, env);
+        return;
+
+      case 'Function':
+      case 'AsyncFunction': {
+        const closure = makeClosure(node, env);
+        analyzeFunction(closure.node, closure.env);
+        return;
+      }
+
+      case 'Call':
+      case 'CallAsync': {
+        const callee = resolveValue(node.value.function as IR, env);
+        const args = node.value.arguments as IR[];
+        if (callee?.kind === 'fn') {
+          const callEnv = new Map(callee.env);
+          const calleeParams = callee.node.value.parameters;
+          for (let i = 0; i < calleeParams.length; i++) {
+            const paramName = calleeParams[i]!.value.name;
+            if (i < args.length) {
+              const bound = resolveValue(args[i]!, env);
+              if (bound !== undefined) callEnv.set(paramName, bound);
+              else callEnv.delete(paramName);
+            } else {
+              callEnv.delete(paramName);
+            }
+          }
+          for (let i = calleeParams.length; i < args.length; i++) analyze(args[i]!, env);
+          analyzeFunction(callee.node, callEnv);
+          return;
+        }
+        if (callee?.kind === 'input') mark(callee.index, 'whole');
+        for (const arg of args) analyze(arg, env);
+        return;
+      }
+
+      case 'NewArray':
+      case 'NewSet':
+      case 'NewVector':
+      case 'NewMatrix':
+        for (const v of node.value.values as IR[]) analyze(v, env);
+        return;
+
+      case 'NewDict':
+        for (const entry of node.value.values as { key: IR; value: IR }[]) {
+          analyze(entry.key, env);
+          analyze(entry.value, env);
+        }
+        return;
+
+      case 'Struct':
+        for (const field of node.value.fields as { name: string; value: IR }[]) analyze(field.value, env);
+        return;
+
+      case 'Block': {
+        const blockEnv = new Map(env);
+        for (const stmt of node.value.statements as IR[]) analyzeStmt(stmt, blockEnv);
+        return;
+      }
+
+      case 'IfElse':
+        for (const branch of node.value.ifs as { predicate: IR; body: IR }[]) {
+          analyze(branch.predicate, env);
+          analyze(branch.body, env);
+        }
+        analyze(node.value.else_body as IR, env);
+        return;
+
+      case 'Match':
+        analyze(node.value.variant as IR, env);
+        for (const c of node.value.cases as { case: string; variable: { value: { name: string } }; body: IR }[]) {
+          const caseEnv = new Map(env);
+          caseEnv.delete(c.variable.value.name);
+          analyze(c.body, caseEnv);
+        }
+        return;
+
+      case 'While':
+        analyze(node.value.predicate as IR, env);
+        analyze(node.value.body as IR, env);
+        return;
+
+      case 'ForArray': {
+        analyzeLoopTarget(node.value.array as IR, env);
+        const bodyEnv = new Map(env);
+        bodyEnv.delete(node.value.key.value.name);
+        bodyEnv.delete(node.value.value.value.name);
+        analyze(node.value.body as IR, bodyEnv);
+        return;
+      }
+
+      case 'ForSet': {
+        analyzeLoopTarget(node.value.set as IR, env);
+        const bodyEnv = new Map(env);
+        bodyEnv.delete(node.value.key.value.name);
+        analyze(node.value.body as IR, bodyEnv);
+        return;
+      }
+
+      case 'ForDict': {
+        analyzeLoopTarget(node.value.dict as IR, env);
+        const bodyEnv = new Map(env);
+        bodyEnv.delete(node.value.key.value.name);
+        bodyEnv.delete(node.value.value.value.name);
+        analyze(node.value.body as IR, bodyEnv);
+        return;
+      }
+
+      case 'Builtin': {
+        const args = node.value.arguments as IR[];
+        const read = builtinRead(node.value.builtin);
+        if (args.length > 0 && read !== undefined) {
+          const target = resolveValue(args[0]!, env);
+          if (target?.kind === 'input') {
+            mark(target.index, read, false);
+          } else if (target?.kind === 'fn') {
+            analyzeFunction(target.node, target.env);
+          }
+          for (let i = 1; i < args.length; i++) analyze(args[i]!, env);
+          return;
+        }
+        for (const arg of args) analyze(arg, env);
+        return;
+      }
+
+      case 'Platform':
+        for (const arg of node.value.arguments as IR[]) analyze(arg, env);
+        return;
+
+      default: {
+        const exhaustive: never = node;
+        return exhaustive;
+      }
+    }
+  };
+
+  const rootEnv = new Map<string, Binding>();
+  for (let i = 0; i < params.length; i++) {
+    rootEnv.set(params[i]!.value.name, { kind: 'input', index: i, sig: `i${i}` });
+  }
+  for (let i = params.length; i < program.value.parameters.length; i++) {
+    rootEnv.delete(program.value.parameters[i]!.value.name);
+  }
+  analyze(program.value.body as IR, rootEnv);
+  return uses;
+}
+
+/** Sampled decoded-weight statistics for a stored collection. */
+interface CollectionWeight {
+  /** Decoded bytes per stored segment byte (`sampledDecodedWeight / sampledStoredBytes`). */
+  readonly bytesRatio: number;
+  /** Mean decoded bytes of one sampled segment (`sampledDecodedWeight / sampledSegments`). */
+  readonly avgSegWeight: number;
+}
+
+/**
+ * Sampled decoded weight of a stored collection: the decoded-to-stored byte
+ * ratio and the mean decoded weight of one segment (east's `decodedWeightFor`,
+ * by its type — east-c's layout, so in east-c the memory they hold), measured
+ * over up to {@link SAMPLE_SEGMENTS} segments.
+ *
+ * @remarks
+ * Scaling by stored bytes (`bytesRatio`) rather than row counts stays accurate
+ * on heterogeneous collections whose sampled segments hold a few large rows
+ * while other pieces hold thousands of small rows.
  *
  * @param opened - The collection
- * @returns The bytes a row weighs decoded; 0 for an empty collection
+ * @returns The sampled byte ratio and average segment decoded weight; zeroes for an empty collection
  */
-async function rowWeight(opened: DatasetSegments): Promise<number> {
+async function collectionWeight(opened: DatasetSegments): Promise<CollectionWeight> {
   const count = opened.segmentCount;
-  if (count === 0) return 0;
+  if (count === 0) return { bytesRatio: 0, avgSegWeight: 0 };
   const type = opened.typeValue;
   const weigh = decodedWeightFor(type);
   const decode = decodeBeast2ElementsFor(type);
   const keyType = segmentKeyTypeOf(type);
   const compare = keyType === null ? null : compareFor(keyType) as (a: unknown, b: unknown) => number;
   let weight = 0;
-  let rows = 0;
+  let stored = 0;
   const picks = [...new Set(Array.from({ length: SAMPLE_SEGMENTS }, (_, i) => Math.floor(i * (count - 1) / Math.max(1, SAMPLE_SEGMENTS - 1))))];
   for (const seg of picks) {
+    const segBytes = await opened.segment(seg);
     const elements: unknown[] = [];
-    for await (const element of decode([await opened.segment(seg)])) elements.push(element);
+    for await (const element of decode([segBytes])) elements.push(element);
     // The segment as the pager keeps it: a container of its rows.
     const container = type.type === 'Set' ? new SortedSet(elements, compare!)
       : type.type === 'Dict' ? new SortedMap(elements as [unknown, unknown][], compare!)
         : elements;
     weight += weigh(container);
-    rows += elements.length;
+    stored += segBytes.byteLength;
   }
-  return rows === 0 ? 0 : weight / rows;
+  return {
+    bytesRatio: stored === 0 ? 0 : weight / stored,
+    avgSegWeight: weight / picks.length,
+  };
 }
 
 /**
  * What the largest of a split task's pieces holds of its inputs, as its
  * program reads them ({@link inputReads}): an input it only loops over, two
  * segments of it; one it reads by key, the segments its pager keeps, at most;
- * any other, all of its rows — each at what a row of that input weighs decoded
- * ({@link rowWeight}). A value that is not a collection counts at its stored
- * bytes, and the runner's own memory and, for a Set or Dict output, its
- * sorter's buffer are added. A runner that decodes its inputs whole, and a
- * program that cannot be read, read every input whole.
+ * any other, all of its stored bytes scaled by the collection's sampled
+ * decoded-to-stored byte ratio ({@link collectionWeight}). A value that is not
+ * a collection counts at its stored bytes, and the runner's own memory and, for
+ * a Set or Dict output, its sorter's buffer are added. A runner that decodes
+ * its inputs whole, and a program that cannot be read, read every input whole.
  *
  * @remarks
  * The estimate the pieces' stage starts with the first time its task runs,
@@ -323,21 +698,21 @@ export async function piecesWeight(
   units: readonly SplitUnit[],
   planned: ReadonlyMap<number, DatasetSegments> = new Map(),
 ): Promise<number> {
-  const reads = await taskInputReads(storage, repo, task);
-  /** What an input of `rows` rows of `row` bytes each, in segments of
-   *  `segmentRows` rows, holds as it is read. */
-  const held = (read: InputRead, rows: number, row: number, segmentRows: number): number => {
-    const segments = Math.min(rows, 2 * segmentRows) * row;
+  const uses = await taskInputUses(storage, repo, task);
+  /** What a collection of `storedBytes` segment bytes holds as it is read. */
+  const held = (read: InputRead, storedBytes: number, weight: CollectionWeight): number => {
     if (read === 'none') return 0;
-    if (read === 'scan') return segments;
-    if (read === 'keyed') return Math.min(rows * row, PAGER_CACHE_BYTES + segments);
-    return rows * row;
+    const whole = storedBytes * weight.bytesRatio;
+    const scan = Math.min(whole, 2 * weight.avgSegWeight);
+    if (read === 'scan') return scan;
+    if (read === 'keyed') return Math.min(whole, PAGER_CACHE_BYTES + scan);
+    return whole;
   };
-  const partitioned: { index: number; read: InputRead; row: number; segmentRows: number }[] = [];
+  const partitioned: { index: number; read: InputRead; weight: CollectionWeight }[] = [];
   const eachInputs: { index: number; read: InputRead }[] = [];
   let shared = RUNNER_BYTES + (task.output.kind.type === 'set' || task.output.kind.type === 'dict' ? SORTER_BYTES : 0);
   for (const [index, input] of task.inputs.entries()) {
-    const read = reads[index]!;
+    const { read } = uses[index]!;
     if (read === 'none') continue;
     if (input.partition.type === 'some' && input.partition.value.type === 'each') {
       eachInputs.push({ index, read });
@@ -351,10 +726,9 @@ export async function piecesWeight(
       shared += (await storage.objects.stat(repo, hash)).size;
       continue;
     }
-    const row = await rowWeight(opened);
-    const segmentRows = opened.elementCount / Math.max(1, opened.segmentCount);
-    if (input.partition.type === 'some') partitioned.push({ index, read, row, segmentRows });
-    else shared += held(read, opened.elementCount, row, segmentRows);
+    const weight = await collectionWeight(opened);
+    if (input.partition.type === 'some') partitioned.push({ index, read, weight });
+    else shared += held(read, manifestByteSize(opened.manifest), weight);
   }
   let largest = 0;
   // A few manifests at a time: a stage may have hundreds of pieces.
@@ -362,17 +736,16 @@ export async function piecesWeight(
     for (let at = 0; at < units.length; at += ESTIMATE_READS) {
       const weights = await Promise.all(units.slice(at, at + ESTIMATE_READS).map(async (unit) => {
         let bytes = 0;
-        for (const { index, read, row, segmentRows } of partitioned) {
-          const rows = (await DatasetSegments.open(storage, repo, unit.inputs[index]!)).elementCount;
-          bytes += held(read, rows, row, segmentRows);
+        for (const { index, read, weight } of partitioned) {
+          const piece = await DatasetSegments.open(storage, repo, unit.inputs[index]!);
+          bytes += held(read, manifestByteSize(piece.manifest), weight);
         }
         for (const { index, read } of eachInputs) {
           const hash = unit.inputs[index]!;
           try {
             const opened = await DatasetSegments.open(storage, repo, hash);
-            const row = await rowWeight(opened);
-            const segmentRows = opened.elementCount / Math.max(1, opened.segmentCount);
-            bytes += held(read, opened.elementCount, row, segmentRows);
+            const weight = await collectionWeight(opened);
+            bytes += held(read, manifestByteSize(opened.manifest), weight);
           } catch {
             bytes += (await storage.objects.stat(repo, hash)).size;
           }
@@ -385,23 +758,75 @@ export async function piecesWeight(
   return Math.ceil(shared + largest);
 }
 
-/** How the task's program reads each of its inputs: whole, every one, on a
+/** How a program uses each of its parameters, its inputs the first of them, from
+ *  its IR bundle: one decoder for every program, so what it finds is kept by the
+ *  program's hash ({@link keptObject}). */
+function programUses(bytes: Uint8Array): InputUse[] {
+  let program: FunctionIR | AsyncFunctionIR;
+  try {
+    program = decodeEastIR(bytes).ir;
+  } catch {
+    program = decodeAsyncEastIR(bytes).ir;
+  }
+  return inputUses(program, program.value.parameters.length);
+}
+
+/** How the task's program uses each of its inputs: whole, every one, on a
  *  runner that decodes them so, or when the program cannot be read. */
-async function taskInputReads(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputRead[]> {
-  const whole = task.inputs.map((): InputRead => 'whole');
+async function taskInputUses(storage: StorageBackend, repo: string, task: TaskObject): Promise<InputUse[]> {
+  const whole = task.inputs.map((): InputUse => ({ read: 'whole', walked: true }));
   if (task.body.type !== 'east' || task.runner.type === 'custom' || task.runner.value.decode.type === 'whole') return whole;
   try {
-    const bytes = await storage.objects.read(repo, task.body.value.program);
-    let program: FunctionIR | AsyncFunctionIR;
-    try {
-      program = decodeEastIR(bytes).ir;
-    } catch {
-      program = decodeAsyncEastIR(bytes).ir;
-    }
-    return inputReads(program, task.inputs.length);
+    return (await keptObject(storage, repo, task.body.value.program, programUses)).slice(0, task.inputs.length);
   } catch {
     return whole;
   }
+}
+
+/** Which of a task's partitioned inputs its pieces are cut over, by position:
+ *  those its program goes over ({@link InputUse.walked}); every one, where it
+ *  has only one, or goes over none. */
+async function cutInputs(storage: StorageBackend, repo: string, task: TaskObject): Promise<ReadonlySet<number>> {
+  const partitioned = [...task.inputs.keys()].filter((index) => task.inputs[index]!.partition.type === 'some');
+  if (partitioned.length < 2) return new Set(partitioned);
+  const uses = await taskInputUses(storage, repo, task);
+  const walked = partitioned.filter((index) => uses[index]!.walked);
+  return new Set(walked.length === 0 ? partitioned : walked);
+}
+
+/**
+ * Plans the pieces of a task whose work is split over its inputs
+ * ({@link planPieces}), cut over the partitioned inputs its program goes over.
+ *
+ * @remarks
+ * Every partitioned input is cut at the same keys, but one the program only
+ * looks keys up in costs a unit what it looks up, however much it holds, so it
+ * moves no cut: a few rows joined to a large collection by key are one piece,
+ * where cutting over the heavier would start a unit for each of its pieces.
+ *
+ * Whoever plans a task's pieces plans them here — its run, a `first` split
+ * call's, and an explain — so each finds the pieces the others ran.
+ *
+ * @param storage - Storage backend
+ * @param repo - Repository identifier
+ * @param task - The task, which {@link isSplitTask}, and no `e3.forEach` task
+ * @param inputHashes - Its input hashes, in input order
+ * @param options - `signal`, which stops the planning between pieces
+ * @returns The pieces, the input they were cut over, and the sizes they were
+ *   cut at
+ * @throws As {@link planPieces} does
+ */
+export async function planTaskPieces(
+  storage: StorageBackend,
+  repo: string,
+  task: TaskObject,
+  inputHashes: readonly string[],
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<PiecePlan> {
+  return planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, {
+    ...(options.signal !== undefined && { signal: options.signal }),
+    over: await cutInputs(storage, repo, task),
+  });
 }
 
 /**
@@ -446,6 +871,8 @@ export function isForEachTask(task: TaskObject): boolean {
  * @param scope - The execution of the task the unit runs in
  *   ({@link SplitTask.scope}); none for the one unit of a task that is one
  *   piece
+ * @param expectedPeakWatch - Live view of the stage's expected peak memory
+ *   ({@link SplitTask.stageEstimate}); none for a single-piece task
  * @returns The execution's result
  */
 export type UnitExecutor = (
@@ -456,6 +883,7 @@ export type UnitExecutor = (
   own: boolean,
   guessed?: boolean,
   scope?: SplitScope,
+  expectedPeakWatch?: ExpectedPeakWatch,
 ) => Promise<ExecutionResult>;
 
 /**
@@ -579,6 +1007,10 @@ export class SplitTask {
   /** The largest peak any unit of the task has reached, in bytes: the one its
    *  own execution records. */
   private peakBytes: number | undefined;
+  /** Subscribers observing the current stage's {@link stagePeak} and {@link stagePeakGuessed}. */
+  private stageListeners = new Set<() => void>();
+  /** Per-stage live watch handed to units launched in the current stage. */
+  private currentStageWatch: ExpectedPeakWatch | undefined;
   /** This execution's split scope ({@link scope}): an id made afresh, of
    *  nothing the task runs over, and its end. */
   private readonly scopeId = uuidv7();
@@ -652,6 +1084,15 @@ export class SplitTask {
   }
 
   /**
+   * Live view of this stage's {@link stagePeak} and {@link stagePeakGuessed}
+   * ({@link ExpectedPeakWatch}) so queued units tighten their reservations as
+   * soon as an earlier unit settles; `undefined` for a single-piece task.
+   */
+  get stageEstimate(): ExpectedPeakWatch | undefined {
+    return this.currentStageWatch;
+  }
+
+  /**
    * The execution the stage's units run in, as each is given it
    * ({@link SplitScope}): one id for every stage of this execution, which
    * ends as the execution ends — however it ends, or once it is left
@@ -674,6 +1115,7 @@ export class SplitTask {
    * of the execution runs after it. Ending it again does nothing.
    */
   endScope(): void {
+    this.stageListeners.clear();
     this.scopeEnded.abort();
   }
 
@@ -762,7 +1204,7 @@ export class SplitTask {
           // is only one item — never `own: true` over the whole collection.
           stage = variant('pieces', eachPlan.items);
         } else {
-          cut = await planPieces(storage, repo, task.inputs, inputHashes, pieceSizes, options.signal === undefined ? {} : { signal: options.signal });
+          cut = await planTaskPieces(storage, repo, task, inputHashes, options.signal === undefined ? {} : { signal: options.signal });
           split.sizes = cut.sizes;
           split.opened = cut.opened;
           if (cut.pieces.length === 1) {
@@ -782,7 +1224,7 @@ export class SplitTask {
 
     await split.recordRunning();
     // The log says which input the pieces/items were planned over: the heaviest
-    // partitioned input, or the forEach collection. An input with no path — a
+    // the program goes over, or the forEach collection. An input with no path — a
     // split call's, an index build's — is named by its position, 1-based, as
     // the planner's errors name it.
     if (cut !== null) {
@@ -874,10 +1316,15 @@ export class SplitTask {
    * @param result - The unit's result
    */
   unitSettled(index: number, result: ExecutionResult): void {
+    const beforePeak = this.stagePeak;
+    const beforeGuessed = this.stagePeakGuessed;
     this.settled++;
     if (result.peakBytes !== undefined) {
       this.stagePeakBytes = Math.max(this.stagePeakBytes ?? 0, result.peakBytes);
       this.peakBytes = Math.max(this.peakBytes ?? 0, result.peakBytes);
+    }
+    if (this.stagePeak !== beforePeak || this.stagePeakGuessed !== beforeGuessed) {
+      for (const listener of [...this.stageListeners]) listener();
     }
     const total = this.current.units.length;
     if (this.current.plan !== null) {
@@ -1144,10 +1591,10 @@ export class SplitTask {
   }
 
   /** The sizes the pieces were cut at: those the planning found, or, for a
-   *  stage taken up from a plan, those the heaviest partitioned input gives,
-   *  as the planning weighed it. A task given its parts was cut from no input:
-   *  its sizes are those an input of the parts' weight together gives, so a
-   *  merge range holds about what a piece of such an input would. */
+   *  stage taken up from a plan, those the heaviest input they are cut over
+   *  gives, as the planning weighed it. A task given its parts was cut from no
+   *  input: its sizes are those an input of the parts' weight together gives,
+   *  so a merge range holds about what a piece of such an input would. */
   private async cutSizes(): Promise<PieceSizes> {
     if (this.sizes === null) {
       if (this.given !== null) {
@@ -1160,9 +1607,8 @@ export class SplitTask {
         this.sizes = pieceSizes(bytes);
         return this.sizes;
       }
-      const weights = await Promise.all(this.task.inputs.flatMap((input, index) => input.partition.type === 'some'
-        ? [DatasetSegments.open(this.storage, this.repo, this.inputHashes[index]!).then((opened) => opened.bytes)]
-        : []));
+      const weights = await Promise.all([...await cutInputs(this.storage, this.repo, this.task)]
+        .map((index) => DatasetSegments.open(this.storage, this.repo, this.inputHashes[index]!).then((opened) => opened.bytes)));
       this.sizes = pieceSizes(Math.max(0, ...weights));
     }
     return this.sizes;
@@ -1188,6 +1634,17 @@ export class SplitTask {
     this.done = 0;
     this.settled = 0;
     this.stagePeakBytes = undefined;
+    this.stageListeners.clear();
+    const listeners = new Set<() => void>();
+    this.stageListeners = listeners;
+    this.currentStageWatch = {
+      current: () => this.stagePeak,
+      guessed: () => this.stagePeakGuessed,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
     if (stage.type === 'pieces') {
       this.phase = 'partition';
       this.current = { plan, units: stageUnits(stage), merge: null };
@@ -1490,7 +1947,7 @@ export async function executeSplitTask(
         } else {
           const run = (async () => (options.force ? null : await probeExecutionCache(storage, repo, taskHash, unitHash, executionAlive))
             ?? await execute(unit.inputs, { inHash: unitHash, executionId: uuidv7(), startTime: Date.now() }, unit.merge, split.stagePeak, unit.own,
-              split.stagePeakGuessed, scope))();
+              split.stagePeakGuessed, scope, split.stageEstimate))();
           run.catch(() => {});
           unitRuns.set(unitHash, run);
           result = await run;

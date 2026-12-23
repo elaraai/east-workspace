@@ -87,10 +87,13 @@ export function jsPrintDiffers(type: ts.Type, t: TsModule): boolean {
 }
 
 /** Is `id` JavaScript's own global (`String`, `BigInt`, `Set`, `JSON`, …) — declared
- * by the default library, not shadowed by a local or an import? */
+ * by the default library, not shadowed by a local or an import? What declares the
+ * global's VALUE decides: another package may add members to its interface — Node's
+ * types give `String` and `Array` an `at()` — and the global is JavaScript's still. */
 export function isGlobalBuiltin(id: ts.Identifier, ctx: RuleContext): boolean {
   const declarations = ctx.checker.getSymbolAtLocation(id)?.declarations ?? [];
-  return declarations.length > 0 && declarations.every((d) => {
+  const values = declarations.filter((d) => !ctx.ts.isInterfaceDeclaration(d));
+  return values.length > 0 && values.every((d) => {
     const file = d.getSourceFile();
     return ctx.program?.isSourceFileDefaultLibrary(file) ?? /\/typescript\/lib\/lib\.[^/]*\.d\.ts$/.test(file.fileName.replace(/\\/g, "/"));
   });
@@ -107,6 +110,28 @@ export function skipValueWrappers(e: ts.Expression, t: TsModule): ts.Expression 
       return cur;
     }
   }
+}
+
+/**
+ * What a `const` was bound to: the initializer of the `const` declaration `id`
+ * names. A rule reads a value through the name it was given, and only through
+ * a `const`, which is that value wherever it is read.
+ *
+ * @param id - The identifier
+ * @param ctx - The rule context
+ * @returns The initializer, or undefined where `id` names no `const` with one
+ *   (a `let`, a parameter, an import)
+ */
+export function constInitializer(id: ts.Identifier, ctx: RuleContext): ts.Expression | undefined {
+  const t = ctx.ts;
+  const decl = ctx.checker.getSymbolAtLocation(id)?.valueDeclaration;
+  if (
+    decl !== undefined && t.isVariableDeclaration(decl) && decl.initializer !== undefined &&
+    t.isVariableDeclarationList(decl.parent) && (decl.parent.flags & t.NodeFlags.Const) !== 0
+  ) {
+    return decl.initializer;
+  }
+  return undefined;
 }
 
 /** Methods that read an element out of a collection. */
@@ -145,13 +170,8 @@ function eastValueExpression(e: ts.Expression, ctx: RuleContext, depth: number):
   }
   // A `const` bound to one of the above.
   if (t.isIdentifier(expr) && depth < 3) {
-    const decl = ctx.checker.getSymbolAtLocation(expr)?.valueDeclaration;
-    if (
-      decl !== undefined && t.isVariableDeclaration(decl) && decl.initializer !== undefined &&
-      t.isVariableDeclarationList(decl.parent) && (decl.parent.flags & t.NodeFlags.Const) !== 0
-    ) {
-      return eastValueExpression(decl.initializer, ctx, depth + 1);
-    }
+    const bound = constInitializer(expr, ctx);
+    if (bound !== undefined) return eastValueExpression(bound, ctx, depth + 1);
   }
   return false;
 }

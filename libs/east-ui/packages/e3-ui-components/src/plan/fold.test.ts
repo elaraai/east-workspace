@@ -15,8 +15,8 @@
  */
 
 import { describe, test, expect } from "vitest";
-import { none, some, variant } from "@elaraai/east";
-import { bucketGroups, foldChartBandPoints, foldChartLayers, foldChartPoints, foldHeatArm, foldNumbers, foldSegmentCells, foldTableCells, foldWeightCells } from "./fold.js";
+import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { bucketGroups, foldBarCells, foldChartBandPoints, foldChartLayers, foldChartPoints, foldHeatArm, foldNumbers, foldSegmentCells, foldTableCells, foldWeightCells } from "./fold.js";
 import { planScale } from "./scale.js";
 import type { PlanInstantValue } from "./instant.js";
 import { PLAN_WORDS } from "./words.js";
@@ -129,6 +129,47 @@ describe("the per-kind folds", () => {
         }]);
         expect(foldSegmentCells(cells, "count", MONTH, undefined)[0]!.segments.map((s) => s.weight)).toEqual([2, 1]);
         expect(foldSegmentCells(cells, "min", MONTH, undefined)[0]!.segments.map((s) => s.weight)).toEqual([1, 0]);
+    });
+
+    test("stacked bar cells fold key by key — preserving identity when lone, treating absent keys as 0 for mean/min, counting present carriers for count, and returning a SortedMap", () => {
+        const cmp = compareFor(StringType);
+        const mk = (entries: [string, number][]) => new SortedMap<string, number>(entries, cmp);
+        const lone = [{ at: WEEKS[0]!, values: mk([["a", 10], ["b", 5]]), label: some("15") }];
+        expect(foldBarCells(lone, "mean", MONTH, undefined)).toBe(lone);
+
+        const cells = [
+            { at: WEEKS[0]!, values: mk([["a", 10], ["b", 4]]), label: some("14") },
+            { at: WEEKS[1]!, values: mk([["a", 20], ["c", 6]]), label: some("26") },
+        ];
+        const mean = foldBarCells(cells, "mean", MONTH, undefined);
+        expect(mean).toHaveLength(1);
+        expect(mean[0]!.at).toEqual(JUL);
+        expect(mean[0]!.label).toEqual(none);
+        expect(mean[0]!.values).toBeInstanceOf(SortedMap);
+        expect([...mean[0]!.values.entries()]).toEqual([["a", 15], ["b", 2], ["c", 3]]);
+
+        expect([...foldBarCells(cells, "sum", MONTH, undefined)[0]!.values.entries()]).toEqual([["a", 30], ["b", 4], ["c", 6]]);
+        expect([...foldBarCells(cells, "max", MONTH, undefined)[0]!.values.entries()]).toEqual([["a", 20], ["b", 4], ["c", 6]]);
+        expect([...foldBarCells(cells, "min", MONTH, undefined)[0]!.values.entries()]).toEqual([["a", 10], ["b", 0], ["c", 0]]);
+        expect([...foldBarCells(cells, "last", MONTH, undefined)[0]!.values.entries()]).toEqual([["a", 20], ["b", 0], ["c", 6]]);
+        expect([...foldBarCells(cells, "count", MONTH, undefined)[0]!.values.entries()]).toEqual([["a", 2], ["b", 1], ["c", 1]]);
+
+        const arm = variant("bars", {
+            cells,
+            stages: [{ key: "a", label: none, color: none }],
+            max: some(40),
+            warnAt: none,
+            outline: true,
+            fold: variant("mean", null),
+            format: none,
+            legend: true,
+            legendTitle: none,
+        });
+        const foldedArm = foldHeatArm(arm, MONTH, undefined, PLAN_WORDS);
+        expect(foldedArm.type).toBe("bars");
+        if (foldedArm.type === "bars") {
+            expect([...foldedArm.value.cells[0]!.values.entries()]).toEqual([["a", 15], ["b", 2], ["c", 3]]);
+        }
     });
 
     test("chart points fold their finite values; a bucket of gaps stays a gap", () => {

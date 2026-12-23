@@ -80,3 +80,33 @@ export function lockedVersions(lock, name) {
     .filter((locked) => typeof locked.name === 'string' && typeof locked.version === 'string' && canonicalName(locked.name) === wanted)
     .map((locked) => locked.version);
 }
+
+/**
+ * The locked wheel entries for a package whose URL ends with `urlSuffix`
+ * (e.g. `x86_64.whl`), returning `{ version, url, sha256 }` for each match.
+ *
+ * @param lock - The lock's text
+ * @param name - The package, compared by PEP 503 canonical name
+ * @param urlSuffix - Required suffix of the wheel URL
+ * @returns Matching wheel records
+ */
+export function lockedWheels(lock, name, urlSuffix = 'x86_64.whl') {
+  const wanted = canonicalName(name);
+  const pkgs = readToml(lock, [
+    'json.dump([{"name": p.get("name"), "version": p.get("version"), "wheels": p.get("wheels", [])}',
+    '           for p in read.get("package", [])], sys.stdout)',
+  ].join('\n'), 'lock');
+  const out = [];
+  for (const pkg of pkgs) {
+    if (typeof pkg.name !== 'string' || typeof pkg.version !== 'string') continue;
+    if (canonicalName(pkg.name) !== wanted) continue;
+    for (const whl of Array.isArray(pkg.wheels) ? pkg.wheels : []) {
+      const url = whl?.url;
+      const hash = whl?.hash;
+      if (typeof url !== 'string' || !url.endsWith(urlSuffix)) continue;
+      const sha256 = typeof hash === 'string' && hash.startsWith('sha256:') ? hash.slice('sha256:'.length).toLowerCase() : null;
+      out.push({ version: pkg.version, url, sha256 });
+    }
+  }
+  return out;
+}

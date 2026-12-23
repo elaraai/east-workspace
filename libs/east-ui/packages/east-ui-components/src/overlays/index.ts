@@ -29,16 +29,6 @@ export {
 } from "./hover-card/index.js";
 
 export {
-    EastChakraDialog,
-    DialogContent,
-    toChakraDialog,
-    type DialogValue,
-    type DialogOpenInputValue,
-    type EastChakraDialogProps,
-    type DialogContentProps,
-} from "./dialog/index.js";
-
-export {
     EastChakraDrawer,
     DrawerContent,
     toChakraDrawer,
@@ -62,15 +52,8 @@ export {
 } from "./toggle-tip/index.js";
 
 export {
-    EastChakraCommandPalette,
-    type CommandPaletteValue,
-    type EastChakraCommandPaletteProps,
-} from "./command-palette/index.js";
-
-export {
     OverlayManagerProvider,
     type OverlayManagerProviderProps,
-    DialogOpenImpl,
     DrawerOpenImpl,
     OverlayImpl,
 } from "./overlay-manager.js";

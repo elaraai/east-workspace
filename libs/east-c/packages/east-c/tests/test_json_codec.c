@@ -61,6 +61,23 @@ static char *repeat(char c, size_t n)
     return s;
 }
 
+/* The JSON array of `n` copies of `item`, n at least 1. */
+static char *array_of(const char *item, size_t n)
+{
+    size_t len = strlen(item);
+    char *s = malloc(n * (len + 1) + 2); /* the items, a comma between two, [ ] and NUL */
+    if (!s) return NULL;
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+        s[at++] = i ? ',' : '[';
+        memcpy(s + at, item, len);
+        at += len;
+    }
+    s[at++] = ']';
+    s[at] = '\0';
+    return s;
+}
+
 /* The message east_json_decode_with_error gives for `message` at `path`
  * ("" for none) under `type`, as TypeScript words it. */
 static char *expected_error(const char *message, const char *path, EastType *type)
@@ -330,19 +347,20 @@ static void test_matrices(void)
      * read: 17 elements once grew the buffer to nothing and freed it twice,
      * 65 a matrix's. */
     EastType *of_null = east_vector_type(&east_null_type);
-    char json[512] = "[";
-    for (int i = 0; i < 17; i++)
-        strcat(json, i ? ",null" : "null");
-    strcat(json, "]");
-    expect_refused(json, of_null, "a Vector or Matrix element must be Float, Integer or Boolean",
-                   "");
+    char *nulls = array_of("null", 17);
     EastType *of_strings = east_matrix_type(&east_string_type);
-    strcpy(json, "[[");
-    for (int i = 0; i < 65; i++)
-        strcat(json, i ? ",\"s\"" : "\"s\"");
-    strcat(json, "]]");
-    expect_refused(json, of_strings, "a Vector or Matrix element must be Float, Integer or Boolean",
-                   "");
+    char *row = array_of("\"s\"", 65);
+    char *rows = row ? array_of(row, 1) : NULL;
+    CHECK(nulls && rows, "a Vector's and a Matrix's documents");
+    if (nulls)
+        expect_refused(nulls, of_null,
+                       "a Vector or Matrix element must be Float, Integer or Boolean", "");
+    if (rows)
+        expect_refused(rows, of_strings,
+                       "a Vector or Matrix element must be Float, Integer or Boolean", "");
+    free(nulls);
+    free(row);
+    free(rows);
 
     EastType *floats = east_vector_type(&east_float_type);
     v = expect_decoded("[1.5,\"NaN\",\"-0.0\",3]", floats);

@@ -25,6 +25,7 @@ import { useSlotClass } from "@elaraai/east-ui-components/internal";
 import { PlanBodyRow } from "../rows/BodyRow.js";
 import { BandCounts, BandPlot, groupMetaOf, useGroupBandCounts } from "../rows/GroupRow.js";
 import { PlanPartBoundary } from "../rows/PartBoundary.js";
+import { PlanSourceTag, usePlanRowOrigin } from "../rows/element-source.js";
 import { planRowRole } from "../rows/row-facts.js";
 import { GridSeparators, type PlanRowDrop } from "../rows/RowShell.js";
 import { PlanStatusIcon } from "../rows/StatusIcon.js";
@@ -160,7 +161,8 @@ export function renderPlanRow(v: VisibleRow, ctx: PlanRowContext): ReactNode {
  * machines"), status/value, and event counts read directly from the canvas's
  * shared band-counts store (zero extra queries or layout reads). A click takes
  * the reader to the parent's row. Not a row of the grid: a reader already
- * hears each row's level, and ← walks to the parent.
+ * hears each row's level, and ← walks to the parent. A parent a load wrote
+ * names its source here as its own row does (east-workspace#2079).
  */
 export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCount, partial, onGo }: {
     parent: PlanRowValue;
@@ -180,6 +182,7 @@ export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCou
     const slot = useSlotClass();
     const isGroup = parent.kind.type === "group";
     const { drawn, fresh } = useGroupBandCounts(parent.key, isGroup && parent.kind.value.summary.type === "none");
+    const origin = usePlanRowOrigin(parent);
     if (!isGroup) {
         return (
             <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
@@ -187,6 +190,7 @@ export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCou
                 <div className={slot(styles.groupName)} data-across="">
                     {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
                     <span data-plan-gutter="label">{parent.gutter.label}</span>
+                    <PlanSourceTag origin={origin} styles={styles} />
                 </div>
             </div>
         );
@@ -194,6 +198,7 @@ export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCou
     const meta = groupMetaOf(parent, memberCount, partial, words);
     const value = parent.gutter.value.type === "some" ? parent.gutter.value.value : undefined;
     const statusTone = parent.status.type === "some" ? parent.status.value.type : undefined;
+    const metaCell = meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>;
     return (
         <div className={slot(styles.stickyParent)} style={{ gridTemplateColumns: gridTemplate }}
             data-plan-sticky={parent.key} aria-hidden="true" onClick={onGo}>
@@ -201,7 +206,7 @@ export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCou
                 <span className={slot(styles.caret)}>
                     <FontAwesomeIcon icon={faCaretDown} />
                 </span>
-                <span data-plan-gutter="title">
+                <span data-plan-gutter="title" data-from={origin !== undefined ? "" : undefined}>
                     {path.length > 0 ? (
                         <span data-plan-sticky-heading="">
                             {path.map((a) => <span key={a.key} className={slot(styles.stickyPath)} data-plan-sticky-path="">{a.gutter.label}</span>)}
@@ -210,7 +215,7 @@ export function PlanStickyParent({ parent, path, styles, gridTemplate, memberCou
                     ) : (
                         <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{parent.gutter.label}</span>
                     )}
-                    {meta !== undefined && <span className={slot(styles.groupMeta)} data-plan-gutter="meta">{meta}</span>}
+                    {origin === undefined ? metaCell : <span className={slot(styles.gutterFrom)}>{metaCell}<PlanSourceTag origin={origin} styles={styles} /></span>}
                 </span>
                 <span className={slot(styles.gutterSlot)} data-plan-gutter="slot">
                     <PlanStatusIcon tone={statusTone} styles={styles} />

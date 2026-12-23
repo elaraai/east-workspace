@@ -17,7 +17,7 @@ PAGE_PORT ?= 4300
 ## steps-<STEPS> unless given.
 STEPS ?= 5000000
 
-.PHONY: help plan-steps plan-number plan-nested plan-deep-tree sheet-records studio query page serve-api serve-page
+.PHONY: help plan-steps plan-number plan-nested plan-deep-tree sheet-records studio studio-full query page serve-api serve-page
 
 help:
 	@echo "east-ui-e2e (e3-ui surfaces over a real e3)"
@@ -43,6 +43,10 @@ help:
 	@echo "                               with action columns"
 	@echo "  studio WS=name             - A page library in place: an author's (?task=studio_library) and a readers'"
 	@echo "                               (?task=studio_readers), over one pages record with an alert set on a page"
+	@echo "  studio-full WS=name        - The whole Studio, for trying every setting of it by hand (studio-full/TEST_SCRIPT.md):"
+	@echo "                               an author's library (?task=studio_full_library) and a readers'"
+	@echo "                               (?task=studio_full_readers) over six sources, between them every kind of field and"
+	@echo "                               every way a source is bound, and pages of every visual, in every state"
 	@echo "  query WS=name              - A query library in place: an author's (?task=query_library) and a readers'"
 	@echo "                               (?task=query_readers), over one saved queries record"
 	@echo "  page                       - Build the page into LAB_DIR"
@@ -79,6 +83,15 @@ studio:
 	pnpm exec e3 repo create $(REPO) --exist-ok
 	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),studio) --from-source studio/package.tsx
 	pnpm exec e3 dataflow run $(REPO) $(or $(WS),studio)
+
+## The whole Studio (east-workspace#1963): six sources — one paged, one a Dict, one a record, one of every East type,
+## one with no rows — five components (one withdrawn, one listed twice on purpose), and pages of every visual in every
+## state a library shows. What studio-full/TEST_SCRIPT.md is run against; a run of it changes the workspace, so deploy it
+## to a new name to run it again. The deploy starts east-node and east-c: both must be on PATH.
+studio-full:
+	pnpm exec e3 repo create $(REPO) --exist-ok
+	pnpm exec e3 workspace deploy $(REPO) $(or $(WS),studio-full) --from-source studio-full/package.tsx
+	pnpm exec e3 dataflow run $(REPO) $(or $(WS),studio-full)
 
 query:
 	pnpm exec e3 repo create $(REPO) --exist-ok

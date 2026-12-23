@@ -37,6 +37,8 @@ export const popoverSlotRecipe = defineSlotRecipe({
              * anchor no limit, its 85vh still its most — what the side it opens
              * on is chosen by. Set and cleared in one go, never drawn. */
             "&[data-own-height]": { "--available-height": "100vh" },
+            /* Close without an exit animation so Zag Presence hides immediately without missing animationend. */
+            _closed: { animation: "none" },
         },
         /* A square turned on its point: this side draws the arrow as wide and
          * as deep as the design system's. */

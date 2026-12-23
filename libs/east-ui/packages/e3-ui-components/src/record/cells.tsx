@@ -57,6 +57,7 @@ import { Meter, Sparkline, Trace } from "@elaraai/east-ui/internal";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { EastChakraSparkline } from "@elaraai/east-ui-components";
 import { EastChakraMeter, EastChakraTrace, formatDatePattern, type MeterValue, type SlotStyles, type TraceValue } from "@elaraai/east-ui-components/internal";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import type { SheetRowChanges } from "../sheet/index.js";
 import { resolveMember, type SheetColumnIndex, type SheetColumnMeta, type SheetRegisterIndex } from "../sheet/model.js";
 import { buttonControl } from "../sheet/steps.js";
@@ -231,6 +232,8 @@ export interface RecordCellInput {
     press: RecordPressStyles;
     /** The row's name, as its box and the strip name it: what an icon alone's name says after its label. */
     name: string;
+    /** The rows' keys: how a title's hover draws its row's. */
+    keys: KindKeys;
     /** The cell's column. */
     meta: SheetColumnMeta;
     /** The cell's row: its key, and the rule cells an audit reads. */
@@ -487,7 +490,7 @@ export function renderRecordStepSubcell(options: {
  * @returns What the cell draws and says on hover; `undefined` for a Sheet kind, which the Sheet's cell content draws
  */
 export function recordCell(input: RecordCellInput): RecordCellView | undefined {
-    const { styles, press, name, meta, row, cell, registers, changes, time, words, chip, density } = input;
+    const { styles, press, name, keys, meta, row, cell, registers, changes, time, words, chip, density } = input;
     const kind = meta.raw.kind;
     // A chip's least width: its column's widest label, at the chip's own face.
     const chipStyle = { "--record-chip-ch": chip ?? 0 } as CSSProperties;
@@ -502,7 +505,7 @@ export function recordCell(input: RecordCellInput): RecordCellView | undefined {
                         <Box as="span" css={styles.titleCell} data-slot="titleCell">{title}</Box>
                     </>
                 ),
-                title: m.titleTitle({ title, id: row.id }),
+                title: m.titleTitle({ title, id: keys.drawnOfText(row.id) }),
             };
         }
         case "person": {

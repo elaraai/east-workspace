@@ -17,15 +17,14 @@ import { treePathToRefPath, type TreePath } from '@elaraai/e3-types';
 import {
   DatasetSegments, recordIndexNames, resolveRecordIndex, workspaceGetDatasetStatus, type ResolvedRecordIndex, type StorageBackend,
 } from '@elaraai/e3-core/portable';
-import { locateAll as locateAllSingle, type KeyBound, type KeySearchTarget, type Located } from './key-search.js';
+import { locateAll, type KeyBound, type KeySearchTarget, type Located } from './key-search.js';
 import {
-  backendIdOf, comparators, DeadlinePassedError, decodedSegments, onReleaseDecodedSegments, readFence, rowUnder, SegmentCorruptError, segmentForKey,
+  backendIdOf, comparators, DeadlinePassedError, decodedSegments, onReleaseDecodedSegments, Pace, reached, readFence, rowsBefore, rowUnder,
+  SegmentCorruptError, segmentForKey, segmentOfRow,
 } from './segments.js';
-import {
-  openIndexForRead, VirtualCompositeIndex, type IndexReader, type VirtualReadOptions,
-} from './virtual-index.js';
+import { openIndexForRead, VirtualCompositeIndex, type IndexReader, type RowPart, type RowSpan } from './virtual-index.js';
 
-export { VirtualCompositeIndex, type IndexReader, type VirtualReadOptions } from './virtual-index.js';
+export { VirtualCompositeIndex, type IndexReader, type RowSpan } from './virtual-index.js';
 
 /** Elements returned per page when the request names no limit. */
 export const PAGE_DEFAULT_LIMIT = 1_000;
@@ -36,10 +35,37 @@ export const PAGE_MAX_LIMIT = 10_000;
 
 /** Default cap on a page's share of the source blob, in bytes. The
  *  effective limit shrinks so `limit × avgElementBytes` stays under the
- *  budget, bounding page payloads even for very wide rows. Deployments with
+ *  budget ({@link pageRows}), bounding page payloads even for very wide rows. Deployments with
  *  tighter response limits (e.g. Lambda proxy's 6 MB, base64-inflated) pass
  *  a smaller budget through the route options. */
 export const PAGE_BYTE_BUDGET_DEFAULT = 4 * 1024 * 1024;
+
+/**
+ * How many rows an answer may hold: at most those asked, at most
+ * {@link PAGE_MAX_LIMIT}, and no more than the byte budget takes by the rows'
+ * average stored size — a joined row's being its entry's and its record row's
+ * together — but always one. The one rule every paged read is held to, a plain
+ * record's and a composite's alike.
+ *
+ * @param collections - The opened collections a row of the answer is read
+ *   from: the dataset or index paged, and the primary a joined read fills its
+ *   rows from
+ * @param byteBudget - The budget, {@link PAGE_BYTE_BUDGET_DEFAULT} when the host gives none
+ * @param asked - How many rows the request asks for; as many as a page takes when it names none
+ * @returns The most rows the answer holds
+ *
+ * @example
+ * ```ts
+ * // A joined index page: each row's share of the budget is its entry's bytes and its record row's
+ * const limit = pageRows([index, primary], limits.byteBudget, requestedLimit);
+ * ```
+ */
+export function pageRows(
+  collections: readonly { readonly bytes: number; readonly elementCount: number }[], byteBudget = PAGE_BYTE_BUDGET_DEFAULT, asked = PAGE_MAX_LIMIT,
+): number {
+  const perRow = collections.reduce((sum, { bytes, elementCount }) => sum + (elementCount > 0 ? bytes / elementCount : 0), 0);
+  return Math.max(1, Math.min(asked, PAGE_MAX_LIMIT, Math.floor(byteBudget / Math.max(1, perRow))));
+}
 
 /** Opened datasets cached per repository and content hash. Page requests are
  *  hash-pinned immutable, so entries never invalidate — the LRU only bounds
@@ -211,10 +237,7 @@ export async function openIndexReader(
 export async function locateAllIn(
   storage: StorageBackend, repo: string, target: IndexReader, preds: readonly KeyBound[], deadline?: number,
 ): Promise<Located[]> {
-  if (target instanceof VirtualCompositeIndex) {
-    return target.locateAll(storage, repo, preds, deadline);
-  }
-  return locateAllSingle(storage, repo, target, preds, deadline);
+  return locateAll(storage, repo, target instanceof VirtualCompositeIndex ? target.sources : [target], preds, deadline);
 }
 
 /**
@@ -292,31 +315,6 @@ export async function readDataset(
 }
 
 /**
- * The segment holding row `row` of a collection: the first whose prefix sum
- * passes it.
- *
- * @param cumulative - The collection's prefix sums of its segments' counts
- * @param row - A row inside the collection
- * @returns The segment's index
- */
-export function segmentOfRow(cumulative: readonly number[], row: number): number {
-  let lo = 0;
-  let hi = cumulative.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (cumulative[mid]! <= row) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/** A span of a collection's rows, `[from, to)`. */
-export interface RowSpan {
-  from: number;
-  to: number;
-}
-
-/**
  * The elements of a collection's rows in some spans, in order — an Array's
  * items, a Set's elements, a Dict's `[key, value]` pairs — every segment the
  * spans touch read once, several at a time, through the kept segments, and
@@ -331,7 +329,7 @@ export interface RowSpan {
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened collection
- * @param spans - The rows, each span inside the collection
+ * @param spans - The rows: ascending, disjoint, each span inside the collection
  * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
  * @returns The elements, span after span: all of them, or under a deadline the
  *   first so many, at least one
@@ -341,36 +339,9 @@ export interface RowSpan {
  *   the spans' first row was read
  */
 export async function elementsOf(
-  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[], options?: number | VirtualReadOptions,
+  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[], deadline?: number,
 ): Promise<unknown[]> {
-  if (segments instanceof VirtualCompositeIndex) {
-    const opts: VirtualReadOptions = typeof options === 'number'
-      ? { deadline: options, partialOnDeadline: true }
-      : { partialOnDeadline: true, ...options };
-    return segments.elementsOf(storage, repo, spans, opts);
-  }
-  const deadline = typeof options === 'number' ? options : options?.deadline;
-  const { cumulative } = segments;
-  const touched: number[] = [];
-  for (const { from, to } of spans) {
-    if (to <= from) continue;
-    for (let s = segmentOfRow(cumulative, from), last = segmentOfRow(cumulative, to - 1); s <= last; s++) touched.push(s);
-  }
-  const decoded = await decodedSegments(storage, repo, segments, touched, deadline);
-  const out: unknown[] = [];
-  for (const { from, to } of spans) {
-    let row = from;
-    while (row < to) {
-      const s = segmentOfRow(cumulative, row);
-      const base = s === 0 ? 0 : cumulative[s - 1]!;
-      const end = Math.min(to, cumulative[s]!);
-      const segment = decoded.get(s);
-      if (segment === undefined) return reached(out, 'row');
-      for (let i = row - base; i < end - base; i++) out.push(segment.element(i));
-      row = end;
-    }
-  }
-  return out;
+  return rowsIn(storage, repo, segments, spans, (segment, row) => segment.element(row), deadline);
 }
 
 /**
@@ -381,7 +352,7 @@ export async function elementsOf(
  * @param storage - The backend the collection is read through
  * @param repo - The repository it is in
  * @param segments - The opened Set or Dict collection
- * @param spans - The rows, each span inside the collection
+ * @param spans - The rows: ascending, disjoint, each span inside the collection
  * @param deadline - When no segment read may start, on `Date.now()`'s clock, if any
  * @returns The keys, span after span: all of them, or under a deadline the
  *   first so many, at least one
@@ -391,16 +362,17 @@ export async function elementsOf(
  *   the spans' first row was read
  */
 export async function keysOf(
-  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[],
-  options?: number | Pick<VirtualReadOptions, 'deadline' | 'partialOnDeadline'>,
+  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[], deadline?: number,
 ): Promise<unknown[]> {
-  if (segments instanceof VirtualCompositeIndex) {
-    const opts: VirtualReadOptions = typeof options === 'number'
-      ? { deadline: options, partialOnDeadline: true }
-      : { partialOnDeadline: true, ...options };
-    return segments.keysOf(storage, repo, spans, opts);
-  }
-  const deadline = typeof options === 'number' ? options : options?.deadline;
+  return rowsIn(storage, repo, segments, spans, (segment, row) => segment.key(row), deadline);
+}
+
+/** Some spans' rows, each a part of its row: a composite index's from its
+ *  merge, any other collection's where its manifest's counts place them. */
+async function rowsIn(
+  storage: StorageBackend, repo: string, segments: IndexReader, spans: readonly RowSpan[], part: RowPart, deadline: number | undefined,
+): Promise<unknown[]> {
+  if (segments instanceof VirtualCompositeIndex) return segments.rowsIn(storage, repo, spans, part, deadline);
   const { cumulative } = segments;
   const touched: number[] = [];
   for (const { from, to } of spans) {
@@ -409,17 +381,19 @@ export async function keysOf(
   }
   if (touched.length === 0) return [];
   const decoded = await decodedSegments(storage, repo, segments, touched, deadline);
+  const pace = new Pace();
   const out: unknown[] = [];
   for (const { from, to } of spans) {
     let row = from;
     while (row < to) {
       const s = segmentOfRow(cumulative, row);
-      const base = s === 0 ? 0 : cumulative[s - 1]!;
+      const base = rowsBefore(cumulative, s);
       const end = Math.min(to, cumulative[s]!);
       const segment = decoded.get(s);
       if (segment === undefined) return reached(out, 'row');
-      for (let i = row - base; i < end - base; i++) out.push(segment.key(i));
+      for (let i = row - base; i < end - base; i++) out.push(part(segment, i));
       row = end;
+      if (pace.due()) await pace.turn();
     }
   }
   return out;
@@ -496,20 +470,6 @@ export async function rowsByKey(
     rows.push(pair === undefined ? none : some(pair[1]));
   }
   return rows;
-}
-
-/**
- * What a read reached before its deadline left a segment unread: its answers so
- * far, which a batch answers as a page's bounds cut it, if there is any.
- *
- * @param answers - The answers so far, in order
- * @param noun - What each answers: a row, a key
- * @returns The answers, when there is one
- * @throws {DeadlinePassedError} When there is none
- */
-export function reached<T>(answers: T[], noun: string): T[] {
-  if (answers.length > 0) return answers;
-  throw new DeadlinePassedError(`the deadline passed before the segment of the first ${noun} asked was read`);
 }
 
 /**

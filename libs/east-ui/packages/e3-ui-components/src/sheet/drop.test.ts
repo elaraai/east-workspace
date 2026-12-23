@@ -304,6 +304,53 @@ describe("a grip moves its row, its line or its group to another seam (SB44)", (
     });
 });
 
+// ── A locked row (east-workspace#2063) ────────────────────────────────────
+
+describe("a locked row is neither moved nor changed by a drop, whose ghost says why", () => {
+    const LOADED = 'Managed by external source "erp"';
+    const locked = (r: SheetRowValue): SheetRowValue => ({ ...r, locked: some(LOADED) });
+    const refusal: SheetDropPlan = { kind: "refused", why: { why: "locked", reason: LOADED } };
+
+    test("on a flat sheet: no card lands on it and it does not move; a row goes beside it, which changes nothing of it", () => {
+        const ctx = contextOf([row("a", "Cut"), locked(row("b", "Band")), row("c", "Route")]);
+        const onto = planDrop(card("row", [["task", "Sand"]]), flat("b"), "", ctx);
+        expect([onto, planDrop(move(flat("b")), flat("a"), "before", ctx)]).toEqual([refusal, refusal]);
+        expect(says(onto, ctx)).toBe(LOADED);
+        expect(planBelow(card("row", [["task", "Sand"]]), flat("b"), ctx)).toEqual(refusal);
+        expect(planDrop(template("row"), flat("b"), "after", ctx).kind).toBe("insert");
+        expect(planDrop(move(flat("a")), flat("b"), "after", ctx).kind).toBe("moveEntry");
+    });
+
+    test("a locked group takes no line, from a template or another group, wherever in it the drop rests, and gives none up; it and its band's cells stay as they are", () => {
+        const [first, second, third] = DAY as [SheetRowValue, SheetRowValue, SheetRowValue];
+        const ctx = contextOf([first, locked(second), third], { grouped: true });
+        const within = [lineOf("g2", "0"), band("g2"), groupEnd("g2")];
+        for (const at of within) {
+            for (const half of ["before", "after"]) {
+                expect(planDrop(template("row"), at, half, ctx)).toEqual(refusal);
+                expect(planDrop(move(lineOf("g1", "0")), at, half, ctx)).toEqual(refusal);
+            }
+        }
+        // Its own lines, among themselves and out of it; the group; a card on its band and on a line.
+        for (const at of [lineOf("g2", "1"), lineOf("g1", "0")]) expect(planDrop(move(lineOf("g2", "0")), at, "after", ctx)).toEqual(refusal);
+        expect(planDrop(move(band("g2")), band("g1"), "before", ctx)).toEqual(refusal);
+        expect(planDrop(card("group", [["status", "RELEASED"]]), band("g2"), "", ctx)).toEqual(refusal);
+        expect(planDrop(card("row", [["task", "Sand"]]), lineOf("g2", "0"), "", ctx)).toEqual(refusal);
+        // The groups beside it take theirs, and a group goes to a seam beside it.
+        expect(planDrop(template("row"), lineOf("g1", "0"), "after", ctx).kind).toBe("insert");
+        expect(planDrop(move(lineOf("g1", "0")), lineOf("g3", "0"), "after", ctx).kind).toBe("moveLine");
+        expect(planDrop(move(band("g3")), band("g2"), "before", ctx).kind).toBe("moveEntry");
+        expect(planDrop(template("group"), band("g2"), "before", ctx).kind).toBe("insert");
+    });
+
+    test("beside loose rows, a row dropped above a locked group's band is one of its own, and lands", () => {
+        const [l1, g1, l2] = LOOSE as [SheetRowValue, SheetRowValue, SheetRowValue];
+        const ctx = contextOf([l1, locked(g1), l2], { grouped: true, loose: true });
+        expect(planDrop(template("row"), band("g1"), "before", ctx)).toMatchObject({ kind: "insert", place: { at: "seam", r: 1, side: "before" } });
+        expect(planDrop(template("row"), band("g1"), "after", ctx)).toEqual(refusal);
+    });
+});
+
 // ── ⏎ on a card (SB45) ────────────────────────────────────────────────────
 
 describe("⏎ on a card is a drop below the ring's row (SB45)", () => {

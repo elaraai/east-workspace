@@ -11,7 +11,11 @@ diagnostics policy once, where the rest of its python tooling is configured::
     [tool.east-py]
     check = true                       # opt into the BUILD tier (see below)
     disable = ["no-deprecated-alias"]  # rules to skip
-    exclude = ["fixtures", "vendor"]   # extra directory names not to walk
+    exclude = ["vendor", "tests/corpus"]  # extra directories not to walk
+
+An ``exclude`` entry is a directory NAME — every directory of that name — or,
+with a ``/`` in it, the path of ONE directory from the ``pyproject.toml``'s
+own.
 
 ``check`` is **off by default, deliberately**. The rules read a file; the
 build check RUNS it, and importing a module executes it. A project opts in
@@ -40,7 +44,9 @@ class EastPyConfig:
 
     #: rule names to skip
     disable: tuple[str, ...] = ()
-    #: extra directory names not to walk
+    #: extra directories not to walk: a directory name, or the absolute path
+    #: of one directory (an entry written with a ``/``, taken from the
+    #: ``pyproject.toml``'s own directory)
     exclude: tuple[str, ...] = ()
     #: whether an EDITOR may run the build tier — importing the module
     check: bool = False
@@ -108,7 +114,7 @@ def load_config(start: str | Path) -> EastPyConfig:
         return EastPyConfig(source=path)
     return EastPyConfig(
         disable=_names(section.get("disable")),
-        exclude=_names(section.get("exclude")),
+        exclude=_excludes(section.get("exclude"), path.parent),
         check=section.get("check") is True,
         source=path,
     )
@@ -134,3 +140,11 @@ def _names(value: object) -> tuple[str, ...]:
     if not isinstance(value, list):
         return ()
     return tuple(item for item in value if isinstance(item, str))
+
+
+def _excludes(value: object, root: Path) -> tuple[str, ...]:
+    """The ``exclude`` setting. A bare name stays a name: every directory
+    called that. An entry with a ``/`` is one directory, its path taken from
+    ``root`` — the ``pyproject.toml``'s directory — and held absolute, so it
+    means the same directory wherever a walk starts."""
+    return tuple(str((root / item).resolve()) if "/" in item else item for item in _names(value))

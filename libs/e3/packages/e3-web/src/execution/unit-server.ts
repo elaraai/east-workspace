@@ -15,8 +15,9 @@
  * worker that started the unit worker; and an app adds its own packages. A
  * package the worker does not serve fails the unit, naming the package; a
  * platform function a package does not provide fails it at compile, naming
- * the function, as east's compile names it. A failed unit's message and
- * locations are written to its stderr, as east-node's `exec` writes them.
+ * the function, as east's compile names it. A unit that failed, and a patch
+ * whose ops its base refused, has its message and locations written to its
+ * stderr, as east-node's `exec` writes them.
  *
  * `serveUnits` (`../units.ts`) serves this in a dedicated Web Worker, and the
  * in-process host (`in-process.ts`) over a `MessageChannel` in the e3
@@ -32,6 +33,7 @@ import {
   decodeBeast2For,
   encodeBeast2For,
   executeUnit,
+  unitOutcomeReport,
   type Unit,
 } from '@elaraai/east';
 import type { PlatformFunction } from '@elaraai/east/internal';
@@ -204,12 +206,11 @@ export class UnitServer {
       signal: this.options.signal ?? null,
     };
     const result = await executeUnit(unit, io, { platforms: (name) => this.platforms(name, context) });
-    if (result.outcome.type === 'failed') {
-      // A failed unit's message and its source locations, written to its
-      // stderr as east-node's `exec` writes them.
-      const { message, locations } = result.outcome.value;
-      context.console.stderr(`${['Error: ' + message, ...locations.map((l) => `  at ${l.filename}:${l.line}:${l.column}`)].join('\n')}\n`);
-    }
+    // What a unit that did not end `ok` says of it — a failure's message, or a
+    // patch's conflict, and its source locations — written to its stderr as
+    // east-node's `exec` writes it.
+    const report = unitOutcomeReport(result.outcome);
+    if (report !== null) context.console.stderr(`${report}\n`);
     const written: UnitFile[] = [...io.files].filter(([path]) => !given.has(path));
     this.endpoint.postMessage({ kind: 'done', id, result: encodeBeast2For(UnitResultType)(result), files: written }, transferOf(written));
   }

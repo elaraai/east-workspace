@@ -13,8 +13,6 @@ import {
     decodeBeast2For,
     decodeEastFor,
     decodeJSONFor,
-    type AsyncEastIR,
-    type EastIR,
     type EastTypeValue,
     type UnitIO,
 } from '@elaraai/east';
@@ -284,6 +282,20 @@ export function segmentFile(file: string, fetch: boolean): string {
 }
 
 /**
+ * Asks the unit's host for a staged manifest's segment file ahead of its read,
+ * when it is absent: creates `<file>.want`, and waits for nothing. A unit asks
+ * so for every segment it knows it will read before it reads the first, so its
+ * host places them together; the read that follows goes through
+ * {@link segmentFile}, which waits, and hears why a segment cannot be placed.
+ *
+ * @param file - the segment's file, `<input>.segments/<hash>.beast2`
+ */
+export function wantSegmentFile(file: string): void {
+    if (existsSync(file)) return;
+    closeSync(openSync(`${file}.want`, 'a'));
+}
+
+/**
  * Whether this process's units' hosts place segments as they are read:
  * {@link FETCH_SEGMENTS_ENV} is `1`, which `exec` sets from its unit's
  * `fetch`, and which a host never sets for a runner.
@@ -335,7 +347,8 @@ export function pagedCacheBytes(): number | undefined {
  * lazily opened input holds no descriptor for its life, and a body that
  * iterates every segment of a large manifest runs out of none. A missing file
  * fails as opening it fails, and a directory is no file. A segment asked for
- * is asked of the host through `<file>.want` ({@link segmentFile}).
+ * is asked of the host through `<file>.want` ({@link segmentFile}), and one
+ * asked for ahead of its read likewise, with no wait ({@link wantSegmentFile}).
  */
 export const nodeUnitIO: UnitIO = {
     read: (file) => readFileSync(file),
@@ -367,6 +380,7 @@ export const nodeUnitIO: UnitIO = {
     segment: (file, fetch) => {
         segmentFile(file, fetch);
     },
+    wantSegment: wantSegmentFile,
     list: (dir) => readdirSync(dir),
     makeDirectory: (dir) => {
         mkdirSync(dir, { recursive: true });
@@ -425,6 +439,13 @@ export function loadIR(filePath: string): ValueTypeOf<IR> {
 }
 
 /**
+ * A program as it is loaded from its file: an EastIR or AsyncEastIR bundle,
+ * whatever its inputs and its output are. East's own `loadUnitProgram` says
+ * what that is, and this is its type.
+ */
+export type LoadedProgram = ReturnType<typeof loadUnitProgram>;
+
+/**
  * Loads an IR file and returns an EastIR / AsyncEastIR bundle (IR + source
  * map). Prefer this over {@link loadIR} when the caller will compile + run
  * the IR, so that error locations resolve end-to-end.
@@ -433,7 +454,7 @@ export function loadIR(filePath: string): ValueTypeOf<IR> {
  * `.east` (no source map available — field stays null): east's
  * `loadUnitProgram` over this machine's files.
  */
-export function loadEastIR(filePath: string): EastIR<any, any> | AsyncEastIR<any, any> {
+export function loadEastIR(filePath: string): LoadedProgram {
     return loadUnitProgram(nodeUnitIO, filePath);
 }
 

@@ -75,6 +75,8 @@ export { makeTouches, pinchMoves, type PinchStep, type TouchBegan, type TouchPoi
 export { dateTimeSlot, numberSlot, stringSlot } from "./dnd/slot-key.js";
 // The dashed mark of an empty place that takes a drop, its words the host's: a Studio visual's empty well (#1672).
 export { DropHint, type DropHintProps } from "./dnd/drop-hint.js";
+// An edit refused where it was tried, the item's red edge and its reason under it: every e3-ui builder's locked rows (east-workspace#2079).
+export { clearRefusedEdit, refuseEdit, useRefusedDrag, type RefusedDragHandle } from "./editing/refused-edit.js";
 // The date field's parts and its conversions — the Sheet's date editor.
 export { CompoundDateField, CompoundDateInput, CompoundDateSegment } from "./forms/input/date/index.js";
 // A combobox's text, held by React, committed at once, so Zag's write of it never lands over a later key — the Sheet's
@@ -146,6 +148,8 @@ export { toolbarMessages, type ToolbarMessages } from "./toolbar/messages.js";
 export { SliceFilterChips, type SliceFilterChip, type SliceFilterChipsProps } from "./slice/filter/chips.js";
 export { useSliceDensity } from "./slice/density.js";
 export { SliceRangeContent } from "./slice/range/index.js";
+export { type SliceRangeBounds } from "./slice/range/editor.js";
+export { RecordSliceBrush } from "./slice/record/brush.js";
 // The rail's field chip, for a result a host shows as one: a Find fix's, which its × clears (#1342), and the Record's
 // hidden columns, its flag what they hold (east-workspace#1844); and its choice chips and quiet reset, for choices a host
 // offers as the rail does: a Sheet's views, folded with its key search (#1345).
@@ -302,9 +306,20 @@ export { WordsLine, wordsCut, type WordsLineProps } from "./typography/words-lin
 export { FrameMenuLayer, FramePhoneLayer, FrameSelectLayer, type FrameMenuLayerProps, type FrameSelectLayerProps } from "./layout/builder-frame/frame-layer.js";
 // Whether a portaled layer is open over the frame, or a control in it takes Esc itself (#1817).
 export { escapeTakenWithin, layerOpen } from "./layout/builder-frame/view-escape.js";
-// The snap grid's pure row-span layout (#1868): what the phone inspector's column readout, the phone preview's
-// wireframe, and Studio's layout parity tests share with the grid renderer.
+// The snap grid's pure layout model (#1962): a page's tree of tiles and groups, laid out to its room on a px grid, and
+// what each gesture does to it — what a builder's inspector, its phone preview's wireframe, a page's publish check and
+// Studio's layout tests share with the grid renderer; and the cells read as that tree, and a size written back as East
+// holds it, and said in the canvas's words.
 export {
-    heldReach, heldSpan, layoutRows, reachOf,
-    type SnapGridLayout, type SnapGridPlace, type SnapGridReachCell, type SnapGridTile,
-} from "./layout/snap-grid/model.js";
+    EDGE_BAND, FIXED_MOST, LAYOUT_DEFAULTS, SHARE_LEAST, SNAP_GRID_CELL, SNAP_GRID_GAP, SNAP_GRID_STACKED_BELOW,
+    content as layoutContent, dropAt, equalShares, fill as layoutFill, find as findNode, fixed as layoutFixed, landingOf, layoutPage, neighbourOf,
+    pageArea, placeSlots, placeTile, removeTile, share as layoutShare, sizeAs, sizeBy, sizeTo, tidy, treeOf, turn, walk as walkNodes,
+    type LayoutArrow, type LayoutAxis, type LayoutBox, type LayoutDirection, type LayoutDrop, type LayoutEntry, type LayoutExtent,
+    type LayoutGroup, type LayoutLanding, type LayoutNode, type LayoutOptions, type LayoutPrefer, type LayoutRoom, type LayoutSide,
+    type LayoutSize, type LayoutSizeKind, type LayoutTile, type PageArea, type PageLayout, type TileContent,
+} from "./layout/snap-grid/layout.js";
+export {
+    SNAP_GRID_GAP_PX, entryOf as snapGridEntryOf, layoutSize, leastOf as snapGridLeastOf, pageTree, sizeText as snapGridSizeText,
+    sizeValue, type SnapGridDirectionValue, type SnapGridSizeValue,
+} from "./layout/snap-grid/page-layout.js";
+export { freshKey as snapGridFreshKey, type SnapGridNode } from "./layout/snap-grid/use-snap-grid-editing.js";

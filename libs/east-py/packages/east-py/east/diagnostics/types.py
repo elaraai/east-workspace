@@ -61,11 +61,21 @@ class Body:
     block: str | None = None
     params: list[str] = field(default_factory=list)
     expr_names: set[str] = field(default_factory=set)
+    builder_names: set[str] = field(default_factory=set)
     children: list[Body] = field(default_factory=list)
 
     @property
     def all_params(self) -> list[str]:
         return ([self.block] if self.block is not None else []) + self.params
+
+    def is_builder(self, name: str) -> bool:
+        """Whether ``name`` holds a block-bound IR builder handle in this body or an enclosing one."""
+        body: Body | None = self
+        while body is not None:
+            if name in body.builder_names:
+                return True
+            body = body.parent
+        return False
 
     def owns(self, node: ast.AST) -> bool:
         """Whether ``node`` sits in this body and not in a nested one."""

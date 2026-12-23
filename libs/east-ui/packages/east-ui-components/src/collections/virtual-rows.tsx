@@ -34,6 +34,16 @@
  *   ({@link observeScrollport}): a horizontal scrollbar the rows run under is
  *   no view, so a row a request brings in ends above it.
  *
+ * A bounded frame holds rows of any height. A browser lays no element out past
+ * a height of its own — in Chrome, 1,048,576 rows of 32px — so past
+ * `MAX_EXTENT_PX` the rows' box is no taller, and each row is drawn a shift
+ * above where it stands among them (`scroll-extent.ts`). Every offset the
+ * frame and its virtualizer go by — the window, the range, an anchor, a
+ * request — is the ROWS' own: what the element is scrolled to, and the shift.
+ * Where the two are to be moved together, the rows are drawn at the new shift
+ * and the element scrolled by as much before the page paints, so no row moves
+ * on screen. Rows within that height have no shift.
+ *
  * The bounded virtualizer's window is measured from the scroll element's
  * origin, but the rows start BELOW the in-flow sticky header — `scrollMargin`
  * (the items container's `offsetTop`) corrects the window so the visible range
@@ -197,15 +207,17 @@ import {
     memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
     type CSSProperties, type HTMLAttributes, type MutableRefObject, type ReactNode, type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Box } from "@chakra-ui/react";
 import {
-    debounce, defaultRangeExtractor, observeElementOffset, useVirtualizer, useWindowVirtualizer,
+    debounce, defaultRangeExtractor, elementScroll, observeElementOffset, useVirtualizer, useWindowVirtualizer,
     type Range as VirtualRange, type VirtualItem, type Virtualizer,
 } from "@tanstack/react-virtual";
 import { parseCssSize } from "../style/parse-size.js";
 import { virtualScrollbarCss } from "../style/scrollbar.js";
 import { rowLayoutHeight } from "./row-height.js";
 import { RowTopContext, RowsScrollContext, createRowsScroll } from "./rows-scroll.js";
+import { ScrollExtent } from "./scroll-extent.js";
 
 /**
  * How many rows an unbounded frame holds before it virtualizes against its
@@ -377,14 +389,19 @@ const FixedRow = memo(function FixedRow({ index, top, render }: RowBoxProps) {
 });
 
 /**
- * A measured row's box, translated to where it stands and handed to the
- * virtualizer to measure: drawn again as a fixed row's is ({@link FixedRow}).
+ * A measured row's box, translated to where it stands — less the rows' shift —
+ * and handed to the virtualizer to measure: drawn again as a fixed row's is
+ * ({@link FixedRow}).
  */
-const MeasuredRow = memo(function MeasuredRow({ index, top, render, measure }: RowBoxProps & { readonly measure: (node: Element | null) => void }) {
+const MeasuredRow = memo(function MeasuredRow({ index, top, shift, render, measure }: RowBoxProps & {
+    /** How far above its place each of the rows is drawn (`scroll-extent.ts`). */
+    readonly shift: number;
+    readonly measure: (node: Element | null) => void;
+}) {
     rowBoxProbe?.(index);
     return (
         <Box data-index={index} data-slot="virtualRow" ref={measure}
-            position="absolute" top="0" left="0" width="100%" style={{ transform: `translateY(${top}px)` }}>
+            position="absolute" top="0" left="0" width="100%" style={{ transform: `translateY(${top - shift}px)` }}>
             <RowTopContext.Provider value={top}><RowContent index={index} render={render} /></RowTopContext.Provider>
         </Box>
     );
@@ -597,6 +614,10 @@ interface VirtualRowsBaseProps {
      * above the overlay's paints over it (#1258). In a virtual window the box
      * the frame draws it in takes no pointer (`pointer-events` inherits
      * `none`), so the content says what does.
+     *
+     * It is placed by those coordinates, so a collection that draws one keeps
+     * its rows within `MAX_EXTENT_PX` (`scroll-extent.ts`), as a paged
+     * canvas's ledger does.
      */
     overlay?: ReactNode | undefined;
     /**
@@ -763,8 +784,11 @@ interface VirtualRowsBaseProps {
     sizeVersion?: number | undefined;
     /**
      * Receives the bounded-mode scroll element (null when unmounted or
-     * unbounded) — for scroll-position restore, which `onScroll` alone
-     * cannot do.
+     * unbounded). Its `scrollTop` is the rows' offset only while they stand
+     * within `MAX_EXTENT_PX` (`scroll-extent.ts`): a collection that may hold
+     * more asks for a row or a place in one (`scrollToIndex`,
+     * `restoreAnchor`), and is told of one (`onRangeChange`,
+     * `onAnchorChange`).
      */
     scrollElRef?: React.MutableRefObject<HTMLDivElement | null> | undefined;
     /**
@@ -1001,6 +1025,16 @@ function scrollWithin<T extends HTMLElement | Window>(items: RefObject<HTMLEleme
     };
 }
 
+/** How many device pixels a CSS pixel is drawn in now. */
+function pixelRatio(): number {
+    return typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+}
+
+/** A frame's view in device pixels: how finely its scrollbar's thumb is dragged, which tells a drag from a wheel's step (`scroll-extent.ts`). */
+function viewPixels(instance: Virtualizer<HTMLElement, Element>): number {
+    return (instance.scrollRect?.height ?? 0) * pixelRatio();
+}
+
 /**
  * Rounds a measured CSS-pixel height to whole DEVICE pixels.
  *
@@ -1016,7 +1050,7 @@ function scrollWithin<T extends HTMLElement | Window>(items: RefObject<HTMLEleme
  * @returns The height rounded to whole device pixels, in CSS pixels
  */
 export function devicePixels(px: number): number {
-    const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const dpr = pixelRatio();
     return Math.round(px * dpr) / dpr;
 }
 
@@ -1301,6 +1335,22 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
             if (offsetReport.current === cb) offsetReport.current = null;
         };
     };
+    /** Draws the frame again as it stands: the virtualizer asks for that only as its range moves. */
+    const [, redraw] = useReducer((n: number) => n + 1, 0);
+    // Where a bounded frame's rows are, from what its element is scrolled to (`scroll-extent.ts`) — set as the scroll is
+    // read and as the frame scrolls, and read as the frame is drawn, as the virtualizer's own offset is — and the shift
+    // the page shows them at.
+    const [extent] = useState(() => new ScrollExtent());
+    const shownShift = useRef(0);
+    // The element's scroll, reported as the rows' offset. Where it leaves the shift to be put right, the rows are drawn at
+    // the new one and the element scrolled by as much, before the page paints: no row moves on screen, so the virtualizer
+    // is told of nothing.
+    const alongRows = (instance: Virtualizer<HTMLElement, Element>, report: OffsetReport): OffsetReport => (top, isScrolling) => {
+        report(extent.read(top, viewPixels(instance)), isScrolling);
+        const to = extent.settle(!isScrolling);
+        if (extent.shift !== shownShift.current) flushSync(redraw);
+        if (to !== undefined && instance.scrollElement !== null) instance.scrollElement.scrollTop = to;
+    };
     // The scroll anchor taken at the last commit, and an anchored offset this
     // render moved to that the commit has yet to write (#878).
     const anchorRef = useRef<ScrollAnchor | null>(null);
@@ -1350,8 +1400,12 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         measureElement: measureRect,
         ...(bounded ? {
             observeElementOffset: (instance: Virtualizer<HTMLElement, Element>, cb: OffsetReport) =>
-                reporting(cb, observeElementOffset(instance, intent.wrap(cb, () => instance.scrollRect?.height ?? 0))),
+                reporting(cb, observeElementOffset(instance, alongRows(instance, intent.wrap(cb, () => instance.scrollRect?.height ?? 0)))),
             observeElementRect: observeScrollport(itemsRef),
+            scrollToFn: (offset: number, { adjustments = 0, behavior }: { adjustments?: number; behavior?: ScrollBehaviorOption }, instance: Virtualizer<HTMLElement, Element>) => {
+                elementScroll(extent.place(offset + adjustments, viewPixels(instance)), behavior !== undefined ? { behavior } : {}, instance);
+                if (extent.shift !== shownShift.current) redraw();
+            },
         } : {
             observeElementOffset: (instance: Virtualizer<HTMLElement, Element>, cb: OffsetReport) =>
                 reporting(cb, observeOffsetWithin<HTMLElement>(itemsRef, resample)(instance, intent.wrap(cb, () => instance.scrollRect?.height ?? 0))),
@@ -1371,11 +1425,24 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         scrollToFn: scrollWithin<Window>(itemsRef),
         initialOffset: () => offsetNow(ancestor, itemsRef),
     });
+    // The virtualizer holds every offset it is asked for to how far its element scrolls; a bounded frame's rows scroll
+    // further than their box by its excess. The method is private in its types, and `scroll-offset.dom.test.ts` holds
+    // it to being the one it asks.
+    Object.assign(elementRows, {
+        getMaxScrollOffset: (): number => {
+            const el = elementRows.scrollElement;
+            return el === null ? 0 : el.scrollHeight - el.clientHeight + (bounded ? extent.excess : 0);
+        },
+    });
     const virtualizer: Rows = onWindow ? windowRows : elementRows;
     const virtualized = bounded || ancestor !== undefined;
     // The scroll offset now, in the virtualizer's terms — ahead of a scroll
     // event still to come.
-    const liveOffset = (): number | undefined => (bounded ? scrollRef.current?.scrollTop : offsetNow(ancestor, itemsRef));
+    const liveOffset = (): number | undefined => {
+        if (!bounded) return offsetNow(ancestor, itemsRef);
+        const el = scrollRef.current;
+        return el === null ? undefined : extent.offsetAt(el.scrollTop, viewPixels(elementRows));
+    };
     // A scroll the frame asks of its virtualizer — a scroll request, its follow,
     // an anchor brought back — is the virtualizer's at once (#1398): the offset
     // the view went to, read back live and handed to the virtualizer as the
@@ -1396,6 +1463,18 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         if (report !== null) report(live, virtualizer.isScrolling);
         else virtualizer.scrollOffset = live;
     };
+    // The shift the page now shows its rows at. Where the rows' height has moved out from under it — they no longer reach
+    // as far — it is put right as a scroll puts it right, before the page paints, and the virtualizer told where the view
+    // came to: where it was, or the rows' new end.
+    useLayoutEffect(() => {
+        shownShift.current = extent.shift;
+        const el = scrollRef.current;
+        const to = bounded && el !== null ? extent.settle(false) : undefined;
+        if (to === undefined || el === null) return;
+        redraw();
+        el.scrollTop = to;
+        takeLiveOffset();
+    });
     // The scroll margin the item starts carry: bounded, the pinned header's
     // height, which the rows sit below; at scale they are measured from the
     // rows' own top.
@@ -1558,7 +1637,6 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
     // when the content fits — and a view that did not move sends no scroll
     // event. The virtualizer, which drew the rows for the offset asked for, is
     // told where the view is, and they are drawn again there before paint.
-    const [, redraw] = useReducer((n: number) => n + 1, 0);
     useLayoutEffect(() => {
         if (!anchoring) {
             anchorRef.current = null;
@@ -1804,6 +1882,10 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
     // Rows are translated inside the items container, less the scroll margin
     // their starts carry.
     const total = virtualized ? virtualizer.getTotalSize() : 0;
+    // A bounded frame's rows are laid out in a box no taller than a browser lays an element out, and drawn as far above
+    // their places as its shift says (`scroll-extent.ts`): none, for rows the box holds.
+    const box = bounded ? extent.resize(total) : total;
+    const shift = bounded ? extent.shift : 0;
     // The fixed-row window's ONE column, translated to its first row. An
     // overlay is drawn INSIDE it, offset back to the rows' own origin: the
     // column's transform makes it a stacking context, so an overlay beside it
@@ -1825,7 +1907,7 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
     }
     const placeRow = (item: VirtualItem) => {
         if (!sectioned) {
-            return <MeasuredRow key={item.key} index={item.index} top={item.start - margin} render={renderRow} measure={virtualizer.measureElement} />;
+            return <MeasuredRow key={item.key} index={item.index} top={item.start - margin} shift={shift} render={renderRow} measure={virtualizer.measureElement} />;
         }
         const row = <RowTopContext.Provider value={item.start - margin}><RowContent index={item.index} render={renderRow} /></RowTopContext.Provider>;
         // The row's place, which the frame moves — a stuck head row's, its rail, taking no pointer below the row — and
@@ -1838,7 +1920,7 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         return (
             <Box key={item.key} data-slot="virtualRow" data-virtual-stuck={at !== undefined ? "" : undefined}
                 position="absolute" left="0" width="100%" isolation="isolate" pointerEvents={at !== undefined ? "none" : undefined}
-                style={{ top: `${item.start - margin}px`, "--virtual-cover": `${cover}px`, ...(at !== undefined ? { height: `${at.rail}px`, zIndex: 1 } : {}) } as CSSProperties}>
+                style={{ top: `${item.start - margin - shift}px`, "--virtual-cover": `${cover}px`, ...(at !== undefined ? { height: `${at.rail}px`, zIndex: 1 } : {}) } as CSSProperties}>
                 <Box data-index={item.index} ref={virtualizer.measureElement} position={at !== undefined ? "sticky" : undefined}
                     pointerEvents={at !== undefined ? "auto" : undefined}
                     style={at !== undefined ? { top: `${itemsOffset + at.top}px` } : undefined}>
@@ -1848,9 +1930,9 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
         );
     };
     const virtualWindow = () => (
-        <Box ref={setRows} position="relative" style={{ height: `${total}px` }} minWidth={minWidth} css={sectioned ? COVERED_ROWS_CSS : undefined}
-            // The extent, as data: the height compiles to a class, which jsdom
-            // does not resolve — this is what a DOM test holds geometry to.
+        <Box ref={setRows} position="relative" style={{ height: `${box}px` }} minWidth={minWidth} css={sectioned ? COVERED_ROWS_CSS : undefined}
+            // The rows' own extent, as data, however tall the box they are
+            // laid out in: what a DOM test holds geometry to.
             data-virtual-extent={total} {...rowsProps}>
             {measureRows ? (
                 items.map(placeRow)
@@ -1867,7 +1949,7 @@ export function VirtualRows(props: VirtualRowsProps): ReactNode {
                     top="0"
                     left="0"
                     width="100%"
-                    style={{ transform: `translateY(${columnTop}px)` }}
+                    style={{ transform: `translateY(${columnTop - shift}px)` }}
                 >
                     {items.map((item) => <FixedRow key={item.key} index={item.index} top={item.start - margin} render={renderRow} />)}
                     {overlay !== undefined && overlay !== null && (

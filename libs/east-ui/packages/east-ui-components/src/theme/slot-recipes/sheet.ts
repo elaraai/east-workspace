@@ -36,6 +36,16 @@
  *     warn. A group's identity is its band and the connector — no per-group colour.
  *     A row, or a band, a gesture was refused on — its key another row's —
  *     flashes the danger ring and wash once (`refused-mark.ts`).
+ *     One an edit was refused on, a cell or a whole row, wears the danger edge
+ *     and wash while the reason beside it stands (east-workspace#2079): the
+ *     cell's ring, its range wash and the grid's selection give way to it, and
+ *     a row's edge lies over its gutter.
+ *   - A loaded row's source (east-workspace#2079): its tag, the `sourceTag`
+ *     recipe's, at the end of its first cell in a room of its own (`tagRoom`),
+ *     8 after the cell's words; on a band 2 clear of the title's ring, and on
+ *     none of the band's lines. The words keep their width until the tag is at
+ *     its least, 36, and end in their own ellipsis only then, never under 48;
+ *     where the two have no room the tag goes.
  *   - Rows: density height including the 1 px bottom rule. Cells leave room
  *     for that rule, with padding 6/10 and a 1 px `border.subtle` right edge;
  *     text 13 `fg`; mono values 12; ghosts `fg.subtle`; unit mono 9.5.
@@ -187,7 +197,7 @@ import { capitalsBox, centredCapitals } from "../face-capitals.js";
 import { wholeOrNone } from "../../style/whole-or-none.js";
 import { fieldInRingedControl } from "../field-chrome.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
-import { refusedRow } from "../refused-mark.js";
+import { refusedEdit, refusedRow } from "../refused-mark.js";
 import { TOOLBAR_WORDS_LINE, toolbarControlBox } from "../toolbar-row.js";
 import { ACTION_LINE, ACTION_LINE_EVEN } from "./sheetAction.js";
 import { schedulePaneBase } from "./schedule-pane.js";
@@ -252,9 +262,60 @@ const GUTTER_RULE = {
     "[data-sheet-card][data-phone] &::after": { content: "none" },
 } as const;
 
+/** The room's own padding: the 8px a tag stands clear of the words before it. */
+const TAG_GAP = "8px";
+/** The room a cell's words keep before a tag, enough to read them by: with less, the tag goes. */
+const WORDS_LEAST = "48px";
+
+/**
+ * The room a loaded row's source's tag stands in (east-workspace#2079), at the end of the row's first cell — a Sheet's
+ * and a Record's. The tag beside the cell's words, measured by nothing but the layout:
+ *
+ * - it takes what the words leave, up to half the cell (the tag's own rule), as wide as what it says and no wider;
+ * - it never asks for more than its least — 36px and the gap before it — so the words keep their width until then, and
+ *   only then end in their ellipsis ({@link GIVES_TO_TAG});
+ * - beside words that have shortened to the least they are read by ({@link WORDS_LEAST}), or that never shorten — a date,
+ *   a number, a mark's lock's — it gives way instead, and under its least room the tag drops to a line the room does not
+ *   show (`wholeOrNone`): whole or not at all, never over the words.
+ *
+ * It adds no height of its own to its cell, whose padding it stands in.
+ */
+export const TAG_ROOM_SLOTS = {
+    tagRoom: {
+        ...wholeOrNone("20px"), position: "relative", zIndex: "1", justifyContent: "flex-end", boxSizing: "border-box",
+        /* Its least room is a pixel over its least width and its gap: what the words' shrink rounds off never drops it. */
+        flex: "1 1 45px", minWidth: "0", maxWidth: `calc(50% + ${TAG_GAP})`, marginBlock: "-6px", marginInlineStart: "auto", paddingInlineStart: TAG_GAP,
+        "& > [data-slot=sourceTag]:not([data-icon])": { flex: "1 1 36px", maxWidth: "max-content" },
+        /* An icon is as wide as it is. */
+        "&:has(> [data-icon])": { flexBasis: "40px" },
+        /* After a value that stands at its cell's end — a number, a date's level's tag — it takes no more than the tag, so the value stays beside it. */
+        "[data-num] ~ &, [data-slot=whenRes] ~ &, [data-align=end] > &": { flexGrow: "0", flexBasis: "auto" },
+        /* Beside a mark's lock it is the first to give way: the two stand together only where both have room. */
+        "[data-slot=lock] ~ &": { flexShrink: "1000000" },
+    },
+} as const;
+
+/** A cell's words before a loaded row's tag: their own width, and the first to shorten once the tag is at its least — to what they are read by. */
+export const GIVES_TO_TAG = { "&:has(~ [data-slot=tagRoom])": { flex: "0 1000 auto", width: "auto", minWidth: WORDS_LEAST } } as const;
+
+/**
+ * A row an edit was refused on, whole (east-workspace#2079): its danger edge and its wash (`refused-mark.ts`), the edge
+ * drawn over what sticks in the row, whose paper covers the row's own, and over the row's rule, as an outline is.
+ */
+export const REFUSED_ROW = {
+    ...refusedEdit,
+    "&[data-edit-refused]::before": {
+        content: '""', position: "absolute", inset: "0 0 -1px", zIndex: "7", borderWidth: "2px", borderStyle: "solid", borderColor: "status.neg", pointerEvents: "none",
+    },
+} as const;
+
+/** …and the wash again on a part that sticks in it, over that part's paper. */
+export const REFUSED_STUCK = { boxShadow: refusedEdit["&[data-edit-refused][data-edit-refused]"].boxShadow } as const;
+
 export const VARIANT_CELL_SLOTS = {
     variantCell: {
         display: "flex", alignItems: "center", width: "100%", minWidth: "0", gap: "{spacing.2}",
+        ...GIVES_TO_TAG,
         "[data-phone] &": { gap: "{spacing.1}" },
     },
     variantTrigger: {
@@ -308,6 +369,34 @@ export const VARIANT_CELL_SLOTS = {
     },
 } as const;
 
+export const CALCULATED_CELL_SLOTS = {
+    calculatedCell: {
+        display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", minWidth: "0", gap: "{spacing.2}",
+        position: "relative", zIndex: "1",
+        ...GIVES_TO_TAG,
+    },
+    calculatedValue: {
+        flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        fontFamily: "body", fontSize: "body", color: "fg",
+        "&[data-mono]": { fontFamily: "mono", fontSize: "12px", fontFeatureSettings: '"tnum" 1', color: "fg" },
+        "&[data-numeric]": { fontFamily: "mono", fontSize: "12px", fontFeatureSettings: '"tnum" 1', color: "fg", textAlign: "right" },
+        "[data-sheet-card][data-phone] &[data-numeric]": { fontSize: "body", fontWeight: "500" },
+        "&[data-empty]": { fontFamily: "body", fontSize: "body.sm", color: "fg.subtle" },
+        "&[data-invalid]": { color: "fg.danger" },
+    },
+    calculatedUnit: {
+        fontFamily: "mono", fontSize: "9.5px", color: "fg.subtle", marginInlineStart: "4px",
+    },
+    calculatedEditIcon: {
+        display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none",
+        fontSize: "label.sm", color: "fg.subtle",
+        transitionDuration: "{durations.fast}", transitionTimingFunction: "{easings.out}", transitionProperty: "color",
+        "[data-slot=calculatedCell][data-editable]:hover &, [data-slot=cell]:hover [data-slot=calculatedCell][data-editable] &, [data-slot=calculatedCell][data-open] &": {
+            color: "brand.solid",
+        },
+    },
+} as const;
+
 export const sheetSlotRecipe = defineSlotRecipe({
     className: "elara-sheet",
     slots: [
@@ -316,16 +405,19 @@ export const sheetSlotRecipe = defineSlotRecipe({
         "pane", "toolbarCount", "toolbarBadge",
         "tabs", "tabList", "tab", "tabLabel", "tabCount", "tabDot", "tabClose", "tabAdd", "tabMore", "tabMenu", "tabRename",
         "searchViews", "searchViewsActions",
-        "header", "headerGutter", "headerNumber", "headerCell", "headerLabel", "headerSub",
+        "headerHost", "header", "headerGutter", "headerNumber", "headerCell", "headerLabel", "headerSub",
         "row", "rowBlank", "gutter", "rail", "connector", "checkbox", "gutterNumber", "numberMeasure", "gutterButton", "gutterBar", "rowGrip", "rowActions", "dragGhost",
         "cell", "cellIssue", "cellText", "cellMono", "cellWord", "cellNum", "cellUnit", "cellRes", "cellGhost", "cellDot",
-        "ring", "rangeWash", "hatch", "nextTarget", "takeButton",
-        "editor", "editorField", "editorMirror", "editorGhost", "editorInput", "editorResolve", "editorBadge", "editorError",
+        "ring", "rangeWash", "hatch", "nextTarget", "takeButton", "tagRoom",
+        "editor", "editorField", "editorMirror", "editorGhost", "editorInput", "editorMeta", "editorResolve", "editorBadge", "editorError",
         "editorNumber", "editorNumberInput", "editorStepper", "editorDate",
         "editorCombobox", "editorMenu", "editorOption", "editorOptionMeta",
         "editorTime",
         "linkGrid", "half", "halfLabel", "chip", "chipDashed", "chipPicked", "chipMeta", "chipLine", "chipMore", "chipText", "chipRemove", "lockTag", "lockWarn", "arrow",
-        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantPopover", "variantPopoverActions", "variantEditor", "variantEditorSub",
+        "variantCell", "variantTrigger", "variantTriggerLabel", "variantDot", "variantCaret", "variantSep", "variantValue", "variantEditIcon", "variantMenu", "variantOption", "variantEditor", "variantEditorSub",
+        "calculatedCell", "calculatedValue", "calculatedUnit", "calculatedEditIcon",
+        "calculatedForm", "calculatedHeadMeta", "calculatedItems", "calculatedOutputBox", "calculatedOverride", "calculatedActions",
+        "calculatedInline", "calculatedInlineBar", "calculatedInlineValue",
         "retry", "rowError",
         "run", "runRow", "runGutter", "runCell", "runActionCell", "runBand",
         "gutterAction", "groupSummary",
@@ -432,6 +524,9 @@ export const sheetSlotRecipe = defineSlotRecipe({
             outline: "none",
             position: "relative",
             minHeight: "0",
+            // While an edit is refused at a cell or a row, its edge is the one drawn (east-workspace#2079): the selection's,
+            // which lies over the rows, waits for it to go.
+            "&:has([data-edit-refused]) [data-slot=gridSelection]": { display: "none" },
         },
         body: {
             paddingBottom: "120px",
@@ -660,6 +755,9 @@ export const sheetSlotRecipe = defineSlotRecipe({
             alignItems: "center",
             gap: "1",
         },
+        // What holds the header — the Sheet's or a host's — and, on a grouped sheet, the sticky copies of a band and an
+        // open line laid under it: they are placed against it.
+        headerHost: { position: "relative" },
         // the header band: 48 px `bg.panel`, `border.strong` below. The box of the grid's selection layer it lays over
         // itself, which draws on that rule (east-workspace#1915).
         header: {
@@ -775,6 +873,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             // A proposal's dashed top (B§5.2) is the rule of the row over it, a proposal's too: under what the grid's
             // selection draws on that rule (east-workspace#1915), as every rule is.
             "&[data-above-proposal]": { borderBottomStyle: "dashed", borderBottomColor: "border.strong" },
+            ...REFUSED_ROW,
         },
         rowBlank: {},
         // the gutter: three columns, three jobs — the number column as wide as
@@ -807,6 +906,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             // The row an author's card lands on, and one that refuses the drag (#1187): the gutter is sticky, so it washes too.
             "[data-row][data-drop-active][data-drop-at=row] > &": { background: "brandTint" },
             "[data-row][data-drop-invalid] > &": { background: "color-mix(in oklch, var(--chakra-colors-status-neg) 8%, var(--chakra-colors-bg-surface))" },
+            "[data-edit-refused] > &": REFUSED_STUCK,
         },
         // The rail: the connector runs behind the checkbox, centred in the 28 px column.
         rail: {
@@ -1030,6 +1130,17 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-invalid]": { background: "color-mix(in srgb, var(--chakra-colors-status-neg) 17%, var(--chakra-colors-bg-surface))", "& [data-slot=cellText]": { color: "fg.danger" } },
             // Keep an open cell editor isolated below the sticky gutter and phone pinned column (z 5) while still above sibling cells (z 1).
             "&:has(> [data-slot=editor])": { isolation: "isolate", zIndex: "4" },
+            // An edit refused on it, while the reason beside it stands (east-workspace#2079).
+            ...refusedEdit,
+        },
+        // A loaded row's source's tag, at the end of its first cell (east-workspace#2079); on a band, after the title: as
+        // wide as the tag, clear of the title's ring, and the title the one to shorten.
+        tagRoom: {
+            ...TAG_ROOM_SLOTS.tagRoom,
+            "[data-slot=groupSummary] > &": {
+                flexShrink: "0", maxWidth: "max-content", marginBlock: "0", marginInlineStart: "-8px", paddingInlineStart: "0",
+                "[data-sheet-card][data-phone] &": { marginInlineStart: "-4px" },
+            },
         },
         cellIssue: {
             position: "absolute",
@@ -1050,6 +1161,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             textOverflow: "ellipsis",
             position: "relative",
             zIndex: "1",
+            ...GIVES_TO_TAG,
         },
         cellMono: {
             fontFamily: "mono",
@@ -1118,6 +1230,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             zIndex: "1",
             "&[data-mono]": { fontFamily: "mono", fontSize: "12px" },
             "&[data-num]": { fontFamily: "mono", fontSize: "12px", marginLeft: "auto" },
+            ...GIVES_TO_TAG,
         },
         cellDot: {
             width: "6px",
@@ -1141,6 +1254,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
             boxShadow: "inset 0 0 0 2px var(--chakra-colors-brand-solid)",
             pointerEvents: "none",
             zIndex: "4",
+            // A refused cell's edge stands where its ring does (east-workspace#2079).
+            "[data-edit-refused] > &": { display: "none" },
         },
         rangeWash: {
             position: "absolute",
@@ -1148,6 +1263,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             background: "brandTint",
             opacity: "0.55",
             pointerEvents: "none",
+            "[data-edit-refused] > &": { display: "none" },
         },
         // a proposal's hatch in ink, not brand (brand is selection and insertion only).
         hatch: {
@@ -1336,6 +1452,15 @@ export const sheetSlotRecipe = defineSlotRecipe({
             overflow: "hidden",
             textOverflow: "ellipsis",
             maxWidth: "260px",
+        },
+        // What a register's field says after the buffer: the replacement it would resolve to, then `k/n` over its
+        // candidates, 8 apart and 8 clear of the buffer, never giving way to it.
+        editorMeta: {
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            paddingLeft: "8px",
+            flex: "none",
         },
         editorResolve: {
             display: "inline-flex",
@@ -1727,6 +1852,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-drop-active][data-drop-at=row]": { background: "brandTint" },
             "&[data-drop-invalid]": { background: "color-mix(in oklch, var(--chakra-colors-status-neg) 8%, var(--chakra-colors-bg-panel))" },
             "&:has([data-slot=rowGrip][data-dragging], [data-slot=rowActions][data-dragging])": { boxShadow: "inset 0 0 0 1px var(--chakra-colors-brand-solid)" },
+            ...REFUSED_ROW,
         },
         groupChevron: {
             display: "inline-flex",
@@ -1769,6 +1895,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
             position: "relative", display: "flex", alignItems: "center", minWidth: "0", paddingX: "10px",
             minHeight: "28px", cursor: "text", overflow: "visible",
             '&:has([data-slot=editorInput])': { width: "240px", flex: "0 0 240px" },
+            ...refusedEdit,
         },
         // The title: body 13/600 in ink, as the band's spec has it.
         groupTitleText: {
@@ -1813,6 +1940,7 @@ export const sheetSlotRecipe = defineSlotRecipe({
                 "& [data-tone] + span": { fontSize: "label.md", fontWeight: "600", letterSpacing: "0.1em" },
                 "[data-band-row][data-draft] &": { background: "brandTint" },
             },
+            ...refusedEdit,
         },
         // the strip stands as tall as a row and reads at the cells' size; its chips page (see `stripPager`), never scroll or clip.
         // Its words stand on whole lines (#1638), centred in the 23px inside its rule and its padding: its label, its
@@ -2225,6 +2353,8 @@ export const sheetSlotRecipe = defineSlotRecipe({
         pagerMenuLabel: { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
         pagerMenuKind: { fontFamily: "mono", fontSize: "label.md", color: "fg.subtle" },
         // ── Variant split cell (east-workspace#1955): [● Tag ▾] | Value ──
+        // Its list of cases is its own (`variantMenu`); a struct case's form and a calculated case's calculator open in
+        // the edit popover (`sliceEdit`), which draws its own box.
         ...VARIANT_CELL_SLOTS,
         variantMenu: {
             minWidth: "152px", maxWidth: "min(260px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.1}",
@@ -2243,21 +2373,62 @@ export const sheetSlotRecipe = defineSlotRecipe({
             "&[data-selected]": { background: "brandTint", fontWeight: "600" },
             "&[data-unset]": { color: "fg.subtle" },
         },
-        variantPopover: {
-            minWidth: "260px", maxWidth: "min(340px, calc(100vw - 16px))", maxHeight: "calc(100vh - 16px)", overflowY: "auto", padding: "{spacing.3}",
-            background: "bg.surface", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
-            borderRadius: "{radii.md}", zIndex: "popover",
-            display: "flex", flexDirection: "column", gap: "{spacing.2}",
-        },
-        variantPopoverActions: {
-            display: "flex", justifyContent: "flex-end", gap: "{spacing.2}",
-        },
         variantEditor: {
             display: "flex", alignItems: "center", width: "100%", height: "100%", minWidth: "0", gap: "{spacing.2}", paddingInline: "0",
             boxSizing: "border-box",
         },
         variantEditorSub: {
             flex: "1 1 auto", minWidth: "0", height: "100%", display: "flex", alignItems: "center", position: "relative",
+        },
+        // ── Calculated cell & inline form wrappers (desktop popover reuses SliceEditPopover, inputs reuse FieldForm, notices/output reuse BannerView) ──
+        ...CALCULATED_CELL_SLOTS,
+        calculatedForm: {
+            display: "flex", flexDirection: "column", minWidth: "0", gap: "{spacing.3}",
+            "&[data-place=inline]": {
+                padding: "{spacing.3}",
+                background: "bg.canvas", borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "{radii.md}",
+            },
+        },
+        calculatedHeadMeta: {
+            fontWeight: "400", color: "fg.muted", marginInlineStart: "{spacing.2}", fontFeatureSettings: '"tnum" 1',
+        },
+        calculatedItems: {
+            display: "flex", flexDirection: "column", gap: "{spacing.3}", minWidth: "0",
+            "& > *": { flexShrink: "0" },
+            "[data-place=sheet] &": { maxHeight: "42vh", overflowY: "auto", overscrollBehavior: "contain" },
+        },
+        calculatedOutputBox: {
+            display: "flex", flexDirection: "column", flexShrink: "0", minWidth: "0",
+            borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong",
+            borderRadius: "{radii.md}", overflow: "hidden", background: "bg.surface",
+            "&[data-tone=change]": { borderColor: "border.brand" },
+            "&[data-tone=error]": { borderColor: "status.neg" },
+            "&[data-tone=partial]": { borderStyle: "dashed", borderColor: "border.strong" },
+            "& [data-banner-tone]": { borderWidth: "0", borderRadius: "0" },
+        },
+        calculatedOverride: {
+            paddingX: "12px", paddingY: "{spacing.2.5}",
+            borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "border.subtle",
+            background: "bg.surface",
+            "[data-calculated-output-box][data-tone=partial] &": { borderTopStyle: "dashed" },
+        },
+        calculatedActions: {
+            display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "{spacing.2}",
+            "[data-place=sheet] &": { "& > button": { minHeight: "44px", flex: "1 1 0%" } },
+        },
+        calculatedInline: {
+            display: "flex", flexDirection: "column", gap: "{spacing.2}", width: "100%", minWidth: "0",
+        },
+        calculatedInlineBar: {
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: "{spacing.2}", width: "100%", minWidth: "0",
+            minHeight: "32px", paddingInline: "{spacing.3}", paddingBlock: "{spacing.1}", boxSizing: "border-box",
+            borderWidth: "1px", borderStyle: "solid", borderColor: "border.subtle", borderRadius: "{radii.sm}", background: "bg.canvas",
+            "&[data-touch]": { minHeight: "44px" },
+        },
+        calculatedInlineValue: {
+            flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            fontFamily: "mono", fontSize: "body", fontWeight: "500", fontFeatureSettings: '"tnum" 1', color: "fg",
+            "&[data-empty]": { fontFamily: "body", fontWeight: "400", color: "fg.subtle" },
         },
     },
     variants: {

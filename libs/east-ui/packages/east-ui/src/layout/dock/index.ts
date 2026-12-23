@@ -128,7 +128,7 @@ function persistValue(v: NonNullable<DockStyle["persist"]>): SubtypeExprOrValue<
  * each dock keyed by its own structural storage key. Drive it from state with
  * `collapsed` + `onCollapsedChange`, or omit both for uncontrolled toggling
  * (optionally `persist`ed). Distinct from the disclosure `Collapsible`
- * (trigger + content show/hide) and `Dialog` / `Drawer` (portalled overlays).
+ * (trigger + content show/hide) and `Drawer` (a portalled overlay).
  *
  * Expanded, the pane has no header strip: its one row is a tab row — the
  * `tabs`, or the `label` as the only tab — with the collapse control where the

@@ -487,7 +487,7 @@ const printCells = printFor(Plan.Types.HeatCells);
 /** A shading: each series' rows, by their paths, each row's buckets — a bucket with no value the no-data hatch. */
 const shadingOf = (...series: [string, [string[], [Date, number | undefined][]][]][]): Shading =>
     new SortedMap(series.map(([key, rows]) => [key, new SortedMap(rows.map(([path, buckets]) =>
-        [printPath(path), buckets.map(([at, value]) => ({ at, value: value === undefined ? none : some(value) }))] as const), compareFor(StringType))] as const),
+        [printPath(path), buckets.map(([at, value]) => ({ at, value: value === undefined ? none : some(value), bars: none }))] as const), compareFor(StringType))] as const),
     compareFor(StringType));
 
 /** The counts a shaded row draws: its buckets on one scale from none to the series' largest, printed compact. */
@@ -886,6 +886,90 @@ describe("A Plan over paged rows beside their nested series index carries its re
         assert.equal(own.length, 1);
         assert.equal(own[0]!.shade.type, "fold");
         assert.equal(given.refill.type, "some");
+    });
+
+    test("stacked bars shaded past the cap preserve stages, scale, outline, format and legendTitle, while falling back to hatch or count when needed (#1983)", () => {
+        const barStages = [
+            { key: "alpha", label: "Alpha", color: "brand.solid" },
+            { key: "beta", label: "Beta", color: "accent.orange" },
+        ] as const;
+        const barOpts = {
+            stages: barStages,
+            max: 100,
+            warnAt: 90,
+            outline: true,
+            fold: "mean" as const,
+            format: Format.Number({ maximumFractionDigits: 1n }),
+            legendTitle: "Workload",
+        };
+        const emptyBars = East.value([], ArrayType(Plan.Types.BarCell));
+        const BAR_SERIES = [
+            Plan.series.group(Hall, {
+                key: "bar_group", title: "Bar group", label: (h) => h.name,
+                summary: () => Plan.barCells(emptyBars, barOpts),
+                children: Plan.children("lines", [Plan.series.heat(Line, {
+                    key: "bar_heat", title: "Bar heat", label: (l) => l.name,
+                    cells: () => Plan.barCells(emptyBars, { ...barOpts, fold: "count" }),
+                })]),
+            }),
+        ] as unknown as PlanSeriesInput;
+        const barBlocks = (East.compile(seriesApplyFn(BAR_SERIES, Halls) as never, []) as unknown as (data: typeof HALLS, hidden: Hidden) => Block[])(HALLS, hiding());
+        const d1Bars = new SortedMap([["alpha", 40], ["beta", 25]], compareFor(StringType));
+        type RowShades = ValueTypeOf<typeof PlanNestedShadingType.value.value>;
+        const barShading: Shading = new SortedMap([
+            ["bar_group", new SortedMap<string, RowShades>([
+                [printPath(["h1"]), [{ at: D1, value: none, bars: some(d1Bars) }]],
+                // Empty window for h2 stays a bars arm with 0 cells.
+                [printPath(["h2"]), []],
+                // Explicit no-data hatch (bars: none, value: none) renders the hatch heat arm.
+                [printPath(["h3"]), [{ at: D1, value: none, bars: none }]],
+            ], compareFor(StringType))],
+            ["bar_heat", new SortedMap<string, RowShades>([
+                [printPath(["h1", "l1"]), [{ at: D1, value: none, bars: some(d1Bars) }]],
+                // Non-dict fallback (scalar count) drops to count heat.
+                [printPath(["h2", "l3"]), [{ at: D1, value: some(7), bars: none }]],
+            ], compareFor(StringType))],
+        ], compareFor(StringType));
+
+        const after = shadedBlocks(barBlocks, barShading, hiding(), hiding("bar_group", "bar_heat")).flatMap((b) => b.rows);
+        const byId = (id: RowId) => after.find((r) => printId(r.id) === printId(id))!;
+
+        const h1 = byId(entry("bar_group", "h1"));
+        assert.equal(h1.kind.type, "group");
+        if (h1.kind.type !== "group" || h1.kind.value.summary.type !== "cells") throw new Error("unreachable");
+        assert.equal(h1.kind.value.summary.value.type, "bars");
+        if (h1.kind.value.summary.value.type !== "bars") throw new Error("unreachable");
+        assert.equal(h1.kind.value.summary.value.value.cells.length, 1);
+        assert.equal(h1.kind.value.summary.value.value.cells[0]!.values.get("alpha"), 40);
+        assert.equal(h1.kind.value.summary.value.value.cells[0]!.values.get("beta"), 25);
+        assert.equal(h1.kind.value.summary.value.value.max.type, "some");
+        assert.equal(h1.kind.value.summary.value.value.warnAt.type, "some");
+        assert.equal(h1.kind.value.summary.value.value.fold.type, "mean");
+        assert.equal(h1.kind.value.summary.value.value.legendTitle.type, "some");
+
+        const h2 = byId(entry("bar_group", "h2"));
+        assert.equal(h2.kind.type, "group");
+        if (h2.kind.type !== "group" || h2.kind.value.summary.type !== "cells") throw new Error("unreachable");
+        assert.equal(h2.kind.value.summary.value.type, "bars");
+        if (h2.kind.value.summary.value.type !== "bars") throw new Error("unreachable");
+        assert.equal(h2.kind.value.summary.value.value.cells.length, 0);
+
+        const h3 = byId(entry("bar_group", "h3"));
+        assert.equal(h3.kind.type, "group");
+        if (h3.kind.type !== "group" || h3.kind.value.summary.type !== "cells") throw new Error("unreachable");
+        assert.equal(h3.kind.value.summary.value.type, "heat", "no-summary hatch uses heat arm with value: none");
+
+        const l1 = byId(entry("bar_heat", "h1", "l1"));
+        assert.equal(l1.kind.type, "heat");
+        if (l1.kind.type !== "heat") throw new Error("unreachable");
+        assert.equal(l1.kind.value.cells.type, "bars");
+        if (l1.kind.value.cells.type !== "bars") throw new Error("unreachable");
+        assert.equal(l1.kind.value.cells.value.fold.type, "sum", "count-folded bars switch to sum once counted per bucket");
+
+        const l3 = byId(entry("bar_heat", "h2", "l3"));
+        assert.equal(l3.kind.type, "heat");
+        if (l3.kind.type !== "heat") throw new Error("unreachable");
+        assert.equal(l3.kind.value.cells.type, "heat", "non-dict scalar count fallback renders count heat");
     });
 
     test("a tree beneath a group over the assemblies: none, and the window is made again whole", () => {

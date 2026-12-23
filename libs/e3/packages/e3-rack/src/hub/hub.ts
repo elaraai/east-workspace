@@ -26,7 +26,7 @@ import { envManifestKey, envManifestName, type EnvIndexStore, type EnvLayerManif
 import { RackRegistrationType, RackSecurityPolicyType, type RackRegistration } from '../protocol/registration.js';
 import { RACK_DATA_ORIGINS, RACK_ENVIRONMENTS_OVER_TIER, RACK_LISTENER_IDLE_MS, RACK_PROTOCOL, RACK_RUNS, RACK_SCOPES_ENDED_MAX, RACK_SEALED_OBJECTS, RACK_SPLIT_SCOPES,
   rackScopesEndedFitting, type RackReport } from '../protocol/rack-json.js';
-import { describeRackReason, isFunctionLease, isLeaseEventV2, leaseInputs, leaseReserve, leaseTaskHash, rackEverHolds, readRackLeaseResources, readRackLeaseScope,
+import { describeRackReason, isFunctionLease, isLeaseEventV2, leaseInputs, leaseReserve, leaseTaskHash, rackEverHolds, rackGivesGpu, readRackLeaseResources, readRackLeaseScope,
   readRackRun, type RackLeaseEvent, type RackLeaseScope, type RackRunEvent } from '../protocol/task-envelope.js';
 import { SessionLogsType } from '../protocol/session-data.js';
 import { decodeRunnerEvent } from '../runner-event.js';
@@ -572,12 +572,14 @@ export class RackHub {
     if (!rack.healthy || this.now() - rack.lastSeenAt.getTime() > DEFAULT_HEALTHY_WINDOW_MS) return false;
     const bundled = bundledE3Version(rack.agentVersion);
     if (bundled === null || !agentVersionAtLeast(bundled, sub.version)) return false;
-    // A run lease goes only to a rack that hosts runs, and boots every tier
-    // its tasks need
+    // A run lease goes only to a rack that hosts runs, boots every tier its
+    // tasks need, and gives its GPU to each task's tier that asks for one
     const run = readRackRun(lease.event);
     if (run !== undefined) {
-      if (this.reports.get(rack.rackId)?.features.includes(RACK_RUNS) !== true) return false;
-      return run.tiers.every((tier) => rack.tiers.includes(tier));
+      const features = this.reports.get(rack.rackId)?.features ?? [];
+      if (!features.includes(RACK_RUNS)) return false;
+      return run.tiers.every((tier) => rack.tiers.includes(tier))
+        && Object.values(run.verdicts).every((verdict) => !verdict.gpu || rackGivesGpu(verdict.tier, features));
     }
     // Work that declares an environment is a rack's that composes
     // environments, when its sessions keep the layers built for that
@@ -599,7 +601,8 @@ export class RackHub {
     if ((await this.registry.getRackSecurityPolicy())?.requireStartApproval === true && bootPendingApproval(rack)) return false;
     let needs: ReturnType<typeof readRackLeaseResources>;
     try { needs = readRackLeaseResources(lease.event.resources); } catch { needs = undefined; }
-    if (needs !== undefined && !rackEverHolds(needs, this.reports.get(rack.rackId)?.resources)) return false;
+    const report = this.reports.get(rack.rackId);
+    if (needs !== undefined && !rackEverHolds(needs, report?.resources, lease.tier, report?.features ?? [])) return false;
     return this.mayClaim(rack, lease);
   }
 
@@ -807,6 +810,7 @@ export class RackHub {
     if (run !== undefined) return this.submitRun(session, value, run, request, attachOnly);
     const runner = decodeRunnerEvent(value.runnerEvent);
     if (runner.mode === 'intake') throw new Error('Local rack delegation runs tasks, units and calls: an intake runs where its delivery is');
+    if (runner.mode === 'mutation') throw new Error('Local rack delegation runs tasks, units and calls: a mutation runs where its record is');
     // A call's program is an object of the repository, staged with its closure
     if (runner.mode === 'run-detached' && (typeof value.program !== 'string' || !isObjectHash(value.program))) throw new Error('A call\'s lease names its program');
     if (value.environment !== undefined && (typeof value.environment !== 'string' || !isObjectHash(value.environment))) throw new Error('Invalid environment');
@@ -1263,9 +1267,14 @@ export class RackHub {
       // The queue is in memory: a poll looks well down it for work its rack's
       // offer holds. A rack that reports its resources could hold what they
       // hold; one that reports none, or has not reported to this hub yet,
-      // holds whole tasks and no unit, which it would not cap.
+      // holds whole tasks and no unit, which it would not cap. Work that asks
+      // for a GPU goes only to a rack that gives its GPU to the work's tier
+      // (`c-datascience` to one whose report names `c-datascience-gpu`).
       claimLookahead: 64,
-      canEverHold: (rack, needs) => rackEverHolds(needs, this.reports.get(rack.rackId)?.resources),
+      canEverHold: (rack, needs, lease) => {
+        const report = this.reports.get(rack.rackId);
+        return rackEverHolds(needs, report?.resources, lease.tier, report?.features ?? []);
+      },
       // A unit of a split scope goes first to a rack that holds what the
       // scope's leases wrote, which it then reads there
       canClaim: async (rack, lease) => await this.mayClaim(rack, lease) && !await this.waitsForHolder(rack.rackId, lease),

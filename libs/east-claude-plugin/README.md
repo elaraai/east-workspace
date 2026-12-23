@@ -47,12 +47,29 @@ Build `east`, `east-node`, `east-py-datascience` first (their `dist/test/*.examp
 
 ## Diagnostics
 
-The plugin runs preemptive East diagnostics whenever the agent reads an East file (`PostToolUse(Read)` → `hooks/diagnose.js`), edits a python one (`PostToolUse(Edit|Write)`), or writes one through the shell (`PostToolUse(Bash)` → `hooks/diagnose-bash.js`) — and, for the agent's own edits, through the two language servers Claude Code launches: `daemon/lsp.js` for `.ts` / `.tsx` and `daemon/east-py-lsp.js` for `.py` — injecting an `<east-code-review>` block into the agent's context that lists:
+The plugin runs preemptive East diagnostics whenever the agent reads or writes an East file (`PostToolUse(Read|Edit|Write)` → `hooks/diagnose.js`), by a file tool or through the shell (`PostToolUse(Bash)` → `hooks/diagnose-bash.js`). In the session a person sits at, a TypeScript edit is left to the language servers Claude Code launches, `daemon/lsp.js` for `.ts` / `.tsx` and `daemon/east-py-lsp.js` for `.py`: they report each edit there, and to nobody else, so a headless run's and a subagent's edits are reviewed by the hook. Either way an `<east-code-review>` block or the server's own diagnostics reach the agent's context, listing:
 
 - **TypeScript errors** for the file (the checker's own semantic + syntactic diagnostics), and
 - **East idiom issues** that plain `tsc` can't see — e.g. a redundant cast on a `$.let` value, a hand-rolled variant, `East.<X>Type` instead of a bare import, or `$.const`/`$.let` used inline in an expression.
 
 The rules come from [`@elaraai/east-diagnostics`](../east-diagnostics) and run against a real `ts.Program` (type-aware, not regex). A python file that imports `east` gets the same treatment from the east-py rules (`east.diagnostics`) plus the BUILD's own errors where the project opts in (`[tool.east-py] check = true`). The python language server is a launcher: in a project that depends on east-py (a `pyproject.toml` above the file declares it, or a `.venv` above it has `east-py`, or `EAST_PY_LINT` names the command) it runs the project's own `east-py lsp` — one warm process, rules on every change and the build tier on open and save — and falls back to a cold `east-py lint` per change when that server cannot start; anywhere else it stays a silent null server. The read and edit hooks run `east-py lint --format json` (and `east-py check` where the project opted in) the same way, silently skipped where there is no east-py. `/east:status` reports which of these a project gets. A resident daemon (`daemon/server.js`) holds a warm `LanguageService` per project — started at `SessionStart`, keyed per plugin install so it is shared across sessions and tracks multiple projects at once — so reviews return in well under a second. Reads are reviewed once per distinct file-content (deduped), and vendored/built trees (`node_modules`, `dist`, …) are skipped. The same rule set is available to editors and CI via [`@elaraai/eslint-plugin-east`](../eslint-plugin-east).
+
+Two more checks come with them, in any repository that works with East:
+
+- **The project's own lint.** After the agent writes a file, the nearest `eslint.config.js` above it is run over that file, and what it says follows in an `<east-lint-review>` block. Its rules that read types are left to the project's lint command, since they need the whole program; without them a file takes under a second. It runs where the project has eslint installed, and is silent anywhere else.
+- **The design gate.** A repository that draws East's UI and keeps `docs/conventions/EAST_UI_DESIGN_GATE.md` has its steps and its map of reusable parts shown with the first UI file the agent opens. A UI file written before that is refused once, with them. The page says which files it is for: see [East's own](../../docs/conventions/EAST_UI_DESIGN_GATE.md).
+
+## Antigravity
+
+Antigravity runs this plugin as it is, from Claude Code's install, and points its hooks at Antigravity's own tools. Install or update it in Claude Code first, then in Antigravity by the folder of that version, which replaces the one Antigravity has:
+
+```bash
+agy plugin install ~/.claude/plugins/cache/elaraai/east/<version>
+```
+
+`agy plugin import claude` does the same for every plugin Claude Code has, and skips one it already has, whatever its version, unless given `--force`. Start a new session after either.
+
+The hooks read Antigravity's payload and answer in its words (`../east-plugin/lib/antigravity.ts`): what is said after a call goes on the end of the tool's own result, and what a gate would say before one is held for that result. It has no language server and no subagent event, so the hooks review every edit there, and a subagent is a conversation of its own.
 
 ## Installation
 

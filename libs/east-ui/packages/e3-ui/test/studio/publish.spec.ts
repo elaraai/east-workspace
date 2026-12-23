@@ -8,14 +8,14 @@
  * it stands, the changes from its live version to the layout that publishes,
  * each placement named (E3) — a visual by its view and its source, its
  * configuring said in words (#1669), the page's starting filters first
- * (#1673) — and whether the builder holds unsaved drafts — computed in East;
+ * (#1673), a group by what it is (#1962) — and whether the builder holds unsaved drafts — computed in East;
  * and what refused a publish (E6).
  */
 
-import { ArrayType, East, FloatType, OptionType, none, parseJq, some, variant, type JqNode } from "@elaraai/east";
+import { ArrayType, East, FloatType, OptionType, none, parseJq, some, variant, type JqNode, type ValueTypeOf } from "@elaraai/east";
 import { describeEast, Assert, TestImpl } from "@elaraai/east-node-std";
 import e3 from "@elaraai/e3";
-import { Reactive, Text, UIComponentType } from "@elaraai/east-ui/internal";
+import { Reactive, SnapGrid, Text, UIComponentType } from "@elaraai/east-ui/internal";
 
 import { Data, Studio } from "@elaraai/e3-ui";
 import { publishRefusal, publishSummary } from "@elaraai/e3-ui/internal";
@@ -64,8 +64,8 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "c-trend", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                    { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                    { key: "c-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
                 ],
                 filters: [],
             },
@@ -73,9 +73,10 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         const layout = $.const({
             title: "Overview",
             cells: [
-                { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "c-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                { key: "c-bars", row: "r2", through: none, span: 4n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
+                { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                { key: "r2", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                { key: "c-trend", parent: some("r2"), width: variant("share", 66.67), height: variant("share", 100.0), title: none, content: variant("component", "revenue_trend") },
+                { key: "c-bars", parent: some("r2"), width: variant("share", 33.33), height: variant("share", 100.0), title: none, content: variant("component", "breakdown_bars") },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -83,8 +84,9 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         $(Assert.equal(summary.standing, variant("ready", null)));
         $(Assert.equal(summary.live, some(3n)));
         $(Assert.equal(summary.changes, [
-            { change: variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "span 12 → 8" }), name: "Revenue trend" },
-            { change: variant("added", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 2 · span 4" }), name: "Breakdown bars" },
+            { change: variant("moved", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "page → row 1" }), name: "Revenue trend" },
+            { change: variant("resized", { cell: "c-trend", content: variant("component", "revenue_trend"), detail: "width 100% → 67% · height content → 100%" }), name: "Revenue trend" },
+            { change: variant("added", { cell: "c-bars", content: variant("component", "breakdown_bars"), detail: "row 1 · 33% × 100%" }), name: "Breakdown bars" },
         ]));
         $(Assert.equal(summary.unsaved, false));
     });
@@ -95,8 +97,8 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                    { key: "c-old", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "retired_widget") },
+                    { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                    { key: "c-old", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "retired_widget") },
                 ],
                 filters: [],
             },
@@ -104,7 +106,7 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         const layout = $.const({
             title: "Overview",
             cells: [
-                { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: some("Headline numbers"), content: variant("component", "kpi_rail") },
+                { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: some("Headline numbers"), content: variant("component", "kpi_rail") },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -118,8 +120,8 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         const layout = $.const({
             title: "Detail",
             cells: [
-                { key: "d-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-                { key: "d-trend", row: "r2", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                { key: "d-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+                { key: "d-trend", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -127,8 +129,8 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         $(Assert.equal(summary.standing, variant("ready", null)));
         $(Assert.equal(summary.live, none));
         $(Assert.equal(summary.changes, [
-            { change: variant("added", { cell: "d-kpi", content: variant("component", "kpi_rail"), detail: "row 1 · span 12" }), name: "KPI rail" },
-            { change: variant("added", { cell: "d-trend", content: variant("component", "revenue_trend"), detail: "row 2 · span 8" }), name: "Revenue trend" },
+            { change: variant("added", { cell: "d-kpi", content: variant("component", "kpi_rail"), detail: "page · 100% × content" }), name: "KPI rail" },
+            { change: variant("added", { cell: "d-trend", content: variant("component", "revenue_trend"), detail: "page · 67% × content" }), name: "Revenue trend" },
         ]));
     });
 
@@ -138,7 +140,7 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
             page: {
                 title: "Overview",
                 cells: [
-                    { key: "c-revenue", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: revenueColumn },
+                    { key: "c-revenue", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: revenueColumn },
                 ],
                 filters: [],
             },
@@ -146,9 +148,9 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         const layout = $.const({
             title: "Overview",
             cells: [
-                { key: "c-revenue", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: revenueLine },
-                { key: "c-note", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: lastNight },
-                { key: "c-top", row: "r3", through: none, span: 6n, height: none, align: variant("top", null), title: some("Top regions"), content: topRegions },
+                { key: "c-revenue", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: revenueLine },
+                { key: "c-note", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: lastNight },
+                { key: "c-top", parent: none, width: variant("share", 50.0), height: variant("content", null), title: some("Top regions"), content: topRegions },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -161,8 +163,8 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
 
     test("up to date: a live page whose layout is as it went live has nothing to publish", $ => {
         const cells = $.const([
-            { key: "c-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
-            { key: "c-trend", row: "r2", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
+            { key: "c-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const summary = $.let(publishSummary([kpiRail, revenueTrend], SOURCES, some({ version: 4n, page: { title: "Overview", cells, filters: [] } }), { title: "Overview", cells, filters: [] }, { title: "Overview", cells, filters: [] }, false));
         $(Assert.equal(summary.standing, variant("current", null)));
@@ -172,12 +174,12 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
 
     test("unsaved: the layout that publishes holds drafts the page has not saved", $ => {
         const saved = $.const([
-            { key: "c-trend", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const drawn = $.const({
             title: "Overview",
             cells: [
-                { key: "c-trend", row: "r1", through: none, span: 8n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+                { key: "c-trend", parent: none, width: variant("share", 66.67), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -188,7 +190,7 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
 
     test("#1673: the page's starting filters changed since the live version come first — named by nothing, the preview naming them — saying how many it starts with, or that they changed", $ => {
         const cells = $.const([
-            { key: "c-trend", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const live = $.const(some({ version: 2n, page: { title: "Overview", cells, filters: [NSW] } }), OptionType(Studio.Types.Live));
         const two = $.const({ title: "Overview", cells, filters: [NSW, SA] }, Studio.Types.Page);
@@ -210,7 +212,7 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
 
     test("#1673: unsaved — starting filters the builder draws that the page has not saved, its placements as saved", $ => {
         const cells = $.const([
-            { key: "c-trend", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
+            { key: "c-trend", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "revenue_trend") },
         ], ArrayType(Studio.Types.Cell));
         const saved = $.const({ title: "Overview", cells, filters: [] }, Studio.Types.Page);
         const drawn = $.const({ title: "Overview", cells, filters: [NSW] }, Studio.Types.Page);
@@ -222,7 +224,7 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         const layout = $.const({
             title: "Ops board",
             cells: [
-                { key: "t-kpi", row: "r1", through: none, span: 12n, height: none, align: variant("top", null), title: none, content: variant("component", "kpi_rail") },
+                { key: "t-kpi", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("component", "kpi_rail") },
             ],
             filters: [],
         }, Studio.Types.Page);
@@ -232,33 +234,23 @@ describeEast("The publish preview — what it shows (#998)", (test) => {
         $(Assert.equal(summary.changes, []));
     });
 
-    test("#1868: a placement whose reach changed lists a reached change named by its placement", $ => {
-        const live = $.const(some({
-            version: 1n,
-            page: {
-                title: "Desk",
-                cells: [
-                    { key: "c-kpi", row: "r1", through: none, span: 3n, height: none, align: variant("top", null), title: some("Open tickets"), content: variant("component", "kpi_rail") },
-                    { key: "c-trend", row: "r1", through: none, span: 9n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                    { key: "c-bars", row: "r2", through: none, span: 9n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
-                ],
-                filters: [],
-            },
-        }), OptionType(Studio.Types.Live));
-        const layout = $.const({
-            title: "Desk",
-            cells: [
-                { key: "c-kpi", row: "r1", through: some("r2"), span: 3n, height: none, align: variant("top", null), title: some("Open tickets"), content: variant("component", "kpi_rail") },
-                { key: "c-trend", row: "r1", through: none, span: 9n, height: none, align: variant("top", null), title: none, content: variant("component", "revenue_trend") },
-                { key: "c-bars", row: "r2", through: none, span: 9n, height: none, align: variant("top", null), title: none, content: variant("component", "breakdown_bars") },
-            ],
-            filters: [],
-        }, Studio.Types.Page);
+    test("#1962: a group resized lists a resized change named by what it is — Row or Column — and a group added with its tiles lists the tiles alone", $ => {
+        const desk = (height: ValueTypeOf<typeof SnapGrid.Types.Size>) => ({
+            key: "desk", parent: none, width: variant("share", 100.0), height, title: none, content: variant("group", variant("across", null)),
+        });
+        const tiles = [
+            { key: "c-kpi", parent: some("desk"), width: variant("fixed", 320n), height: variant("share", 100.0), title: some("Open tickets"), content: variant("component", "kpi_rail") },
+            { key: "c-trend", parent: some("desk"), width: variant("share", 100.0), height: variant("share", 100.0), title: none, content: variant("component", "revenue_trend") },
+        ] as const;
+        const live = $.const(some({ version: 1n, page: { title: "Desk", cells: [desk(variant("content", null)), ...tiles], filters: [] } }), OptionType(Studio.Types.Live));
+        const layout = $.const({ title: "Desk", cells: [desk(variant("fixed", 400n)), ...tiles], filters: [] }, Studio.Types.Page);
         const summary = $.let(publishSummary([kpiRail, revenueTrend, breakdownBars], SOURCES, live, layout, layout, false));
         $(Assert.equal(summary.standing, variant("ready", null)));
         $(Assert.equal(summary.changes, [
-            { change: variant("reached", { cell: "c-kpi", content: variant("component", "kpi_rail"), detail: "rows 1 → 2" }), name: "Open tickets" },
+            { change: variant("resized", { cell: "desk", content: variant("group", variant("across", null)), detail: "height content → 400 px" }), name: "Row" },
         ]));
+        const first = $.let(publishSummary([kpiRail, revenueTrend], SOURCES, none, layout, layout, false));
+        $(Assert.equal(first.changes.map((_$2, row) => row.name), ["Open tickets", "Revenue trend"]));
     });
 }, { platformFns: TestImpl });
 

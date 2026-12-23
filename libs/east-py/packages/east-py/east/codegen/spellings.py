@@ -156,6 +156,8 @@ _HAND: dict[str, Spelling] = {
     "SetCopy": _s("{0}.copy()"),
     "SetRange": _s("{0}.range(from_={1}, to={2})", optional=frozenset({1, 2})),
     "SetPrefix": _s("{0}.prefix({1})"),
+    "SetMinKey": _s("{0}.min_key()"),
+    "SetMaxKey": _s("{0}.max_key()"),
     "SetUnionInPlace": _s("{0}.union_in_place({1})"),
     "SetToArray": _s("{0}.to_array({1})", {1: CB}),
     "SetToSet": _s("{0}.to_set({1})", {1: CB}),
@@ -192,6 +194,8 @@ _HAND: dict[str, Spelling] = {
     # A key range (#1616): each end an Option the keyword spells.
     "DictRange": _s("{0}.range(from_={1}, to={2})", optional=frozenset({1, 2})),
     "DictPrefix": _s("{0}.prefix({1})"),
+    "DictMinKey": _s("{0}.min_key()"),
+    "DictMaxKey": _s("{0}.max_key()"),
     "DictKeys": _s("{0}.keys()"),
     "DictGetKeys": _s("{0}.get_keys({1}, {2})", {2: CB}),
     "DictMap": _s("{0}.map({1})", {1: CB}),

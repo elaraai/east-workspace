@@ -6,8 +6,8 @@
 /**
  * Raw design tokens for the canonical Elara Chakra v3 system.
  *
- * Values are the East Design System's (`libs/east-ui/app_design_system/
- * tokens/*.css`, a read-only download of the claude.ai/design project); the
+ * Values are the East Design System's (`libs/east-ui/app_design_system/`:
+ * `tokens.css` and `tokens/*.css`, the export of its artifact in Claude); the
  * token guard (`design-system.test.ts`) fails, naming the token, when one
  * drifts. Don't introduce a value the design system doesn't have.
  *
@@ -101,7 +101,7 @@ export const tokens = defineTokens({
     radii: {
         // The design system's radii (`--r-*`): square-ish — chips, counts, NEW,
         // DeltaPill and kbd 4px; buttons, inputs, menus and popovers 6px;
-        // frames, dialogs, the Commit bar and the Stamp 10px; `full` only on
+        // frames, the Commit bar and the Stamp 10px; `full` only on
         // avatars and dots. `xs` (3px) is not the design system's and is kept
         // only for its existing users.
         xs:   { value: "3px" },
@@ -199,7 +199,7 @@ export const tokens = defineTokens({
             lg:      { value: "14px" },
         },
         // Titles (DM Sans): 15 empty state · 16 condensed bar · 18 compact
-        // bar, h3 · 20 dialog, h2 · 24 page, h1.
+        // bar, h3 · 20 second-level title, h2 · 24 page, h1.
         title: {
             xs: { value: "15px" },
             sm: { value: "16px" },
@@ -209,8 +209,8 @@ export const tokens = defineTokens({
         },
         // Large numbers (mono, tabular, 600): Stat values, data-rail cells.
         num: { value: "26px" },
-        /** @deprecated `body` — the size the CommandPalette recipe still
-         *  names (due for removal); nothing else may. */
+        /** @deprecated `body` — the size the jq editor's and the query
+         *  results' recipes still name; nothing new may. */
         control: { value: "{fontSizes.body}" },
     },
     lineHeights: {

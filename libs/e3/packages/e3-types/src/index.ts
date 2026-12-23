@@ -225,6 +225,8 @@ export {
   NestedSpanKeyType,
   nestedSpanName,
   entriesRowsName,
+  RecordNestedKeyTotalsType,
+  type RecordNestedKeyTotals,
   RecordNestedTotalsType,
   type RecordNestedTotals,
   NestedEntryType,
@@ -404,11 +406,13 @@ export {
 } from './transfer.js';
 
 // Dataset blob encoding — the ONE branch deciding segmentation, shared by the
-// store's door (e3-core `storeCollection`) and the package export (e3 `export_`)
+// store's door (e3-core `storeCollection`, and `storePatchedCollection` for a
+// record's write) and the package export (e3 `export_`)
 export {
   isCollectionRoot,
   encodeDatasetBlob,
   writeCollectionManifest,
+  patchCollectionManifest,
   SEGMENT_WRITE_BATCH,
   type CollectionSegmentRef,
   type CollectionPiece,

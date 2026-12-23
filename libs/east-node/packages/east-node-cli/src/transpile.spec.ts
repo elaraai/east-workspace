@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import {
     East, IntegerType, StringType, ArrayType, IRType,
-    encodeEastIR, encodeJSONFor, decodeEastIR, toSource, isTypeValueEqual,
+    encodeEastIR, encodeJSONFor, decodeEastIR, toSource, isTypeValueEqual, variant,
 } from '@elaraai/east';
 
 import { transpile, transpileDir, encodeRebuilt } from './transpile.js';
@@ -47,7 +47,7 @@ describe('east-node transpile', () => {
             assert.ok(rebuilt !== undefined);
             // The rebuild is a fixpoint: printing it gives the same module back.
             assert.equal(toSource(rebuilt, {}), toSource(ir, {}));
-            assert.ok(isTypeValueEqual(rebuilt.ir.value.type as any, ir.ir.value.type as any));
+            assert.ok(isTypeValueEqual(rebuilt.ir.value.type, ir.ir.value.type));
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -57,7 +57,7 @@ describe('east-node transpile', () => {
         const dir = scratch();
         try {
             const path = join(dir, 'greet.json');
-            writeFileSync(path, encodeJSONFor(IRType)(greet.toIR().ir as any));
+            writeFileSync(path, encodeJSONFor(IRType)(greet.toIR().ir));
 
             const { source, rebuilt } = await transpile(path, { name: 'greet', importFrom: '../east/index.js', rebuild: true });
             assert.match(source, /from "\.\.\/east\/index\.js";/);
@@ -95,7 +95,7 @@ describe('east-node transpile', () => {
             const { mkdirSync } = await import('node:fs');
             mkdirSync(input);
             writeFileSync(join(input, 'double.beast2'), encodeEastIR(double.toIR()));
-            writeFileSync(join(input, 'greet.json'), encodeJSONFor(IRType)(greet.toIR().ir as any));
+            writeFileSync(join(input, 'greet.json'), encodeJSONFor(IRType)(greet.toIR().ir));
             writeFileSync(join(input, 'notes.txt'), 'not an IR file');
 
             const stems = await transpileDir(input, out, { rebuildDir: rebuilt });
@@ -113,7 +113,8 @@ describe('east-node transpile', () => {
         const dir = scratch();
         try {
             const path = join(dir, 'value.json');
-            writeFileSync(path, JSON.stringify({ type: 'Value', value: { type: { type: 'Integer', value: null }, loc_id: '0', value: { type: 'Integer', value: '1' } } }));
+            // IR whose root is a value — the Integer 1 — as East's own encoder writes it.
+            writeFileSync(path, encodeJSONFor(IRType)(variant('Value', { type: variant('Integer', null), loc_id: 0n, value: variant('Integer', 1n) })));
             await assert.rejects(transpile(path), /must contain a function/);
         } finally {
             rmSync(dir, { recursive: true, force: true });

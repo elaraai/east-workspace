@@ -1,6 +1,6 @@
 [project]
 name = "elaraai-east-py-io"
-version = "1.0.130"
+version = "1.0.147"
 description = "I/O platform functions for East programming language (Python)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -155,6 +155,10 @@ module = [
     "defusedxml",
     "asyncpg",
     "aiomysql",
+    "apsw",
+    "apsw.*",
+    "bson",
+    "bson.*",
     "redis",
     "redis.*",
     "openpyxl",

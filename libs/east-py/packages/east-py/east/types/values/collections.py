@@ -2477,6 +2477,31 @@ class EastSet(Generic[T]):
         return _call_builtin("SetPrefix", [self.element_type, bound_t], [self, bound],
                              SetType(self.element_type))
 
+    def min_key(self) -> EastVariant:
+        """The least element, by East's order (east-c SetMinKey; TS ``minKey``).
+
+        Returns:
+            ``some(element)``, or ``none`` for an empty set. Found at the set's
+            end, never by a walk of it: a set opened from a beast2 file, or a
+            range of one, reads it from the file's index.
+        """
+        from east.types.types import OptionType
+
+        return _call_builtin("SetMinKey", [self.element_type], [self], OptionType(self.element_type))
+
+    def max_key(self) -> EastVariant:
+        """The greatest element, by East's order (east-c SetMaxKey; TS
+        ``maxKey``).
+
+        Returns:
+            ``some(element)``, or ``none`` for an empty set. Found at the set's
+            end, never by a walk of it: a set opened from a beast2 file, or a
+            range of one, reads its last segment and no other.
+        """
+        from east.types.types import OptionType
+
+        return _call_builtin("SetMaxKey", [self.element_type], [self], OptionType(self.element_type))
+
     def for_each(self, fn: Any) -> None:
         """Call ``fn(element)`` for each element, for side effects only (east-c SetForEach).
 
@@ -3913,6 +3938,32 @@ class EastDict(Generic[K, V]):
         bound_t, bound = _eager_bound("prefix", self.key_type, fields)
         return _call_builtin("DictPrefix", [self.key_type, self.value_type, bound_t],
                              [self, bound], DictType(self.key_type, self.value_type))
+
+    def min_key(self) -> EastVariant:
+        """The least key, by East's order (east-c DictMinKey; TS ``minKey``).
+
+        Returns:
+            ``some(key)``, or ``none`` for an empty dict. Found at the dict's
+            end, never by a walk of it: a dict opened from a beast2 file, or a
+            range of one, reads it from the file's index.
+        """
+        from east.types.types import OptionType
+
+        return _call_builtin("DictMinKey", [self.key_type, self.value_type], [self],
+                             OptionType(self.key_type))
+
+    def max_key(self) -> EastVariant:
+        """The greatest key, by East's order (east-c DictMaxKey; TS ``maxKey``).
+
+        Returns:
+            ``some(key)``, or ``none`` for an empty dict. Found at the dict's
+            end, never by a walk of it: a dict opened from a beast2 file, or a
+            range of one, reads its last segment and no other.
+        """
+        from east.types.types import OptionType
+
+        return _call_builtin("DictMaxKey", [self.key_type, self.value_type], [self],
+                             OptionType(self.key_type))
 
     def get_keys(self, keys: EastSet, fill: Any) -> EastDict:
         """Restrict to a given set of keys, filling in any that are missing (east-c DictGetKeys).

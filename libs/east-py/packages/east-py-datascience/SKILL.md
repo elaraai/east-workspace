@@ -72,7 +72,9 @@ Task → What do you need?
     │   ├─ Linear → .linearSolve() (LP, MIP) · in columns .linearSolveColumns() (bounds, rows by row_ptr/col_ix/coeff
     │   │   and the objective as vectors — nothing crosses an element at a time; values by index) · with exact LP duals
     │   │   (`row_duals` + `reduced_costs`), MIP warm-start hints, and MathOpt fallback .linearSolveWithDuals() /
-    │   │   .linearSolveColumnsWithDuals() (on both python and C runtimes)
+    │   │   .linearSolveColumnsWithDuals() · persistent incremental lexicographic LP/MIP with simplex basis warm-start,
+    │   │   lazy-cut separation (`island_midpoint`), multi-group locks, and 4-stage recovery
+    │   │   .linearSolveColumnsLexicographic() / .linearSolveLexicographic() (all on both python and C runtimes)
     │   └─ Graph → .minCostFlow(), .maxFlow(), .assignment() (dense cost matrix),
     │              .minCostAssignment() (sparse arcs, task capacity, opt-out penalty)
     ├─ Scipy (on the python and the C runtimes; portable E3INT001 / E3KDE001 blobs)
@@ -96,8 +98,12 @@ Task → What do you need?
     │   argsort/argmin, attention with GQA/MQA, none/causal/segments/key_sets masks, sparse [pairs, heads]/[pairs, 1]
     │   bias with -inf masking, and dropout none/fused/deterministic, rotary, dropout, random_* [float/float64], call
     │   [per-call training & precision overrides], loop)
-    │   → .build(g => …) / .trainConfig(…) / .runConfig(…) / .paramSpec(…) host builders (and Python NetBuilder /
-    │     train_config / run_config with TensorRef operators — zero wire/runtime impact)
+    │   → strictly East-only fluent builders inside East.function / @East.function (compiles to pure East IR for
+    │     both east-py and east-c, dynamic b.if_/b.while_/b.for_ safe, PyTorch-compatible dot-separated param names,
+    │     auto-param linear/conv1d/conv2d/layer_norm/rms_norm/group_norm/embedding, call(prefix="") default, typed
+    │     East expressions everywhere): TS NeuralNet.build($, ($, g) => …) / NeuralNet.builder($) / trainConfig /
+    │     runConfig / paramSpec / pack* / unwrap*; Python NetBuilder(b) / train_config / run_config / param_spec /
+    │     pack_* / unwrap_* (zero-row/col safe matrices)
     │   → .init(net, seed) weights (including trunc_normal / orthogonal) · .train(net, weights, batches, validation,
     │     config) (per-param decay & lr_scale, loss_weight skip, select best/last, extra validation metrics dict,
     │     grad_accum_steps, warmup_cosine/warmup_linear/reduce_on_plateau, EMA, bf16/f32, recompute) ·
@@ -174,50 +180,80 @@ of the decision vector, `East.function([VectorType(FloatType)], FloatType, …)`
 bound with `$.const` and passed with the start point, the bounds and the
 config; the result carries `x_best` and `f_best` (see the Quick Start).
 
-## NeuralNet Builders (TypeScript & Python)
+## NeuralNet Builders (Strictly East-only — TypeScript & Python)
 
-Both TypeScript and Python ship zero-overhead host builders that emit plain
-`NetType`, `NnTrainConfigType`, and `NnRunConfigType` values (no wire or
-runtime impact; runs identically on `east-py` and `east-c`):
+Both TypeScript and Python ship strictly East-only fluent builders that build
+`NetType`, `NnTrainConfigType`, `NnRunConfigType`, and `NnParamSpecType`
+**inside `East.function` / `@East.function` bodies** (including dynamic
+`$.if`/`$.while`/`$.for` and `b.if_`/`b.while_`/`b.for_` control flow), so
+dynamic architectures compile cleanly to pure East IR and run natively on both
+`east-py` and `east-c`. Auto-parameterised layers (`linear`, `conv1d`,
+`conv2d`, `layer_norm`/`layerNorm`, `rms_norm`/`rmsNorm`,
+`group_norm`/`groupNorm`, `embedding`) default to PyTorch-compatible `.`
+parameter names (`fc.weight`, `layers.0.conv.bias`), `call` defaults to
+`prefix=""` (no leading dot), and `pack_*`/`unwrap_*` (`pack*`/`unwrap*`)
+convert East `Vector`/`Matrix` values to and from `NnValueType` (with zero-row
+/ zero-col safe matrix unwrapping):
 
 ```typescript
-// TypeScript: NeuralNet.build / trainConfig / runConfig
+// TypeScript: strictly East-only NeuralNet.build($, ($, g) => …) / trainConfig / runConfig / packFloat / unwrapFloatMatrix
+import { East, IntegerType, MatrixType, FloatType } from "@elaraai/east";
 import { NeuralNet } from "@elaraai/east-py-datascience";
 
-const net = $.let(NeuralNet.build(g => {
-    g.module("block", m => {
-        const x = m.input("x", 2);
-        const h = m.rmsNorm(x, 8, { name: "norm" });
-        return { y: m.add(x, m.linear(m.silu(m.linear(h, 8, 8, { name: "up" })), 8, 8, { name: "down" })) };
-    });
-    const x = g.input("x", 2), target = g.input("target", 2);
-    const h = g.call("block", "b0", { x }, { training: false, precision: "f32" }).name;
-    const pred = g.linear(h, 8, 1, { name: "head", lrScale: 2.0 });
-    const err = g.sub(pred, target);
-    return { loss: g.mean(g.reshape(g.mul(err, err), [-1]), 0), pred };
-}), NeuralNet.Types.NetType);
+const buildNet = East.function([IntegerType], NeuralNet.Types.NetType, ($, hidden) =>
+    NeuralNet.build($, ($, g) => {
+        g.module("block", (_$, m) => {
+            const x = m.input("x", 2);
+            const h = x.rmsNorm(hidden, { name: "norm" });
+            return { y: x.add(h.linear(hidden, hidden, { name: "up" }).silu().linear(hidden, hidden, { name: "down" })) };
+        });
+        const x = g.input("x", 2), target = g.input("target", 2);
+        const h = g.call("block", { x }, { prefix: "b0", training: false, precision: "f32" }).single();
+        const pred = h.linear(hidden, 1, { name: "head", lrScale: 2.0 });
+        const err = pred.sub(target);
+        return { loss: err.mul(err).reshape([-1]).mean(0), pred };
+    }),
+);
 
-const cfg = $.let(NeuralNet.trainConfig({
+// Inside an East.function body (accepts literals or already-typed East expressions):
+const cfg = $.const(NeuralNet.trainConfig({
     loss: "loss", validation: "loss", lr: 1e-3, epochs: 20, gradAccumSteps: 2,
     schedule: { reduce_on_plateau: { factor: 0.5, patience: 3, minLr: 1e-5 } },
-}), NeuralNet.Types.NnTrainConfigType);
-const runCfg = $.let(NeuralNet.runConfig({ device: "auto", precision: "bf16" }), NeuralNet.Types.NnRunConfigType);
+}));
+const runCfg = $.const(NeuralNet.runConfig({ device: "auto", precision: "bf16" }));
+const batch = $.const(East.Dict.fromEntries([["x", NeuralNet.packFloat(xMat)]]));
 ```
 
 ```python
-# Python: NetBuilder + TensorRef operators + train_config / run_config
-from east_py_datascience.nn import NetBuilder, nn_init, nn_run, nn_train, run_config, train_config
+# Python: strictly East-only NetBuilder(b) + TensorRef operators + train_config / run_config / pack_* / unwrap_*
+from east import ArrayType, East, FloatType, IntegerType, MatrixType, StringType
+from east_py_datascience.nn import (
+    NetBuilder, NetType, NnBatchType, nn_init, nn_run, nn_train,
+    pack_float, run_config, train_config, unwrap_float_matrix,
+)
 
-g = NetBuilder()
-x, target = g.input("x", 2), g.input("target", 2)
-pred = x.rms_norm(8, name="norm").linear(8, 16, name="fc1").silu().linear(16, 1, name="fc2", lr_scale=2.0)
-loss = ((pred - target) ** 2).reshape(-1).mean(0)
-net = g.build({"loss": loss, "pred": pred})
+@East.function([ArrayType(IntegerType)], NetType)
+def build_mlp(b, dims):
+    g = NetBuilder(b)
+    x, target = g.input("x", 2), g.input("target", 2)
+    h = g.let(x)
+    i = b.let(0)
+    n = b.const(dims.size() - 1)
 
-weights = nn_init(net, 7)
-cfg = train_config(loss="loss", validation="loss", metrics={"mae": "loss"}, lr=1e-3, epochs=20, grad_accum_steps=2)
-trained = nn_train(net, weights, train_batches, val_batches, cfg)
-out = nn_run(net, trained["weights"], batch, out_names, run_config(device="auto", precision="bf16"))
+    def _layer(lb, _l):
+        in_d = lb.const(dims.get(i))
+        out_d = lb.const(dims.get(i + 1))
+        with g.block(lb):
+            nxt = h.linear(in_d, out_d, name=East.str("layers.", i)).silu()
+            lb.assign(h.name, nxt.name)
+        lb.assign(i, i + 1)
+
+    b.while_(i < n, _layer)
+    pred = h.linear(dims.get(n), 1, name="head", lr_scale=2.0)
+    loss = ((pred - target) ** 2).reshape(-1).mean(0)
+    return g.build({"loss": loss, "pred": pred})
+
+# Calling build_mlp([8, 16, 16]) directly from Python runs the compiled East function and returns a NetType value.
 ```
 
 ## Calling from Python (the functions directly)

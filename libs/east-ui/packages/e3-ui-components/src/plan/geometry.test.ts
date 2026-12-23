@@ -112,10 +112,11 @@ describe("the Plan geometry table (#817)", () => {
         expect(slot("cell").minWidth).toBeUndefined();
         // A tile's padding gives way to its slot, first to its icon — drawn at the table's width — so a tile at its
         // floor holds it; a `+n`'s to its count, and with none given to the least a tile draws, which its slots read too
-        // (#1276).
+        // (#1276). The table's width is the tile's own icon's: a loaded one's source's tag may hold one of its own size
+        // (east-workspace#2079).
         const tile = slot("tile");
         expect(String(tile.paddingInline)).toContain(v("tileIconWidth"));
-        expect(tile["& svg"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
+        expect(tile["& > svg"]).toMatchObject({ width: v("tileIconWidth"), height: v("tileIconWidth") });
         expect(String(slot("tileMore").paddingInline)).toContain(`var(--plan-count-w, ${v("tileLeastWidth")})`);
         // A tile at its floor has room for its icon between its state's borders, and a `+n` there for a count of one figure.
         const g = PLAN_GEOMETRY.default;

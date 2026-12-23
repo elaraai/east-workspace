@@ -20,6 +20,12 @@ export interface EastTextChange {
 export interface EastFix {
   description: string;
   changes: EastTextChange[];
+  /** A tool applies the edit unasked (`eslint --fix`): it builds the same value
+   * at the same type, and the types confirm what the rule took the code for.
+   * Absent or `false`, the edit is offered for a person to take (an eslint
+   * suggestion): it changes what the code says — a type no longer restated, a
+   * choice moved to run time — or rests on a reading no type confirms. */
+  automatic?: boolean;
 }
 
 export interface EastDiagnostic {

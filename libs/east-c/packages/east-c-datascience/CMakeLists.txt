@@ -245,6 +245,7 @@ endif()
 # without it says how to fetch it.
 add_library(east-c-datascience SHARED
     src/google_or_linear.cc
+    src/google_or_linear_lex.cc
     src/google_or_cpsat.cc
     src/google_or_routing.cc
     src/google_or_graph.cc
@@ -261,6 +262,7 @@ add_library(east-c-datascience SHARED
     src/register_all.cc
 )
 add_library(east-c-nn SHARED
+    src/nn/cuda_splitmix.cc
     src/nn/plan.cc
     src/nn/torch_interp.cc
     src/nn/nn.cc
@@ -305,7 +307,7 @@ target_include_directories(east-c-datascience SYSTEM PRIVATE
     ${_east_ortools_include}/eigen3
     ${_east_ortools_include})
 target_link_libraries(east-c-datascience PRIVATE ortools::ortools xgboost lightgbm nomad ${CMAKE_DL_LIBS})
-target_link_libraries(east-c-nn PRIVATE ${TORCH_LIBRARIES})
+target_link_libraries(east-c-nn PRIVATE ${TORCH_LIBRARIES} ${CMAKE_DL_LIBS})
 separate_arguments(EAST_TORCH_CXX_FLAGS UNIX_COMMAND "${TORCH_CXX_FLAGS}")
 target_compile_options(east-c-nn PRIVATE ${EAST_TORCH_CXX_FLAGS})
 # In the build tree libtorch is where the fetch script put it; installed, it is

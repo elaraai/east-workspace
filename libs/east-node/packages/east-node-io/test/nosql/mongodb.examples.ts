@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, NullType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, NullType, variant, none, example } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import { NoSQL } from "@elaraai/east-node-io";
 
@@ -94,8 +94,8 @@ export const mongodbFindMany = example({
             ["batch", variant('String', "example")],
         ]), NoSQL.MongoDB.Types.BsonDocument);
         const options = $.let({
-            limit: variant('none', null),
-            skip: variant('none', null),
+            limit: none,
+            skip: none,
         });
         const results = $.let(NoSQL.MongoDB.findMany(conn, query, options));
         $(NoSQL.MongoDB.close(conn));

@@ -64,6 +64,20 @@ export interface BudgetCapacity {
   memory: number;
 }
 
+/** Handle for updating a queued budget request before it is granted. */
+export interface BudgetWaiter {
+  /**
+   * Updates the queued request's memory reservation in bytes and immediately
+   * attempts to admit waiting requests that now fit.
+   *
+   * @param memory - Updated memory reservation in bytes (non-negative)
+   * @returns `true` if the request was still waiting when updated, `false`
+   *   once it has already been granted or withdrawn
+   * @throws {RangeError} When `memory` is negative or not a number
+   */
+  updateMemory(memory: number): boolean;
+}
+
 /** What a runner asks of the budget. */
 export interface BudgetRequest {
   /** Bytes of memory the runner reserves while it runs (default 0). */
@@ -74,6 +88,9 @@ export interface BudgetRequest {
   kind?: GrantKind;
   /** Called once, when the request cannot be granted at once and waits. */
   onWaiting?: () => void;
+  /** Called once, when the request cannot be granted at once and waits, with
+   *  a handle to adjust its memory reservation while it remains queued. */
+  onQueued?: (waiter: BudgetWaiter) => void;
 }
 
 /** A runner a grant runs, as the guard watches it. */
@@ -341,14 +358,14 @@ export class Budget {
    * @throws {RangeError} When the memory asked for is negative or not a number.
    */
   acquire(request: BudgetRequest = {}): Promise<Grant> {
-    const { memory = 0, signal, kind = 'task', onWaiting } = request;
+    const { memory = 0, signal, kind = 'task', onWaiting, onQueued } = request;
     if (!(memory >= 0)) {
       return Promise.reject(new RangeError(`a request's memory must be a non-negative number of bytes, got ${memory}`));
     }
     if (signal?.aborted) return Promise.reject(abortError());
     return new Promise<Grant>((resolve, reject) => {
       const waiter: Waiter = {
-        memory, kind, since: Date.now(), grant: () => resolve(this.take(memory, kind)), refuse: reject, signal, onAbort: undefined,
+        memory, kind, since: Date.now(), grant: () => resolve(this.take(waiter.memory, kind)), refuse: reject, signal, onAbort: undefined,
       };
       if (signal !== undefined) {
         waiter.onAbort = () => {
@@ -362,7 +379,24 @@ export class Budget {
       }
       this.queue.push(waiter);
       this.grantNext();
-      if (this.queue.includes(waiter)) onWaiting?.();
+      if (this.queue.includes(waiter)) {
+        onWaiting?.();
+        if (onQueued !== undefined && this.queue.includes(waiter)) {
+          onQueued({
+            updateMemory: (next: number) => {
+              if (!Number.isFinite(next) || next < 0) {
+                throw new RangeError(`a request's memory must be a finite non-negative number of bytes, got ${next}`);
+              }
+              if (!this.queue.includes(waiter)) return false;
+              if (waiter.memory !== next) {
+                waiter.memory = next;
+                this.grantNext();
+              }
+              return true;
+            },
+          });
+        }
+      }
     });
   }
 

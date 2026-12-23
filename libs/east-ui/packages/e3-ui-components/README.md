@@ -256,6 +256,9 @@ value's `DatasetPreview`.
 A log, its lines virtualized, under a band holding the stdout/stderr tabs, a
 search that marks its matches and steps through them, and Copy. It follows the
 log's end while it is there, and says when new lines arrive while it is not.
+The view is dark in a light page and in a dark one: it draws itself in the dark
+theme, so its band, its controls and the log's text keep their contrast in
+either colour mode.
 
 ```tsx
 import { useTabs } from '@chakra-ui/react';
@@ -273,6 +276,38 @@ const tabs = useTabs({ defaultValue: 'stdout' });
 | `search`, `onSearchChange` | the search, controlled, as `TaskPreview`'s `logSearch` |
 | `onMatchesChange` | told `{ current, count }` whenever either changes |
 | `controlsRef` | given a `LogViewerControls` — `nextMatch()`, `previousMatch()` and `copy()` — while the view is mounted |
+
+### EastChakraPlan
+
+The Plan's renderer, for a React host that builds the Plan's value itself: a
+pipeline's last run drawn along time, say. In a parent with a height it fills
+it, and its rows scroll inside.
+
+```tsx
+import { EastChakraPlan, type PlanColumn, type PlanRootValue } from '@elaraai/e3-ui-components';
+
+const columns: readonly PlanColumn[] = [
+    { key: 'state', title: 'State', width: 110, cell: (row) => <StateOf task={row.gutter.label} /> },
+    { key: 'time', title: 'Time', width: 76, align: 'end', cell: (row) => timeOf(row.gutter.label) },
+];
+
+<EastChakraPlan value={run} storageKey="last-run" links="always" columns={columns}
+    caption="Task" tickText={(minutes) => `${minutes} min`} />
+```
+
+These props are the React component's alone. The Plan's payload carries none
+of them, so a `<Plan>` authored in East cannot set one, and draws as it does
+without them:
+
+| Prop | Meaning |
+|------|---------|
+| `links` | `'focused'`, the default, draws the links of the row whose links control is pressed, its other rows folded away; `'always'` draws every link between the rows shown, with no control and nothing folded, and lights the selected row's. A link with both ends out of view is not drawn |
+| `columns` | columns between the rows' names and their plots: each a `key`, a `title` in the ruler, a `width` in px, the side it stands at (`align`) and what it draws for a row (`cell`). The gutter is as much wider as they are; dragging it still sizes the names. The narrow layout's cards draw none |
+| `caption` | the ruler's caption over the names, for the active grain's name |
+| `tickText` | what an instant of the axis is said as, from its number on the axis, for the axis's own format |
+
+Keep `columns` and `tickText` while they hold (`useMemo`, or a module's
+constant): a new one draws every row again.
 
 ### StatusDisplay
 
@@ -339,7 +374,7 @@ Dual-licensed:
   - [east-py-datascience](https://pypi.org/project/east-py-datascience/) (PyPI) + [@elaraai/east-py-datascience](https://www.npmjs.com/package/@elaraai/east-py-datascience) (npm): Optimization (MADS, Optuna, Scipy, GoogleOR), ML (XGBoost, LightGBM, GP, Sklearn, neural networks as data run by torch or east-c), Bayesian inference (PyMC), causal inference (DoWhy, EconML, ALE)
 
 - **[East UI](https://github.com/elaraai/east-workspace/tree/main/libs/east-ui)**: Typed UI component definitions and React renderer, plus VS Code preview.
-  - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, dialogs
+  - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, overlays
   - [@elaraai/east-ui-components](https://www.npmjs.com/package/@elaraai/east-ui-components): React renderer with Chakra UI v3 styling
   - [@elaraai/e3-ui](https://www.npmjs.com/package/@elaraai/e3-ui): e3 + UI bridge — Data bindings, `e3.ui()` task, manifest
   - [@elaraai/e3-ui-components](https://www.npmjs.com/package/@elaraai/e3-ui-components): React Query hooks and preview components for the e3 API

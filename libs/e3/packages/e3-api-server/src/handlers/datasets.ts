@@ -21,9 +21,8 @@ import { sendSuccess } from '../beast2.js';
 import { sendJsonError, sendRouteError } from '../errors.js';
 import { DatasetStatusDetailType, ListEntryType, type ListEntry, type DatasetStatusDetail } from '../types.js';
 import {
-  PAGE_BYTE_BUDGET_DEFAULT, PAGE_DEFAULT_LIMIT, PAGE_MAX_LIMIT, VirtualCompositeIndex, cachedSegments, collectionOf, corruptRefusal, elementsOf,
-  indexOf, locateAllIn, openForRead, openIndexReader, openTarget, pageError, pinnedCacheControl, readDataset, rowsByKey, searchTarget,
-  type IndexReader, type PinnedCache,
+  PAGE_DEFAULT_LIMIT, cachedSegments, collectionOf, corruptRefusal, elementsOf, indexOf, locateAllIn, openForRead, openIndexReader, openTarget,
+  pageError, pageRows, pinnedCacheControl, readDataset, rowsByKey, searchTarget, type IndexReader, type PinnedCache,
 } from './dataset-reads.js';
 import { decodedSegments, encoders } from './segments.js';
 import { compileKeySearch, type KeySearchQuery, type Located } from './key-search.js';
@@ -246,7 +245,6 @@ export async function getDatasetPage(
   window: DatasetPageWindow,
   limits?: DatasetPageLimits,
 ): Promise<Response> {
-  const byteBudget = limits?.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT;
   try {
     const dataset = await readDataset(storage, repoPath, workspace, treePath, window.hash, 'paged get');
     if (dataset instanceof Response) return dataset;
@@ -256,10 +254,10 @@ export async function getDatasetPage(
     }
 
     if (window.index !== undefined) {
-      return await indexPage(storage, repoPath, workspace, treePath, dataset.hash, window, byteBudget, limits?.cache);
+      return await indexPage(storage, repoPath, workspace, treePath, dataset.hash, window, limits?.byteBudget, limits?.cache);
     }
 
-    return await valuePage(storage, repoPath, dataset.hash, dataset.typeValue, window, byteBudget, limits?.cache, dataset.size);
+    return await valuePage(storage, repoPath, dataset.hash, dataset.typeValue, window, limits?.byteBudget, limits?.cache, dataset.size);
   } catch (err) {
     return sendJsonError(err);
   }
@@ -306,7 +304,7 @@ export async function getValuePage(
     if (window.hash !== undefined && window.hash !== hash) {
       return pageError('dataset_hash_mismatch', `The value is ${hash}, not ${window.hash}`, 409, { 'X-Content-SHA256': hash });
     }
-    return await valuePage(storage, repoPath, hash, type, window, limits?.byteBudget ?? PAGE_BYTE_BUDGET_DEFAULT, limits?.cache);
+    return await valuePage(storage, repoPath, hash, type, window, limits?.byteBudget, limits?.cache);
   } catch (err) {
     return sendJsonError(err);
   }
@@ -326,7 +324,7 @@ async function valuePage(
   hash: string,
   typeValue: EastTypeValue,
   window: DatasetPageWindow,
-  byteBudget: number,
+  byteBudget: number | undefined,
   cache: PinnedCache | undefined,
   size?: number,
 ): Promise<Response> {
@@ -353,15 +351,6 @@ async function valuePage(
   const totalElements = segments.elementCount;
   const totalBytes = segments.bytes;
   const cumulative = segments.cumulative;
-
-  // The byte budget turns the requested element limit into an effective one
-  // using the value's average element size, so pages stay bounded even for
-  // very wide rows.
-  const effectiveLimit = (): number => {
-    const avgBytes = totalElements > 0 ? totalBytes / totalElements : 1;
-    const byBudget = Math.max(1, Math.floor(byteBudget / Math.max(1, avgBytes)));
-    return Math.max(1, Math.min(requestedLimit, PAGE_MAX_LIMIT, byBudget));
-  };
 
   const pageHeaders = (pageOffset: number, pageCount: number): Record<string, string> => ({
     'Content-Type': BEAST2_CONTENT_TYPE,
@@ -403,7 +392,9 @@ async function valuePage(
       return corruptRefusal(err, 'dataset_not_segmented');
     }
   } else {
-    const limit = effectiveLimit();
+    // The byte budget turns the requested element limit into an effective one,
+    // so pages stay bounded even for very wide rows.
+    const limit = pageRows([segments], byteBudget, requestedLimit);
     // An empty window past the end touches no segment.
     const end = Math.min(offset + limit, totalElements);
     let elements: unknown[];
@@ -446,7 +437,7 @@ async function indexPage(
   treePath: TreePath,
   stateHash: string,
   window: DatasetPageWindow,
-  byteBudget: number,
+  byteBudget: number | undefined,
   cache: PinnedCache | undefined,
 ): Promise<Response> {
   if (window.segment !== undefined) {
@@ -461,9 +452,6 @@ async function indexPage(
     return pageError('bad_request', `offset must be a non-negative integer and limit a positive integer, got offset=${offset} limit=${requestedLimit}`);
   }
 
-  // A joined page carries whole rows, so its budget is the PRIMARY's average
-  // row size, not the index entry's — a covering page of the same limit is far
-  // smaller and is clamped on its own terms.
   let index: IndexReader;
   let primary: DatasetSegments | null;
   try {
@@ -477,10 +465,10 @@ async function indexPage(
     return corruptRefusal(err, 'dataset_not_canonical');
   }
   const totalElements = index.elementCount;
-  const perRow = (primary !== null && primary.elementCount > 0 ? primary.bytes / primary.elementCount : 0)
-    + (totalElements > 0 ? index.bytes / totalElements : 1);
-  const limit = Math.max(1, Math.min(requestedLimit, PAGE_MAX_LIMIT,
-    Math.max(1, Math.floor(byteBudget / Math.max(1, perRow)))));
+  // A joined page carries whole rows, so the primary's average row weighs in
+  // its budget beside the index entry's: a covering page of the same limit is
+  // far smaller, and is clamped on its own terms.
+  const limit = pageRows(primary === null ? [index] : [index, primary], byteBudget, requestedLimit);
 
   // The index window, as the index's own entries, and the rows, if asked
   // for. An index's order is not the record's, so a page's primary keys
@@ -489,8 +477,7 @@ async function indexPage(
   let windowValue: { ik: unknown; key: unknown; value: unknown; row: option<unknown> }[];
   try {
     const entries = (offset < totalElements
-      ? await elementsOf(storage, repoPath, index, [{ from: offset, to: Math.min(offset + limit, totalElements) }],
-        index instanceof VirtualCompositeIndex ? { byteBudget } : undefined)
+      ? await elementsOf(storage, repoPath, index, [{ from: offset, to: Math.min(offset + limit, totalElements) }])
       : []) as [{ ik: unknown; k: unknown }, unknown][];
     const rows = primary !== null
       ? await rowsByKey(storage, repoPath, primary, entries.map(([entry]) => entry.k))

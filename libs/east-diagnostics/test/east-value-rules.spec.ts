@@ -61,6 +61,22 @@ test("no-host-print-of-east-values: a Float written as a CSS length styles an el
   assert.equal(hits(printed, "no-host-print-of-east-values").length, 4);
 });
 
+test("no-host-print-of-east-values: String is JavaScript's own where another package adds to its interface — and a local of that name is not", () => {
+  // Node's types give `String` an `at()`: with them installed — every Node
+  // package, and every test run under Node — `String(row.x)` went unflagged.
+  const dir = process.cwd();
+  const entry = join(dir, "__global_augmented_entry__.ts");
+  const shadowed = join(dir, "__global_shadowed_entry__.ts");
+  const files = {
+    [join(dir, "__global_augmented__.d.ts")]: `export {};\ndeclare global { interface String { fixtureAt(index: number): string | undefined } }\n`,
+    [entry]: `${PRELUDE}export const a = String(row.x);\nexport const b = String(row.id);\n`,
+    [shadowed]: `${PRELUDE}const String = (x: unknown): string => typeof x;\nexport const a = String(row.x);\n`,
+  };
+  const prints = (file: string) => analyzeProgram(files, file, {}).filter((d) => d.ruleName === "no-host-print-of-east-values");
+  assert.equal(prints(entry).length, 1, "the Float printed by JavaScript's String, and the String left alone");
+  assert.equal(prints(shadowed).length, 0, "a local called String is not JavaScript's");
+});
+
 test("no-host-print-of-east-values: follows a const bound to an East value", () => {
   const src = `const x = row.x;\nexport const a = String(x);\n`;
   assert.equal(hits(src, "no-host-print-of-east-values").length, 1);
@@ -95,6 +111,16 @@ test("no-js-type-dispatch-on-east-values: typeof and instanceof on East values",
 test("no-js-type-dispatch-on-east-values: silent on a variant's tag and on host values", () => {
   const src = `export const a = row.v.type === "a" ? Number(row.v.value) : 0;\ndeclare const tick: unknown;\nexport const b = tick instanceof Date;\nexport const c = typeof tick === "number";\n`;
   assert.equal(hits(src, "no-js-type-dispatch-on-east-values").length, 0);
+});
+
+test("no-js-type-dispatch-on-east-values: `instanceof Expr` asks East whether a field is an expression, under an alias too — the JavaScript classes of the same field are still flagged", () => {
+  // east-node-std's Csv takes a plain options object or East's config, and tells
+  // them apart by whether a field is an expression (or a variant): the field is
+  // read out of a value typed as the config's struct, and may be either.
+  const src = `import { Expr, IntegerExpr, Expr as E } from "@elaraai/east";\ndeclare const config: Row;\nconst fields = config as Record<string, unknown>;\nconst field = fields["n"];\nexport const a = field instanceof Expr;\nexport const b = field instanceof IntegerExpr;\nexport const c = field instanceof E;\n`;
+  assert.equal(hits(src, "no-js-type-dispatch-on-east-values").length, 0);
+  const js = `class Expr {}\ndeclare const config: Row;\nconst fields = config as Record<string, unknown>;\nconst field = fields["at"];\nexport const a = field instanceof Date;\nexport const b = field instanceof Expr;\nexport const c = typeof field === "bigint";\n`;
+  assert.equal(hits(js, "no-js-type-dispatch-on-east-values").length, 3);
 });
 
 // ── no-js-collection-for-east-collection ─────────────────────────────────
@@ -223,10 +249,44 @@ test("no-struct-type-from-object: silent on names written out or named by their 
   assert.deepEqual(hits(src, "no-struct-type-from-object").map((d) => d.messageText), []);
 });
 
+// ── no-comparison-by-json-text ───────────────────────────────────────────
+test("no-comparison-by-json-text: two values compared by their JSON text, whatever their types say they are", () => {
+  // A decoded value, one typed `any`, a mirror of a path, and plain data: the
+  // rule reads no type, so each comparison is one finding.
+  const src = `declare const loose: any;\ndeclare const path: { type: string; value: unknown }[];\ndeclare const wanted: { type: string; value: unknown }[];\ndeclare const onDisk: Record<string, string>;\ndeclare const locked: Record<string, string>;\nexport const a = JSON.stringify(row) === JSON.stringify(other);\nexport const b = JSON.stringify(loose) !== JSON.stringify(row);\nexport const c = [path].some((p) => JSON.stringify(p) === JSON.stringify(wanted));\nexport const d = JSON.stringify(onDisk ?? {}) != JSON.stringify(locked ?? {});\nexport const e = (JSON.stringify(rows, null, 2)) == (JSON.stringify([other]) as string);\n`;
+  const found = hits(src, "no-comparison-by-json-text");
+  assert.equal(found.length, 5);
+  assert.ok(found.every((d) => d.category === "warning"));
+  assert.match(found[0]!.messageText, /equalFor\(T\)\(a, b\)/);
+  // The finding is the comparison, both texts and the operator between them
+  const text = `${PRELUDE}${src}`;
+  assert.equal(text.slice(found[0]!.start, found[0]!.start + found[0]!.length), "JSON.stringify(row) === JSON.stringify(other)");
+});
+
+test("no-comparison-by-json-text: follows a const bound to a text, on either side or both", () => {
+  // The calendar's test kept a slot's text and compared each style's against it.
+  const src = `declare const styles: unknown[];\nconst shade = JSON.stringify(row);\nconst kept = shade;\nexport const a = styles.some((style) => JSON.stringify(style) === shade);\nexport const b = shade === JSON.stringify(other);\nexport const c = kept !== shade;\n`;
+  assert.equal(hits(src, "no-comparison-by-json-text").length, 3);
+});
+
+test("no-comparison-by-json-text: silent on a text held against a string written out, a string it was not read from, a let, and East's comparison", () => {
+  // A text checked against what it should say is a check of the text; a `let`
+  // is whatever it was last set to; and a parameter is whatever it was called with.
+  const src = `declare const body: unknown;\ndeclare const sent: string;\nlet last = JSON.stringify(row);\nexport const setLast = (next: string) => { last = next; };\nexport const a = JSON.stringify(body) === "[[2,3]]";\nexport const b = JSON.stringify(body) === sent;\nexport const c = JSON.stringify(row) !== last;\nexport const d = (text: string) => JSON.stringify(row) === text;\nexport const e = equalFor(RowType)(row, other);\nexport const f = JSON.stringify(body) === undefined;\nexport const g = JSON.stringify(row).length === JSON.stringify(other).length;\n`;
+  assert.equal(hits(src, "no-comparison-by-json-text").length, 0);
+});
+
+test("no-comparison-by-json-text: JSON is JavaScript's own — a local of that name is not — and a file that imports nothing of East's is left alone", () => {
+  const shadowed = `const JSON = { stringify: (x: unknown): string => typeof x };\nexport const a = JSON.stringify(row) === JSON.stringify(other);\n`;
+  assert.equal(hits(shadowed, "no-comparison-by-json-text").length, 0);
+  const host = `declare const p: object;\ndeclare const q: object;\nexport const a = JSON.stringify(p) === JSON.stringify(q);\n`;
+  assert.equal(analyze(host).filter((d) => d.ruleName === "no-comparison-by-json-text").length, 0);
+});
+
 // ── the host-value set ───────────────────────────────────────────────────
-test("hostValueRuleNames names the nine host-value rules, and `only` runs just them", () => {
+test("hostValueRuleNames names the ten host-value rules, and `only` runs just them", () => {
   assert.deepEqual([...hostValueRuleNames].sort(), [
-    "no-handrolled-value-type-mirror", "no-handrolled-variant", "no-host-comparison-on-east-values", "no-host-parse-to-east-values",
+    "no-comparison-by-json-text", "no-handrolled-value-type-mirror", "no-handrolled-variant", "no-host-comparison-on-east-values", "no-host-parse-to-east-values",
     "no-host-print-of-east-values", "no-js-collection-for-east-collection", "no-js-type-dispatch-on-east-values", "no-struct-type-from-object", "prefer-some-none",
   ]);
   // Plain names, so every one must name a rule — a rename cannot leave the set behind.

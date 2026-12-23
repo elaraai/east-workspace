@@ -20,7 +20,9 @@
  * card — its name and what is known of it without the day's read — or each
  * band's head and one placeholder card in it, its contents placeholders once
  * the reveal says so (#1398, CL2); a day whose read failed says so once, in
- * the first card in view (CL11).
+ * the first card in view (CL11). A bin a load wrote says which source it came
+ * from (east-workspace#2079): after its words on its resource's card, under its
+ * title on its own.
  *
  * @packageDocumentation
  */
@@ -30,7 +32,9 @@ import { Box, Button, chakra } from "@chakra-ui/react";
 import { variant, type SortedMap, type option } from "@elaraai/east";
 import { LoadingFailedLine, PlaceholderShape, VirtualRows, formatDatePattern, useRowsTop } from "@elaraai/east-ui-components/internal";
 import type { PeriodRead } from "../shared/loading.js";
+import { SourceTag } from "../shared/source-tag.js";
 import { GroupHeading, useGroupCollapse } from "../shared/schedule/group-heading.js";
+import { editedKeysOf } from "../shared/schedule/kind-keys.js";
 import { remainderOf, splitOf } from "./actions.js";
 import { useBinFocusTarget } from "./bin-focus.js";
 import { arrivalChoices, type ChoiceWords } from "./choices.js";
@@ -135,9 +139,10 @@ export function AllocationCards(props: CardsProps) {
         const lane = (key: string) => value.lanes.find(l => l.key === key)?.label ?? key;
         return {
             choice: { quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, nouns },
-            inspector: { nouns, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, load: (fill, row) => board.load(fill, row, unit) },
+            inspector: { nouns, quantity: v => board.quantity(v, unit), number: v => board.quantity(v, ""), lane, load: (fill, row) => board.load(fill, row, unit),
+                key: id => editedKeysOf(value.bin.kind).drawnOfText(id) },
         };
-    }, [value.lanes, unit, nouns]);
+    }, [value.lanes, value.bin.kind, unit, nouns]);
     return props.layout === "timeline" ? <ResourceCards props={props} words={words} /> : <RowCards props={props} words={words} />;
 }
 
@@ -224,11 +229,12 @@ function ResourceBin({ props, words, resource, mate, row, open, setOpen }: {
         fit={props.fit} words={words.inspector} shown={props.visibleResources} trigger={label => <Button size="xs" variant="outline" title={label} data-allocation-split-open="">Split…</Button>} />;
     // What a run of the optimiser did to the bin (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover.
     const op = draft ? props.optimised?.ops.get(mate.id) : undefined;
-    const lockedReason = commands.binLocked(mate.id);
-    return <Box css={styles.agendaBin} data-allocation-card-bin={mate.id} data-draft={draft ? "" : undefined} data-locked={lockedReason !== undefined ? "" : undefined} data-conflict={props.conflicted?.(mate.id) === true ? "" : undefined}
-        data-bounds={props.bounded?.(mate.id) === true ? "" : undefined} data-selected={selected ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={lockedReason ?? op?.provenance}>
-        <chakra.button ref={given} type="button" css={styles.agendaBinHead} title={lockedReason ?? mate.tip} aria-pressed={selected} onClick={() => props.select({ type: "bin", id: mate.id })}>
+    const lockedReason = commands.binLocked(mate.id), says = commands.binSays(mate.id);
+    return <Box css={styles.agendaBin} data-allocation-card-bin={mate.id} data-draft={draft ? "" : undefined} data-locked={says !== undefined ? "" : undefined} data-conflict={props.conflicted?.(mate.id) === true ? "" : undefined}
+        data-bounds={props.bounded?.(mate.id) === true ? "" : undefined} data-selected={selected ? "" : undefined} data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={says ?? op?.provenance}>
+        <chakra.button ref={given} type="button" css={styles.agendaBinHead} title={says ?? mate.tip} aria-pressed={selected} onClick={() => props.select({ type: "bin", id: mate.id })}>
             <span>{mate.time} · {mate.lane}</span><span>{mate.code}</span><span>{mate.quantity}</span>
+            <SourceTag origin={commands.binOrigin(mate.id)} says={says} size="item" />
         </chakra.button>
         {props.editable && lockedReason === undefined && <Box css={styles.agendaActions}>
             {reserved ? <>
@@ -376,15 +382,16 @@ function RowCard({ props, words, row, open, setOpen }: { props: CardsProps; word
         trigger={() => <Button size="xs" variant="outline" title={title}>{label}</Button>} />;
     // What a run of the optimiser did to the row's bin (#1409, R7, R17), while it is still the run's draft: its mark, and its provenance on hover.
     const op = row.bin === undefined || !draft ? undefined : props.optimised?.ops.get(row.bin);
-    const lockedReason = row.bin !== undefined ? commands.binLocked(row.bin) : undefined;
+    const lockedReason = row.bin !== undefined ? commands.binLocked(row.bin) : undefined, says = row.bin !== undefined ? commands.binSays(row.bin) : undefined;
     return <Box css={styles.agendaCard} data-allocation-row-card={row.key} data-kind={row.kind} data-draft={draft ? "" : undefined}
-        data-locked={lockedReason !== undefined ? "" : undefined}
+        data-locked={says !== undefined ? "" : undefined}
         data-conflict={row.bin !== undefined && props.conflicted?.(row.bin) === true ? "" : undefined}
         data-bounds={row.bin !== undefined && props.bounded?.(row.bin) === true ? "" : undefined} data-selected={selected ? "" : undefined}
-        data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={lockedReason ?? op?.provenance}>
+        data-op={op?.op} data-fill={op === undefined ? undefined : "own"} title={says ?? op?.provenance}>
         <chakra.button ref={given} type="button" css={styles.agendaCardHead} aria-pressed={selected}
             onClick={() => props.select(row.bin !== undefined ? { type: "bin", id: row.bin } : { type: "slot", lane: row.lane, at: row.slotAt.getTime() })}>
             <Box css={styles.agendaCardTitle}>{lane} · {time}</Box>
+            {row.bin !== undefined && <SourceTag origin={commands.binOrigin(row.bin)} says={says} size="item" />}
             <Box css={styles.agendaLine}>{holds}</Box>
             {where !== undefined && <Box css={styles.agendaLine} data-tone={parts.length === 0 ? "warning" : undefined}>{where}</Box>}
             {unallocated && <Box css={styles.agendaLine} data-tone="warning">{board.quantity(remainder, unit)} unallocated</Box>}

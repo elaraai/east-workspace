@@ -46,6 +46,7 @@ import { useQueryWords } from "../query/words.js";
 import { FilterConditions } from "./filter-editor.js";
 import { useStudioMessages } from "./messages.js";
 import type { PageFilters } from "./page-filters.js";
+import { midSentence } from "./visual/values.js";
 
 /** A listed source, decoded. */
 type Source = ValueTypeOf<typeof StudioSourceType>;
@@ -129,31 +130,39 @@ function NewFilter({ sources, tell }: NewFilterProps) {
 interface StudioFilterChipsProps {
     /** The sources the page's visuals read. */
     readonly sources: readonly Filtered[];
+    /** Every source the surface lists, so orphaned filters still display their source's name and plain wording (#1963). */
+    readonly listed: readonly Filtered[];
     /** The page's filters, and their setter. */
     readonly page: PageFilters;
     /** How many trailing chips the toolbar folds into `+N more`. */
     readonly foldChips: number | undefined;
 }
 
+/** Map a source's declared field ids to mid-sentence labels so chips capitalise (`Ordered: ...`) while sentences stay lowercase (`ordered is ...`). */
+function fieldLabelsOf(source: Source): ReadonlyMap<string, string> {
+    return new Map(source.fields.map((field) => [field.id, midSentence(field.label)]));
+}
+
 /** The page's filters as the shared row of chips, in the rail's density: each dataset's together, after its name. */
-function StudioFilterChips({ sources, page, foldChips }: StudioFilterChipsProps) {
+function StudioFilterChips({ sources, listed, page, foldChips }: StudioFilterChipsProps) {
     const m = useStudioMessages();
     const words = useQueryWords();
     const density = useSliceDensity();
     const edit = useSlotStyles("sliceEdit");
     const chips = page.filters.map((filter, i): SliceFilterChip<FilterDraft> => {
         const on = sources.find((held) => held.source.key === filter.source);
-        // Short on the chip — `Region: NSW +1` — and whole on its hover (#1673); its dataset named before its group.
+        const known = on ?? listed.find((held) => held.source.key === filter.source);
+        // Short on the chip — `Ordered: Oct – Dec 2026` — and whole on its hover (#1673, #1963); its dataset named before its group.
         const jq = printJq(filter.where).text;
-        const said = on === undefined ? { words: jq, whole: jq } : filterChip(filter.where, on.read, words);
-        const name = on?.source.name ?? filter.source;
+        const said = known === undefined ? { words: jq, whole: jq } : filterChip(filter.where, known.read, words, fieldLabelsOf(known.source));
+        const name = known?.source.name ?? filter.source;
         return {
             label: said.words,
             whole: said.whole,
             group: { key: filter.source, label: name },
             editLabel: m.filterOf({ source: name }),
             editor: (_close, tell): ReactNode => (on === undefined
-                ? <Box as="span" css={edit.hint} data-studio-filter-gone="">{m.filterSourceGone({ source: filter.source })}</Box>
+                ? <Box as="span" css={edit.hint} data-studio-filter-gone="">{m.filterSourceGone({ source: name })}</Box>
                 : <FilterEditor id={`${i}:${filter.source}`} where={filter.where} read={on.read} onDraft={(draft) => tell({ source: filter.source, draft })} />),
             // Apply: the filter is what its rows say — or, every condition of it removed, it goes, as its Remove filter does.
             apply: (told) => {
@@ -193,10 +202,11 @@ function StudioFilterChips({ sources, page, foldChips }: StudioFilterChipsProps)
 export function useStudioFilterItems(held: PageFilters, sources: readonly Source[], used: readonly string[], label?: string): ToolbarItem[] {
     const m = useStudioMessages();
     const f = useFormatters();
-    const filtered = useMemo(() => sources.flatMap((source): Filtered[] => {
-        const read = used.includes(source.key) ? printSourceOf(source) : undefined;
+    const listed = useMemo(() => sources.flatMap((source): Filtered[] => {
+        const read = printSourceOf(source);
         return read === undefined ? [] : [{ source, read }];
-    }), [sources, used]);
+    }), [sources]);
+    const filtered = useMemo(() => listed.filter((item) => used.includes(item.source.key)), [listed, used]);
     const model = useMemo((): SliceRailModel | undefined => {
         if (filtered.length === 0) return undefined;
         const n = held.filters.length;
@@ -206,9 +216,9 @@ export function useStudioFilterItems(held: PageFilters, sources: readonly Source
             activeCount: n,
             filterChips: n,
             describe: (kind) => ({ kind, icon: faFilter, label: label ?? m.filters(), text: m.filtersSet({ n, count: f.number(n) }), active: n > 0 }),
-            render: (_kind, _index, foldChips) => <StudioFilterChips sources={filtered} page={held} foldChips={foldChips} />,
+            render: (_kind, _index, foldChips) => <StudioFilterChips sources={filtered} listed={listed} page={held} foldChips={foldChips} />,
             clear: () => held.clear(),
         };
-    }, [filtered, held, label, m, f]);
+    }, [filtered, listed, held, label, m, f]);
     return useSliceRailItems(model, CLUSTERS);
 }

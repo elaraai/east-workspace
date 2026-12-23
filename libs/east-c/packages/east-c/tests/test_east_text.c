@@ -29,10 +29,14 @@
  *     token there, a string, name or number that is itself in error among
  *     them — while such a token's own error stays where it is found; and
  *     naming the character a token starts at reads the text at its length,
- *     never past its end.
+ *     never past its end;
+ *   - a float's point is '.', whatever LC_NUMERIC the host process has set:
+ *     under a comma locale 1.5 reads as 1.5 and prints as "1.5" (skipped where
+ *     the host has no such locale).
  */
 #include <east/east.h>
 
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -818,6 +822,67 @@ static void test_type_text(void)
     CHECK(east_parse_type("\x19\x0fsome\"&`\\`\\?\\") == NULL, "text that is no type is refused");
 }
 
+/* East text spells a float's point '.', as JSON and CSV do, whatever
+ * LC_NUMERIC the host has set — python sets one for a whole process. The C
+ * library's strtod reads the host's point: under a comma locale it stops at
+ * the '.', and 1.5 was once read as 1. */
+static void test_float_locale(void)
+{
+    const char *locales[] = {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "de-DE"};
+    const char *chosen = NULL;
+    for (size_t i = 0; i < sizeof locales / sizeof *locales && !chosen; i++) {
+        if (setlocale(LC_NUMERIC, locales[i])) chosen = locales[i];
+    }
+    if (!chosen || localeconv()->decimal_point[0] != ',') {
+        setlocale(LC_NUMERIC, "C");
+        printf(
+            "east text gate: no comma-decimal locale on this host, the locale case is skipped\n");
+        return;
+    }
+
+    struct {
+        const char *text;
+        double value;
+    } floats[] = {{"1.5", 1.5}, {"-0.25", -0.25}, {"2.5e-3", 2.5e-3}, {"1e21", 1e21}};
+    for (size_t i = 0; i < sizeof floats / sizeof *floats; i++) {
+        EastValue *want = east_float(floats[i].value);
+        char *err = NULL;
+        EastValue *got = east_parse_value_with_error(floats[i].text, &east_float_type, &err);
+        CHECK(got && east_value_equal(got, want), "under %s %s reads as itself: %s", chosen,
+              floats[i].text, err ? err : "(another value)");
+        if (got) east_value_release(got);
+        free(err);
+        /* ... and prints with the same point, so its text reads back */
+        size_t len = 0;
+        char *text = east_print_value_len(want, &east_float_type, &len);
+        CHECK(text && memchr(text, ',', len) == NULL, "under %s %s prints with no comma, got %s",
+              chosen, floats[i].text, text ? text : "(nothing)");
+        EastValue *back = text ? east_parse_value_len(text, len, &east_float_type, NULL) : NULL;
+        CHECK(back && east_value_equal(back, want), "under %s %s prints and reads back", chosen,
+              floats[i].text);
+        if (back) east_value_release(back);
+        free(text);
+        east_value_release(want);
+    }
+
+    /* A comma is the grammar's separator, never a point */
+    EastType *floats_type = east_array_type(&east_float_type);
+    EastValue *pair = east_array_new(&east_float_type);
+    EastValue *one = east_float(1.0);
+    EastValue *five = east_float(5.0);
+    east_array_push(pair, one);
+    east_array_push(pair, five);
+    EastValue *read = east_parse_value("[1,5]", floats_type);
+    CHECK(read && east_value_equal(read, pair), "under %s [1,5] is two floats", chosen);
+    if (read) east_value_release(read);
+    east_value_release(one);
+    east_value_release(five);
+    east_value_release(pair);
+    east_type_release(floats_type);
+
+    setlocale(LC_NUMERIC, "C");
+}
+
 int main(void)
 {
     test_refusals();
@@ -835,6 +900,7 @@ int main(void)
     test_vector_floats();
     test_paged();
     test_type_text();
+    test_float_locale();
     east_type_registry_clear();
 
     if (failures > 0) {

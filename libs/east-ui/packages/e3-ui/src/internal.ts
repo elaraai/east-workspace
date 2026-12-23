@@ -60,6 +60,12 @@ export {
     RecordErrorType,
     RecordBindingSourceType,
     type RecordBindingSource,
+    RecordSourceTagType,
+    type RecordSourceTag,
+    RecordSourceTagsType,
+    type RecordSourceTags,
+    type RecordSourceTagInput,
+    type RecordBindOptions,
     RecordBindingType,
     RecordBindHandleType,
     RecordOutcomeType,
@@ -72,6 +78,7 @@ export {
     type RecordKeyFieldMode,
     type ResolvedSolutionSource,
     recordBindPlatformFn,
+    recordBindTaggedPlatformFn,
     RecordBindPrimitives,
     recordSourcesOf,
     recordExternalSourcesOf,
@@ -155,6 +162,11 @@ export {
     // An entry built, and the pages record's value a solution ships (#1759).
     studioEntry,
     studioPagesValue,
+    // A page's rows and columns that nest (#1962): a seed's groups, and a page's placements that are not groups.
+    studioAcross,
+    studioDown,
+    placements,
+    type StudioGroupSize,
     type StudioPageInput,
     type StudioTemplateInput,
     type StudioCellInput,
@@ -300,7 +312,19 @@ export {
     StudioEntryV1Type,
     StudioEntryV2Type,
     StudioEntryV3Type,
+    // The charts' axes (#1960): what an author sets of each, and the step that gives a stored chart its axes.
+    StudioEntryV4Type,
+    StudioAxisSpanType,
+    StudioAxisType,
+    StudioAxisZeroType,
+    StudioRightAxisType,
+    type StudioAxis,
+    type StudioAxisOptions,
+    type StudioAxisSpan,
+    type StudioAxisSpanOptions,
+    type StudioRightAxis,
     cellContent,
+    chartAxes,
     entryFields,
     entryPublished,
     PublishChangeType,
@@ -349,6 +373,9 @@ export {
     type StudioViewEditor,
     type StudioWell,
 } from './studio/index.js';
+// A page's rows laid out as rows and columns that nest (#1962): the conversion, the step that carries an entry to it and
+// the entry it leaves.
+export { StudioEntryV5Type, entryLayout, layoutCells } from './studio/migrations.js';
 
 // The query builder and the query library (#875): their factories and
 // carriers, the payloads the renderers take, the East they call, and the types
@@ -462,6 +489,9 @@ export {
     type PlanChipInput,
     type PlanEventMarkInput,
     type PlanSegmentInput,
+    type PlanBarStageInput,
+    type PlanBarBoundInput,
+    type PlanBarCellsOptions,
     type PlanTableSeriesInput,
     type PlanExpandInput,
     type PlanLinkInput,
@@ -499,6 +529,8 @@ export {
     type PlanTreeSeriesConfig,
     type PlanTreeParentField,
     type PlanTreeIdType,
+    type PlanTreeStepConfig,
+    type PlanTreeStepReturn,
     type PlanTreeHierarchyLevelConfig,
     type PlanTreeFacetConfig,
     type PlanTreeLandingChildConfig,
@@ -509,6 +541,8 @@ export {
     type PlanCaseAccessor,
     type PlanVariantField,
     type PlanVariantCases,
+    type PlanKeyVariantCases,
+    type PlanKeyCaseTag,
     type PlanEditOf,
     type PlanSpanReads,
     type PlanHeatReads,
@@ -543,6 +577,7 @@ export {
     type PlanHeatCellLook,
     type PlanWeightCellLook,
     type PlanSegmentCellLook,
+    type PlanBarCellLook,
     type PlanTableCellLook,
     type PlanChartPointLook,
     type PlanChartBandLook,
@@ -571,7 +606,7 @@ export {
 // are made a level at a time by (#1847), each series beneath the top as the walk
 // makes it, and an entry's rows cut to new folds by the walk's rule.
 export {
-    PlanFoldsType, PlanNestedLevelType, PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, PlanWalkType, planNestedShaded,
+    PlanFoldsType, PlanNestedLevelType, PlanNestedShadeType, PlanNestedShadingType, PlanNestedType, PlanNestedUseType, PlanRefillType, PlanWalkType, planNestedShaded,
     planNestedShadedRows,
 } from './plan/nested-read.js';
 export { planNestedCut, type PlanCutReason, type PlanCutRow, type PlanNestedCut } from './plan/nested-cut.js';
@@ -651,6 +686,20 @@ export {
     type SheetVariantCaseBase,
     type SheetVariantCase,
     type SheetVariantConfig,
+    type SheetCalculatedValueType,
+    type SheetCalculatedFieldItem,
+    type SheetCalculatedNoteItem,
+    type SheetCalculatedReadonlyItem,
+    type SheetCalculatedItem,
+    type SheetCalculatedFieldsOf,
+    type SheetCalculatedInputStructOf,
+    type SheetCalculatedReturn,
+    type SheetCalculatedFormula,
+    type SheetCalculatedInitial,
+    type SheetCalculatedPrint,
+    type SheetCalculatedOverride,
+    type SheetCalculatedConfig,
+    type SheetCalculatedNamespace,
     type RecordTitleConfig,
     type RecordPersonConfig,
     type RecordBooleanConfig,

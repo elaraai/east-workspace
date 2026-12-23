@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/e3-core",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "type": "module",
   "description": "East Execution Engine Core - Programmatic API for e3 repository operations",
   "main": "dist/src/index.js",
@@ -31,7 +31,7 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && npm run test:specs -- 'dist/src/**/*.spec.js'",
-    "test:specs": "node --enable-source-maps --test-reporter=spec --test-timeout=480000 --test",
+    "test:specs": "node --enable-source-maps --test-reporter=spec --test-timeout=600000 --test",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },

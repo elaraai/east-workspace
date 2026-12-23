@@ -25,7 +25,9 @@
  * the keyboard (`edit/`). An event kind's bar moves and resizes its event
  * (#1196), and wears the brand tint in a brand border while its drafts change
  * it (`data-draft`). A locked bar (#1541, U9) takes no move: no handle, no end
- * handles, nothing for Space to pick up.
+ * handles, nothing for Space to pick up, and a drag of it is refused at it. A
+ * bar a load wrote names its source at its end (`element-source.tsx`,
+ * east-workspace#2079).
  *
  * Every part is a plain element of its slot's class, made once a theme
  * (`useSlotClass`, #1780): a bar mounting works no style out.
@@ -49,6 +51,7 @@ import { usePlanElementSelect } from "./element-select.js";
 import { usePlanElementOverlap } from "./element-overlap.js";
 import { usePlanElementBounded, usePlanElementConflicted, usePlanElementDrafted } from "./element-draft.js";
 import { usePlanElementOp } from "./element-optimise.js";
+import { PlanSourceTag, usePlanElementOrigin } from "./element-source.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 type SpanKindValue = Extract<ValueTypeOf<typeof Plan.Types.Row>["kind"], { type: "span" }>["value"];
@@ -168,7 +171,9 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
     // An event's bar selects its event (#1197); any other bar, its row.
     const select = usePlanElementSelect(rowKey, run.key, ref);
     // Its end handles while it is in hand — selected, a touch screen's way to them, among the rest.
-    const { handle, ends, carried } = usePlanMovable(movable, select.selected);
+    const locked = lockedTipFor(run.locked, words);
+    const { handle, ends, refused, carried } = usePlanMovable(movable, select.selected, move !== undefined ? locked : undefined);
+    const origin = usePlanElementOrigin(run.key, ctx);
     // Their class, made as the bar is drawn: never as a hover first draws them (#1594).
     const edgeClass = slot(styles.moveEdge);
     const stateKey = runStateKey(run.state);
@@ -204,7 +209,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             data-runoff={runoff ? "" : undefined}
             data-locked={isLocked ? "" : undefined}
             data-narrow={hit.narrow ? "" : undefined}
-            data-plan-note={lockedTipFor(run.locked, words)}
+            data-plan-note={locked}
             data-run={run.key}
             data-plan-frac={left.toFixed(4)}
             // Focusable: Enter opens its popover (#816), and the
@@ -220,6 +225,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
                 ...(hit.hitR > 0 ? { "--bar-hit-r": `${hit.hitR}px` } : {}),
             } as CSSProperties}
             {...handle}
+            {...refused}
             // Carried by the keyboard (#825) — dimmed as a dragged origin is.
             data-dragging={carried ? "" : undefined}
             data-selected={select.selected ? "" : undefined}
@@ -232,6 +238,7 @@ function RunBar({ run, left, width, runoff, hit, rowKey, rowId, styles, ctx, mov
             {moved !== undefined && moved > 0 && (
                 <span className={slot(styles.barQty)}>{words.m.moved({ n: moved, count: words.number(moved) })}</span>
             )}
+            <PlanSourceTag origin={origin} styles={styles} />
             {ends !== undefined && <PlanMoveEdges ends={ends} className={edgeClass} />}
         </div>
     );

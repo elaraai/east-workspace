@@ -174,7 +174,11 @@ test("the recipes: pinned, it stands at its body's top over what scrolls, its ru
     const band = base("pinnedBand").band!;
     // Its own controls, under its cover, scroll the body nowhere as they take the keyboard (the showcase's spec Tabs to one).
     expect([band.height, band.paddingX, band.gap, band["&[data-pinned]"]]).toEqual(["36px", "{spacing.4}", "{spacing.2}",
-        { position: "sticky", top: "0", zIndex: 1, background: "bg.surface", boxShadow: "0 1px 0 0 {colors.border.subtle}", "& *": { scrollMarginTop: "-37px" } }]);
+        { position: "sticky", top: "0", zIndex: "sticky", background: "bg.surface", boxShadow: "0 1px 0 0 {colors.border.subtle}", "& *": { scrollMarginTop: "-37px" } }]);
+    // On the theme's `sticky` layer, over every layer a part of what scrolls under it has of its own — and a part with
+    // layers, a trace, keeps them to itself: its steps stood over a pinned band (a hand test, 11 Dec 2026; the showcase's
+    // spec reads it in the page).
+    expect([system.token("zIndex.sticky"), base("trace").root!.isolation]).toEqual([1100, "isolate"]);
     // Its words share the room the rest of the line leaves: a column each, no wider than its words, the room dealt evenly
     // and a column that needs less than its share leaving the rest to the other — neither held to a half, which cut a
     // long lead beside a short title with room to spare (8 Dec 2026; the showcase's spec reads it laid out).
@@ -186,7 +190,7 @@ test("the recipes: pinned, it stands at its body's top over what scrolls, its ru
     // A head's bar: its anchor no height, at the body's top while pinned; the bar over it, the band's line on the same
     // paper across the body, no room of its own; its lead the eyebrow's type.
     expect([base("pinnedBand").anchor, base("pinnedBand").bar, base("pinnedBand").lead]).toEqual([
-        { flex: "none", height: "0", "&[data-pinned]": { position: "sticky", top: "0", zIndex: 1 } },
+        { flex: "none", height: "0", "&[data-pinned]": { position: "sticky", top: "0", zIndex: "sticky" } },
         { display: "flex", alignItems: "center", gap: "{spacing.2}", minWidth: 0, boxSizing: "border-box", height: "36px", paddingX: "{spacing.4}",
             position: "absolute", top: "0", insetInline: "0", background: "bg.surface", boxShadow: "0 1px 0 0 {colors.border.subtle}" },
         { textStyle: "caption.eyebrow", minWidth: 0 },

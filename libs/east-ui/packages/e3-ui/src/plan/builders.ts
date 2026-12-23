@@ -26,6 +26,7 @@ import {
     ArrayType,
     BooleanType,
     DateTimeType,
+    DictType,
     FloatType,
     IntegerType,
     OptionType,
@@ -59,7 +60,10 @@ import {
 } from "@elaraai/east-ui/internal";
 import {
     PlanAxisType,
+    PlanTimePeriodType,
+    type PlanTimePeriodLiteral,
     type PlanAxisOptions,
+    type PlanPeriodAxisOptions,
     type PlanNumberAxisOptions,
     type PlanOrdinalAxisOptions,
     PlanInstantType,
@@ -95,6 +99,8 @@ import {
     PlanWeightCellType,
     PlanSegmentType,
     PlanSegmentCellType,
+    PlanBarStageType,
+    PlanBarCellType,
     PlanHeatCellsType,
     PlanTableCellType,
     PlanTableToneType,
@@ -129,6 +135,7 @@ import {
     type PlanValuesReadSpec,
     type PlanValuesUse,
 } from "./reads.js";
+import type { PlanEntryExpr } from "./series.js";
 
 // ============================================================================
 // Shorthand resolvers
@@ -339,9 +346,73 @@ export function axisResolutionsOf(axis: unknown): readonly string[] | undefined 
 }
 
 /**
+ * Axes built by `Plan.axis.period` — period-locked calendar axes that do not
+ * mount `HorizonBrush` (`<Plan>` refuses explicit `"brush"` in `slice.affordances`).
+ */
+export const PERIOD_AXES = new WeakSet<object>();
+
+const PERIOD_COLUMN_RESOLUTION: Readonly<Record<PlanTimePeriodLiteral, string>> = {
+    day: "hour",
+    week: "day",
+    month: "day",
+    quarter: "week",
+    year: "month",
+};
+
+function validateTimeBounds(
+    caller: string,
+    bounds: PlanAxisOptions["bounds"],
+    window?: PlanAxisOptions["window"],
+    date?: PlanPeriodAxisOptions["date"],
+): void {
+    if (date instanceof Date && !Number.isFinite(date.getTime())) {
+        throw new Error(`${caller}: \`date\` must be a valid Date`);
+    }
+    if (bounds === undefined) return;
+    const bMin = bounds.min;
+    const bMax = bounds.max;
+    if (bMin === undefined && bMax === undefined) {
+        throw new Error(`${caller}: \`bounds\` must specify at least one of \`min\` or \`max\` — omit \`bounds\` for an unbounded axis`);
+    }
+    if (bMin instanceof Date && !Number.isFinite(bMin.getTime())) {
+        throw new Error(`${caller}: \`bounds.min\` must be a valid Date`);
+    }
+    if (bMax instanceof Date && !Number.isFinite(bMax.getTime())) {
+        throw new Error(`${caller}: \`bounds.max\` must be a valid Date`);
+    }
+    if (bMin instanceof Date && bMax instanceof Date && !(bMax.getTime() > bMin.getTime())) {
+        throw new Error(`${caller}: \`bounds.min\` (${bMin.toISOString()}) must be before \`bounds.max\` (${bMax.toISOString()}) — widen or swap \`bounds\``);
+    }
+    if (window !== undefined) {
+        const wMin = window.min;
+        const wMax = window.max;
+        if (wMin instanceof Date && bMin instanceof Date && wMin.getTime() < bMin.getTime()) {
+            throw new Error(`${caller}: \`window.min\` (${wMin.toISOString()}) is before \`bounds.min\` (${bMin.toISOString()}) — raise \`window.min\` or lower \`bounds.min\``);
+        }
+        if (wMax instanceof Date && bMax instanceof Date && wMax.getTime() > bMax.getTime()) {
+            throw new Error(`${caller}: \`window.max\` (${wMax.toISOString()}) is after \`bounds.max\` (${bMax.toISOString()}) — lower \`window.max\` or raise \`bounds.max\``);
+        }
+        if (wMin instanceof Date && bMax instanceof Date && wMin.getTime() >= bMax.getTime()) {
+            throw new Error(`${caller}: \`window.min\` (${wMin.toISOString()}) must be before \`bounds.max\` (${bMax.toISOString()}) — lower \`window.min\` or raise \`bounds.max\``);
+        }
+        if (wMax instanceof Date && bMin instanceof Date && wMax.getTime() <= bMin.getTime()) {
+            throw new Error(`${caller}: \`window.max\` (${wMax.toISOString()}) must be after \`bounds.min\` (${bMin.toISOString()}) — raise \`window.max\` or lower \`bounds.min\``);
+        }
+    }
+    if (date instanceof Date && Number.isFinite(date.getTime())) {
+        if (bMin instanceof Date && date.getTime() < bMin.getTime()) {
+            throw new Error(`${caller}: \`date\` (${date.toISOString()}) is before \`bounds.min\` (${bMin.toISOString()}) — pick a \`date\` inside \`bounds\``);
+        }
+        if (bMax instanceof Date && date.getTime() >= bMax.getTime()) {
+            throw new Error(`${caller}: \`date\` (${date.toISOString()}) must be before \`bounds.max\` (${bMax.toISOString()}) — pick a \`date\` inside \`bounds\``);
+        }
+    }
+}
+
+/**
  * Builds the `time` axis declaration — `Plan.axis({ … })` / `Plan.axis.time`.
  *
- * @param options - Window, resolution(s), now instant and tick format ({@link PlanAxisOptions})
+ * @param options - Window, resolution(s), now instant, tick format, and optional hard bounds ({@link PlanAxisOptions})
  * @returns An East expression of {@link PlanAxisType} (the `time` arm), branded `"time"` — the root's canvas kind
  *
  * @remarks
@@ -354,14 +425,23 @@ export function axisResolutionsOf(axis: unknown): readonly string[] | undefined 
  * the canvas holds its own, from this one. The resolution is the slice's.
  */
 export function createTimeAxis(options: PlanAxisOptions): PlanAxisExpr<"time"> {
+    validateTimeBounds("Plan.axis.time", options.bounds, options.window);
     const axis = East.value(variant("time", {
-        window: options.window !== undefined
-            ? some({ min: options.window.min, max: options.window.max })
+        mode: variant("resolution", {
+            window: options.window !== undefined
+                ? some({ min: options.window.min, max: options.window.max })
+                : none,
+            resolution:  resolveTag(options.resolution, TimeResolutionType),
+            resolutions: (options.resolutions ?? []).map(r => resolveTag(r, TimeResolutionType)),
+        }),
+        now:    options.now !== undefined ? some(options.now) : none,
+        format: options.format !== undefined ? some(options.format) : none,
+        bounds: options.bounds !== undefined
+            ? some({
+                min: options.bounds.min !== undefined ? some(options.bounds.min) : none,
+                max: options.bounds.max !== undefined ? some(options.bounds.max) : none,
+            })
             : none,
-        resolution:  resolveTag(options.resolution, TimeResolutionType),
-        resolutions: (options.resolutions ?? []).map(r => resolveTag(r, TimeResolutionType)),
-        now:         options.now !== undefined ? some(options.now) : none,
-        format:      options.format !== undefined ? some(options.format) : none,
     }), PlanAxisType) as PlanAxisExpr<"time">;
     if (options.window === undefined) WINDOWLESS_AXES.add(axis);
     AXIS_KINDS.set(axis, "time");
@@ -372,11 +452,63 @@ export function createTimeAxis(options: PlanAxisOptions): PlanAxisExpr<"time"> {
 }
 
 /**
+ * Builds a period-locked `time` axis declaration — `Plan.axis.period({ … })`.
+ *
+ * Displays one whole calendar period at a time (`day` in hourly columns,
+ * `week` in daily columns, `month` in daily columns, `quarter` in weekly
+ * columns, or `year` in monthly columns), stepped period-by-period with no
+ * `HorizonBrush`. Still branded `"time"`, so every time-axis series, event
+ * kind, `nestedSeries`, and `bounds` works identically.
+ *
+ * @param options - Period, optional switcher list, anchor date, now, format, and optional hard bounds ({@link PlanPeriodAxisOptions})
+ * @returns An East expression of {@link PlanAxisType} (the `time` arm in `period` mode), branded `"time"`
+ */
+export function createPeriodAxis(options: PlanPeriodAxisOptions): PlanAxisExpr<"time"> {
+    validateTimeBounds("Plan.axis.period", options.bounds, undefined, options.date);
+    if (options.periods !== undefined) {
+        if (options.periods.length === 0) {
+            throw new Error("Plan.axis.period: `periods` must list at least one period — omit `periods` for a single fixed period");
+        }
+        const literalOf = (p: unknown): string | undefined => (typeof p === "string" ? p : isVariant(p) ? p.type : undefined);
+        const opening = literalOf(options.period);
+        const listed = options.periods.map(literalOf);
+        if (opening !== undefined && listed.every((p): p is string => p !== undefined) && !listed.includes(opening)) {
+            throw new Error(`Plan.axis.period: \`period\` ("${opening}") must be included in \`periods\` ([${listed.map((p) => `"${p}"`).join(", ")}])`);
+        }
+    }
+    const axis = East.value(variant("time", {
+        mode: variant("period", {
+            period:  resolveTag(options.period, PlanTimePeriodType),
+            periods: (options.periods ?? []).map(p => resolveTag(p, PlanTimePeriodType)),
+            date:    options.date !== undefined ? some(options.date) : none,
+        }),
+        now:    options.now !== undefined ? some(options.now) : none,
+        format: options.format !== undefined ? some(options.format) : none,
+        bounds: options.bounds !== undefined
+            ? some({
+                min: options.bounds.min !== undefined ? some(options.bounds.min) : none,
+                max: options.bounds.max !== undefined ? some(options.bounds.max) : none,
+            })
+            : none,
+    }), PlanAxisType) as PlanAxisExpr<"time">;
+    if (options.date === undefined && options.now === undefined) WINDOWLESS_AXES.add(axis);
+    PERIOD_AXES.add(axis);
+    AXIS_KINDS.set(axis, "time");
+    const writtenPeriods = [options.period, ...(options.periods ?? [])]
+        .flatMap((p): PlanTimePeriodLiteral[] => {
+            const tag = typeof p === "string" ? p : isVariant(p) ? p.type : undefined;
+            return tag !== undefined && tag in PERIOD_COLUMN_RESOLUTION ? [tag as PlanTimePeriodLiteral] : [];
+        });
+    AXIS_RESOLUTIONS.set(axis, [...new Set(writtenPeriods.map((p) => PERIOD_COLUMN_RESOLUTION[p]))]);
+    return axis;
+}
+
+/**
  * Builds the `number` axis declaration — `Plan.axis.number({ … })`.
  *
- * @param options - Window, step, now position and tick format ({@link PlanNumberAxisOptions})
+ * @param options - Window, step, now position, tick format and optional hard bounds ({@link PlanNumberAxisOptions})
  * @returns An East expression of {@link PlanAxisType} (the `number` arm), branded `"number"` — the root's canvas kind
- * @throws {Error} If a literal `step` is not `> 0`
+ * @throws {Error} If a literal `step` is not `> 0`, `bounds` is empty or inverted/narrower than `step`, or a literal `window` lies outside literal `bounds`
  *
  * @remarks
  * `[min, max)` ÷ `step` = `n` buckets, edges on whole multiples of `step`
@@ -390,6 +522,43 @@ export function createNumberAxis(options: PlanNumberAxisOptions): PlanAxisExpr<"
     if (typeof options.step === "number" && !(options.step > 0)) {
         throw new Error(`Plan.axis.number: \`step\` must be > 0 (got ${options.step}) — it is the bucket width`);
     }
+    if (options.bounds !== undefined) {
+        const bMin = options.bounds.min;
+        const bMax = options.bounds.max;
+        if (bMin === undefined && bMax === undefined) {
+            throw new Error("Plan.axis.number: `bounds` must specify at least one of `min` or `max` — omit `bounds` for an unbounded axis");
+        }
+        if (typeof bMin === "number" && !Number.isFinite(bMin)) {
+            throw new Error(`Plan.axis.number: \`bounds.min\` must be a finite number (got ${bMin})`);
+        }
+        if (typeof bMax === "number" && !Number.isFinite(bMax)) {
+            throw new Error(`Plan.axis.number: \`bounds.max\` must be a finite number (got ${bMax})`);
+        }
+        if (typeof bMin === "number" && typeof bMax === "number") {
+            if (!(bMax > bMin)) {
+                throw new Error(`Plan.axis.number: \`bounds.min\` (${bMin}) must be less than \`bounds.max\` (${bMax}) — widen or swap \`bounds\``);
+            }
+            if (typeof options.step === "number" && bMax - bMin < options.step) {
+                throw new Error(`Plan.axis.number: \`bounds\` span [${bMin}, ${bMax}) is narrower than \`step\` (${options.step}) — widen \`bounds\` to at least one \`step\` or reduce \`step\``);
+            }
+        }
+        if (options.window !== undefined) {
+            const wMin = options.window.min;
+            const wMax = options.window.max;
+            if (typeof wMin === "number" && typeof bMin === "number" && wMin < bMin) {
+                throw new Error(`Plan.axis.number: \`window.min\` (${wMin}) is below \`bounds.min\` (${bMin}) — raise \`window.min\` to at least ${bMin} or lower \`bounds.min\``);
+            }
+            if (typeof wMax === "number" && typeof bMax === "number" && wMax > bMax) {
+                throw new Error(`Plan.axis.number: \`window.max\` (${wMax}) exceeds \`bounds.max\` (${bMax}) — lower \`window.max\` to at most ${bMax} or raise \`bounds.max\``);
+            }
+            if (typeof wMin === "number" && typeof bMax === "number" && wMin >= bMax) {
+                throw new Error(`Plan.axis.number: \`window.min\` (${wMin}) must be below \`bounds.max\` (${bMax}) — lower \`window.min\` or raise \`bounds.max\``);
+            }
+            if (typeof wMax === "number" && typeof bMin === "number" && wMax <= bMin) {
+                throw new Error(`Plan.axis.number: \`window.max\` (${wMax}) must be above \`bounds.min\` (${bMin}) — raise \`window.max\` or lower \`bounds.min\``);
+            }
+        }
+    }
     const axis = East.value(variant("number", {
         window: options.window !== undefined
             ? some({ min: options.window.min, max: options.window.max })
@@ -397,6 +566,12 @@ export function createNumberAxis(options: PlanNumberAxisOptions): PlanAxisExpr<"
         step:   options.step,
         now:    options.now !== undefined ? some(options.now) : none,
         format: options.format !== undefined ? some(options.format) : none,
+        bounds: options.bounds !== undefined
+            ? some({
+                min: options.bounds.min !== undefined ? some(options.bounds.min) : none,
+                max: options.bounds.max !== undefined ? some(options.bounds.max) : none,
+            })
+            : none,
     }), PlanAxisType) as PlanAxisExpr<"number">;
     if (options.window === undefined) WINDOWLESS_AXES.add(axis);
     AXIS_KINDS.set(axis, "number");
@@ -436,8 +611,10 @@ export function createOrdinalAxis(options: PlanOrdinalAxisOptions): PlanAxisExpr
 export interface PlanAxisBuilder {
     /** The `time` axis (the shorthand — `Plan.axis({ resolution: "week", … })`). */
     (options: PlanAxisOptions): PlanAxisExpr<"time">;
-    /** The `time` axis, explicitly. */
+    /** The `time` axis, explicitly (free-ranging window + resolution). */
     time: typeof createTimeAxis;
+    /** Period-locked calendar axis displaying one whole day, week, month, quarter, or year at a time. */
+    period: typeof createPeriodAxis;
     /** The `number` axis — a numeric window ÷ `step`. */
     number: typeof createNumberAxis;
     /** The `ordinal` axis — a declared list of values. */
@@ -446,14 +623,14 @@ export interface PlanAxisBuilder {
 
 /**
  * Builds the shared axis declaration — `Plan.axis({ … })` is the `time`
- * shorthand; `Plan.axis.time` / `.number` / `.ordinal` declare each kind.
+ * shorthand; `Plan.axis.time` / `.period` / `.number` / `.ordinal` declare each kind.
  *
  * @param options - The time-axis options ({@link PlanAxisOptions})
  * @returns An East expression of {@link PlanAxisType}, branded with its kind
  */
 export const createAxis: PlanAxisBuilder = Object.assign(
     function axis(options: PlanAxisOptions): PlanAxisExpr<"time"> { return createTimeAxis(options); },
-    { time: createTimeAxis, number: createNumberAxis, ordinal: createOrdinalAxis },
+    { time: createTimeAxis, period: createPeriodAxis, number: createNumberAxis, ordinal: createOrdinalAxis },
 );
 
 // ============================================================================
@@ -610,7 +787,7 @@ export interface PlanRunLook {
     quantity?: PlanLookOption<PlanQuantityType>;
     /** The status — `Plan.status("Over dwell", "warning")` rings the bar in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The same-status churn counter. */
     moved?: PlanLookOption<IntegerType, number>;
@@ -667,7 +844,7 @@ export interface PlanBucketEventLook {
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
     /** The status — `Plan.status("Late", "warning")` rings the tile in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** A raw colour token (`"teal.solid"`). */
     color?: PlanLookOption<StringType>;
@@ -714,7 +891,7 @@ export interface PlanChipLook {
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** The status — `Plan.status("Short", "warning")` rings the chip in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** The leading glyph. */
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
@@ -734,7 +911,7 @@ export interface PlanEventMarkLook {
     kind: SubtypeExprOrValue<PlanEventMarkKindType> | "milestone" | "exception";
     /** The status — `Plan.status("Missed", "danger")` draws the glyph in its tone; an `Option` of one passes as it is. */
     status?: PlanLookOption<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** A glyph swap (still kind-coloured). */
     icon?: PlanIconInput | SubtypeExprOrValue<OptionType<IconType>>;
@@ -779,6 +956,20 @@ export interface PlanWeightCellLook {
 export interface PlanSegmentCellLook {
     /** The cell's segments (`Plan.segment` values). */
     segments: SubtypeExprOrValue<ArrayType<typeof PlanSegmentType>>;
+}
+
+/**
+ * What `draw` gives for a stacked vertical bar cell — `Plan.barCells(Plan.values(field,
+ * draw), options)` (#1983).
+ *
+ * @property values - Category amounts keyed by stage key (`Dict<String, Float>`)
+ * @property label - Optional printed value text over the bar
+ */
+export interface PlanBarCellLook {
+    /** Category amounts keyed by stage key (`Dict<String, Float>`). */
+    values: SubtypeExprOrValue<DictType<StringType, FloatType>>;
+    /** Optional printed value text over the bar. */
+    label?: PlanLookOption<StringType>;
 }
 
 /**
@@ -967,6 +1158,11 @@ export function segmentCellLookFields(look: PlanSegmentCellLook) {
     return { segments: look.segments };
 }
 
+/** A stacked bar cell's look, resolved (#1983). @internal */
+export function barCellLookFields(look: PlanBarCellLook) {
+    return { values: look.values, label: lookOption(look.label, StringType) };
+}
+
 /** A table cell's look, resolved (#1436). @internal */
 export function tableCellLookFields(look: PlanTableCellLook) {
     return {
@@ -1005,6 +1201,7 @@ export const PLAN_LOOKS = {
     heat:     { type: PlanHeatCellType,       key: undefined, instants: ["at"],       look: heatCellLookFields as (l: never) => object },
     weight:   { type: PlanWeightCellType,     key: undefined, instants: ["at"],       look: weightCellLookFields as (l: never) => object },
     segment:  { type: PlanSegmentCellType,    key: undefined, instants: ["at"],       look: segmentCellLookFields as (l: never) => object },
+    bar:      { type: PlanBarCellType,        key: undefined, instants: ["at"],       look: barCellLookFields as (l: never) => object },
     table:    { type: PlanTableCellType,      key: undefined, instants: ["at"],       look: tableCellLookFields as (l: never) => object },
     point:    { type: PlanChartPointType,     key: undefined, instants: ["t"],        look: chartPointLookFields as (l: never) => object },
     band:     { type: PlanChartBandPointType, key: undefined, instants: ["t"],        look: chartBandLookFields as (l: never) => object },
@@ -1048,7 +1245,7 @@ export interface PlanRunInput<S extends PlanInstantInput = PlanInstantInput, E e
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Over dwell", "warning")` rings the bar in its tone (a warning's is the over-dwell ring). */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional same-status churn counter (rendered `moved ×k`, never extra bars). */
     moved?: SubtypeExprOrValue<IntegerType> | number;
@@ -1172,7 +1369,7 @@ export interface PlanBucketEventInput<A extends PlanInstantInput = PlanInstantIn
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Late", "warning")` rings the tile in its tone (it keeps its state's border style). */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional raw colour token override (`"teal.solid"`). */
     color?: SubtypeExprOrValue<StringType>;
@@ -1478,7 +1675,7 @@ export interface PlanChipInput<F extends PlanInstantInput = PlanInstantInput, T 
     state: SubtypeExprOrValue<EventStateType> | EventStateLiteral;
     /** Optional status — `Plan.status("Short", "warning")` rings the chip in its tone. */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional leading FA glyph (shift-type etc.). */
     icon?: PlanIconInput;
@@ -1524,7 +1721,7 @@ export interface PlanEventMarkInput<A extends PlanInstantInput = PlanInstantInpu
     kind: SubtypeExprOrValue<PlanEventMarkKindType> | "milestone" | "exception";
     /** Optional status — `Plan.status("Missed", "danger")` draws the glyph in its tone, in its kind's colour's place. */
     status?: SubtypeExprOrValue<PlanStatusType>;
-    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` draws a lock, and blocks moves, resizes and removals. */
+    /** Whether it is held where it is (#1541, U9): `some(reason)` / `true` says why on hover, and blocks moves, resizes and removals. */
     locked?: SubtypeExprOrValue<OptionType<StringType>> | SubtypeExprOrValue<BooleanType>;
     /** Optional FA glyph swap (12px, still kind-coloured). */
     icon?: PlanIconInput;
@@ -1811,6 +2008,146 @@ export function createSegment(input: PlanSegmentInput): ExprType<typeof PlanSegm
         weight: input.weight,
         label:  input.label !== undefined ? some(input.label) : none,
     }, PlanSegmentType);
+}
+
+/**
+ * One declared category stage for {@link Plan.barCells} (#1983).
+ *
+ * @property key - Category key matching entries in each cell's `values` dict
+ * @property label - Optional display label for tooltips and the docked legend (defaults to `key`)
+ * @property color - Optional theme colour token (e.g. `"brand.solid"`, `"accent.orange"`) or CSS colour
+ */
+export interface PlanBarStageInput {
+    /** Category key matching entries in each cell's `values` dict. */
+    key: SubtypeExprOrValue<StringType>;
+    /** Optional display label for tooltips and the docked legend (defaults to `key`). */
+    label?: SubtypeExprOrValue<StringType>;
+    /** Optional theme colour token (e.g. `"brand.solid"`, `"accent.orange"`) or CSS colour. */
+    color?: SubtypeExprOrValue<StringType>;
+}
+
+/** A bound (`max` / `warnAt`) for {@link Plan.barCells}: a constant/expression, or a per-row accessor when paired with `Plan.values`. */
+export type PlanBarBoundInput<R extends EastType = never> = [R] extends [never]
+    ? SubtypeExprOrValue<FloatType>
+    : SubtypeExprOrValue<FloatType> | ((row: PlanEntryExpr<NoInfer<R>>) => SubtypeExprOrValue<FloatType>);
+
+/**
+ * Options for {@link Plan.barCells} (#1983) — ordered stages, capacity ceiling,
+ * warning threshold, outline treatment, fold, value format, and docked bottom
+ * legend configuration.
+ *
+ * @typeParam R - Entry type when paired with `Plan.values` (enabling per-row `max` and `warnAt` accessors)
+ * @property stages - Ordered category stages (stacked bottom-to-top, listed left-to-right in the legend)
+ * @property max - Scale ceiling (100% bar height) — default: largest cell total in the row
+ * @property warnAt - Warn-ring threshold (total >= `warnAt` rings the bar frame)
+ * @property outline - Draw a 100% capacity outline around each bar (default: `true` when `max` is declared, `false` otherwise)
+ * @property fold - How a coarser bucket folds each stage's values (default `"mean"`)
+ * @property format - How stage values and totals print in tooltips, inspector readouts, and screen readers
+ * @property legend - Include this row's stages in the docked bottom legend strip (default `true`)
+ * @property legendTitle - Optional caption printed at the start of the docked bottom legend strip
+ */
+export interface PlanBarCellsOptions<R extends EastType = never> extends PlanCellsFoldOptions {
+    /** Ordered category stages (stacked bottom-to-top, listed left-to-right in the legend). */
+    stages?: readonly PlanBarStageInput[] | SubtypeExprOrValue<ArrayType<typeof PlanBarStageType>>;
+    /** Scale ceiling (100% bar height) — a constant, expression, or per-row accessor when paired with `Plan.values`. */
+    max?: PlanBarBoundInput<R>;
+    /** Warn-ring threshold (total >= `warnAt` rings the bar frame) — constant, expression, or per-row accessor. */
+    warnAt?: PlanBarBoundInput<R>;
+    /** Draw a 100% capacity outline around each bar (defaults to `true` when `max` is declared, `false` otherwise). */
+    outline?: SubtypeExprOrValue<BooleanType>;
+    /** Include this row's stages in the docked bottom legend strip (default `true`). */
+    legend?: SubtypeExprOrValue<BooleanType>;
+    /** Optional caption at the start of the docked bottom legend strip. */
+    legendTitle?: SubtypeExprOrValue<StringType>;
+}
+
+/** Resolve declared bar stages into `ArrayType(PlanBarStageType)`. */
+function resolveBarStages(stages: PlanBarCellsOptions["stages"]): ExprType<ArrayType<typeof PlanBarStageType>> {
+    if (stages === undefined) return East.value([], ArrayType(PlanBarStageType));
+    if (Array.isArray(stages)) {
+        const items = stages.map((entry: unknown) => {
+            if (entry instanceof Expr) return entry as ExprType<typeof PlanBarStageType>;
+            const s = entry as PlanBarStageInput;
+            return {
+                key:   s.key,
+                label: lookOption(s.label, StringType),
+                color: lookOption(s.color, StringType),
+            };
+        });
+        return East.value(items as SubtypeExprOrValue<ArrayType<typeof PlanBarStageType>>, ArrayType(PlanBarStageType));
+    }
+    return East.value(stages as SubtypeExprOrValue<ArrayType<typeof PlanBarStageType>>, ArrayType(PlanBarStageType));
+}
+
+/** Resolve a `max` or `warnAt` bound (constant, expression, or per-row accessor) into `OptionType(FloatType)`. */
+function resolveBarBound(
+    bound: unknown,
+    row: ExprType<EastType> | undefined,
+    name: "max" | "warnAt",
+): ExprType<OptionType<FloatType>> {
+    if (bound === undefined) return East.value(none, OptionType(FloatType));
+    if (typeof bound === "function") {
+        if (row === undefined) {
+            throw new Error(`Plan.barCells: a per-row \`${name}\` function requires Plan.values(field, draw) — pass a value or expression directly otherwise`);
+        }
+        return lookOption((bound as (r: ExprType<EastType>) => unknown)(row), FloatType);
+    }
+    return lookOption(bound, FloatType);
+}
+
+/**
+ * Wraps per-bucket stacked vertical bar cells into the `bars` arm of
+ * {@link PlanHeatCellsType} (#1983). Accepts `Plan.values(field, draw)` over a
+ * `Dict<DateTime, Dict<String, Float>>` (including paged `index.nestedSeries.values()`)
+ * or direct cell arrays/expressions.
+ *
+ * @remarks
+ * Each cell's `values` is a `Dict<String, Float>` keyed by category name; stages
+ * are declared once in `options.stages` (bottom-to-top stack order, left-to-right
+ * legend order) so colour tokens and labels are never repeated per cell. At a
+ * coarser resolution, each category folds independently across cells in the
+ * bucket (`"mean"` by default, preserving capacity scale across zoom levels).
+ *
+ * @typeParam R - Entry type when paired with `Plan.values`
+ * @typeParam K - Axis kind inferred from `Plan.values` or `Plan.at.*` instants
+ * @typeParam U - What the `Plan.values` read names
+ * @typeParam O - Options type (preserves literal `fold`)
+ * @param values - A `Plan.values(field, draw)` read or array/expression of `PlanBarCellType` values
+ * @param options - Stages, scale ceiling (`max`), `warnAt`, `outline`, `fold`, `format`, and docked `legend` options
+ * @returns A `PlanValuesUse<"heat", …>` or kinded `PlanHeatCellsExpr<K>`
+ */
+export function createBarCells<R extends EastType, K extends PlanAxisKindLiteral, U, const O extends PlanBarCellsOptions<R> = PlanBarCellsOptions<R>>(
+    values: PlanValuesInput<R, PlanBarCellLook, K, U>,
+    options?: O,
+): PlanValuesUse<"heat", R, K, U, PlanFoldOf<O, "mean">>;
+export function createBarCells<K extends PlanAxisKindLiteral = never>(
+    cells: PlanCellsInput<PlanBarCellType, K>,
+    options?: PlanBarCellsOptions,
+): PlanHeatCellsExpr<K>;
+export function createBarCells(cells: unknown, options?: PlanBarCellsOptions<EastType> | PlanBarCellsOptions): unknown {
+    const read = valuesReadOf(cells, "Plan.barCells");
+    const buildArm = (builtCells: unknown, row?: ExprType<EastType>) => East.value(variant("bars", {
+        cells:       East.value(builtCells as SubtypeExprOrValue<ArrayType<PlanBarCellType>>, ArrayType(PlanBarCellType)),
+        stages:      resolveBarStages(options?.stages),
+        max:         resolveBarBound(options?.max, row, "max"),
+        warnAt:      resolveBarBound(options?.warnAt, row, "warnAt"),
+        outline:     options?.outline !== undefined ? options.outline : options?.max !== undefined,
+        fold:        resolveFold(options?.fold, "mean"),
+        format:      formatOpt(options?.format),
+        legend:      options?.legend ?? true,
+        legendTitle: lookOption(options?.legendTitle, StringType),
+    }), PlanHeatCellsType);
+    if (read !== undefined) {
+        const rowAccessors: { readonly via: string; readonly fn: (row: ExprType<EastType>) => unknown }[] = [];
+        if (typeof options?.max === "function") rowAccessors.push({ via: "max", fn: options.max as (r: ExprType<EastType>) => unknown });
+        if (typeof options?.warnAt === "function") rowAccessors.push({ via: "warnAt", fn: options.warnAt as (r: ExprType<EastType>) => unknown });
+        return planUse({
+            makes: "heat", read, cell: "bar", fold: foldLiteral(options?.fold, "mean"), rollup: false,
+            ...(rowAccessors.length > 0 ? { rowAccessors } : {}),
+            wrap: (built, _second, row) => buildArm(built, row),
+        });
+    }
+    return buildArm(cells, undefined);
 }
 
 /**

@@ -37,6 +37,7 @@ import {
 } from "../../style.js";
 import { DensityType, type DensityLiteral } from "../../style/interaction.js";
 import { PlotGutterType, type PlotGutter } from "../../shared/plot-gutter.js";
+import { resolveTag } from "../../shared/resolve-tag.js";
 import { UIComponentType } from "../../component.js";
 import { preOrderRows, treeElement, type TreeInput, type TreeNode } from "../../shared/tree.js";
 import {
@@ -258,15 +259,10 @@ function buildLabel(input: SubtypeExprOrValue<StringType> | LabelInput): ExprTyp
         }, LabelInputType);
     }
     const li = input;
-    const fontWeightValue = li.fontWeight !== undefined
-        ? (typeof li.fontWeight === "string" ? East.value(variant(li.fontWeight as any, null), FontWeightType) : li.fontWeight)
-        : undefined;
-    const fontStyleValue = li.fontStyle !== undefined
-        ? (typeof li.fontStyle === "string" ? East.value(variant(li.fontStyle as any, null), FontStyleType) : li.fontStyle)
-        : undefined;
-    const fontSizeValue = li.fontSize !== undefined
-        ? (typeof li.fontSize === "string" ? East.value(variant(li.fontSize as any, null), SizeType) : li.fontSize)
-        : undefined;
+    // Each given by name or as a value, resolved against its type.
+    const fontWeightValue = li.fontWeight !== undefined ? resolveTag(li.fontWeight, FontWeightType) : undefined;
+    const fontStyleValue = li.fontStyle !== undefined ? resolveTag(li.fontStyle, FontStyleType) : undefined;
+    const fontSizeValue = li.fontSize !== undefined ? resolveTag(li.fontSize, SizeType) : undefined;
     return East.value({
         value: li.value,
         align: li.align !== undefined ? some(buildAlign(li.align)) : none,

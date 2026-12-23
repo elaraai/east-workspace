@@ -40,17 +40,31 @@ east-py run program.beast2 -p east-py-std -v
 ### Running a unit (`exec`)
 
 `east-py exec <unit.beast2>` is the command e3 runs: the machine-facing twin
-of `run`. The unit file names the work — a program to run over its inputs, or
-the parts of an output to merge — with the platforms, the threads the runner
+of `run`. The unit file names the work — a program to run over its inputs,
+the parts of an output to merge, a delivered collection to take in, or stored
+collections to patch — with the platforms, the threads the runner
 may use, the output's kind (a value the program returns, or an array, set,
 dict or fold it emits into), and where to write the output and a typed
-result: the outcome (`ok`, or `failed` with the message and its source
-locations), the peak memory, and the time spent loading, compiling, executing
+result: the outcome (`ok`, `failed` with the message and its source
+locations, or `conflict` for a patch whose operations its base refuses), the
+peak memory, and the time spent loading, compiling, executing
 and writing. Paths in a unit may be relative to its file, so a unit and the
 files it names replay wherever they are moved together. A run unit's `decode`
 says how its inputs are read, as `run --decode` does (below). It exits 0 when
-the outcome is `ok` and 1 when the result records a failure; `-v` prints how
+the outcome is `ok` and 1 when the result records a failure or a conflict,
+which it also writes to stderr: `Error: <message>`, or
+`Conflict: job <n>: <message>` naming the patch job, then a line
+`  at <file>:<line>:<column>` for each source location. `-v` prints how
 each input was read, where the time went and the peak memory.
+
+A **patch** unit changes stored Sets and Dicts, a job each: a job names the
+collection's manifest, the operations by key — what a patch of the collection
+holds, or with a fold function a Dict of the changes it takes — and where the
+result's manifest goes. It reads only the segments its operations land in, so
+its host may leave every other segment out, and it writes the result's manifest
+and only the segments it made. It names no platforms and runs no python: the
+patch is east-c's, fold included, so east-py writes what east-c writes, and
+east-node the same bytes.
 
 ### How Inputs Are Read
 
@@ -189,8 +203,21 @@ the same words, over every `.py` file that imports `east`:
 east-py lint src/                       # one `file:line:col: category [rule] message` per finding; exit 1 on any
 east-py lint src/ --format json         # the findings as records
 east-py lint src/ --disable no-deprecated-alias
+east-py lint . --exclude vendor --exclude tests/corpus   # a directory name, or the path of one
 east-py lint --list-rules               # EAS001 body-takes-block-first … EAS009 no-discarded-expression
 ```
+
+A walk holds a **test tree** — what sits under a directory named `tests` or
+`test` below the path given — to the rules over python's own handling of East
+values alone (`prefer-some-none`, `no-handrolled-variant`,
+`no-host-comparison-on-east-values`, `no-comparison-by-json-text`): a test
+that pins one of the build's
+refusals writes the refused body, and a variant written as a dict in a test is
+as wrong as one in the source. A path given is diagnosed as given, so
+`east-py lint tests/` and a single file run every rule; `--exclude tests`
+skips the tree. `[tool.east-py]` in `pyproject.toml` takes the same `exclude`
+(a name, or a path from the `pyproject.toml`'s directory) and a `disable`
+list.
 
 A line ending in `# noqa` (or `# noqa: EAS002`) is skipped, as under ruff.
 The same rules run inside flake8 once east-py-cli is installed (`flake8
@@ -273,7 +300,7 @@ See [LICENSE.md](LICENSE.md) for full details.
   - [east-py-datascience](https://pypi.org/project/east-py-datascience/) (PyPI) + [@elaraai/east-py-datascience](https://www.npmjs.com/package/@elaraai/east-py-datascience) (npm): Optimization (MADS, Optuna, Scipy, GoogleOR), ML (XGBoost, LightGBM, GP, Sklearn, neural networks as data run by torch or east-c), Bayesian inference (PyMC), causal inference (DoWhy, EconML, ALE)
 
 - **[East UI](https://github.com/elaraai/east-workspace/tree/main/libs/east-ui)**: Typed UI component definitions and React renderer, plus VS Code preview.
-  - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, dialogs
+  - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, overlays
   - [@elaraai/east-ui-components](https://www.npmjs.com/package/@elaraai/east-ui-components): React renderer with Chakra UI v3 styling
   - [@elaraai/e3-ui](https://www.npmjs.com/package/@elaraai/e3-ui): e3 + UI bridge — Data bindings, `e3.ui()` task, manifest
   - [@elaraai/e3-ui-components](https://www.npmjs.com/package/@elaraai/e3-ui-components): React Query hooks and preview components for the e3 API

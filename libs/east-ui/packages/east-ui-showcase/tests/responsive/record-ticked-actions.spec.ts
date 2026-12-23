@@ -302,6 +302,9 @@ test("presses that can't act turn every case off — bg.subtle, fg.muted, at 50%
     const seen: string[] = [];
     for (let width = WIDE; width >= 600; width -= 20) {
         await sizeBuilder(page, entry, RECORD_ROOT, width);
+        // The line takes its form once its rail is measured at the frame's new width, after the frame takes it: read
+        // once it holds a form that fits, never the form of the width before.
+        await expect.poll(async () => (await footerLine(frame))?.cut, { message: `at ${width}px the line fits its rail` }).toBe(false);
         const line = (await footerLine(frame))!;
         expect([width, line.cut, line.text?.cut ?? false, line.short?.cut ?? false, line.link?.cut ?? false, line.height, line.rail])
             .toEqual([width, false, false, false, false, full.height, full.rail]);

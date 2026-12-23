@@ -37,7 +37,7 @@ type Cell = ValueTypeOf<typeof StudioCellType>;
 type Visual = Extract<Cell["content"], { type: "visual" }>["value"];
 type Source = ValueTypeOf<typeof StudioSourceType>;
 
-const cell = (key: string, content: Cell["content"]): Cell => ({ key, row: "r1", through: none, span: 6n, height: none, align: variant("top", null), title: none, content });
+const cell = (key: string, content: Cell["content"]): Cell => ({ key, parent: none, width: variant("share", 50.0), height: variant("content", null), title: none, content });
 const visualOf = (of: Cell): Visual => {
     if (of.content.type !== "visual") throw new Error("not a visual");
     return of.content.value;
@@ -112,9 +112,13 @@ describe("the Follows block (#1673)", () => {
         expect(container.querySelector("[data-configure-follows]")!.textContent).toBe("Top customers");
         expect([container.querySelector("[data-configure-match-from]")!.textContent, container.querySelector("[data-configure-match-to]")!.textContent]).toEqual(["Customer", "Customer id"]);
         expect(hints(container)).toEqual(["Orders' Customer against Dispatch's Customer id."]);
-        // This visual's field: any of its source's.
+        // This visual's field: matching-kind fields enabled; incompatible kinds refused (#1963).
         await press(container.querySelector("[data-configure-match-to]")!);
-        expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Sent", "Customer id", "Depot"]);
+        expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["SentCannot match Customer with Sent", "Customer id", "Depot"]);
+        const sentOption = screen.getByRole("option", { name: /Sent/ });
+        expect(sentOption.getAttribute("aria-disabled")).toBe("true");
+        await press(sentOption);
+        expect(edits).toHaveLength(0);
         await press(screen.getByRole("option", { name: "Depot" }));
         // What it shows with nothing selected.
         await press(screen.getByRole("button", { name: "Ask to pick" }));
@@ -141,5 +145,14 @@ describe("the Follows block (#1673)", () => {
         await press(container.querySelector("[data-configure-follows]")!);
         await press(screen.getByRole("option", { name: "Nothing" }));
         expect(edits.map((visual) => visual.follow)).toEqual([none]);
+    });
+
+    test("removed leader does not leak its internal tile id in the Match hint (#1963)", () => {
+        const follower = cell("c-sent", v.of("dispatch", v.column({ x: v.group("sent_at", { bucket: "month" }), values: [v.count()] }), {
+            follow: { leader: "x-removed", from: "ticket", to: "customer_id", empty: variant("all", null) },
+        }));
+        const { container } = mount(follower, [follower]);
+        expect(hints(container)).toContain("Removed visual's ticket against Dispatch's Customer id.");
+        expect(container.textContent).not.toContain("x-removed");
     });
 });

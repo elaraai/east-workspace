@@ -1,0 +1,46 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
+import type { Rule } from "eslint";
+import type ts from "typescript";
+
+/** A place an element is styled where it is written: its span in the file, the property, and which kind it is. */
+export interface InlineStyle {
+    readonly start: number;
+    readonly end: number;
+    /** The property a style prop sets; `css` for a `css` object written in place. */
+    readonly prop: string;
+    readonly kind: "prop" | "css";
+}
+
+/**
+ * The places in a source file where an element is styled where it is written.
+ *
+ * @param sourceFile - The file, from a program with its types
+ * @param checker - The program's type checker
+ * @returns Each place's span in the file, the property it sets and which kind it is, in the file's order
+ */
+export function inlineStyles(sourceFile: ts.SourceFile, checker: ts.TypeChecker): InlineStyle[];
+
+/**
+ * The places a source file shows an element styled where it is written, with no types to go by: some of what
+ * `inlineStyles` finds, and nothing else.
+ *
+ * @param sourceFile - The file, parsed with its parents set
+ * @returns Each place, as `inlineStyles` gives it
+ */
+export function inlineStylesShown(sourceFile: ts.SourceFile): InlineStyle[];
+
+/**
+ * The rule `east-ui/recipe-styles`, its messages and its options' schema as it declares them. A file's ceiling is
+ * found and judged by East's `libs/east/eslint/ceilings.js`, whose spec is East's `test/lint/any-ceiling.spec.ts`.
+ */
+declare const rule: Rule.RuleModule & {
+    readonly meta: {
+        readonly messages: Readonly<Record<"prop" | "css" | "over" | "stale" | "cleared", string>>;
+        readonly schema: readonly [{ readonly properties: { readonly ceilings: { readonly additionalProperties: { readonly minimum: number } } } }];
+    };
+};
+export default rule;

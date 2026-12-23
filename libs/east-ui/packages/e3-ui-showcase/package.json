@@ -23,6 +23,7 @@
   "devDependencies": {
     "@elaraai/east-c-cli": "workspace:*",
     "@elaraai/east-node-cli": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/node": "^22",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript-eslint/parser": "^8.74.0",

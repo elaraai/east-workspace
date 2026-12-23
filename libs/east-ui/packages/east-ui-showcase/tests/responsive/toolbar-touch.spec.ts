@@ -188,7 +188,7 @@ const TOOLBARS: ReadonlyArray<{ name: string; hash: string; phone?: readonly Ges
                     await narrowUntil(entry, page, "[data-slot='tabMore']");
                     await expect(more).toBeVisible();
                     await expect(viewTabs(entry)).toHaveCount(1);
-                    await expect.poll(() => touchFaults(entry), { message: "with +1" }).toEqual([]);
+                    await expectNoTouchFaults(entry, "with +1");
                     await more.tap();
                     await page.getByRole("menuitem", { name: /^Quill/ }).tap();
                     await expect(page.locator("[role='menu']")).toHaveCount(0);
@@ -264,10 +264,30 @@ async function openToolbar(page: Page, hash: string): Promise<Locator> {
     return entry;
 }
 
-/** What is wrong with a builder's toolbar under a touch pointer — each a line saying what, empty when nothing is. */
+/**
+ * Brings a builder's toolbar to the window's middle, where a tap above or below a control is on the screen, and the page
+ * to rest there. The scroll can bring the example above into sight, which draws only then and moves this one by what it
+ * grows: a tap aimed before that lands where its control was (a CI run, 21 Dec 2026: the example above grew 562px as the
+ * Flowchart's TD was tapped). So it is brought there again until that moves nothing, the page at rest since.
+ */
+async function toMiddle(entry: Locator): Promise<void> {
+    const band = entry.locator("[data-builder-frame] > [data-frame-slot='toolbar']").first();
+    const moved = () => band.evaluate((el) => {
+        const from = el.getBoundingClientRect().top;
+        el.scrollIntoView({ block: "center" });
+        return Math.abs(el.getBoundingClientRect().top - from) > 1;
+    });
+    while (await moved()) await settled(entry.page());
+}
+
+/** Holds a builder's toolbar to no {@link touchFaults}, in the window's middle with the page at rest, where the gesture after it taps. */
+async function expectNoTouchFaults(entry: Locator, when = "at rest"): Promise<void> {
+    await toMiddle(entry);
+    await expect.poll(() => touchFaults(entry), { message: when }).toEqual([]);
+}
+
+/** What is wrong with a builder's toolbar under a touch pointer, as it stands in the window — each a line saying what, empty when nothing is. */
 async function touchFaults(entry: Locator): Promise<string[]> {
-    // The band in the window's middle: a tap above or below a control is on the screen.
-    await entry.locator("[data-builder-frame] > [data-frame-slot='toolbar']").first().evaluate((el) => el.scrollIntoView({ block: "center" }));
     return entry.evaluate((root) => {
         const bad: string[] = [];
         const band = root.querySelector("[data-builder-frame] > [data-frame-slot='toolbar']");
@@ -440,10 +460,10 @@ test.describe("the builders' rails filtered, under a touch pointer (#1231)", () 
             test(`${name}, filtered, ${where}, ${what}: one row in its band, every control a 44px tap target`, async ({ page }) => {
                 if (width !== undefined) await page.setViewportSize({ width, height: 1000 });
                 const entry = await openToolbar(page, hash);
-                await expect.poll(() => touchFaults(entry)).toEqual([]);
+                await expectNoTouchFaults(entry);
                 for (const gesture of gestures) {
                     await gesture.run(entry, page);
-                    await expect.poll(() => touchFaults(entry), { message: `with ${gesture.what}` }).toEqual([]);
+                    await expectNoTouchFaults(entry, `with ${gesture.what}`);
                 }
             });
         }
@@ -580,12 +600,12 @@ test.describe("the builders' toolbars folded into chips, under a touch pointer (
             test(`${name}, ${where}, at rest${gestures.map((g) => `, then ${g.what}`).join("")}: one row in its 44px band, nothing past its edge, every control a 44px tap target`, async ({ page }) => {
                 if (width !== undefined) await page.setViewportSize({ width, height: 1000 });
                 const entry = await openToolbar(page, hash);
-                await expect.poll(() => touchFaults(entry)).toEqual([]);
+                await expectNoTouchFaults(entry);
                 // On the phone the row fits by folding into its chips.
                 if (width === undefined) for (const chip of chips) await expect(inRow(entry, chip)).toBeVisible();
                 for (const gesture of gestures) {
                     await gesture.run(entry, page);
-                    await expect.poll(() => touchFaults(entry), { message: `with ${gesture.what}` }).toEqual([]);
+                    await expectNoTouchFaults(entry, `with ${gesture.what}`);
                 }
             });
         }
@@ -598,10 +618,10 @@ test.describe("the builders' toolbars under a touch pointer (#1221)", () => {
     /** Measures a toolbar at rest, then after each gesture. */
     async function measure(page: Page, hash: string, gestures: readonly Gesture[] = []): Promise<void> {
         const entry = await openToolbar(page, hash);
-        await expect.poll(() => touchFaults(entry)).toEqual([]);
+        await expectNoTouchFaults(entry);
         for (const gesture of gestures) {
             await gesture.run(entry, page);
-            await expect.poll(() => touchFaults(entry), { message: `with ${gesture.what}` }).toEqual([]);
+            await expectNoTouchFaults(entry, `with ${gesture.what}`);
         }
     }
 

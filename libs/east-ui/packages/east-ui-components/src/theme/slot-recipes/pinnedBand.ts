@@ -8,7 +8,9 @@
  * the compact bar a head of a host's own pins in its place (`PinnedBar`): 36 tall, padded 0 16, its parts 8 apart and
  * centred on it — the compact bar's height, so what stands in it stands in one place pinned or not. Pinned
  * (`data-pinned`), the band stands at its scroll body's top over what scrolls under it, on the paper, a rule under it
- * drawn as a shadow, so its height never moves. Its words — its lead, and after it while pinned its title (DM Sans
+ * drawn as a shadow, so its height never moves — on the theme's `sticky` layer, over whatever layers a part of what
+ * scrolls under it has of its own (a hand test, 11 Dec 2026: a trace's steps stood over it), and under nothing outside
+ * its body, which is a stacking context (`dock`'s body). Its words — its lead, and after it while pinned its title (DM Sans
  * 15/700, the design system's h5) — share the room its marks and its controls leave: each whole where both fit, and
  * where they do not an even share each, one that needs less than its share leaving the rest to the other, each cut at a
  * whole word. A head's bar is the same line on the same paper, drawn over its anchor — a mark of no height after the
@@ -28,6 +30,12 @@ export const PINNED_BAND_HEIGHT = "36px";
  * (`dock`'s body), so what comes into view stops clear of it.
  */
 export const PINNED_BAND_COVER = "37px";
+
+/**
+ * A pinned band's layer in its scroll body, a bar's anchor's too: the theme's `sticky`, over every layer a part of what
+ * scrolls under it has of its own — a control's, a trace's, a table's held header's.
+ */
+const PINNED_LAYER = "sticky";
 
 // `satisfies`, not an annotation, as `inspector.ts`' parts are: spread into the slots, a `SystemStyleObject`-typed value
 // would carry that whole type into each slot's inferred type.
@@ -59,7 +67,7 @@ export const pinnedBandSlotRecipe = defineSlotRecipe({
             "&[data-pinned]": {
                 position: "sticky",
                 top: "0",
-                zIndex: 1,
+                zIndex: PINNED_LAYER,
                 ...PINNED,
                 /* Its own controls need no clearance of its own cover: the keyboard Tabbed onto one of them scrolls the body
                  * nowhere, where the body's scroll padding would have taken it to the top. */
@@ -83,7 +91,7 @@ export const pinnedBandSlotRecipe = defineSlotRecipe({
         /* Where a band's place ends, or a head's: what tells whether it has scrolled wholly out. */
         end: { flex: "none", height: "0" },
         /* Where a head's bar stands: no height, right after the head's end; while pinned, at the body's top. */
-        anchor: { flex: "none", height: "0", "&[data-pinned]": { position: "sticky", top: "0", zIndex: 1 } },
+        anchor: { flex: "none", height: "0", "&[data-pinned]": { position: "sticky", top: "0", zIndex: PINNED_LAYER } },
         /* A head's bar, drawn over its anchor across the body, over what scrolls under it: no room of its own. */
         bar: { ...LINE, position: "absolute", top: "0", insetInline: "0", ...PINNED },
         /* A bar's lead: the head's eyebrow in the field label's type — mono 11/600. */

@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { lockedVersions } from './uv-lock.mjs';
+import { lockedVersions, lockedWheels } from './uv-lock.mjs';
 
 /** Default repo-relative paths of the lock and the east-c-datascience pins. */
 export const C_DATASCIENCE_PINS = {
@@ -156,19 +156,34 @@ export function expectedNativePins(lockText, lockLabel = C_DATASCIENCE_PINS.lock
   }
 
   // cuda-toolkit is optional (e.g. if a lock ever went CPU-only), but when
-  // present in uv.lock its <major>.<minor> determines the CUDA libtorch variant.
+  // present in uv.lock its <major>.<minor> determines the CUDA libtorch variant
+  // and its matching `nvidia-cudnn-cu<major>` wheel supplies the cuDNN 9
+  // runtime sub-libraries (`libcudnn_cnn.so.9`, `libcudnn_ops.so.9`, ...) that
+  // PyTorch's CUDA libtorch zip omits.
   const toolkits = lockedVersions(lockText, 'cuda-toolkit');
   let cudaVariant = null;
+  let cudnn = null;
   if (toolkits.length === 1) {
     cudaVariant = cudaVariantFromToolkit(toolkits[0]);
     if (!cudaVariant) {
       errors.push(`${lockLabel}: cuda-toolkit version '${toolkits[0]}' has no <major>.<minor> prefix`);
+    } else {
+      const major = /^(\d+)/.exec(String(toolkits[0]).trim())?.[1];
+      if (major) {
+        const pkgName = `nvidia-cudnn-cu${major}`;
+        const wheels = lockedWheels(lockText, pkgName, 'x86_64.whl');
+        if (wheels.length === 1) {
+          cudnn = { package: pkgName, ...wheels[0] };
+        } else if (wheels.length > 1) {
+          errors.push(`${lockLabel}: holds multiple x86_64 wheels for ${pkgName}`);
+        }
+      }
     }
   } else if (toolkits.length > 1) {
     errors.push(`${lockLabel}: holds cuda-toolkit at ${toolkits.join(' and ')}`);
   }
 
-  return { torch, cudaVariant, xgboost, lightgbm, nomad, ortoolsBuild, ortoolsVersion, errors };
+  return { torch, cudaVariant, cudnn, xgboost, lightgbm, nomad, ortoolsBuild, ortoolsVersion, errors };
 }
 
 /**
@@ -208,6 +223,22 @@ export function cDatasciencePinErrors({
       const sha = variants[v]?.sha256;
       if (typeof sha !== 'string' || !SHA256_RE.test(sha)) {
         errors.push(`${paths.libtorchPins}: missing or malformed SHA-256 for libtorch variant '${v}' (expected for torch ${expected.torch ?? '?'})`);
+      }
+    }
+    if (expected.cudaVariant && expected.cudnn) {
+      const pinned = variants[expected.cudaVariant]?.cudnn;
+      if (!pinned || typeof pinned !== 'object') {
+        errors.push(`${paths.libtorchPins}: missing 'cudnn' wheel pin on CUDA variant '${expected.cudaVariant}' (expected ${expected.cudnn.package} ${expected.cudnn.version})`);
+      } else {
+        if (pinned.version !== expected.cudnn.version) {
+          errors.push(`${paths.libtorchPins}: cudnn is pinned at ${pinned.version ?? '(missing)'}, but ${paths.lock} holds ${expected.cudnn.package} ${expected.cudnn.version}`);
+        }
+        if (pinned.url !== expected.cudnn.url) {
+          errors.push(`${paths.libtorchPins}: cudnn url does not match ${paths.lock}'s ${expected.cudnn.package} x86_64 wheel`);
+        }
+        if (typeof pinned.sha256 !== 'string' || !SHA256_RE.test(pinned.sha256) || (expected.cudnn.sha256 && pinned.sha256 !== expected.cudnn.sha256)) {
+          errors.push(`${paths.libtorchPins}: cudnn sha256 ${pinned.sha256 ?? '(missing)'} does not match ${paths.lock} (${expected.cudnn.sha256 ?? '?'})`);
+        }
       }
     }
   }

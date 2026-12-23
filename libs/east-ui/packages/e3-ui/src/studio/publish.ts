@@ -162,7 +162,7 @@ export const publishSummary = East.function(
             none: (_$2) => East.value({ title: layout.title, cells: [], filters: [] }, StudioPageType),
         }), StudioPageType);
 
-        // Each placement's name, the later layout's where both hold it.
+        // Each placement's name, the later layout's where both hold it: a group's, "Row" or "Column".
         const names = $.let(new Map(), DictType(StringType, StringType));
         $.for(before.cells.concat(layout.cells), ($2, cell) => {
             const name = $2.let(cell.title.match({
@@ -180,11 +180,8 @@ export const publishSummary = East.function(
                 removed: (_$3, c) => names.get(c.cell),
                 moved: (_$3, c) => names.get(c.cell),
                 resized: (_$3, c) => names.get(c.cell),
-                height: (_$3, c) => names.get(c.cell),
-                aligned: (_$3, c) => names.get(c.cell),
                 retitled: (_$3, c) => names.get(c.cell),
                 configured: (_$3, c) => names.get(c.cell),
-                reached: (_$3, c) => names.get(c.cell),
             }),
         })), ArrayType(PublishChangeType));
 

@@ -4,26 +4,35 @@
  */
 
 /**
- * A combo chart's series pill menu (#1873): {@link ValueMenu} for its measure
- * and value settings, with the series' own controls before and after its form:
+ * A combo chart's series settings (#1873), opened in place under its pill in
+ * the pane (#1961), in this order:
  *
+ * - **Aggregate**: the value's aggregates ({@link ValueAggregates}); Per
+ *   another field swaps them for its chooser in place.
  * - **Draw as**: iconic segment strip of the six marks (`line`, `line_points`,
  *   `points`, `area`, `column`, `band`) with a hint naming the chosen mark.
  * - **High** (bands only): number-field picker setting the band's upper value
- *   via e3-ui's `bandHighValue`.
+ *   via e3-ui's `bandHighValue`, kept in step as the aggregate changes.
  * - **Axis**: Left or Right.
  * - **In legend**: switch.
- * - **Style**: `FieldForm` over `StudioSeriesStyleFormType` filtered to the
- *   fields the chosen mark reads (`seriesStyleFields`), with a swatch strip
- *   for Colour (`Auto` + the five series tokens + any seeded custom colour)
- *   and `editedSeriesStyle` enforcing bounds.
- * - **Split by**: text-field picker (or None) via `withSeriesSplit`, and when
- *   split, a per-value style picker drawing its choices from closed-set cases
- *   in the row type or lazily from the source summary's top values, plus any
- *   already-styled values, editing with "As the series" first (`withSplitValueStyle`).
+ * - **Split by**: text-field picker (or None) via `withSeriesSplit`; when
+ *   split, its values are rows under it ({@link SplitValueRows}) — styled ones
+ *   first, then the others its field's closed set or its source's summary
+ *   holds, six of them, a Find a value picker offering the rest. A row says
+ *   its value and its style (`predicted · dashed`); opened, its style form,
+ *   "As the series" first (`withSplitValueStyle`). One row is open at a time.
+ * - **Style**, a heading that folds ({@link Fold}): `FieldForm` over
+ *   `StudioSeriesStyleFormType` filtered to the fields the chosen mark reads
+ *   (`seriesStyleFields`), with a swatch strip for Colour (`Auto` + the five
+ *   series tokens + any seeded custom colour) and `editedSeriesStyle`
+ *   enforcing bounds. Closed, it says what is set ({@link styleWords}).
+ * - **Goal and format**, a heading that folds: the value's period, goal,
+ *   better, format and label ({@link ValueFields}); closed, what is set
+ *   ({@link valueWords}).
  *
- * Every edit hands the updated series whole to its well, which writes the
- * visual's view as one gesture of the canvas.
+ * The headings are closed each time the settings open; an edit leaves them as
+ * they are. Every edit hands the updated series whole to its well, which
+ * writes the visual's view as one gesture of the canvas.
  *
  * @packageDocumentation
  */
@@ -37,10 +46,11 @@ import {
 import { Fields, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EMPTY_SERIES_STYLE, SERIES_COLOR_TOKENS, StudioSeriesStyleFormType,
-    bandHighValue, editedSeriesStyle, pillFields, seriesStyleFields, seriesStyleForm, withSeriesSplit, withSplitValueStyle,
+    bandHighValue, colorChoice, curveChoice, dashChoice, editedSeriesStyle, formatChoice, pillFields, seriesStyleFields, seriesStyleForm, withSeriesSplit,
+    withSplitValueStyle,
     type StudioColorChoice, type StudioSeries, type StudioSeriesMarkLiteral, type StudioSeriesSplitType, type StudioSeriesStyle,
 } from "@elaraai/e3-ui/internal";
-import { FieldForm } from "@elaraai/east-ui-components";
+import { FieldForm, useFormatters, type Formatters } from "@elaraai/east-ui-components";
 import { useSlotStyles, type ChooserSection } from "@elaraai/east-ui-components/internal";
 
 import { useQueryCall, useQuerySummaries } from "../query/hooks.js";
@@ -49,10 +59,10 @@ import { optionPayload } from "../query/steps/shape.js";
 import { useVisualRoot } from "../query/visual/answers.js";
 import { fieldOf, fieldType, isCaseNames } from "../query/visual/print-jq.js";
 import { printSourceOf } from "../query/visual/source.js";
-import { useStudioMessages } from "./messages.js";
+import { useStudioMessages, type StudioMessages } from "./messages.js";
 import { PickBox } from "./pick-box.js";
-import { ValueMenu, type PillValue } from "./pill-menus.js";
-import { SegStrip, Tip, segControls, type SegOption } from "./seg.js";
+import { ValueAggregates, ValueFields, type PillValue } from "./pill-menus.js";
+import { Fold, SegStrip, Tip, segControls, type SegOption } from "./seg.js";
 import { fieldLabel, type VisualSource } from "./visual/values.js";
 
 /** A combo chart's series, decoded. */
@@ -87,8 +97,8 @@ const LegendFormType = StructType({ legend: BooleanType });
 /** Sentinel key for choosing no split field in Split by. */
 const SPLIT_NONE = "\u0000none";
 
-/** Props of {@link SeriesMenu}. */
-export interface SeriesMenuProps {
+/** Props of {@link SeriesSettings}. */
+export interface SeriesSettingsProps {
     /** The combo series. */
     readonly series: PillSeries;
     /** The source its fields are of. */
@@ -98,14 +108,20 @@ export interface SeriesMenuProps {
 }
 
 /**
- * A combo chart's series pill menu — see the module docs.
+ * A combo series' settings — see the module docs. Its host draws the area
+ * they stand in, under the series' pill.
  *
  * @param props - The series, its source, and where an edit goes
- * @returns The menu's body
+ * @returns The settings
  */
-export function SeriesMenu({ series, source, onChange }: SeriesMenuProps) {
+export function SeriesSettings({ series, source, onChange }: SeriesSettingsProps) {
     const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
+    const f = useFormatters();
+    // Asking for the field a ratio is per; the two headings, closed as the settings open.
+    const [asking, setAsking] = useState(false);
+    const [styleOpen, setStyleOpen] = useState(false);
+    const [valueOpen, setValueOpen] = useState(false);
 
     const markOptions = useMemo((): SegOption[] => MARKS.map((entry) => ({
         key: entry.key, label: m.seriesMark({ mark: entry.key }), icon: entry.icon,
@@ -151,65 +167,128 @@ export function SeriesMenu({ series, source, onChange }: SeriesMenuProps) {
         },
     ].filter((section) => section.options.length > 0), [source.fields, splitField, m]);
 
-    const before = (
-        <>
-            <Box css={styles.fld} data-series-field="mark" role="group" aria-label={m.seriesDrawAs()}>
-                <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesDrawAs()}</Box>
-                <SegStrip label={m.seriesDrawAs()} name="mark" options={markOptions} current={series.mark.type} onPick={(key) => {
-                    const picked = MARKS.find((entry) => stringEqual(entry.key, key));
-                    if (picked !== undefined) onChange({ ...series, mark: variant(picked.key, null) });
-                }} />
-                <Box as="span" css={styles.fldHint} data-series-mark-hint="">{m.seriesMarkHint({ mark: series.mark.type })}</Box>
-            </Box>
-            {series.mark.type === "band" && (
-                <Box css={styles.fld} data-series-field="high" role="group" aria-label={m.seriesHigh()}>
-                    <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesHigh()}</Box>
-                    <PickBox label={m.seriesHigh()} said={highField === undefined ? m.seriesHighPick() : fieldLabel(source, highField)}
-                        sections={highSections} placeholder={m.findField()} data={{ "data-series-high": highField ?? "" }}
-                        onChoose={(id) => onChange({ ...series, high: some(bandHighValue(series.value, id)) })} />
-                    {series.high.type === "none" && <Box as="span" css={styles.fldHint} data-series-high-hint="">{m.seriesHighHint()}</Box>}
-                </Box>
-            )}
-            <Box css={styles.fld} data-series-field="axis" role="group" aria-label={m.axis()}>
-                <Box as="span" css={styles.fldLabel} aria-hidden>{m.axis()}</Box>
-                <SegStrip label={m.axis()} name="axis" options={axisOptions} current={series.right ? "right" : "left"}
-                    onPick={(key) => onChange({ ...series, right: stringEqual(key, "right") })} />
-            </Box>
-            <Box data-series-field="legend">
-                <FieldForm specs={legendSpecs} value={legendValue} renderControl={segControls(legendValue)} onChange={onLegend} />
-            </Box>
-        </>
-    );
-
-    const after = (
-        <>
-            <Box css={styles.menuRule} role="separator" />
-            <Box css={styles.fld} data-series-section="style" role="group" aria-label={m.seriesStyle()}>
-                <Box as="span" css={styles.lbl}>{m.seriesStyle()}</Box>
-                <StyleForm mark={series.mark.type} style={series.style} inherited={false}
-                    onChange={(style) => onChange({ ...series, style })} />
-            </Box>
-            <Box css={styles.menuRule} role="separator" />
-            <Box css={styles.fld} data-series-field="split" role="group" aria-label={m.seriesSplitBy()}>
-                <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesSplitBy()}</Box>
-                <PickBox label={m.seriesSplitBy()} said={splitField === undefined ? m.seriesSplitNone() : fieldLabel(source, splitField)}
-                    sections={splitSections} placeholder={m.findField()} data={{ "data-series-split": splitField ?? "" }}
-                    onChoose={(key) => onChange(withSeriesSplit(series, stringEqual(key, SPLIT_NONE) ? undefined : key))} />
-            </Box>
-            {series.split.type === "some" && (
-                <SplitValueStyles key={series.split.value.field} series={series} split={series.split.value} source={source} onChange={onChange} />
-            )}
-        </>
-    );
+    // The value changed: a band's High keeps its field, at the value's aggregate.
+    const onValue = (value: PillValue) => onChange({
+        ...series,
+        value,
+        ...(series.high.type === "some" && highField !== undefined ? { high: some(bandHighValue(value, highField)) } : {}),
+    });
 
     return (
-        <ValueMenu value={series.value} source={source} before={before} after={after}
-            onChange={(value: PillValue) => onChange({
-                ...series,
-                value,
-                ...(series.high.type === "some" && highField !== undefined ? { high: some(bandHighValue(value, highField)) } : {}),
-            })} />
+        <>
+            <ValueAggregates value={series.value} source={source} asking={asking} onAsking={setAsking} onChange={onValue} />
+            <Box css={styles.menuRule} role="separator" />
+            <Box css={styles.menuForm}>
+                <Box css={styles.fld} data-series-field="mark" role="group" aria-label={m.seriesDrawAs()}>
+                    <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesDrawAs()}</Box>
+                    <SegStrip label={m.seriesDrawAs()} name="mark" options={markOptions} current={series.mark.type} onPick={(key) => {
+                        const picked = MARKS.find((entry) => stringEqual(entry.key, key));
+                        if (picked !== undefined) onChange({ ...series, mark: variant(picked.key, null) });
+                    }} />
+                    <Box as="span" css={styles.fldHint} data-series-mark-hint="">{m.seriesMarkHint({ mark: series.mark.type })}</Box>
+                </Box>
+                {series.mark.type === "band" && (
+                    <Box css={styles.fld} data-series-field="high" role="group" aria-label={m.seriesHigh()}>
+                        <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesHigh()}</Box>
+                        <PickBox label={m.seriesHigh()} said={highField === undefined ? m.seriesHighPick() : fieldLabel(source, highField)}
+                            sections={highSections} placeholder={m.findField()} data={{ "data-series-high": highField ?? "" }}
+                            onChoose={(id) => onChange({ ...series, high: some(bandHighValue(series.value, id)) })} />
+                        {series.high.type === "none" && <Box as="span" css={styles.fldHint} data-series-high-hint="">{m.seriesHighHint()}</Box>}
+                    </Box>
+                )}
+                <Box css={styles.fld} data-series-field="axis" role="group" aria-label={m.axis()}>
+                    <Box as="span" css={styles.fldLabel} aria-hidden>{m.axis()}</Box>
+                    <SegStrip label={m.axis()} name="axis" options={axisOptions} current={series.right ? "right" : "left"}
+                        onPick={(key) => onChange({ ...series, right: stringEqual(key, "right") })} />
+                </Box>
+                <Box data-series-field="legend">
+                    <FieldForm specs={legendSpecs} value={legendValue} renderControl={segControls(legendValue)} onChange={onLegend} />
+                </Box>
+                <Box css={styles.fld} data-series-field="split" role="group" aria-label={m.seriesSplitBy()}>
+                    <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesSplitBy()}</Box>
+                    <PickBox label={m.seriesSplitBy()} said={splitField === undefined ? m.seriesSplitNone() : fieldLabel(source, splitField)}
+                        sections={splitSections} placeholder={m.findField()} data={{ "data-series-split": splitField ?? "" }}
+                        onChoose={(key) => onChange(withSeriesSplit(series, stringEqual(key, SPLIT_NONE) ? undefined : key))} />
+                </Box>
+                {series.split.type === "some" && (
+                    <SplitValueRows key={series.split.value.field} series={series} split={series.split.value} source={source} onChange={onChange} />
+                )}
+            </Box>
+            <Box css={styles.menuRule} role="separator" />
+            <Fold label={m.seriesStyle()} said={styleWords(series.style, series.mark.type, false, m, f)} open={styleOpen} onOpen={setStyleOpen}
+                data-series-section="style">
+                <StyleForm mark={series.mark.type} style={series.style} inherited={false} onChange={(style) => onChange({ ...series, style })} />
+            </Fold>
+            <Fold label={m.seriesGoalFormat()} said={valueWords(series.value, m, f)} open={valueOpen} onOpen={setValueOpen} data-series-section="value">
+                <ValueFields value={series.value} source={source} onChange={onValue} />
+            </Fold>
+        </>
     );
+}
+
+/**
+ * What a closed Style heading says (#1961): each field the mark reads that a
+ * style sets, in the mark's order, mid-sentence — `series 3` or a custom
+ * colour's text, `dashed` (a series' solid unsaid, a split value's said, as
+ * it overrides its series'), `2 px`, `step before` (a series' smooth unsaid),
+ * `opacity 0.75`, `size 6`, `fill 0.3`. A style that sets none says nothing.
+ *
+ * @param style - The style
+ * @param mark - The series' mark: the fields it reads
+ * @param inherited - Whether it is a split value's, which inherits what it does not set
+ * @param m - The Studio's words
+ * @param f - The locale's formatters
+ * @returns The words, in order
+ */
+export function styleWords(style: StudioSeriesStyle, mark: StudioSeriesMarkLiteral, inherited: boolean, m: StudioMessages, f: Formatters): string[] {
+    return seriesStyleFields(mark).flatMap((field): string[] => {
+        switch (field) {
+            case "color": {
+                if (style.color.type === "none") return [];
+                const choice = colorChoice(style.color);
+                if (choice.type === "custom") return [choice.value];
+                const index = COLOR_CASES.findIndex((key) => stringEqual(key, choice.type));
+                return index < 0 ? [] : [m.styleSwatch({ index: index + 1 })];
+            }
+            case "dash": {
+                const choice = dashChoice(style.dash, inherited);
+                if (choice.type === "inherit" || (choice.type === "solid" && (!inherited || style.dash.type === "none"))) return [];
+                return [m.styleDash({ dash: choice.type })];
+            }
+            case "width": return style.width.type === "some" ? [m.px({ px: f.number(style.width.value) })] : [];
+            case "curve": {
+                if (style.curve.type === "none") return [];
+                const choice = curveChoice(style.curve, inherited);
+                if (choice.type === "inherit" || (choice.type === "smooth" && !inherited)) return [];
+                return [m.styleCurve({ curve: choice.type })];
+            }
+            case "opacity": return style.opacity.type === "some" ? [m.styleOpacity({ value: f.number(style.opacity.value) })] : [];
+            case "size": return style.size.type === "some" ? [m.styleSize({ value: f.number(style.size.value) })] : [];
+            case "fill": return style.fill.type === "some" ? [m.styleFill({ value: f.number(style.fill.value) })] : [];
+        }
+    });
+}
+
+/**
+ * What a closed Goal and format heading says (#1961): each of a value's
+ * fields set otherwise than a value starts, mid-sentence — `goal 450k`,
+ * `previous` or `year ago`, `lower is better`, `number`, `percent` or `money`,
+ * `label Units`.
+ *
+ * @param value - The value
+ * @param m - The Studio's words
+ * @param f - The locale's formatters
+ * @returns The words, in order
+ */
+export function valueWords(value: PillValue, m: StudioMessages, f: Formatters): string[] {
+    const format = formatChoice(value.format);
+    return [
+        ...(value.goal.type === "some" ? [m.pillGoal({ goal: f.compact(value.goal.value) })] : []),
+        ...(value.period.type === "current" ? [] : [m.pillPeriod({ period: value.period.type })]),
+        ...(value.better.type === "lower" ? [m.lowerBetter()] : []),
+        ...(format.type === "auto" ? [] : [m.pillFormat({ format: format.type })]),
+        ...(value.label.type === "some" ? [m.pillLabel({ label: value.label.value })] : []),
+    ];
 }
 
 /** Props of {@link StyleForm}. */
@@ -331,8 +410,17 @@ function ColorSwatches({ choice, inherited, onPick }: { choice: StudioColorChoic
     );
 }
 
-/** Per-value style picker and inherited style form for a split series. */
-function SplitValueStyles({ series, split, source, onChange }: {
+/** How many values a split series lists unstyled before Find a value offers the rest (#1961). */
+const UNSTYLED_ROWS = 6;
+
+/**
+ * A split series' values, as rows under Split by (#1961): the styled ones
+ * first, then the others its field's closed set or its source's summary holds
+ * — six of them, Find a value offering the rest and opening the one picked.
+ * A row says its value and, styled, its style (`predicted · dashed`); opened,
+ * its style form under it, "As the series" first. One row is open at a time.
+ */
+function SplitValueRows({ series, split, source, onChange }: {
     series: PillSeries;
     split: SeriesSplit;
     source: VisualSource;
@@ -340,7 +428,10 @@ function SplitValueStyles({ series, split, source, onChange }: {
 }) {
     const styles = useSlotStyles("studioInspector");
     const m = useStudioMessages();
-    const [picked, setPicked] = useState<string | undefined>(undefined);
+    const f = useFormatters();
+    // The open row, and a value Find a value picked past the six, listed after them.
+    const [open, setOpen] = useState<string | undefined>(undefined);
+    const [found, setFound] = useState<string | undefined>(undefined);
 
     // Closed-set variant cases come straight from the row type without querying data.
     const closedCases = useMemo(() => {
@@ -380,40 +471,39 @@ function SplitValueStyles({ series, split, source, onChange }: {
         return leaf !== undefined && leaf.values.type === "some" ? leaf.values.value.map((entry) => entry.value) : [];
     }, [summary, split.field]);
 
-    const sections = useMemo((): ChooserSection[] => {
-        const styledKeys = [...split.styles.keys()].sort(stringCompare);
-        const styledSet = new SortedSet(styledKeys, stringCompare);
-        const candidates = (closedCases ?? summaryValues).filter((value) => !styledSet.has(value));
-        return [
-            {
-                label: m.seriesSplitStyled(),
-                options: styledKeys.map((key) => ({
-                    key, label: key, state: picked !== undefined && stringEqual(picked, key) ? "current" as const : "enabled" as const,
-                })),
-            },
-            {
-                label: m.seriesSplitValues(),
-                options: candidates.map((key) => ({
-                    key, label: key, state: picked !== undefined && stringEqual(picked, key) ? "current" as const : "enabled" as const,
-                })),
-            },
-        ].filter((section) => section.options.length > 0);
-    }, [split.styles, closedCases, summaryValues, picked, m]);
-
-    const pickedStyle = picked === undefined ? undefined : split.styles.get(picked) ?? EMPTY_SERIES_STYLE;
+    const styledKeys = useMemo(() => [...split.styles.keys()].sort(stringCompare), [split.styles]);
+    const rows = useMemo(() => {
+        const styled = new SortedSet(styledKeys, stringCompare);
+        const others = (closedCases ?? summaryValues).filter((value) => !styled.has(value));
+        const listed = others.slice(0, UNSTYLED_ROWS);
+        const picked = found !== undefined && !styled.has(found) && !listed.some((value) => stringEqual(value, found)) ? [found] : [];
+        const rest = others.slice(UNSTYLED_ROWS).filter((value) => found === undefined || !stringEqual(value, found));
+        return { shown: [...styledKeys, ...listed, ...picked], rest };
+    }, [styledKeys, closedCases, summaryValues, found]);
+    const sections = useMemo((): ChooserSection[] => [{
+        label: m.seriesSplitValues(),
+        options: rows.rest.map((key) => ({ key, label: key, state: "enabled" as const })),
+    }], [rows.rest, m]);
 
     return (
-        <Box css={styles.fld} data-series-field="split-style" role="group" aria-label={m.seriesSplitValueStyle()}>
-            <Box as="span" css={styles.fldLabel} aria-hidden>{m.seriesSplitValueStyle()}</Box>
-            <PickBox label={m.seriesSplitValueStyle()} said={picked ?? m.seriesSplitPickValue()}
-                sections={sections} placeholder={m.seriesSplitFindValue()} data={{ "data-series-split-value": picked ?? "" }}
-                onChoose={(key) => setPicked(key)} />
-            {sections.length === 0 && (
-                <Box as="span" css={styles.fldHint} data-series-split-empty="">{m.seriesSplitNoValues()}</Box>
+        <Box css={styles.form} data-series-field="split-values" role="group" aria-label={m.seriesSplitValues()}>
+            {rows.shown.map((value) => {
+                const style = split.styles.get(value) ?? EMPTY_SERIES_STYLE;
+                const on = open !== undefined && stringEqual(open, value);
+                return (
+                    <Fold key={value} row label={value} said={styleWords(style, series.mark.type, true, m, f)} open={on}
+                        onOpen={(next) => setOpen(next ? value : undefined)} data-series-split-row={value}>
+                        <StyleForm mark={series.mark.type} style={style} inherited
+                            onChange={(nextStyle) => onChange({ ...series, split: some(withSplitValueStyle(split, value, nextStyle)) })} />
+                    </Fold>
+                );
+            })}
+            {rows.rest.length > 0 && (
+                <PickBox label={m.seriesSplitFindValue()} said={m.seriesSplitFindValue()} sections={sections} placeholder={m.seriesSplitFindValue()}
+                    data={{ "data-series-split-more": "" }} onChoose={(key) => { setFound(key); setOpen(key); }} />
             )}
-            {picked !== undefined && pickedStyle !== undefined && (
-                <StyleForm key={picked} mark={series.mark.type} style={pickedStyle} inherited
-                    onChange={(nextStyle) => onChange({ ...series, split: some(withSplitValueStyle(split, picked, nextStyle)) })} />
+            {rows.shown.length === 0 && (
+                <Box as="span" css={styles.fldHint} data-series-split-empty="">{m.seriesSplitNoValues()}</Box>
             )}
         </Box>
     );

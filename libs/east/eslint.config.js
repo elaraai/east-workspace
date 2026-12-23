@@ -2,6 +2,14 @@ import tseslint from '@typescript-eslint/eslint-plugin';
 import tsparser from '@typescript-eslint/parser';
 import headers from 'eslint-plugin-headers';
 import browserFloor from './eslint/browser-floor.js';
+import anyCeiling from './eslint/any-ceiling.js';
+import { ANY_CEILINGS } from './eslint/any-ceilings.js';
+
+// East's own source holds no more `any` than it did (docs/conventions/EAST_TS_INTEROP.md §11): a file listed in
+// eslint/any-ceilings.js holds exactly its number, which only goes down, and every other file holds none. The rule
+// stands in for `@typescript-eslint/no-explicit-any`, which is off wherever this one runs.
+const eastAny = { rules: { ceiling: anyCeiling } };
+const ANY_CEILING = ['error', { ceilings: ANY_CEILINGS }];
 
 // Doc comments are never compiled, so nothing else notices when an example
 // stops matching the API. `East.compile` takes the function built by
@@ -56,11 +64,13 @@ export default [
     plugins: {
       '@typescript-eslint': tseslint,
       'headers': headers,
-      'doc-examples': docExamples
+      'doc-examples': docExamples,
+      'east-any': eastAny
     },
     rules: {
       ...tseslint.configs.recommended.rules,
       'doc-examples/compile-takes-the-function': 'error',
+      'east-any/ceiling': ANY_CEILING,
       // A module that exports a `then` is a thenable: a promise resolved with
       // its namespace calls that `then` and waits on it forever. vitest's
       // module runner resolves every module that way, so each suite that
@@ -89,15 +99,16 @@ export default [
     },
     plugins: {
       '@typescript-eslint': tseslint,
-      'headers': headers
+      'headers': headers,
+      'east-any': eastAny
     },
     rules: {
       ...tseslint.configs.recommended.rules,
+      'east-any/ceiling': ANY_CEILING,
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
-      '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/require-await': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
       '@typescript-eslint/no-floating-promises': 'off', // strange interaction with node test runner
@@ -126,10 +137,12 @@ export default [
       }
     },
     plugins: {
-      '@typescript-eslint': tseslint
+      '@typescript-eslint': tseslint,
+      'east-any': eastAny
     },
     rules: {
       ...tseslint.configs.recommended.rules,
+      'east-any/ceiling': ANY_CEILING,
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',

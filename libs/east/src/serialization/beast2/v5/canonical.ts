@@ -34,6 +34,12 @@
  * shares one `defs` list across them. Bytes that pass it decode, and encoding
  * what they decode to gives the Writer's bytes; everything else it refuses as
  * the strict one does.
+ *
+ * A collection's segment is its root elements one after another, each the
+ * Writer's bytes on its own. {@link canonicalElementWalkerFor} steps over one
+ * of them — an Array's element, a Set's, a Dict's key and then its value — and
+ * says how long its key is: what a reader that moves elements by their bytes
+ * walks a segment with, an intake, a re-cut and a patch alike.
  */
 
 import { type EastTypeValue, isTypeValueEqual } from "../../../type_of_type.js";
@@ -286,6 +292,77 @@ function run(reader: BufferReader, what: string, lenient: boolean, zero: boolean
  */
 export function canonicalSkipperFor(type: EastType | EastTypeValue, options?: CanonicalSkipperOptions): CanonicalSkipper {
   return build(asTypeValue(type), new Map(), options?.lenient ?? false);
+}
+
+/**
+ * Steps a reader over one root element of a collection, holding it to the
+ * Writer's bytes, and says how long its key is.
+ *
+ * @param reader - positioned at the element
+ * @param defs - as a {@link CanonicalSkipper} takes it. A root element's
+ *   aliasing is its own, so a strict walk is given the list empty at each
+ *   element; a lenient walk of elements that may alias one another shares one
+ *   list across them
+ * @returns the length of the key at the front of the element's bytes: a Set
+ *   element's whole length, a Dict pair's key, and 0 for an Array's element
+ * @throws {Beast2NotCanonicalError} When the bytes are not the Writer's.
+ */
+export type CanonicalElementWalker = (reader: BufferReader, defs: EastTypeValue[]) => number;
+
+/**
+ * Builds the {@link CanonicalElementWalker} of a collection's root elements:
+ * an Array's element, a Set's, or a Dict's key and then its value.
+ *
+ * @param type - the collection type (Array/Set/Dict)
+ * @param options - whether the walker is lenient
+ * @returns the walker
+ * @throws {TypeError} When `type` is not an Array, Set or Dict type.
+ *
+ * @remarks
+ * A type that holds a function — one `isDataTypeValue` says is no data type —
+ * has a walker that refuses every element with one: a function's captures'
+ * types are known only once its IR is decoded, so a caller that must read
+ * such a collection decodes its elements instead.
+ *
+ * @example
+ * ```ts
+ * const type = DictType(StringType, IntegerType);
+ * const walk = canonicalElementWalkerFor(type);
+ * const reader = new BufferReader(segmentBytes, firstElementAt);
+ * const keyLength = walk(reader, []);
+ * // reader.offset is where the next element starts
+ * ```
+ */
+export function canonicalElementWalkerFor(type: EastType | EastTypeValue, options?: CanonicalSkipperOptions): CanonicalElementWalker {
+  const typeValue = asTypeValue(type);
+  const lenient = options?.lenient ?? false;
+  if (typeValue.type === "Dict") {
+    const key = build(typeValue.value.key, new Map(), lenient);
+    const value = build(typeValue.value.value, new Map(), lenient);
+    return (reader, defs) => {
+      const start = reader.offset;
+      key(reader, defs);
+      const keyLength = reader.offset - start;
+      value(reader, defs);
+      return keyLength;
+    };
+  }
+  if (typeValue.type === "Set") {
+    const element = build(typeValue.value, new Map(), lenient);
+    return (reader, defs) => {
+      const start = reader.offset;
+      element(reader, defs);
+      return reader.offset - start;
+    };
+  }
+  if (typeValue.type === "Array") {
+    const element = build(typeValue.value, new Map(), lenient);
+    return (reader, defs) => {
+      element(reader, defs);
+      return 0;
+    };
+  }
+  throw new TypeError(`beast2 v5: a collection's root elements are an Array's, a Set's or a Dict's, not a ${typeValue.type}'s`);
 }
 
 function build(type: EastTypeValue, recursive: Map<bigint, CanonicalSkipper>, lenient: boolean): CanonicalSkipper {

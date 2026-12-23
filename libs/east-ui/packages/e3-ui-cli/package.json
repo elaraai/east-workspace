@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/e3-ui-cli",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "Browse an e3 repository in the terminal, and render east-ui components to PNG",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -21,7 +21,7 @@
     "CLA.md"
   ],
   "scripts": {
-    "build": "tsc && tsc -p app/tsconfig.json && node scripts/build-app.mjs",
+    "build": "tsc && tsc -p app/tsconfig.json && tsc -p test/tsconfig.json && node scripts/build-app.mjs",
     "test": "npm run build && npm run test:built",
     "test:built": "node --enable-source-maps --test-reporter=spec --test 'dist/**/*.spec.js'",
     "test:queries": "node --enable-source-maps --test-reporter=spec --test dist/query-equivalence.spec.js",
@@ -76,6 +76,7 @@
     "@elaraai/e3-ui-components": "workspace:*",
     "@elaraai/east-node-cli": "workspace:*",
     "@elaraai/east-ui-components": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@fontsource-variable/chivo-mono": "^5.3.0",
     "@fontsource-variable/dm-sans": "^5.2.0",
     "@fontsource-variable/inter-tight": "^5.2.0",

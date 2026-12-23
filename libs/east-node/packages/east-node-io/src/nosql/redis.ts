@@ -12,11 +12,11 @@
  * @packageDocumentation
  */
 
-import { East, StringType, IntegerType, OptionType, NullType, variant } from "@elaraai/east";
+import { East, StringType, IntegerType, OptionType, NullType, some, none } from "@elaraai/east";
 import type { ValueTypeOf } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
-import { Redis } from "ioredis";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
+import { Redis, type RedisOptions } from "ioredis";
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
 import { RedisConfigType, ConnectionHandleType } from "./types.js";
 
@@ -276,7 +276,7 @@ export const redis_close_all = East.asyncPlatform("redis_close_all", [], NullTyp
 export const RedisImpl: PlatformFunction[] = [
     redis_connect.implement(async (config: ValueTypeOf<typeof RedisConfigType>): Promise<string> => {
         try {
-            const options: any = {
+            const options: RedisOptions = {
                 host: config.host,
                 port: Number(config.port),
             };
@@ -298,14 +298,14 @@ export const RedisImpl: PlatformFunction[] = [
             // Wait for connection to be ready
             await new Promise<void>((resolve, reject) => {
                 client.on('ready', () => resolve());
-                client.on('error', (err: any) => reject(err));
+                client.on('error', (err: Error) => reject(err));
             });
 
             return createHandle(client, async () => {
                 await client.quit()
             });
-        } catch (err: any) {
-            throw new EastError(`Redis connection failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Redis connection failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_connect", line: 0n, column: 0n }],
                 cause: err
             });
@@ -321,12 +321,12 @@ export const RedisImpl: PlatformFunction[] = [
             const value = await client.get(key);
 
             if (value === null) {
-                return variant('none', null);
+                return none;
             }
 
-            return variant('some', value);
-        } catch (err: any) {
-            throw new EastError(`Redis get failed: ${err.message}`, {
+            return some(value);
+        } catch (err) {
+            throw new EastError(`Redis get failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_get", line: 0n, column: 0n }],
                 cause: err
             });
@@ -342,8 +342,8 @@ export const RedisImpl: PlatformFunction[] = [
             const client = getConnection<Redis>(handle);
             await client.set(key, value);
             return null;
-        } catch (err: any) {
-            throw new EastError(`Redis set failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Redis set failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_set", line: 0n, column: 0n }],
                 cause: err
             });
@@ -360,8 +360,8 @@ export const RedisImpl: PlatformFunction[] = [
             const client = getConnection<Redis>(handle);
             await client.setex(key, Number(ttl), value);
             return null;
-        } catch (err: any) {
-            throw new EastError(`Redis setex failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Redis setex failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_setex", line: 0n, column: 0n }],
                 cause: err
             });
@@ -376,8 +376,8 @@ export const RedisImpl: PlatformFunction[] = [
             const client = getConnection<Redis>(handle);
             const deleted = await client.del(key);
             return BigInt(deleted);
-        } catch (err: any) {
-            throw new EastError(`Redis del failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Redis del failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_del", line: 0n, column: 0n }],
                 cause: err
             });
@@ -390,8 +390,8 @@ export const RedisImpl: PlatformFunction[] = [
             await client.quit();
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`Redis close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Redis close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "redis_close", line: 0n, column: 0n }],
                 cause: err
             });

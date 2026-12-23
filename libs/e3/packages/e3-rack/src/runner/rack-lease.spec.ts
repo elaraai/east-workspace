@@ -8,12 +8,12 @@ import assert from 'node:assert/strict';
 import { availableParallelism, totalmem } from 'node:os';
 import { none, some, variant } from '@elaraai/east';
 import { Budget, type StorageBackend, type TierManifest } from '@elaraai/e3-core';
-import type { RackSession } from '../client/session.js';
+import type { LeaseHandle, LeaseUpdate, RackSession } from '../client/session.js';
 import { DEFAULT_RACK_POLICY } from '../routing/policy.js';
 import { E3_RACK_VERSION } from '../version.js';
 import type { SnapshotRack } from './capacity.js';
 import type { RackPlacementEvent } from '../protocol/placement.js';
-import { RACK_ONLY_WAIT_MS, RackFleet, RackLayerBuilds, RackPlacementReport, fallbackReason, fitsHere, hereMs, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback,
+import { RACK_ONLY_WAIT_MS, RackFleet, RackLayerBuilds, RackPlacementReport, awaitLease, fallbackReason, fitsHere, hereMs, hostBound, leaveLease, outgrownCap, readDelegation, thrownFallback,
   transferFailed, wholeResources, type RackLayerBuild, type RackTierImage, type RackVerdict } from './rack-lease.js';
 
 const GiB = 1024 ** 3;
@@ -132,6 +132,65 @@ it('tells a run where work is placed lease by lease: its wait, its claims, what 
   const silent = new RackPlacementReport(undefined, work);
   silent.claimed('rack-a', 'L1', needs);
   assert.equal(silent.rackLabel, 'rack-a');
+
+  // Replacing an unclaimed waiting lease keeps the original wait open without double-counting waiting events
+  const repEvents: RackPlacementEvent[] = [];
+  const rep = new RackPlacementReport((event) => { repEvents.push(event); }, { taskName: 'score', role: 'unit' });
+  const t0 = Date.now() - 500;
+  rep.waiting(needs)(rack, { cores: 0, memoryBytes: GiB, gpus: 0 }, 'W1');
+  rep.queued({ waitingSince: t0 });
+  rep.replaced('W1');
+  rep.waiting(needs)(rack, { cores: 0, memoryBytes: GiB, gpus: 0 }, 'W2');
+  rep.queued({ waitingSince: Date.now() });
+  rep.claimed('rack-a', 'W2', needs);
+  assert.equal(repEvents.filter((e) => e.kind === 'waiting').length, 1, 'replacement lease does not emit a second waiting event');
+  const repClaim = repEvents.find((e) => e.kind === 'placed' && e.where === 'rack');
+  assert(repClaim?.kind === 'placed' && repClaim.where === 'rack');
+  assert.deepEqual(repClaim.replacedLeaseIds, ['W1']);
+  assert.ok(repClaim.waitedMs !== undefined && repClaim.waitedMs >= 500, 'waitedMs preserves original waitingSince');
+});
+
+it('cancels an unclaimed lease on resubmit while preserving a raced completion', async () => {
+  const verdict: RackVerdict = { eligible: true, tier: 'node', size: 'small', timeoutMinutes: 5, memoryLimit: null, gpu: false, environment: null };
+  const session = { capacity: () => ({ racks: [], queued: 0n, mine: { pending: 0n, claimed: 0n } }), hubLost: false } as unknown as RackSession;
+  const fleet = new RackFleet(session, verdict, true);
+
+  // Case 1: still unclaimed when resubmit aborts -> cancels and returns { kind: 'resubmit' }.
+  let cancelled = 0;
+  const queuedUpdates: LeaseUpdate[] = [];
+  let deliver: ((u: LeaseUpdate) => void) | undefined;
+  const handle1: LeaseHandle = {
+    leaseId: 'L1', attached: false, attempt: null,
+    next: () => queuedUpdates.length > 0 ? Promise.resolve(queuedUpdates.shift()!) : new Promise((resolve) => { deliver = resolve; }),
+    cancel: async () => { cancelled++; deliver?.({ kind: 'cancelled' }); },
+  };
+  const resubmit1 = new AbortController();
+  const wait1 = awaitLease(handle1, { session, fleet, policy: DEFAULT_RACK_POLICY, rackOnly: false, unreachableWaitMs: 0,
+    canSpill: () => false, deadline: { afterClaimMs: 60_000 }, unreachable: {}, resubmit: resubmit1.signal, onClaimed: () => { assert.fail('must not claim cancelled lease'); } });
+  resubmit1.abort();
+  assert.deepEqual(await wait1, { kind: 'resubmit' });
+  assert.equal(cancelled, 1);
+
+  // Case 2: completion beats cancel on the hub -> claims and returns { kind: 'completed' }.
+  const claimedCalls: string[] = [];
+  const raced: LeaseUpdate[] = [
+    { kind: 'claimed', rackId: 'r1', rackLabel: 'rack-a', attempt: null },
+    { kind: 'completed', result: { taskName: 'score', status: 'success' }, attempt: null, at: new Date() },
+  ];
+  let nextResolve: ((u: LeaseUpdate) => void) | undefined;
+  const handle2: LeaseHandle = {
+    leaseId: 'L2', attached: false, attempt: null,
+    next: () => raced.length > 0 && nextResolve === undefined ? new Promise((resolve) => { nextResolve = resolve; }) : Promise.resolve(raced.shift()!),
+    cancel: async () => { nextResolve?.(raced.shift()!); },
+  };
+  const resubmit2 = new AbortController();
+  const wait2 = awaitLease(handle2, { session, fleet, policy: DEFAULT_RACK_POLICY, rackOnly: false, unreachableWaitMs: 0,
+    canSpill: () => false, deadline: { afterClaimMs: 60_000 }, unreachable: {}, resubmit: resubmit2.signal,
+    onClaimed: (c) => { claimedCalls.push(c.rackLabel); } });
+  resubmit2.abort();
+  const end2 = await wait2;
+  assert.equal(end2.kind, 'completed');
+  assert.deepEqual(claimedCalls, ['rack-a']);
 });
 
 /** A python runtime image's manifest, which names no distribution. */

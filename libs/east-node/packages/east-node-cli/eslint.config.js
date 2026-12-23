@@ -1,6 +1,7 @@
 import tseslint from '@typescript-eslint/eslint-plugin';
 import tsparser from '@typescript-eslint/parser';
 import headers from 'eslint-plugin-headers';
+import east, { hostValueRules } from '@elaraai/eslint-plugin-east';
 
 export default [
   {
@@ -20,7 +21,9 @@ export default [
     },
     rules: {
       ...tseslint.configs.recommended.rules,
-      '@typescript-eslint/no-explicit-any': 'off',
+      // East's rules know a value by its type, and `any` hides one from every
+      // rule: refused, in the sources and the specs (EAST_TS_INTEROP.md §11).
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { 'argsIgnorePattern': '^_', 'varsIgnorePattern': '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
@@ -46,7 +49,7 @@ export default [
     },
     rules: {
       ...tseslint.configs.recommended.rules,
-      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['warn', { 'argsIgnorePattern': '^[$_]', 'varsIgnorePattern': '^[$_]' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/no-unnecessary-type-constraint': 'off',
@@ -54,6 +57,18 @@ export default [
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/no-misused-promises': 'off',
       'no-console': 'off'
+    }
+  },
+  // East values through East (docs/conventions/EAST_TS_INTEROP.md §11): East's own
+  // rules over host code that builds or reads East values, in the sources and the
+  // specs beside them — none built or cast by hand, none printed, parsed, compared
+  // or dispatched on as plain JavaScript — as e3 and the UI libraries run them.
+  // They read types, from the project the blocks above parse with.
+  {
+    files: ['src/**/*.ts'],
+    plugins: { east },
+    rules: {
+      'east/east-rules': ['error', { only: hostValueRules }]
     }
   }
 ];

@@ -8,6 +8,7 @@ record without overwriting each other. Part of the `e3` skill.
 - Sources — `source.loadDiff`, `source.load`, `source.mutations`
 - Reading a composite record (full record, indexes, UI)
 - Fed sources (dataflow) vs manual sources (`e3 load` and HTTP FIFO queue)
+- Rolling back — `$rollback`
 - Integrity verification — `e3 verify`
 - Migrations and schema evolution
 
@@ -28,7 +29,7 @@ source — and every user mutation — untouched.
 
 `options` on `source.loadDiff` and `source.load` takes `{ runner?, partition? }`:
 - `runner`: defaults to `east-c` with no platforms (falling back to `east-node` where `east-c` is unavailable), matching ordinary record indexes and mutations. Load bodies are **pure, synchronous East** — no async bodies and no platform calls — because loads are content-cached and may re-run on compare-and-swap retries.
-- `partition: { by?: string[] }`: splits a large collection delivery into bounded-memory byte-range pieces (for `source.load`, requires a keyed `Set` or `Dict` delivery co-partitioned with the source's existing rows).
+- `partition: { by?: string[] }`: splits a large collection delivery into bounded-memory byte-range pieces (for `source.load`, requires a keyed `Set` or `Dict` delivery co-partitioned with the source's existing rows). A partitioned `source.load` body sees one piece's rows of `current`, so it writes, deletes and looks up only keys in that piece's range; a key outside it fails the load, naming the key.
 
 ```typescript
 import { ArrayType, DateTimeType, IntegerType, OptionType, StringType, StructType, some, variant } from '@elaraai/east';
@@ -83,6 +84,7 @@ const orders = e3.recordComposite('orders', OrderRow, {
 - Every external source key is **read-only to mutations**: a `patch`, `edit`, or `reduce` mutation that attempts to insert, update, or delete an external source key is refused as `invalid` (and fails closed in `recordLayDraft` as well).
 - `m.edit(...)` requires at least one `source.mutations(...)` source (refused at definition time otherwise); `m.patch()` and `m.reduce(...)` targeting an external source key are refused at commit time.
 - Source names must match `^[A-Za-z_][A-Za-z0-9_]*$` (at most 16 sources per composite record).
+- Turning a `source.mutations` source that holds rows into a load is refused at deploy, since a delivery would write over them. A load turned into a `source.mutations` source keeps its rows.
 - `initial` maps each `source.mutations` name to its initial rows (a `Map`, `SortedMap`, or zero-argument thunk `() => ...`); external sources start empty and are populated by their first load.
 
 ## Reading a composite record
@@ -100,6 +102,8 @@ A composite record reads like any `Dict<Variant<...>, Row>` record:
 When `delivery` is an `e3.input(...)` or a `task.output`, the source is a **fed source**:
 - `e3 dataflow run` schedules a synthetic load node `<record>.<source>` automatically whenever its feed changes.
 - Downstream tasks reading the record (or that source) wait until the load node settles through the dataflow alignment barrier.
+- **Each delivery is given to a source once.** A `source.load` that adds to `current` never adds the same delivery twice, whatever run asks: a repeat answers `noop`. Pass `--force` to give a `source.loadDiff` its last delivery again; a `source.load` is never given one again.
+- **Changed load code:** a fed `source.loadDiff` is given its last delivery again on the next run. A `source.load` takes its new code with its next delivery. `e3 workspace deploy` says which.
 - A delivery that produces an empty diff commits no new record version (`noop`) while recording the feed version vector so subsequent runs do not re-run.
 - Manual `e3 load` / HTTP loads against a fed source are refused — update its feed input and run the dataflow instead.
 
@@ -126,6 +130,10 @@ e3 load ./repo orders.wms -w main --hash <sha256> --no-wait
 e3 task logs ./repo main.orders.wms
 e3 dataset get ./repo main.orders -o ./orders.beast2
 ```
+
+## Rolling back
+
+A rollback (`recordSystemCommit` with `$rollback`, [from code](from-code.md)) takes back the whole record: people's edits and every source's rows. It stays back: a dataflow run does not load the same deliveries again, and each source moves on with its next delivery. To undo a rollback, roll back to the commit before it.
 
 ## Integrity verification — `e3 verify`
 

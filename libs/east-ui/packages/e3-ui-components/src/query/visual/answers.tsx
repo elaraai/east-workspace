@@ -12,6 +12,8 @@
  * reading its content, asks again only the programs that read it, and a new
  * minute only those that read `.now` — the only tiles that draw again as it
  * moves on; a tile asked again keeps what it drew until its new answers land;
+ * a run that read a hash the poll has yet to read — its source written since
+ * — tells the page of it, so the tile that asked draws its answer at once;
  * a tile that goes, or asks another program, stops waiting, and a program no
  * tile waits for is given up. A source the page cannot query fails only the
  * visuals that read it, and a tile whose call failed offers to ask again.
@@ -46,7 +48,8 @@ const sameMinute = equalFor(DateTimeType);
 /**
  * A page's answers: the sources it lists, and by key; the root its programs
  * read, where it has sources to query; its kept answers; the hash of each
- * source as the poll last read it; whether the root's `.now` is the clock; why
+ * source as the poll last read it, or a run of the page's since; how a tile
+ * says a run read another; whether the root's `.now` is the clock; why
  * each source it cannot query cannot, by key; and the minute it is when an ask
  * is made. The minute a tile draws by is apart from these, in
  * {@link PageMinuteContext}: as it moves on, these stay as they were.
@@ -57,6 +60,7 @@ interface PageAnswers {
     readonly root: QueryRoot | undefined;
     readonly answers: VisualAnswers;
     readonly hashes: ReadonlyMap<string, string>;
+    readonly heard: (source: string, hash: string) => void;
     readonly clock: boolean;
     readonly refused: ReadonlyMap<string, string>;
     readonly minute: () => Date;
@@ -84,28 +88,54 @@ function hashesOf(page: PageAnswers, minute: Date | undefined): ReadonlyMap<stri
     return minute !== undefined && page.clock ? withMinute(page.hashes, minute) : page.hashes;
 }
 
+/** A page's sources' hashes, and how it is told one a run of its own read. */
+interface SourceHashes {
+    /** Each source's hash, by its name in the root. */
+    readonly hashes: ReadonlyMap<string, string>;
+    /**
+     * Takes the hash a run read of a source as the one the page holds: the
+     * run read it after the poll last did. The cache's watch is told the page
+     * holds it (`hashHeld`), so its next poll — in full, and soon — says so
+     * where the source has since moved on, or been put back.
+     */
+    readonly heard: (source: string, hash: string) => void;
+}
+
 /**
  * Each source's hash, by its name in the root, as the dataset cache's
- * workspace poll reads it — its content never fetched; none where no cache
+ * workspace poll reads it — its content never fetched — or as a run of the
+ * page's read it since ({@link SourceHashes.heard}); none where no cache
  * is mounted, so an answer is kept until the page goes.
  */
-function useSourceHashes(root: QueryRoot | undefined): ReadonlyMap<string, string> {
+function useSourceHashes(root: QueryRoot | undefined): SourceHashes {
     const cache = useReactiveDatasetCacheOptional();
     const [hashes, setHashes] = useState<ReadonlyMap<string, string>>(new Map());
+    // How each watched source, by its name, is told a hash a run read: the watch it rides says which it holds.
+    const tellers = useRef(new Map<string, (hash: string) => void>());
     useEffect(() => {
         const workspace = cache?.getConfig().workspace;
         if (cache === null || workspace === undefined || root === undefined) return undefined;
-        const stops = root.entries.map((entry) => cache.watchHash(workspace, entry.path, (hash) => setHashes((was) => {
-            const next = new Map(was);
-            if (hash === null) next.delete(entry.name);
-            else next.set(entry.name, hash);
-            return next;
-        })));
+        const told = tellers.current;
+        const stops = root.entries.map((entry) => {
+            const onHash = (hash: string | null) => setHashes((was) => {
+                const next = new Map(was);
+                if (hash === null) next.delete(entry.name);
+                else next.set(entry.name, hash);
+                return next;
+            });
+            told.set(entry.name, (hash) => {
+                setHashes((was) => (was.get(entry.name) === hash ? was : new Map(was).set(entry.name, hash)));
+                cache.hashHeld(workspace, entry.path, onHash, hash);
+            });
+            return cache.watchHash(workspace, entry.path, onHash);
+        });
         return () => {
             for (const stop of stops) stop();
+            told.clear();
         };
     }, [cache, root]);
-    return hashes;
+    const heard = useCallback((source: string, hash: string) => tellers.current.get(source)?.(hash), []);
+    return useMemo(() => ({ hashes, heard }), [hashes, heard]);
 }
 
 /** Props of {@link VisualAnswersProvider}. */
@@ -176,7 +206,7 @@ function PageAnswersRoot({ sources, now, children }: VisualAnswersProviderProps)
     const latest = useRef(minute);
     useLayoutEffect(() => { latest.current = minute; }, [minute]);
     const minuteNow = useCallback(() => latest.current, []);
-    const hashes = useSourceHashes(root);
+    const { hashes, heard } = useSourceHashes(root);
     const value = useMemo((): PageAnswers => {
         // A key two sources share keeps the first, as the sources' names do.
         const byKey = new Map<string, Source>();
@@ -187,8 +217,8 @@ function PageAnswersRoot({ sources, now, children }: VisualAnswersProviderProps)
             const why = refusedByName.get(source.binding.name);
             if (why !== undefined) refused.set(source.key, why);
         }
-        return { list: [...sources], sources: byKey, root, answers, hashes, clock, refused, minute: minuteNow };
-    }, [sources, refusedByName, root, answers, hashes, clock, minuteNow]);
+        return { list: [...sources], sources: byKey, root, answers, hashes, heard, clock, refused, minute: minuteNow };
+    }, [sources, refusedByName, root, answers, hashes, heard, clock, minuteNow]);
     return createElement(PageAnswersContext.Provider, { value }, createElement(PageMinuteContext.Provider, { value: minute }, children));
 }
 
@@ -294,8 +324,12 @@ export type VisualAnswersState =
  *   call that fails says so. Programs of their own — a filter changed — wait.
  * - An answer kept under a hash the page has moved past since the tile asked
  *   — a dataset written between the call's read and the poll's — is asked for
- *   once more; an answer of a newer hash than the page's waits for the poll to
- *   read it.
+ *   once more. An answer that then lands under another hash than the page's
+ *   is of a run started since the page held its own: the source was written
+ *   after the poll last read it. The tile tells the page the hash that run
+ *   read, and draws its answer at once — where it would else wait for the
+ *   poll, while a tile whose call read before the write drew. It says a hash
+ *   once for its programs: the poll, asked at once, has the last word.
  */
 export function useVisualAnswers(asks: readonly VisualAsk[], source: string): VisualAnswersState {
     const page = useContext(PageAnswersContext);
@@ -316,6 +350,25 @@ export function useVisualAnswers(asks: readonly VisualAsk[], source: string): Vi
     const held = page === null || hashes === undefined || refused !== undefined ? [] : requests.map((request) => page.answers.get(request, hashes));
     const missing = page === null || refused !== undefined || held.some((answer) => answer === undefined);
     const waits = landed.for === askedFor && landed.times >= 2;
+    // Landed twice, and not under the page's hashes: what the second run read is the newer. The page is told, once.
+    const said = useRef<{ readonly key: string; readonly hashes: Set<string> }>({ key: "", hashes: new Set() });
+    useEffect(() => {
+        if (page === null || hashes === undefined || refused !== undefined || !missing || !waits) return;
+        if (said.current.key !== key) said.current = { key, hashes: new Set() };
+        for (const request of requests) {
+            const read = page.answers.keptBy(request);
+            if (read === undefined) continue;
+            for (const name of request.reads) {
+                const hash = read.get(name);
+                // The minute is the page's own to say; and a hash the tile has said for these programs it leaves to the poll.
+                if (name === NOW_FIELD || hash === undefined || hash === hashes.get(name)) continue;
+                const mark = `${name}\u0000${hash}`;
+                if (said.current.hashes.has(mark)) continue;
+                said.current.hashes.add(mark);
+                page.heard(name, hash);
+            }
+        }
+    }, [page, hashes, refused, requests, key, missing, waits]);
     useEffect(() => {
         if (page === null || hashes === undefined || refused !== undefined || !missing || waits) return undefined;
         const controller = new AbortController();

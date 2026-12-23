@@ -81,6 +81,8 @@ import {
     type EditIssue, type FieldBreach, type HistoryAction, type Origin,
 } from "@elaraai/east-ui-components";
 import { LoadingReveal, loadingLineText, type LoadingLineValue } from "@elaraai/east-ui-components/internal";
+import { lockLeftText, lockText, rowOrigin, sourceLock, useRecordLocks, type LockedRecord } from "../shared/lock.js";
+import { refuseRow } from "../shared/refuse-row.js";
 import { isBounded } from "../shared/bounds.js";
 import { pagedLoadingLine } from "../shared/loading.js";
 import { DraftedStanding } from "../shared/schedule/drafted-rows.js";
@@ -93,9 +95,11 @@ import { sourceUnheld } from "../shared/schedule/unheld.js";
 import { sourcePart, type KeyVisibilityWords } from "../shared/schedule/visibility.js";
 import { useAppToolbar } from "../shared/toolbar-items.js";
 import { NARROW_WIDTH } from "../shared/schedule/window.js";
-import { kindPlural } from "../shared/schedule/words.js";
+import { keyRefusedText, kindPlural } from "../shared/schedule/words.js";
 import type { ZoomRange } from "../shared/schedule/zoom.js";
-import { FlowchartCanvasView, type FlowchartCanvasEdit, type FlowchartCanvasFailure, type FlowchartCanvasHandle, type FlowchartReveal } from "./canvas.js";
+import {
+    FlowchartCanvasView, type FlowchartCanvasEdit, type FlowchartCanvasFailure, type FlowchartCanvasHandle, type FlowchartLockedRow, type FlowchartReveal,
+} from "./canvas.js";
 import { FlowchartDetailsReader, NO_DETAILS, askDetailsAgain, detailsKindsOf, flowchartDetailsModel, useDrawnKeys, type FlowchartDetailsData } from "./details.js";
 import { draftedRows, landedDrafts, landedRead, type FlowchartDimmed } from "./drafted.js";
 import type { FlowchartDropContext } from "./drop.js";
@@ -112,10 +116,10 @@ import {
 } from "./issues.js";
 import { useFlowchartLibrary } from "./library.js";
 import { DEFAULT_FLOWCHART_NOUNS, flowchartMessagesOf, type FlowchartNouns, type FlowchartRefusalWord, type FlowchartWords } from "./messages.js";
-import { buildModel, flowchartKindKeys, type FlowchartValue } from "./model.js";
+import { buildModel, endsLabel, flowchartKindKeys, rowLabel, type FlowchartValue } from "./model.js";
 import { useViewerOrientation } from "./orientation.js";
 import { FLOWCHART_SORTS, FlowchartDataReader, INITIAL_FLOWCHART_DATA, SOURCE_SORTS, type FlowchartData, type FlowchartSort } from "./read.js";
-import { selectionHeld, type FlowchartSelection } from "./selection.js";
+import { selectionEqual, selectionHeld, selectedStates, type FlowchartSelection } from "./selection.js";
 import { followedSources, sourceNouns } from "./sources.js";
 import { useFlowchartToolbarItems } from "./toolbar.js";
 import { useFlowchartDrop } from "./use-drop.js";
@@ -260,8 +264,8 @@ interface FlowchartFrameProps extends FlowchartFollowsProps {
 /**
  * A refusal in the footer's words (#1549): the row holding the key a row
  * builds, or the row whose key would move (#1580), named as the canvas names it
- * — a transition by its ends' states, a state by its label, else its key, a
- * lane by its label.
+ * — a transition by its ends' states, a state, a lane and a decision by its
+ * label, else its key as its row draws it.
  *
  * @param refusal - Why the gesture records nothing
  * @param holding - What the Flowchart holds: the row named, among those drawn, hidden and waiting
@@ -272,14 +276,15 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
     const { model, rows } = holding;
     const key = refusal.key;
     const waiting = holding.waiting.find((row) => row.sort === refusal.sort && stringEqual(row.key, key));
-    const stateName = (state: string): string => model.nodesByKey.get(state)?.label ?? state;
-    const labelled = (label: string | undefined): string => (label === undefined || label.length === 0 ? key : label);
+    const stateName = (state: string): string => rowLabel(model, "states", state);
+    const drawnKey = model.keys[refusal.sort].drawnOfText(key);
+    const labelled = (label: string | undefined): string => (label === undefined || label.length === 0 ? drawnKey : label);
     const nameOf = (): string => {
         switch (refusal.sort) {
             case "states": return labelled(rows.states.find((row) => stringEqual(row.key, key))?.roles.label ?? (waiting?.sort === "states" ? waiting.roles.label : undefined));
             case "lanes": return labelled(model.lanes.find((lane) => lane.band === "lane" && stringEqual(lane.key, key))?.label ?? (waiting?.sort === "lanes" ? waiting.roles.label : undefined));
-            case "decisions": return model.triggers.get(key)?.label ?? key;
-            case "transitions": return key;
+            case "decisions": return rowLabel(model, "decisions", key);
+            case "transitions": return drawnKey;
         }
     };
     if (refusal.refusal === "unheld") return { refusal: "unheld", name: nameOf(), by: refusal.by, why: refusal.why };
@@ -287,7 +292,7 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
         if (refusal.sort === "transitions") {
             const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
                 ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
-            const name = roles === undefined ? key : `${stateName(roles.from)} → ${stateName(roles.to)}`;
+            const name = roles === undefined ? drawnKey : `${stateName(roles.from)} → ${stateName(roles.to)}`;
             return { refusal: "locked", sort: "transitions", name, reason: refusal.reason };
         }
         return { refusal: "locked", sort: refusal.sort, name: nameOf(), reason: refusal.reason };
@@ -295,7 +300,7 @@ function refusalWord(refusal: FlowchartRefusal, holding: FlowchartHolding): Flow
     if (refusal.sort !== "transitions") return { refusal: "taken", sort: refusal.sort, name: nameOf() };
     const roles = [...rows.transitions, ...holding.hidden].find((row) => stringEqual(row.key, key))?.roles
         ?? (waiting?.sort === "transitions" ? waiting.roles : undefined);
-    return roles === undefined ? { refusal: "taken", sort: "transitions", name: key }
+    return roles === undefined ? { refusal: "taken", sort: "transitions", name: drawnKey }
         : { refusal: "taken", sort: "transitions", from: stateName(roles.from), to: stateName(roles.to) };
 }
 
@@ -319,6 +324,35 @@ function followMoves(selection: FlowchartSelection | null, moved: GestureEdits["
         case "link": { const key = to("transitions", selection.key); return key === undefined ? undefined : { kind: "link", key }; }
         case "lane": { const key = to("lanes", selection.key); return key === undefined ? undefined : { kind: "lane", key }; }
         case "trigger": return undefined;
+    }
+}
+
+/**
+ * Says at a row the canvas draws that its lock refused a gesture made on it,
+ * and why (east-workspace#2079): one that is selected, as what a Delete is
+ * made on is. A gesture refused for the lock of a row that only follows it, a
+ * state's transition say, has the footer's words alone.
+ *
+ * @param canvas - The canvas's element
+ * @param refusal - Why the gesture records nothing
+ * @param picked - What is selected
+ * @param model - What the canvas draws
+ * @param words - The Flowchart's words
+ */
+function refuseAtRow(canvas: Element | null, refusal: FlowchartRefusal, picked: FlowchartSelection | null, model: FlowchartHolding["model"], words: FlowchartWords): void {
+    if (refusal.refusal !== "locked" || picked === null) return;
+    const { sort, key } = refusal;
+    if (sort === "states" ? !selectedStates(picked).some((state) => stringEqual(state, key)) : !selectionEqual(picked, selectionOf(sort, key))) return;
+    const why = lockText(refusal.reason, words.m);
+    switch (sort) {
+        case "states": return refuseRow(canvas, ["data-flowchart-node"], key, why);
+        case "lanes": return refuseRow(canvas, ["data-flowchart-lane-head"], key, why);
+        case "decisions": return refuseRow(canvas, ["data-flowchart-trigger"], key, why);
+        case "transitions": {
+            // One in place draws as its state's ↻ badge, any other as its line.
+            const at = model.nodes.find((node) => node.inPlaceKeys.some((link) => stringEqual(link, key)));
+            return at === undefined ? refuseRow(canvas, ["data-flowchart-link"], key, why) : refuseRow(canvas, ["data-flowchart-inplace"], at.key, why);
+        }
     }
 }
 
@@ -409,9 +443,19 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     // A gesture refused, a pick that could not clear the rail's choices: the footer's line says why.
     const [notice, setNotice] = useState<string | undefined>(undefined);
 
+    // The record each kind's rows are of, as its binding names it — read only too, where the editing holds none of them
+    // (east-workspace#2079): what tells the source a load wrote a row from. A kind bound with `Data.bind` names none.
+    const lockedRecords = useMemo(() => new Map(FLOWCHART_SORTS.flatMap((sort): [FlowchartSort, LockedRecord][] => {
+        const kind = kindOf(value, sort);
+        if (kind === undefined || kind.editing.type === "none") return [];
+        const { sourceId, keyType } = kind.editing.value;
+        return [[sort, { sourceId, keyType, externalSources: kind.externalSources }]];
+    })), [value]);
+    const locksVersion = useRecordLocks([...lockedRecords.values()].map((record) => record.sourceId));
     const isLocked = useCallback((sort: FlowchartSort, key: string): string | undefined => {
         if (!rowKeys[sort].isKey(key)) return undefined;
-        const ext = editing.schedule.externalLock(sort, key);
+        const record = lockedRecords.get(sort);
+        const ext = record === undefined ? undefined : sourceLock(record, key);
         if (ext !== undefined) return ext;
         const rows = sort === "lanes" ? drafted.rows.lanes ?? [] : drafted.rows[sort];
         const found = rows.find((row) => stringEqual(row.key, key));
@@ -421,7 +465,9 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
             if (hidden !== undefined) return hidden.roles.locked.type === "some" ? hidden.roles.locked.value : undefined;
         }
         return editing.schedule.locked(sort, key);
-    }, [rowKeys, editing, drafted.rows, drafted.hidden]);
+        // `locksVersion` moves as a redeploy moves the sources loads write.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [rowKeys, editing, lockedRecords, locksVersion, drafted.rows, drafted.hidden]);
 
     // ── The gestures: each one step of the history ─────────────────────
     const holding = useMemo((): FlowchartHolding => ({
@@ -456,9 +502,11 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     const latest = useRef<Latest>({ holding, selection, context });
     useLayoutEffect(() => { latest.current = { holding, selection, context }; });
     const record = editing.record;
+    // The canvas's element, which fills main: what main's width is measured by, and what draws the rows a refusal is said at.
+    const mainRef = useRef<HTMLDivElement | null>(null);
     // Every gesture's one way into the history, a drop's too: every row whose kind builds its key from it following its
-    // fields (#1549); a refusal said in the footer, its words handed back; and what is selected following a row the
-    // gesture moves.
+    // fields (#1549); a refusal said in the footer, its words handed back, and one for a selected row's lock at the row
+    // too; and what is selected following a row the gesture moves.
     const recordGesture = useCallback((made: GestureEdits, origin: Origin, label: string):
         { readonly done: GestureEdits } | { readonly said: string } | undefined => {
         const { holding: now, selection: picked } = latest.current;
@@ -466,14 +514,26 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         if (followed.refused !== undefined) {
             const said = m.gestureRefused(refusalWord(followed.refused, now));
             setNotice(said);
+            refuseAtRow(mainRef.current, followed.refused, picked, now.model, words);
             return { said };
         }
-        if (followed.edits.length > 0 && !record(followed.edits, origin, label)) return undefined;
-        setNotice(undefined);
+        const recorded = followed.edits.length === 0 || record(followed.edits, origin, label);
+        if (recorded === false) return undefined;
+        if (recorded !== true) {
+            // A row the gesture changes is locked — one that names the row it moves, say — or its key refused it.
+            const sort = sortOf(recorded.kind);
+            const said = "locked" in recorded.why && sort !== undefined && !stringEqual(recorded.id, "")
+                ? m.gestureRefused(refusalWord({ refusal: "locked", sort, key: recorded.id, reason: recorded.why.locked }, now))
+                : keyRefusedText(recorded.name, recorded.why);
+            setNotice(said);
+            return { said };
+        }
+        // Of several it was made on, what it left for their locks, and why.
+        setNotice(made.left === undefined ? undefined : lockLeftText(made.left, m, words.number));
         const follows = followMoves(picked, followed.moved);
         if (follows !== undefined) setSelected(follows);
         return { done: followed };
-    }, [record, m]);
+    }, [record, m, words]);
     const commit = useCallback((made: GestureEdits, origin: Origin, label: string): GestureEdits | undefined => {
         const got = recordGesture(made, origin, label);
         return got === undefined || "said" in got ? undefined : got.done;
@@ -536,7 +596,6 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     }, [edits, editable, editing, act, m, number, revealSelection, keysOff, rowKeys]);
 
     // ── The narrow layout: below 480px of main, measured by the canvas's element, which fills it ──
-    const mainRef = useRef<HTMLDivElement | null>(null);
     const onCanvasElement = useCallback((element: HTMLDivElement | null) => { mainRef.current = element; }, []);
     const narrow = useContainerBelow(mainRef, NARROW_WIDTH);
     // Before the first read settles — the frame's cold load — the canvas draws nothing, never the empty records' band
@@ -594,16 +653,19 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
     const find = useMemo(() => (finder === undefined ? undefined : pick.search(finder)), [finder, pick]);
 
     // ── The history item, and a conflict's Go to ───────────────────────
-    // A row named as the canvas names it: a state by its key, a transition by its ends, a lane and a decision by their labels.
+    // A row named as the canvas names it: a state by its key, a transition by its ends, a lane and a decision by their
+    // labels — a key as its row draws it.
     const rowName = useCallback((kind: string, key: string): string => {
-        switch (sortOf(kind)) {
+        const sort = sortOf(kind);
+        switch (sort) {
             case "transitions": {
                 const roles = drafted.rows.transitions.find((row) => stringEqual(row.key, key))?.roles;
-                return roles === undefined ? key : `${roles.from} → ${roles.to}`;
+                return roles === undefined ? model.keys.transitions.drawnOfText(key) : endsLabel(model.keys, roles);
             }
-            case "lanes": return model.lanes.find((lane) => stringEqual(lane.key, key))?.label ?? key;
-            case "decisions": return model.triggers.get(key)?.label ?? key;
-            default: return key;
+            case "lanes":
+            case "decisions": return rowLabel(model, sort, key);
+            case "states": return model.keys.states.drawnOfText(key);
+            case undefined: return key;
         }
     }, [drafted.rows.transitions, model]);
     const partOf = useCallback((issue: EditIssue) => {
@@ -625,7 +687,7 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return part === undefined ? issue.entry : rowName(part.kind, issue.entry);
     }, [partOf, rowName]);
     // A conflict's value as the canvas names that row — a state's lane by the lane's label, a transition's ends by their
-    // states' and its decision by the decision's — never a key (#1503).
+    // states' and its decision by the decision's (#1503).
     const transitionKind = getSomeorUndefined(value.transitions);
     const keyFields = useMemo((): FlowchartKeyFields => ({
         lane: getSomeorUndefined(value.states.laneField),
@@ -756,25 +818,28 @@ function FlowchartFrame({ value, data, attempt, readAgain, storageKey, words, no
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the sessions are mutable: the history's version says they moved
     }, [sessions, historyVersion]);
+    // The locked states and lanes, each with why in the Flowchart's words, and where one a load wrote came from: what the
+    // canvas draws locked. A drag is refused for the lock while the kind takes an edit: else nothing there drags.
+    const { available } = editing;
     const locked = useMemo(() => {
-        const states = new Set<string>();
-        for (const row of drafted.rows.states) if (isLocked("states", row.key) !== undefined) states.add(row.key);
-        const lanes = new Set<string>();
-        for (const row of drafted.rows.lanes ?? []) if (isLocked("lanes", row.key) !== undefined) lanes.add(row.key);
-        const transitions = new Set<string>();
-        for (const row of drafted.rows.transitions) if (isLocked("transitions", row.key) !== undefined) transitions.add(row.key);
-        const decisions = new Set<string>();
-        for (const row of drafted.rows.decisions) if (isLocked("decisions", row.key) !== undefined) decisions.add(row.key);
-        return states.size === 0 && lanes.size === 0 && transitions.size === 0 && decisions.size === 0
-            ? undefined : { states, lanes, transitions, decisions };
+        const of = (sort: "states" | "lanes", rows: readonly { readonly key: string }[]) => new Map(rows.flatMap((row): [string, FlowchartLockedRow][] => {
+            const reason = isLocked(sort, row.key);
+            if (reason === undefined) return [];
+            const why = lockText(reason, m);
+            const record = lockedRecords.get(sort);
+            return [[row.key, { why, origin: record === undefined ? undefined : rowOrigin(record, row.key), refuses: available(sort) ? why : undefined }]];
+        }));
+        const states = of("states", drafted.rows.states);
+        const lanes = of("lanes", drafted.rows.lanes ?? []);
+        return states.size === 0 && lanes.size === 0 ? undefined : { states, lanes };
         // `historyVersion` moves when drafts, landed rows, or live record external-source drift change.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [drafted.rows, isLocked, historyVersion]);
+    }, [drafted.rows, isLocked, lockedRecords, available, historyVersion, m]);
     const saves = useLastSaves(value, words);
     const start = useFlowchartLibrary({ value, keys, words, enter: drop.enter, followed, narrow, off: keysOff });
     const end = flowchartInspectorPane({
         value, model, rows: drafted.rows, held: data.held, selection, editing, act, edit, refuse: setNotice, reveal: revealSelection,
-        issues, picks, goToWaiting, ask: askField, saves, details: detailsModel, storageKey: keys.frame, words,
+        issues, picks, goToWaiting, ask: askField, saves, details: detailsModel, storageKey: keys.frame, words, locked: isLocked,
     });
 
     // ── The banners: each session's, and each source the rail could not read ──

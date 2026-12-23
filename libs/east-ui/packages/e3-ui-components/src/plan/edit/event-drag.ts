@@ -52,6 +52,7 @@
 import { useMemo, useRef } from "react";
 import { OptionType, StringType, equalFor, none, some, variant, type ValueTypeOf, type option } from "@elaraai/east";
 import { ScheduleResourceRefType, type PlanPayloadType, type planKeys } from "@elaraai/e3-ui/internal";
+import { readLockReason } from "../../shared/lock.js";
 import { parseEventRef, printEventRef } from "../../shared/schedule/event-ref.js";
 import { getSomeorUndefined, type DragEventValue, type Origin } from "@elaraai/east-ui-components";
 import { durationMinutes, durationUnits } from "../../shared/schedule/due.js";
@@ -315,6 +316,8 @@ export interface PlanEventDragArgs {
     linkValues: (slot: string) => Uint8Array | undefined;
     /** A resource's landing row on the canvas, where it holds it: the row a candidate names for an event that keeps its resource. */
     resource: (ref: { readonly kind: string; readonly key: string }) => PlanRowValue | undefined;
+    /** A resource's key as its row draws it (`PlanCanvasInspect.resourceKey`): what a drag names one by whose row is not at hand. */
+    resourceKey: (ref: { readonly kind: string; readonly key: string }) => string;
     /** The shared scale: a time scale beside event kinds. */
     scale: PlanScale | undefined;
     /** The canvas's words. */
@@ -528,7 +531,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
         const whereName = (target: PlanEventTarget): string => {
             const a = latest.current;
             if (target.kind === "unassigned") return a.words.m.inspectorUnassigned();
-            return a.rowOf(rowKeyOf(landingRowId(target.slot, target.path)))?.gutter.label ?? target.key;
+            return a.rowOf(rowKeyOf(landingRowId(target.slot, target.path)))?.gutter.label ?? a.resourceKey({ kind: target.slot, key: target.key });
         };
         /** Whether a kind is placed on what a row stands for. */
         const onResource = (kind: PlanEventKindValue, target: PlanEventTarget): boolean => (target.kind === "resource"
@@ -565,19 +568,17 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
         };
 
         /**
-         * Why an event its kind's `locked` holds where it is takes no gesture (#1541, U9): what the ghost says of a
-         * drop that would move it, change it or take it off the canvas.
+         * Why a locked event takes no gesture (#1541, U9): what the ghost says of a drop that would move it, change it or
+         * take it off the canvas — its lock's reason, or, of a rule that gives none, that it is locked, by its title.
          *
          * @returns Its refusal's words; `undefined` for an event that is not locked
          */
-        const lockOf = (read: PlanEventReadValue): string | undefined => {
-            if (read.item.locked.type === "some") {
-                const reason = read.item.locked.value;
-                return stringEqual(reason, "") || stringEqual(reason, "Locked")
-                    ? latest.current.words.m.dropLocked({ event: read.item.title })
-                    : reason;
-            }
-            return latest.current.editing.externalLock(read.item.kind, read.item.key);
+        const lockOf = ({ item }: PlanEventReadValue): string | undefined => {
+            const a = latest.current;
+            const source = a.editing.externalLock(item.kind, item.key);
+            if (source !== undefined || item.locked.type !== "some") return source;
+            const why = readLockReason(item.locked.value);
+            return why.by === "rule" ? a.words.m.dropLocked({ event: item.title }) : a.words.m.lockReason(why);
         };
 
         /**
@@ -941,7 +942,7 @@ export function usePlanEventDrag(args: PlanEventDragArgs): PlanEventDrop | undef
             const key = event.type === "remove" ? getSomeorUndefined(event.value.from.event) ?? "" : "";
             return ask(`return|${library}|${key}`, () => planReturn(event, library));
         };
-        /** An event's title, as the ghost names it ({@link linkEndTitle}): its key's text for one the page does not hold. */
+        /** An event's title, as the ghost names it ({@link linkEndTitle}): its key in words for one the page does not hold. */
         const titleOf = (ref: { readonly kind: string; readonly key: string }): string => linkEndTitle(latest.current.editing, ref);
         /** An event's extent on the axis: what the row's landing band spans where a link would end at it. */
         const extentOf = (ref: { readonly kind: string; readonly key: string }): PlanSpan | undefined => {

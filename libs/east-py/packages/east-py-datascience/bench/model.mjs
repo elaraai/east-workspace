@@ -24,10 +24,10 @@
 //
 // Needs a built package, the east-c build tree or `east-c` on PATH, and `uv`.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { East, FloatType, IntegerType, encodeBeast2For, encodeEastIR, none, some, variant } from '@elaraai/east';
+import { East, FloatType, encodeBeast2For, encodeEastIR, none, some, variant } from '@elaraai/east';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ds = await import(join(here, '..', 'dist', 'src', 'index.js'));

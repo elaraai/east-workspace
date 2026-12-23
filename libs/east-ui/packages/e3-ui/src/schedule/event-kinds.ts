@@ -34,7 +34,7 @@
 
 import {
     Expr,
-    type BooleanType, type DateTimeType, type EastType, type ExprType, type FloatType, type FunctionType, type NullType, type OptionType, type StringType, type StructType,
+    type BooleanType, type DateTimeType, type EastType, type ExprType, type FloatType, type FunctionType, type ImmutableType, type NullType, type OptionType, type StringType, type StructType,
     type SubtypeExprOrValue, type VariantType,
 } from "@elaraai/east";
 import type { UIComponentType } from "@elaraai/east-ui";
@@ -82,8 +82,10 @@ export type ScheduleCasesOf<R extends StructType, F extends string> =
 export type ScheduleCaseAccessor<K extends EastType, R extends EastType, V extends EastType, O extends EastType> =
     (row: ExprType<R>, key: ExprType<K>, value: ExprType<V>) => SubtypeExprOrValue<O>;
 
-/** What a resource field's `of` takes for a kind of one case: a slot for some of a variant field's cases, or one slot. */
-type CaseResourceOf<T> = T extends StringType ? string : T extends VariantType<infer C> ? { readonly [K in keyof C]?: string } : never;
+/** What a resource field's `of` takes for a kind of one case: one slot, or for a variant a slot for some of its cases. */
+type CaseResourceOf<T> = T extends VariantType<infer C>
+    ? (IsOption<C> extends true ? never : (T extends ImmutableType ? string | { readonly [K in keyof C]?: string } : never))
+    : T extends ImmutableType ? string : never;
 
 /**
  * The resource a kind of one case's events are on (#1769): `Schedule.events`' `resource`, its `of` naming a slot for

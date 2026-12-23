@@ -15,6 +15,7 @@ import {
   formatModelViolation,
   lockHierarchyModel,
   modelCheck,
+  patchLaunchGcModel,
   reactiveDataflowModel,
   recordCommitGcModel,
   recordLoadQueueModel,
@@ -393,6 +394,51 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
+    for (const composite of [false, true]) {
+      const record = composite ? 'a composite record' : 'a plain record';
+
+      it(`proves a Save of ${record} applied by its program's launch, killed at any step, beside another and two-sweep GC`, () => {
+        const res = assertModelHolds(patchLaunchGcModel({ composite }));
+        assert.ok(res.exploredStates > 50_000, `expected every interleaving of the launch's steps, got ${res.exploredStates} states`);
+      });
+
+      it(`catches GC taking a segment the launch of ${record} made again when storing one the store holds does not renew it (negative control)`, () => {
+        const res = modelCheck(patchLaunchGcModel({ composite, storeSkipsHeld: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'no-dangling-ref');
+        }
+      });
+
+      it(`catches a Save of ${record} that swaps the ref whatever it has come to name (negative control)`, () => {
+        const unchecked = patchLaunchGcModel({ composite, swapUnchecked: true });
+        const lost = modelCheck(unchecked);
+        assert.equal(lost.violation?.kind, 'invariant');
+        if (lost.violation?.kind === 'invariant') {
+          assert.equal(lost.violation.property, 'writes-kept');
+        }
+
+        // And, asked of the store alone: the right segment's Save carries the
+        // left one's (10) from a state another write has replaced, and GC
+        // takes it
+        const carried = modelCheck({ ...unchecked, invariants: unchecked.invariants.filter(({ name }) => name === 'no-dangling-ref') });
+        assert.equal(carried.violation?.kind, 'invariant');
+        if (carried.violation?.kind === 'invariant') {
+          const { trace, detail } = carried.violation;
+          assert.equal(trace.map(({ action }) => action).filter((action) => action.endsWith(':swap')).at(-1), 'right:swap');
+          assert.equal(detail, 'the live state 31 names 10, which the store does not hold');
+        }
+      });
+
+      it(`catches a Save of ${record} whose ref is swapped before its segment is stored (negative control)`, () => {
+        const res = modelCheck(patchLaunchGcModel({ composite, swapBeforeStored: true }));
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') {
+          assert.equal(res.violation.property, 'no-dangling-ref');
+        }
+      });
+    }
+
     it('proves fed-load diamond convergence (including content-identical no-op) and forward-only alignBarrier liveness under continuous edits', () => {
       const bounded = assertModelHolds(fedLoadDataflowModel({ maxUserEdits: 2 }));
       assert.ok(bounded.exploredStates > 50, `expected rich fed-load bounded state space, got ${bounded.exploredStates}`);
@@ -419,56 +465,34 @@ describe('Layer 1: exhaustive BFS safety & Tarjan SCC weak-fairness model checke
       }
     });
 
-    it('proves manual FIFO record load queue safety (single holder, FIFO order, stale fencing, GC roots) and liveness under worker crashes', () => {
-      const res = assertModelHolds(recordLoadQueueModel({ maxCrashes: 1 }));
-      assert.ok(res.exploredStates > 100, `expected rich FIFO queue state space, got ${res.exploredStates}`);
+    it('proves a manual load lands in the order it was sent, once, and ends as its record says, and that its queue drains, under kills, stalls and lost answers', () => {
+      const res = assertModelHolds(recordLoadQueueModel({ maxCrashes: 2 }));
+      assert.ok(res.exploredStates > 1_000, `expected a rich load queue state space, got ${res.exploredStates}`);
     });
 
-    it('catches out-of-order FIFO commits when head check is skipped (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipFifoHeadCheckBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'strict-fifo-commit-order');
-      }
-    });
+    for (const [bug, options, property] of [
+      ['a worker claims any queued load', { skipFifoHeadCheckBug: true }, 'lands-in-the-order-sent'],
+      ['loads run in the order of their callers\' ids', { orderByIdBug: true }, 'lands-in-the-order-sent'],
+      ['a load whose worker stopped is reported lost and its record never asked', { lostWithoutAskingBug: true }, 'ends-as-the-record-says'],
+      ['a load is reported lost and a commit of its worker\'s may still land', { lostWithoutRefWriteBug: true }, 'ends-as-the-record-says'],
+      ['a worker commits a load it may no longer hold', { skipLeaseCheckBug: true }, 'ends-as-the-record-says'],
+      ['a worker ends a load it no longer holds', { skipOwnerFencingBug: true }, 'only-its-holder-ends-a-load'],
+      ['gc roots no queued load\'s delivery', { skipGcLoadRootsBug: true }, 'gc-preserves-queued-deliveries'],
+    ] as const) {
+      it(`catches a load queue in which ${bug} (negative control)`, () => {
+        const res = modelCheck(recordLoadQueueModel(options));
+        assert.equal(res.ok, false);
+        assert.equal(res.violation?.kind, 'invariant');
+        if (res.violation?.kind === 'invariant') assert.equal(res.violation.property, property, res.violation.detail);
+      });
+    }
 
-    it('catches queue stall when lease expiry is skipped (negative control)', () => {
+    it('catches a queue that stalls when a load whose worker stopped is never handed over (negative control)', () => {
       const res = modelCheck(recordLoadQueueModel({ skipLeaseExpiryBug: true }));
       assert.equal(res.ok, false);
       assert.equal(res.violation?.kind, 'liveness_deadlock');
       if (res.violation?.kind === 'liveness_deadlock') {
         assert.equal(res.violation.property, 'queue-drains-under-crashes');
-      }
-    });
-
-    it('catches GC collecting queued delivery when load roots are omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipGcLoadRootsBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'gc-preserves-queued-deliveries');
-      }
-    });
-
-    it('catches stale worker commit when owner fencing is omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipOwnerFencingBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.equal(res.violation.property, 'stale-owner-fenced');
-      }
-    });
-
-    it('catches stale worker overwriting live record when record-level loadId/beforeCommit fence is omitted (negative control)', () => {
-      const res = modelCheck(recordLoadQueueModel({ skipRecordFenceBug: true }));
-      assert.equal(res.ok, false);
-      assert.equal(res.violation?.kind, 'invariant');
-      if (res.violation?.kind === 'invariant') {
-        assert.ok(
-          res.violation.property === 'stale-owner-fenced' || res.violation.property === 'strict-fifo-commit-order',
-          `expected fencing/order violation, got ${res.violation.property}`,
-        );
       }
     });
   });

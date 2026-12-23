@@ -160,8 +160,8 @@ export const UITaskPreview = memo(function UITaskPreview({
     const { loading: preloading, error: preloadError } = usePreloadReactiveDatasets(preloads);
 
     // Per-render scoped `Data.bind` impl (strict path validation against
-    // the manifest). `OverlayImpl` here is the UI overlay (modal/dialog)
-    // impl — unrelated to data bindings despite the name.
+    // the manifest). `OverlayImpl` here is the UI overlay impl (a drawer
+    // opened from code) — unrelated to data bindings despite the name.
     const scopedPlatforms = useMemo<PlatformFunction[] | undefined>(
         () =>
             manifest
@@ -250,19 +250,22 @@ export const UITaskPreview = memo(function UITaskPreview({
     if (foreign) {
         return <StatusDisplay variant="error" title="Workspace mismatch" message={`config names workspace "${config?.workspace}", and the data bindings read workspace "${bound}", the one the surrounding <ReactiveDatasetProvider> serves: a page previews one workspace.`} />;
     }
-    // Each stage's failure before its loading state: a query that failed has
-    // no data, and would otherwise show as loading forever, and one tried
-    // again shows its failure until it reads, never going back to loading.
-    if (detailsFailure) return <StatusDisplay variant="error" title="Error" message={detailsFailure.message} />;
+    // Each stage's failure before its loading state: a query that failed on
+    // cold load has no data, and would otherwise show as loading forever, and
+    // one tried again shows its failure until it reads, never going back to
+    // loading. Once a stage holds data, a failed background poll or focus
+    // refetch keeps the rendered UI mounted (and its own tiles/saves surface
+    // their own Retry controls) while `useQueryRecovery` keeps retrying.
+    if (detailsFailure && !details) return <StatusDisplay variant="error" title="Error" message={detailsFailure.message} />;
     if (detailsQuery.isLoading) return <StatusDisplay variant="loading" title="Loading task..." />;
     if (!details) return <StatusDisplay variant="info" title="No task" message={`Task "${task}" not found`} />;
     if (!manifest) return <StatusDisplay variant="error" title="Not a UI task" message={`Task "${task}" is a ${details.role.type} task`} />;
     if (preloadError) return <StatusDisplay variant="error" title="Preload failed" message={preloadError.message} />;
     if (preloading) return <StatusDisplay variant="loading" title="Loading datasets..." />;
-    if (statusFailure) return <StatusDisplay variant="error" title="Error" message={statusFailure.message} />;
+    if (statusFailure && !statusQuery.data) return <StatusDisplay variant="error" title="Error" message={statusFailure.message} />;
     if (statusQuery.isLoading || !statusQuery.data) return <StatusDisplay variant="loading" title="Loading..." />;
     if (statusQuery.data.refType !== 'value') return <StatusDisplay variant="info" title="No output yet" message="Task has not produced a value" />;
-    if (valueFailure) return <StatusDisplay variant="error" title="Load failed" message={valueFailure.message} />;
+    if (valueFailure && !valueQuery.data) return <StatusDisplay variant="error" title="Load failed" message={valueFailure.message} />;
     if (valueQuery.isLoading || !valueQuery.data) return <StatusDisplay variant="loading" title="Loading..." />;
 
     return (

@@ -58,6 +58,56 @@ size_t east_diff_array_compares(void);
 // A NULL type compares by east_value_equal.
 bool east_value_equal_for(EastType *type, EastValue *a, EastValue *b);
 
+// The measure a distance between two values is taken by: the cases of
+// TypeScript's `DistanceMeasureType` (libs/east/src/distance.ts).
+typedef enum {
+    EAST_DISTANCE_NORMALIZED = 0, // from 0 to 1, each part of a value on one scale
+    EAST_DISTANCE_MAX,            // the largest difference of any one part: 0 to 2
+    EAST_DISTANCE_L1,             // the sum of the differences, as they are
+    EAST_DISTANCE_L2,             // the root of the sum of their squares
+} EastDistanceMeasure;
+
+// How far apart two values of a type are, as the `Distance` builtin computes
+// it and TypeScript's `distanceFor` does, to the same float: never negative,
+// never NaN, 0 for two values east_value_equal_for finds equal (and for 0.0
+// and -0.0), and the same from a to b as from b to a. An array is aligned by
+// the normalized measure and compared by position by the others; alignments
+// nested in one another compare at most 2^20 pairs of elements or of code
+// points, and one that would take more than its share is compared by position.
+// A pair of arrays, dicts or refs met again counts what it came to the first
+// time, and one met inside itself counts 0. A paged collection is compared as
+// the collection it pages. A NULL type has no distance: two values
+// east_value_equal finds equal are at 0, and any other two are 1 apart
+// (normalized, max) or infinitely (l1, l2).
+double east_value_distance_for(EastType *type, EastValue *a, EastValue *b,
+                               EastDistanceMeasure measure);
+
+// Applies a patch to a value of `type`, as the `ApplyPatch` builtin does for
+// that type: returns the patched value (the caller's reference), or NULL with
+// the conflict as the builtin error, in the words every runtime raises it in,
+// when the patch does not match the value. Unlike the builtin, which is given
+// its type when it is looked up, this takes the type with the call, so a caller
+// outside a compiled program (a patch unit applying one key's operation) applies
+// through the same code.
+EastValue *east_patch_apply(EastType *type, EastValue *base, EastValue *patch);
+
+// The patch type of a type: the type every runtime's patch values of it
+// conform to (TypeScript's `PatchType`, libs/east/src/patch/type_of_patch.ts).
+// A primitive, a Vector, a Matrix, a function and a recursive type are
+// `Variant{unchanged: Null, replace: Struct{before: T, after: T}}`; an Array, a
+// Set, a Dict, a Struct, a Variant and a Ref add a `patch` case. Interned, as
+// every type is; NULL for a NULL type or when out of memory.
+EastType *east_patch_type(EastType *type);
+
+// The operation type of a Dict's patch, what one touched key carries:
+// `Variant{delete: V, insert: V, update: PatchType(V)}`, the value type of
+// east_patch_type(Dict<K, V>)'s `patch` case (TypeScript's `dictPatchOpsType`).
+EastType *east_dict_patch_ops_type(EastType *value_type);
+
+// The operation type of a Set's patch, what one touched element carries:
+// `Variant{delete: Null, insert: Null}` (TypeScript's `setPatchOpsType`).
+EastType *east_set_patch_ops_type(EastType *element_type);
+
 // Individual module registration
 void east_register_integer_builtins(BuiltinRegistry *reg);
 void east_register_float_builtins(BuiltinRegistry *reg);

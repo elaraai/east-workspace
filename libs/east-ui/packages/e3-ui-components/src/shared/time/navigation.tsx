@@ -149,8 +149,12 @@ export interface TimeNavigatorProps {
      * `date` by `stride` periods through `onChange`.
      */
     step?: TimeNavigatorStep | undefined;
+    /** Optional hard lower/upper UTC bounds in epoch ms (#1985) disabling out-of-range dates in the picker. */
+    bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined;
     /** A truthful visible/custom range may replace the anchor's label. */
     rangeLabel?: string | undefined;
+    /** Optional short/compact replacement label (e.g. `Q3 2026` in `Plan.axis.period` quarter mode). */
+    shortRangeLabel?: string | undefined;
     /** Optional worst-case sample string for a custom `rangeLabel` format so toolbar step arrows stay stationary. */
     rangeSizer?: string | undefined;
     /**
@@ -218,7 +222,7 @@ export function setNavigatorStylesProbe(fn: ((styles: object) => void) | undefin
 }
 
 /** One date/range trigger between arrows, with the same Today action in every popup. */
-export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, rangeLabel, rangeSizer, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday, panels, marksAway = false, namesDate = false, compactIcon = false, pending }: TimeNavigatorProps) {
+export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, compact = false, shortLabel = false, stride = 1, step, bounds, rangeLabel, shortRangeLabel, rangeSizer, end, label = "Choose date", scope, initialPanel, onWeeks, weekMarker, dayMarker, legend, controls, rangeEditor, onToday, panels, marksAway = false, namesDate = false, compactIcon = false, pending }: TimeNavigatorProps) {
     const format = useFormatters();
     const now = useNow(givenNow);
     // Its styles made once for the theme (#1398, CL9): the navigator draws again with every step of its builder's dates.
@@ -264,7 +268,12 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
         }
     };
     const commit = (next: number) => { onChange(next); setOpen(false); };
-    const choose = (next: number) => commit(dayStart(next).getTime() + date - current.getTime());
+    const choose = (next: number) => {
+        let target = dayStart(next).getTime() + date - current.getTime();
+        if (bounds?.min !== undefined && target < bounds.min) target = bounds.min;
+        if (bounds?.max !== undefined && target >= bounds.max) target = bounds.max - 1;
+        commit(target);
+    };
     const move = (direction: -1 | 1) => {
         if (step === undefined) return commit(shiftCalendar(new Date(date), period, direction * stride).getTime());
         step.go(direction);
@@ -283,11 +292,11 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     // names its month range (`Nov 2026`, `Oct – Nov 2026`, `Dec 2026 – Jan 2027`).
     const last = dayStart(end ?? date);
     const lastWeek = weekStart(last, sunday);
-    const shortText = period === "week"
+    const shortText = shortRangeLabel ?? (period === "week"
         ? (sameDate(lastWeek, start)
             ? `${weekNumber(start)} · ${format.periodRange(current, last, "month")}`
             : format.periodRange(current, last, "month"))
-        : format.periodRange(current, last, period === "hour" || period === "day" ? "day" : period === "year" ? "year" : "month");
+        : format.periodRange(current, last, period === "hour" || period === "day" ? "day" : period === "year" ? "year" : "month"));
     const browse = (step: number) => setMonth(shiftCalendar(new Date(month), panel === "year" || panel === "month" ? "year" : "month", step * (panel === "year" ? 12 : 1)).getTime());
     const heading = panel === "year" ? `${format.year(new Date(Date.UTC(yearBase, 0, 1)))}–${format.year(new Date(Date.UTC(yearBase + 11, 0, 1)))}` : panel === "month" ? format.year(new Date(month)) : format.monthYear(new Date(month));
     // In the toolbar's row, the trigger and the arrows beside it stand as tall as every control there (`sm`, 28px, ruled
@@ -311,44 +320,65 @@ export function TimeNavigator({ date, period, sunday, onChange, now: givenNow, c
     const away = marksAway && !sameDate(current, today);
     const named = [label, ...(namesDate ? [fullLabel] : []), ...(pending === undefined ? [] : [pending])].join(", ");
     const dot = pending === undefined ? null : <Box as="span" css={styles.pending} aria-hidden="true" data-time-pending="" />;
+    const overlapsBounds = (lo: number, hi: number): boolean => (
+        bounds === undefined
+        || ((bounds.min === undefined || hi > bounds.min) && (bounds.max === undefined || lo < bounds.max))
+    );
+    const browseStart = panel === "year" ? Date.UTC(yearBase, 0, 1) : panel === "month" ? Date.UTC(year, 0, 1) : month;
+    const browseEnd = panel === "year" ? Date.UTC(yearBase + 12, 0, 1) : panel === "month" ? Date.UTC(year + 1, 0, 1) : shiftCalendar(new Date(month), "month", 1).getTime();
+    const canBrowseBack = bounds?.min === undefined || browseStart > bounds.min;
+    const canBrowseForward = bounds?.max === undefined || browseEnd < bounds.max;
+    const todayAllowed = overlapsBounds(today.getTime(), today.getTime() + DAY);
     const picker = <SliceEditPopover open={open} onOpenChange={changeOpen} label={label}
         trigger={<Button size="sm" variant="ghost" css={styles.trigger} aria-label={named} title={fullLabel} data-time-trigger="" data-away={away ? "" : undefined}>
             {compact && (controls !== undefined || compactIcon) ? <><FontAwesomeIcon icon={faCalendarWeek} data-time-icon="" />{dot}</> : <><Box as="span" css={styles.label} data-time-label="" data-time-sizer={sizerText}>{compact || shortLabel ? shortText : fullLabel}</Box>{dot}<FontAwesomeIcon icon={faCaretDown} /></>}
         </Button>}
         footLeft={compact ? <Box css={styles.footer}>{arrows}</Box> : undefined}
-        footActions={<Button size="xs" variant="solid" onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>
+        footActions={<Button size="xs" variant="solid" disabled={!todayAllowed} onClick={() => { choose(today.getTime()); onToday?.(); }}>Today</Button>}>
         <Box css={styles.body} data-time-picker={scope} data-time-panel={panel}>
             {panel !== "range" && <Box css={styles.header}>
-                <Button size="xs" variant="ghost" aria-label={`Previous ${panel === "year" ? "12 years" : panel === "month" ? "year" : "month"}`} onClick={() => browse(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
+                <Button size="xs" variant="ghost" disabled={!canBrowseBack} aria-label={`Previous ${panel === "year" ? "12 years" : panel === "month" ? "year" : "month"}`} onClick={() => browse(-1)}><FontAwesomeIcon icon={faChevronLeft} /></Button>
                 <Button size="xs" variant="ghost" css={styles.heading} aria-label={panel === "year" ? "Choose month" : panel === "month" ? "Choose year" : "Choose month"} onClick={() => setPanel(panel === "month" ? "year" : "month")}>{heading}<FontAwesomeIcon icon={faCaretDown} /></Button>
-                <Button size="xs" variant="ghost" aria-label={`Next ${panel === "year" ? "12 years" : panel === "month" ? "year" : "month"}`} onClick={() => browse(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
+                <Button size="xs" variant="ghost" disabled={!canBrowseForward} aria-label={`Next ${panel === "year" ? "12 years" : panel === "month" ? "year" : "month"}`} onClick={() => browse(1)}><FontAwesomeIcon icon={faChevronRight} /></Button>
             </Box>}
             {(panel === "day" || panel === "week" || ranged) && units.length > 1 && <Seg label="Choose by" name="picker-unit" scope={scope} fullWidth items={units} active={panel} onPick={next => { if (next !== "range") setDayPanel(next); setPanel(next); setChosen(next); }} />}
             {panel === "range" && rangeEditor}
-            {panel === "week" && <Box css={styles.weeks}>{weeks.map(week => <chakra.button key={week.getTime()} type="button" css={styles.week}
-                {...{ [`data-${scope}-picker-week`]: week.toISOString().slice(0, 10) }} data-time-week={week.getTime()}
-                data-selected={sameDate(week, start) ? "" : undefined} aria-pressed={sameDate(week, start)}
-                aria-current={sameDate(week, weekStart(now, sunday)) ? "date" : undefined}
-                onClick={() => choose(week.getTime() + current.getTime() - start.getTime())}>
-                {weekMarker?.(week)}{weekLabel(week)}
-            </chakra.button>)}</Box>}
+            {panel === "week" && <Box css={styles.weeks}>{weeks.map(week => {
+                const disabled = !overlapsBounds(week.getTime(), week.getTime() + 7 * DAY);
+                return <chakra.button key={week.getTime()} type="button" css={styles.week} disabled={disabled}
+                    {...{ [`data-${scope}-picker-week`]: week.toISOString().slice(0, 10) }} data-time-week={week.getTime()}
+                    data-selected={sameDate(week, start) ? "" : undefined} aria-pressed={sameDate(week, start)}
+                    aria-current={sameDate(week, weekStart(now, sunday)) ? "date" : undefined}
+                    onClick={() => choose(week.getTime() + current.getTime() - start.getTime())}>
+                    {weekMarker?.(week)}{weekLabel(week)}
+                </chakra.button>;
+            })}</Box>}
             {panel === "day" && <Box css={styles.days}>
                 {Array.from({ length: 7 }, (_, i) => <Box key={i} css={styles.weekday}>{format.weekday(new Date(weeks[0]!.getTime() + i * DAY))}</Box>)}
-                {weeks.flatMap(week => Array.from({ length: 7 }, (_, i) => new Date(week.getTime() + i * DAY))).map(day => <chakra.button key={day.getTime()} type="button" css={styles.day}
-                    aria-label={format.weekdayDate(day)} aria-pressed={sameDate(day, current)} aria-current={sameDate(day, today) ? "date" : undefined}
-                    data-time-day={day.getTime()} data-selected={sameDate(day, current) ? "" : undefined} data-outside={day.getUTCMonth() !== new Date(month).getUTCMonth() ? "" : undefined}
-                    onClick={() => choose(day.getTime())}>{format.number(day.getUTCDate())}
-                    {dayMarker !== undefined && <Box as="span" css={styles.dayMark} data-time-daymark="">{dayMarker(day)}</Box>}</chakra.button>)}
+                {weeks.flatMap(week => Array.from({ length: 7 }, (_, i) => new Date(week.getTime() + i * DAY))).map(day => {
+                    const disabled = !overlapsBounds(day.getTime(), day.getTime() + DAY);
+                    return <chakra.button key={day.getTime()} type="button" css={styles.day} disabled={disabled}
+                        aria-label={format.weekdayDate(day)} aria-pressed={sameDate(day, current)} aria-current={sameDate(day, today) ? "date" : undefined}
+                        data-time-day={day.getTime()} data-selected={sameDate(day, current) ? "" : undefined} data-outside={day.getUTCMonth() !== new Date(month).getUTCMonth() ? "" : undefined}
+                        onClick={() => choose(day.getTime())}>{format.number(day.getUTCDate())}
+                        {dayMarker !== undefined && <Box as="span" css={styles.dayMark} data-time-daymark="">{dayMarker(day)}</Box>}</chakra.button>;
+                })}
             </Box>}
-            {panel === "month" && <Box css={styles.choices}>{Array.from({ length: 12 }, (_, i) => <chakra.button key={i} type="button" css={styles.choice}
-                aria-label={format.monthYear(new Date(Date.UTC(year, i, 1)))} data-time-month={i}
-                data-selected={current.getUTCFullYear() === year && current.getUTCMonth() === i ? "" : undefined}
-                onClick={() => {
-                    if (period === "month" || period === "quarter") choose(shiftCalendar(current, "month", (year - current.getUTCFullYear()) * 12 + i - current.getUTCMonth()).getTime());
-                    else { setMonth(Date.UTC(year, i, 1)); setPanel(dayPanel); }
-                }}>{format.month(new Date(Date.UTC(year, i, 1)))}</chakra.button>)}</Box>}
-            {panel === "year" && <Box css={styles.choices}>{Array.from({ length: 12 }, (_, i) => yearBase + i).map(y => <chakra.button key={y} type="button" css={styles.choice}
-                data-selected={current.getUTCFullYear() === y ? "" : undefined} onClick={() => { if (period === "year") choose(shiftCalendar(current, "year", y - current.getUTCFullYear()).getTime()); else { setMonth(Date.UTC(y, new Date(month).getUTCMonth(), 1)); setPanel("month"); } }}>{format.year(new Date(Date.UTC(y, 0, 1)))}</chakra.button>)}</Box>}
+            {panel === "month" && <Box css={styles.choices}>{Array.from({ length: 12 }, (_, i) => {
+                const disabled = !overlapsBounds(Date.UTC(year, i, 1), Date.UTC(year, i + 1, 1));
+                return <chakra.button key={i} type="button" css={styles.choice} disabled={disabled}
+                    aria-label={format.monthYear(new Date(Date.UTC(year, i, 1)))} data-time-month={i}
+                    data-selected={current.getUTCFullYear() === year && current.getUTCMonth() === i ? "" : undefined}
+                    onClick={() => {
+                        if (period === "month" || period === "quarter") choose(shiftCalendar(current, "month", (year - current.getUTCFullYear()) * 12 + i - current.getUTCMonth()).getTime());
+                        else { setMonth(Date.UTC(year, i, 1)); setPanel(dayPanel); }
+                    }}>{format.month(new Date(Date.UTC(year, i, 1)))}</chakra.button>;
+            })}</Box>}
+            {panel === "year" && <Box css={styles.choices}>{Array.from({ length: 12 }, (_, i) => yearBase + i).map(y => {
+                const disabled = !overlapsBounds(Date.UTC(y, 0, 1), Date.UTC(y + 1, 0, 1));
+                return <chakra.button key={y} type="button" css={styles.choice} disabled={disabled}
+                    data-selected={current.getUTCFullYear() === y ? "" : undefined} onClick={() => { if (period === "year") choose(shiftCalendar(current, "year", y - current.getUTCFullYear()).getTime()); else { setMonth(Date.UTC(y, new Date(month).getUTCMonth(), 1)); setPanel("month"); } }}>{format.year(new Date(Date.UTC(y, 0, 1)))}</chakra.button>;
+            })}</Box>}
             {(panel === "week" || (panel === "day" && dayMarker !== undefined)) && legend !== undefined && <Box css={styles.legend}>{legend}</Box>}
             {controls !== undefined && <Box css={styles.controls}>{controls}</Box>}
         </Box>

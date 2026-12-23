@@ -17,14 +17,16 @@
  * same light BuilderFrame (44px toolbar across the frame, page panel filling
  * the full height below with no bottom rail); Publish… opens an anchored
  * SliceEditPopover from the toolbar (or a full-frame FramePhoneView on phone)
- * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in,
- * at each device's width — laid out at it and scaled down to a narrower panel
- * (ruled 23 November 2026), every chart still its tile's width — Desktop and
- * Tablet laying the page out at its declared spans, Mobile stacking its
- * placements in row order at 390px (E2).
+ * without leaving the canvas or preview (E1, E3). The page sits 24 / 28px in:
+ * on Desktop the panel's own width, unscaled, as the published page and the
+ * canvas lay it out; on Tablet and Mobile the device's width — laid out at it
+ * and scaled down to a narrower panel (ruled 23 November 2026) — every chart
+ * its tile's width; Desktop and Tablet laying the page out at its shares
+ * (#1962), Mobile one column of its placements in reading order at 390px
+ * (E2, L8).
  * The canvas's Mobile does as the preview's: the canvas 390px wide, every tile
- * its rows' width in row order, no column ruler, and a selected tile with no
- * handles (B14). The design widths' icons and the preview's devices' stand at
+ * the page's width in reading order, no grid drawn, and a selected tile with no
+ * handles (B14, L8). The design widths' icons and the preview's devices' stand at
  * their segments' middles on whole pixels, as an icon button's do (I1, I2).
  * The builder is set to the Studio's width, 1440px, and measured on the page
  * it opens at rest. Its builder frame (#1125 F3): on a desktop the palette
@@ -64,7 +66,18 @@ async function openBuilder(page: Page, width: number | null = 1440): Promise<Loc
 /** A difference of boxes' edges, to a tenth of a pixel — subtraction leaves float noise. */
 const tenth = (n: number) => Math.round(n * 10) / 10;
 
+/** The grid's cell, and its gap: one cell (L3). */
+const CELL = 20;
 
+/**
+ * Whether a tile's box is twice another's, as near as the grid lets it be. A box is its tile's visible width and the
+ * gap, and the line between two shares stands on the nearest grid line (L4), half a cell at most from where the shares
+ * put it: the wide box is that much off its two thirds and the narrow one as much off its third the other way, a cell
+ * and a half between the one and twice the other. The page frame is drawn at `zoom`, where a cell is that part of
+ * 20px; the widths are read to the pixel, which leaves a pixel and a half more.
+ */
+const twiceWide = (wide: number, narrow: number, zoom: number) =>
+    Math.abs((wide + CELL * zoom) - 2 * (narrow + CELL * zoom)) <= 1.5 * CELL * zoom + 1.5;
 
 /** A box's place within another, to a tenth of a pixel. */
 const within = (box: Box, frame: Box): Box => ({ x: tenth(box.x - frame.x), y: tenth(box.y - frame.y), w: box.w, h: box.h });
@@ -90,7 +103,7 @@ function box(builder: Locator, selector: string): Promise<{ w: number; h: number
 /**
  * Where the page sits in the preview's panel, and its placements — each box relative to the page frame, to the pixel.
  * Its column is the room inside the panel: its paddings and its scrollbar's room aside, which it keeps whether it
- * scrolls or not, since the page's scale follows that room.
+ * scrolls or not, since the page's width on Desktop, and its scale on a device wider than the panel, follow that room.
  */
 function measure(preview: Locator) {
     return preview.evaluate((root) => {
@@ -222,24 +235,27 @@ test.describe("Studio builder (#1000)", () => {
         await expectWholeBoxWords(preview.locator("[data-frame-slot=toolbar]"), "the preview's toolbar");
     });
 
-    test("E2: Desktop — the page 24 / 28px into its panel, filling a wider panel unscaled and scaling a narrower one down from 1440px, at its declared spans", async ({ page }) => {
+    test("E2: Desktop — the page 24 / 28px into its panel, the panel's own width, unscaled, in a panel narrower than 1440px and in a wider one, at its declared spans", async ({ page }) => {
         const preview = await openPreview(page);
+        /** The page frame's zoom: 1, unscaled. */
+        const zoomOf = () => preview.evaluate((root) => Number(getComputedStyle(root.querySelector<HTMLElement>("[data-publish-frame]")!).zoom) || 1);
+        // The builder 1440px wide: its panel's room is narrower, and the page is laid out at that room, unscaled.
         await expect.poll(async () => {
             const at = await measure(preview);
             const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
+            const zoom = await zoomOf();
             return {
-                padding: at.padding, frameIsColumn: at.frame === at.column,
-                // The orders' 8 columns beside the bars' 4, on one line.
-                row2: row2.map((c) => c.key), oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: Math.abs(row2[0]!.w / row2[1]!.w - 2) < 0.1,
+                padding: at.padding, narrow: at.column < 1440, frameIsColumn: at.frame === at.column, zoom,
+                // The orders' two thirds beside the bars' third, on one line: twice its box, as near as the grid lets it be.
+                row2: row2.map((c) => c.key), oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: twiceWide(row2[0]!.w, row2[1]!.w, zoom),
             };
-        }).toEqual({ padding: [24, 28], frameIsColumn: true, row2: ["a-orders", "a-bars"], oneLine: true, twice: true });
+        }).toEqual({ padding: [24, 28], narrow: true, frameIsColumn: true, zoom: 1, row2: ["a-orders", "a-bars"], oneLine: true, twice: true });
         // Wider than 1440px: Desktop takes the full panel width unscaled (no left/right margin).
         await preview.evaluate((root) => { (root.closest("[data-studio-builder]") as HTMLElement).style.width = "1800px"; });
         await settled(page);
         await expect.poll(async () => {
             const at = await measure(preview);
-            const zoom = await preview.evaluate((root) => Number(getComputedStyle(root.querySelector<HTMLElement>("[data-publish-frame]")!).zoom) || 1);
-            return { wide: at.column > 1440, frameIsColumn: at.frame === at.column, zoom };
+            return { wide: at.column > 1440, frameIsColumn: at.frame === at.column, zoom: await zoomOf() };
         }).toEqual({ wide: true, frameIsColumn: true, zoom: 1 });
     });
 
@@ -253,7 +269,7 @@ test.describe("Studio builder (#1000)", () => {
         }).toEqual({ frame: 1024, centred: true, oneLine: true });
     });
 
-    test("E2: Mobile — the page 390px wide, centred in its panel, every placement the page's width, in row order", async ({ page }) => {
+    test("E2: Mobile — the page 390px wide, centred in its panel, one column: every placement the page's width, in reading order (L8)", async ({ page }) => {
         const preview = await openPreview(page);
         await preview.locator('[data-publish-device="mobile"]').click();
         await expect.poll(async () => {
@@ -262,45 +278,58 @@ test.describe("Studio builder (#1000)", () => {
             return {
                 frame: at.frame, centred: at.centred,
                 keys: at.cells.map((c) => c.key),
-                full: at.cells.every((c) => c.x === 0 && c.w === 390),
+                // Each tile's box is the page's width, its visible box half a 20px gap inside it on each side (L3).
+                full: at.cells.every((c) => c.x === 10 && c.w === 370),
                 stacked: ys.every((y, i) => i === 0 || y > ys[i - 1]!),
             };
         }).toEqual({ frame: 390, centred: true, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
     });
 
-    test("E2: Desktop and Tablet in a panel narrower than they are — the page laid out at the device's width and scaled down to the panel: at its declared spans, as the canvas draws them, every chart its tile's width", async ({ page }) => {
-        // The manual test of 22 Nov (5.10): laid out at the panel's own 844px, under the grid's 960, the orders took a row
-        // of their own, where the canvas drew them beside the bars.
+    test("E2: Desktop and Tablet in a panel narrower than they are — Desktop laid out at the panel's own width, unscaled, as the canvas lays it out; Tablet laid out at its 1024px and scaled down to the panel: each at its declared spans, every chart its tile's width", async ({ page }) => {
+        // The builder 900px wide: its panel's room is narrower than a tablet's 1024px, and there the page lays out at
+        // its shares, the orders beside the bars, as the canvas draws them there (#1962).
         const preview = await openPreview(page, 900);
-        for (const [device, width] of [["desktop", 1440], ["tablet", 1024]] as const) {
-            await preview.locator(`[data-publish-device="${device}"]`).click();
-            await settled(page);
-            await expect.poll(async () => {
-                const at = await measure(preview);
-                const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
-                const laid = await preview.evaluate((root) => {
-                    const frame = root.querySelector<HTMLElement>("[data-publish-frame]")!;
-                    // Each chart against its tile: drawn at the width it is laid out at, never measured at its scaled width
-                    // and scaled again.
-                    const charts = [...frame.querySelectorAll<SVGElement>("[data-snap-grid-cell] svg[data-chart-plot]")].map((svg) => {
-                        const cell = svg.closest("[data-snap-grid-cell]")!.getBoundingClientRect();
-                        return svg.getBoundingClientRect().width / cell.width;
-                    });
-                    return { width: Number.parseFloat(getComputedStyle(frame).width), zoom: Number(getComputedStyle(frame).zoom), charts };
+        /** The page frame as laid out — its own width and its zoom — its second row's tiles, and each chart against its tile. */
+        const read = async () => {
+            const at = await measure(preview);
+            const row2 = at.cells.filter((c) => c.key === "a-orders" || c.key === "a-bars");
+            const laid = await preview.evaluate((root) => {
+                const frame = root.querySelector<HTMLElement>("[data-publish-frame]")!;
+                // Each chart against its tile: drawn at the width it is laid out at, never measured at its scaled width
+                // and scaled again.
+                const charts = [...frame.querySelectorAll<SVGElement>("[data-snap-grid-cell] svg[data-chart-plot]")].map((svg) => {
+                    const cell = svg.closest("[data-snap-grid-cell]")!.getBoundingClientRect();
+                    return svg.getBoundingClientRect().width / cell.width;
                 });
-                return {
-                    device, laidOut: laid.width, scaledToPanel: Math.abs(laid.zoom * width - at.column) <= 1, frameIsColumn: Math.abs(at.frame - at.column) <= 1,
-                    oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: Math.abs(row2[0]!.w / row2[1]!.w - 2) < 0.1,
-                    chartsFill: laid.charts.length > 0 && laid.charts.every((share) => share > 0.8),
-                };
-            }, { message: device }).toEqual({ device, laidOut: width, scaledToPanel: true, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
-        }
+                return { width: Number.parseFloat(getComputedStyle(frame).width), zoom: Number(getComputedStyle(frame).zoom) || 1, charts };
+            });
+            return {
+                column: at.column, laidOut: laid.width, zoom: laid.zoom, frameIsColumn: Math.abs(at.frame - at.column) <= 1,
+                // The orders' box twice the bars', as near as the grid of the frame as drawn lets it be.
+                oneLine: new Set(row2.map((c) => c.y)).size === 1, twice: twiceWide(row2[0]!.w, row2[1]!.w, laid.zoom),
+                chartsFill: laid.charts.length > 0 && laid.charts.every((share) => share > 0.8),
+            };
+        };
+        // Desktop: the panel's own width, unscaled.
+        await preview.locator('[data-publish-device="desktop"]').click();
+        await settled(page);
+        await expect.poll(async () => {
+            const { column, laidOut, ...at } = await read();
+            return { ...at, narrow: column < 1024, laidOutAtPanel: Math.abs(laidOut - column) <= 1 };
+        }, { message: "desktop" }).toEqual({ narrow: true, laidOutAtPanel: true, zoom: 1, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
+        // Tablet: laid out at 1024px, scaled down to the panel.
+        await preview.locator('[data-publish-device="tablet"]').click();
+        await settled(page);
+        await expect.poll(async () => {
+            const { column, zoom, ...at } = await read();
+            return { ...at, scaledToPanel: Math.abs(zoom * 1024 - column) <= 1 };
+        }, { message: "tablet" }).toEqual({ laidOut: 1024, scaledToPanel: true, frameIsColumn: true, oneLine: true, twice: true, chartsFill: true });
     });
 
-    test("B14: the canvas's Mobile lays the page out as the preview's does — 390px wide, every tile its rows' width, in row order, no column ruler; a tile selected there wears no handles; Desktop puts it back on its columns", async ({ page }) => {
+    test("B14: the canvas's Mobile lays the page out as the preview's does — 390px wide, every tile the page's width, in reading order, no grid drawn (L8); a tile selected there wears no handles; Desktop puts it back on its shares", async ({ page }) => {
         const builder = await openBuilder(page);
         const widths = builder.locator("[data-snap-grid-widths]");
-        /** The canvas's width, its ruler, and its tiles: their keys, whether each is its rows' width, and whether each stands under the one before. */
+        /** The canvas's width, its grid drawn, and its tiles: their keys, whether each is the page's width, and whether each stands under the one before. */
         const laidOut = () => builder.evaluate((root) => {
             const canvas = root.querySelector("[data-snap-grid-canvas]")!;
             const rows = root.querySelector("[data-snap-grid-rows]")!.getBoundingClientRect();
@@ -308,15 +337,16 @@ test.describe("Studio builder (#1000)", () => {
             const boxes = tiles.map((t) => t.getBoundingClientRect());
             return {
                 canvas: Math.round(canvas.getBoundingClientRect().width),
-                ruler: canvas.querySelector("[data-snap-grid-ruler]") !== null,
+                grid: canvas.querySelector("[data-snap-grid-bands]") !== null,
                 keys: tiles.map((t) => t.getAttribute("data-snap-grid-tile")),
-                full: boxes.every((b) => Math.abs(b.left - rows.left) < 0.5 && Math.abs(b.width - rows.width) < 0.5),
+                // Each tile's box is the page's width, its visible box half a 20px gap inside it on each side (L3).
+                full: boxes.every((b) => Math.abs(b.left - rows.left - 10) < 0.5 && Math.abs(b.width + 20 - rows.width) < 0.5),
                 stacked: boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1]!.bottom),
             };
         });
         await widths.getByRole("button", { name: "Mobile" }).click();
         await settled(page);
-        await expect.poll(laidOut).toEqual({ canvas: 390, ruler: false, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
+        await expect.poll(laidOut).toEqual({ canvas: 390, grid: false, keys: ["a-kpi", "a-orders", "a-bars", "a-trend"], full: true, stacked: true });
         await builder.locator('[data-snap-grid-tile="a-orders"]').click();
         await settled(page);
         await expect(builder.locator('[data-snap-grid-tile="a-orders"] [data-snap-grid-tile-bar]')).toBeVisible();
@@ -325,8 +355,8 @@ test.describe("Studio builder (#1000)", () => {
         await settled(page);
         await expect.poll(async () => {
             const at = await laidOut();
-            return { canvas: at.canvas > 390, ruler: at.ruler, full: at.full, stacked: at.stacked };
-        }).toEqual({ canvas: true, ruler: true, full: false, stacked: false });
+            return { canvas: at.canvas > 390, grid: at.grid, full: at.full, stacked: at.stacked };
+        }).toEqual({ canvas: true, grid: true, full: false, stacked: false });
     });
 
     test("I1: the design widths, Desktop · Tablet · Mobile, in the toolbar's row: each icon at its segment's middle on whole pixels — a 10px glyph, 8 rows either side", async ({ page }) => {
@@ -395,21 +425,19 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
     /** What no popover may be, on this phone. */
     const nothingFloats = (page: Page) => expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"], [data-scope="menu"][data-part="content"][data-state="open"]:not([data-frame-layer-content])')).toHaveCount(0);
 
-    test("the first row by width (ST1–ST3), the canvas's stack and captions (ST8–ST10), no grid, no drag, no zoom (D1, D3); select, the bar, the stepper as one undo step (ST12–ST16)", async ({ page }) => {
+    test("the first row by width (ST1–ST3), the canvas's one column and captions (ST8–ST10, L8), no grid, no drag, no zoom (D1, D3); select, the bar, the width stepper by 5 as one undo step (ST12–ST16, L17)", async ({ page }) => {
         const { builder, frame } = await openPhone(page);
         expect(await frame.evaluate((root) => {
             const bar = root.querySelector("[data-studio-phone-bar]")!.getBoundingClientRect();
             const box = root.querySelector("[data-studio-preview] > span")!.getBoundingClientRect();
             const target = root.querySelector("[data-studio-preview]")!.getBoundingClientRect();
             const publish = root.querySelector("[data-studio-open-publish] > span")!.getBoundingClientRect();
-            const meter = root.querySelector("[data-span-meter]")!;
             return {
                 bar: bar.height, box: box.height, target: target.height, fromEdge: Math.round(root.getBoundingClientRect().right - publish.right), template: root.querySelector("[data-studio-save-template]") !== null,
                 grid: root.querySelector("[data-snap-grid-ruler], [data-snap-grid-bands], [data-snap-grid-zoom], [data-snap-grid-widths], [data-draggable]") === null,
-                cells: meter.children.length,
                 caption: Math.round(root.querySelector("[data-tile-caption]")!.getBoundingClientRect().height),
             };
-        })).toEqual({ bar: 44, box: 32, target: 44, fromEdge: 12, template: true, grid: true, cells: 12, caption: 24 });
+        })).toEqual({ bar: 44, box: 32, target: 44, fromEdge: 12, template: true, grid: true, caption: 24 });
         // Below 372 Save as template is ⋯'s, whose view it goes straight to: nothing floats (ST3, ST27, ST28).
         await builder.evaluate((root) => { (root as HTMLElement).style.width = "324px"; });
         await settled(page);
@@ -426,43 +454,45 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         const tile = frame.locator("[data-snap-grid-tile]").nth(1);
         await tile.click(); await settled(page);
         const bar = frame.locator("[data-snap-grid-tile-bar]");
-        await expect(bar).toContainText("Row 2 · Orders by week");
-        await expect(frame.locator("[data-tile-consequence]")).toHaveText("Columns 1–8 of 12 · row 2 is full");
-        await expect(frame.locator("[data-span-plus]")).toBeDisabled();
+        // Its group's name, then its own; its sizes in words.
+        await expect(bar).toContainText("Row · Orders by week");
+        await expect(frame.locator("[data-tile-consequence]")).toHaveText("67% wide · 240 px high");
+        // A share under 100 steps wider: its row's other share gives way (L17).
+        await expect(frame.locator("[data-span-plus]")).toBeEnabled();
         expect(await frame.evaluate((root) => {
             const inSight = root.querySelector("[data-selected]")!.getBoundingClientRect();
             const main = root.querySelector("[data-snap-grid-phone-scroll]")!.getBoundingClientRect();
             return { inSight: inSight.top >= main.top - 1 && inSight.bottom <= main.bottom + 1, targets: [...root.querySelectorAll("[data-snap-grid-tile-bar] button")].every((b) => b.getBoundingClientRect().height >= 42) };
         })).toEqual({ inSight: true, targets: true });
-        // Two steps: one Undo; the value marked dirty.
+        // Two steps of 5: one Undo; the value marked dirty.
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-span-minus]").click();
-        await expect(frame.locator("[data-span-value]")).toHaveText("6 / 12");
+        await expect(frame.locator("[data-span-value]")).toHaveText("57%");
         await expect(frame.locator("[data-span-value]")).toHaveAttribute("data-dirty", "");
-        await expect(frame.locator("[data-tile-consequence]")).toHaveText("Columns 1–6 of 12 · 2 free in row 2");
+        await expect(frame.locator("[data-tile-consequence]")).toHaveText("57% wide · 240 px high");
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Undo" }).click();
-        await expect(frame.locator("[data-span-value]")).toHaveText("8 / 12");
+        await expect(frame.locator("[data-span-value]")).toHaveText("67%");
         // Again taps it off.
         await tile.click();
         await expect(bar).toHaveCount(0);
     });
 
-    test("pick, then place: Move's outline, no slot in a full row, a slot's tap places and selects (ST17–ST20, D4); a card starts it and Inspector's Move too (ST21–ST24); Height a view, Save as template a view (ruled)", async ({ page }) => {
+    test("pick, then place: Move's outline, no slot that leaves the tile where it is, a slot's tap places and selects (ST17–ST20, D4); a card starts it and Inspector's Move too (ST21–ST24); Height's kind and its stepper, nothing floating (ruled, L16)", async ({ page }) => {
         const { frame } = await openPhone(page);
-        // Row 2 is full: moving the row's first tile offers its own row only by its own span.
+        // A slot before the first tile and after each, in its tile's group: none that leaves the moved tile where it is.
         await frame.locator("[data-snap-grid-tile]").nth(1).click(); await settled(page);
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-tile-move]").click(); await settled(page);
         const outline = frame.locator("[data-snap-grid-outline]");
         await expect(outline).toBeVisible();
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Moving · Orders by week");
-        // Row 1, full, has no slot; the count is what is drawn.
+        // Right of itself would leave it where it is: no slot names it; the count is what is drawn.
         const slots = await outline.locator("[data-place-slot]").count();
-        await expect(frame.locator("[data-place-count]")).toContainText(`${slots} slots · span 7 of 12`);
-        await expect(outline.locator('[data-place-slot="join"]', { hasText: "row 1" })).toHaveCount(0);
+        await expect(frame.locator("[data-place-count]")).toHaveText(`${slots} slots`);
+        await expect(outline.locator("[data-place-slot]", { hasText: "Orders by week" })).toHaveCount(0);
         expect(await outline.locator("[data-place-slot]").evaluateAll((all) => all.every((s) => s.getBoundingClientRect().height >= 44))).toBe(true);
-        // Its own row keeps it in place: Into row 2 only past the row's next tile.
-        await outline.locator('[data-place-slot="join"]', { hasText: "row 2" }).first().click(); await settled(page);
+        // Right of the breakdown: a sibling in its row, past it.
+        await outline.locator('[data-place-slot="right"]', { hasText: "Right of Breakdown bars" }).click(); await settled(page);
         await expect(frame.locator("[data-snap-grid-tile-bar]")).toContainText("Orders by week");
         await expect(outline).toHaveCount(0);
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Undo" }).click(); await settled(page);
@@ -491,21 +521,27 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         await pane.locator("[data-clickable]", { hasText: "Visits sparkline" }).click(); await settled(page);
         await expect(frame.locator("[data-frame-drawer][data-open]")).toHaveCount(0);
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Adding · Visits sparkline");
-        await outline.locator('[data-place-slot="gap"]').last().click(); await settled(page);
+        await outline.locator("[data-place-slot]").last().click(); await settled(page);
         await expect(frame.locator("[data-snap-grid-tile]")).toHaveCount(before + 1);
         await expect(frame.locator("[data-snap-grid-tile-bar]")).toContainText("Visits sparkline");
 
-        // The Inspector: its row a readout, Move starts placing; Height a view of its options, nothing floating.
+        // The Inspector: where it stands, Move starts placing; Height's kind a strip of segments and its amount a stepper,
+        // nothing floating.
         await frame.locator("[data-pane-tab='end']").click(); await settled(page);
         const inspector = frame.locator("[data-frame-drawer][data-open]");
         // It opens on what the placement holds (#1672): its layout is its second tab.
         await inspector.getByRole("tab", { name: "Layout" }).click(); await settled(page);
-        await expect(inspector.locator("[data-inspector-row]")).toHaveText(/of/);
-        await inspector.locator("[data-inspector-height]").click(); await settled(page);
-        await expect(frame.locator('[data-frame-slot="overlay"] [data-inspector-heights] [role=option]').first()).toBeVisible();
+        // Placed after the last tile, on the page itself.
+        await expect(inspector.locator("[data-inspector-within]")).toContainText("Page");
+        // Fixed keeps the height it stands at (L16); a step is a grid cell.
+        await inspector.locator('[data-inspector-kind="height"] [data-seg="fixed"]').click(); await settled(page);
         await nothingFloats(page);
-        await frame.locator('[data-frame-slot="overlay"] [role=option]', { hasText: "240 px" }).click(); await settled(page);
-        await expect(inspector.locator("[data-inspector-height]")).toContainText("240 px");
+        await expect(inspector.locator('[data-inspector-kind="height"] [data-seg="fixed"]')).toHaveAttribute("aria-pressed", "true");
+        const amount = inspector.locator('[data-inspector-amount="height"]');
+        await expect(amount).toHaveText(/^\d+ px$/);
+        const px = Number.parseInt((await amount.textContent())!, 10);
+        await inspector.getByRole("button", { name: "Increase height" }).click(); await settled(page);
+        await expect(amount).toHaveText(`${px + 20} px`);
         await inspector.locator("[data-inspector-move]").click(); await settled(page);
         await expect(frame.locator("[data-frame-drawer][data-open]")).toHaveCount(0);
         await expect(frame.locator("[data-snap-grid-place-bar]")).toContainText("Moving");
@@ -558,11 +594,11 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         await frame.locator("[data-history-discard-confirm]").click(); await settled(page);
         await expect(tiles.first()).toBeVisible();
 
-        // Save's band.
+        // Save's band: a step off a tile's share scales its neighbour's (L17), so two tiles change.
         await tiles.nth(1).click(); await settled(page);
         await frame.locator("[data-span-minus]").click();
         await frame.locator('[data-frame-slot="sessionRow"]').getByRole("button", { name: "Save" }).click();
-        await expect(frame.locator("[data-snap-grid-saved-band]")).toHaveText("Saved 1 change");
+        await expect(frame.locator("[data-snap-grid-saved-band]")).toHaveText("Saved 2 changes");
     });
 
     test("a change that meets someone else's save waits: its frame dashed, Conflict in its caption, the band over the strip, Issues counting it and opening the Inspector's tab, mine against theirs, either clearing it (ST7, ST37)", async ({ page }) => {
@@ -574,25 +610,33 @@ test.describe("Studio on a phone (`Studio Mobile Spec.md`)", () => {
         const frame = entry.locator("[data-builder-frame][data-phone]");
         await expect(frame.locator("[data-snap-grid-tile]").first()).toBeVisible({ timeout: 20_000 });
         await settled(page);
+        // Two steps off the second tile's share, which scale its neighbour's (L17); theirs narrows every tile a share 5:
+        // both tiles of the row conflict.
         await frame.locator("[data-snap-grid-tile]").nth(1).click();
         await frame.locator("[data-span-minus]").click();
         await frame.locator("[data-span-minus]").click();
         await entry.getByRole("button", { name: "Someone else saves" }).click();
-        await expect(frame.locator("[data-tile-conflict]")).toHaveText("Conflict");
-        expect(await frame.locator("[data-snap-grid-tile][data-conflict] > [data-snap-grid-phone-frame]").evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("dashed");
-        // Issues counts it and opens the Inspector's Issues tab; nothing floats, no conflicts button. The band's Choose goes there too.
+        await expect(frame.locator("[data-tile-conflict]")).toHaveText(["Conflict", "Conflict"]);
+        const conflicted = frame.locator("[data-snap-grid-tile][data-conflict] > [data-snap-grid-phone-frame]");
+        await expect(conflicted).toHaveCount(2);
+        expect(await conflicted.evaluateAll((els) => els.map((el) => getComputedStyle(el).borderTopStyle))).toEqual(["dashed", "dashed"]);
+        // Issues counts them and opens the Inspector's Issues tab; nothing floats, no conflicts button. The band's Choose goes there too.
         await expect(frame.locator("[data-conflicts]")).toHaveCount(0);
-        await expect(frame.locator("[data-history-issues]")).toHaveText("1");
+        await expect(frame.locator("[data-history-issues]")).toHaveText("2");
         await frame.locator("[data-banner-action=choose]").click(); await settled(page);
         const pane = frame.locator("[data-frame-drawer][data-open]");
         const issue = pane.locator("[data-snap-grid-issue]");
-        await expect(issue).toContainText("Conflict · Row 2");
-        await expect(issue).toContainText("Orders by week · column span");
-        await expect(issue).toContainText("6 / 12 · columns 1–6");
-        await expect(issue).toContainText("7 / 12");
+        await expect(issue).toHaveCount(2);
+        // Its width's share: mine, two steps of 5 off its two thirds; theirs, one.
+        const orders = issue.filter({ hasText: "Conflict · Orders by week" });
+        await expect(orders).toContainText("Orders by week · width · share");
+        await expect(orders).toContainText(/Mine\s*56\.67/);
+        await expect(orders).toContainText(/Theirs\s*61\.67/);
         await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toHaveCount(0);
-        // Either clears it, and Save no longer waits.
-        await issue.locator('[data-issue-keep="draft"]').click();
+        // Either clears each, and Save no longer waits.
+        await issue.first().locator('[data-issue-keep="draft"]').click();
+        await expect(issue).toHaveCount(1);
+        await issue.first().locator('[data-issue-keep="draft"]').click();
         await expect(issue).toHaveCount(0);
         await expect(pane.locator("[data-snap-grid-issues][data-empty]")).toBeVisible();
         await page.keyboard.press("Escape"); await settled(page);

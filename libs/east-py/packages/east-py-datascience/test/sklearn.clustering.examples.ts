@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, BooleanType, IntegerType, variant, example } from "@elaraai/east";
+import { East, BooleanType, IntegerType, none, some, example } from "@elaraai/east";
 import { Sklearn } from "@elaraai/east-py-datascience";
 
 export const sklearnGmm = example({
@@ -16,13 +16,13 @@ export const sklearnGmm = example({
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         }, Sklearn.Types.GMMConfigType);
 
         const model = $.let(Sklearn.gmmFit(X, config));
@@ -49,13 +49,13 @@ export const sklearnGmmModelSelection = example({
         ]));
 
         const config2 = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         }, Sklearn.Types.GMMConfigType);
 
         const model2 = $.let(Sklearn.gmmFit(X, config2));
@@ -86,13 +86,13 @@ export const sklearnGmmSample = example({
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         }, Sklearn.Types.GMMConfigType);
 
         const model = $.let(Sklearn.gmmFit(X, config));

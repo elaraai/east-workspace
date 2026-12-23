@@ -6,9 +6,9 @@
 /**
  * The design system's foundations, measured in the page (#1092 › Tokens and
  * dark mode). The token guard (`east-ui-components/src/theme/
- * design-system.test.ts`) holds the theme's token values to the download in
- * `libs/east-ui/app_design_system/`; these specs read what the browser renders
- * from them, in both themes:
+ * design-system.test.ts`) holds the theme's token values to the design system
+ * in `libs/east-ui/app_design_system/`; these specs read what the browser
+ * renders from them, in both themes:
  *
  *  - F1 every design-system colour renders as the design system declares it —
  *    the page's resolved token against the design system's own expression;
@@ -36,41 +36,43 @@ import { settled } from "./settle";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 
-/** The download. */
+/** The design system's folder. */
 const DS_DIR = join(HERE, "..", "..", "..", "..", "app_design_system");
-/** The download's colour tokens. */
-const COLORS_CSS = join(DS_DIR, "tokens", "colors.css");
-/** The download's type tokens. */
-const TYPOGRAPHY_CSS = join(DS_DIR, "tokens", "typography.css");
-/** The download's base element styles. */
-const BUNDLE_CSS = join(DS_DIR, "_ds_bundle.css");
+/** The files that declare its tokens: `tokens.css`, compiled from its
+ *  `tokens.json`, and what that cannot hold — the heat ramp's mixed steps
+ *  (`tokens/colors.css`), the fonts' import and no letters joined
+ *  (`tokens/typography.css`), motion and the dark focus ring (`tokens/layout.css`). */
+const TOKEN_FILES = [
+    join(DS_DIR, "tokens.css"),
+    join(DS_DIR, "tokens", "colors.css"),
+    join(DS_DIR, "tokens", "typography.css"),
+    join(DS_DIR, "tokens", "layout.css"),
+];
+/** Its base element styles. */
+const BUNDLE_CSS = join(DS_DIR, "components", "bundle.css");
 
 type Mode = "light" | "dark";
 const MODES = ["light", "dark"] as const satisfies readonly Mode[];
 
-/** `tokens/colors.css`'s custom properties: its `:root` block, and its dark block. */
-function colourTokens(): { light: Map<string, string>; dark: Map<string, string> } {
-    const css = readFileSync(COLORS_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
+/** The design system's tokens: every `:root` block's, and every `[data-theme="dark"]` block's. */
+function tokens(): { light: Map<string, string>; dark: Map<string, string> } {
     const out = { light: new Map<string, string>(), dark: new Map<string, string>() };
-    for (const block of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
-        const selector = block[1]!.trim().replace(/\s+/gu, " ");
-        const into = selector === ":root" ? out.light : selector === '[data-theme="dark"], .dark' ? out.dark : undefined;
-        if (into === undefined) throw new Error(`tokens/colors.css: a block under "${selector}" the spec does not read`);
-        for (const decl of block[2]!.split(";")) {
-            const colon = decl.indexOf(":");
-            if (colon > 0) into.set(decl.slice(0, colon).trim(), decl.slice(colon + 1).trim());
-        }
+    for (const file of TOKEN_FILES) {
+        const rules = cssRules(file);
+        for (const [name, value] of rules.get(":root") ?? []) out.light.set(name, value);
+        for (const [name, value] of rules.get('[data-theme="dark"]') ?? []) out.dark.set(name, value);
     }
+    if (out.light.size === 0 || out.dark.size === 0) throw new Error("the design system's token files declare no light block, or no dark one");
     return out;
 }
 
-const DS = colourTokens();
+const DS = tokens();
 
-/** A design-system colour in a mode, as a CSS expression of literals only. */
-function dsColour(name: string, mode: Mode): string {
+/** A design-system token in a mode, its `var()`s resolved: a CSS expression of literals only. */
+function dsToken(name: string, mode: Mode): string {
     const value = (mode === "dark" ? DS.dark.get(name) : undefined) ?? DS.light.get(name);
     if (value === undefined) throw new Error(`the design system declares no ${name}`);
-    return value.replace(/var\(\s*(--[\w-]+)\s*\)/gu, (_m, ref: string) => dsColour(ref, mode));
+    return dsIn(value, mode);
 }
 
 /** A CSS file's rules: each selector of each rule, to its declarations. */
@@ -92,36 +94,19 @@ function cssRules(path: string): Map<string, Map<string, string>> {
     return out;
 }
 
-/** The download's type and layout tokens, and its base element rules. */
-const TYPE = cssRules(TYPOGRAPHY_CSS).get(":root")!;
-const LAYOUT = cssRules(join(DS_DIR, "tokens", "layout.css")).get(":root")!;
+/** The design system's base element rules. */
 const BUNDLE = cssRules(BUNDLE_CSS);
-
-/** The download's layout tokens in dark, where they differ (the focus ring). */
-const LAYOUT_DARK = cssRules(join(DS_DIR, "tokens", "layout.css")).get(".dark") ?? new Map<string, string>();
 
 /** A design-system value in a mode, its `var()`s resolved. */
 function dsIn(value: string, mode: Mode): string {
-    return value.replace(/var\(\s*(--[\w-]+)\s*\)/gu, (_m, ref: string) => {
-        const v = TYPE.get(ref) ?? (mode === "dark" ? LAYOUT_DARK.get(ref) : undefined) ?? LAYOUT.get(ref);
-        return v !== undefined ? dsIn(v, mode) : dsColour(ref, mode);
-    });
+    return value.replace(/var\(\s*(--[\w-]+)\s*\)/gu, (_m, ref: string) => dsToken(ref, mode));
 }
 
-/** A base-style declaration with its `var()`s resolved — type and layout tokens, then (light) colours. */
-function dsDeclared(value: string): string {
-    return value.replace(/var\(\s*(--[\w-]+)\s*\)/gu, (_m, ref: string) => {
-        const v = TYPE.get(ref) ?? LAYOUT.get(ref) ?? DS.light.get(ref);
-        if (v === undefined) throw new Error(`the design system declares no ${ref}`);
-        return dsDeclared(v);
-    });
-}
-
-/** One element rule of `_ds_bundle.css`, its declarations resolved. */
+/** One element rule of `components/bundle.css`, its declarations resolved in light. */
 function bundleRule(selector: string): Map<string, string> {
     const rule = BUNDLE.get(selector);
-    if (rule === undefined) throw new Error(`_ds_bundle.css has no rule for ${selector}`);
-    return new Map([...rule].map(([k, v]) => [k, dsDeclared(v)]));
+    if (rule === undefined) throw new Error(`components/bundle.css has no rule for ${selector}`);
+    return new Map([...rule].map(([k, v]) => [k, dsIn(v, "light")]));
 }
 
 /** A font stack's first family, without quotes or a variable font's ` Variable`. */
@@ -189,7 +174,7 @@ test.describe("Foundations — colour", () => {
         test(`F1 (${mode}): every design-system colour renders as the design system declares it`, async ({ page }) => {
             await open(page, mode);
             await installColourReader(page);
-            const pairs = Object.entries(THEME_VAR).map(([ds, cssVar]) => ({ ds, theme: `var(${cssVar})`, want: dsColour(ds, mode) }));
+            const pairs = Object.entries(THEME_VAR).map(([ds, cssVar]) => ({ ds, theme: `var(${cssVar})`, want: dsToken(ds, mode) }));
             const bad = await page.evaluate((rows) => {
                 const c = (window as unknown as { __colour: ColourReader }).__colour;
                 return rows.flatMap(({ ds, theme, want }) => {
@@ -317,7 +302,7 @@ const sameColour = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - 
 test.describe("Foundations — type", () => {
     test.skip(({ viewport }) => (viewport?.width ?? 0) < 1000, "read once, at the desktop width");
 
-    test("T1: h1–h6 render as the design system's base styles declare them (_ds_bundle.css)", async ({ page }) => {
+    test("T1: h1–h6 render as the design system's base styles declare them (components/bundle.css)", async ({ page }) => {
         await open(page, "light");
         await installColourReader(page);
         const tags = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
@@ -351,11 +336,11 @@ test.describe("Foundations — type", () => {
         ].join(""));
         const bad: string[] = [];
         const check = (what: string, ok: boolean, detail: string) => { if (!ok) bad.push(`${what}: ${detail}`); };
-        // A link: `--brand-d`, no underline (_ds_bundle.css › a).
+        // A link: `--brand-d`, no underline (components/bundle.css › a).
         const a = bundleRule("a");
         check("link ink", sameColour(read.a!.color, await painted(page, a.get("color")!)), `rgba(${read.a!.color.join(", ")}), want ${a.get("color")}`);
         check("link decoration", read.a!.decoration === a.get("text-decoration"), `${read.a!.decoration}, want ${a.get("text-decoration")}`);
-        // Inline code: mono at 0.92em on `--paper-3`, 1px 5px, `--r-sm` (_ds_bundle.css › code).
+        // Inline code: mono at 0.92em on `--paper-3`, 1px 5px, `--r-sm` (components/bundle.css › code).
         const code = bundleRule("code");
         check("code family", firstFamily(read.code!.family) === firstFamily(code.get("font-family")!), `${read.code!.family}`);
         check("code size", Math.abs(read.code!.size - 13 * Number.parseFloat(code.get("font-size")!)) < 0.05, `${read.code!.size}px, want 0.92 × 13px`);
@@ -367,13 +352,13 @@ test.describe("Foundations — type", () => {
         const kbd = read.kbd!;
         check("kbd height", Math.abs(kbd.height - 20) < 0.05, `${kbd.height}px, want 20px`);
         check("kbd family", firstFamily(kbd.family) === "Chivo Mono", kbd.family);
-        check("kbd size", Math.abs(kbd.size - Number.parseFloat(TYPE.get("--fs-label-lg")!)) < 0.05, `${kbd.size}px, want --fs-label-lg`);
-        check("kbd weight", kbd.weight === TYPE.get("--fw-medium"), `${kbd.weight}, want --fw-medium`);
-        check("kbd ink", sameColour(kbd.color, await painted(page, dsColour("--ink-2", "light"))), `rgba(${kbd.color.join(", ")})`);
-        check("kbd ground", sameColour(kbd.background, await painted(page, dsColour("--paper-2", "light"))), `rgba(${kbd.background.join(", ")})`);
-        check("kbd rule", sameColour(kbd.borderColor, await painted(page, dsColour("--rule-strong", "light"))), `rgba(${kbd.borderColor.join(", ")})`);
-        check("kbd radius", kbd.radius === LAYOUT.get("--r-sm"), `${kbd.radius}, want --r-sm ${LAYOUT.get("--r-sm")}`);
-        // Hovered, a link is `--brand-dd`, underlined 2px below (_ds_bundle.css › a:hover).
+        check("kbd size", Math.abs(kbd.size - Number.parseFloat(dsToken("--fs-label-lg", "light"))) < 0.05, `${kbd.size}px, want --fs-label-lg`);
+        check("kbd weight", kbd.weight === dsToken("--fw-medium", "light"), `${kbd.weight}, want --fw-medium`);
+        check("kbd ink", sameColour(kbd.color, await painted(page, dsToken("--ink-2", "light"))), `rgba(${kbd.color.join(", ")})`);
+        check("kbd ground", sameColour(kbd.background, await painted(page, dsToken("--paper-2", "light"))), `rgba(${kbd.background.join(", ")})`);
+        check("kbd rule", sameColour(kbd.borderColor, await painted(page, dsToken("--rule-strong", "light"))), `rgba(${kbd.borderColor.join(", ")})`);
+        check("kbd radius", kbd.radius === dsToken("--r-sm", "light"), `${kbd.radius}, want --r-sm ${dsToken("--r-sm", "light")}`);
+        // Hovered, a link is `--brand-dd`, underlined 2px below (components/bundle.css › a:hover).
         await page.locator("[data-probe='a']").hover();
         const onHover = await page.evaluate(() => {
             const s = getComputedStyle(document.querySelector<HTMLElement>("[data-probe='a']")!);
@@ -383,7 +368,7 @@ test.describe("Foundations — type", () => {
         check("hovered link ink", sameColour(onHover.color, await painted(page, aHover.get("color")!)), `rgba(${onHover.color.join(", ")}), want ${aHover.get("color")}`);
         check("hovered link decoration", onHover.decoration === aHover.get("text-decoration"), `${onHover.decoration}, want ${aHover.get("text-decoration")}`);
         check("hovered link offset", onHover.offset === aHover.get("text-underline-offset"), `${onHover.offset}, want ${aHover.get("text-underline-offset")}`);
-        // Every figure on the page is tabular (_ds_bundle.css › html, body).
+        // Every figure on the page is tabular (components/bundle.css › html, body).
         const figures = await page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings);
         check("page figures", /"tnum"/u.test(figures), figures);
         expect(bad).toEqual([]);
@@ -492,7 +477,7 @@ test.describe("Foundations — radii, shadows and motion", () => {
                 return { colour, lengths };
             };
             const got = parts(ring!);
-            const want = parts(dsIn((mode === "dark" ? LAYOUT_DARK.get("--shadow-focus") : undefined) ?? LAYOUT.get("--shadow-focus")!, mode));
+            const want = parts(dsToken("--shadow-focus", mode));
             expect(got.lengths, `offset, blur and spread of ${ring}`).toEqual(want.lengths);
             const gotColour = await painted(page, got.colour);
             const wantColour = await painted(page, want.colour);
@@ -507,8 +492,8 @@ test.describe("Foundations — radii, shadows and motion", () => {
             return { duration: s.transitionDuration, easing: s.transitionTimingFunction };
         });
         const moving = await read();
-        expect(Number.parseFloat(moving.duration) * 1000).toBe(Number.parseFloat(LAYOUT.get("--dur-base")!));
-        expect(moving.easing).toBe(LAYOUT.get("--ease-in-out")!.replace(/\s+/gu, " ").replace(/,\s*/gu, ", "));
+        expect(Number.parseFloat(moving.duration) * 1000).toBe(Number.parseFloat(dsToken("--dur-base", "light")));
+        expect(moving.easing).toBe(dsToken("--ease-in-out", "light").replace(/\s+/gu, " ").replace(/,\s*/gu, ", "));
         await page.emulateMedia({ reducedMotion: "reduce" });
         // None, never a short one: a duration above zero makes a transition of every change (`reduced-motion.spec.ts`).
         expect((await read()).duration).toBe("0s");

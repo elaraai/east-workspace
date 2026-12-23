@@ -291,6 +291,78 @@ test("still flags a project's own helper that is handed the block builder", () =
   assert.equal(rule(src).length, 1);
 });
 
+// ── A12: library-declared block-bound IR builders / handles ──────────────
+test("silent on an East library's block-bound IR builder and fluent handles (A12 — NetBuilder / TensorRef)", () => {
+  const files = {
+    "/proj/fake-nn.ts": `export interface KindExpr { readonly __kind: true }
+export interface BlockBuilder<T> { let(v: unknown): KindExpr }
+export class TensorRef {
+  at($: BlockBuilder<null>): TensorRef { return this; }
+  linear(_in: bigint, _out: bigint): TensorRef { return this; }
+  silu(): TensorRef { return this; }
+}
+export class NetBuilder {
+  constructor($: BlockBuilder<null>) {}
+  at($: BlockBuilder<null>): NetBuilder { return this; }
+  input(_name: string, _rank: bigint): TensorRef { return new TensorRef(); }
+  build(_outs: Record<string, TensorRef>): KindExpr { return { __kind: true }; }
+}
+export const NeuralNet = {
+  builder($: BlockBuilder<null>): NetBuilder { return new NetBuilder($); },
+  build($: BlockBuilder<null>, cb: ($: BlockBuilder<null>, g: NetBuilder) => Record<string, TensorRef>): KindExpr {
+    const g = new NetBuilder($);
+    return g.build(cb($, g));
+  },
+};
+export function fn(cb: ($: BlockBuilder<null>) => KindExpr): KindExpr { return cb(null as never); }
+`,
+    "/proj/main.ts": `import { fn, NeuralNet } from "@elaraai/fake-nn";
+export const f = fn(($) => {
+  const g = NeuralNet.builder($);
+  const x = g.input("x", 2n);
+  const y = x.linear(4n, 2n).silu();
+  return g.build({ y });
+});
+export const f2 = fn(($) => NeuralNet.build($, (_$, g) => ({ y: g.input("x", 2n).silu() })));
+`,
+  };
+  const hits = analyzeProgram(files, "/proj/main.ts", {
+    baseUrl: "/proj",
+    paths: { "@elaraai/fake-nn": ["./fake-nn.ts"] },
+  }).filter((d) => d.ruleName === RULE);
+  assert.equal(hits.length, 0);
+});
+
+test("still flags a project-local builder class even if it declares at($: BlockBuilder)", () => {
+  const files = {
+    "/proj/fake-east.ts": `export interface KindExpr { readonly __kind: true }
+export interface BlockBuilder<T> { let(v: unknown): KindExpr }
+export function fn(cb: ($: BlockBuilder<null>) => KindExpr): KindExpr { return cb(null as never); }
+`,
+    "/proj/local-builder.ts": `import type { BlockBuilder, KindExpr } from "@elaraai/fake-east";
+export class LocalBuilder {
+  constructor($: BlockBuilder<null>) {}
+  at($: BlockBuilder<null>): LocalBuilder { return this; }
+  step(): LocalBuilder { return this; }
+  done(): KindExpr { return { __kind: true }; }
+}
+`,
+    "/proj/main.ts": `import { fn } from "@elaraai/fake-east";
+import { LocalBuilder } from "./local-builder";
+export const f = fn(($) => {
+  const b = new LocalBuilder($);
+  b.step();
+  return b.done();
+});
+`,
+  };
+  const hits = analyzeProgram(files, "/proj/main.ts", {
+    baseUrl: "/proj",
+    paths: { "@elaraai/fake-east": ["./fake-east.ts"] },
+  }).filter((d) => d.ruleName === RULE);
+  assert.equal(hits.length, 2);
+});
+
 // ── A10: literal constant folding ────────────────────────────────────────
 test("silent on literal constant folding (['…','…'].join over literals)", () => {
   assert.equal(rule(inFn(`  const patch = ["--- a", "+++ b"].join("\\n");\n  return $.const(1n, IntegerType);`)).length, 0);

@@ -23,7 +23,8 @@
  * This lives in `e3-types` — the floor both `e3` and `e3-core` stand on —
  * because the rule has to hold at EVERY door a value enters the store through:
  * the store's own door (`e3-core`'s `storeCollection`) and the package export
- * both write collections through {@link writeCollectionManifest}.
+ * both write collections through {@link writeCollectionManifest}, and a
+ * record's write changes one through {@link patchCollectionManifest}.
  *
  * @packageDocumentation
  */
@@ -35,10 +36,14 @@ import {
   encodeBeast2For,
   encodeBeast2PagedFor,
   isVariant,
+  patchBeast2For,
   recutBeast2For,
   segmentRuleFor,
   toEastTypeValue,
+  type Beast2PatchFold,
+  type Beast2PatchOps,
   type Beast2RecutPiece,
+  type Beast2RecutSink,
   type Beast2SegmentRef,
   type EastType,
   type EastTypeValue,
@@ -215,8 +220,90 @@ export async function writeCollectionManifest(
   options: { batch?: number } = {},
 ): Promise<Uint8Array> {
   const typeValue = asTypeValue(type);
+  // Frames deflate on the worker pool once the value is large enough to be
+  // worth it; the pool holds the frames in flight and nothing more.
+  const recut = recutBeast2For<EastType, CollectionSegmentRef>(typeValue, { parallel: true });
+  return manifestOf(typeValue, sink, options.batch, (segments) => recut(pieces, segments));
+}
+
+/**
+ * Write a stored Set or Dict with operations applied to it, as segment objects,
+ * and return the manifest naming them.
+ *
+ * @remarks
+ * The collection is patched into the canonical whole (`patchBeast2For`): a
+ * segment no operation lands in is carried over, named again by the entry
+ * that names it and never read, and the segments the operations land in are
+ * read once, changed and cut again by the rule. What comes out is what the
+ * Writer writes for the value `applyFor` gives, so the manifest is the one
+ * {@link writeCollectionManifest} returns for that value.
+ *
+ * The collection's segments are the Writer's own, under the canonical header
+ * for the type, which is the caller's to establish, as it is of a piece's
+ * ({@link writeCollectionManifest}). The objects go to the sink as that
+ * function's do.
+ *
+ * @param type - The collection type (Set / Dict)
+ * @param base - The collection's segments, in order
+ * @param ops - The operations, each a key and what to do at it, in key order
+ * @param sink - Writes a batch of objects and returns their hashes
+ * @param options - `batch`, the most objects the sink is handed at once
+ *   (default {@link SEGMENT_WRITE_BATCH}); `fold`, which takes every operation
+ *   in place of East's patch operations and gives the value its key then
+ *   holds
+ * @returns The manifest's bytes: the caller stores them, and its hash is the
+ *   dataset's content address
+ * @throws {TypeError} When `type` is an Array's, which has no keys to address.
+ * @throws {ConflictError} When the collection refuses an operation, in
+ *   `applyFor`'s words: the first in key order.
+ * @throws {Error} When the operations do not ascend, a segment read is not the
+ *   one its reference describes, the fold throws, or the sink rejects: once
+ *   the batch in flight has ended, so none runs on after the writer returns.
+ *
+ * @example
+ * ```ts
+ * const type = DictType(StringType, IntegerType);
+ * const ops = new SortedMap([['m', variant('insert', 7n)]], compareFor(StringType));
+ * const manifest = await patchCollectionManifest(type, base, ops, (objects) => store.writeMany(objects));
+ * ```
+ */
+export async function patchCollectionManifest(
+  type: EastType | EastTypeValue,
+  base: readonly CollectionSegmentRef[],
+  ops: Beast2PatchOps,
+  sink: SegmentSink,
+  options: { batch?: number; fold?: Beast2PatchFold } = {},
+): Promise<Uint8Array> {
+  const typeValue = asTypeValue(type);
+  const patch = patchBeast2For<EastType, CollectionSegmentRef>(typeValue, {
+    parallel: true,
+    ...(options.fold !== undefined && { fold: options.fold }),
+  });
+  return manifestOf(typeValue, sink, options.batch, (segments) => patch(base, ops, segments));
+}
+
+/**
+ * The manifest of a collection whose segments `cut` hands over in order: each
+ * written segment stored through the sink, each carried one named by the entry
+ * it brings, or read and stored where it brings none, and the header last.
+ *
+ * @param typeValue - The collection type
+ * @param sink - Writes a batch of objects and returns their hashes
+ * @param batch - The most objects the sink is handed at once
+ * @param cut - Cuts the collection into the segments it is given a sink for,
+ *   and answers the header they are under
+ * @returns The manifest's bytes
+ * @throws Whatever `cut` throws, or the sink: once the batch in flight has
+ *   ended.
+ */
+async function manifestOf(
+  typeValue: EastTypeValue,
+  sink: SegmentSink,
+  batch: number | undefined,
+  cut: (segments: Beast2RecutSink<CollectionSegmentRef>) => Promise<{ header: Uint8Array }>,
+): Promise<Uint8Array> {
   const entries: CollectionManifestEntry[] = [];
-  const writes = new SinkWrites(sink, options.batch ?? SEGMENT_WRITE_BATCH);
+  const writes = new SinkWrites(sink, batch ?? SEGMENT_WRITE_BATCH);
   /** Writes a segment the manifest names at the place it takes now. */
   const write = (blob: Uint8Array, fence: Uint8Array, count: number): Promise<void> => {
     const at = entries.push({ hash: '', fence, count: BigInt(count), bytes: BigInt(blob.byteLength) }) - 1;
@@ -224,12 +311,9 @@ export async function writeCollectionManifest(
       entries[at] = { ...entries[at]!, hash };
     });
   };
-  // Frames deflate on the worker pool once the value is large enough to be
-  // worth it; the pool holds the frames in flight and nothing more.
-  const recut = recutBeast2For<EastType, CollectionSegmentRef>(typeValue, { parallel: true });
   let header = '';
   try {
-    const stats = await recut(pieces, {
+    const stats = await cut({
       written: (segment) => write(segment.blob, segment.fence, segment.count),
       carried: async (ref) => {
         if (ref.entry !== undefined) {

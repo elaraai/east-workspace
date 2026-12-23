@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/e3-ui-components",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "React Query hooks and preview components for the e3 API",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -41,8 +41,8 @@
   "scripts": {
     "build": "pnpm run typecheck && vite build && tsc -p tsconfig.json --emitDeclarationOnly",
     "typecheck": "tsc -p tsconfig.typecheck.json",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "lint": "node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js .",
+    "lint:fix": "node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js . --fix",
     "test": "pnpm run test:node && pnpm run test:components",
     "test:node": "node --import tsx --test test/*.spec.ts test/**/*.spec.ts",
     "snapshot": "tsx scripts/snapshot.ts",

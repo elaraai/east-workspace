@@ -18,6 +18,8 @@ set(EAST_C_SOURCES
     src/emit_writer.c
     src/merge.c
     src/unit.c
+    src/unit_fold.c
+    src/unit_patch.c
     src/file_map.c
     src/file_create.c
     src/exit_with_parent.c
@@ -60,7 +62,10 @@ set(EAST_C_SOURCES
     src/serialization/beast2/v5/stream.c
     src/serialization/beast2/v5/runs.c
     src/serialization/beast2/v5/manifest.c
+    src/serialization/beast2/v5/canonical.c
     src/serialization/beast2/v5/intake.c
+    src/serialization/beast2/v5/recut.c
+    src/serialization/beast2/v5/segment_patch.c
     src/serialization/beast2/v5/project.c
     src/serialization/csv.c
     src/serialization/east_parser.c
@@ -355,13 +360,15 @@ if(WIN32)
     target_link_libraries(test_compliance Threads::Threads)
 endif()
 
-# B-tree leverage gate: proves tidwall/btree.c integrates with east-c's
-# allocator, east_value_compare, and refcounted-value teardown before the
-# Set/Dict representation is migrated onto it. Not part of the IR compliance
-# suite — run directly (and under ASan) to validate the integration.
+# B-tree gate: tidwall/btree.c, which backs a Set or Dict past its small
+# arrays, holds east-c's refcounted values through east-c's allocator,
+# east_value_compare and a release on teardown, delete and replace. Run under
+# ASan/LSan (run_leak_check.sh's build-asan config): a missed release is a
+# leak there, and a second one a double free.
 if(TARGET btreec)
     add_executable(test_btree_gate tests/test_btree_gate.c)
     target_link_libraries(test_btree_gate east-c btreec)
+    add_test(NAME btree_gate COMMAND test_btree_gate)
 endif()
 
 # Recursive-type lifecycle gate: proves EAST_TYPE_RECURSIVE wrappers follow
@@ -733,6 +740,19 @@ add_executable(test_value_compare tests/test_value_compare.c)
 target_link_libraries(test_value_compare east-c)
 add_test(NAME value_compare COMMAND test_value_compare)
 
+# Distance gate (#2029): east_value_distance_for is TypeScript's distanceFor to
+# the same float. Each measure of each kind of value, the floats that are no
+# number and the largest integers among them; a string's and an array's
+# alignment within the budget and past it; a pair of containers met again and
+# one met inside itself; and the distance from a to b the one from b to a, bit
+# for bit. Run under ASan/LSan for the alignment's rows and the pairs it keeps.
+add_executable(test_distance tests/test_distance.c)
+target_link_libraries(test_distance east-c)
+if(NOT WIN32)
+    target_link_libraries(test_distance m)
+endif()
+add_test(NAME distance COMMAND test_distance)
+
 # A bound of a key range (#1616): the types that are a key's type cut short,
 # the words a bound of any other type is refused in — TypeScript's, to the
 # letter — and how a key stands to a bound, over the orders that are easy to
@@ -836,6 +856,15 @@ target_link_libraries(test_builtin_data east-c)
 add_test(NAME builtin_data COMMAND test_builtin_data)
 set_tests_properties(builtin_data PROPERTIES TIMEOUT 60)
 
+# JSON decode-error gate: east_json_decode_with_error quotes the object it
+# refuses, and names the field, each as long as the document or the type made
+# it. Each refusal is held to its whole message at several hundred bytes: two
+# were once written into buffers sized for less. Run under ASan/LSan, which is
+# what holds each to no write out of bounds.
+add_executable(test_json_decode_error tests/test_json_decode_error.c)
+target_link_libraries(test_json_decode_error east-c)
+add_test(NAME json_decode_error COMMAND test_json_decode_error)
+
 # Profiler bridge-note gate (#1357): a host running a platform function in its
 # own runtime reports what a call spent on the bridge (converting arguments and
 # results, the element crossings its body made); the note lands on the platform
@@ -868,6 +897,71 @@ target_link_libraries(test_beast2_corpus east-c)
 add_test(NAME beast2_corpus COMMAND test_beast2_corpus)
 set_tests_properties(beast2_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Re-cutting and patching a stored collection (v5/recut.c, v5/segment_patch.c),
+# held to the Writer over every value of the beast2 conformance corpus: a
+# re-cut of pieces cut at every element, each as the Writer's segments of its
+# part or as its elements, and a patch of every shape (no operation, one, every
+# key, the first and last key of every segment, whole segments deleted, the
+# same through a fold) are the segments the Writer writes for the whole value,
+# which are first held to the manifest TypeScript wrote for it. Every conflict
+# is ApplyPatch's, in its words; every refusal is in TypeScript's; and a
+# segment cut short or changed at every byte is refused with a message or read
+# as the segment its bytes then are. The refusals and the changed segment run
+# without the corpus; the test then skips (exit 77) unless `make test-export`
+# has produced $EAST_TEST_IR_DIR/beast2_corpus. Run under ASan/LSan: it is what
+# holds a hostile segment to no read out of bounds, and every error path to
+# its lifetimes.
+add_executable(test_beast2_recut tests/test_beast2_recut.c)
+target_link_libraries(test_beast2_recut east-c)
+add_test(NAME beast2_recut COMMAND test_beast2_recut)
+set_tests_properties(beast2_recut PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# A patch unit's memory (east_unit_patch): the same few megabytes whatever the
+# collection holds and however many operations it applies. Collections of a
+# thousand rows to a million, a hundred operations to a hundred thousand over
+# the million, and rows of a megabyte are each staged a row at a time and
+# patched, the result's manifest held to the rows it must name, and the
+# process's peak resident memory to the smallest case's plus a fixed
+# allowance. EAST_SCALE_TESTS takes it to ten million rows and a million
+# operations. Under ASan the cases run and the memory is not held.
+add_executable(test_unit_patch_memory tests/test_unit_patch_memory.c)
+target_link_libraries(test_unit_patch_memory east-c)
+add_test(NAME unit_patch_memory COMMAND test_unit_patch_memory)
+set_tests_properties(unit_patch_memory PROPERTIES TIMEOUT 1800
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# What a patch unit reads, fuzzed (fuzz/fuzz_patch.c): a segment, a patch's
+# operations, a fence and a manifest are data, staged wherever a unit's host
+# put them, and one input drives the segment reader, the patcher and a re-cut,
+# or a whole patch unit over files, across a Dict, a Set, a Dict of structs, a
+# Dict of a recursive type and an Array. Whatever the bytes, each must end in
+# an answer with nothing left held. fuzz_patch_replay replays inputs with any
+# compiler, and its --self-test is a gate: the seeds a fuzzer starts from and
+# a fixed, seeded set of inputs made from them. Run under ASan/LSan, which is
+# what holds each to no read or write out of bounds. fuzz_patch is the
+# coverage-guided target, built with clang's libFuzzer on request
+# (EAST_C_FUZZ=ON, as `make fuzz` in libs/east-c configures it). The harness
+# stages a unit's files with POSIX calls, and the fuzzer runs on Linux and
+# macOS: neither target is built on Windows.
+option(EAST_C_FUZZ "Build the libFuzzer targets (needs clang)" OFF)
+if(NOT WIN32)
+    add_executable(fuzz_patch_replay fuzz/fuzz_patch.c)
+    target_compile_definitions(fuzz_patch_replay PRIVATE EAST_FUZZ_STANDALONE)
+    target_link_libraries(fuzz_patch_replay east-c)
+    add_test(NAME fuzz_patch_replay COMMAND fuzz_patch_replay --self-test)
+    set_tests_properties(fuzz_patch_replay PROPERTIES TIMEOUT 600)
+    if(EAST_C_FUZZ)
+        if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+            message(FATAL_ERROR "EAST_C_FUZZ needs clang: libFuzzer is its runtime")
+        endif()
+        add_executable(fuzz_patch fuzz/fuzz_patch.c)
+        target_compile_options(fuzz_patch PRIVATE -fsanitize=fuzzer)
+        target_link_options(fuzz_patch PRIVATE -fsanitize=fuzzer)
+        target_link_libraries(fuzz_patch east-c)
+    endif()
+endif()
 
 # The loop projection corpus TypeScript exports beside the compliance IR
 # (east/test/loop_projection_corpus.spec.ts): loops over a paged input, each

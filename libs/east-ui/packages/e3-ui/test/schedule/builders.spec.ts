@@ -187,6 +187,41 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
         assert.doesNotThrow(() => allocation(datedBins, { newKey: East.function([SetType(DateTimeType)], DateTimeType, (_$, _taken) => at("2027-05-11T00:00:00Z")) }),
             "a bin keyed by the app's own rule");
     });
+
+    test("a Calendar and a Plan refuse, as the page is built, a kind whose templates make events under a key neither they nor the app make — and any over a composite record with two sources of its own; one that only moves a plain record's events takes it keyed by any type (east-workspace#2063)", () => {
+        const Job = StructType({ title: StringType, start: DateTimeType, end: DateTimeType });
+        const Jobs = DictType(StringType, Job);
+        const feed = e3.input("builders_spec_jobs_feed", Jobs, variant("value", new Map()));
+        const dated = e3.record("builders_spec_jobs_dated", DictType(DateTimeType, Job), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+        // One source of its own beside the one loads write: a new job is that source's, under a key made at its key type.
+        const one = e3.recordComposite("builders_spec_jobs_one", Job, {
+            sources: (source) => ({ erp: source.loadDiff(StringType, feed, East.function([Jobs], Jobs, (_$, rows) => rows)), own: source.mutations(IntegerType) }),
+            initial: { own: new Map() }, mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        // Two of its own: whose a new job would be, only the app says.
+        const two = e3.recordComposite("builders_spec_jobs_two", Job, {
+            sources: (source) => ({ day: source.mutations(StringType), night: source.mutations(StringType) }),
+            initial: { day: new Map(), night: new Map() }, mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        const kindOf = (record: unknown, build: "build" | "buildPlan", options: object = {}) => East.function([], NullType, ($) => {
+            const bound = $.let(Record.bind(record as typeof dated, ["patch"]));
+            Schedule.events(bound as never, { name: "Job", icon: "i", title: "title", start: "start", end: "end", ...options } as never)[build]("job");
+        });
+        const templates = [{ key: "proof", name: "Proof", duration: variant("hours", 2), values: { title: "Proof" } }];
+        for (const [build, builder] of [["build", "Calendar"], ["buildPlan", "Plan"]] as const) {
+            for (const [record, key, options] of [[dated, DateTimeType, { templates }], [two, two.type.key, {}], [two, two.type.key, { templates }]] as const) {
+                assert.throws(() => kindOf(record, build, options), {
+                    message: `Schedule.events: "Job": the events are keyed by ${printType(key)}, and the ${builder} makes one with no key typed — give \`rowKey\`, building one's key from its row, ` +
+                        "or `newKey`, making one from the keys taken, or key them by String or Integer",
+                });
+            }
+            assert.doesNotThrow(() => kindOf(dated, build), "jobs keyed by a date, moved and never made");
+            assert.doesNotThrow(() => kindOf(one, build, { templates }), "one source of its own, keyed by Integer");
+            assert.doesNotThrow(() => kindOf(dated, build, { templates, rowKey: (job: { start: unknown }) => job.start }), "a job keyed by its start, as its `rowKey` builds it");
+            const byDay = East.function([SetType(two.type.key)], two.type.key, (_$, _taken) => variant("day", "J-1"));
+            assert.doesNotThrow(() => kindOf(two, build, { templates, newKey: byDay }), "a job of the app's own rule's source");
+        }
+    });
 });
 
 // ============================================================================

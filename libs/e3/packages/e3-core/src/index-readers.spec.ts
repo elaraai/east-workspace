@@ -27,7 +27,8 @@ import { DatasetSegments } from './dataset-open.js';
 import { functionCallUnkept } from './execution/functionCallUnkept.js';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
-import { readRecordState, recordMutate } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate } from './records.js';
 import { LocalStorage } from './storage/local/index.js';
 import type { StorageBackend } from './storage/interfaces.js';
 import { at, createTempDir, createTestRepo, decodedOf, onRuntime, removeTempDir, removeTestRepo, stockRuntimesOnPath } from './test-helpers.js';
@@ -293,7 +294,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
           .filter((_$, _sheets, counted) => East.greaterEqual(counted, from).and(() => East.less(counted, to)))
           .groupReduce(
             (_$, _sheets, counted) => East.DateTime.roundDownMonth(counted, 1n),
-            ($) => $.const({ count: 0n, ms: 0n, values: none }, RecordNestedTotalsType),
+            ($) => $.const({ count: 0n, ms: 0n, values: none, byKey: none }, RecordNestedTotalsType),
             (_$, totals, sheets) => ({
               count: totals.count.add(1n),
               ms: totals.ms,
@@ -301,6 +302,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
                 none: () => ({ sum: sheets, min: sheets, max: sheets, last: sheets }),
                 some: (_$, was) => ({ sum: was.sum.add(sheets), min: East.min(was.min, sheets), max: East.max(was.max, sheets), last: sheets }),
               })),
+              byKey: totals.byKey,
             }),
           )),
       // The same totals a week, of a window of whole weeks (#1739): the weeks are kept beside the months, never made of them
@@ -309,7 +311,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
           .filter((_$, _sheets, counted) => East.greaterEqual(counted, from).and(() => East.less(counted, to)))
           .groupReduce(
             (_$, _sheets, counted) => East.DateTime.roundDownWeek(counted, 1n),
-            ($) => $.const({ count: 0n, ms: 0n, values: none }, RecordNestedTotalsType),
+            ($) => $.const({ count: 0n, ms: 0n, values: none, byKey: none }, RecordNestedTotalsType),
             (_$, totals, sheets) => ({
               count: totals.count.add(1n),
               ms: totals.ms,
@@ -317,6 +319,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
                 none: () => ({ sum: sheets, min: sheets, max: sheets, last: sheets }),
                 some: (_$, was) => ({ sum: was.sum.add(sheets), min: East.min(was.min, sheets), max: East.max(was.max, sheets), last: sheets }),
               })),
+              byKey: totals.byKey,
             }),
           )),
       // A line's sum of its units' sheets a week, of a window of whole weeks: each unit's own in the week, then theirs
@@ -451,7 +454,7 @@ describe('a reader for each kind of index, on every runner', { timeout: 900_000,
     if (rec.kind === 'composite') assert.fail(`${record} is unexpectedly composite`);
     const held = rec.indexes.get(index);
     assert.ok(held !== undefined, `the state names ${index}`);
-    return (await DatasetSegments.open(storage, repo, held.manifest)).segmentCount;
+    return (await DatasetSegments.open(storage, repo, held.sources.get(PLAIN_SOURCE)!)).segmentCount;
   }
 
   /** A call no store keeps, of a function of the package, through the workspace: its value's bytes, and its log. */

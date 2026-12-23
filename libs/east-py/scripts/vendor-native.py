@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025 Elara AI Pty Ltd
+# Licensed under the Business Source License 1.1. See LICENSE.md for details.
 """Stage native sources into a package's ``_vendor/`` so it builds without the
 monorepo present — i.e. from a PyPI sdist or inside a cibuildwheel container,
 where only the package directory is available.

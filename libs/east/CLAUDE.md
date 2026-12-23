@@ -92,6 +92,16 @@ runs on multiple backends (TS reference compiler, Python, C, future Julia).
   `test/floor/` is an engine with the newer built-ins taken away, which `make
   test-floor` runs the whole suite on (CI does, on Linux); its spec fails
   while TypeScript's library declares a built-in it does not account for.
+- `eslint/any-ceiling.js` — the lint rule `east-any/ceiling`: this package
+  holds no more `any` than it did, file by file. `eslint/any-ceilings.js`
+  lists each file that holds some with how many; a number there only goes
+  down (lint fails over it, and under it until it is lowered), a file that
+  reaches none loses its line, and a file not listed holds none — so new
+  code here is written without `any`, and none is added to old code.
+  `eslint/ceilings.js` is how a ceiling is found and judged, which
+  east-ui-components' `east-ui/recipe-styles` shares
+  (`test/lint/any-ceiling.spec.ts`;
+  `../../docs/conventions/EAST_TS_INTEROP.md` §11).
 - `devdocs/` — `BEAST2.md` and `QUERY.md`; design documents are kept outside
   this repository.
 - `example/`, `contrib/` — experiments and scratch (per
@@ -113,8 +123,7 @@ checkout's `tmp/east-test-ir` and `tmp/east-examples-ir`, which the root
   editing any public export.
 - `SKILL.md` — authoring cheat-sheet for end-users; **matches the `east:east`
   plugin skill — DO NOT EDIT casually**.
-- `devdocs/SERIALIZATION.md` — canonical reference for the type system,
-  ordering, and serialization formats.
+- `devdocs/BEAST2.md` — the binary format a value is stored and sent in.
 - `../../docs/conventions/EAST_TS_INTEROP.md` — TS↔East interop rules
   (`isValueOf`, `compareFor`, `variant`).
 - `../../docs/conventions/EXAMPLES_AUTHORING.md` — the `*.examples.ts`

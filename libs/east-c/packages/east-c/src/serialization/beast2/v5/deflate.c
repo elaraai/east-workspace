@@ -347,6 +347,8 @@ size_t b2v5_inflate_prefix(const uint8_t *src, size_t src_len, uint8_t *dst, siz
     size_t out_len = dst_cap;
     tinfl_status s = tinfl_decompress(&d, src, &in_len, dst, dst, &out_len,
                                       TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    if (s < TINFL_STATUS_DONE && s != TINFL_STATUS_HAS_MORE_OUTPUT) return 0;
+    /* A failure is negative; done, out of input and a full dst are not, and
+     * each leaves the prefix it reached. */
+    if (s < TINFL_STATUS_DONE) return 0;
     return out_len;
 }

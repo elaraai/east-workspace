@@ -12,6 +12,8 @@
 #include <east/serialization.h>
 #include <east/type_of_type.h>
 
+#include "unit_files.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +31,7 @@
  * struct encodes in; a variant's cases by name. */
 static const char *location_fields[3] = {"filename", "line", "column"};
 static const char *failed_fields[2] = {"message", "locations"};
+static const char *conflict_fields[3] = {"job", "message", "locations"};
 static const char *timing_fields[4] = {"load", "compile", "execute", "output"};
 static const char *result_fields[3] = {"outcome", "peakBytes", "timings"};
 
@@ -74,12 +77,18 @@ EastType *east_unit_type(void)
     EastType *intake_types[4] = {&east_string_type, &east_string_type,
                                  option_of(east_struct_type(range_names, range_types, 2)),
                                  &east_string_type};
-    const char *work_names[3] = {"intake", "merge", "run"};
-    EastType *work_types[3] = {east_struct_type(intake_names, intake_types, 4),
+    const char *job_names[4] = {"base", "ops", "fold", "output"};
+    EastType *job_types[4] = {&east_string_type, &east_string_type, option_of(&east_string_type),
+                              &east_string_type};
+    const char *patch_names[1] = {"jobs"};
+    EastType *patch_types[1] = {east_array_type(east_struct_type(job_names, job_types, 4))};
+    const char *work_names[4] = {"intake", "merge", "patch", "run"};
+    EastType *work_types[4] = {east_struct_type(intake_names, intake_types, 4),
                                east_struct_type(merge_names, merge_types, 3),
+                               east_struct_type(patch_names, patch_types, 1),
                                east_struct_type(run_names, run_types, 4)};
     const char *names[5] = {"work", "platforms", "threads", "fetch", "result"};
-    EastType *types[5] = {east_variant_type(work_names, work_types, 3), strings, &east_integer_type,
+    EastType *types[5] = {east_variant_type(work_names, work_types, 4), strings, &east_integer_type,
                           &east_boolean_type, &east_string_type};
     return east_struct_type(names, types, 5);
 }
@@ -87,14 +96,16 @@ EastType *east_unit_type(void)
 EastType *east_unit_result_type(void)
 {
     EastType *location_types[3] = {&east_string_type, &east_integer_type, &east_integer_type};
-    EastType *failed_types[2] = {
-        &east_string_type, east_array_type(east_struct_type(location_fields, location_types, 3))};
-    const char *outcome_names[2] = {"failed", "ok"};
-    EastType *outcome_types[2] = {east_struct_type(failed_fields, failed_types, 2),
+    EastType *locations = east_array_type(east_struct_type(location_fields, location_types, 3));
+    EastType *conflict_types[3] = {&east_integer_type, &east_string_type, locations};
+    EastType *failed_types[2] = {&east_string_type, locations};
+    const char *outcome_names[3] = {"conflict", "failed", "ok"};
+    EastType *outcome_types[3] = {east_struct_type(conflict_fields, conflict_types, 3),
+                                  east_struct_type(failed_fields, failed_types, 2),
                                   &east_null_type};
     EastType *timing_types[4] = {&east_float_type, &east_float_type, &east_float_type,
                                  &east_float_type};
-    EastType *types[3] = {east_variant_type(outcome_names, outcome_types, 2), &east_integer_type,
+    EastType *types[3] = {east_variant_type(outcome_names, outcome_types, 3), &east_integer_type,
                           east_struct_type(timing_fields, timing_types, 4)};
     return east_struct_type(result_fields, types, 3);
 }
@@ -103,9 +114,7 @@ EastType *east_unit_result_type(void)
 /*  Files                                                              */
 /* ================================================================== */
 
-/* The whole of the file at `path`, malloc'd, or NULL with the message
- * posted. */
-static uint8_t *read_file(const char *path, size_t *len_out)
+uint8_t *east_unit_read_file(const char *path, size_t *len_out)
 {
     char msg[1024];
     FILE *f = fopen(path, "rb");
@@ -141,7 +150,7 @@ static uint8_t *read_file(const char *path, size_t *len_out)
     return data;
 }
 
-static bool write_file(const char *path, const uint8_t *bytes, size_t len)
+bool east_unit_write_file(const char *path, const uint8_t *bytes, size_t len)
 {
     char msg[1024];
     FILE *f = east_fopen_write(path, "wb");
@@ -218,6 +227,13 @@ static char *resolve_option(const char *base, EastValue *option, bool *oom)
 void east_unit_free(EastUnit *unit)
 {
     if (!unit) return;
+    for (size_t i = 0; i < unit->num_jobs; i++) {
+        free(unit->jobs[i].base);
+        free(unit->jobs[i].ops);
+        free(unit->jobs[i].fold);
+        free(unit->jobs[i].output);
+    }
+    free(unit->jobs);
     free(unit->program);
     /* A unit read part-way holds what it got: an array the read could not
      * allocate is NULL, whatever count it was to hold. */
@@ -256,6 +272,27 @@ static bool intake_fields(EastUnit *unit, EastValue *body, const char *base)
     unit->output.kind = EAST_UNIT_VALUE;
     unit->output.path = resolve_path(base, east_struct_get_field_idx(body, 3));
     return unit->inputs[0] && unit->type && unit->output.path;
+}
+
+/* Reads a patch unit's jobs. False on OOM. */
+static bool patch_fields(EastUnit *unit, EastValue *body, const char *base)
+{
+    EastValue *jobs = east_struct_get_field_idx(body, 0);
+    size_t n = jobs->data.array.len;
+    unit->jobs = calloc(n ? n : 1, sizeof(EastUnitPatchJob));
+    if (!unit->jobs) return false;
+    unit->num_jobs = n;
+    bool oom = false;
+    for (size_t i = 0; i < n; i++) {
+        EastValue *job = jobs->data.array.items[i];
+        EastUnitPatchJob *j = &unit->jobs[i];
+        j->base = resolve_path(base, east_struct_get_field_idx(job, 0));
+        j->ops = resolve_path(base, east_struct_get_field_idx(job, 1));
+        j->fold = resolve_option(base, east_struct_get_field_idx(job, 2), &oom);
+        j->output = resolve_path(base, east_struct_get_field_idx(job, 3));
+        oom = oom || !j->base || !j->ops || !j->output;
+    }
+    return !oom;
 }
 
 /* Reads a run or merge unit's inputs — a run's parameters, a merge's parts —
@@ -303,8 +340,11 @@ static bool unit_fields(EastUnit *unit, EastValue *value, const char *base)
     EastValue *body = work->data.variant.value;
     unit->merge = strcmp(east_variant_case_name(work), "merge") == 0;
     unit->intake = strcmp(east_variant_case_name(work), "intake") == 0;
+    unit->patch = strcmp(east_variant_case_name(work), "patch") == 0;
     if (unit->intake) {
         oom = !intake_fields(unit, body, base);
+    } else if (unit->patch) {
+        oom = !patch_fields(unit, body, base);
     } else if (unit->merge) {
         unit->range = resolve_option(base, east_struct_get_field_idx(body, 1), &oom);
     } else {
@@ -313,7 +353,7 @@ static bool unit_fields(EastUnit *unit, EastValue *value, const char *base)
         unit->whole =
             strcmp(east_variant_case_name(east_struct_get_field_idx(body, 3)), "whole") == 0;
     }
-    if (!unit->intake) oom = !program_fields(unit, body, base) || oom;
+    if (!unit->intake && !unit->patch) oom = !program_fields(unit, body, base) || oom;
 
     EastValue *platforms = east_struct_get_field_idx(value, 1);
     size_t num_platforms = platforms->data.array.len;
@@ -333,7 +373,7 @@ static bool unit_fields(EastUnit *unit, EastValue *value, const char *base)
 EastUnit *east_unit_read(const char *path)
 {
     size_t len = 0;
-    uint8_t *data = read_file(path, &len);
+    uint8_t *data = east_unit_read_file(path, &len);
     if (!data) return NULL;
     EastValue *value = east_beast2_decode_full(data, len, east_unit_type());
     free(data);
@@ -406,9 +446,13 @@ bool east_unit_write_result(const char *path, const EastUnitResult *result)
     if (result->ok) {
         outcome = east_variant_new("ok", east_null(), outcome_type);
     } else {
-        /* "failed" sorts first among the cases. */
-        EastType *failed_type = outcome_type->data.variant.cases[0].type;
-        EastType *location_type = failed_type->data.struct_.fields[1].type->data.element;
+        /* A conflict and a failure hold the same message and locations; a
+         * conflict says its job first. */
+        const char *name = result->conflict ? "conflict" : "failed";
+        EastType *case_type =
+            outcome_type->data.variant.cases[east_variant_type_case_idx(outcome_type, name)].type;
+        EastType *location_type =
+            case_type->data.struct_.fields[result->conflict ? 2 : 1].type->data.element;
         EastValue *locations = east_array_new(location_type);
         for (size_t i = 0; locations && i < result->num_locations; i++) {
             const EastUnitLocation *l = &result->locations[i];
@@ -422,9 +466,18 @@ bool east_unit_write_result(const char *path, const EastUnitResult *result)
             }
             east_value_release(location);
         }
-        EastValue *fields[2] = {east_string(result->message ? result->message : ""), locations};
-        outcome =
-            owned_case("failed", owned_struct(failed_fields, fields, 2, failed_type), outcome_type);
+        /* A part that could not be made leaves the whole outcome NULL, and
+         * nothing of it held (owned_struct). */
+        EastValue *message = east_string(result->message ? result->message : "");
+        EastValue *body;
+        if (result->conflict) {
+            EastValue *fields[3] = {east_integer(result->job), message, locations};
+            body = owned_struct(conflict_fields, fields, 3, case_type);
+        } else {
+            EastValue *fields[2] = {message, locations};
+            body = owned_struct(failed_fields, fields, 2, case_type);
+        }
+        outcome = owned_case(name, body, outcome_type);
     }
     EastValue *timings_values[4] = {east_float(result->load_ms), east_float(result->compile_ms),
                                     east_float(result->execute_ms), east_float(result->output_ms)};
@@ -437,7 +490,7 @@ bool east_unit_write_result(const char *path, const EastUnitResult *result)
         east_builtin_error("out of memory writing a result");
         return false;
     }
-    bool ok = write_file(path, bytes->data, bytes->len);
+    bool ok = east_unit_write_file(path, bytes->data, bytes->len);
     byte_buffer_free(bytes);
     return ok;
 }
@@ -460,7 +513,7 @@ bool east_unit_write_value(const char *path, EastValue *value, EastType *type,
             east_type_holds_function(type) ? source_map : NULL);
     ByteBuffer *bytes = east_beast2_encode_full(value, type);
     if (!bytes) return false;
-    bool ok = write_file(path, bytes->data, bytes->len);
+    bool ok = east_unit_write_file(path, bytes->data, bytes->len);
     byte_buffer_free(bytes);
     return ok;
 }
@@ -729,7 +782,7 @@ bool east_unit_intake(const EastUnit *unit, EastBeast2IntakeStats *stats)
 {
     if (!east_type_type) east_type_of_type_init();
     size_t len = 0;
-    uint8_t *bytes = east_type_type ? read_file(unit->type, &len) : NULL;
+    uint8_t *bytes = east_type_type ? east_unit_read_file(unit->type, &len) : NULL;
     EastValue *declared = bytes ? east_beast2_decode_full(bytes, len, east_type_type) : NULL;
     free(bytes);
     EastType *type = declared ? east_type_from_value(declared) : NULL;

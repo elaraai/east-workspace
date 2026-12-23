@@ -6,12 +6,14 @@
 /**
  * IconButton recipe — square button sized for an icon glyph.
  *
- * Spec sources: `.x-btn` (26×26 outline), commit-bar / diff-foot icon
- * triggers. Sizes match the button recipe so a pair of label + icon
- * triggers can sit on the same row.
+ * Sizes match the button recipe's — `xs` 26, `sm` 28, `md` 32, `lg` 40 — so a
+ * pair of label + icon triggers can sit on the same row.
  *
- * The smallest, `2xs`, is the design system's small ghost icon button
- * (`.ibtn.sm`, 24×24 at `--r-md`): a frame's eyebrow menu.
+ * The smallest, `2xs`, is the design system's small ghost icon button on its
+ * own (the Button card's `.btn.sm.ib`, 24×24 at `--r-md`): a frame's eyebrow
+ * menu. The card's squares — 32, the small 24, the 26 beside a small button,
+ * a toolbar row's 28 — are `md`, `2xs`, `xs` and `sm`, held to it by
+ * `button-sizes.test.ts`.
  *
  * Each size's glyph is an even number of pixels tall in its even square — 14
  * in 24, 26 and 28 (the design system's small icon), 14 in 32, 16 in 40 — so its

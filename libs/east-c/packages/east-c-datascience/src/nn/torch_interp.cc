@@ -3,11 +3,14 @@
  * Licensed under the Business Source License 1.1. See LICENSE.md for details.
  */
 #include "torch_interp.h"
+#include "cuda_splitmix.h"
 
 #include "../value_util.h"
 
 #include <ATen/CPUGeneratorImpl.h>
+#include <ATen/DeviceAccelerator.h>
 #include <ATen/autocast_mode.h>
+#include <c10/core/DeviceGuard.h>
 
 #include <algorithm>
 #include <cmath>
@@ -40,15 +43,6 @@ int64_t axis_of(const Tensor &t, int64_t axis, const Bad &bad)
     if (axis < -r || axis >= r)
         throw bad("axis " + std::to_string(axis) + " is outside a rank of " + std::to_string(r));
     return axis < 0 ? axis + r : axis;
-}
-
-void check_index(const Tensor &index, int64_t n, const Bad &bad, const std::string &what)
-{
-    if (index.numel() == 0) return;
-    int64_t lo = index.min().item<int64_t>(), hi = index.max().item<int64_t>();
-    if (lo < 0 || hi >= n)
-        throw bad(what + " " + std::to_string(lo < 0 ? lo : hi) + " is outside 0 .. " +
-                  std::to_string(n - 1));
 }
 
 int64_t segments_count(const Tensor &size, const Bad &bad)
@@ -170,6 +164,46 @@ DType dtype_of_tensor(const Tensor &t)
     return DType::Integer;
 }
 
+IntMeta compute_cpu_int_meta(const Tensor &t)
+{
+    TORCH_CHECK(t.device().is_cpu() && t.scalar_type() == torch::kInt64,
+                "compute_cpu_int_meta expects a CPU int64 tensor");
+    IntMeta m;
+    int64_t n = t.numel();
+    if (n == 0) {
+        m.empty = true;
+        m.has_sorted = (t.dim() == 1);
+        m.non_decreasing = true;
+        return m;
+    }
+    Tensor c = t.contiguous();
+    const int64_t *p = c.data_ptr<int64_t>();
+    int64_t lo = p[0], hi = p[0];
+    if (t.dim() == 1) {
+        bool sorted = true;
+        int64_t prev = lo;
+        for (int64_t i = 1; i < n; i++) {
+            int64_t v = p[i];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+            if (v < prev) sorted = false;
+            prev = v;
+        }
+        m.has_sorted = true;
+        m.non_decreasing = sorted;
+    } else {
+        for (int64_t i = 1; i < n; i++) {
+            int64_t v = p[i];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+    }
+    m.empty = false;
+    m.min_val = lo;
+    m.max_val = hi;
+    return m;
+}
+
 torch::ScalarType scalar_type_of(DType d)
 {
     switch (d) {
@@ -193,16 +227,77 @@ const uint64_t GAMMA = 0x9E3779B97F4A7C15ULL, MIX1 = 0xBF58476D1CE4E5B9ULL,
 /* A logical right shift of an int64 tensor. */
 Tensor lsr(const Tensor &z, int64_t k)
 {
-    return torch::bitwise_right_shift(z, k) & (int64_t)((1ULL << (64 - k)) - 1);
+    return torch::bitwise_right_shift(z, k).bitwise_and_((int64_t)((1ULL << (64 - k)) - 1));
 }
 
 /* SplitMix64's finaliser over an int64 tensor (wrapping arithmetic). */
 Tensor mix64_tensor(const Tensor &z0)
 {
-    Tensor z = (z0 ^ lsr(z0, 30)) * (int64_t)MIX1;
-    z = (z ^ lsr(z, 27)) * (int64_t)MIX2;
-    return z ^ lsr(z, 31);
+    Tensor z = (z0 ^ lsr(z0, 30)).mul_((int64_t)MIX1);
+    z.bitwise_xor_(lsr(z, 27)).mul_((int64_t)MIX2);
+    return z.bitwise_xor_(lsr(z, 31));
 }
+
+/* Exact int64 threshold `t` so `(top >= t) == ((top * 2^-53) >= p)` for all 53-bit `top`. */
+int64_t dropout_threshold(double p)
+{
+    return static_cast<int64_t>(std::ceil(std::ldexp(p, 53)));
+}
+
+/* SplitMix64 int64 hashes on `dev`, shaped `[keys.size(0), row_elements]`. */
+Tensor draw_z(uint64_t stream, const Tensor &keys, int64_t row_elements, torch::Device dev)
+{
+    auto i64_opts = torch::dtype(torch::kInt64).device(dev);
+    Tensor p = torch::arange(1, row_elements + 1, i64_opts).unsqueeze(0);
+    Tensor k = keys.to(dev, torch::kInt64).unsqueeze(1);
+    return mix64_tensor(k * (int64_t)MIX1 + (p * (int64_t)MIX2 + (int64_t)stream));
+}
+
+/* Custom autograd op for single-pass fused CUDA SplitMix64 dropout:
+ * forward saves a compact 1-byte uint8 keep mask; backward applies a single
+ * fused masked-scale kernel. Falls back to bit-identical ATen ops if the CUDA
+ * driver launch ever returns false. */
+struct SplitMixDropoutFn : public torch::autograd::Function<SplitMixDropoutFn> {
+    static Tensor forward(torch::autograd::AutogradContext *ctx, Tensor x, int64_t row_elems,
+                          int64_t stream_bits, int64_t threshold_bits, double inv_keep)
+    {
+        Tensor xc = x.contiguous();
+        Tensor y = torch::empty_like(xc);
+        Tensor mask = torch::empty(xc.sizes(), torch::dtype(torch::kUInt8).device(xc.device()));
+        if (!cuda_splitmix_dropout_fwd(xc, y, mask, /*save_mask=*/true, row_elems,
+                                       static_cast<uint64_t>(stream_bits),
+                                       static_cast<uint64_t>(threshold_bits), inv_keep)) {
+            auto dev = xc.device();
+            int64_t rows = row_elems > 0 ? xc.numel() / row_elems : 0;
+            Tensor keys = torch::arange(rows, torch::dtype(torch::kInt64).device(dev));
+            Tensor top = lsr(draw_z(static_cast<uint64_t>(stream_bits), keys, row_elems, dev), 11);
+            Tensor keep = (top >= threshold_bits).reshape(xc.sizes());
+            mask = keep.to(torch::kUInt8);
+            y = xc * keep.to(xc.scalar_type()) * inv_keep;
+        }
+        ctx->save_for_backward({mask});
+        ctx->saved_data["inv_keep"] = inv_keep;
+        return y;
+    }
+
+    static torch::autograd::variable_list backward(torch::autograd::AutogradContext *ctx,
+                                                   torch::autograd::variable_list grad_outputs)
+    {
+        Tensor grad_out = grad_outputs[0];
+        if (!grad_out.defined()) return {Tensor(), Tensor(), Tensor(), Tensor(), Tensor()};
+        Tensor mask = ctx->get_saved_variables()[0];
+        double inv_keep = ctx->saved_data["inv_keep"].toDouble();
+        Tensor go = grad_out.contiguous();
+        Tensor grad_in = torch::empty_like(go);
+        if (!cuda_splitmix_dropout_bwd(go, mask, grad_in, inv_keep)) {
+            grad_in = go * mask.to(go.scalar_type()) * inv_keep;
+        }
+        return {grad_in, Tensor(), Tensor(), Tensor(), Tensor()};
+    }
+};
+
+constexpr size_t MAX_RUN_CACHE_ENTRIES = 64;
+constexpr size_t PIN_BUDGET_BYTES = 256ULL * 1024ULL * 1024ULL;
 } // namespace
 
 uint64_t mix64(uint64_t z)
@@ -226,40 +321,218 @@ void Interpreter::set_step(int64_t step)
     path_ = mix64(mix64(seed_ ^ SEED_SALT) + ((uint64_t)step + 1) * GAMMA);
 }
 
+bool Interpreter::has_cuda_splitmix(torch::Device dev)
+{
+    if (!dev.is_cuda()) return false;
+    c10::DeviceIndex idx = dev.index();
+    if (idx >= 0 && cuda_splitmix_ready_dev_ == idx) return true;
+    if (cuda_splitmix_available(dev)) {
+        if (idx >= 0) cuda_splitmix_ready_dev_ = idx;
+        return true;
+    }
+    return false;
+}
+
 Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, const Tensor &keys0,
                          bool normal, DType dtype)
 {
+    auto dev = like.device();
     int64_t rows = like.dim() >= 1 ? like.size(0) : 1, row_elements = 1;
     for (int64_t k = 1; k < like.dim(); k++)
         row_elements *= like.size(k);
-    Tensor keys = keys0;
-    if (!keys.defined()) {
-        keys = torch::arange(rows, torch::dtype(torch::kInt64));
-    } else if (keys.dim() != 1 || keys.size(0) != rows) {
+    if (keys0.defined() && (keys0.dim() != 1 || keys0.size(0) != rows)) {
         throw Error(fn_ + ": node '" + nd.name + "': " + nd.op +
                     ": keys must be an integer vector of " + std::to_string(rows) +
                     " entries, one per row of like");
     }
     uint64_t stream = mix64(path_ + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
-    Tensor values;
-    if (rows == 0 || row_elements == 0) {
-        values = torch::zeros({rows, row_elements}, torch::dtype(torch::kFloat64));
-    } else {
-        Tensor p = torch::arange(1, row_elements + 1, torch::dtype(torch::kInt64)).unsqueeze(0);
-        Tensor z =
-            mix64_tensor(keys.to(torch::kInt64).to(torch::kCPU).unsqueeze(1) * (int64_t)MIX1 +
-                         p * (int64_t)MIX2 + (int64_t)stream);
-        Tensor top = lsr(z, 11);
+    auto target_st = dtype == DType::Float64 ? torch::kFloat64 : torch::kFloat32;
+    if (rows == 0 || row_elements == 0)
+        return torch::zeros(like.sizes(), torch::dtype(target_st).device(dev));
+    if (has_cuda_splitmix(dev)) {
+        Tensor keys_cuda = keys0.defined() ? keys0.to(dev, torch::kInt64).contiguous() : Tensor();
         if (!normal) {
-            values = top.to(torch::kFloat64) * std::ldexp(1.0, -53);
+            Tensor out = torch::empty(like.sizes(), torch::dtype(target_st).device(dev));
+            if (cuda_splitmix_draw_uniform(keys_cuda, out, row_elements, stream)) return out;
         } else {
-            Tensor u1 = (top + 1).to(torch::kFloat64) * std::ldexp(1.0, -53);
-            Tensor u2 = lsr(mix64_tensor(z), 11).to(torch::kFloat64) * std::ldexp(1.0, -53);
-            values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
+            Tensor u1 = torch::empty(like.sizes(), torch::dtype(torch::kFloat64).device(dev));
+            Tensor u2 = torch::empty(like.sizes(), torch::dtype(torch::kFloat64).device(dev));
+            if (cuda_splitmix_draw_normal_u12(keys_cuda, u1, u2, row_elements, stream)) {
+                Tensor values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
+                return target_st == torch::kFloat64 ? values : values.to(target_st);
+            }
         }
     }
-    auto target_st = dtype == DType::Float64 ? torch::kFloat64 : torch::kFloat32;
-    return values.reshape(like.sizes()).to(like.device(), target_st);
+    Tensor keys =
+        keys0.defined() ? keys0 : torch::arange(rows, torch::dtype(torch::kInt64).device(dev));
+    Tensor z = draw_z(stream, keys, row_elements, dev);
+    Tensor top = lsr(z, 11);
+    Tensor values;
+    if (!normal) {
+        values = top.to(torch::kFloat64) * std::ldexp(1.0, -53);
+    } else {
+        Tensor u1 = (top + 1).to(torch::kFloat64) * std::ldexp(1.0, -53);
+        Tensor u2 = lsr(mix64_tensor(z), 11).to(torch::kFloat64) * std::ldexp(1.0, -53);
+        values = torch::sqrt(-2.0 * torch::log(u1)) * torch::cos(2.0 * M_PI * u2);
+    }
+    return values.reshape(like.sizes()).to(target_st);
+}
+
+Tensor Interpreter::dropout_keep(const Plan &plan, const Node &nd, const Tensor &like, double p)
+{
+    auto dev = like.device();
+    int64_t rows = like.dim() >= 1 ? like.size(0) : 1, row_elements = 1;
+    for (int64_t k = 1; k < like.dim(); k++)
+        row_elements *= like.size(k);
+    if (rows == 0 || row_elements == 0)
+        return torch::empty(like.sizes(), torch::dtype(torch::kBool).device(dev));
+    Tensor keys = torch::arange(rows, torch::dtype(torch::kInt64).device(dev));
+    uint64_t stream = mix64(path_ + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
+    Tensor top = lsr(draw_z(stream, keys, row_elements, dev), 11);
+    return (top >= dropout_threshold(p)).reshape(like.sizes());
+}
+
+Tensor Interpreter::apply_dropout(const Plan &plan, const Node &nd, const Tensor &x, double p)
+{
+    int64_t rows = x.dim() >= 1 ? x.size(0) : 1, row_elements = 1;
+    for (int64_t k = 1; k < x.dim(); k++)
+        row_elements *= x.size(k);
+    if (rows == 0 || row_elements == 0) return x.clone();
+    double inv_keep = 1.0 / (1.0 - p);
+    auto st = x.scalar_type();
+    bool fused_dtype = (st == torch::kFloat32 || st == torch::kFloat64 || st == torch::kBFloat16 ||
+                        st == torch::kHalf);
+    if (fused_dtype && has_cuda_splitmix(x.device())) {
+        uint64_t stream = mix64(path_ + ((uint64_t)plan.index.at(nd.name) + 1) * GAMMA);
+        int64_t thr = dropout_threshold(p);
+        if (torch::GradMode::is_enabled() && x.requires_grad()) {
+            return SplitMixDropoutFn::apply(x, row_elements, static_cast<int64_t>(stream), thr,
+                                            inv_keep);
+        }
+        Tensor xc = x.contiguous();
+        Tensor y = torch::empty_like(xc);
+        Tensor unused_mask;
+        if (cuda_splitmix_dropout_fwd(xc, y, unused_mask, /*save_mask=*/false, row_elements, stream,
+                                      static_cast<uint64_t>(thr), inv_keep)) {
+            return y;
+        }
+    }
+    Tensor keep = dropout_keep(plan, nd, x, p);
+    return x * keep.to(st) * inv_keep;
+}
+
+IntMeta Interpreter::get_int_meta(const Tensor &t, bool need_sorted)
+{
+    if (t.numel() == 0) {
+        IntMeta m;
+        m.empty = true;
+        m.has_sorted = (t.dim() == 1);
+        m.non_decreasing = true;
+        return m;
+    }
+    const c10::TensorImpl *impl = t.unsafeGetTensorImpl();
+    int64_t ver = t._version();
+    if (batch_int_meta_) {
+        auto bit = batch_int_meta_->find(impl);
+        if (bit != batch_int_meta_->end() && bit->second.version == ver) {
+            const IntMeta &m = bit->second.meta;
+            if (!need_sorted || m.has_sorted) return m;
+        }
+    }
+    auto rit = run_int_meta_.find(impl);
+    if (rit != run_int_meta_.end() && rit->second.version == ver) {
+        IntMeta &m = rit->second.meta;
+        if (!need_sorted || m.has_sorted) return m;
+        if (t.dim() == 1) {
+            if (t.size(0) <= 1) {
+                m.non_decreasing = true;
+            } else if (!t.is_cuda()) {
+                Tensor c = t.contiguous();
+                const int64_t *p = c.data_ptr<int64_t>();
+                bool sorted = true;
+                for (int64_t i = 1, n = c.size(0); i < n; i++)
+                    if (p[i] < p[i - 1]) {
+                        sorted = false;
+                        break;
+                    }
+                m.non_decreasing = sorted;
+            } else {
+                torch::NoGradGuard no_grad;
+                int64_t n = t.size(0);
+                m.non_decreasing =
+                    !(t.narrow(0, 1, n - 1) < t.narrow(0, 0, n - 1)).any().item<bool>();
+            }
+            m.has_sorted = true;
+        }
+        return m;
+    }
+    IntMeta m;
+    if (!t.is_cuda()) {
+        m = compute_cpu_int_meta(t);
+    } else if (need_sorted && t.dim() == 1 && t.size(0) > 1) {
+        torch::NoGradGuard no_grad;
+        int64_t n = t.size(0);
+        Tensor mn = t.min();
+        Tensor mx = t.max();
+        Tensor uns = (t.narrow(0, 1, n - 1) < t.narrow(0, 0, n - 1)).any().to(torch::kInt64);
+        Tensor stats = torch::stack({mn, mx, uns}).to(torch::kCPU);
+        const int64_t *p = stats.data_ptr<int64_t>();
+        m.empty = false;
+        m.min_val = p[0];
+        m.max_val = p[1];
+        m.has_sorted = true;
+        m.non_decreasing = (p[2] == 0);
+    } else {
+        torch::NoGradGuard no_grad;
+        Tensor stats = torch::stack({t.min(), t.max()}).to(torch::kCPU);
+        const int64_t *p = stats.data_ptr<int64_t>();
+        m.empty = false;
+        m.min_val = p[0];
+        m.max_val = p[1];
+        m.has_sorted = (t.dim() == 1 && t.size(0) <= 1);
+        m.non_decreasing = true;
+    }
+    if (run_int_meta_.size() < MAX_RUN_CACHE_ENTRIES) {
+        run_int_meta_[impl] = CachedIntMeta{t, ver, m};
+    }
+    return m;
+}
+
+IntMeta Interpreter::check_index_fast(const Tensor &index, int64_t n, const Bad &bad,
+                                      const std::string &what, bool need_sorted)
+{
+    IntMeta m = get_int_meta(index, need_sorted);
+    if (!m.empty && (m.min_val < 0 || m.max_val >= n))
+        throw bad(what + " " + std::to_string(m.min_val < 0 ? m.min_val : m.max_val) +
+                  " is outside 0 .. " + std::to_string(n - 1));
+    return m;
+}
+
+std::pair<Tensor, Tensor> Interpreter::segment_csr(const Tensor &segments, int64_t n_seg,
+                                                   bool non_decreasing)
+{
+    const c10::TensorImpl *impl = segments.unsafeGetTensorImpl();
+    int64_t ver = segments._version();
+    SegCsrKey key{impl, n_seg};
+    auto it = run_seg_csr_.find(key);
+    if (it != run_seg_csr_.end() && it->second.seg_version == ver) {
+        return {it->second.perm, it->second.offsets};
+    }
+    torch::NoGradGuard no_grad;
+    auto i64 = torch::dtype(torch::kInt64).device(segments.device());
+    Tensor perm, offsets;
+    if (non_decreasing) {
+        Tensor seg_c = segments.is_contiguous() ? segments : segments.contiguous();
+        offsets = torch::searchsorted(seg_c, torch::arange(n_seg, i64));
+    } else {
+        auto [sorted_seg, p] = torch::sort(segments, /*stable=*/true, 0, false);
+        perm = std::move(p);
+        offsets = torch::searchsorted(sorted_seg, torch::arange(n_seg, i64));
+    }
+    if (run_seg_csr_.size() < MAX_RUN_CACHE_ENTRIES) {
+        run_seg_csr_[key] = CachedSegCsr{segments, ver, perm, offsets};
+    }
+    return {perm, offsets};
 }
 
 // ============================================================================
@@ -269,6 +542,21 @@ Tensor Interpreter::draw(const Plan &plan, const Node &nd, const Tensor &like, c
 Tensors Interpreter::run(const Plan &plan, const Tensors &weights, const Tensors &inputs,
                          const std::vector<std::string> &operands)
 {
+    struct RunCacheGuard {
+        Interpreter &self;
+        RunCacheGuard(Interpreter &s) : self(s)
+        {
+            self.cache_depth_++;
+        }
+        ~RunCacheGuard()
+        {
+            if (--self.cache_depth_ == 0) {
+                self.run_int_meta_.clear();
+                self.run_seg_csr_.clear();
+            }
+        }
+    } cache_guard(*this);
+
     weights_ = &weights;
     for (const auto &kv : plan.inputs) {
         auto it = inputs.find(kv.first);
@@ -308,6 +596,8 @@ Tensors Interpreter::eval(const Plan &plan, const Tensors &bound, const std::str
 
 Tensor Interpreter::get(const Env &env, const std::string &operand)
 {
+    auto direct = env.find(operand);
+    if (direct != env.end() && !direct->second.many) return direct->second.one;
     auto [head, sub] = split_operand(operand);
     const Value &v = env.at(head);
     if (v.many) {
@@ -347,7 +637,7 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
     if (op == "gather") {
         Tensor table = g("table"), index = g("index");
         if (table.dim() == 0) throw bad("table must have a first dimension");
-        check_index(index, table.size(0), bad, "index");
+        check_index_fast(index, table.size(0), bad, "index");
         return one(table.index({index}));
     }
     if (op == "take_along") {
@@ -361,7 +651,7 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
             if (k != axis && index.size(k) != x.size(k))
                 throw bad("index is shaped " + sizes_text(index) + " but x is " + sizes_text(x) +
                           ": they differ off the axis");
-        check_index(index, x.size(axis), bad, "index");
+        check_index_fast(index, x.size(axis), bad, "index");
         return one(torch::gather(x, axis, index));
     }
     if (op == "mask_select") {
@@ -379,8 +669,8 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         Tensor x = g("x"), counts = g("counts");
         if (x.dim() < 1 || counts.dim() != 1 || counts.size(0) != x.size(0))
             throw bad("counts is an integer vector with one entry per row of x");
-        if (counts.numel() > 0 && (counts < 0).any().item<bool>())
-            throw bad("counts must not be negative");
+        IntMeta cm = get_int_meta(counts, /*need_sorted=*/false);
+        if (!cm.empty && cm.min_val < 0) throw bad("counts must not be negative");
         return one(torch::repeat_interleave(x, counts, 0));
     }
     if (op == "range") {
@@ -405,13 +695,42 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (weights.defined() && (weights.dim() != 1 || weights.size(0) != index.size(0)))
             throw bad("weights must have " + std::to_string(index.size(0)) + " entries");
         int64_t n_seg = segments_count(size, bad);
-        check_index(index, table.size(0), bad, "index");
-        check_index(segments, n_seg, bad, "segments");
-        Tensor rows = table.index({index});
-        if (weights.defined()) rows = rows * weights.reshape(row_view(rows));
-        std::vector<int64_t> shape = sizes_of(table);
-        shape[0] = n_seg;
-        return one(torch::zeros(shape, table.options()).index_add(0, segments, rows));
+        check_index_fast(index, table.size(0), bad, "index");
+        IntMeta seg_meta = check_index_fast(segments, n_seg, bad, "segments", /*need_sorted=*/true);
+        int64_t n_rows = table.size(0);
+        int64_t trailing = n_rows > 0 ? table.numel() / n_rows : 0;
+        if (index.size(0) == 0 || n_seg == 0 || n_rows == 0 || trailing == 0) {
+            Tensor rows = table.index({index});
+            if (weights.defined()) rows = rows * weights.reshape(row_view(rows));
+            std::vector<int64_t> shape = sizes_of(table);
+            shape[0] = n_seg;
+            return one(torch::zeros(shape, rows.options()).index_add(0, segments, rows));
+        }
+        auto [perm, offsets] = segment_csr(segments, n_seg, seg_meta.non_decreasing);
+        Tensor idx_arg = perm.defined() ? index.index({perm})
+                                        : (index.is_contiguous() ? index : index.contiguous());
+        Tensor table2d = (table.dim() == 2 && table.is_contiguous())
+                             ? table
+                             : table.reshape({n_rows, trailing}).contiguous();
+        std::optional<Tensor> w_opt;
+        if (weights.defined()) {
+            auto out_st = at::result_type(table2d, weights);
+            if (table2d.scalar_type() != out_st) table2d = table2d.to(out_st);
+            Tensor w_arg = perm.defined() ? weights.index({perm}) : weights;
+            if (w_arg.scalar_type() != out_st) w_arg = w_arg.to(out_st);
+            if (!w_arg.is_contiguous()) w_arg = w_arg.contiguous();
+            w_opt = std::move(w_arg);
+        }
+        Tensor out = std::get<0>(at::embedding_bag(table2d, idx_arg, offsets,
+                                                   /*scale_grad_by_freq=*/false, /*mode=*/0,
+                                                   /*sparse=*/false, w_opt,
+                                                   /*include_last_offset=*/false));
+        if (table.dim() != 2) {
+            std::vector<int64_t> shape = sizes_of(table);
+            shape[0] = n_seg;
+            out = out.reshape(shape);
+        }
+        return one(out);
     }
     if (op == "segment_reduce") {
         Tensor x = g("x"), segments = g("segments"), size = g("size");
@@ -419,7 +738,7 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (x.dim() < 1 || segments.dim() != 1 || segments.size(0) != x.size(0))
             throw bad("segments is a vector with one id per row of x");
         int64_t n_seg = segments_count(size, bad);
-        check_index(segments, n_seg, bad, "segments");
+        check_index_fast(segments, n_seg, bad, "segments");
         std::vector<int64_t> shape = sizes_of(x);
         shape[0] = n_seg;
         Tensor out = torch::zeros(shape, x.options());
@@ -438,8 +757,9 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (x.dim() < 1 || segments.dim() != 1 || segments.size(0) != x.size(0))
             throw bad("segments is a vector with one id per row of x");
         if (x.size(0) == 0) return one(x);
-        if ((segments < 0).any().item<bool>()) throw bad("a segment id is negative");
-        int64_t n_seg = segments.max().item<int64_t>() + 1;
+        IntMeta sm = get_int_meta(segments, /*need_sorted=*/false);
+        if (sm.min_val < 0) throw bad("a segment id is negative");
+        int64_t n_seg = sm.max_val + 1;
         std::vector<int64_t> shape = sizes_of(x);
         shape[0] = n_seg;
         Tensor idx = segments.reshape(row_view(x)).expand_as(x);
@@ -456,7 +776,7 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         if (x.dim() < 1 || index.dim() != 1 || index.size(0) != x.size(0))
             throw bad("index is a vector with one entry per row of x");
         int64_t n_seg = segments_count(size, bad);
-        check_index(index, n_seg, bad, "index");
+        check_index_fast(index, n_seg, bad, "index");
         std::vector<int64_t> shape = sizes_of(x);
         shape[0] = n_seg;
         return one(torch::zeros(shape, x.options()).index_add(0, index, x));
@@ -465,7 +785,7 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         Tensor target = g("target"), index = g("index"), values = g("values");
         if (target.dim() < 1 || index.dim() != 1)
             throw bad("target has a first dimension and index is a vector");
-        check_index(index, target.size(0), bad, "index");
+        check_index_fast(index, target.size(0), bad, "index");
         int64_t m = index.size(0);
         std::vector<int64_t> expected = sizes_of(target);
         expected[0] = m;
@@ -815,10 +1135,9 @@ Interpreter::Value Interpreter::node(const Plan &plan, const Node &nd, Env &env,
         }
         if (op == "logical_not") return one(torch::logical_not(x));
         if (op == "dropout") {
-            if (!training_) return one(x);
             double p = nd.fv("p");
-            Tensor keep = draw(plan, nd, x, Tensor(), false) >= p;
-            return one(x * keep.to(x.scalar_type()) / (1.0 - p));
+            if (!training_ || p == 0.0) return one(x);
+            return one(apply_dropout(plan, nd, x, p));
         }
         if (op == "stop_gradient") return one(x.detach());
     }
@@ -956,8 +1275,7 @@ Tensor Interpreter::attention_key_sets(const Plan &plan, const Node &nd, const T
     if (drop_mode == "fused") {
         probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
     } else if (drop_mode == "deterministic") {
-        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
-        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+        probs = apply_dropout(plan, nd, probs, drop_p);
     }
     for (int64_t c = 0; c < total; c += KEY_SET_CHUNK) {
         int64_t len = std::min(KEY_SET_CHUNK, total - c);
@@ -1033,7 +1351,7 @@ Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
         if (keys.dim() != 1 || keys.size(0) != total)
             throw bad("the mask's keys must have " + std::to_string(total) +
                       " entries, ptr's last");
-        check_index(keys, tk, bad, "the mask's key");
+        check_index_fast(keys, tk, bad, "the mask's key");
         if (total > 1) {
             Tensor qi = torch::repeat_interleave(torch::arange(tq, i64),
                                                  ptr.narrow(0, 1, tq) - ptr.narrow(0, 0, tq));
@@ -1128,8 +1446,7 @@ Tensor Interpreter::attention(const Plan &plan, const Node &nd, Env &env)
     if (drop_mode == "fused") {
         probs = F::dropout(probs, F::DropoutFuncOptions().p(drop_p).training(true));
     } else if (drop_mode == "deterministic") {
-        Tensor keep = draw(plan, nd, probs, Tensor(), false) >= drop_p;
-        probs = probs * keep.to(probs.scalar_type()) / (1.0 - drop_p);
+        probs = apply_dropout(plan, nd, probs, drop_p);
     }
     Tensor out = torch::matmul(probs, vh);
     if (allowed.defined())
@@ -1166,7 +1483,8 @@ Interpreter::Value Interpreter::call(const Plan &plan, const Node &nd, Env &env,
         if (!operand) throw bad("the module has no output '" + out + "'");
         operands.push_back(*operand);
     }
-    std::string sub_prefix = prefix + nd.s("prefix") + ".";
+    const std::string &cp = nd.s("prefix");
+    std::string sub_prefix = cp.empty() ? prefix : prefix + cp + ".";
     // the call refines the draws' stream and may override training/precision (§4)
     uint64_t outer_path = path_;
     bool outer_training = training_;
@@ -1219,6 +1537,20 @@ struct RecomputeFn : public torch::autograd::Function<RecomputeFn> {
                                               const torch::autograd::variable_list &inputs,
                                               const torch::autograd::variable_list &weights)
     {
+        struct RunCacheGuard {
+            Interpreter &self;
+            RunCacheGuard(Interpreter &s) : self(s)
+            {
+                self.cache_depth_++;
+            }
+            ~RunCacheGuard()
+            {
+                if (--self.cache_depth_ == 0) {
+                    self.run_int_meta_.clear();
+                    self.run_seg_csr_.clear();
+                }
+            }
+        } cache_guard(*c.self);
         Tensors bound = c.bound_fixed;
         for (size_t k = 0; k < c.input_names.size(); k++)
             bound[c.input_names[k]] = inputs[k];
@@ -1541,12 +1873,104 @@ double scalar_of(const Tensor &value, const std::string &what, const std::string
     return value.detach().to(torch::kCPU).item<double>();
 }
 
-Tensors to_device(const Tensors &batch, torch::Device device)
+void check_scalar_rank(const Tensor &value, const std::string &what, const std::string &fn)
 {
-    Tensors out;
-    for (const auto &kv : batch)
-        out[kv.first] = kv.second.to(device);
+    if (value.dim() != 0)
+        throw Error(fn + ": the " + what + " output must be a scalar, got rank " +
+                    std::to_string(value.dim()));
+}
+
+struct PreparedBatch {
+    /* Keys declared in `plan.inputs`: referenced keys are pinned on CUDA within
+     * `PIN_BUDGET_BYTES`; unreferenced declared keys stay pageable CPU tensors
+     * so `Interpreter::run` validates dtype/rank with zero H2D transfer. */
+    Tensors host;
+    /* Precomputed CPU IntMeta for referenced int64 inputs. */
+    std::map<std::string, IntMeta> int_meta;
+};
+
+struct CudaStreamSyncGuard {
+    torch::Device device;
+    bool active = false;
+    CudaStreamSyncGuard(torch::Device dev, bool active_in)
+        : device(dev), active(dev.is_cuda() && active_in)
+    {
+    }
+    ~CudaStreamSyncGuard()
+    {
+        if (active) {
+            try {
+                c10::DeviceGuard guard(device);
+                at::accelerator::getCurrentStream(guard.current_device().index()).synchronize();
+            } catch (...) {
+            }
+        }
+    }
+    CudaStreamSyncGuard(const CudaStreamSyncGuard &) = delete;
+    CudaStreamSyncGuard &operator=(const CudaStreamSyncGuard &) = delete;
+};
+
+std::vector<PreparedBatch> prepare_batches(const Plan &plan, const std::vector<Tensors> &batches,
+                                           const std::set<std::string> &refs, torch::Device device,
+                                           size_t &pin_remaining, bool &used_pinned)
+{
+    std::vector<PreparedBatch> out;
+    out.reserve(batches.size());
+    bool is_cuda = device.is_cuda();
+    for (const Tensors &batch : batches) {
+        PreparedBatch pb;
+        for (const auto &kv : batch) {
+            if (!plan.inputs.count(kv.first)) continue;
+            const Tensor &src = kv.second;
+            if (!refs.count(kv.first)) {
+                pb.host[kv.first] = src;
+                continue;
+            }
+            if (src.device().is_cpu() && src.scalar_type() == torch::kInt64) {
+                pb.int_meta[kv.first] = compute_cpu_int_meta(src);
+            }
+            Tensor h = src;
+            if (is_cuda && !h.is_cuda() && h.numel() > 0) {
+                size_t nb = static_cast<size_t>(h.nbytes());
+                if (nb <= pin_remaining) {
+                    try {
+                        Tensor pinned = (h.is_contiguous() ? h : h.contiguous()).pin_memory();
+                        if (pinned.is_pinned()) {
+                            h = std::move(pinned);
+                            pin_remaining -= nb;
+                            used_pinned = true;
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+            pb.host[kv.first] = std::move(h);
+        }
+        out.push_back(std::move(pb));
+    }
     return out;
+}
+
+std::pair<Tensors, IntMetaMap> stage_batch(const PreparedBatch &pb,
+                                           const std::set<std::string> &refs, torch::Device device)
+{
+    Tensors inputs;
+    IntMetaMap meta;
+    bool is_cuda = device.is_cuda();
+    for (const auto &kv : pb.host) {
+        if (refs.count(kv.first)) {
+            Tensor dev_t =
+                is_cuda ? kv.second.to(device, /*non_blocking=*/kv.second.is_pinned()) : kv.second;
+            auto mit = pb.int_meta.find(kv.first);
+            if (mit != pb.int_meta.end()) {
+                meta[dev_t.unsafeGetTensorImpl()] = IntMetaEntry{dev_t._version(), mit->second};
+            }
+            inputs[kv.first] = std::move(dev_t);
+        } else {
+            inputs[kv.first] = kv.second;
+        }
+    }
+    return {std::move(inputs), std::move(meta)};
 }
 
 struct ValidationOutcome {
@@ -1555,64 +1979,108 @@ struct ValidationOutcome {
 };
 
 /* Evaluate primary validation and named metrics in one pass per validation batch (§5). */
-ValidationOutcome validate(const Plan &plan, const Tensors &weights,
-                           const std::vector<Tensors> &batches, const TrainConfig &c,
-                           const std::string &fn)
+ValidationOutcome validate(
+    const Plan &plan, const Tensors &weights, const std::vector<PreparedBatch> &batches,
+    const std::vector<std::string> &operands, const std::set<std::string> &refs,
+    const std::optional<std::string> &val_op, const std::optional<std::string> &val_w_op,
+    const std::map<std::string, std::pair<std::string, std::optional<std::string> > > &metric_ops,
+    const TrainConfig &c, const std::string &fn)
 {
     torch::NoGradGuard no_grad;
     Interpreter evaluator(fn, c.device, false, (uint64_t)c.seed);
-    std::vector<std::string> operands;
-    auto add_operand = [&](const std::string &out_name) -> std::string {
-        const std::string &op = *plan.output(out_name);
-        if (std::find(operands.begin(), operands.end(), op) == operands.end())
-            operands.push_back(op);
-        return op;
+    auto f64_opts = torch::dtype(torch::kFloat64).device(c.device);
+    Tensor total_val_t, total_val_w_t;
+    double total_val_w_const = 0.0;
+    if (val_op) {
+        total_val_t = torch::zeros({}, f64_opts);
+        if (val_w_op) total_val_w_t = torch::zeros({}, f64_opts);
+    }
+    struct MetricAcc {
+        Tensor val_sum;
+        Tensor w_sum;
+        double w_const = 0.0;
     };
-    std::optional<std::string> val_op, val_w_op;
-    if (c.validation) {
-        val_op = add_operand(*c.validation);
-        if (c.validation_weight) val_w_op = add_operand(*c.validation_weight);
+    std::map<std::string, MetricAcc> metric_accs;
+    for (const auto &kv : metric_ops) {
+        MetricAcc acc;
+        acc.val_sum = torch::zeros({}, f64_opts);
+        if (kv.second.second) acc.w_sum = torch::zeros({}, f64_opts);
+        metric_accs[kv.first] = std::move(acc);
     }
-    std::map<std::string, std::pair<std::string, std::optional<std::string> > > metric_ops;
-    std::map<std::string, std::pair<double, double> > metric_sums;
-    for (const auto &kv : c.metrics) {
-        std::string mv = add_operand(kv.second.value);
-        std::optional<std::string> mw;
-        if (kv.second.weight) mw = add_operand(*kv.second.weight);
-        metric_ops[kv.first] = {mv, mw};
-        metric_sums[kv.first] = {0.0, 0.0};
-    }
-    double total_val = 0.0, total_val_w = 0.0;
-    for (const Tensors &batch : batches) {
-        Tensors inputs = to_device(batch, c.device);
+    for (const PreparedBatch &pb : batches) {
+        auto [inputs, batch_meta] = stage_batch(pb, refs, c.device);
+        Interpreter::BatchIntMetaGuard meta_guard(evaluator, &batch_meta);
         Tensors values;
         {
             AutocastGuard autocast(c.device, c.bf16);
             values = evaluator.run(plan, weights, inputs, operands);
         }
         if (val_op) {
-            total_val += scalar_of(values.at(*val_op), "validation", fn);
-            total_val_w +=
-                val_w_op ? scalar_of(values.at(*val_w_op), "validation weight", fn) : 1.0;
+            const Tensor &v = values.at(*val_op);
+            check_scalar_rank(v, "validation", fn);
+            total_val_t.add_(v.detach().to(torch::kFloat64));
+            if (val_w_op) {
+                const Tensor &w = values.at(*val_w_op);
+                check_scalar_rank(w, "validation weight", fn);
+                total_val_w_t.add_(w.detach().to(torch::kFloat64));
+            } else {
+                total_val_w_const += 1.0;
+            }
         }
         for (const auto &kv : metric_ops) {
-            auto &acc = metric_sums[kv.first];
-            acc.first += scalar_of(values.at(kv.second.first), "metric '" + kv.first + "'", fn);
-            acc.second += kv.second.second ? scalar_of(values.at(*kv.second.second),
-                                                       "metric '" + kv.first + "' weight", fn)
-                                           : 1.0;
+            auto &acc = metric_accs[kv.first];
+            const Tensor &mv = values.at(kv.second.first);
+            check_scalar_rank(mv, "metric '" + kv.first + "'", fn);
+            acc.val_sum.add_(mv.detach().to(torch::kFloat64));
+            if (kv.second.second) {
+                const Tensor &mw = values.at(*kv.second.second);
+                check_scalar_rank(mw, "metric '" + kv.first + "' weight", fn);
+                acc.w_sum.add_(mw.detach().to(torch::kFloat64));
+            } else {
+                acc.w_const += 1.0;
+            }
         }
     }
+    /* One batched D2H transfer for all validation and metric accumulators. */
+    std::vector<Tensor> to_pull;
+    int64_t val_idx = -1, val_w_idx = -1;
+    if (val_op) {
+        val_idx = (int64_t)to_pull.size();
+        to_pull.push_back(total_val_t);
+        if (val_w_op) {
+            val_w_idx = (int64_t)to_pull.size();
+            to_pull.push_back(total_val_w_t);
+        }
+    }
+    std::map<std::string, std::pair<int64_t, int64_t> > metric_idx;
+    for (const auto &kv : metric_accs) {
+        int64_t vi = (int64_t)to_pull.size();
+        to_pull.push_back(kv.second.val_sum);
+        int64_t wi = -1;
+        if (kv.second.w_sum.defined()) {
+            wi = (int64_t)to_pull.size();
+            to_pull.push_back(kv.second.w_sum);
+        }
+        metric_idx[kv.first] = {vi, wi};
+    }
+    Tensor pulled = to_pull.empty() ? Tensor() : torch::stack(to_pull).to(torch::kCPU);
+    const double *pv = pulled.defined() ? pulled.data_ptr<double>() : nullptr;
+
     ValidationOutcome out;
     if (val_op) {
+        double total_val = pv[val_idx];
+        double total_val_w = val_w_idx >= 0 ? pv[val_w_idx] : total_val_w_const;
         if (total_val_w == 0.0) throw Error(fn + ": the validation weights sum to 0");
         out.validation = total_val / total_val_w;
     }
-    for (const auto &kv : metric_sums) {
-        if (kv.second.second == 0.0)
+    for (const auto &kv : metric_accs) {
+        auto [vi, wi] = metric_idx.at(kv.first);
+        double sv = pv[vi];
+        double sw = wi >= 0 ? pv[wi] : kv.second.w_const;
+        if (sw == 0.0)
             out.metrics[kv.first] = std::nullopt;
         else
-            out.metrics[kv.first] = kv.second.first / kv.second.second;
+            out.metrics[kv.first] = sv / sw;
     }
     return out;
 }
@@ -1673,6 +2141,16 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
         if (config.plateau_min_lr < 0.0 || config.plateau_threshold < 0.0)
             throw Error(fn + ": reduce_on_plateau min_lr and threshold must not be negative");
     }
+    if (!(config.lr >= 0.0))
+        throw Error(fn + ": Invalid learning rate: " + python_float(config.lr));
+    if (!(config.eps >= 0.0))
+        throw Error(fn + ": Invalid epsilon value: " + python_float(config.eps));
+    if (!(0.0 <= config.beta1 && config.beta1 < 1.0))
+        throw Error(fn + ": Invalid beta parameter at index 0: " + python_float(config.beta1));
+    if (!(0.0 <= config.beta2 && config.beta2 < 1.0))
+        throw Error(fn + ": Invalid beta parameter at index 1: " + python_float(config.beta2));
+    if (!(config.weight_decay >= 0.0))
+        throw Error(fn + ": Invalid weight_decay value: " + python_float(config.weight_decay));
 
     std::map<std::string, ParamSpec> specs;
     collect_weights(plan, fn, "", specs);
@@ -1680,36 +2158,66 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     std::vector<Tensor> trainable;
     // one parameter group per distinct (decay, lr_scale) pair, in sorted name order
     using GroupKey = std::pair<double, double>;
-    std::map<GroupKey, std::vector<Tensor> > by_group;
-    std::vector<GroupKey> group_keys;
-    for (const auto &kv : specs)
-        if (kv.second.trainable) {
-            trainable.push_back(params.at(kv.first));
-            GroupKey gk{kv.second.decay, kv.second.lr_scale};
-            if (!by_group.count(gk)) group_keys.push_back(gk);
-            by_group[gk].push_back(params.at(kv.first));
+    struct ParamGroup {
+        double weight_decay = 0.0;
+        double lr_scale = 1.0;
+        double lr = 0.0;
+        std::vector<Tensor> params;
+        std::vector<Tensor> exp_avgs;
+        std::vector<Tensor> exp_avg_sqs;
+        std::vector<Tensor> state_steps;
+    };
+    std::map<GroupKey, size_t> group_index;
+    std::vector<ParamGroup> param_groups;
+    auto step_opts = torch::dtype(torch::kFloat32).device(config.device);
+    for (const auto &kv : specs) {
+        if (!kv.second.trainable) continue;
+        double gwd = config.weight_decay * kv.second.decay;
+        if (!(gwd >= 0.0)) throw Error(fn + ": Invalid weight_decay value: " + python_float(gwd));
+        double glr = config.lr * kv.second.lr_scale;
+        if (!(glr >= 0.0)) throw Error(fn + ": Invalid learning rate: " + python_float(glr));
+        const Tensor &p = params.at(kv.first);
+        trainable.push_back(p);
+        GroupKey gk{kv.second.decay, kv.second.lr_scale};
+        auto git = group_index.find(gk);
+        size_t idx = 0;
+        if (git == group_index.end()) {
+            idx = param_groups.size();
+            group_index[gk] = idx;
+            ParamGroup pg;
+            pg.weight_decay = gwd;
+            pg.lr_scale = kv.second.lr_scale;
+            pg.lr = glr;
+            param_groups.push_back(std::move(pg));
+        } else {
+            idx = git->second;
         }
-    if (trainable.empty()) throw Error(fn + ": the network has no trainable parameters");
-    std::vector<torch::optim::OptimizerParamGroup> groups;
-    std::vector<double> group_lr_scales;
-    for (const GroupKey &gk : group_keys) {
-        auto options = std::make_unique<torch::optim::AdamWOptions>(config.lr * gk.second);
-        options->betas(std::make_tuple(config.beta1, config.beta2))
-            .eps(config.eps)
-            .weight_decay(config.weight_decay * gk.first);
-        groups.emplace_back(by_group.at(gk), std::move(options));
-        group_lr_scales.push_back(gk.second);
+        auto &pg = param_groups[idx];
+        pg.params.push_back(p);
+        pg.exp_avgs.push_back(torch::zeros_like(p, torch::MemoryFormat::Preserve));
+        pg.exp_avg_sqs.push_back(torch::zeros_like(p, torch::MemoryFormat::Preserve));
+        pg.state_steps.push_back(torch::zeros({}, step_opts));
     }
-    torch::optim::AdamW optimizer(groups, torch::optim::AdamWOptions(config.lr)
-                                              .betas(std::make_tuple(config.beta1, config.beta2))
-                                              .eps(config.eps)
-                                              .weight_decay(config.weight_decay));
+    if (trainable.empty()) throw Error(fn + ": the network has no trainable parameters");
+
     std::optional<Tensors> ema;
+    std::vector<Tensor> ema_trainable, ema_src_trainable;
     if (config.ema_decay) {
         ema = Tensors();
-        for (const auto &kv : params)
-            (*ema)[kv.first] = kv.second.detach().clone();
+        for (const auto &kv : params) {
+            if (specs.at(kv.first).trainable) {
+                Tensor clone = kv.second.detach().clone();
+                if (clone.numel() > 0) {
+                    ema_trainable.push_back(clone);
+                    ema_src_trainable.push_back(kv.second.detach());
+                }
+                (*ema)[kv.first] = std::move(clone);
+            } else {
+                (*ema)[kv.first] = kv.second.detach();
+            }
+        }
     }
+
     int64_t n_batches = (int64_t)batches.size();
     int64_t steps_per_epoch = (n_batches + config.grad_accum_steps - 1) / config.grad_accum_steps;
     int64_t total_steps = config.epochs * steps_per_epoch;
@@ -1717,6 +2225,45 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     std::vector<std::string> train_operands = {*loss_operand};
     if (loss_weight_operand && *loss_weight_operand != *loss_operand)
         train_operands.push_back(*loss_weight_operand);
+    std::set<std::string> train_refs = referenced_inputs(plan, train_operands);
+
+    bool run_validation = !validation.empty() && (config.validation || !config.metrics.empty());
+    std::vector<std::string> val_operands;
+    std::optional<std::string> val_op, val_w_op;
+    std::map<std::string, std::pair<std::string, std::optional<std::string> > > metric_ops;
+    std::set<std::string> val_refs;
+    if (run_validation) {
+        auto add_val_operand = [&](const std::string &out_name) -> std::string {
+            const std::string &op = *plan.output(out_name);
+            if (std::find(val_operands.begin(), val_operands.end(), op) == val_operands.end())
+                val_operands.push_back(op);
+            return op;
+        };
+        if (config.validation) {
+            val_op = add_val_operand(*config.validation);
+            if (config.validation_weight) val_w_op = add_val_operand(*config.validation_weight);
+        }
+        for (const auto &kv : config.metrics) {
+            std::string mv = add_val_operand(kv.second.value);
+            std::optional<std::string> mw;
+            if (kv.second.weight) mw = add_val_operand(*kv.second.weight);
+            metric_ops[kv.first] = {mv, mw};
+        }
+        val_refs = referenced_inputs(plan, val_operands);
+    }
+
+    size_t pin_remaining = PIN_BUDGET_BYTES;
+    bool used_pinned = false;
+    std::vector<PreparedBatch> train_prepared =
+        prepare_batches(plan, batches, train_refs, config.device, pin_remaining, used_pinned);
+    std::vector<PreparedBatch> val_prepared;
+    if (run_validation) {
+        val_prepared =
+            prepare_batches(plan, validation, val_refs, config.device, pin_remaining, used_pinned);
+    }
+    /* Declared after prepared batches so ~CudaStreamSyncGuard() synchronizes
+     * the CUDA stream before any pinned host buffers are released. */
+    CudaStreamSyncGuard pin_sync_guard(config.device, used_pinned);
 
     TrainResult result;
     double best_value = INF;
@@ -1727,39 +2274,78 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
     int64_t plateau_bad = 0;
     auto set_lr = [&](double base_lr) {
         current_lr = base_lr;
-        auto &pgs = optimizer.param_groups();
-        for (size_t i = 0; i < pgs.size(); i++)
-            static_cast<torch::optim::AdamWOptions &>(pgs[i].options())
-                .lr(base_lr * group_lr_scales[i]);
+        for (auto &pg : param_groups)
+            pg.lr = base_lr * pg.lr_scale;
     };
-    auto finish_step = [&](int64_t accum_count, int64_t epoch_num, double last_loss_value) {
+    auto finish_step = [&](int64_t accum_count, int64_t epoch_num, const Tensor &last_loss_tensor) {
         if (config.per_step) set_lr(learning_rate(config, step, total_steps));
-        if (accum_count > 1) {
+        {
             torch::NoGradGuard no_grad;
-            double inv = 1.0 / (double)accum_count;
+            struct ActiveGroup {
+                size_t group_idx;
+                std::vector<Tensor> params, grads, exp_avgs, exp_avg_sqs, state_steps;
+            };
+            std::vector<ActiveGroup> active_groups;
+            active_groups.reserve(param_groups.size());
+            std::vector<Tensor> all_grads;
+            all_grads.reserve(trainable.size());
+            for (size_t gi = 0; gi < param_groups.size(); gi++) {
+                auto &pg = param_groups[gi];
+                ActiveGroup ag;
+                ag.group_idx = gi;
+                for (size_t i = 0; i < pg.params.size(); i++) {
+                    Tensor gr = pg.params[i].grad();
+                    if (!gr.defined() || pg.params[i].numel() == 0) continue;
+                    if (!gr.is_contiguous()) gr = gr.contiguous();
+                    ag.params.push_back(pg.params[i]);
+                    ag.grads.push_back(gr);
+                    ag.exp_avgs.push_back(pg.exp_avgs[i]);
+                    ag.exp_avg_sqs.push_back(pg.exp_avg_sqs[i]);
+                    ag.state_steps.push_back(pg.state_steps[i]);
+                    all_grads.push_back(gr);
+                }
+                if (!ag.params.empty()) active_groups.push_back(std::move(ag));
+            }
+            if (accum_count > 1 && !all_grads.empty()) {
+                at::_foreach_mul_(all_grads, 1.0 / (double)accum_count);
+            }
+            if (config.clip_norm && !all_grads.empty()) {
+                std::vector<Tensor> norms = at::_foreach_norm(all_grads, 2.0);
+                Tensor total_norm = torch::linalg_vector_norm(torch::stack(norms), 2.0);
+                Tensor clip_coef = (*config.clip_norm) / (total_norm + 1e-6);
+                Tensor clip_coef_clamped = torch::clamp(clip_coef, std::nullopt, 1.0);
+                at::_foreach_mul_(all_grads, clip_coef_clamped);
+            }
+            for (auto &ag : active_groups) {
+                const auto &pg = param_groups[ag.group_idx];
+                at::_foreach_add_(ag.state_steps, 1.0);
+                at::_fused_adamw_(ag.params, ag.grads, ag.exp_avgs, ag.exp_avg_sqs,
+                                  /*max_exp_avg_sqs=*/{}, ag.state_steps, pg.lr, config.beta1,
+                                  config.beta2, pg.weight_decay, config.eps, /*amsgrad=*/false,
+                                  /*maximize=*/false);
+            }
             for (Tensor &p : trainable)
-                if (p.grad().defined()) p.grad().mul_(inv);
-        }
-        if (config.clip_norm) torch::nn::utils::clip_grad_norm_(trainable, *config.clip_norm);
-        optimizer.step();
-        optimizer.zero_grad();
-        if (ema) {
-            torch::NoGradGuard no_grad;
-            double d = ema_decay(config, step);
-            for (auto &kv : params)
-                (*ema)[kv.first].mul_(d).add_(kv.second.detach(), 1.0 - d);
+                if (p.grad().defined()) p.mutable_grad() = Tensor();
+            if (ema) {
+                double d = ema_decay(config, step);
+                if (!ema_trainable.empty()) {
+                    at::_foreach_lerp_(ema_trainable, ema_src_trainable, 1.0 - d);
+                }
+            }
         }
         step++;
-        if (config.progress && step % *config.progress == 0)
+        if (config.progress && step % *config.progress == 0) {
+            double lv = last_loss_tensor.to(torch::kCPU).item<double>();
             fprintf(stderr, "%s: epoch %lld step %lld/%lld loss %s\n", fn.c_str(),
                     (long long)epoch_num, (long long)step, (long long)total_steps,
-                    python_float(last_loss_value).c_str());
+                    python_float(lv).c_str());
+        }
     };
-    optimizer.zero_grad();
     for (int64_t epoch = 1; epoch <= config.epochs; epoch++) {
-        double total_loss = 0.0;
+        Tensor epoch_loss_sum =
+            torch::zeros({}, torch::dtype(torch::kFloat64).device(config.device));
+        Tensor last_loss_tensor;
         int64_t active_batches = 0, accum = 0;
-        double last_loss_value = 0.0;
         if (config.per_epoch) set_lr(learning_rate(config, epoch - 1, config.epochs));
         std::vector<int64_t> order;
         if (config.shuffle)
@@ -1768,7 +2354,9 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             for (int64_t i = 0; i < n_batches; i++)
                 order.push_back(i);
         for (int64_t index : order) {
-            Tensors inputs = to_device(batches[index], config.device);
+            auto [inputs, batch_meta] =
+                stage_batch(train_prepared[index], train_refs, config.device);
+            Interpreter::BatchIntMetaGuard meta_guard(trainer, &batch_meta);
             trainer.set_step(micro_step + 1); // active micro-batch from 1 (§4)
             Tensors outs;
             {
@@ -1787,18 +2375,23 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             micro_step++;
             active_batches++;
             accum++;
-            last_loss_value = loss.detach().to(torch::kCPU).item<double>();
-            total_loss += last_loss_value;
+            {
+                torch::NoGradGuard no_grad;
+                last_loss_tensor = loss.detach().to(torch::kFloat64);
+                epoch_loss_sum.add_(last_loss_tensor);
+            }
             if (accum >= config.grad_accum_steps) {
-                finish_step(accum, epoch, last_loss_value);
+                finish_step(accum, epoch, last_loss_tensor);
                 accum = 0;
             }
         }
         if (accum > 0) {
-            finish_step(accum, epoch, last_loss_value);
+            finish_step(accum, epoch, last_loss_tensor);
             accum = 0;
         }
-        double mean_loss = active_batches > 0 ? total_loss / (double)active_batches : 0.0;
+        double mean_loss = active_batches > 0 ? epoch_loss_sum.to(torch::kCPU).item<double>() /
+                                                    (double)active_batches
+                                              : 0.0;
         Tensors evaluated;
         if (ema)
             evaluated = *ema;
@@ -1809,8 +2402,9 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
         std::map<std::string, std::optional<double> > metric_values;
         for (const auto &kv : config.metrics)
             metric_values[kv.first] = std::nullopt;
-        if (!validation.empty() && (config.validation || !config.metrics.empty())) {
-            ValidationOutcome vo = validate(plan, evaluated, validation, config, fn);
+        if (run_validation) {
+            ValidationOutcome vo = validate(plan, evaluated, val_prepared, val_operands, val_refs,
+                                            val_op, val_w_op, metric_ops, config, fn);
             validated = vo.validation;
             metric_values = std::move(vo.metrics);
         }
@@ -1833,12 +2427,14 @@ TrainResult train(const Plan &plan, const Tensors &weights, const std::vector<Te
             result.best_epoch = epoch;
             last = Tensors();
             for (const auto &kv : evaluated)
-                (*last)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
+                if (specs.at(kv.first).trainable)
+                    (*last)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
         } else if (improved || !best) {
             result.best_epoch = epoch;
             best = Tensors();
             for (const auto &kv : evaluated)
-                (*best)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
+                if (specs.at(kv.first).trainable)
+                    (*best)[kv.first] = kv.second.detach().to(torch::kCPU, torch::kFloat64);
         }
         if (is_plateau) {
             if (monitored < plateau_best - config.plateau_threshold) {

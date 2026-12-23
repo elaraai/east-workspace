@@ -18,13 +18,15 @@
  * rows hiding it — and none for what the narrowing draws as context; each
  * record's session's — the app's check, a Save's conflict or
  * refusal — blocking, naming the row or else the record; each issue's words;
- * and a conflict's value as the canvas names that row, never by a key.
+ * a conflict's value as the canvas names that row, never by a key; and a key
+ * that names a composite record's row said inside its source, as the canvas
+ * says it (east-workspace#2079).
  *
  * @packageDocumentation
  */
 
 import { describe, expect, test } from "vitest";
-import { none, some, variant, type PatchPath } from "@elaraai/east";
+import { StringType, VariantType, none, some, toEastTypeValue, variant, type PatchPath } from "@elaraai/east";
 import type { EditIssue } from "@elaraai/east-ui-components";
 import type { FlowchartDetailsFinding } from "./details.js";
 import type { FlowchartWaiting } from "./drafted.js";
@@ -32,6 +34,7 @@ import {
     conflictValueName, flowchartIssues, sessionIssues, type FlowchartIssue, type FlowchartIssueArgs, type FlowchartIssueSession, type FlowchartKeyFields,
 } from "./issues.js";
 import type { FlowchartRows } from "./model.js";
+import { kindKeysOf } from "../shared/schedule/kind-keys.js";
 import type { FlowchartSort } from "./read.js";
 import { decisionRow, laneRow, modelOf, rowsOf, stateRow, transitionRow, words } from "./rows.test-utils.js";
 
@@ -147,6 +150,42 @@ describe("the Flowchart's own issues", () => {
         expect(flowchartIssues(argsOf(CLEAN, { details })).map(read)).toEqual([
             [null, false, { sort: undefined, name: "Step" }, [], { issue: "weighed", kind: "Step", source: "evidence" }],
         ]);
+    });
+});
+
+describe("a key that names a composite record's row (east-workspace#2079)", () => {
+    const Sourced = VariantType({ erp: StringType, own: StringType });
+    const sourced = kindKeysOf({ keyType: toEastTypeValue(Sourced), externalSources: ["erp"], solutionSource: some("own") });
+    const keys = { states: sourced, transitions: sourced, lanes: sourced, decisions: sourced };
+    const rows = rowsOf({
+        keys,
+        lanes: [laneRow('.own "pack"', "")],
+        states: [stateRow('.erp "done"', "Delivered", { lane: '.own "gone"' }), stateRow('.own "check"', "", { lane: '.own "pack"' })],
+        transitions: [transitionRow('.erp "t1"', '.erp "done"', '.own "check"', { decision: '.erp "route"' }), transitionRow('.erp "t2"', '.own "check"', '.erp "lost"')],
+        decisions: [decisionRow('.own "hold"', "")],
+    });
+
+    test("is said inside its source, in where an issue is and in its words, a click selecting the row by its key as ever", () => {
+        expect(flowchartIssues(argsOf(rows)).map((issue) => [issue.at, issue.where.name, issue.word])).toEqual([
+            [{ kind: "state", key: '.erp "done"' }, "done", { issue: "lane", state: "done", lane: "gone" }],
+            [{ kind: "link", key: '.erp "t1"' }, "done → check", { issue: "decision", link: "done → check", decision: "route" }],
+            [{ kind: "link", key: '.erp "t2"' }, "check → lost", { issue: "end", link: "check → lost", missing: ["lost"] }],
+        ]);
+        // A row no longer drawn, a Save's issue still naming it.
+        const session = (kind: FlowchartSort, entry: string): FlowchartIssueSession =>
+            ({ kind, session: { status: "conflict", issues: [sourceIssue(entry, "Changed")], readiness: variant("ready", null) } });
+        expect(sessionIssues([session("states", '.erp "old"'), session("transitions", '.erp "old"'), session("lanes", '.erp "old"'), session("decisions", '.erp "old"')],
+            argsOf(rows), (sort) => KIND_NAMES[sort]).map((issue) => issue.where.name)).toEqual(["old", "old", "old", "old"]);
+    });
+
+    test("is a conflict's value's name where the row has no label, or the Flowchart holds none", () => {
+        const fields: FlowchartKeyFields = { lane: "phase", ends: ["src", "dst"], decision: "trigger" };
+        const said = (sort: FlowchartSort, field: string, source: "erp" | "own", key: string) =>
+            conflictValueName(sort, [{ kind: "field", name: field }], variant(source, key), fields, modelOf(rows));
+        expect([
+            said("states", "phase", "own", "pack"), said("states", "phase", "own", "gone"), said("transitions", "src", "erp", "done"), said("transitions", "dst", "own", "check"),
+            said("transitions", "dst", "erp", "lost"), said("transitions", "trigger", "own", "hold"),
+        ]).toEqual(["pack", "gone", "Delivered", "check", "lost", "hold"]);
     });
 });
 

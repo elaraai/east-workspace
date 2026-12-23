@@ -16,7 +16,9 @@
  * and what the camera tells as it moves — as it comes to rest, never during a
  * fly, the zone the viewport is in, for the Index (#1570), and where the
  * viewport rests, for the reader; where the zoom stands, for the toolbar; and
- * each move the viewer makes, for the frame, whose refusal's words go with it.
+ * each move the viewer makes, for the frame, whose refusal's words go with it,
+ * as those a refused edit says at its card do (east-workspace#2079): the camera
+ * moves the card by its own transform, which no scroll tells them.
  * Its maths is `camera.ts`'.
  *
  * The commit-phase snapshot reads the camera (`use-paint.ts`, invariant 1), and
@@ -31,6 +33,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { StringType, equalFor } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
+import { clearRefusedEdit } from "@elaraai/east-ui-components/internal";
 import type { SchematicViewportStore } from "../area.js";
 import { zoneInView } from "../index-tree.js";
 import {
@@ -334,7 +337,9 @@ export function useCameraMoves({
         modeRef.current = nextMode(modeRef.current, event);
         // Into a mode is the viewer's action — every press on the canvas, the wheel, a pinch, a zoom, Fit, the minimap and
         // a fly enters one; a release and a fly's end leave one, and a resize enters none.
-        if (event !== "pointerUp" && event !== "flyEnd") actionRef.current?.();
+        if (event === "pointerUp" || event === "flyEnd") return;
+        clearRefusedEdit();
+        actionRef.current?.();
     }, [cancelFlyRaf]);
 
     // Animated fly-to: frame a world rect with padding, writing the live camera
@@ -369,6 +374,8 @@ export function useCameraMoves({
             if (target !== null) {
                 cameraRef.current = flyStep(from, target, elapsed);
                 applyCamera();
+                // A Delete refused while it flies said why at a card this moves.
+                clearRefusedEdit();
                 const cam = cameraRef.current;
                 setCameraSnapshot({ zoom: cam.zoom, tx: cam.tx, ty: cam.ty });
             }

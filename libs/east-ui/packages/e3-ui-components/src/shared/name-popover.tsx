@@ -21,8 +21,8 @@
  * puts under the name. A key that is an input method's — pressed while it
  * composes, or ending its composition — is the composition's, and ⌘ or Ctrl ⏎
  * its host's, left as it came: a query builder runs its query on it. Esc, ×, a
- * click outside and Cancel close it. It is never a modal: the design system's
- * one modal is a confirmation step, not a form.
+ * click outside and Cancel close it. It is never a modal: East has none
+ * (`libs/east-ui/CLAUDE.md` › No dialogs).
  *
  * It says no words of its own: its host passes each one, from its own message
  * table. Its layout is the `sliceEdit` recipe's `form` and `field` slots, and
@@ -86,6 +86,7 @@ export function NamePopover(props: NamePopoverProps) {
     const input = useRecipe({ key: "input" })({}) as SystemStyleObject;
     const id = useId();
     const [name, setName] = useState(initial);
+    const [touched, setTouched] = useState(false);
     const [refused, setRefused] = useState<string | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
@@ -96,6 +97,7 @@ export function NamePopover(props: NamePopoverProps) {
         setWasOpen(open);
         if (open) {
             setName(initial);
+            setTouched(false);
             setRefused(undefined);
             setBusy(false);
         }
@@ -119,7 +121,8 @@ export function NamePopover(props: NamePopoverProps) {
         e.currentTarget.form?.requestSubmit();
     };
     const submit = async () => {
-        if (trimmed === "" || isTaken || busyRef.current) return;
+        if (trimmed === "") { setTouched(true); return; }
+        if (isTaken || busyRef.current) return;
         busyRef.current = true;
         const gen = genRef.current;
         setBusy(true);
@@ -152,24 +155,40 @@ export function NamePopover(props: NamePopoverProps) {
                     <ChakraButton type="button" variant="outline" size="xs" disabled={busy} onClick={() => onOpenChange(false)}>
                         {cancel}
                     </ChakraButton>
-                    <ChakraButton type="submit" form={`${id}-form`} variant={primary ? "solid" : "outline"} size="xs" loading={busy}
-                        disabled={trimmed === "" || isTaken}>
+                    {/* Use type="button" rather than type="submit" so pressing Enter inside multi-input children such as TagsInput
+                        never triggers browser implicit form submission; Name/Description Enter still submits via form.requestSubmit() (#1963). */}
+                    <ChakraButton type="button" variant={primary ? "solid" : "outline"} size="xs" loading={busy}
+                        disabled={trimmed === "" || isTaken}
+                        onClick={() => { void submit(); }}>
                         {confirm}
                     </ChakraButton>
                 </>
             }
         >
             <chakra.form id={`${id}-form`} css={edit.form} noValidate
-                onSubmit={(e: React.FormEvent) => { e.preventDefault(); void submit(); }}>
+                onKeyDown={(e: KeyboardEvent<HTMLFormElement>) => {
+                    if (e.key === "Enter" && e.target instanceof Element && e.target.closest("[data-scope=tags-input]") !== null) {
+                        e.preventDefault();
+                    }
+                }}
+                onSubmit={(e: React.FormEvent<HTMLFormElement>) => {
+                    e.preventDefault();
+                    // Never commit the popover if a browser dispatches an implicit submit while focus is inside a TagsInput (#1963).
+                    const active = e.currentTarget.ownerDocument.activeElement;
+                    if (active instanceof Element && active.closest("[data-scope=tags-input]") !== null) return;
+                    void submit();
+                }}>
                 <Box css={edit.field}>
                     {nameLabel !== undefined && <chakra.label htmlFor={`${id}-name`} css={edit.viewFieldLabel}>{nameLabel}</chakra.label>}
                     <chakra.input id={`${id}-name`} css={input} value={name} placeholder={placeholder} aria-label={placeholder}
                         autoComplete="off" autoFocus aria-invalid={isTaken ? true : undefined}
-                        aria-describedby={trimmed === "" || isTaken ? `${id}-hint` : undefined}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)} onKeyDown={onNameKey} />
-                    {trimmed === "" && <Box as="span" id={`${id}-hint`} css={edit.hint}>{missing}</Box>}
+                        aria-describedby={(touched && trimmed === "") || isTaken ? `${id}-hint` : undefined}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setTouched(true); setName(e.target.value); }}
+                        onBlur={() => setTouched(true)}
+                        onKeyDown={onNameKey} />
+                    {touched && trimmed === "" && <Box as="span" id={`${id}-hint`} css={edit.hint}>{missing}</Box>}
                     {isTaken && <Box as="span" id={`${id}-hint`} css={edit.hintError}>{nameTaken(trimmed)}</Box>}
-                    {nameHelp !== undefined && trimmed !== "" && !isTaken && <Box as="span" css={edit.hint}>{nameHelp}</Box>}
+                    {nameHelp !== undefined && !(touched && trimmed === "") && !isTaken && <Box as="span" css={edit.hint}>{nameHelp}</Box>}
                 </Box>
                 {children}
                 {refused !== undefined && <Box as="span" role="alert" css={edit.hintError} data-refused="">{refused}</Box>}

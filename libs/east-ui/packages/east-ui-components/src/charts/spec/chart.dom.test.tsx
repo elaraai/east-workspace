@@ -657,6 +657,48 @@ describe("Chart renderer — a click tells the host the mark it falls on (#1671,
         expect(container.querySelectorAll("button")).toHaveLength(0);
         expect(container.querySelectorAll('rect[fill="transparent"]')).toHaveLength(0);
     });
+
+    // A series with no points beside one with points (#1959).
+    const oneEmpty = () => barNode([
+        series("drawn", "series.1", [pt("Jan", 10), pt("Feb", 15)]),
+        series("empty", "series.2", []),
+    ]);
+    const entry = (container: HTMLElement, key: string) => container.querySelector<HTMLElement>(`[data-chart-legend-entry="${key}"]`)!;
+    /** The token a swatch's background is: `series-1`, `fg-faint` — the muted mark. */
+    const swatchTone = (row: HTMLElement) => /--chakra-colors-([\w-]+)/.exec(getComputedStyle(row.querySelector("span")!).background)?.[1];
+
+    test("given what a row with no points says, such a row says it on hover, is no button, takes no click and its swatch is the muted mark (#1959)", () => {
+        const onMark = vi.fn();
+        const { container } = ui(<EastVisxChart value={frame([oneEmpty(), axisNode("axisBottom"), axisNode("axisLeft")], { legend: true }) as never} onMark={onMark} noValues="No values" />);
+        const empty = entry(container, "empty");
+        expect([empty.hasAttribute("data-no-values"), empty.getAttribute("title"), empty.tagName, swatchTone(empty)]).toEqual([true, "No values", "DIV", "fg-faint"]);
+        fireEvent.click(empty);
+        expect(onMark).not.toHaveBeenCalled();
+        const drawn = entry(container, "drawn");
+        expect([drawn.hasAttribute("data-no-values"), drawn.tagName, swatchTone(drawn)]).toEqual([false, "BUTTON", "series-1"]);
+        fireEvent.click(drawn);
+        expect(onMark).toHaveBeenCalledWith({ series: "drawn", x: undefined, other: false });
+    });
+
+    test("without what such a row says, a row with no points is as any other: a button that tells its series (#1959)", () => {
+        const onMark = vi.fn();
+        const { container } = ui(<EastVisxChart value={frame([oneEmpty(), axisNode("axisBottom"), axisNode("axisLeft")], { legend: true }) as never} onMark={onMark} />);
+        const empty = entry(container, "empty");
+        expect([empty.hasAttribute("data-no-values"), empty.tagName]).toEqual([false, "BUTTON"]);
+        fireEvent.click(empty);
+        expect(onMark).toHaveBeenCalledWith({ series: "empty", x: undefined, other: false });
+    });
+
+    test("one key and colour over a series with no points and one with points is one row, which has points (#1959)", () => {
+        const node = frame([
+            barNode([series("same", "series.1", [])]),
+            lineNode([series("same", "series.1", [pt("Jan", 10), pt("Feb", 15)])]),
+            axisNode("axisBottom"), axisNode("axisLeft"),
+        ], { legend: true });
+        const { container } = ui(<EastVisxChart value={node as never} onMark={vi.fn()} noValues="No values" />);
+        const rows = [...container.querySelectorAll("[data-chart-legend-entry]")];
+        expect(rows.map((row) => [row.getAttribute("data-chart-legend-entry"), row.hasAttribute("data-no-values")])).toEqual([["same", false]]);
+    });
 });
 
 describe("Chart renderer — axis tickStyle / titleStyle (#315)", () => {

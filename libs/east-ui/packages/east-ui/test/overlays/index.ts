@@ -5,8 +5,6 @@
 
 /** `overlays` example barrel — re-exports every example in this category. */
 
-export * from "./command-palette.examples.js";
-export * from "./dialog.examples.js";
 export * from "./drawer.examples.js";
 export * from "./hover-card.examples.js";
 export * from "./menu.examples.js";

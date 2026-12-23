@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { memo, useMemo, useCallback, useState, useId, useContext, useLayoutEffect, useRef, type CSSProperties, type FocusEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
+import { memo, useMemo, useCallback, useState, useId, useContext, useEffect, useLayoutEffect, useRef, type CSSProperties, type FocusEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import {
     Box, chakra, Combobox, Portal, TagsInput as ChakraTagsInput, createListCollection, useCombobox, useFieldContext, useRecipe, useTagsInput,
     type TagsInputRootProps, type UseComboboxReturn, type UseTagsInputProps, type UseTagsInputReturn,
@@ -134,7 +134,7 @@ interface TagsListProps {
     /** Where the list's api is kept, for the tags input's handlers. */
     listRef: MutableRefObject<UseComboboxReturn<string> | null>;
     /** Where the box is kept, for the tags input's handlers. */
-    boxRef: MutableRefObject<HTMLInputElement | null>;
+    onBox: (element: HTMLInputElement | null) => void;
     /** The tags input, its box the list's input: given the ref its box takes. */
     children: (box: (element: HTMLInputElement | null) => void) => ReactNode;
 }
@@ -150,7 +150,7 @@ function TagsList(props: TagsListProps) {
 }
 
 /** One start of {@link TagsList}: its combobox, and the tags input it lies over. */
-function TagsListRoot({ ids, offered, typed, opens, onTyped, onTake, onEscape, listRef, boxRef, children, onOpenChange, box }: TagsListProps & {
+function TagsListRoot({ ids, offered, typed, opens, onTyped, onTake, onEscape, listRef, onBox, children, onOpenChange, box }: TagsListProps & {
     onOpenChange: (details: { open: boolean }) => void;
     box: (element: HTMLInputElement | null) => void;
 }) {
@@ -184,9 +184,9 @@ function TagsListRoot({ ids, offered, typed, opens, onTyped, onTake, onEscape, l
     }, [open, offered.length, listRef]);
     // The box: the tags input's, and the list's, which hears where the focus goes from it.
     const boxed = useCallback((element: HTMLInputElement | null) => {
-        boxRef.current = element;
+        onBox(element);
         box(element);
-    }, [boxRef, box]);
+    }, [onBox, box]);
     return (
         <Combobox.RootProvider value={combobox}>
             {children(boxed)}
@@ -265,8 +265,25 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
     useValueSync(value, tagsInputDataEqual, () => setProps(toChakraTagsInput(value)));
 
     // The box, and the tags input's api and its list's as the last draw left them: what a handler outside their draws
-    // reaches.
+    // reaches. Attach a native keypress guard for Enter so implicit form submission never fires even if a browser or
+    // synthetic input dispatches keypress independently of keydown (#1963).
     const boxRef = useRef<HTMLInputElement | null>(null);
+    const boxCleanupRef = useRef<(() => void) | null>(null);
+    const setBoxEl = useCallback((element: HTMLInputElement | null) => {
+        boxCleanupRef.current?.();
+        boxCleanupRef.current = null;
+        boxRef.current = element;
+        if (element === null) return;
+        const onNativeKeyPress = (event: globalThis.KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === "\r" || event.keyCode === 13) event.preventDefault();
+        };
+        element.addEventListener("keypress", onNativeKeyPress);
+        boxCleanupRef.current = () => element.removeEventListener("keypress", onNativeKeyPress);
+    }, []);
+    useEffect(() => () => {
+        boxCleanupRef.current?.();
+        boxCleanupRef.current = null;
+    }, []);
     const latest = useRef<UseTagsInputReturn | null>(null);
     const listRef = useRef<UseComboboxReturn<string> | null>(null);
     // What is typed in the box, as its list reads it.
@@ -325,20 +342,26 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
     // The tags input as Zag drives it, but for what is typed as it is left, which is this renderer's (below): Zag's
     // would land as the press that leaves it begins. Its recipe's props are its root's.
     const { blurBehavior, allowOverflow, size, variant, colorPalette, ...machine } = props;
+    // Clears Zag's inputValue, the DOM input element, and the combobox's typed state synchronously.
+    const clearBox = useCallback(() => {
+        latest.current?.setInputValue("");
+        if (boxRef.current !== null) boxRef.current.value = "";
+        commitTypedText(() => setTyped(""));
+    }, []);
     // The tags input left: what is typed is a tag, or is cleared, as its blur behaviour says.
     const leave = useCallback(() => {
         const tags = latest.current;
         const box = boxRef.current;
         if (tags === null || box === null) return;
         if (blurBehavior === "clear") {
-            tags.clearInputValue();
+            clearBox();
             return;
         }
         const words = box.value.trim();
         if (blurBehavior !== "add" || words === "" || (tags.atMax && allowOverflow !== true)) return;
         tags.addValue(words);
-        tags.clearInputValue();
-    }, [blurBehavior, allowOverflow]);
+        clearBox();
+    }, [blurBehavior, allowOverflow, clearBox]);
     // ...as the press that left it lets go, ahead of the click its release makes — at once where none did, as the
     // keyboard's Tab leaves — once for each leaving: a press that takes the focus is heard twice, as it lands and as the
     // focus moves.
@@ -374,13 +397,34 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
         if (!(next instanceof Node) || root === null || root.contains(next)) return;
         left();
     }, [left]);
-    // Esc puts back what is typed in the box, its list closed, and takes the key: what the box lies in stays.
+    // Capture Enter before Zag's bubble onKeyDown so we commit the typed tag and clear the box synchronously,
+    // avoiding Zag's deferred rAF clearInputValue race on rapid multi-tag entry (#1963).
+    const onBoxKeyCapture = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
+        if (composingKey(event)) return;
+        if (event.key !== "Enter" || event.metaKey || event.ctrlKey || event.altKey) return;
+        const target = event.currentTarget;
+        const current = latest.current;
+        if (current !== null && current.value.some((tag, index) => current.getItemState({ index, value: tag }).highlighted)) return;
+        const isCombobox = target.getAttribute("role") === "combobox";
+        const isExpanded = target.getAttribute("aria-expanded") === "true";
+        const hasHighlightedOption = Boolean(target.getAttribute("aria-activedescendant"));
+        if (isCombobox && isExpanded && hasHighlightedOption) return;
+        event.preventDefault();
+        const raw = target.value.trim();
+        if (raw === "") return;
+        if (current !== null && (!current.atMax || allowOverflow === true)) {
+            current.addValue(raw);
+            clearBox();
+        }
+    }, [allowOverflow, clearBox]);
+    // Esc puts back what is typed in the box, its list closed; with nothing typed it is left to what the box lies in.
     const onBoxKey = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
-        if (event.key !== "Escape" || composingKey(event) || event.currentTarget.value === "") return;
-        latest.current?.clearInputValue();
+        if (composingKey(event)) return;
+        if (event.key !== "Escape" || event.currentTarget.value === "") return;
+        clearBox();
         listRef.current?.setOpen(false);
         event.preventDefault();
-    }, []);
+    }, [clearBox]);
 
     const tags = useTagsInput({
         ...machine,
@@ -400,13 +444,14 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
     const opens = useCallback((words: string) => suggestions !== undefined && rankByTyped(suggestions, words, held).length > 0, [suggestions, held]);
     const take = useCallback((suggestion: string) => {
         latest.current?.addValue(suggestion);
-        latest.current?.clearInputValue();
-    }, []);
-    const putBack = useCallback(() => { latest.current?.clearInputValue(); }, []);
+        clearBox();
+    }, [clearBox]);
+    const putBack = useCallback(() => { clearBox(); }, [clearBox]);
 
     const boxProps = {
         placeholder, style: typedStyle, ...(label === undefined ? naming : {}),
-        "data-escape-layer": tags.inputValue !== "" ? "" : undefined, onKeyDown: onBoxKey, onBlur: onBoxBlur,
+        "data-escape-layer": tags.inputValue !== "" || typed !== "" ? "" : undefined,
+        onKeyDownCapture: onBoxKeyCapture, onKeyDown: onBoxKey, onBlur: onBoxBlur,
     };
     const field = (box?: (element: HTMLInputElement | null) => void) => (
         <ChakraTagsInput.RootProvider value={tags} size={size} variant={variant} colorPalette={colorPalette}>
@@ -425,11 +470,11 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
                     lets go and takes again each time — and a box let go stops the list's listening for the focus. */}
                 {box !== undefined
                     ? <ChakraTagsInput.Input asChild {...boxProps}><Combobox.Input unstyled ref={box} /></ChakraTagsInput.Input>
-                    : <ChakraTagsInput.Input ref={boxRef} {...boxProps} />}
+                    : <ChakraTagsInput.Input ref={setBoxEl} {...boxProps} />}
             </ChakraTagsInput.Control>
             {chipped && !tags.atMax && (
                 <TagsSuggestions suggestions={suggestions} held={tags.value} typed={tags.inputValue}
-                    onTake={(s) => { tags.addValue(s); tags.clearInputValue(); }} />
+                    onTake={(s) => { tags.addValue(s); clearBox(); }} />
             )}
             <ChakraTagsInput.HiddenInput />
         </ChakraTagsInput.RootProvider>
@@ -437,7 +482,7 @@ export const EastChakraTagsInput = memo(function EastChakraTagsInput({ value }: 
     if (!listed) return field();
     return (
         <TagsList ids={listIds} offered={offered} typed={typed} opens={opens} onTyped={setTyped} onTake={take} onEscape={putBack}
-            listRef={listRef} boxRef={boxRef}>
+            listRef={listRef} onBox={setBoxEl}>
             {field}
         </TagsList>
     );

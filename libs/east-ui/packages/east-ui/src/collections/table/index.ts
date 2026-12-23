@@ -68,6 +68,7 @@ import { DensityType } from "../../style/interaction.js";
 import { StatusTokenType } from "../../style/interaction.js";
 import { PlotGutterType } from "../../shared/plot-gutter.js";
 import { reifyAccessor } from "../../shared/reify.js";
+import { isLiteralCase, literalCase, type LiteralCase } from "../../shared/literal.js";
 import { preOrderRows, treeElement, type TreeInput, type TreeNode } from "../../shared/tree.js";
 import {
     RowSourceType, resolveRowSource, buildRowSource,
@@ -578,6 +579,30 @@ export type DataFieldKeys<T> =
 /** A paged source's row as its accessors receive it — the struct, or a recursive row's node. */
 type PagedRowType<R> = TableRowNode<R> extends StructType ? TableRowNode<R> : StructType;
 
+/**
+ * A column's config as the implementation holds it, its field's and its row's
+ * types erased: the overloads hold each column to the data.
+ */
+type ErasedColumnConfig = TableColumnConfigBase & {
+    /** The column's value extractor, over the field and its row. */
+    value?: (value: ExprType<EastType>, row: ExprType<StructType>) => SubtypeExprOrValue<CellType>;
+};
+
+/**
+ * A column as the factory builds it: its config as given, its field's type
+ * and its cells', and its value extractor as one East function.
+ */
+type BuiltColumn = ErasedColumnConfig & {
+    /** The field's type. */
+    dataType: EastTypeValue;
+    /** The cells' type: the field's, or what `value` gives. */
+    valueType: EastTypeValue;
+    /** The cells' type by name: the `LiteralValueType` case a cell is. */
+    cellCase: LiteralCase;
+    /** `value`, reified; `undefined` where a cell is the field itself. */
+    valueFn: ExprType<FunctionType<[EastType, StructType], EastType>> | undefined;
+};
+
 export function createTable<T extends TableData>(
     data: T,
     columns: ColumnSpec<T>,
@@ -617,50 +642,42 @@ export function createTable(
     // valueType: the type after applying value function (computed during row mapping)
     const columnEntries = Array.isArray(columns)
         ? (columns as string[]).map(key => [key, undefined] as const)
-        : Object.entries(columns as Record<string, TableColumnConfig | undefined>);
+        : Object.entries(columns as Record<string, ErasedColumnConfig | undefined>);
 
-    const columns_obj = Object.fromEntries(columnEntries.map(([key, config]) => {
-        const fieldType = field_types[key as keyof typeof field_types] as EastType;
-        return [key, {
-            ...(config ?? {}),
-            dataType: toEastTypeValue(fieldType),
-        }];
-    })) as Record<string, TableColumnConfig & { dataType: EastTypeValue, valueType: EastTypeValue, }>;
-
-    // Reify each column's value extractor ONCE into a real East function and
-    // derive the column's valueType from the function's output type — checked
-    // a single time here rather than during map expansion (#205).
-    for (const [col_key, col_config] of Object.entries(columns_obj)) {
+    // Each column as the factory builds it. Its value extractor is reified
+    // ONCE into a real East function, and its valueType derived from the
+    // function's output type — checked a single time here rather than during
+    // map expansion (#205).
+    const columns_obj: Record<string, BuiltColumn> = Object.fromEntries(columnEntries.map(([col_key, config]) => {
         const fieldType = field_types[col_key as keyof typeof field_types] as EastType;
-        const valueFn = (col_config as any).value !== undefined
-            ? reifyAccessor([fieldType, rowType], (col_config as any).value)
+        const valueFn = config?.value !== undefined
+            ? reifyAccessor([fieldType, rowType], config.value)
             : undefined;
-        (col_config as any).valueFn = valueFn;
         const valueOutType = valueFn !== undefined
             ? (Expr.type(valueFn) as FunctionType).output as EastType
             : fieldType;
-        const valueTypeTag = valueOutType.type as string;
+        const valueTypeTag = valueOutType.type;
 
         // check that the type is a valid LiteralValueType (primitive) tag
-        if (
-            valueTypeTag !== "Null" &&
-            valueTypeTag !== "Boolean" &&
-            valueTypeTag !== "Integer" &&
-            valueTypeTag !== "Float" &&
-            valueTypeTag !== "String" &&
-            valueTypeTag !== "DateTime" &&
-            valueTypeTag !== "Blob") {
+        if (!isLiteralCase(valueTypeTag)) {
             throw new Error(`Column "${col_key}" has value type "${valueTypeTag}" which is not a valid column type. Complex types require a value function that returns a primitive type.`);
         }
-        (col_config as any).valueType = variant(valueTypeTag, null) as EastTypeValue;
 
         // A parent's subtotal (#954): sum / mean only make sense over numbers —
         // fail at build time, not with NaN subtotals at render time.
-        const agg = (col_config as { aggregate?: TableAggregateLiteral }).aggregate;
+        const agg = config?.aggregate;
         if ((agg === "sum" || agg === "mean") && valueTypeTag !== "Integer" && valueTypeTag !== "Float") {
             throw new Error(`Column "${col_key}" has aggregate "${agg}" but a ${valueTypeTag} value — sum/mean require an Integer or Float column value.`);
         }
-    }
+
+        return [col_key, {
+            ...(config ?? {}),
+            dataType: toEastTypeValue(fieldType),
+            valueType: variant(valueTypeTag, null),
+            cellCase: valueTypeTag,
+            valueFn,
+        }];
+    }));
 
     // A row's cells, reified ONCE and called per row: each column's value —
     // its reified value function, or the field itself (primitive columns).
@@ -669,12 +686,11 @@ export function createTable(
     const cellsOf = East.function([elementType], DictType(StringType, TableCellType), ($, element) => {
         const datum = $.let(nodeOf(element));
         const cells = $.let(new Map(), DictType(StringType, TableCellType));
-        for (const [col_key, col_config] of Object.entries(columns_obj)) {
-            const field_value = (datum as any)[col_key];
-            const valueFn = (col_config as any).valueFn;
-            const cellValue = valueFn !== undefined
-                ? variant(col_config.valueType.type as any, valueFn(field_value, datum))
-                : variant(col_config.valueType.type as any, field_value);
+        for (const [col_key, column] of Object.entries(columns_obj)) {
+            // The column's value of the row's field, or the field itself.
+            const cellValue = literalCase(column.cellCase, column.valueFn !== undefined
+                ? column.valueFn(datum[col_key]!, datum)
+                : datum[col_key]!);
             $(cells.insert(col_key, cellValue));
         }
         return cells;
@@ -694,36 +710,35 @@ export function createTable(
     const rows_source: RowSource<TableRowsCollectionType> =
         buildRowSource(resolved, TableRowsCollectionType, makeRows);
 
-    // Create columns array from the columns config
-    const columns_mapped: SubtypeExprOrValue<ArrayType<typeof TableColumnType>> = []
+    // Create the columns from the columns config, each by its key
+    const columnsByKey = new Map<string, SubtypeExprOrValue<typeof TableColumnType>>();
 
     for (const [key, config] of Object.entries(columns_obj)) {
-        columns_mapped.push({
+        columnsByKey.set(key, {
             key: key,
             dataType: config.dataType,
             valueType: config.valueType,
-            header: config?.header !== undefined ? some(config.header) : some(key) as any,
-            width: config?.width !== undefined ? some(config.width) : none as any,
-            minWidth: config?.minWidth !== undefined ? some(config.minWidth) : none as any,
-            maxWidth: config?.maxWidth !== undefined ? some(config.maxWidth) : none as any,
+            header: config?.header !== undefined ? some(config.header) : some(key),
+            width: config?.width !== undefined ? some(config.width) : none,
+            minWidth: config?.minWidth !== undefined ? some(config.minWidth) : none,
+            maxWidth: config?.maxWidth !== undefined ? some(config.maxWidth) : none,
             // No render: the renderer prints the cell in the viewer's language (#874).
             render: config?.render
-                ? some(East.value(config.render, FunctionType([TableCellRenderContextType], UIComponentType))) as any
-                : none as any,
-            format: config?.format !== undefined ? some(config.format) as any : none as any,
+                ? some(East.value(config.render, FunctionType([TableCellRenderContextType], UIComponentType)))
+                : none,
+            format: config?.format !== undefined ? some(config.format) : none,
             aggregate: (config as { aggregate?: TableAggregateLiteral } | undefined)?.aggregate !== undefined
-                ? some(variant((config as { aggregate: TableAggregateLiteral }).aggregate, null)) as any
-                : none as any,
+                ? some(variant((config as { aggregate: TableAggregateLiteral }).aggregate, null))
+                : none,
         });
     }
 
     // Reorder columns: frozen first, then the rest
     const frozenKeys = (style?.frozen ?? []) as string[];
     const frozenSet = new Set(frozenKeys);
-    const columnsByKey = new Map(columns_mapped.map(c => [(c as any).key as string, c]));
-    const orderedColumns: typeof columns_mapped = [
+    const orderedColumns: SubtypeExprOrValue<typeof TableColumnType>[] = [
         ...frozenKeys.filter(key => columnsByKey.has(key)).map(key => columnsByKey.get(key)!),
-        ...columns_mapped.filter(c => !frozenSet.has((c as any).key as string)),
+        ...[...columnsByKey].filter(([key]) => !frozenSet.has(key)).map(([, column]) => column),
     ];
 
     const columns_expr = East.value(orderedColumns, ArrayType(TableColumnType));
@@ -757,16 +772,16 @@ export function createTable(
         style.stickyHeader !== undefined ||
         style.showColumnBorder !== undefined ||
         style.colorPalette !== undefined ||
-        (style as any).headerBackground !== undefined ||
-        (style as any).headerColor !== undefined ||
-        (style as any).borderColor !== undefined ||
-        (style as any).zebraBackground !== undefined ||
-        (style as any).hoverBackground !== undefined ||
-        (style as any).selectedBackground !== undefined ||
-        (style as any).selectedBorderColor !== undefined ||
-        (style as any).footerBackground !== undefined ||
-        (style as any).rowHeight !== undefined ||
-        (style as any).plotGutter !== undefined
+        style.headerBackground !== undefined ||
+        style.headerColor !== undefined ||
+        style.borderColor !== undefined ||
+        style.zebraBackground !== undefined ||
+        style.hoverBackground !== undefined ||
+        style.selectedBackground !== undefined ||
+        style.selectedBorderColor !== undefined ||
+        style.footerBackground !== undefined ||
+        style.rowHeight !== undefined ||
+        style.plotGutter !== undefined
     );
 
     const styleValue = hasVisualStyle ? East.value({
@@ -778,19 +793,19 @@ export function createTable(
         stickyHeader: style!.stickyHeader !== undefined ? some(style!.stickyHeader) : none,
         showColumnBorder: style!.showColumnBorder !== undefined ? some(style!.showColumnBorder) : none,
         colorPalette: colorPaletteValue ? some(colorPaletteValue) : none,
-        headerBackground: (style as any)?.headerBackground !== undefined ? some((style as any).headerBackground) : none,
-        headerColor: (style as any)?.headerColor !== undefined ? some((style as any).headerColor) : none,
-        borderColor: (style as any)?.borderColor !== undefined ? some((style as any).borderColor) : none,
-        zebraBackground: (style as any)?.zebraBackground !== undefined ? some((style as any).zebraBackground) : none,
-        hoverBackground: (style as any)?.hoverBackground !== undefined ? some((style as any).hoverBackground) : none,
-        selectedBackground: (style as any)?.selectedBackground !== undefined ? some((style as any).selectedBackground) : none,
-        selectedBorderColor: (style as any)?.selectedBorderColor !== undefined ? some((style as any).selectedBorderColor) : none,
-        footerBackground: (style as any)?.footerBackground !== undefined ? some((style as any).footerBackground) : none,
-        rowHeight: (style as any)?.rowHeight !== undefined ? some((style as any).rowHeight) : none,
-        plotGutter: (style as any)?.plotGutter !== undefined
+        headerBackground: style!.headerBackground !== undefined ? some(style!.headerBackground) : none,
+        headerColor: style!.headerColor !== undefined ? some(style!.headerColor) : none,
+        borderColor: style!.borderColor !== undefined ? some(style!.borderColor) : none,
+        zebraBackground: style!.zebraBackground !== undefined ? some(style!.zebraBackground) : none,
+        hoverBackground: style!.hoverBackground !== undefined ? some(style!.hoverBackground) : none,
+        selectedBackground: style!.selectedBackground !== undefined ? some(style!.selectedBackground) : none,
+        selectedBorderColor: style!.selectedBorderColor !== undefined ? some(style!.selectedBorderColor) : none,
+        footerBackground: style!.footerBackground !== undefined ? some(style!.footerBackground) : none,
+        rowHeight: style!.rowHeight !== undefined ? some(style!.rowHeight) : none,
+        plotGutter: style!.plotGutter !== undefined
             ? some(East.value({
-                left:  (style as any).plotGutter.left  !== undefined ? some((style as any).plotGutter.left)  : none,
-                right: (style as any).plotGutter.right !== undefined ? some((style as any).plotGutter.right) : none,
+                left:  style!.plotGutter.left  !== undefined ? some(style!.plotGutter.left)  : none,
+                right: style!.plotGutter.right !== undefined ? some(style!.plotGutter.right) : none,
             }, PlotGutterType))
             : none,
     }, TableStyleType) : undefined;

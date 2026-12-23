@@ -11,21 +11,34 @@ import { UIComponentType } from "../component.js";
 
 /**
  * `<Hotkey>` — a renderless keyboard-chord listener. Mounts a global
- * handler for `chord` (e.g. `"mod+k"`) and fires `onTrigger` when pressed;
- * renders nothing.
+ * handler for `chord` (e.g. `"j"`, `"mod+/"`) and fires `onTrigger` when
+ * pressed; renders nothing.
  *
  * @example
  * ```tsx
  * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
- * import { East, NullType } from "@elaraai/east";
- * import { Hotkey, UIComponentType } from "@elaraai/east-ui";
+ * import { East, IntegerType, NullType } from "@elaraai/east";
+ * import { Hotkey, Reactive, State, Text, UIComponentType, VStack } from "@elaraai/east-ui";
  *
- * const palette = East.function([], UIComponentType, _$ => (
+ * const queue = East.function([], UIComponentType, _$ => (
  *     <Reactive>{$ => {
- *         const trigger = $.const(East.function([], NullType, ($) => {
- *             // open the palette
+ *         const atBind = $.let(State.bind([IntegerType], "queue.at", 1n));
+ *         const at = $.let(atBind.read());
+ *         const next = $.const(East.function([], NullType, ($) => {
+ *             const cur = $.let(atBind.read());
+ *             $(atBind.write(cur.add(1n)));
  *         }));
- *         return <Hotkey chord="mod+k" onTrigger={trigger} />;
+ *         const previous = $.const(East.function([], NullType, ($) => {
+ *             const cur = $.let(atBind.read());
+ *             $(atBind.write(cur.subtract(1n)));
+ *         }));
+ *         return (
+ *             <VStack gap="2" align="flex-start">
+ *                 <Hotkey chord="j" onTrigger={next} />
+ *                 <Hotkey chord="k" onTrigger={previous} />
+ *                 <Text>{East.str`Decision ${East.print(at)}`}</Text>
+ *             </VStack>
+ *         );
  *     }}</Reactive>
  * ));
  * ```

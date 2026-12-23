@@ -14,6 +14,7 @@ export {
   type TaskRunner,
   type RunningExecution,
   type ExecutionLiveness,
+  type ExpectedPeakWatch,
   type MergeParts,
   type SplitUnit,
   type SplitScope,
@@ -22,6 +23,15 @@ export {
   type IntakeSpec,
   type IntakeOptions,
   type IntakeResult,
+  type MutationTargets,
+  type CollectionTarget,
+  type LaunchTargets,
+  type MutationWritten,
+  type CollectionWritten,
+  type LaunchWritten,
+  type MutationApply,
+  type MutationSpec,
+  type MutationResult,
 } from './interfaces.js';
 
 // A local runner's intake of a delivered collection, on east-c or east-node
@@ -64,6 +74,10 @@ export {
   type UnitStage,
   type UnitOutputPlace,
 } from './unit-forms.js';
+
+// A mutation's delta applied in its program's launch, for a runner whose units'
+// files are in memory
+export { applyInMemory, type MemoryPatchHost, type MemoryPatchRun, type ProgramInMemory } from './mutation-memory.js';
 
 // The engine: a task split into pieces, as the stages its units run in, and
 // the driver that runs a task on its own — whose judgement of what still runs
@@ -278,6 +292,7 @@ export {
   type BudgetOptions,
   type BudgetRequest,
   type BudgetSettings,
+  type BudgetWaiter,
   type Grant,
   type GrantKind,
   type GuardStop,

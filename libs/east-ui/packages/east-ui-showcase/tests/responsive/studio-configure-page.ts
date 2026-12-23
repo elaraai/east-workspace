@@ -29,6 +29,31 @@ export interface Configure {
 }
 
 /**
+ * Selects a visual's tile on a builder's canvas, and opens the inspector on its Configure tab.
+ *
+ * @remarks
+ * The canvas is at rest first, every visual in it answered: as an answer lands the canvas lays its tiles out again, and
+ * a press on a tile that is moving goes to what has come under the pointer. Nothing was selected then, and the
+ * inspector opened saying so for as long as the spec waited; so the tile is seen to be selected before it is opened.
+ *
+ * @param page - The browser's page
+ * @param entry - The showcase's entry, which holds the builder
+ * @param tile - The visual's tile, in sight
+ * @param position - Where in the tile it is pressed, clear of what its visual answers a press with
+ * @returns The inspector's Configure tab
+ */
+export async function inspectTile(page: Page, entry: Locator, tile: Locator, position: { readonly x: number; readonly y: number } = { x: 30, y: 60 }): Promise<Locator> {
+    await expect(entry.locator('[data-studio-visual="waiting"]')).toHaveCount(0, { timeout: 60_000 });
+    await settled(page);
+    await tile.click({ position });
+    await expect(tile).toHaveAttribute("data-selected", "");
+    // The inspector's pane is a rail at this width: open it.
+    const expand = entry.getByRole("button", { name: "Expand Inspector" });
+    if (await expand.count() > 0) await expand.click();
+    return entry.locator("[data-studio-configure]");
+}
+
+/**
  * Opens the builder, selects its first visual and opens the inspector on its Configure tab.
  *
  * @param page - The browser's page
@@ -41,16 +66,10 @@ export async function openConfigure(page: Page, theme: "light" | "dark" = "light
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HASH}"]`) });
     await entry.scrollIntoViewIfNeeded();
     const tile = entry.locator("[data-snap-grid-tile]", { has: page.locator("[data-studio-visual-tile]") }).first();
-    // Its chart drawn, at rest, before it is pressed: a press on its loading blocks, let go once its answer has replaced
-    // them, clicks nothing, and nothing is selected.
+    // Its chart drawn before it is pressed: a press on its loading blocks, let go once its answer has replaced them, clicks
+    // nothing, and nothing is selected.
     await expect(tile.locator("[data-studio-chart]")).toBeVisible({ timeout: 30_000 });
-    await settled(page);
-    await tile.click({ position: { x: 30, y: 60 } });
-    await expect(tile).toHaveAttribute("data-selected", "");
-    // The inspector's pane is a rail at this width: open it.
-    const expand = entry.getByRole("button", { name: "Expand Inspector" });
-    if (await expand.count() > 0) await expand.click();
-    const tab = entry.locator("[data-studio-configure]");
+    const tab = await inspectTile(page, entry, tile);
     await expect(tab.locator("[data-configure=fields] [data-field-row]").first()).toBeVisible({ timeout: 20_000 });
     await settled(page);
     return { tile, tab };

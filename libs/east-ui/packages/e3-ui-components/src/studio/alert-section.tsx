@@ -18,19 +18,24 @@
  * the section's hint says so. The page's published version is what checks
  * them (`alert-checks.tsx`).
  *
- * Nothing is drawn where the builder was given no alerts record, or for a
- * visual whose source the surface does not list.
+ * The section is a heading that folds in place ({@link ConfigureSection},
+ * #1961), saying while closed how many alerts the visual has —
+ * `Alerts · 2 alerts`; its field shows no label of its own under the heading
+ * that says it. Nothing is drawn where the builder was given no alerts
+ * record, or for a visual whose source the surface does not list.
  *
  * @packageDocumentation
  */
 
 import { useMemo, useState, type ReactNode } from "react";
 import { Box, chakra, useRecipe } from "@chakra-ui/react";
+import { useFormatters } from "@elaraai/east-ui-components";
 import { useSlotStyles } from "@elaraai/east-ui-components/internal";
 import { printSourceOf } from "../query/visual/source.js";
 import { useAlertsRead, useStudioAlerts } from "./alert-context.js";
 import { AlertEditor, AlertList, type HeldAlert } from "./alert-editor.js";
 import { placementAlerts } from "./alerts.js";
+import { ConfigureSection } from "./configure-sections.js";
 import { useStudioMessages } from "./messages.js";
 import { useVisualTitle } from "./visual-tile.js";
 import type { Visual, VisualSource } from "./visual/values.js";
@@ -45,8 +50,8 @@ export interface StudioVisualAlertsProps {
     readonly title: string | undefined;
     /** Its source, as the surface lists it; `undefined` for one it does not. */
     readonly source: VisualSource | undefined;
-    /** Draws one field: its label over its control, its hint under it. */
-    readonly field: (props: { label: string; part: string; hint?: string | undefined; children: ReactNode }) => ReactNode;
+    /** Draws one field: its label over its control — none where it is its section's `heading`'s — its hint under it. */
+    readonly field: (props: { label: string; part: string; hint?: string | undefined; heading?: boolean | undefined; children: ReactNode }) => ReactNode;
 }
 
 /**
@@ -57,6 +62,7 @@ export interface StudioVisualAlertsProps {
  */
 export function StudioVisualAlerts({ placement, visual, title, source, field }: StudioVisualAlertsProps) {
     const m = useStudioMessages();
+    const words = useFormatters();
     // Its name, as its tile's eyebrow says it: what a new alert is named after, as one set from its bell is.
     const name = useVisualTitle(visual, title);
     const styles = useSlotStyles("studioInspector");
@@ -73,9 +79,9 @@ export function StudioVisualAlerts({ placement, visual, title, source, field }: 
     const [footActions, setFootActions] = useState<HTMLElement | null>(null);
     if (studio === undefined || alerts === undefined || read === undefined) return null;
     return (
-        <Box css={styles.part} data-configure-section="alerts">
+        <ConfigureSection name="alerts" label={m.alertBell()} said={mine.length === 0 ? [] : [m.alertsSaid({ n: mine.length, count: words.number(mine.length) })]}>
             {field({
-                label: m.alertBell(), part: "alerts", hint: editing === undefined ? m.alertsHint() : undefined,
+                label: m.alertBell(), part: "alerts", hint: editing === undefined ? m.alertsHint() : undefined, heading: true,
                 children: editing === undefined ? (
                     <>
                         {mine.length > 0 && <Box css={styles.alerts}><AlertList alerts={mine} onOpen={(held) => setEditing({ held })} /></Box>}
@@ -95,6 +101,6 @@ export function StudioVisualAlerts({ placement, visual, title, source, field }: 
                     </Box>
                 ),
             })}
-        </Box>
+        </ConfigureSection>
     );
 }

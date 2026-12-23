@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 
-import { memo, useMemo, useCallback, useState } from "react";
+import { memo, useId, useMemo, useCallback, useState } from "react";
 import { Switch as ChakraSwitch, type SwitchCheckedChangeDetails, type SwitchRootProps } from "@chakra-ui/react";
 import { equalFor, equivalentFor, type ValueTypeOf } from "@elaraai/east";
 import { Switch } from "@elaraai/east-ui/internal";
@@ -45,6 +45,7 @@ export const EastChakraSwitch = memo(function EastChakraSwitch({ value }: EastCh
     const [props, setProps] = useState(toChakraSwitch(value));
     const label = useMemo(() => getSomeorUndefined(value.label), [value.label]);
     const onChangeFn = useMemo(() => getSomeorUndefined(value.onChange), [value.onChange]);
+    const ownId = useId();
 
     useValueSync(value, switchDataEqual, () => setProps(toChakraSwitch(value)));
 
@@ -58,6 +59,7 @@ export const EastChakraSwitch = memo(function EastChakraSwitch({ value }: EastCh
     return (
         <ChakraSwitch.Root
             {...props}
+            {...(label !== undefined ? { id: ownId, ids: { hiddenInput: ownId } } : {})}
             onCheckedChange={handleCheckedChange}
         >
             <ChakraSwitch.HiddenInput />

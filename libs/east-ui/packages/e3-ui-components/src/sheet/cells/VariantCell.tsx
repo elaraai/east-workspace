@@ -22,7 +22,7 @@
 
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
+import { faCalculator, faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { getSomeorUndefined } from "@elaraai/east-ui-components";
 import { useSlotClass } from "@elaraai/east-ui-components/internal";
@@ -38,9 +38,10 @@ import {
     variantValueToCell,
     type SheetVariantCaseValue,
 } from "../variant.js";
+import { formatCalculatedCell, isCalculatedMono } from "../calculated.js";
 import { SheetCellContent, type LinkCellContext } from "./Cell.js";
 import type { SheetCellValue, SheetContextValue, SheetRowValue } from "../values.js";
-import { useSheetMessages } from "../messages.js";
+import { useSheetWords } from "../words.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -102,7 +103,8 @@ export const VariantCell = memo(function VariantCell({
     row,
 }: VariantCellProps) {
     const classOf = useSlotClass();
-    const m = useSheetMessages();
+    const words = useSheetWords();
+    const { m } = words;
     const kind = variantKindOf(meta);
     const mark = marked === true ? "" : undefined;
     if (kind === undefined) return null;
@@ -183,6 +185,30 @@ export const VariantCell = memo(function VariantCell({
                     )}
                 </>
             );
+        } else if (sub.type === "calculated") {
+            const subMeta = subcellMetaOf(meta, active);
+            const subCell = variantValueToCell(val);
+            const subUnit = unitOf(subMeta, driverKey);
+            const text = isEmptyVal ? "" : formatCalculatedCell(subCell, sub.value, words, subUnit, true);
+            const emptyCalc = stringEqual(text, "");
+            const valueStyle = emptyCalc
+                ? sheetStyles.cellGhost
+                : (isCalculatedMono(sub.value) ? sheetStyles.cellMono : sheetStyles.cellText);
+            const valueSlot = emptyCalc
+                ? "cellGhost"
+                : (isCalculatedMono(sub.value) ? "cellMono" : "cellText");
+            valueNode = (
+                <>
+                    <span className={classOf(valueStyle)} data-slot={valueSlot}>
+                        {emptyCalc ? m.calculatedEmpty() : text}
+                    </span>
+                    {editable && (
+                        <span className={classOf(styles.variantEditIcon)} data-slot="variantEditIcon" aria-hidden="true">
+                            <FontAwesomeIcon icon={faCalculator} />
+                        </span>
+                    )}
+                </>
+            );
         } else {
             const subMeta = subcellMetaOf(meta, active);
             const subCell = variantValueToCell(val);
@@ -252,7 +278,7 @@ export const VariantCell = memo(function VariantCell({
                         className={classOf(styles.variantValue)}
                         data-slot="variantValue"
                         data-variant-zone="value"
-                        data-form={sub.type === "form" ? "" : undefined}
+                        data-form={sub.type === "form" || sub.type === "calculated" ? "" : undefined}
                         data-step={isStep ? "" : undefined}
                         data-step-value={isStep ? "" : undefined}
                         data-empty={isEmptyVal ? "" : undefined}

@@ -18,8 +18,11 @@
  *     `date`, `reference`, `enum`, `person`, `set`, `link`, and `custom` so
  *     every native control (number stepper, segmented date input, combobox,
  *     ghost register input) works identically inside the split cell.
- *   - Renders an anchored Portal `<FieldForm />` popover for `StructType` and
- *     nested `VariantType` (`form`) cases.
+ *   - Opens the design system's edit popover (`SliceEditPopover`) under the
+ *     cell for `StructType` and nested `VariantType` (`form`) cases: the
+ *     column and case in its head, a `<FieldForm />` in its body, Cancel and
+ *     Apply in its foot, as a `calculated` case opens its calculator. The
+ *     focus goes to its first field, and `Enter` in a field is Apply.
  *   - Renders an interactive toggle/checkbox/cycle chip for `boolean`, `toggle`,
  *     and `cycle` subcells.
  * - **Two-zone keyboard navigation (`HOP_GRACE_MS`):**
@@ -46,7 +49,7 @@ import {
 } from "react";
 import { Box, Popover as ChakraPopover, Portal, chakra, useRecipe, useSlotRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
+import { faCalculator, faCaretDown, faSliders } from "@fortawesome/free-solid-svg-icons";
 import {
     StringType,
     decodeBeast2For,
@@ -57,11 +60,13 @@ import {
     variant,
     type EastType,
 } from "@elaraai/east";
-import { FieldForm, getSomeorUndefined, type FieldOption } from "@elaraai/east-ui-components";
+import { FieldForm, SliceEditPopover, getSomeorUndefined, type FieldOption } from "@elaraai/east-ui-components";
 import { frameBounds, optionalVariantPaths } from "@elaraai/east-ui-components/internal";
 import { renderRecordStepSubcell } from "../../record/cells.js";
 import { recordMessages } from "../../record/messages.js";
 import { setAt } from "../actions/form-check.js";
+import { useFirstControlFocus } from "../actions/form-focus.js";
+import { takeOnEnter } from "../actions/form-keys.js";
 import { NULL_CELL, resolveMember, type SheetColumnMeta, type SheetRegisterIndex } from "../model.js";
 import { candidateAt, ghostFor, resolveFor, type CandidateContext } from "../candidates.js";
 import { editText, parseCell, type ParseContext } from "../parse/index.js";
@@ -80,6 +85,9 @@ import {
     type SheetVariantCaseValue,
     type SheetVariantValueValue,
 } from "../variant.js";
+import { formatCalculatedCell } from "../calculated.js";
+import { CalculatedPopover } from "./CalculatedForm.js";
+import { isInsideNestedFieldPopup } from "./CalculatedEditor.js";
 import { SheetEditor, isComboboxKind, type EditorFocusRequest, type EditorKey, type EditorOption } from "../Editor.js";
 import { comboboxOptionsFor } from "../use-open-editor.js";
 import type { SheetCellValue, SheetContextValue } from "../values.js";
@@ -203,6 +211,7 @@ export const VariantEditor = memo(function VariantEditor({
     const stepRef = useRef<HTMLButtonElement | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
     const popoverRef = useRef<HTMLDivElement | null>(null);
+    const formRef = useRef<HTMLDivElement | null>(null);
     const hopAt = useRef<number>(Date.now());
     const committedRef = useRef(false);
     const dirtyRef = useRef(seed !== undefined);
@@ -226,7 +235,7 @@ export const VariantEditor = memo(function VariantEditor({
     const [tag, setTag] = useState<string | undefined>(initTag);
     const [val, setVal] = useState<SheetVariantValueValue>(initVal);
     const activeCase = useMemo(() => (tag === undefined ? undefined : variantCaseOf(kind, tag)), [kind, tag]);
-    const subMeta = useMemo(() => (activeCase !== undefined && activeCase.subcell.type !== "empty" && activeCase.subcell.type !== "form"
+    const subMeta = useMemo(() => (activeCase !== undefined && activeCase.subcell.type !== "empty" && activeCase.subcell.type !== "form" && activeCase.subcell.type !== "calculated"
         ? subcellMetaOf(meta, activeCase)
         : undefined), [meta, activeCase]);
 
@@ -234,7 +243,7 @@ export const VariantEditor = memo(function VariantEditor({
     const startInTag = initialZone === "tag" || activeCase === undefined || activeCase.subcell.type === "empty";
     const [zone, setZone] = useState<"tag" | "value">(startInTag ? "tag" : "value");
     const [menuOpen, setMenuOpen] = useState<boolean>(initialZone === "tag" || (initialZone === "auto" && (activeCase === undefined || activeCase.subcell.type === "empty")));
-    const [formOpen, setFormOpen] = useState<boolean>(!startInTag && activeCase?.subcell.type === "form");
+    const [formOpen, setFormOpen] = useState<boolean>(!startInTag && (activeCase?.subcell.type === "form" || activeCase?.subcell.type === "calculated"));
     const [subFocus, setSubFocus] = useState<EditorFocusRequest>({ seq: 1, selectAll: seed === undefined });
     const [subErr, setSubErr] = useState(false);
 
@@ -247,10 +256,16 @@ export const VariantEditor = memo(function VariantEditor({
     const [hi, setHi] = useState<number>(0);
     const [pickKey, setPickKey] = useState<string | undefined>(undefined);
 
-    // Form root state for `StructType` / nested `VariantType` popovers.
+    // Form root state for `StructType` / nested `VariantType` popovers — and the same as its last write left it, which
+    // ⏎ in a field takes before the form has drawn again.
     const [formRoot, setFormRoot] = useState<Record<string, unknown>>(() =>
         activeCase?.subcell.type === "form" ? decodeFormRoot(activeCase, initVal) : {},
     );
+    const formRootRef = useRef(formRoot);
+    const writeFormRoot = useCallback((root: Record<string, unknown>) => {
+        formRootRef.current = root;
+        setFormRoot(root);
+    }, []);
 
     // Highlighted index inside the flat bordered tag listbox (0 = "Not set" when optional).
     const menuItems = useMemo(() => {
@@ -281,12 +296,11 @@ export const VariantEditor = memo(function VariantEditor({
         boundary: () => frameBounds(() => triggerRef.current, () => menuRef.current),
     }), []);
 
-    const popoverPositioning = useMemo(() => ({
-        placement: "bottom-start" as const,
-        offset: { mainAxis: 4, crossAxis: 0 },
-        getAnchorRect: () => rootRef.current?.getBoundingClientRect() ?? null,
-        boundary: () => frameBounds(() => rootRef.current, () => popoverRef.current),
-    }), []);
+    // The cell's own rect, which a form's and a calculator's edit popover hang from.
+    const hangFromCell = useCallback(() => {
+        const box = rootRef.current?.getBoundingClientRect();
+        return box === undefined ? null : { x: box.x, y: box.y, width: box.width, height: box.height };
+    }, []);
 
     // Focus the trigger button when zone moves to `"tag"`, or the step button for inline boolean/toggle/cycle subcells.
     useEffect(() => {
@@ -311,6 +325,9 @@ export const VariantEditor = memo(function VariantEditor({
         if (c === undefined || c.subcell.type === "empty") return { next: variant("Null", null), invalid: false };
         if (c.subcell.type === "form") {
             return { next: encodeFormRoot(c, curFormRoot), invalid: false };
+        }
+        if (c.subcell.type === "calculated") {
+            return { next: curVal, invalid: false };
         }
         if (c.subcell.type === "boolean" || c.subcell.type === "toggle" || c.subcell.type === "cycle") {
             return { next: curVal, invalid: false };
@@ -392,7 +409,14 @@ export const VariantEditor = memo(function VariantEditor({
             return;
         }
         if (nextCase.subcell.type === "form") {
-            setFormRoot(decodeFormRoot(nextCase, seeded));
+            writeFormRoot(decodeFormRoot(nextCase, seeded));
+            setBuffer("");
+            setMenuOpen(false);
+            setFormOpen(openValueZone);
+            setZone(openValueZone ? "value" : "tag");
+            return;
+        }
+        if (nextCase.subcell.type === "calculated") {
             setBuffer("");
             setMenuOpen(false);
             setFormOpen(openValueZone);
@@ -407,7 +431,7 @@ export const VariantEditor = memo(function VariantEditor({
             setZone("value");
             setSubFocus((f) => ({ seq: f.seq + 1, selectAll: true }));
         }
-    }, [activeCase, subMeta, buffer, val, formRoot, pickKey, kind, wireCtx, meta, registers, words, resolveActiveValue]);
+    }, [activeCase, subMeta, buffer, val, formRoot, pickKey, kind, wireCtx, meta, registers, words, resolveActiveValue, writeFormRoot]);
 
     /** Commit the current variant state as ONE transaction. */
     const commitNow = useCallback((move: "down" | "right" | "left" | "stay" | "blur" = "stay", override?: { tag?: string | undefined; val?: SheetVariantValueValue }) => {
@@ -493,7 +517,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (!e.shiftKey && activeCase !== undefined && activeCase.subcell.type !== "empty") {
                 hopAt.current = Date.now();
                 setZone("value");
-                if (activeCase.subcell.type === "form") {
+                if (activeCase.subcell.type === "form" || activeCase.subcell.type === "calculated") {
                     setFormOpen(true);
                 } else {
                     setSubFocus((f) => ({ seq: f.seq + 1, selectAll: true }));
@@ -513,6 +537,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (popoverRef.current?.contains(to)) return;
             if (to.closest('[data-scope="combobox"][data-part="content"]') !== null) return;
             if (to.closest('[data-scope="select"][data-part="content"]') !== null) return;
+            if (isInsideNestedFieldPopup(to)) return;
         }
         if (Date.now() - hopAt.current < HOP_GRACE_MS) return;
         if (dirtyRef.current) commitNow("blur");
@@ -530,6 +555,7 @@ export const VariantEditor = memo(function VariantEditor({
             if (popoverRef.current?.contains(target)) return;
             if (target instanceof Element) {
                 if (target.closest('[data-scope="select"][data-part="content"], [data-scope="combobox"][data-part="content"]') !== null) return;
+                if (isInsideNestedFieldPopup(target)) return;
                 if (target.closest('[role="gridcell"], [data-row-number]') !== null) return;
             }
             if (dirtyRef.current) commitNow("blur");
@@ -616,14 +642,23 @@ export const VariantEditor = memo(function VariantEditor({
 
     const handleFormChange = useCallback((path: readonly string[], next: unknown) => {
         dirtyRef.current = true;
-        setFormRoot((prev) => {
-            const updated = setAt(prev, path, next, formOptVariants) as Record<string, unknown>;
-            if (activeCase !== undefined) {
-                setVal(encodeFormRoot(activeCase, updated));
-            }
-            return updated;
-        });
-    }, [activeCase, formOptVariants]);
+        const updated = setAt(formRootRef.current, path, next, formOptVariants) as Record<string, unknown>;
+        writeFormRoot(updated);
+        if (activeCase !== undefined) setVal(encodeFormRoot(activeCase, updated));
+    }, [activeCase, formOptVariants, writeFormRoot]);
+
+    // A struct case's form, open: the focus in its first field, its value selected, as an action's form and a
+    // calculator take it — and again on another case's form.
+    useFirstControlFocus(formRef, formOpen && activeCase?.subcell.type === "form" ? activeCase.case : false);
+
+    // A struct case's form applied — its Apply, or ⏎ in a field: the case's fields as their last edit left them, the
+    // cell's value in one transaction.
+    const applyForm = (): void => {
+        if (activeCase?.subcell.type !== "form") return;
+        commitNow("stay", { val: encodeFormRoot(activeCase, formRootRef.current) });
+    };
+    const applyFormRef = useRef(applyForm);
+    applyFormRef.current = applyForm;
 
     // Inline boolean / toggle / cycle stepper inside the value zone: the grid's own step of the subcell, and committed.
     const stepInlineSubcell = useCallback((back: boolean) => {
@@ -740,6 +775,52 @@ export const VariantEditor = memo(function VariantEditor({
                                     </span>
                                     <Box as="span" css={styles.variantEditIcon} aria-hidden="true">
                                         <FontAwesomeIcon icon={faSliders} />
+                                    </Box>
+                                </chakra.button>
+                            </Box>
+                        ) : activeCase.subcell.type === "calculated" ? (
+                            <Box css={styles.variantEditorSub} data-slot="variantEditorSub">
+                                <chakra.button
+                                    type="button"
+                                    css={styles.variantValue}
+                                    data-slot="variantValue"
+                                    data-form=""
+                                    onClick={() => {
+                                        hopAt.current = Date.now();
+                                        setMenuOpen(false);
+                                        setFormOpen((o) => !o);
+                                    }}
+                                    onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+                                        e.stopPropagation();
+                                        if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                                            e.preventDefault();
+                                            stepCase(e.key === "ArrowDown" ? 1 : -1);
+                                        } else if (e.key === "Escape") {
+                                            e.preventDefault();
+                                            onCancel();
+                                        } else if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            setFormOpen(true);
+                                        } else if (e.key === "Tab") {
+                                            e.preventDefault();
+                                            if (e.shiftKey) { setFormOpen(false); setZone("tag"); }
+                                            else commitNow("right");
+                                        }
+                                    }}
+                                >
+                                    <span>
+                                        {(() => {
+                                            const driverKey = getSomeorUndefined(wireCtx?.driver);
+                                            const uom = getSomeorUndefined(activeCase.subcell.value.uom);
+                                            const calcUnit = (driverKey !== undefined ? uom?.get(driverKey) : undefined) ?? getSomeorUndefined(activeCase.subcell.value.unit);
+                                            const formatted = val.type === "Null"
+                                                ? ""
+                                                : formatCalculatedCell(variantValueToCell(val), activeCase.subcell.value, words, calcUnit, true);
+                                            return formatted !== "" ? formatted : m.calculatedEmpty();
+                                        })()}
+                                    </span>
+                                    <Box as="span" css={styles.variantEditIcon} aria-hidden="true">
+                                        <FontAwesomeIcon icon={faCalculator} />
                                     </Box>
                                 </chakra.button>
                             </Box>
@@ -888,60 +969,91 @@ export const VariantEditor = memo(function VariantEditor({
                 </Portal>
             </ChakraPopover.Root>
 
-            {activeCase !== undefined && activeCase.subcell.type === "form" && (
-                <ChakraPopover.Root
-                    open={formOpen}
-                    positioning={popoverPositioning}
-                    autoFocus={false}
+            {/* A struct's or a nested variant's fields: the design system's edit popover, hung under the cell. This
+                editor closes it on a press outside it, committing what was changed, so the popover leaves that press
+                alone; Esc, its × and Cancel end the edit and write nothing. Its foot's actions are the popover's
+                Default ones, never a Primary. ⏎ in a field is Apply, as every form of the Sheet takes its Enter
+                (`form-keys.ts`): its fields tell what is typed as the keyboard leaves them, so it leaves for Apply
+                first. */}
+            {activeCase !== undefined && activeCase.subcell.type === "form" && formOpen && (
+                <SliceEditPopover
+                    key={activeCase.case}
+                    open
+                    onOpenChange={(next) => { if (!next) onCancel(); }}
                     closeOnInteractOutside={false}
-                    closeOnEscape={false}
-                    lazyMount
-                    unmountOnExit
-                >
-                    <Portal>
-                        <ChakraPopover.Positioner>
-                            <ChakraPopover.Content
-                                ref={popoverRef}
-                                css={styles.variantPopover}
-                                role="dialog"
-                                aria-label={`${meta.header}: ${activeCase.label}`}
-                                data-slot="variantPopover"
-                                onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
-                                    if (e.key === "Escape") {
-                                        e.stopPropagation();
-                                        e.preventDefault();
-                                        onCancel();
-                                    }
-                                }}
+                    anchor={null}
+                    hangFrom={hangFromCell}
+                    placement="bottom-start"
+                    still
+                    contentRef={popoverRef}
+                    label={`${meta.header}: ${activeCase.label}`}
+                    ariaLabel={`${meta.header}: ${activeCase.label}`}
+                    footActions={(
+                        <>
+                            <chakra.button
+                                type="button"
+                                css={buttonRecipe({ variant: "outline", size: "xs" })}
+                                data-variant-cancel=""
+                                onClick={onCancel}
                             >
-                                <FieldForm
-                                    specs={activeCase.subcell.value.specs}
-                                    value={formRoot}
-                                    options={formOptions}
-                                    onChange={handleFormChange}
-                                    takesUnset
-                                />
-                                <Box css={styles.variantPopoverActions} data-slot="variantPopoverActions">
-                                    <chakra.button
-                                        type="button"
-                                        css={buttonRecipe({ variant: "ghost", size: "xs" })}
-                                        onClick={onCancel}
-                                    >
-                                        {m.actionFormCancel()}
-                                    </chakra.button>
-                                    <chakra.button
-                                        type="button"
-                                        css={buttonRecipe({ variant: "solid", size: "xs" })}
-                                        data-variant-apply=""
-                                        onClick={() => commitNow("stay")}
-                                    >
-                                        {m.variantApply()}
-                                    </chakra.button>
-                                </Box>
-                            </ChakraPopover.Content>
-                        </ChakraPopover.Positioner>
-                    </Portal>
-                </ChakraPopover.Root>
+                                {m.actionFormCancel()}
+                            </chakra.button>
+                            <chakra.button
+                                type="button"
+                                css={buttonRecipe({ variant: "outline", size: "xs" })}
+                                data-variant-apply=""
+                                onClick={applyForm}
+                            >
+                                {m.variantApply()}
+                            </chakra.button>
+                        </>
+                    )}
+                >
+                    <Box
+                        ref={formRef}
+                        data-variant-form=""
+                        onKeyDownCapture={(event: KeyboardEvent<HTMLDivElement>) => {
+                            takeOnEnter(event, () => applyFormRef.current(), () => popoverRef.current?.querySelector<HTMLElement>("[data-variant-apply]"));
+                        }}
+                    >
+                        <FieldForm
+                            specs={activeCase.subcell.value.specs}
+                            value={formRoot}
+                            options={formOptions}
+                            onChange={handleFormChange}
+                            takesUnset
+                        />
+                    </Box>
+                </SliceEditPopover>
+            )}
+
+            {activeCase !== undefined && activeCase.subcell.type === "calculated" && formOpen && (
+                <CalculatedPopover
+                    key={activeCase.case}
+                    open
+                    closeOnInteractOutside={false}
+                    hangFrom={hangFromCell}
+                    contentRef={popoverRef}
+                    styles={styles}
+                    kind={activeCase.subcell.value}
+                    title={`${meta.header}: ${activeCase.label}`}
+                    currentCell={variantValueToCell(val)}
+                    unit={(() => {
+                        const driverKey = getSomeorUndefined(wireCtx?.driver);
+                        const uom = getSomeorUndefined(activeCase.subcell.value.uom);
+                        return (driverKey !== undefined ? uom?.get(driverKey) : undefined) ?? getSomeorUndefined(activeCase.subcell.value.unit);
+                    })()}
+                    registers={registers}
+                    wireCtx={wireCtx}
+                    writable
+                    onApply={(nextCell) => {
+                        const nextVal = cellToVariantValue(nextCell);
+                        dirtyRef.current = true;
+                        setVal(nextVal);
+                        commitNow("stay", { val: nextVal });
+                    }}
+                    onCancel={onCancel}
+                />
             )}
         </Box>
         {subErr && <Box css={styles.editorError} data-slot="editorError" />}

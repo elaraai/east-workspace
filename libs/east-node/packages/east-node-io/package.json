@@ -1,6 +1,6 @@
 {
   "name": "@elaraai/east-node-io",
-  "version": "1.0.130",
+  "version": "1.0.147",
   "description": "I/O platform functions for the East language on Node.js",
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
@@ -71,6 +71,7 @@
   },
   "devDependencies": {
     "@elaraai/east-node-std": "workspace:*",
+    "@elaraai/eslint-plugin-east": "workspace:*",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.18.1",
     "@types/pg": "^8.11.10",

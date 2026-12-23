@@ -26,7 +26,7 @@ import { wholeOrNone } from "./whole-or-none.js";
 /** The slots this part styles. */
 export const rowsSlots = [
     "row", "gutterCell", "plot", "gridSep", "dropPreview", "dropPreviewText", "gutterName", "gutterNameCell", "gutterLabel",
-    "gutterSub", "gutterSlot", "gutterValue", "gutterMeta", "gutterSwatches", "gutterSwatch", "gutterLane", "gutterLaneCaption", "gutterAxis", "railCell", "railAxis",
+    "gutterSub", "gutterSlot", "gutterValue", "gutterMeta", "gutterFrom", "sourceRoom", "gutterSwatches", "gutterSwatch", "gutterLane", "gutterLaneCaption", "gutterAxis", "railCell", "railAxis",
     "gutterHandle", "caret",
     "statusIcon", "statusDot", "rowControls", "rowControl", "ribbons", "expandRowBand",
     "expandRenderBody", "expandGutterBody", "toneCell", "groupBand", "groupName", "groupMeta", "focusNone", "laneBand",
@@ -69,7 +69,8 @@ const gutterGrid = {
  * cell, and the meta has what the label leaves it — so the meta gives way first, wholly, and only then the label,
  * which is cut for nothing less than its own length: a share of the shortfall, as two shrinking items split it, cut
  * a label to its ellipsis for a fraction of a pixel while its meta still stood. The gap before the meta is the meta's
- * own padding, inside its column, so it goes as the meta does.
+ * own padding, inside its column, so it goes as the meta does. On a loaded row (`data-from`, east-workspace#2079) its
+ * source's tag has what the two leave it (`sourceRoom`), up to half the cell, which it reads as its container.
  */
 const nameCell = {
     display: "grid",
@@ -78,6 +79,8 @@ const nameCell = {
     minWidth: 0,
     overflow: "hidden",
     "& > * + *": { paddingInlineStart: "6px" },
+    "--source-gap": "6px",
+    "&[data-from]": { containerType: "inline-size" },
 } satisfies SystemStyleObject;
 
 /**
@@ -435,6 +438,39 @@ export const rowsBase = {
         textOverflow: "ellipsis",
         "&[data-ctx]": { display: "none" },
     },
+    // A loaded row's second column: its meta, then its source's tag in what the meta leaves (east-workspace#2079).
+    gutterFrom: {
+        display: "flex",
+        alignItems: "center",
+        gap: "6px",
+        minWidth: 0,
+    },
+    // The room a loaded item's own words leave its source's tag (east-workspace#2079), on a bar, a chip, a mark's label,
+    // a row's head and a phone's card: every pixel after them, the tag at its end — or beside the words where what holds
+    // it says so (`--source-at`). It starts from no width, so the words are cut for nothing it takes: the tag has up to
+    // half their line (`cqw`, the line's own container), is trimmed to what there is, and below its least — its first
+    // letters and an ellipsis — wraps off the room's one line, out of sight. The gap before it is the tag's own
+    // (`--source-gap`, the gap of what holds the room, which the room gives back), so a room with no tag to show takes
+    // none. A bar's line is the height inside it, a dense one's less than the tag's 15px, which the tag then takes.
+    sourceRoom: {
+        display: "flex",
+        ...wholeOrNone,
+        alignItems: "center",
+        justifyContent: "var(--source-at, flex-end)",
+        flex: "1 1 0%",
+        alignSelf: "center",
+        minWidth: 0,
+        height: "min(15px, 100cqh)",
+        overflow: "hidden",
+        fontStyle: "normal",
+        marginInlineStart: "calc(-1 * var(--source-gap))",
+        "& > [data-slot=sourceTag]": { marginInlineStart: "var(--source-gap)", maxHeight: "100%" },
+        "& > [data-slot=sourceTag]:not([data-icon])": { maxWidth: "min(calc(100% - var(--source-gap)), 50cqw)" },
+        // A run too narrow for its words draws them past no edge: nor the tag.
+        "[data-narrow] > &": { display: "none" },
+        // On an item that says on hover why it takes no edit, the hover is the item's, wherever on it the pointer is.
+        "[data-plan-note] > &": { pointerEvents: "none" },
+    },
     // A row's swatches, under its lines: each its colour and its words, in a line.
     gutterSwatches: {
         display: "flex",
@@ -783,6 +819,8 @@ export const rowsBase = {
         // The caption and its meta: the name's cell, one line.
         "& > [data-plan-gutter='title']": nameCell,
         "&[data-across]": {
+            "--source-gap": "6px",
+            "--source-at": "flex-start",
             display: "flex",
             alignItems: "center",
             gap: "6px",

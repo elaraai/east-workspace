@@ -81,11 +81,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-    EastTypeType, IntegerType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
+    EastTypeType, OptionType, SortedMap, StringType, compareFor, equalFor, isValueOf, none, parseFor, printFor, some, variant, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import type { SeekQueryType, SeekRangeType } from "@elaraai/east-ui";
 import {
-    RecordSliceWhereType, expandKeyQueries, findKeysInline, parseKeyInput, recordPlanIndex, recordSliceBase, recordSliceScoped, toSeekQuery, variantKeyCases, variantStringCases,
+    RecordSliceWhereType, findKeysInline, parseKeyInput, recordPlanIndex, recordSliceBase, recordSliceScoped, seekKeyRuns, variantKeyCases, variantStringCases,
     type DatasetKeyMatchRange, type DatasetKeyQuery, type RecordSliceBindType, type RecordSliceChoiceType, type RecordSliceEntry,
 } from "@elaraai/east-ui/internal";
 import { useTrackedEvaluation, type KeySearchJump, type KeySearchSource } from "@elaraai/east-ui-components";
@@ -95,6 +95,10 @@ import {
 } from "@elaraai/east-ui-components/internal";
 import { askHiding, hiddenOf, useMoves, useRelist, type RowHidden, type RowHiding, type SourceHidden } from "./hidden.js";
 import { STRING_KEYS, type KindKeys } from "./kind-keys.js";
+import { foundRange, stretchesAt } from "./match-runs.js";
+
+// A list's matches over several runs, in a module of its own that loads no React (`match-runs.ts`).
+export * from "./match-runs.js";
 
 const OptionalStringType = OptionType(StringType);
 const sameType = equalFor(EastTypeType);
@@ -690,38 +694,6 @@ export function searchBox<T>(sources: readonly SoughtSource<T>[]): EastTypeValue
         : boxKeyType(sources.map((source) => source.keys));
 }
 
-/** A stretch of a list's rows, read from one run. */
-export interface Stretch<R> {
-    /** The run. */
-    readonly run: R;
-    /** The first of the run's matches it reads. */
-    readonly offset: number;
-    /** How many. */
-    readonly n: number;
-    /** The list's row it starts at. */
-    readonly at: number;
-}
-
-/**
- * The stretches a list's rows `[row, row + limit)` are read in, its matches one
- * run after another.
- *
- * @param runs - The runs, in the list's order, each with how many matches it holds
- * @param row - The list's first row
- * @param limit - How many rows it reads
- * @returns Each stretch, in the list's order
- */
-export function stretchesAt<R extends { readonly count: number }>(runs: readonly R[], row: number, limit: number): Stretch<R>[] {
-    const out: Stretch<R>[] = [];
-    let base = 0;
-    for (const run of runs) {
-        const from = Math.max(row, base), to = Math.min(row + limit, base + run.count);
-        if (from < to) out.push({ run, offset: from - base, n: to - from, at: from });
-        base += run.count;
-    }
-    return out;
-}
-
 /**
  * The rows a query finds among rows held whole, by their keys, in East's order
  * at their key type (#1549): as the server finds a key in a record's own order
@@ -818,18 +790,6 @@ export async function recordMatchBlocks(part: RecordPart, query: DatasetKeyQuery
 }
 
 /**
- * What a find answers the box: whether its runs hold a match, and how many —
- * the list's rows, from its first.
- *
- * @param runs - The find's runs, in the list's order, each with how many matches it holds
- * @returns The box's match range
- */
-export function foundRange(runs: readonly { readonly count: number }[]): DatasetKeyMatchRange {
-    const count = runs.reduce((sum, run) => sum + run.count, 0);
-    return { found: count > 0, row: 0, count };
-}
-
-/**
  * Seeks a query in each source, in order (see the module docs): a source
  * sought through e3 a block of matches at a time — one with no scope, one for
  * each of the scope's values that holds one — and, where `named` is true and no
@@ -864,30 +824,8 @@ export async function searchRuns<T>(sources: readonly SoughtSource<T>[], query: 
         }
         if (asked === undefined) return [];
         if (bySeek(source)) {
-            // The query as the key search's East value: fan out across String-keyed Variant cases atomically at one revision.
-            const parts = expandKeyQueries(source.keys.keyType, asked);
-            if (parts.length === 0) return [];
-            const cmpInt = compareFor(IntegerType);
-            return await awaitTracked((): option<FoundRun<T>[]> => {
-                const revBefore = source.paged.revision?.();
-                if (revBefore !== undefined && revBefore.type === "none") return none;
-                const found: FoundRun<T>[] = [];
-                let pending = false;
-                for (const part of parts) {
-                    const range = source.paged.seek(toSeekQuery(part));
-                    if (range.type === "none") { pending = true; continue; }
-                    if (range.value.found && range.value.count > 0n) {
-                        found.push({ source, start: range.value.row, count: Number(range.value.count), rows: undefined });
-                    }
-                }
-                if (pending) return none;
-                const revAfter = source.paged.revision?.();
-                if (revBefore !== undefined && (revAfter === undefined || revAfter.type === "none" || !stringEqual(revBefore.value, revAfter.value))) {
-                    return none;
-                }
-                found.sort((a, b) => cmpInt(a.start, b.start));
-                return some(found);
-            });
+            const { runs: found } = await awaitTracked(() => seekKeyRuns(source.keys.keyType, asked, source.paged));
+            return found.map((run): FoundRun<T> => ({ source, start: run.row, count: Number(run.count), rows: undefined }));
         }
         const rows = await awaitTracked(source.rows);
         const all = source.matches === undefined ? keyMatches(rows, source.idOf, asked, source.keys) : source.matches(rows, asked);

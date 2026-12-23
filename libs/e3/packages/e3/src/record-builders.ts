@@ -738,9 +738,9 @@ export const MIGRATION_BUILDER = {
   rekey: stepForm('rekey'),
 };
 
-/** A refusal's subject: the builder, on its record. */
+/** A refusal's subject: the builder, on its record, named as it was declared. */
 function wordsOf(record: RecordDef, builder: string): string {
-  return `e3.record '${record.name}': ${builder}`;
+  return `${record.sources === undefined ? 'e3.record' : 'e3.recordComposite'} '${record.name}': ${builder}`;
 }
 
 /** Refuses options a builder does not take, naming those it does, and why where `why` says. */

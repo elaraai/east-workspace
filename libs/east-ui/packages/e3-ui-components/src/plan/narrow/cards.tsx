@@ -5,7 +5,9 @@
 
 /**
  * One data row as a narrow card — the gutter identity as its head, the kind
- * plot as its body (split out of `narrow/index.tsx`, #815). Its parts are
+ * plot as its body (split out of `narrow/index.tsx`, #815). The head of a row a
+ * load wrote names its source beside its title, as the canvas row's does
+ * (`rows/element-source.tsx`, east-workspace#2079). Its parts are
  * plain elements of their slots' classes, made once a theme (`useSlotClass`,
  * #1780), as a canvas row's are.
  *
@@ -17,6 +19,7 @@ import { EastChakraComponent } from "@elaraai/east-ui-components";
 import { LoadingRowBar, useSlotClass } from "@elaraai/east-ui-components/internal";
 import { NowLine } from "../../shared/time/now-line.js";
 import { usePlanDispatch, usePlanScale } from "../context.js";
+import { PlanSourceTag, usePlanRowOrigin } from "../rows/element-source.js";
 import { GridSeparators } from "../rows/RowShell.js";
 import { KindPlot } from "../rows/KindPlot.js";
 import { ChartCardLegend, ChartLeftTicks } from "../rows/ChartRow.js";
@@ -118,6 +121,7 @@ export const NarrowRowCard = memo(function NarrowRowCard({
     const legend = useMemo(() => (chart === undefined ? undefined : chartLegend(chart)), [chart]);
     const drawsLegend = legend !== undefined && legend.entries.length > 0 && diagnostic === undefined && h >= CHART_TALL_PX;
     const meta = gutter.meta.type === "some" && !drawsLegend ? gutter.meta.value : undefined;
+    const origin = usePlanRowOrigin(row);
     return (
         <div ref={watch} className={slot(styles.narrowCard)} data-plan-card={row.key}
             data-selected={selected ? "" : undefined}
@@ -135,6 +139,7 @@ export const NarrowRowCard = memo(function NarrowRowCard({
             <div className={slot(styles.narrowCardHead)}>
                 <div className={slot(styles.narrowCardTitle)} data-id={isId ? "" : undefined}>{gutter.label}</div>
                 {meta !== undefined && <span className={slot(styles.gutterMeta)}>{meta}</span>}
+                <PlanSourceTag origin={origin} styles={styles} />
                 <div className={slot(styles.narrowCardEnd)}>
                     {value !== undefined && <span className={slot(styles.gutterValue)}>{value}</span>}
                     {/* The dot's colour IS the status — its name says it, as the canvas row's does (#819). */}

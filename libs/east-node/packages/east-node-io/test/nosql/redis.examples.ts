@@ -2,15 +2,15 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, IntegerType, NullType, StringType, variant, example } from "@elaraai/east";
+import { East, IntegerType, NullType, StringType, none, example } from "@elaraai/east";
 import { NoSQL } from "@elaraai/east-node-io";
 
 const redisConfig = {
     host: "localhost",
     port: 6379n,
-    password: variant('none', null),
-    db: variant('none', null),
-    keyPrefix: variant('none', null),
+    password: none,
+    db: none,
+    keyPrefix: none,
 };
 
 export const redisConnect = example({

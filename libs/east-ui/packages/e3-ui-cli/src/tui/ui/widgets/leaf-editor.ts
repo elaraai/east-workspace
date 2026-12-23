@@ -5,19 +5,29 @@
 
 /**
  * The leaf editor — an inline line editor in the selected row's value
- * cell: strings verbatim, integers and floats validated as typed,
- * datetimes as ISO text, booleans toggled with space. `⏎` commits the
- * leaf to the edit buffer, `Esc` cancels.
+ * cell: strings verbatim, integers, floats and datetimes as East writes
+ * them, booleans toggled with space. `⏎` commits the leaf to the edit
+ * buffer, `Esc` cancels.
  *
  * @packageDocumentation
  */
 
-import { variant } from '@elaraai/east';
+import { DateTimeType, FloatType, IntegerType, parseFor, printFor, variant } from '@elaraai/east';
 import type { RowModel } from '@elaraai/east-ui/internal';
 import type { LeafEditUi } from '../../state/actions.js';
 
 /** A leaf value as the row model carries it. */
 export type LeafValue = NonNullable<RowModel['leaf']>;
+
+// East's own text for each kind the editor writes: what it shows is what it
+// reads back, and a value East would refuse (an integer past 64 bits, a
+// datetime in another form) is refused here.
+const printInteger = printFor(IntegerType);
+const printFloat = printFor(FloatType);
+const printDateTime = printFor(DateTimeType);
+const readInteger = parseFor(IntegerType);
+const readFloat = parseFor(FloatType);
+const readDateTime = parseFor(DateTimeType);
 
 /**
  * The editor kind of a leaf, or null for a leaf that cannot be edited (null).
@@ -41,10 +51,10 @@ export function leafKindOf(leaf: LeafValue): LeafEditUi['leaf'] | null {
 export function initialText(leaf: LeafValue): string {
     switch (leaf.type) {
         case 'string': return leaf.value;
-        case 'integer': return String(leaf.value);
-        case 'float': return String(leaf.value);
+        case 'integer': return printInteger(leaf.value);
+        case 'float': return printFloat(leaf.value);
         case 'boolean': return leaf.value ? 'true' : 'false';
-        case 'datetime': return leaf.value.toISOString().replace(/\.000Z$/, 'Z');
+        case 'datetime': return printDateTime(leaf.value);
         default: return '';
     }
 }
@@ -61,19 +71,23 @@ export function parseLeaf(kind: LeafEditUi['leaf'], text: string): { ok: true; l
         case 'string':
             return { ok: true, leaf: variant('string', text) as LeafValue };
         case 'integer': {
-            const trimmed = text.trim().replace(/[,_]/g, '');
-            if (!/^[+-]?\d+$/.test(trimmed)) return { ok: false, error: 'an integer, like 14' };
-            return { ok: true, leaf: variant('integer', BigInt(trimmed)) as LeafValue };
+            // Thousands separators are the typist's; the digits are East's to read.
+            const read = readInteger(text.trim().replace(/[,_]/g, ''));
+            if (!read.success) return { ok: false, error: 'an integer, like 14' };
+            return { ok: true, leaf: variant('integer', read.value) as LeafValue };
         }
         case 'float': {
-            const n = Number(text.trim().replace(/[,_]/g, ''));
-            if (text.trim() === '' || !Number.isFinite(n)) return { ok: false, error: 'a number, like 0.35' };
-            return { ok: true, leaf: variant('float', n) as LeafValue };
+            const read = readFloat(text.trim().replace(/[,_]/g, ''));
+            // East reads NaN and the infinities; this editor takes a number.
+            if (!read.success || !Number.isFinite(read.value)) return { ok: false, error: 'a number, like 0.35' };
+            return { ok: true, leaf: variant('float', read.value) as LeafValue };
         }
         case 'datetime': {
-            const d = new Date(text.trim());
-            if (!Number.isFinite(d.getTime())) return { ok: false, error: 'an ISO datetime, like 2025-09-01T00:00:00Z' };
-            return { ok: true, leaf: variant('datetime', d) as LeafValue };
+            // East's datetimes are UTC and written without a zone: a trailing Z says
+            // the same thing, so it is taken; any other zone is refused.
+            const read = readDateTime(text.trim().replace(/Z$/i, ''));
+            if (!read.success) return { ok: false, error: 'a UTC datetime, like 2025-09-01T00:00:00' };
+            return { ok: true, leaf: variant('datetime', read.value) as LeafValue };
         }
         case 'boolean': {
             const t = text.trim().toLowerCase();

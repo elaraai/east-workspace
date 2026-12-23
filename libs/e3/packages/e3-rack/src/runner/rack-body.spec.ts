@@ -32,9 +32,19 @@ it('asks one core for a unit of a split task, and the cap a local unit expecting
   assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB } }, rule), { kind: 'unit', cores: 1, memoryBytes: 3 * GiB, reserveBytes: 2 * GiB, gpu: false });
   assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB } }, { ...rule, memoryLimit: 3 * GiB }), { kind: 'unit', cores: 1, memoryBytes: 3 * GiB, reserveBytes: 2 * GiB, gpu: false },
     'a cap of exactly the limit is within it');
-  // A first run's estimate is booked as a measured peak is: the first run is as wide as a later one.
+  // A first run's guessed estimate reserves the estimate (preserving width) while opening the cap to the rule's
+  // ceiling (its memory limit, else its compute size's memory), clamped to the largest rack and never below unitCap(reserve).
   assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB, expectedPeakGuessed: true } }, { ...rule, memoryLimit: 8 * GiB }),
-    { kind: 'unit', cores: 1, memoryBytes: 3 * GiB, reserveBytes: 2 * GiB, gpu: false });
+    { kind: 'unit', cores: 1, memoryBytes: 8 * GiB, reserveBytes: 2 * GiB, gpu: false });
+  assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB, expectedPeakGuessed: true } }, rule),
+    { kind: 'unit', cores: 1, memoryBytes: 16 * GiB, reserveBytes: 2 * GiB, gpu: false },
+    'without a memory limit, a guessed unit opens its cap to its compute size');
+  assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 2 * GiB, expectedPeakGuessed: true } }, rule, Infinity, 6 * GiB),
+    { kind: 'unit', cores: 1, memoryBytes: 6 * GiB, reserveBytes: 2 * GiB, gpu: false },
+    'a guessed unit clamps its cap to the largest rack so smaller racks still hold it');
+  assert.deepEqual(leaseResources({ unit, options: { expectedPeakBytes: 6 * GiB, expectedPeakGuessed: true } }, { ...rule, size: 'medium' }),
+    { kind: 'unit', cores: 1, memoryBytes: 9 * GiB, reserveBytes: 6 * GiB, gpu: false },
+    'a guessed unit never caps below unitCap(reserve)');
   // A unit that expects nothing at all: its rule's limit, else its size's memory.
   assert.deepEqual(leaseResources({ unit, options: {} }, rule), { kind: 'unit', cores: 1, memoryBytes: 16 * GiB, gpu: false });
   assert.deepEqual(leaseResources({ unit, options: {} }, { ...rule, memoryLimit: 8 * GiB }), { kind: 'unit', cores: 1, memoryBytes: 8 * GiB, gpu: false });

@@ -20,7 +20,7 @@ import { RULER_BANDS } from "./shell.js";
 
 /** The slots this part styles. */
 export const narrowSlots = [
-    "narrowRoot", "narrowTabCount", "narrowRuler", "narrowRulerTrack",
+    "narrowRoot", "narrowTabs", "narrowTabCount", "narrowRuler", "narrowRulerTrack",
     "narrowRulerTick", "narrowSection", "narrowSectionTitle", "narrowSectionGo", "narrowScope",
     "narrowScopeTitle", "narrowScopeMeta", "narrowBack", "narrowList", "narrowCard",
     "narrowCardHead", "narrowCardTitle", "narrowCardEnd", "narrowCardSub", "narrowCardBody",
@@ -53,6 +53,9 @@ export const narrowBase = {
         // unbounded one grows with its list.
         "&[data-plan-fill]": { flex: 1, minHeight: 0 },
     },
+    // The tab strip: the column's first item, which keeps its height while
+    // the list under it takes what is left and scrolls.
+    narrowTabs: { flexShrink: 0 },
     // The plain mono numeral beside a tab label (the spec's "counts":
     // never a tinted pill). It inherits the trigger's ink — active reads
     // ink, inactive muted — and drops the label's tracking.
@@ -112,6 +115,9 @@ export const narrowBase = {
     // A group's section header on the unscoped Rows tab — the group's
     // band vocabulary (mono uppercase name + meta), a tap scopes to it.
     narrowSection: {
+        "--source-gap": "8px",
+        "--source-at": "flex-start",
+        containerType: "inline-size",
         display: "flex",
         alignItems: "center",
         gap: "8px",
@@ -145,6 +151,9 @@ export const narrowBase = {
     // The Rows tab's scope line — which group's rows these are, and the
     // way back to the group list.
     narrowScope: {
+        "--source-gap": "10px",
+        "--source-at": "flex-start",
+        containerType: "inline-size",
         display: "flex",
         alignItems: "baseline",
         gap: "10px",
@@ -242,7 +251,12 @@ export const narrowBase = {
         // A drilled card's gutter body: under its head, inset as the head's words are.
         "& > [data-plan-expandgutter]": { marginX: "12px", marginBottom: "8px" },
     },
+    // A loaded row's source's tag stands beside its title and its meta, in what they leave (`sourceRoom`,
+    // east-workspace#2079), up to half the head.
     narrowCardHead: {
+        "--source-gap": "8px",
+        "--source-at": "flex-start",
+        containerType: "inline-size",
         display: "flex",
         alignItems: "center",
         gap: "8px",

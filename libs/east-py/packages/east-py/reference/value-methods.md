@@ -269,6 +269,13 @@ under East's total order), `East.clamp(value, lo, hi)` and `East.jq(input, progr
 **`East`** comparisons (East total order; element type `T` first): `compare(T, a, b) -> int`,
 `equal/not_equal/less/less_equal/greater/greater_equal(T, a, b) -> bool`, and `is_(T, a, b) -> bool` (East `Is`: identity for a mutable container, value otherwise).
 
+**`East`** distance (any East type `T`, first; `distance_for(T, measure=None)(a, b)`, imported from `east`,
+is the same function built for one type):
+
+| Signature | Notes |
+|-----------|-------|
+| `distance(T, a, b, measure=None) -> float` | How far apart two values are: never negative, never NaN, `0.0` for two values `equal` finds equal, the same both ways, and the float TypeScript's `East.distance` and east-c give. `measure` is a `DistanceMeasureType` value: `variant("normalized", None)` (the default: from 0 to 1, so `1 - d` is a similarity), `variant("max", None)` (the largest difference of any one part: `East.distance(T, a, b, variant("max", None)) <= 1e-9` is equality to a tolerance, whatever the values hold), `variant("l1", None)` (the sum) or `variant("l2", None)` (the root of the sum of squares). Dual-mode: in a body it is the `Distance` builtin |
+
 **`East`** structural diff/patch (any East type `T`; a patch is a value of `PatchType(T)`; every
 function takes `T` explicitly — a type sampled from one value cannot describe both sides of a
 variant diff):

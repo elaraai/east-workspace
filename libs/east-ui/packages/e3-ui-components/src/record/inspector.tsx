@@ -15,7 +15,8 @@
  *   pins at the top of the pane's body as a compact bar, the title after the
  *   eyebrow, while it has scrolled out of view; then its title under the band
  *   (the designer's Details steps card) — the head the Sheet's Details draw
- *   (`details-head.tsx`); its issues
+ *   (`details-head.tsx`); why it takes no edit, where a load wrote it or the
+ *   app's own rule locks it (east-workspace#2079), as the Sheet's say it; its issues
  *   over its form, each field's label and message, the field each names washed
  *   in the form (IN3) and saying the issue's words under it (ruled 13 Nov
  *   2026); its fields in column order, each column group a section
@@ -57,15 +58,16 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box, chakra, useRecipe, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
-import { defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
+import { StringType, defaultValue, equalFor, fromEastTypeValue, none, some, variant, type EastType } from "@elaraai/east";
 import { Field, type FieldSpecValue } from "@elaraai/east-ui/internal";
 import {
     EastChakraComponent, EastChakraField, FieldForm, fieldFormMessages, getSomeorUndefined, type FieldLineChoice,
 } from "@elaraai/east-ui-components";
 import { FrameDrawer, formatDatePattern } from "@elaraai/east-ui-components/internal";
+import type { KindKeys } from "../shared/schedule/kind-keys.js";
 import { useSheetEntries, useSheetInspect, type SheetInspect, type SheetInspectPlace, type SheetInspectTarget } from "../sheet/index.js";
 import { issuesByField, targetBreachTone, targetIssues, useAuthorDetails, useTargetForm, whatOf, type FormValue, type SheetInspectorDetailsProps } from "../sheet/frame/inspector.js";
-import { DetailsHead, DetailsIssues, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
+import { DetailsHead, DetailsIssues, DetailsLock, draftChip, type DetailsStepBy, type DetailsStepFocus, type DetailsSteps } from "../sheet/frame/details-head.js";
 import { indexColumns, indexRegisters, markOf, type SheetColumnIndex } from "../sheet/model.js";
 import type { SheetWords } from "../sheet/words.js";
 import { ageOf, useRecordTime } from "./clock.js";
@@ -128,13 +130,14 @@ function useRecordInspector(): RecordInspector {
  *
  * @param columns - The columns drawn: where a row's title is
  * @param noun - The Record's word for its rows
+ * @param keys - The rows' keys
  * @param added - Whether the row at a row-space index is new, never applied
  * @returns The words for an issue's row, as `SheetInspectorHost.where` takes them
  */
-export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
+export function recordIssueWhere(columns: SheetColumnIndex, noun: RecordNoun, keys: KindKeys, added: (r: number) => boolean): (issue: { entry: string }, place: SheetInspectPlace | undefined) => string {
     return (issue, place) => {
-        if (place === undefined) return issue.entry;
-        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : issue.entry);
+        if (place === undefined) return keys.drawnOfText(issue.entry);
+        return titleOf(place.row, columns) ?? (added(place.r) ? rm.newRow({ noun: noun.singular }) : keys.drawnOfText(issue.entry));
     };
 }
 
@@ -192,14 +195,76 @@ interface RecordFact {
     stale: boolean;
 }
 
+const sameText = equalFor(StringType);
+
+/** Whether two rows' facts say the same, each in its place. */
+function sameFacts(a: readonly RecordFact[], b: readonly RecordFact[]): boolean {
+    return a.length === b.length && a.every((fact, i) => {
+        const other = b[i]!;
+        return sameText(fact.key, other.key) && sameText(fact.label, other.label) && sameText(fact.text, other.text) && fact.stale === other.stale;
+    });
+}
+
+/**
+ * A row's facts as they are drawn (IN6): each a read-only field, an age warning once stale. Drawn again only as a fact
+ * says something else.
+ */
+const RecordFactList = memo(function RecordFactList({ facts, record }: { facts: readonly RecordFact[]; record: Styles }) {
+    return (
+        <Box css={record.facts} data-record-facts="">
+            {facts.map((fact) => (
+                <Box key={fact.key} data-record-fact={fact.key}>
+                    <EastChakraField value={{ ...FIELD, label: fact.label, readOnly: some(true), style: some({ ...FIELD_STYLE, schemaKey: some(fact.key) }) }}
+                        storageKey={`record.fact.${fact.key}`}
+                        controlNode={<chakra.input css={record.factValue} readOnly value={fact.text} title={fact.text} aria-label={fact.label}
+                            data-stale={fact.stale ? "" : undefined} />} />
+                </Box>
+            ))}
+        </Box>
+    );
+}, (was, now) => Object.is(was.record, now.record) && sameFacts(was.facts, now.facts));
+
+/**
+ * A row's facts (IN6): the audit's when, verb and who, and the age's count. The one part of a row's Details that reads
+ * the Record's clock, so the one part the clock draws again — and only where a fact says something else: an age moves
+ * on at its hour, or its day. Read by the Details whole, each minute's end drew every field of the form again with
+ * nothing they show moved (a hand probe, 21 Dec 2026).
+ *
+ * @param props - The row, the columns, the words and the Record's styles
+ * @returns The facts, or nothing for a row with none
+ */
+function RecordFacts({ row, columns, words, record }: { row: SheetInspectTarget["row"]; columns: SheetColumnIndex; words: SheetWords; record: Styles }) {
+    const time = useRecordTime();
+    const facts = useMemo((): RecordFact[] => columns.list.flatMap((meta): RecordFact[] => {
+        const kind = meta.raw.kind;
+        const cell = row.cells.get(meta.key);
+        if (kind.type === "audit") {
+            if (cell?.type !== "DateTime") return [{ key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }];
+            const verbCell = row.cells.get(kind.value.verb);
+            const byCell = row.cells.get(kind.value.by);
+            const when = formatDatePattern("YYYY-MM-DD HH:mm", cell.value);
+            return [{ key: meta.key, label: meta.header, stale: false, text: rm.auditTitle({
+                when, verb: verbCell?.type === "String" ? verbCell.value : "", by: byCell?.type === "String" ? byCell.value : "",
+            }) }];
+        }
+        if (kind.type === "age") {
+            const age = ageOf(meta, cell, time);
+            return [age === undefined
+                ? { key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }
+                : { key: meta.key, label: meta.header, text: words.number(age.n), stale: age.stale }];
+        }
+        return [];
+    }), [columns, row, time, words]);
+    return facts.length === 0 ? null : <RecordFactList facts={facts} record={record} />;
+}
+
 /** One row's Details: its head, its issues, its fields, its facts and its gestures (IN2–IN7). */
 function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect, columns, form, target, stepFocus }: Omit<RecordPlaceProps, "place"> & { target: SheetInspectTarget }) {
     const { m } = words;
     const button = useRecipe({ key: "button" });
-    const { styles: record, groups } = useRecordGrid();
+    const { styles: record, groups, rowKeys } = useRecordGrid();
     const { focus, focused, status, ticks, readOnly } = useRecordInspector();
     const entries = useSheetEntries();
-    const time = useRecordTime();
     const edit = useTargetForm({ value, words, hidden, styles, inspect, target, form });
     const own = useAuthorDetails({ value, pane, inspect, target, form, struct: edit.struct });
     const issues = targetIssues(target, inspect, form, words);
@@ -214,7 +279,7 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
     // Its title, as the head names it: the title column's text — else, with no title column, its first text, else its key.
     const titleKey = useMemo(() => titleColumnOf(columns)?.key, [columns]);
     const titleCell = titleKey === undefined ? undefined : target.row.cells.get(titleKey);
-    const title = titleKey === undefined ? nameOf(target.row, columns) : titleCell?.type === "String" ? titleCell.value.trim() : "";
+    const title = titleKey === undefined ? nameOf(target.row, columns, rowKeys) : titleCell?.type === "String" ? titleCell.value.trim() : "";
 
     // How many of its fields its drafts change (IN2), each compared by East at its type: what the chip counts.
     const equals = useMemo(() => Object.entries(edit.struct.fields as Record<string, EastType>).map(([name, type]) => [name, equalFor(type)] as const), [edit.struct]);
@@ -318,35 +383,10 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         if (focus !== undefined && (asked !== undefined || (ownShown && focus.r === r))) focused(focus.seq);
     }, [focus, asked, ownShown, r, focused]);
 
-    // Its facts (IN6): the audit's when, verb and who, and the age's count — none on a row the record does not hold yet.
-    const facts = useMemo((): RecordFact[] => {
-        if (isNew) return [];
-        return columns.list.flatMap((meta): RecordFact[] => {
-            const kind = meta.raw.kind;
-            const cell = target.row.cells.get(meta.key);
-            if (kind.type === "audit") {
-                if (cell?.type !== "DateTime") return [{ key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }];
-                const verbCell = target.row.cells.get(kind.value.verb);
-                const byCell = target.row.cells.get(kind.value.by);
-                const when = formatDatePattern("YYYY-MM-DD HH:mm", cell.value);
-                return [{ key: meta.key, label: meta.header, stale: false, text: rm.auditTitle({
-                    when, verb: verbCell?.type === "String" ? verbCell.value : "", by: byCell?.type === "String" ? byCell.value : "",
-                }) }];
-            }
-            if (kind.type === "age") {
-                const age = ageOf(meta, cell, time);
-                return [age === undefined
-                    ? { key: meta.key, label: meta.header, text: getSomeorUndefined(kind.value.absent) ?? rm.absent(), stale: false }
-                    : { key: meta.key, label: meta.header, text: words.number(age.n), stale: age.stale }];
-            }
-            return [];
-        });
-    }, [isNew, columns, target.row, time, words]);
-
     // Its gestures (IN7): a copy after it, its title empty and the keyboard in it, and its deletion — none on a Record no
     // gesture changes, nor a gesture the record does not take.
     const capabilities = value.sheet.editing.edits;
-    const name = nameOf(target.row, columns);
+    const name = nameOf(target.row, columns, rowKeys);
     const onDuplicate = () => {
         if (inspect.duplicate([r], { empty: titleKey, ring: titleKey })) status.say({ id: "duplicated", name });
     };
@@ -368,14 +408,14 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
         words: { previous: rm.detailsStep({ by: "previous" }), next: rm.detailsStep({ by: "next" }) },
         focus: stepFocus,
     }), [step, stepsTo, stepFocus]);
-    // A locked row says so where an owned one does, in its lock's own words (#1560).
+    // A locked row's fields and its Delete take nothing (#1560), and the notice under its head says why.
     const isLocked = target.locked !== undefined;
-    const lockLabel = target.locked ?? m.inspectorOwned();
     return (
         <Box css={styles.root} data-sheet-inspector={target.kind} data-record-details="row" data-record-entry={target.entry} data-phone={phone ? "" : undefined}>
             {/* A Record that takes edits keeps its chip's row while there is none (#1584): the first edit's chip moves nothing. */}
-            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned || isLocked}
-                ownedWords={lockLabel} writes={!readOnly} steps={steps} />
+            <DetailsHead styles={styles} phone={phone} what={whatOf(target, words, noun)} name={heading} chip={chip} owned={target.owned}
+                ownedWords={m.inspectorOwned()} writes={!readOnly} steps={steps} />
+            <DetailsLock styles={styles} words={words} locked={target.locked} />
             <DetailsIssues styles={styles} words={words} issues={issues} />
             <Box css={styles.fields} data-inspector-fields={own !== undefined ? "custom" : "form"}>
                 {target.value === undefined
@@ -385,18 +425,8 @@ function RecordTarget({ value, pane, keys, words, hidden, noun, styles, inspect,
                         : <FieldForm specs={specs} value={edit.formValue} baseline={edit.baseline} options={edit.options} onChange={edit.onChange}
                             takesUnset readOnly={!inspect.writable || isLocked} renderControl={renderControl} lines={lines} issues={named} focus={focusKey} breaches={breaches} />}
             </Box>
-            {facts.length > 0 && (
-                <Box css={record.facts} data-record-facts="">
-                    {facts.map((fact) => (
-                        <Box key={fact.key} data-record-fact={fact.key}>
-                            <EastChakraField value={{ ...FIELD, label: fact.label, readOnly: some(true), style: some({ ...FIELD_STYLE, schemaKey: some(fact.key) }) }}
-                                storageKey={`record.fact.${fact.key}`}
-                                controlNode={<chakra.input css={record.factValue} readOnly value={fact.text} title={fact.text} aria-label={fact.label}
-                                    data-stale={fact.stale ? "" : undefined} />} />
-                        </Box>
-                    ))}
-                </Box>
-            )}
+            {/* Its facts (IN6), none on a row the record does not hold yet: what reads the clock, apart from the form. */}
+            {!isNew && <RecordFacts row={target.row} columns={columns} words={words} record={record} />}
             {!readOnly && (capabilities.insertRows || capabilities.removeRows) && (
                 <Box css={phone ? styles.phoneActions : styles.actions} data-inspector-actions="">
                     {capabilities.insertRows && (

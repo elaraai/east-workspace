@@ -31,9 +31,10 @@ import {
   PackageObjectType, RecordMigrationAppliedType, RecordObjectBeforeSourcesType, WorkspaceRecordType, decodeDeployedRecordObject, decodePackageObject,
   decodeRecordObject, type DeployProgress, type RecordIndexPlan, type RecordMigrationApplied, type RecordPlan, type Structure, type TreePath,
 } from '@elaraai/e3-types';
+import { readRecordState } from './record-state.js';
 import {
-  appliedMigrations, readRecordState, recordCompact, recordDescribe, recordHistory, recordMutate, recordReindex, recordSystemCommit,
-  resolveRecord, type RecordHistoryEntry, type RecordSystemCommitOptions, type RecordSystemCommitTarget,
+  appliedMigrations, recordCompact, recordDescribe, recordHistory, recordMutate, recordReindex, recordSystemCommit, resolveRecord,
+  type RecordHistoryEntry, type RecordSystemCommitOptions, type RecordSystemCommitTarget,
 } from './records.js';
 import { storeDatasetBytes } from './store-collection.js';
 import { readDatasetWhole } from './dataset-open.js';

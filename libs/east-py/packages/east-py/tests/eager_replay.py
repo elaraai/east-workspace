@@ -1047,6 +1047,8 @@ _ROWS: dict[str, Any] = {
     # a key range (#1616): each end an Option the keyword spells
     "SetRange": lambda ev, n, a: a[0].range(**_range_ends(a[1], a[2])),
     "SetPrefix": lambda ev, n, a: a[0].prefix(a[1]),
+    "SetMinKey": lambda ev, n, a: a[0].min_key(),
+    "SetMaxKey": lambda ev, n, a: a[0].max_key(),
     "SetUnionInPlace": lambda ev, n, a: a[0].union_in_place(a[1]),
     "SetToArray": lambda ev, n, a: a[0].to_array(_cb(ev, a[1])),
     "SetToSet": lambda ev, n, a: a[0].to_set(_cb(ev, a[1]), out=child_type(_out(n)))
@@ -1096,6 +1098,8 @@ _ROWS: dict[str, Any] = {
     "DictCopy": lambda ev, n, a: a[0].copy(),
     "DictRange": lambda ev, n, a: a[0].range(**_range_ends(a[1], a[2])),
     "DictPrefix": lambda ev, n, a: a[0].prefix(a[1]),
+    "DictMinKey": lambda ev, n, a: a[0].min_key(),
+    "DictMaxKey": lambda ev, n, a: a[0].max_key(),
     "DictKeys": lambda ev, n, a: a[0].keys(),
     "DictGetKeys": lambda ev, n, a: a[0].get_keys(a[1], _kv_user(ev, a[2], 1)),
     "DictMap": lambda ev, n, a: a[0].map(_cb(ev, a[1]), out=dict_child(_out(n), "value"))

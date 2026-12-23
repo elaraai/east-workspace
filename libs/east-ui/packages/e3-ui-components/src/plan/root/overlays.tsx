@@ -35,7 +35,12 @@
  *   cell whose number its column has no room for, shows the whole label as a
  *   tooltip (#1264, #1266, #1269) — read from what the page draws as the hover
  *   lands — and a hover card open on the element says more, so the tooltip
- *   gives way to it.
+ *   gives way to it;
+ * - a popover open on an element takes the space over it: no tooltip of the
+ *   element, or of anything in it, is drawn while it is open — one open as
+ *   the click comes, or asked for after it — since both hang from the
+ *   element's top edge and the tooltip would lie on the popover. It says
+ *   itself again once the popover closes with the pointer still there.
  *
  * The open element and its resolved body live in the controller; the DOM node
  * a surface anchors to lives here, out of the store. A surface anchors with
@@ -77,10 +82,10 @@ export const PLAN_ELEMENT_SELECTOR = "[data-run],[data-event],[data-chip],[data-
  *  shows its caption as a tooltip, never a hover card. */
 export const PLAN_LINK_SELECTOR = "[data-link-key]";
 /** The labelled marks a tooltip reads — their `aria-label` is its text: ports,
- *  cell markers, link ribbons (#818), a row's focus controls (#1258) and a
- *  group band's counts (#1716). */
+ *  cell markers, link ribbons (#818), a row's focus controls (#1258), a
+ *  group band's counts (#1716), and stacked bar cells (#1983). */
 export const PLAN_TIP_SELECTOR =
-    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label]";
+    "[data-port][aria-label],[data-marker][aria-label],[data-link][aria-label],[data-plan-control][aria-label],[data-plan-band-count][aria-label],[data-plan-bar-cell][aria-label]";
 /** The elements whose label (`data-plan-label`) a tooltip says while it is
  *  hidden or ellipsized, or whose `data-plan-note` explains why it cannot be
  *  edited (such as a locked event, #1815): a bar, a chip, a tile, a mark, a
@@ -206,6 +211,14 @@ function tipOf(el: Element): { key: string; text: string } | undefined {
         : (el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
             ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky"));
     if (count !== null) return band === null || band === undefined ? undefined : { key: `${band}|count|${count}`, text };
+    const barCell = el.getAttribute("data-plan-bar-cell");
+    if (barCell !== null) {
+        const owner = el.closest("[data-plan-group]")?.getAttribute("data-plan-group")
+            ?? el.closest("[data-plan-sticky]")?.getAttribute("data-plan-sticky")
+            ?? el.closest("[data-plan-row]")?.getAttribute("data-plan-row")
+            ?? el.closest("[data-plan-card]")?.getAttribute("data-plan-card");
+        return owner === null || owner === undefined ? undefined : { key: `${owner}|bar|${barCell}`, text };
+    }
     const holder = el.closest("[data-plan-row],[data-plan-card]");
     const row = holder?.getAttribute("data-plan-row") ?? holder?.getAttribute("data-plan-card");
     if (row === null || row === undefined) return undefined;
@@ -405,8 +418,12 @@ export function usePlanOverlayHandlers(
             onPointerOver: (e) => {
                 const body = bodyRef.current;
                 // A labelled mark says its `aria-label`; else a bar, a chip or a
-                // band says a label it draws cut (#1264).
-                const mark = elementIn(body, e.target, PLAN_TIP_SELECTOR);
+                // band says a label it draws cut (#1264). A data-row bar cell with
+                // a custom hover card gives way to that card.
+                const rawMark = elementIn(body, e.target, PLAN_TIP_SELECTOR);
+                const mark = rawMark !== null && hasHover && hoverCapable
+                    && rawMark.hasAttribute("data-cell") && rawMark.hasAttribute("data-plan-bar-cell")
+                    ? null : rawMark;
                 const tip = mark ?? elementIn(body, e.target, PLAN_LABELLED_SELECTOR);
                 if (tip !== null && anchors.tooltip !== tip) {
                     clearTimeout(anchors.tipOpen);
@@ -525,7 +542,7 @@ export function PlanOverlays({ anchors, styles, storageKey }: {
                     <Portal>
                         <Popover.Positioner>
                             <Popover.Content css={styles.elementOverlay} data-plan-overlay="popover">
-                                <Popover.Body padding={0}>
+                                <Popover.Body css={styles.elementOverlayBody}>
                                     <PlanPartBoundary part={{ kind: "popover" }} resetKey={popover.body} styles={styles}>
                                         <EastChakraComponent value={popover.body} storageKey={`${storageKey}.popover`} />
                                     </PlanPartBoundary>
@@ -556,8 +573,10 @@ export function PlanOverlays({ anchors, styles, storageKey }: {
                     </Portal>
                 </HoverCard.Root>
             )}
-            {/* A hover card open on the tooltip's element says more: the tooltip gives way (#1264). */}
-            {tooltip !== null && !(hover !== null && anchors.hover !== null && anchors.hover === anchors.tooltip) && (
+            {/* A hover card open on the tooltip's element says more: the tooltip gives way (#1264) — as it does to a
+                popover open on its element, or on what holds it, which hangs where the tooltip would. */}
+            {tooltip !== null && !(hover !== null && anchors.hover !== null && anchors.hover === anchors.tooltip)
+                && !(popover !== null && anchors.popover !== null && anchors.tooltip !== null && anchors.popover.contains(anchors.tooltip)) && (
                 <Tooltip.Root
                     key={tooltip.key}
                     open

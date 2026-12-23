@@ -5,10 +5,10 @@
 """The printer spells a bound construction as the python literal with the
 type on ``b.let`` / ``b.const`` — ``d = b.let({1: 'a'}, T)``, as the surface
 is written — and an Option case as ``some(v)`` / ``none``; a dict keyed by
-expressions keeps ``East.new_dict`` (python cannot hash them) and every set
-keeps ``East.new_set`` (a set literal would lose the element order). The
-TypeScript twin is pinned in ``libs/east/src/codegen/codegen.spec.ts``
-("values")."""
+expressions keeps ``East.new_dict`` (python cannot hash them), as does one
+holding two keys python folds into one, and every set keeps ``East.new_set``
+(a set literal would lose the element order). The TypeScript twin is pinned
+in ``libs/east/src/codegen/codegen.spec.ts`` ("values")."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from east.types.construct import none, some, variant
 from east.types.types import (
     ArrayType,
     DictType,
+    FloatType,
     FunctionType,
     IntegerType,
     OptionType,
@@ -207,3 +208,28 @@ def test_the_printed_module_rebuilds_the_same_ir_and_prints_to_itself(tmp_path):
     assert diff_ir(bound._east_ir, namespace["main"]._east_ir) is None
     assert to_python_source(namespace["main"]) == src
     assert namespace["main"](5) == bound(5)
+
+
+@East.function([], IntegerType)
+def zeros(b):
+    both = b.const(East.new_dict(FloatType, StringType, [(-0.0, "below"), (0.0, "above"), (1.0, "one")]))
+    one = b.const({-0.0: "below", 1.0: "one"}, DictType(FloatType, StringType))
+    nested = b.const([East.new_dict(FloatType, IntegerType, [(-0.0, 1), (0.0, 2)])],
+                     ArrayType(DictType(FloatType, IntegerType)))
+    return both.size() * 100 + one.size() * 10 + nested.get(0).size()
+
+
+def test_a_dict_whose_keys_python_folds_keeps_its_constructor(tmp_path):
+    """East keeps ``-0.0`` and ``0.0`` apart and a python dict holds one of
+    them, so a dict of both prints as ``East.new_dict`` at any depth; a dict
+    of one zero is a literal, which keeps its sign."""
+    src = to_python_source(zeros, width=math.inf)
+    assert "both = b.const(East.new_dict(FloatType, StringType, [(-0.0, 'below'), (0.0, 'above'), (1.0, 'one')]))" in src, src
+    assert "one = b.const({-0.0: 'below', 1.0: 'one'}, DictType(FloatType, StringType))" in src, src
+    assert "nested = b.const([East.new_dict(FloatType, IntegerType, [(-0.0, 1), (0.0, 2)])], ArrayType(DictType(FloatType, IntegerType)))" in src, src
+    path = tmp_path / "zeros.py"
+    path.write_text(src, encoding="utf-8")
+    namespace: dict = {}
+    exec(compile(src, str(path), "exec"), namespace)
+    assert diff_ir(zeros._east_ir, namespace["main"]._east_ir) is None
+    assert namespace["main"]() == zeros() == 322

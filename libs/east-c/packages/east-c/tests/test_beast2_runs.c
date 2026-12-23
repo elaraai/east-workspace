@@ -563,10 +563,13 @@ static void test_set_union_parity(void)
  * under 10,000,000, so its prefix is the first 8. */
 static char *long_key(int64_t i, size_t length)
 {
+    /* Written whole, then copied: the number's digits never meet the key's end. */
+    char head[32];
+    int written = snprintf(head, sizeof(head), "k%07" PRId64, i);
+    size_t kept = written > 0 && (size_t)written < length ? (size_t)written : length;
     char *key = malloc(length + 1);
-    int prefix = snprintf(key, length + 1, "k%07" PRId64, i);
-    CHECK(prefix == 8, "the key of %" PRId64 " does not start with 8 characters", i);
-    memset(key + 8, 'x', length - 8);
+    memcpy(key, head, kept);
+    memset(key + kept, 'x', length - kept);
     key[length] = '\0';
     return key;
 }
@@ -888,7 +891,7 @@ static ByteBuffer *read_file(const char *path)
 static void check_merged(const char *what, Runs *r, EastValue *merge_fn, bool union_mode,
                          EastValue *expected, EastType *type)
 {
-    char names[16][32];
+    char names[16][48]; /* the name with any index: 41 bytes at most */
     const char *paths[16];
     bool ok = true;
     for (size_t i = 0; i < r->n; i++) {

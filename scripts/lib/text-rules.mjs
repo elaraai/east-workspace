@@ -152,6 +152,9 @@ const DESIGN_PATHS = [
   /(^|\/)(docs|devdocs)\/(.*\/)?[^/]*\bspec\b[^/]*\.(md|html?|txt)$/i,
 ];
 
+/** Where the repository keeps its contributors' guides, one of which is the design gate's page: none is a design document, whatever its name. */
+const GUIDES = /^docs\/conventions\/[^/]+\.md$/;
+
 /**
  * Whether a path is a design document's: by its folder or its name, never by
  * what it holds.
@@ -160,5 +163,5 @@ const DESIGN_PATHS = [
  * @returns {boolean} True when the path is a design document's
  */
 export function isDesignDocument(path) {
-  return DESIGN_PATHS.some((pattern) => pattern.test(path));
+  return !GUIDES.test(path) && DESIGN_PATHS.some((pattern) => pattern.test(path));
 }

@@ -45,6 +45,7 @@ from east import (
     none,
     platform_function,
     some,
+    variant,
 )
 from east.expression import ExpressionError
 from east.ir.builders import ir_function, ir_platform, ir_variable
@@ -210,8 +211,6 @@ class TestStructConstructor:
         # `variant(case, payload, T)` eagerly COERCES the payload, which
         # cannot see a proxy — the 3-arg form builds Variant IR instead,
         # checking the case and the payload's type right here.
-        from east import variant
-
         Source = VariantType([("bin", StringType), ("added", NullType)])
         items = EastArray(LINE, [{"name": "a", "price": 1.0}])
         out = items.map(lambda _b, r: variant("bin", r["name"], Source))
@@ -753,7 +752,7 @@ class TestCoercedValueLifts:
         # identity alone, and had to learn the type, is gone — #1312).
         Narrow = StructType([("v", VariantType([("a", IntegerType)]))])
         Wide = StructType([("v", VariantType([("a", IntegerType), ("b", StringType)]))])
-        row = coerce_to({"v": {"type": "a", "value": 1}}, Narrow)
+        row = coerce_to({"v": variant("a", 1)}, Narrow)
         both = East.function([IntegerType], IntegerType,
                              lambda b, i: East.value(row, Narrow)["v"].unwrap("a")
                              + East.value(row, Wide)["v"].unwrap("a"))

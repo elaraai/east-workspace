@@ -11,7 +11,7 @@
  *
  * Note: These tests require scikit-learn to be installed in the Python environment.
  */
-import { ArrayType, East, variant } from "@elaraai/east";
+import { ArrayType, East, variant, none, some } from "@elaraai/east";
 import { describeEast, Assert } from "@elaraai/east-node-std";
 import { Sklearn } from "@elaraai/east-py-datascience";
 import * as preproc from "./sklearn.preprocessing.examples.js";
@@ -38,12 +38,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.4],  // 60% train, 40% test
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -70,12 +70,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.4],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_labels),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),  // default 2
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_labels),
+            multi_overlap: none,
+            min_overlap: none,  // default 2
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -101,12 +101,12 @@ describeEast("Sklearn platform functions", (test) => {
         // Require minimum 3 samples per overlap value - class 2 should be rejected
         const config = $.let({
             split_sizes: [0.7, 0.3],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_labels),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),  // custom: need 3+
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_labels),
+            multi_overlap: none,
+            min_overlap: some(3n),  // custom: need 3+
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -146,12 +146,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.25, 0.25],  // 6 train, 3 val, 3 test
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_cols),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: some(stratify_cols),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(3n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -183,12 +183,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.7, 0.3],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_col),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_col),
+            multi_overlap: none,
+            min_overlap: some(3n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -212,12 +212,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.25, 0.25],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_col),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_col),
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -250,12 +250,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.5],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_cols),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 2n),  // Each compound stratum has exactly 2
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: some(stratify_cols),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(2n),  // Each compound stratum has exactly 2
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -309,12 +309,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.5],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_cols),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: some(stratify_cols),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(3n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -454,8 +454,8 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            multi_class: variant('none', null),
-            average: variant('none', null),
+            multi_class: none,
+            average: none,
         });
 
         const score = $.let(Sklearn.rocAucScore(y_true, y_proba, config));
@@ -628,7 +628,7 @@ describeEast("Sklearn platform functions", (test) => {
         const y_pred = $.let(new BigInt64Array([0n, 0n, 1n, 1n, 2n, 2n]));
 
         const config = $.let({
-            average: variant('some', variant('macro', null)),
+            average: some(variant('macro', null)),
         });
 
         const results = $.let(Sklearn.computeClassificationMetrics(
@@ -648,7 +648,7 @@ describeEast("Sklearn platform functions", (test) => {
         const y_pred = $.let(new BigInt64Array([0n, 2n, 2n, 3n, 3n, 0n, 0n, 2n, 4n, 4n]));
 
         const config = $.let({
-            average: variant('none', null),
+            average: none,
         });
 
         // Test with no weighting (default)
@@ -699,12 +699,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.2, 0.2],  // 60% train, 20% val, 20% test
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -739,12 +739,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.25, 0.25],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_labels),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: some(stratify_labels),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -772,12 +772,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.25, 0.25],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_labels),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),  // default 3 for 3-way split
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_labels),
+            multi_overlap: none,
+            min_overlap: none,  // default 3 for 3-way split
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -803,12 +803,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.2, 0.2],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_labels),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 4n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_labels),
+            multi_overlap: none,
+            min_overlap: some(4n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -830,12 +830,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.2, 0.15, 0.15],  // train/val/calib/test
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -869,7 +869,7 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            aggregation: variant('some', variant('per_target', null)),
+            aggregation: some(variant('per_target', null)),
         });
 
         const results = $.let(Sklearn.computeMetricsMulti(
@@ -904,26 +904,26 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             base_estimator: variant('xgboost', {
-                n_estimators: variant('some', 50n),
-                max_depth: variant('some', 3n),
-                learning_rate: variant('some', 0.1),
-                min_child_weight: variant('none', null),
-                subsample: variant('none', null),
-                colsample_bytree: variant('none', null),
-                reg_alpha: variant('none', null),
-                reg_lambda: variant('none', null),
-                gamma: variant('none', null),
-                random_state: variant('some', 42n),
-                n_jobs: variant('none', null),
-                sample_weight: variant('none', null),
-                categorical_features: variant('none', null),
-                categorical_n: variant('none', null),
-                max_cat_to_onehot: variant('none', null),
-                max_cat_threshold: variant('none', null),
-                scale_pos_weight: variant('none', null),
+                n_estimators: some(50n),
+                max_depth: some(3n),
+                learning_rate: some(0.1),
+                min_child_weight: none,
+                subsample: none,
+                colsample_bytree: none,
+                reg_alpha: none,
+                reg_lambda: none,
+                gamma: none,
+                random_state: some(42n),
+                n_jobs: none,
+                sample_weight: none,
+                categorical_features: none,
+                categorical_n: none,
+                max_cat_to_onehot: none,
+                max_cat_threshold: none,
+                scale_pos_weight: none,
             }),
-            order: variant('none', null),
-            random_state: variant('some', 42n),
+            order: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.regressorChainTrain(X, Y, config));
@@ -953,20 +953,20 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             base_estimator: variant('lightgbm', {
-                n_estimators: variant('some', 50n),
-                max_depth: variant('some', 3n),
-                learning_rate: variant('some', 0.1),
-                num_leaves: variant('none', null),
-                min_child_samples: variant('none', null),
-                subsample: variant('none', null),
-                colsample_bytree: variant('none', null),
-                reg_alpha: variant('none', null),
-                reg_lambda: variant('none', null),
-                random_state: variant('some', 42n),
-                n_jobs: variant('none', null),
+                n_estimators: some(50n),
+                max_depth: some(3n),
+                learning_rate: some(0.1),
+                num_leaves: none,
+                min_child_samples: none,
+                subsample: none,
+                colsample_bytree: none,
+                reg_alpha: none,
+                reg_lambda: none,
+                random_state: some(42n),
+                n_jobs: none,
             }),
-            order: variant('none', null),
-            random_state: variant('some', 42n),
+            order: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.regressorChainTrain(X, Y, config));
@@ -994,14 +994,14 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             base_estimator: variant('gp', {
-                kernel: variant('some', variant('rbf', null)),
-                alpha: variant('some', 1e-10),
-                n_restarts_optimizer: variant('some', 0n),
-                normalize_y: variant('some', true),
-                random_state: variant('some', 42n),
+                kernel: some(variant('rbf', null)),
+                alpha: some(1e-10),
+                n_restarts_optimizer: some(0n),
+                normalize_y: some(true),
+                random_state: some(42n),
             }),
-            order: variant('none', null),
-            random_state: variant('some', 42n),
+            order: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.regressorChainTrain(X, Y, config));
@@ -1033,26 +1033,26 @@ describeEast("Sklearn platform functions", (test) => {
         // Predict in order: target 2, then 0, then 1
         const config = $.let({
             base_estimator: variant('xgboost', {
-                n_estimators: variant('some', 50n),
-                max_depth: variant('some', 3n),
-                learning_rate: variant('some', 0.1),
-                min_child_weight: variant('none', null),
-                subsample: variant('none', null),
-                colsample_bytree: variant('none', null),
-                reg_alpha: variant('none', null),
-                reg_lambda: variant('none', null),
-                gamma: variant('none', null),
-                random_state: variant('some', 42n),
-                n_jobs: variant('none', null),
-                sample_weight: variant('none', null),
-                categorical_features: variant('none', null),
-                categorical_n: variant('none', null),
-                max_cat_to_onehot: variant('none', null),
-                max_cat_threshold: variant('none', null),
-                scale_pos_weight: variant('none', null),
+                n_estimators: some(50n),
+                max_depth: some(3n),
+                learning_rate: some(0.1),
+                min_child_weight: none,
+                subsample: none,
+                colsample_bytree: none,
+                reg_alpha: none,
+                reg_lambda: none,
+                gamma: none,
+                random_state: some(42n),
+                n_jobs: none,
+                sample_weight: none,
+                categorical_features: none,
+                categorical_n: none,
+                max_cat_to_onehot: none,
+                max_cat_threshold: none,
+                scale_pos_weight: none,
             }),
-            order: variant('some', [2n, 0n, 1n]),
-            random_state: variant('some', 42n),
+            order: some([2n, 0n, 1n]),
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.regressorChainTrain(X, Y, config));
@@ -1068,12 +1068,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.8, 0.2],
-            random_state: variant('none', null),
-            shuffle: variant('none', null),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('none', null),
+            random_state: none,
+            shuffle: none,
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         });
 
         $(Assert.throws(Sklearn.split(X, Y, config), /sklearn_split.*X has 3 samples.*Y has 2 samples/));
@@ -1092,12 +1092,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.75, 0.25],
-            random_state: variant('some', 123n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_labels),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 2n),
+            random_state: some(123n),
+            shuffle: some(true),
+            stratify: some(stratify_labels),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1129,12 +1129,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.7, 0.15, 0.15],
-            random_state: variant('some', 7n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_labels),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),
+            random_state: some(7n),
+            shuffle: some(true),
+            stratify: some(stratify_labels),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(3n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1164,12 +1164,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.2, 0.2],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('some', stratify_labels),
-            overlap: variant('none', null),
-            multi_overlap: variant('none', null),
-            min_overlap: variant('some', 3n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: some(stratify_labels),
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: some(3n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1281,12 +1281,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.5],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_overlap_col),
-            min_overlap: variant('some', 2n),  // need at least 2 samples per value
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_overlap_col),
+            min_overlap: some(2n),  // need at least 2 samples per value
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1312,12 +1312,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.6, 0.4],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_overlap_col),
-            min_overlap: variant('some', 2n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_overlap_col),
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1349,12 +1349,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.67, 0.33],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_overlap_col),
-            min_overlap: variant('some', 2n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_overlap_col),
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1387,12 +1387,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.5],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('some', overlap_col),
-            multi_overlap: variant('some', multi_overlap_col),
-            min_overlap: variant('some', 2n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: some(overlap_col),
+            multi_overlap: some(multi_overlap_col),
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1427,12 +1427,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.25, 0.25],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_values),
-            min_overlap: variant('some', 2n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_values),
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1468,12 +1468,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.5, 0.2, 0.15, 0.15],
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_values),
-            min_overlap: variant('some', 4n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_values),
+            min_overlap: some(4n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1514,12 +1514,12 @@ describeEast("Sklearn platform functions", (test) => {
 
         const config = $.let({
             split_sizes: [0.34, 0.33, 0.33],  // 3-way split
-            random_state: variant('some', 42n),
-            shuffle: variant('some', true),
-            stratify: variant('none', null),
-            overlap: variant('none', null),
-            multi_overlap: variant('some', multi_values),
-            min_overlap: variant('some', 2n),
+            random_state: some(42n),
+            shuffle: some(true),
+            stratify: none,
+            overlap: none,
+            multi_overlap: some(multi_values),
+            min_overlap: some(2n),
         });
 
         const result = $.let(Sklearn.split(X, Y, config));
@@ -1675,13 +1675,13 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.gmmFit(X, config));
@@ -1709,13 +1709,13 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.gmmFit(X, config));
@@ -1737,13 +1737,13 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.gmmFit(X, config));
@@ -1763,13 +1763,13 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
 
         const config = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         });
 
         const model = $.let(Sklearn.gmmFit(X, config));
@@ -1788,13 +1788,13 @@ describeEast("Sklearn platform functions", (test) => {
 
         // Fit with 2 components (correct)
         const config2 = $.let({
-            n_components: variant('some', 2n),
-            covariance_type: variant('none', null),
-            max_iter: variant('some', 100n),
-            n_init: variant('some', 1n),
-            tol: variant('none', null),
-            reg_covar: variant('none', null),
-            random_state: variant('some', 42n),
+            n_components: some(2n),
+            covariance_type: none,
+            max_iter: some(100n),
+            n_init: some(1n),
+            tol: none,
+            reg_covar: none,
+            random_state: some(42n),
         });
 
         const model2 = $.let(Sklearn.gmmFit(X, config2));
@@ -1932,13 +1932,13 @@ describeEast("Sklearn platform functions", (test) => {
         ];
         for (const cov of covTypes) {
             const m2 = $.let(Sklearn.gmmFit(X, {
-                n_components: variant("some", 2n),
-                covariance_type: variant("some", cov),
-                max_iter: variant("some", 200n),
-                n_init: variant("some", 3n),
-                tol: variant("some", 1e-4),
-                reg_covar: variant("some", 1e-6),
-                random_state: variant("some", 42n),
+                n_components: some(2n),
+                covariance_type: some(cov),
+                max_iter: some(200n),
+                n_init: some(3n),
+                tol: some(1e-4),
+                reg_covar: some(1e-6),
+                random_state: some(42n),
             }));
             const labels = $.let(Sklearn.gmmPredict(m2, X));
             $(Assert.equal(labels.get(0n), labels.get(5n)));
@@ -1954,13 +1954,13 @@ describeEast("Sklearn platform functions", (test) => {
 
             // BIC must strongly prefer K=2 over K=1
             const m1 = $.let(Sklearn.gmmFit(X, {
-                n_components: variant("some", 1n),
-                covariance_type: variant("some", cov),
-                max_iter: variant("some", 200n),
-                n_init: variant("some", 2n),
-                tol: variant("some", 1e-4),
-                reg_covar: variant("some", 1e-6),
-                random_state: variant("some", 42n),
+                n_components: some(1n),
+                covariance_type: some(cov),
+                max_iter: some(200n),
+                n_init: some(2n),
+                tol: some(1e-4),
+                reg_covar: some(1e-6),
+                random_state: some(42n),
             }));
             $(Assert.less(Sklearn.gmmBic(m2, X), Sklearn.gmmBic(m1, X)));
         }
@@ -2014,8 +2014,8 @@ describeEast("Sklearn platform functions", (test) => {
             variant("balanced_accuracy", null),
         ], ArrayType(Sklearn.Types.ClassificationMetricType));
         const mPer = $.let(Sklearn.computeClassificationMetricsMulti(Yct, Ycp, clsMetrics, {
-            average: variant("some", variant("macro", null)),
-            aggregation: variant("some", variant("per_target", null)),
+            average: some(variant("macro", null)),
+            aggregation: some(variant("per_target", null)),
         }));
         $(Assert.equal(mPer.length(), 3n));
         const accVec = $.let(mPer.get(0n).value.unwrap("per_target"));
@@ -2023,8 +2023,8 @@ describeEast("Sklearn platform functions", (test) => {
         $(Assert.less(accVec.get(1n).subtract(0.5).abs(), East.value(1e-9)));
 
         const mAvg = $.let(Sklearn.computeClassificationMetricsMulti(Yct, Ycp, clsMetrics, {
-            average: variant("some", variant("macro", null)),
-            aggregation: variant("some", variant("uniform_average", null)),
+            average: some(variant("macro", null)),
+            aggregation: some(variant("uniform_average", null)),
         }));
         $(Assert.less(mAvg.get(0n).value.unwrap("scalar").subtract(0.75).abs(), East.value(1e-9)));
         $(Assert.less(mAvg.get(1n).value.unwrap("scalar").subtract(0.75).abs(), East.value(1e-9)));
@@ -2049,7 +2049,7 @@ describeEast("Sklearn platform functions", (test) => {
             variant("cohen_kappa", variant("quadratic", null)),
         ], ArrayType(Sklearn.Types.ClassificationMetricType));
         const resMacro = $.let(Sklearn.computeClassificationMetrics(yt3, yp3, allClsM, {
-            average: variant("some", variant("macro", null)),
+            average: some(variant("macro", null)),
         }));
         $(Assert.less(resMacro.get(0n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
         $(Assert.less(resMacro.get(1n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
@@ -2062,7 +2062,7 @@ describeEast("Sklearn platform functions", (test) => {
             variant("precision", null),
             variant("jaccard", null),
         ], ArrayType(Sklearn.Types.ClassificationMetricType)), {
-            average: variant("some", variant("micro", null)),
+            average: some(variant("micro", null)),
         }));
         $(Assert.less(resMicro.get(0n).value.subtract(2.0 / 3.0).abs(), East.value(1e-6)));
         $(Assert.less(resMicro.get(1n).value.subtract(0.5).abs(), East.value(1e-6)));
@@ -2072,14 +2072,14 @@ describeEast("Sklearn platform functions", (test) => {
             new BigInt64Array([1n, 1n, 1n]),
             new BigInt64Array([1n, 1n, 1n]),
             $.let([variant("cohen_kappa", variant("none", null))], ArrayType(Sklearn.Types.ClassificationMetricType)),
-            { average: variant("some", variant("macro", null)) },
+            { average: some(variant("macro", null)) },
         ));
         const kVal = $.let(kSingle.get(0n).value);
         $(Assert.equal(kVal, East.value(NaN)));
         $(Assert.throws(Sklearn.computeClassificationMetrics(
             yt3, yp3,
             $.let([variant("f1", null)], ArrayType(Sklearn.Types.ClassificationMetricType)),
-            { average: variant("some", variant("binary", null)) },
+            { average: some(variant("binary", null)) },
         ), /multiclass|binary/i));
 
         // 3. Multiclass ROC-AUC across ovr/ovo x macro/weighted/micro + ovo+micro refusal
@@ -2090,21 +2090,21 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
         for (const avg of ["macro", "weighted", "micro"] as const) {
             const auc = $.let(Sklearn.rocAucScore(yt3, yProba3, {
-                multi_class: variant("some", variant("ovr", null)),
-                average: variant("some", variant(avg, null)),
+                multi_class: some(variant("ovr", null)),
+                average: some(variant(avg, null)),
             }));
             $(Assert.less(auc.subtract(1.0).abs(), East.value(1e-9)));
         }
         for (const avg of ["macro", "weighted"] as const) {
             const auc = $.let(Sklearn.rocAucScore(yt3, yProba3, {
-                multi_class: variant("some", variant("ovo", null)),
-                average: variant("some", variant(avg, null)),
+                multi_class: some(variant("ovo", null)),
+                average: some(variant(avg, null)),
             }));
             $(Assert.less(auc.subtract(1.0).abs(), East.value(1e-9)));
         }
         $(Assert.throws(Sklearn.rocAucScore(yt3, yProba3, {
-            multi_class: variant("some", variant("ovo", null)),
-            average: variant("some", variant("micro", null)),
+            multi_class: some(variant("ovo", null)),
+            average: some(variant("micro", null)),
         }), /micro|ovo|average/i));
 
         // 4. Regression metrics: Tweedie power regimes + invalid power=0.5, r2(n=1)=NaN, computeMetricsMulti uniform_average
@@ -2139,7 +2139,7 @@ describeEast("Sklearn platform functions", (test) => {
             East.Matrix.fromArray([[1.0, 10.0], [2.0, 20.0]]),
             East.Matrix.fromArray([[2.0, 13.0], [3.0, 23.0]]),
             $.let([variant("mae", null)], ArrayType(Sklearn.Types.RegressionMetricType)),
-            { aggregation: variant("some", variant("uniform_average", null)) },
+            { aggregation: some(variant("uniform_average", null)) },
         ));
         $(Assert.less(mmAvg.get(0n).value.unwrap("scalar").subtract(2.0).abs(), East.value(1e-9)));
     });
@@ -2172,14 +2172,14 @@ describeEast("Sklearn platform functions", (test) => {
         ]));
         const ch = $.let(Sklearn.regressorChainTrain(Xc, Yc, {
             base_estimator: variant("gp", {
-                kernel: variant("some", variant("rbf", null)),
-                alpha: variant("some", 1e-4),
-                n_restarts_optimizer: variant("some", 1n),
-                normalize_y: variant("some", true),
-                random_state: variant("some", 42n),
+                kernel: some(variant("rbf", null)),
+                alpha: some(1e-4),
+                n_restarts_optimizer: some(1n),
+                normalize_y: some(true),
+                random_state: some(42n),
             }),
-            order: variant("some", [2n, 0n, 1n]),
-            random_state: variant("some", 42n),
+            order: some([2n, 0n, 1n]),
+            random_state: some(42n),
         }));
         const cp = $.let(Sklearn.regressorChainPredict(ch, East.Matrix.fromArray([[3.0]])));
         $(Assert.less(cp.get(0n, 0n).subtract(13.0).abs(), East.value(1.0)));
@@ -2189,50 +2189,50 @@ describeEast("Sklearn platform functions", (test) => {
         // Invalid RegressorChain order [0, 0, 1] rejected on both runners
         $(Assert.throws(Sklearn.regressorChainTrain(Xc, Yc, {
             base_estimator: variant("gp", {
-                kernel: variant("some", variant("rbf", null)),
-                alpha: variant("some", 1e-4),
-                n_restarts_optimizer: variant("some", 0n),
-                normalize_y: variant("some", true),
-                random_state: variant("some", 42n),
+                kernel: some(variant("rbf", null)),
+                alpha: some(1e-4),
+                n_restarts_optimizer: some(0n),
+                normalize_y: some(true),
+                random_state: some(42n),
             }),
-            order: variant("some", [0n, 0n, 1n]),
-            random_state: variant("some", 42n),
+            order: some([0n, 0n, 1n]),
+            random_state: some(42n),
         }), /order|permutation/i));
 
         // RegressorChain with XGBoost + categorical_features rejected on both runners
         $(Assert.throws(Sklearn.regressorChainTrain(Xc, Yc, {
             base_estimator: variant("xgboost", {
-                n_estimators: variant("some", 5n),
-                max_depth: variant("some", 2n),
-                learning_rate: variant("some", 0.2),
-                min_child_weight: variant("none", null),
-                subsample: variant("none", null),
-                colsample_bytree: variant("none", null),
-                reg_alpha: variant("none", null),
-                reg_lambda: variant("none", null),
-                gamma: variant("none", null),
-                random_state: variant("some", 1n),
-                n_jobs: variant("some", 1n),
-                sample_weight: variant("none", null),
-                categorical_features: variant("some", BigInt64Array.of(0n)),
-                categorical_n: variant("none", null),
-                max_cat_to_onehot: variant("none", null),
-                max_cat_threshold: variant("none", null),
-                scale_pos_weight: variant("none", null),
+                n_estimators: some(5n),
+                max_depth: some(2n),
+                learning_rate: some(0.2),
+                min_child_weight: none,
+                subsample: none,
+                colsample_bytree: none,
+                reg_alpha: none,
+                reg_lambda: none,
+                gamma: none,
+                random_state: some(1n),
+                n_jobs: some(1n),
+                sample_weight: none,
+                categorical_features: some(BigInt64Array.of(0n)),
+                categorical_n: none,
+                max_cat_to_onehot: none,
+                max_cat_threshold: none,
+                scale_pos_weight: none,
             }),
-            order: variant("none", null),
-            random_state: variant("some", 1n),
+            order: none,
+            random_state: some(1n),
         }), /categorical/i));
 
         // split with shuffle=false preserves exact sequential order
         const sp = $.let(Sklearn.split(X5, X5, {
             split_sizes: [0.6, 0.4],
-            random_state: variant("some", 42n),
-            shuffle: variant("some", false),
-            stratify: variant("none", null),
-            overlap: variant("none", null),
-            multi_overlap: variant("none", null),
-            min_overlap: variant("none", null),
+            random_state: some(42n),
+            shuffle: some(false),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         }));
         $(Assert.equal(sp.X_splits.get(0n).get(0n, 0n), East.value(1.0)));
         $(Assert.equal(sp.X_splits.get(0n).get(2n, 0n), East.value(3.0)));
@@ -2242,12 +2242,12 @@ describeEast("Sklearn platform functions", (test) => {
         // Invalid split_sizes (negative) and overlap mismatched target lengths rejected on both runners
         $(Assert.throws(Sklearn.split(X5, X5, {
             split_sizes: [-0.2, 1.2],
-            random_state: variant("none", null),
-            shuffle: variant("some", false),
-            stratify: variant("none", null),
-            overlap: variant("none", null),
-            multi_overlap: variant("none", null),
-            min_overlap: variant("none", null),
+            random_state: none,
+            shuffle: some(false),
+            stratify: none,
+            overlap: none,
+            multi_overlap: none,
+            min_overlap: none,
         }), /split_size|finite|\[0, 1\]/i));
         $(Assert.throws(Sklearn.overlap(
             East.Matrix.fromArray([[0.0], [1.0]]),

@@ -32,15 +32,17 @@ import {
   type TaskObject,
 } from '@elaraai/e3-types';
 import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
-import { hashMemo, storageMemoKey } from './memo.js';
+import { hashMemo, keptObject, storageMemoKey } from './memo.js';
 import { packageObjectRead, packageRead } from './packages.js';
 import { buildSummaryMergeTask } from './record-composite.js';
+import { indexBuildTaskHash } from './record-indexes.js';
+import type { LoadMode } from './record-load-slots.js';
 import {
   resolveLoadDeltaTask,
-  resolveLoadIndexTaskHash,
   resolveLoadStage1Task,
+  type LoadDeltaTask,
 } from './record-load.js';
-import { keptObject } from './records.js';
+import { patchTaskHashes } from './record-patch.js';
 import {
   TaskNotFoundError,
   WorkspaceNotFoundError,
@@ -249,18 +251,19 @@ export async function workspaceListTaskObjects(
 
 /**
  * A composite record external load task resolved by `<record>.<source>` name.
- * Holds the deterministic Stage 1 (`primaryIr`) task, optional small-delivery
- * `deltaIr` task, and `allTaskHashes` (Stage 1 + delta + Stage 2 index builds +
- * Stage 3 summary merges) so workspace-scoped execution/log lookups find
- * whichever stage ran or failed.
+ * Holds the deterministic Stage 1 (`primaryIr`) task, the optional task that
+ * emits the load's changes (`deltaIr`), and `allTaskHashes`: those, the
+ * launches that apply its changes, the Stage 2 index builds and the Stage 3
+ * summary merges, so workspace-scoped execution/log lookups find whichever ran
+ * or failed.
  */
 export interface WorkspaceLoadTask {
   readonly name: string;
   readonly recordName: string;
   readonly sourceName: string;
   readonly load: RecordSourceLoad;
-  readonly stage1: { readonly taskHash: string; readonly mode: 'replace' | 'patch'; readonly task: TaskObject };
-  readonly delta: { readonly taskHash: string; readonly task: TaskObject } | null;
+  readonly stage1: { readonly taskHash: string; readonly mode: LoadMode; readonly task: TaskObject };
+  readonly delta: LoadDeltaTask | null;
   readonly allTaskHashes: readonly string[];
 }
 
@@ -290,7 +293,7 @@ async function resolveRecordStage23TaskHashes(
   const sourceCount = recObj.sources.size;
   for (const [, idxHash] of indexEntries) {
     const indexObj = await keptObject(storage, repo, idxHash, decodeRecordIndexObject);
-    add(resolveLoadIndexTaskHash(indexObj));
+    add(indexBuildTaskHash(indexObj));
     if (indexObj.form.type === 'summary') {
       for (let k = 2; k <= sourceCount; k++) {
         add(buildSummaryMergeTask(indexObj, k).taskHash);
@@ -330,10 +333,15 @@ export async function resolvePackageLoadTask(
   if (src?.kind.type !== 'load') return null;
   const load = src.kind.value;
   const stage1 = await resolveLoadStage1Task(storage, repo, sourceName, load);
-  const delta = resolveLoadDeltaTask(load);
+  const delta = await resolveLoadDeltaTask(storage, repo, sourceName, load);
   const stage23 = await resolveRecordStage23TaskHashes(storage, repo, recHash, recObj);
   const allSet = new Set<string>([stage1.taskHash]);
-  if (delta !== null) allSet.add(delta.taskHash);
+  if (delta !== null) {
+    allSet.add(delta.taskHash);
+    const indexes = await Promise.all([...recObj.indexes].map(async ([name, hash]) =>
+      [name, await keptObject(storage, repo, hash, decodeRecordIndexObject)] as const));
+    for (const h of patchTaskHashes(delta.deltaType, sourceName, indexes)) allSet.add(h);
+  }
   for (const h of stage23) allSet.add(h);
   const resolved: WorkspaceLoadTask = {
     name: taskName,

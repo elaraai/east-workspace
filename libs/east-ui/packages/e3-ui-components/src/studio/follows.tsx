@@ -129,27 +129,51 @@ export function StudioFollows({ placement, visual, placements, sources, field, o
     );
     if (follow === undefined) return <>{leaderBox}{linkButton}</>;
     const said = (source: Source | undefined, id: string) => (source === undefined ? id : fieldLabel(source, id));
-    // The leader's fields its selection holds, and every field of this visual's source.
+    // The leader's fields its selection holds, and this visual's fields (fields whose kind differs from the leader's are refused, #1963).
     const fromFields = leader === undefined ? [follow.from] : clickFields(leader.view);
+    const fromField = leaderSource?.fields.find((listed) => listed.id === follow.from);
+    const fromLabel = said(leaderSource, follow.from);
     const fromSections: ChooserSection[] = [{
         label: nameOf(follow.leader) ?? m.followRemoved(),
         options: fromFields.map((id) => ({ key: id, label: said(leaderSource, id), state: id === follow.from ? "current" as const : "enabled" as const })),
     }];
     const toSections: ChooserSection[] = [{
         label: own?.name ?? visual.source,
-        options: (own?.fields ?? []).map((listed) => ({ key: listed.id, label: listed.label, state: listed.id === follow.to ? "current" as const : "enabled" as const })),
+        options: (own?.fields ?? []).map((listed) => {
+            const compatible = fromField === undefined || listed.kind.type === fromField.kind.type;
+            return {
+                key: listed.id,
+                label: listed.label,
+                state: listed.id === follow.to ? "current" as const : compatible ? "enabled" as const : "refused" as const,
+                ...(compatible || listed.id === follow.to ? {} : { line: m.matchIncompatible({ from: fromLabel, field: listed.label }) }),
+            };
+        }),
     }];
     const withFollow = (next: Partial<typeof follow>) => onEdit({ ...visual, follow: some({ ...follow, ...next }) });
+    const onChooseFrom = (from: string) => {
+        if (from === follow.from) return;
+        const nextFrom = leaderSource?.fields.find((listed) => listed.id === from);
+        const curTo = own?.fields.find((listed) => listed.id === follow.to);
+        if (nextFrom !== undefined && curTo !== undefined && nextFrom.kind.type !== curTo.kind.type) {
+            const fallback = own?.fields.find((listed) => listed.id === from && listed.kind.type === nextFrom.kind.type)
+                ?? own?.fields.find((listed) => listed.kind.type === nextFrom.kind.type);
+            if (fallback !== undefined) {
+                withFollow({ from, to: fallback.id });
+                return;
+            }
+        }
+        withFollow({ from });
+    };
     return (
         <>
             {leaderBox}
             {field({
                 label: m.match(), part: "follow",
-                hint: m.matchHint({ leaderSource: leaderSource?.name ?? leader?.source ?? follow.leader, from: said(leaderSource, follow.from), source: own?.name ?? visual.source, to: said(own, follow.to) }),
+                hint: m.matchHint({ leaderSource: leaderSource?.name ?? leader?.source ?? m.removedVisual(), from: fromLabel, source: own?.name ?? visual.source, to: said(own, follow.to) }),
                 children: (
                     <Box css={styles.match} data-configure-match="">
-                        <PickBox label={m.matchFrom({ leader: nameOf(follow.leader) ?? m.followRemoved() })} said={said(leaderSource, follow.from)} sections={fromSections}
-                            placeholder={m.findField()} data={{ "data-configure-match-from": follow.from }} onChoose={(from) => { if (from !== follow.from) withFollow({ from }); }} />
+                        <PickBox label={m.matchFrom({ leader: nameOf(follow.leader) ?? m.followRemoved() })} said={fromLabel} sections={fromSections}
+                            placeholder={m.findField()} data={{ "data-configure-match-from": follow.from }} onChoose={onChooseFrom} />
                         <Box as="span" css={styles.matchEquals} aria-hidden>=</Box>
                         <PickBox label={m.matchTo()} said={said(own, follow.to)} sections={toSections}
                             placeholder={m.findField()} data={{ "data-configure-match-to": follow.to }} onChoose={(to) => { if (to !== follow.to) withFollow({ to }); }} />

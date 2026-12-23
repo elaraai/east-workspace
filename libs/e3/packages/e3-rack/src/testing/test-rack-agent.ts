@@ -23,7 +23,7 @@ import { RackCompleteRequestType, RackCompleteResponseType, RackEnrollRequestTyp
   RackExtendRequestType, RackHeartbeatRequestType, RackHeartbeatResponseType, RackLeaseGrantType, RackLeaseRequestType,
   RackLogsRequestType, RackStorageRequestType, RackStorageResponseType, type RackLeaseGrant, type RackLeaseRef,
   type RackLogChunk, type RackObjectCommit, type RackStorageRequest } from '../protocol/rack-wire.js';
-import { RACK_CALL_VALUE_OBJECTS, RACK_ENVIRONMENTS_OVER_TIER, RACK_MANIFESTS_WANTED_HEADER, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_SCOPES_ENDED_HEADER,
+import { RACK_C_DATASCIENCE_GPU, RACK_CALL_VALUE_OBJECTS, RACK_ENVIRONMENTS_OVER_TIER, RACK_MANIFESTS_WANTED_HEADER, RACK_PROTOCOL, RACK_PROTOCOL_HEADER, RACK_SCOPES_ENDED_HEADER,
   RACK_RUNS, RACK_SPLIT_SCOPES, RACK_TIER_MANIFESTS, RACK_TRANSFERS_AT_ONCE, RACK_WAITING_HEADER, readRackHello, readRackManifestsWanted, readRackRefusal, readRackScopesEnded, readRackWaiting,
   type RackHello, type RackOffer, type RackReport, type RackResources, type RackWaiting } from '../protocol/rack-json.js';
 import { RACK_INLINE_VALUE_MAX, leaseReserve, readRackLeaseResources, readRackRun, type RackFunctionResult, type RackLeaseEvent, type RackLeaseResources, type RackLeaseResult,
@@ -158,6 +158,10 @@ export interface TestRackAgentOptions {
   splitScopes?: boolean;
   /** Says it hosts a whole rack run for a run lease ({@link RACK_RUNS}). */
   rackRuns?: boolean;
+  /** Says it runs `c-datascience` work on its GPU
+   *  ({@link RACK_C_DATASCIENCE_GPU}), so a source grants it such a lease that
+   *  asks for one. */
+  cDatascienceGpu?: boolean;
   /** The runner a hosted rack run runs its bodies with, over the agent's
    *  store: a local runner unless given */
   runRunner?: (repo: string) => TaskRunner;
@@ -382,7 +386,8 @@ export class TestRackAgent {
     const tier = image === undefined ? undefined
       : { digest: image.digest, ...(this.sourceFeatures.includes(RACK_TIER_MANIFESTS) && { manifest: this.options.overTier! }) };
     return { features: [...(all === undefined ? [] : ['resources']), ...(target === null ? [] : ['environments']), ...(tier === undefined ? [] : [RACK_ENVIRONMENTS_OVER_TIER]),
-      ...(this.options.splitScopes === true ? [RACK_SPLIT_SCOPES] : []), ...(this.options.rackRuns === true ? [RACK_RUNS] : [])],
+      ...(this.options.splitScopes === true ? [RACK_SPLIT_SCOPES] : []), ...(this.options.rackRuns === true ? [RACK_RUNS] : []),
+      ...(this.options.cDatascienceGpu === true ? [RACK_C_DATASCIENCE_GPU] : [])],
       ...(target !== null && { target }), ...(tier !== undefined && { tiers: Object.fromEntries(this.tiers.map((name) => [name, tier])) }),
       ...(all !== undefined && { resources: all, free: this.free(all) }) };
   }
@@ -772,7 +777,7 @@ export class TestRackAgent {
     const hosted = readRackRun(event);
     if (hosted !== undefined) return this.hostRun(lease, event, hosted, stop, signal);
     const run = decodeRunnerEvent(event.runnerEvent);
-    if (run.mode === 'intake') throw new Error('Test agent runs tasks, units and calls');
+    if (run.mode === 'intake' || run.mode === 'mutation') throw new Error('Test agent runs tasks, units and calls');
     const heartbeat = setInterval(() => {
       void this.heartbeat().catch(() => stop.abort());
     }, this.options.timings?.heartbeatMs ?? 15000);

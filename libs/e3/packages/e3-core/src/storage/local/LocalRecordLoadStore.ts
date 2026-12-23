@@ -8,7 +8,6 @@ import * as path from 'path';
 import { variant } from '@elaraai/east';
 import {
   COMPOSITE_SOURCE_NAME,
-  decodeRecordLoadJob,
   encodeRecordLoadJob,
   type RecordLoadCancel,
   type RecordLoadExecutionRef,
@@ -16,23 +15,26 @@ import {
 } from '@elaraai/e3-types';
 import type {
   LockService,
+  RecordLoadClaim,
   RecordLoadClaimOptions,
   RecordLoadEnd,
   RecordLoadListOptions,
   RecordLoadListPage,
+  RecordLoadSent,
   RecordLoadStore,
   StoredRecordLoad,
 } from '../interfaces.js';
 import {
-  compareLoadIds,
   loadCancelRequested,
   loadExecutionRecorded,
   loadExpired,
   loadFinished,
   loadHeartbeated,
-  loadListed,
   loadMatchesSource,
   loadOwnedBy,
+  loadPage,
+  loadPlaced,
+  loadRead,
   planFifoClaim,
 } from '../record-load-transitions.js';
 import {
@@ -111,7 +113,9 @@ function loadFile(repo: string, workspace: string, id: string): string {
  * Queue transitions for a source are serialized across OS processes with an
  * L4 lock `${ws}~load~${record}~${source}` (strictly below L3 `${ws}#dataflow`
  * in the 4-level lock hierarchy) so local CLI `e3 load` and `e3-api-server`
- * share one strict FIFO queue without races.
+ * share one strict FIFO queue without races. A load is given its place under
+ * another, `${ws}~load`, taken inside its source's: two sources' loads are sent
+ * at once, and a workspace's places are one sequence.
  */
 export class LocalRecordLoadStore implements RecordLoadStore {
   constructor(
@@ -119,7 +123,7 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async enqueue(repo: string, job: RecordLoadJob): Promise<void> {
+  async enqueue(repo: string, job: RecordLoadSent): Promise<RecordLoadJob> {
     checkName('workspace', job.workspace);
     checkId('load id', job.id);
     checkRecordName(job.record);
@@ -130,8 +134,9 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     }
     const dir = loadsDir(repo, job.workspace);
     const file = loadFile(repo, job.workspace, job.id);
-    const bytes = encodeRecordLoadJob(job);
-    await this.withSourceLock(repo, job.workspace, job.record, job.source, async () => {
+    return this.withSourceLock(repo, job.workspace, job.record, job.source, () => this.withLock(repo, `${job.workspace}~load`, async () => {
+      const placed = loadPlaced(job, await this.kept(dir));
+      const bytes = encodeRecordLoadJob(placed);
       await fs.mkdir(dir, { recursive: true });
       // Exclusive file creation prevents silent cross-source overwrites if two
       // concurrent callers pick the same UUIDv7 for different `(record, source)`.
@@ -140,7 +145,7 @@ export class LocalRecordLoadStore implements RecordLoadStore {
       try {
         try {
           await fs.link(staged, file);
-          return;
+          return placed;
         } catch (err) {
           if (!isExistsError(err)) throw err;
         }
@@ -150,10 +155,11 @@ export class LocalRecordLoadStore implements RecordLoadStore {
           throw new RecordLoadExistsError(job.workspace, job.id);
         }
         await atomicWriteFile(file, bytes);
+        return placed;
       } finally {
         await removeFile(staged);
       }
-    });
+    }));
   }
 
   async get(repo: string, workspace: string, id: string): Promise<RecordLoadJob | null> {
@@ -166,7 +172,7 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     record: string,
     source: string,
     options: RecordLoadClaimOptions,
-  ): Promise<RecordLoadJob | null> {
+  ): Promise<RecordLoadClaim | null> {
     checkName('workspace', workspace);
     checkRecordName(record);
     checkSourceName(source);
@@ -174,23 +180,9 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     const dir = loadsDir(repo, workspace);
     const nowMs = options.now.getTime();
     return this.withSourceLock(repo, workspace, record, source, async () => {
-      const ids = await loadIdsAsc(dir);
-      const sourceJobs: RecordLoadJob[] = [];
-      for (const id of ids) {
-        const file = path.join(dir, `${id}${LOAD_EXTENSION}`);
-        // Fail closed on non-ENOENT read errors so a transient I/O fault can
-        // never skip an active head and break FIFO / single-holder safety.
-        const job = await this.readLive(file, nowMs);
-        if (job !== null && loadMatchesSource(job, record, source)) {
-          sourceJobs.push(job);
-        }
-      }
-      const { lost, claim } = planFifoClaim(sourceJobs, options);
-      for (const marked of lost) {
-        await atomicWriteFile(path.join(dir, `${marked.id}${LOAD_EXTENSION}`), encodeRecordLoadJob(marked));
-      }
-      if (claim === null) return null;
-      await atomicWriteFile(path.join(dir, `${claim.id}${LOAD_EXTENSION}`), encodeRecordLoadJob(claim));
+      const queue = (await this.kept(dir)).filter((job) => !loadExpired(job, nowMs) && loadMatchesSource(job, record, source));
+      const claim = planFifoClaim(queue, options);
+      if (claim !== null) await atomicWriteFile(path.join(dir, `${claim.job.id}${LOAD_EXTENSION}`), encodeRecordLoadJob(claim.job));
       return claim;
     });
   }
@@ -261,32 +253,16 @@ export class LocalRecordLoadStore implements RecordLoadStore {
 
   async list(repo: string, workspace: string, options: RecordLoadListOptions): Promise<RecordLoadListPage> {
     checkPageLimit(options.limit);
-    if (options.before !== undefined) checkId('load id', options.before);
     if (options.record !== undefined) checkRecordName(options.record);
     if (options.source !== undefined) checkSourceName(options.source);
-    const dir = loadsDir(repo, workspace);
-    const nowMs = this.now();
-    const ids = (await loadIdsAsc(dir))
-      .reverse()
-      .filter((id) => options.before === undefined || compareLoadIds(id, options.before) < 0);
-    const loads: RecordLoadJob[] = [];
-    for (const id of ids) {
-      // Fail closed on non-ENOENT read errors (gcScanLoadRoots reads via list()).
-      const job = await this.readLive(path.join(dir, `${id}${LOAD_EXTENSION}`), nowMs);
-      if (job === null || !loadListed(job, options)) continue;
-      if (loads.length >= options.limit) {
-        return { loads, next: loads[loads.length - 1]!.id };
-      }
-      loads.push(job);
-    }
-    return { loads };
+    return loadPage(await this.kept(loadsDir(repo, workspace)), options, this.now());
   }
 
   async readStored(repo: string): Promise<StoredRecordLoad[]> {
     const stored: StoredRecordLoad[] = [];
     for (const workspace of await dirEntries(path.join(repo, 'workspaces'))) {
       const dir = path.join(repo, 'workspaces', workspace, 'loads');
-      for (const id of await loadIdsAsc(dir)) {
+      for (const id of await loadIds(dir)) {
         const file = path.join(dir, `${id}${LOAD_EXTENSION}`);
         stored.push({
           workspace,
@@ -314,7 +290,7 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     const nowMs = this.now();
     for (const workspace of await dirEntries(path.join(repo, 'workspaces'))) {
       const dir = path.join(repo, 'workspaces', workspace, 'loads');
-      for (const id of await loadIdsAsc(dir)) {
+      for (const id of await loadIds(dir)) {
         const file = path.join(dir, `${id}${LOAD_EXTENSION}`);
         let job: RecordLoadJob | null;
         try {
@@ -361,27 +337,38 @@ export class LocalRecordLoadStore implements RecordLoadStore {
     });
   }
 
-  private async withSourceLock<T>(
-    repo: string,
-    workspace: string,
-    record: string,
-    source: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const resource = `${workspace}~load~${record}~${source}`;
+  private withSourceLock<T>(repo: string, workspace: string, record: string, source: string, fn: () => Promise<T>): Promise<T> {
+    return this.withLock(repo, `${workspace}~load~${record}~${source}`, fn);
+  }
+
+  private async withLock<T>(repo: string, resource: string, fn: () => Promise<T>): Promise<T> {
     const handle = await this.locks.acquire(repo, resource, variant('dataset_write', null), {
       mode: 'exclusive',
       wait: true,
       timeout: QUEUE_LOCK_TIMEOUT_MS,
     });
     if (handle === null) {
-      throw new Error(`timed out acquiring load queue lock for ${workspace}.${record}.${source}`);
+      throw new Error(`timed out acquiring the load queue lock '${resource}'`);
     }
     try {
       return await fn();
     } finally {
       await handle.release();
     }
+  }
+
+  /**
+   * Every load a workspace keeps, those past their retention among them. One
+   * whose file does not read fails the read, whatever reads the queue
+   * ({@link loadRead}).
+   */
+  private async kept(dir: string): Promise<RecordLoadJob[]> {
+    const jobs: RecordLoadJob[] = [];
+    for (const id of await loadIds(dir)) {
+      const job = await this.readFile(path.join(dir, `${id}${LOAD_EXTENSION}`));
+      if (job !== null) jobs.push(job);
+    }
+    return jobs;
   }
 
   private async readFile(file: string): Promise<RecordLoadJob | null> {
@@ -392,7 +379,8 @@ export class LocalRecordLoadStore implements RecordLoadStore {
       if (isNotFoundError(err)) return null;
       throw err;
     }
-    return decodeRecordLoadJob(bytes);
+    const workspace = path.basename(path.dirname(path.dirname(file)));
+    return loadRead(workspace, path.basename(file, LOAD_EXTENSION), bytes, file);
   }
 
   /** Strictly read-only: returns `null` for expired jobs without unlinking on disk. */
@@ -412,13 +400,12 @@ async function dirEntries(dir: string): Promise<string[]> {
   }
 }
 
-async function loadIdsAsc(dir: string): Promise<string[]> {
+async function loadIds(dir: string): Promise<string[]> {
   const names = await dirEntries(dir);
   return names
     .filter((name) => name.endsWith(LOAD_EXTENSION))
     .map((name) => name.slice(0, -LOAD_EXTENSION.length))
-    .filter(isUuidv7)
-    .sort(compareLoadIds);
+    .filter(isUuidv7);
 }
 
 async function removeFile(file: string): Promise<void> {

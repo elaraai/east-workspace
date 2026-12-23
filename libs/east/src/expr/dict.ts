@@ -992,6 +992,72 @@ export class DictExpr<K extends any, T extends any> extends Expr<DictType<K, T>>
   }
 
   /**
+   * Returns the least key of the dictionary, by East's order of its keys.
+   *
+   * @returns An Option of the key: `none` for an empty dictionary
+   *
+   * @remarks
+   * Found at the dictionary's end, never by a walk of it. Over an input a runner opened lazily it
+   * is read from the input's index.
+   *
+   * @see {@link maxKey} for the greatest key
+   * @see {@link range} for the entries from a key on
+   *
+   * @example
+   * ```ts
+   * const earliest = East.function([DictType(StringType, IntegerType)], OptionType(StringType), ($, stock) => {
+   *   $.return(stock.minKey());
+   * });
+   * const compiled = East.compile(earliest, []);
+   * compiled(new SortedMap([["bolt", 4n], ["nut", 9n], ["washer", 2n]]));  // some("bolt")
+   * compiled(new SortedMap());  // none
+   * ```
+   */
+  minKey(): ExprType<OptionType<K>> {
+    return this[FactorySymbol]({
+      ast_type: "Builtin",
+      type: OptionType(this.key_type as EastType),
+      loc_id: get_location_id(),
+      builtin: "DictMinKey",
+      type_parameters: [this.key_type as EastType, this.value_type as EastType],
+      arguments: [this[AstSymbol]],
+    }) as ExprType<OptionType<K>>;
+  }
+
+  /**
+   * Returns the greatest key of the dictionary, by East's order of its keys.
+   *
+   * @returns An Option of the key: `none` for an empty dictionary
+   *
+   * @remarks
+   * Found at the dictionary's end, never by a walk of it. Over an input a runner opened lazily it
+   * reads the input's last segment and no other.
+   *
+   * @see {@link minKey} for the least key
+   *
+   * @example
+   * ```ts
+   * // The next number of a log keyed by number.
+   * const next = East.function([DictType(IntegerType, StringType)], IntegerType, ($, log) => {
+   *   $.return(log.maxKey().match({ none: () => 1n, some: ($, last) => last.add(1n) }));
+   * });
+   * const compiled = East.compile(next, []);
+   * compiled(new SortedMap([[1n, "opened"], [2n, "closed"]], compareFor(IntegerType)));  // 3n
+   * compiled(new SortedMap());  // 1n
+   * ```
+   */
+  maxKey(): ExprType<OptionType<K>> {
+    return this[FactorySymbol]({
+      ast_type: "Builtin",
+      type: OptionType(this.key_type as EastType),
+      loc_id: get_location_id(),
+      builtin: "DictMaxKey",
+      type_parameters: [this.key_type as EastType, this.value_type as EastType],
+      arguments: [this[AstSymbol]],
+    }) as ExprType<OptionType<K>>;
+  }
+
+  /**
    * Iterates over each key-value pair in the dictionary, applying a function to each.
    *
    * @param fn - Function to apply to each (value, key) pair

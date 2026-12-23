@@ -309,6 +309,12 @@ export interface RibbonLayoutInput {
     words: PlanWords;
     /** A links focus's lane plan ({@link planFocusLanes}), whose rules the body opened into bands; left out, none. */
     lanes?: RibbonLanes | undefined;
+    /**
+     * Whether a link passing through the view, one end above it and the other below, is not drawn: where every link of
+     * the canvas draws, one that joins no row in view says nothing of those it crosses. Left out, it draws, as a links
+     * focus's does: its family is what the view is of.
+     */
+    skipsPassing?: boolean | undefined;
 }
 
 /** One endpoint, and the slot its off-window run lands in. */
@@ -468,7 +474,7 @@ function elementAcross(
  * the rows the body holds, with the room its bar pads it with — laid out from
  * the model as the recipe draws it (the table's widths, which a guard ties to
  * the recipe), never read from the page (#818): the run across the plot, its
- * bar down its row, its label's glyphs after its lock, cut short at the bar's
+ * bar down its row, its label's glyphs, cut short at the bar's
  * end; none where the bar is too short to show its label, or lies off the
  * window.
  *
@@ -624,6 +630,7 @@ export function layoutRibbons(input: RibbonLayoutInput): { ribbons: LaidRibbon[]
         if (from === undefined || to === undefined) continue;
         // Both ends past the same edge: nothing of it is in view.
         if (from.end.off !== undefined && from.end.off === to.end.off) continue;
+        if (input.skipsPassing === true && from.end.off !== undefined && to.end.off !== undefined) continue;
         if (from.edgeSlot !== undefined) edgeSlots.push(from.edgeSlot);
         if (to.edgeSlot !== undefined) edgeSlots.push(to.edgeSlot);
         kept.push({

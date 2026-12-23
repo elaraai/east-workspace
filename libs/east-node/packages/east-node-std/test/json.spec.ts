@@ -428,13 +428,13 @@ const DATETIMES_READ: [string, Date][] = [
     ["2022-06-29t13:43:00.123z", new Date("2022-06-29T13:43:00.123Z")],
 ];
 
-const LinkedListType = RecursiveType((self: any) => VariantType({
+const LinkedListType = RecursiveType(self => VariantType({
     nil: NullType,
     cons: StructType({ head: IntegerType, tail: self }),
 }));
 
 /** The ordinary linked list: an Option of the struct itself, flat at every depth. */
-const ChainType = RecursiveType((self: any) => StructType({ head: IntegerType, next: OptionType(self) }));
+const ChainType = RecursiveType(self => StructType({ head: IntegerType, next: OptionType(self) }));
 
 /** Every type the reader constructs, for the round trip replayed on each runtime. */
 const RoundTripType = StructType({

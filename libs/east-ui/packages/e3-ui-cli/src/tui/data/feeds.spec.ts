@@ -14,7 +14,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { none, variant } from '@elaraai/east';
+import { IntegerType, none, variant } from '@elaraai/east';
 import type { RackPlacementRecord } from '@elaraai/e3-cli/internal';
 import { fakeRepo } from '../api.fake.js';
 import { createFeeds } from './feeds.js';
@@ -55,7 +55,7 @@ describe('feeds', () => {
     test('the dashboard mounts status, execution, datasets, task list, workspace state, the budget and the workspace list', async () => {
         const api = fakeRepo();
         api.task('main', { name: 'left', status: variant('ready', null), inputs: ['.inputs.a'], dependsOn: [] });
-        api.input('main', { name: 'a', type: { type: 'Integer', value: null } as never, value: 1n });
+        api.input('main', { name: 'a', type: IntegerType, value: 1n });
         const store = createStore(initialState({ columns: 120, rows: 36 }, '/x'));
         store.dispatch({ type: 'session', session });
         store.dispatch({ type: 'view/root', view: { kind: 'dashboard', ws: 'main', list: { sel: 0, top: 0 } } });

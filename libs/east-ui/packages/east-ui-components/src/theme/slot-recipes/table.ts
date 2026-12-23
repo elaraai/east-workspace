@@ -303,10 +303,16 @@ export const tableSlotRecipe = defineSlotRecipe({
             /* A group's head's: its row's voice, a number's too. */
             "tr[data-row-head] &": { fontSize: "label.sm" },
             /* A phone's: whole, a value too wide for its column wrapping at its spaces. */
-            "[data-table-phone] &": { whiteSpace: "normal", overflow: "visible", overflowWrap: "anywhere", "&[data-numeric], &[data-date]": { fontSize: "13px", fontWeight: "500", fontVariantNumeric: "tabular-nums" } },
+            "[data-table-phone] &": {
+                whiteSpace: "normal", overflow: "visible", overflowWrap: "anywhere",
+                "&[data-numeric], &[data-date]": { fontSize: "13px", fontWeight: "500", fontVariantNumeric: "tabular-nums" },
+                "&[data-absent]": { fontSize: "label.md", fontWeight: "400" },
+            },
             /* A tile's at a phone's width (#1692): its words wrap at their spaces, never inside one, and a word too wide for its
                column ends in an ellipsis, its whole on hover; a number or a date stands whole on its line, its column as wide as it. */
             "[data-table-phone][data-table-tile] &": { overflow: "hidden", overflowWrap: "normal", textOverflow: "ellipsis", "&[data-numeric], &[data-date]": { whiteSpace: "nowrap" } },
+            /* An absent value ("no data"): uniform in the design system's absent voice across text, numeric, and date columns while keeping column alignment (#1963). */
+            "&[data-absent]": { fontFamily: "mono", fontSize: "12px", fontStyle: "italic", fontWeight: "400", color: "fg.subtle" },
         },
         /* A negative cell's mark: the exclamation before its value, in `--neg`, so colour is never its only sign. */
         cellMark: { display: "inline-flex", alignItems: "center", flexShrink: 0, marginInlineEnd: "6px", color: "status.neg", "& svg": fontAwesomeSize("10px") },
@@ -456,6 +462,7 @@ export const tableSlotRecipe = defineSlotRecipe({
                     "&[data-date]": { fontSize: "12.5px" },
                     "tr[data-row-head] &": { fontSize: "label.sm", fontWeight: "600" },
                     "tr[data-table-total] &": { fontSize: "{fontSizes.body}", fontWeight: "600" },
+                    "&[data-absent]": { fontFamily: "mono", fontSize: "12px", fontStyle: "italic", fontWeight: "400", color: "fg.subtle" },
                 },
                 // A nested row's step: its parent's 10px chevron and the 14 after it.
                 treeIndent: { paddingLeft: "calc(var(--table-depth, 0) * 24px)" },

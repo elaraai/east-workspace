@@ -35,7 +35,7 @@ import { OBJECT_CONCURRENCY, eachAtMost } from './concurrency.js';
 import { ZIP_RELEASE_ENTRY, addPackageObjects, packageResolve, packageRead, writePackageZip } from './packages.js';
 import { zipSinkOf } from './zip.js';
 import type { PackageZipCheckpoint } from './transfer/types.js';
-import { writeRefsFromPackage, refPathToKeypath } from './dataset-refs.js';
+import { writeRefsFromPackage, removeUndeclaredRefs, refPathToKeypath } from './dataset-refs.js';
 import { workspaceSetDatasetByHash } from './trees.js';
 import {
   WorkspaceNotFoundError,
@@ -50,7 +50,9 @@ import {
 import type { BatchResult, StorageBackend, LockHandle } from './storage/interfaces.js';
 import type { TaskRunner } from './execution/interfaces.js';
 import { buildDeployIndexes, commitDeployIndexes, commitDeployRecords, recordLeafType } from './records.js';
-import { planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment } from './record-deploy.js';
+import {
+  planRecordDeployments, recordDeployCommits, runRecordMigrations, type PriorDeployment, type RecordLoadPlan,
+} from './record-deploy.js';
 import { planInputDeployments, refsKeepingInputs } from './input-deploy.js';
 import { restoreCachedOutputs, type OutputsKept } from './dataflow.js';
 import { TASKS_LOCK, withRunningWork } from './running-work.js';
@@ -704,8 +706,8 @@ export interface WorkspaceDeployOptions {
   allowDropRecords?: boolean;
   /**
    * Say what the deploy would do, through {@link onRecordPlan},
-   * {@link onRecordIndex} and {@link onInputPlan}, and write nothing. A plan
-   * with refusals reports them rather than throwing.
+   * {@link onRecordLoad}, {@link onRecordIndex} and {@link onInputPlan}, and
+   * write nothing. A plan with refusals reports them rather than throwing.
    *
    * @defaultValue false
    */
@@ -723,6 +725,19 @@ export interface WorkspaceDeployOptions {
    * and a refusal is the part an operator acts on.
    */
   onRecordPlan?: (plan: RecordPlan) => void;
+  /**
+   * Called once per load source of a composite record whose code the deploy
+   * changes, with when the source takes its new code: a fed `source.loadDiff`
+   * at the next run, which gives it its last delivery again, and any other with
+   * its next delivery ({@link RecordLoadPlan}). Code that only moved in its
+   * file is no change.
+   *
+   * @remarks
+   * Called before the deploy writes anything, as {@link onRecordPlan} is: the
+   * rows a `source.load` holds stay as its earlier code made them, which
+   * whoever changed it to correct them needs to know.
+   */
+  onRecordLoad?: (plan: RecordLoadPlan) => void;
   /**
    * Called once per declared or dropped index of every record the deploy
    * touches, with what the deploy decided: `build`, `drop` or `keep`.
@@ -925,6 +940,14 @@ const NO_FILES: DeployFiles = {
  * type is the package's, and every other input takes the package's value, or
  * under `inputs: 'reset'` every input does.
  *
+ * Each dataset's ref is written over the one the workspace holds, and the
+ * workspace's record, which names the package, after them all. So a deploy
+ * that stops part way — its process killed, or a write of the store's failed —
+ * leaves each record and each input someone set what it held or what the
+ * deploy gives it, and deploying the package again finishes it. Until then the
+ * workspace still names the package before, over datasets some of which are
+ * already the new one's.
+ *
  * It keeps each task output the execution cache serves for the task's code
  * and inputs as they are after the deploy: the output a run would take from
  * the cache is set as that run would set it, executing nothing
@@ -960,7 +983,9 @@ const NO_FILES: DeployFiles = {
  * @throws {WorkspaceLockError} If workspace is locked by another process
  * @throws {RecordDeployRefusedError} When a record cannot be carried into the
  *   package: it changed type with no migration, its applied migrations are not
- *   the package's, the policy runs none, or the package drops it
+ *   the package's, the policy runs none, the package drops it, it turns a
+ *   source people wrote rows of into a load, or the workspace's deployment
+ *   declares it and the workspace has lost its state
  * @throws {Error} When a garbage collection is running in the repository, the
  *   workspace's deployment does not read, or a migration or an index build
  *   fails
@@ -1015,16 +1040,18 @@ export async function workspaceDeployWith(
       const packageHash = await packageResolve(storage, repo, pkgName, pkgVersion);
       const pkg = await packageRead(storage, repo, pkgName, pkgVersion);
 
-      // Decide what happens to each record BEFORE any destructive write, so a
-      // refused redeploy leaves the workspace fully intact rather than
-      // half-wiped with a torn state/data-dir mismatch.
+      // Decide what happens to each record BEFORE any ref is written, so a
+      // refused redeploy leaves the workspace as it was.
       const prior = await readPriorDeployment(storage, repo, name);
       const deployments = await planRecordDeployments(
         storage, repo, pkg, packageHash, prior, options.schema ?? 'migrate', options.allowDropRecords ?? false,
       );
-      for (const deployment of deployments) options.onRecordPlan?.(deployment.plan);
-      // Each input someone set is read now, under the lock, before the wipe
-      // below takes the workspace's refs with it.
+      for (const { plan, loadPlans } of deployments) {
+        options.onRecordPlan?.(plan);
+        for (const load of loadPlans ?? []) options.onRecordLoad?.(load);
+      }
+      // Each input someone set is read now, under the lock, before the
+      // package's refs are written over the workspace's.
       const inputs = await planInputDeployments(
         storage, repo, name, pkg, prior?.package ?? null, options.inputs ?? 'keep-edited', options.resolveFileSources ?? true,
       );
@@ -1058,7 +1085,7 @@ export async function workspaceDeployWith(
 
       // A path-initialised input whose delivery is missing or has drifted
       // follows the same rule as a record: every file source is validated here,
-      // before the wipe.
+      // before any ref is written.
       const sourceFiles = validateDatasetSources(
         pkg, options.sourceWarning, options.resolveFileSources ?? true, files,
       );
@@ -1071,12 +1098,12 @@ export async function workspaceDeployWith(
       }
 
       const deployLock = lock;
-      // Adopt every validated delivery into the object store, still before
-      // the wipe. Objects are repo-wide and content-addressed, so this is safe
-      // and idempotent whatever follows (an object no ref names is gc's to
-      // collect), and it moves every step that can fail for an I/O reason —
-      // the hash, a cross-device copy, ENOSPC, a delivery replaced since it
-      // was validated — ahead of the first destructive write. Only the ref
+      // Adopt every validated delivery into the object store, still before any
+      // ref is written. Objects are repo-wide and content-addressed, so this
+      // is safe and idempotent whatever follows (an object no ref names is
+      // gc's to collect), and it moves every step that can fail for an I/O
+      // reason — the hash, a cross-device copy, ENOSPC, a delivery replaced
+      // since it was validated — ahead of the first of them. Only the ref
       // writes come after.
       // They are taken in `sourceConcurrency` at a time. The first failure
       // stops the rest: none not yet started starts, and those in flight are
@@ -1121,9 +1148,9 @@ export async function workspaceDeployWith(
         const adoptedSources = new Map(deliveries.map(([refPath], i) => [refPath, hashes[i]!]));
 
         // A migration and an index build both run user East, so they are the
-        // steps likeliest to fail, and both run before the wipe below: a deploy
-        // that fails leaves the workspace as it was. What they write is named
-        // by nothing until the commits after the new refs. A record migrated
+        // steps likeliest to fail, and both run before any ref is written: a
+        // deploy that fails at one leaves the workspace as it was. What they
+        // write is named by nothing until the commits below. A record migrated
         // here has no index, and one minted here none either, so their indexes
         // are built over the state the record will hold, as a changed
         // declaration's are.
@@ -1135,12 +1162,19 @@ export async function workspaceDeployWith(
         );
         reports.recordsDone();
 
-        // Remove any existing dataset refs
-        await storage.datasets.removeAll(repo, name);
-
-        // Initialize per-dataset ref files from the package, each input the
-        // deploy keeps holding the ref the workspace held
-        await writeRefsFromPackage(storage, repo, name, pkg.data.structure, refsKeepingInputs(pkg.data.refs, inputs));
+        // Each ref is written over the one the workspace holds, straight to
+        // what the deploy gives it, and none is removed first: a deploy that
+        // stops at any write leaves every dataset what it held or what it was
+        // to hold, for the next deploy to carry on from, and a reader, which
+        // takes no lock, never finds one gone (#1998).
+        //
+        // The package's refs first, each input the deploy keeps holding the ref
+        // the workspace held. A record's is written by its commit alone: the
+        // package's would put its initial value over the record's state.
+        const commits = recordDeployCommits(deployments, migrated);
+        await writeRefsFromPackage(
+          storage, repo, name, pkg.data.structure, refsKeepingInputs(pkg.data.refs, inputs), new Set(commits.map(({ path }) => path)),
+        );
 
         // Commit what was decided for each record: a minted one's `$init`, a
         // kept one's history with a `$deploy` commit when the package changed,
@@ -1150,7 +1184,7 @@ export async function workspaceDeployWith(
         // silently reset, and its history says what each deploy did to it. One
         // declared without is unassigned, as the package's ref written above
         // leaves it, until its first state is committed as its `$init`.
-        await commitDeployRecords(storage, repo, name, recordDeployCommits(deployments, migrated));
+        await commitDeployRecords(storage, repo, name, commits);
         await commitDeployIndexes(storage, repo, name, indexBuilds);
 
         await writeState(storage, repo, name, {
@@ -1160,6 +1194,11 @@ export async function workspaceDeployWith(
           deployedAt: new Date(),
           currentRunId: none,
         });
+
+        // The refs of datasets the package does not declare go once the
+        // workspace names the package: until then it names one that does. Any
+        // a stop here leaves, the next deploy removes.
+        await removeUndeclaredRefs(storage, repo, name, pkg.data.structure);
 
         // Point each path-initialised input at the value adopted above — a ref
         // write per input. The self entry in the version vector names the
@@ -1321,7 +1360,7 @@ function deployReports(
  * adopt.
  *
  * @remarks
- * Called BEFORE `datasets.removeAll`, as the records' plan is: a deploy that
+ * Called before any ref is written, as the records' plan is: a deploy that
  * cannot succeed must leave the workspace exactly as it found it. A path this
  * process cannot read is therefore a deploy error naming the input and the
  * path — never a silently unassigned input — unless the caller passes a `warn`
@@ -1385,7 +1424,7 @@ function validateDatasetSources(
  * The workspace's deployment as a deploy over it finds it: the package it has
  * deployed, whose inputs the deploy compares the workspace's with, and each of
  * that package's records with the ref the workspace holds and the type the
- * package declares.
+ * package declares, or among those it has no ref for.
  *
  * @remarks
  * The deployed package is what the workspace holds, and an SDK older than this
@@ -1430,13 +1469,18 @@ async function readPriorDeployment(
   }
 
   const records: PriorDeployment['records'] = new Map();
+  const missing = new Set<string>();
   for (const recObj of recordObjects) {
     const ref = await storage.datasets.read(repo, ws, recObj.path);
     const type = recordLeafType(priorPkg.data.structure, recObj.path);
-    if (ref && ref.type === 'value' && type) {
+    if (type === undefined) continue;
+    if (ref === null) {
+      missing.add(recObj.path);
+    } else if (ref.type === 'value') {
       records.set(recObj.path, {
         ref: ref.value,
         type,
+        chain: recObj.migrations.map((step) => step.name),
         ...(recObj.sources.size > 0 && {
           sources: new Set(recObj.sources.keys()),
           sourceObjects: new Map(recObj.sources),
@@ -1444,7 +1488,7 @@ async function readPriorDeployment(
       });
     }
   }
-  return { packageHash: record.value.packageHash, package: priorPkg, records };
+  return { packageHash: record.value.packageHash, package: priorPkg, records, missing };
 }
 
 /**

@@ -116,6 +116,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
             if (hostGrid !== undefined && (stepsInPlace(meta) || composesItself(meta)) && (it.kind === "real" || it.kind === "group") && it.row.owned) return false;
             return true;
         },
+        // What a lock alone keeps from an edit (east-workspace#2079): never a read-only sheet's cell, one while a run of the
+        // optimiser is out, nor one of a column that takes no edit on any row, where no lock is why. An action cell of a
+        // locked row is one: its row takes no action.
+        lockedAt: (r, c) => {
+            if (!canEdit || !editingState.available) return false;
+            const it = rowAt(r);
+            if (it === undefined || !isRowSpace(it) || (it.kind === "blank" && !canInsertRows)) return false;
+            const meta = metaAt(r, c);
+            return meta !== undefined && meta.fold === undefined && meta.kind !== "stamped" && meta.editable && !writableAt(r, c);
+        },
         kindAt: (r, c) => metaAt(r, c)?.kind ?? "text",
         // A host's grid (#1531): its cycles, toggles and booleans step in place, its titles open where the host edits
         // them — in their cells, for a host that opens them nowhere — and its strip shows the cell under the pointer.
@@ -124,11 +134,16 @@ export function useSheetMachine(value: SheetRootValue, sheetDecode: SheetDecode,
         keyAt: hostGrid === undefined ? undefined : (r, c, key) => keyedCell(metaAt(r, c), key, registers),
         // A cell that composes itself (east-workspace#1955) — a variant's: edited in the grid, or in a phone's drawer.
         composesAt: (r, c) => (composesItself(metaAt(r, c)) ? (phoneFrame ? "elsewhere" : "here") : undefined),
-        // Its value part edited in a form of its own opens at once on a press.
+        // A variant cell's value part edited in a form or calculator opens at once on a press; standalone calculated
+        // cells select on single click and open on double click, Enter, or F2 like sibling cells.
         partOpensAt: (r, c) => {
-            const kind = variantKindOf(metaAt(r, c));
+            const meta = metaAt(r, c);
+            const kind = variantKindOf(meta);
             const cell = cellAt(r, c);
-            return kind !== undefined && cell?.type === "Variant" && variantCaseOf(kind, cell.value.tag)?.subcell.type === "form";
+            const subType = kind !== undefined && cell?.type === "Variant"
+                ? variantCaseOf(kind, cell.value.tag)?.subcell.type
+                : undefined;
+            return subType === "form" || subType === "calculated";
         },
         stepPartAt: (r, c, dir) => stepVariantPart(metaAt(r, c), cellAt(r, c), registers, dir),
         stepCaseAt: (r, c, dir) => stepVariantCase(metaAt(r, c), cellAt(r, c), dir, wireContextFor(r)),

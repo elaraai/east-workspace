@@ -173,6 +173,10 @@ Task → What do you need?
     ├─ Compare and convert (East.*) → East.equal(), East.notEqual(), East.less(), East.greater(), East.lessEqual(),
     │   East.greaterEqual() (and their aliases), East.min(), East.max(), East.clamp(), East.print(expr);
     │   East.is() is identity for mutable collections — frozen ones (task inputs) compare by value
+    ├─ How far apart two values are (East.*) → East.distance(a, b, measure?): a Float, 0 for equal values, the same
+    │   float on every runtime. The measure is variant("normalized" | "max" | "l1" | "l2", null): normalized (the
+    │   default) is from 0 to 1, so 1 − distance is a similarity; "max" compares to a tolerance whatever the values
+    │   hold — East.lessEqual(East.distance(a, b, variant("max", null)), 1e-9). On the host: distanceFor(T, measure?)
     ├─ Patches (East.*) → East.diff(before, after), East.applyPatch(value, patch),
     │   East.composePatch(first, second, type), East.invertPatch(patch, type)
     ├─ Build East over types you are handed (a library, a generator) → East.field(v, name, T?), East.fields(v, names?),
@@ -310,7 +314,7 @@ Read the one a task needs; each is complete on its subject.
 
 | File | Holds |
 |---|---|
-| [reference/values-in-typescript.md](reference/values-in-typescript.md) | Comparators (`compareFor`, `equalFor`, …), `SortedMap`/`SortedSet`, type utilities, the East-text, JSON, CSV and beast2 codecs; building programs over names and types held as values (`East.field`, `East.withField`, `East.patchesFor`) |
+| [reference/values-in-typescript.md](reference/values-in-typescript.md) | Comparators (`compareFor`, `equalFor`, …) and `distanceFor`, `SortedMap`/`SortedSet`, type utilities, the East-text, JSON, CSV and beast2 codecs; building programs over names and types held as values (`East.field`, `East.withField`, `East.patchesFor`) |
 | [reference/trees-and-recursion.md](reference/trees-and-recursion.md) | `toTree`, `flattenTree`, rollups, and the depth limits of recursion |
 | [reference/queries.md](reference/queries.md) | `East.jq` in a body, and `checkJq` / `evaluateJq` / `splitJq` on the host |
 | [reference/runners-and-ir.md](reference/runners-and-ir.md) | `east-node` / `east-c` / `east-py` `run` and `exec`, `executeUnit` over a `UnitIO`, `East.toSource` and `east-node transpile`, `east-node check` |

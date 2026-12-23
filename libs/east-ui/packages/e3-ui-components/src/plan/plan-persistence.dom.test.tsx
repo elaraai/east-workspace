@@ -124,8 +124,11 @@ function planRoot(body: PlanWireRow[], opts?: { source?: unknown; slice?: unknow
         windowEntries: BigInt(PLAN_PAGE_SIZE),
         links: [],
         axis: variant("time", {
-            window: some({ min: W27, max: W39 }), resolution: variant("week", null),
-            resolutions: opts?.resolutions ?? [], now: none, format: none,
+            mode: variant("resolution", {
+                window: some({ min: W27, max: W39 }), resolution: variant("week", null),
+                resolutions: opts?.resolutions ?? [],
+            }),
+            now: none, format: none, bounds: none,
         }),
         grain: none, popover: none, hover: none, expandRender: none, pick: none,
         slice: opts?.slice ?? none, nested: none, footer: [],

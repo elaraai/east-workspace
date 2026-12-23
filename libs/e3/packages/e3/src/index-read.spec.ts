@@ -1057,7 +1057,7 @@ const jobTiles = East.compile(East.function([ArrayType(JobRow), RecordLevelType,
           },
         });
       });
-      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms, values: none })); });
+      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms, values: none, byKey: none })); });
       $.assign(tile, next);
     });
   });
@@ -1077,7 +1077,7 @@ const instantTiles = East.compile(East.function([ArrayType(DateTimeType), Record
       $.for(instants, ($, made) => {
         $.if(East.greaterEqual(made, tile).and(() => East.less(made, next)), ($) => { $.assign(count, count.add(1n)); });
       });
-      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms: 0n, values: none })); });
+      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms: 0n, values: none, byKey: none })); });
       $.assign(tile, next);
     });
   });
@@ -1107,7 +1107,7 @@ const hourTiles = East.compile(East.function([HoursType, RecordLevelType, DateTi
           $.assign(count, count.add(1n));
         });
       });
-      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms: 0n, values: some({ sum, min: least, max: greatest, last }) })); });
+      $.if(East.greater(count, 0n), ($) => { $(tiles.insert(tile, { count, ms: 0n, values: some({ sum, min: least, max: greatest, last }), byKey: none })); });
       $.assign(tile, next);
     });
   });

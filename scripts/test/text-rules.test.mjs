@@ -86,7 +86,7 @@ test('a design document is known by its folder or its name', () => {
     'libs/thing/docs/mock.html', 'libs/thing/docs/page.css', 'mocks/first.txt',
   ]) assert.equal(isDesignDocument(path), true, path);
   for (const path of [
-    'docs/conventions/MAKEFILE_TARGETS.md', 'libs/thing/README.md', 'libs/thing/docs/usage.md', 'docs/picture.svg',
+    'docs/conventions/MAKEFILE_TARGETS.md', 'docs/conventions/EAST_UI_DESIGN_GATE.md', 'libs/thing/README.md', 'libs/thing/docs/usage.md', 'docs/picture.svg',
     'libs/thing/src/design.ts', 'libs/thing/src/spec.ts', 'libs/thing/test/thing.spec.ts', 'libs/thing/src/inspect.ts',
   ]) assert.equal(isDesignDocument(path), false, path);
 });

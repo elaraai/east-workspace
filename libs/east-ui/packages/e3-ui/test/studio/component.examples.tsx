@@ -10,7 +10,7 @@
  * its key.
  */
 
-import { East, IntegerType, NullType, example, none, variant } from "@elaraai/east";
+import { East, IntegerType, NullType, example, none, some, variant } from "@elaraai/east";
 import { Box, Button, HStack, Reactive, State, Text, UIComponentType } from "@elaraai/east-ui";
 import { Studio } from "@elaraai/e3-ui";
 
@@ -44,8 +44,9 @@ export const studioComponent = example({
                 draft: {
                     title: "Counters",
                     cells: [
-                        { key: "c-one", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "counter") },
-                        { key: "c-two", row: "r1", span: 6n, height: none, align: variant("top", null), title: none, content: variant("component", "counter") },
+                        { key: "r1", parent: none, width: variant("share", 100.0), height: variant("content", null), title: none, content: variant("group", variant("across", null)) },
+                        { key: "c-one", parent: some("r1"), width: variant("share", 50.0), height: variant("content", null), title: none, content: variant("component", "counter") },
+                        { key: "c-two", parent: some("r1"), width: variant("share", 50.0), height: variant("content", null), title: none, content: variant("component", "counter") },
                     ],
                     filters: [],
                 },

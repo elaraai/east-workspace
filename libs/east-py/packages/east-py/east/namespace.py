@@ -24,6 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from east.distance import measure_or_normalized
 from east.expression.control import (
     block,
     break_,
@@ -1882,6 +1883,34 @@ class _East:
         and structural equality for immutable ones — the type-aware ``===``.
         """
         return _call_builtin("Is", [typ], [a, b], BooleanType)
+
+    @staticmethod
+    def distance(typ: EastType, a: EastValue, b: EastValue, measure: EastValue | None = None) -> float:
+        """How far apart two values of type ``typ`` are, as a Float that is never
+        negative and never NaN (east-c Distance; TS ``East.distance``).
+
+        Two values :meth:`equal` finds equal are at 0, and the distance from
+        ``a`` to ``b`` is the one from ``b`` to ``a``. Dual-mode: in a function
+        body it is the ``Distance`` builtin, which every runtime computes to
+        the same float. :func:`east.distance_for` builds the same function for
+        one type.
+
+        Args:
+            typ: The East type of both values — explicit for the same reason
+                as :meth:`diff`.
+            a: The first value.
+            b: The second value.
+            measure: A ``DistanceMeasureType`` value: ``normalized`` (from 0
+                to 1, so ``1 - distance`` is a similarity) when not given,
+                ``variant("max", None)`` (the largest difference of any one
+                part, for a comparison to a tolerance), ``variant("l1", None)``
+                (their sum) or ``variant("l2", None)`` (the root of the sum of
+                their squares).
+
+        Returns:
+            The distance.
+        """
+        return _call_builtin("Distance", [typ], [a, b, measure_or_normalized(measure)], FloatType)
 
     @staticmethod
     def diff(typ: EastType, before: EastValue, after: EastValue) -> EastValue:

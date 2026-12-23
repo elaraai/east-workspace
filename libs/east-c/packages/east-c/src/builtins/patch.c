@@ -1952,6 +1952,172 @@ static BuiltinImpl invert_patch_factory(EastType **tp, size_t ntp)
 }
 
 /* ================================================================== */
+/*  Apply, by type                                                     */
+/* ================================================================== */
+
+EastValue *east_patch_apply(EastType *type, EastValue *base, EastValue *patch)
+{
+    return do_apply(base, patch, type);
+}
+
+/* ================================================================== */
+/*  The patch type of a type                                           */
+/* ================================================================== */
+
+/* The patch types one computation has built, by the type each is of. Types are
+ * interned, so a type met again is the same pointer, and a type that holds one
+ * type many times over is walked once. */
+typedef struct {
+    EastType **of;
+    EastType **patch;
+    size_t count;
+    size_t cap;
+} PatchTypes;
+
+static EastType *patch_type_of(EastType *type, PatchTypes *done);
+
+/* Variant{unchanged: Null, replace: Struct{before: T, after: T}}, with a
+ * `patch` case when the type has one. */
+static EastType *patch_type_cases(EastType *type, EastType *patch_case)
+{
+    const char *replace_names[] = {"before", "after"};
+    EastType *replace_types[] = {type, type};
+    EastType *replace = east_struct_type(replace_names, replace_types, 2);
+    if (!replace) return NULL;
+    const char *names[] = {"unchanged", "replace", "patch"};
+    EastType *types[] = {&east_null_type, replace, patch_case};
+    return east_variant_type(names, types, patch_case ? 3 : 2);
+}
+
+/* Variant{delete: V, insert: V, update: PatchType(V)}: what one touched key
+ * of a Dict, or one touched position of an Array, carries. */
+static EastType *element_ops_type(EastType *value_type, PatchTypes *done)
+{
+    EastType *update = patch_type_of(value_type, done);
+    if (!update) return NULL;
+    const char *names[] = {"delete", "insert", "update"};
+    EastType *types[] = {value_type, value_type, update};
+    return east_variant_type(names, types, 3);
+}
+
+static EastType *patch_type_build(EastType *type, PatchTypes *done)
+{
+    switch (type->kind) {
+    case EAST_TYPE_ARRAY: {
+        EastType *operation = element_ops_type(type->data.element, done);
+        if (!operation) return NULL;
+        const char *names[] = {"key", "offset", "operation"};
+        EastType *types[] = {&east_integer_type, &east_integer_type, operation};
+        EastType *entry = east_struct_type(names, types, 3);
+        EastType *entries = entry ? east_array_type(entry) : NULL;
+        return entries ? patch_type_cases(type, entries) : NULL;
+    }
+    case EAST_TYPE_SET: {
+        EastType *operation = east_set_patch_ops_type(type->data.element);
+        EastType *ops = operation ? east_dict_type(type->data.element, operation) : NULL;
+        return ops ? patch_type_cases(type, ops) : NULL;
+    }
+    case EAST_TYPE_DICT: {
+        EastType *operation = element_ops_type(type->data.dict.value, done);
+        EastType *ops = operation ? east_dict_type(type->data.dict.key, operation) : NULL;
+        return ops ? patch_type_cases(type, ops) : NULL;
+    }
+    case EAST_TYPE_STRUCT: {
+        /* In the struct's own order: a patch's fields pair with the value's
+         * positionally. */
+        size_t n = type->data.struct_.num_fields;
+        const char **names = n ? malloc(n * sizeof(char *)) : NULL;
+        EastType **types = n ? malloc(n * sizeof(EastType *)) : NULL;
+        bool ok = n == 0 || (names && types);
+        for (size_t i = 0; ok && i < n; i++) {
+            names[i] = type->data.struct_.fields[i].name;
+            types[i] = patch_type_of(type->data.struct_.fields[i].type, done);
+            ok = types[i] != NULL;
+        }
+        EastType *fields = ok ? east_struct_type(names, types, n) : NULL;
+        free(names);
+        free(types);
+        return fields ? patch_type_cases(type, fields) : NULL;
+    }
+    case EAST_TYPE_VARIANT: {
+        size_t n = type->data.variant.num_cases;
+        const char **names = n ? malloc(n * sizeof(char *)) : NULL;
+        EastType **types = n ? malloc(n * sizeof(EastType *)) : NULL;
+        bool ok = n == 0 || (names && types);
+        for (size_t i = 0; ok && i < n; i++) {
+            names[i] = type->data.variant.cases[i].name;
+            types[i] = patch_type_of(type->data.variant.cases[i].type, done);
+            ok = types[i] != NULL;
+        }
+        EastType *cases = ok ? east_variant_type(names, types, n) : NULL;
+        free(names);
+        free(types);
+        return cases ? patch_type_cases(type, cases) : NULL;
+    }
+    case EAST_TYPE_REF: {
+        EastType *inner = patch_type_of(type->data.element, done);
+        return inner ? patch_type_cases(type, inner) : NULL;
+    }
+    default:
+        /* A primitive, a Vector, a Matrix and a function are replaced whole,
+         * and so is a recursive value, at its wrapper and at every reference
+         * back to it (see resolve_type above). */
+        return patch_type_cases(type, NULL);
+    }
+}
+
+static EastType *patch_type_of(EastType *type, PatchTypes *done)
+{
+    if (!type) return NULL;
+    for (size_t i = 0; i < done->count; i++) {
+        if (done->of[i] == type) return done->patch[i];
+    }
+    EastType *patch = patch_type_build(type, done);
+    if (!patch) return NULL;
+    if (done->count == done->cap) {
+        size_t cap = done->cap ? done->cap * 2 : 16;
+        EastType **of = realloc(done->of, cap * sizeof(EastType *));
+        if (of) done->of = of;
+        EastType **built = of ? realloc(done->patch, cap * sizeof(EastType *)) : NULL;
+        if (built) done->patch = built;
+        /* Without room to remember it the type is still the answer. */
+        if (!built) return patch;
+        done->cap = cap;
+    }
+    done->of[done->count] = type;
+    done->patch[done->count] = patch;
+    done->count++;
+    return patch;
+}
+
+EastType *east_patch_type(EastType *type)
+{
+    PatchTypes done = {NULL, NULL, 0, 0};
+    EastType *patch = patch_type_of(type, &done);
+    free(done.of);
+    free(done.patch);
+    return patch;
+}
+
+EastType *east_dict_patch_ops_type(EastType *value_type)
+{
+    if (!value_type) return NULL;
+    PatchTypes done = {NULL, NULL, 0, 0};
+    EastType *ops = element_ops_type(value_type, &done);
+    free(done.of);
+    free(done.patch);
+    return ops;
+}
+
+EastType *east_set_patch_ops_type(EastType *element_type)
+{
+    (void)element_type; /* the operation carries no element */
+    const char *names[] = {"delete", "insert"};
+    EastType *types[] = {&east_null_type, &east_null_type};
+    return east_variant_type(names, types, 2);
+}
+
+/* ================================================================== */
 /*  Registration                                                       */
 /* ================================================================== */
 

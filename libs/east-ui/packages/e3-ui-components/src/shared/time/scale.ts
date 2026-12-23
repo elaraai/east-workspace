@@ -298,6 +298,8 @@ export interface ScaleDomain<I, K extends string> {
     endInclusive: boolean;
     /** Whether there is nothing beyond the window: a list, where a move stops at its ends. */
     bounded: boolean;
+    /** Optional hard numeric axis bounds (`Plan.axis.number({ bounds })`, #1985); `undefined` when unbounded. */
+    bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined;
     /** The period's floor where it is not the domain's own: a list's period is the identity, whatever the list. */
     periodFloor?: ((t: I) => I) | undefined;
     /** The concrete resolution: a time domain's only. */
@@ -375,6 +377,8 @@ export interface Scale<I, K extends string> {
     endInclusive: boolean;
     /** Whether there is nothing beyond the window: a list, where a move stops at its ends. */
     bounded: boolean;
+    /** Optional hard numeric axis bounds (`Plan.axis.number({ bounds })`, #1985); `undefined` when unbounded. */
+    bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined;
     /** The drag grammar's slot key for an instant of the scale's kind (`CellRefType.slot`). */
     slotOf(t: I): string;
     /** An instant as a number on the scale's own domain (`NaN` for one of another kind). */
@@ -629,7 +633,9 @@ export function bucketScale<I, K extends string>(dom: ScaleDomain<I, K>, periods
         n: buckets.length, buckets,
         truncated: truncated ? { shown: buckets.length } : undefined,
         xOf, fracOf, endFracOf, bucketOf, bucketAtFrac, snap, floor, period, offset, shift,
-        fineUnit: dom.fineUnit, endInclusive: dom.endInclusive, bounded: dom.bounded, slotOf: dom.slot,
+        fineUnit: dom.fineUnit, endInclusive: dom.endInclusive, bounded: dom.bounded,
+        ...(dom.bounds !== undefined ? { bounds: dom.bounds } : {}),
+        slotOf: dom.slot,
         toNumber: toN, fromNumber: dom.fromN,
         nowFrac, renderMin, renderMax, renderBucketOf,
         instantText, bucketText,
@@ -646,6 +652,8 @@ export interface TimeScaleSpec {
     now?: Date | undefined;
     /** A date-token pattern for the ruler's labels (East's date tokens), the author's own; the locale's ruler vocabulary otherwise. */
     format?: string | undefined;
+    /** Optional hard lower/upper UTC bounds in epoch ms (#1985). */
+    bounds?: { readonly min: number | undefined; readonly max: number | undefined } | undefined;
     /** The words its ruler and its accessible names speak ({@link TIME_WORDS} when omitted). */
     words?: TimeWords | undefined;
 }
@@ -689,6 +697,7 @@ export function timeDomain<I>(spec: TimeScaleSpec, wrap: (d: Date) => I, toMs: (
         overscan: OVERSCAN_BUCKETS,
         endInclusive: false,
         bounded: false,
+        ...(spec.bounds !== undefined ? { bounds: spec.bounds } : {}),
         resolution: res,
         now: spec.now?.getTime(),
     };

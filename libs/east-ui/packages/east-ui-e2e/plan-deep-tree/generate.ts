@@ -26,6 +26,7 @@ import {
     Beast2ElementWriter,
     DateTimeType,
     SortedMap,
+    StringType,
     compareFor,
     none,
     some,
@@ -73,6 +74,7 @@ const fromMs = years === DEEP_DEFAULT_YEARS
     : Math.floor((nowMs - Math.floor(days * 0.8) * DAY) / DAY) * DAY;
 
 const compareDate = compareFor(DateTimeType);
+const compareString = compareFor(StringType);
 const compareNodeKey = compareFor(DeepNodeKey);
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 
@@ -91,6 +93,7 @@ const random = seeded(2026_1208);
 
 const dates = Array.from({ length: days }, (_, d) => new Date(fromMs + d * DAY));
 const emptyDates = (): Map<Date, number> => new SortedMap([], compareDate);
+const emptyComposition = (): Map<Date, Map<string, number>> => new SortedMap([], compareDate);
 
 type NodeKeyVal = ValueTypeOf<typeof DeepNodeKey>;
 type NodeVal = ValueTypeOf<typeof DeepNode>;
@@ -104,6 +107,30 @@ function makeOccupancySeries(seed: number): Map<Date, number> {
         const wave = Math.sin(d * 0.08 + phase) * 18 + Math.cos(d * 0.017 + phase) * 12;
         const val = Math.max(0, Math.min(100, Math.round((base + wave) * 10) / 10));
         out.set(dates[d]!, val);
+    }
+    return out;
+}
+
+function makeCompositionSeries(seed: number, capacity: number): Map<Date, Map<string, number>> {
+    const out = new SortedMap<Date, Map<string, number>>([], compareDate);
+    const phase = (seed % 37) * 0.27;
+    const baseLoad = 0.56 + (seed % 7) * 0.04;
+    for (let d = 0; d < days; d++) {
+        const wave = Math.sin(d * 0.16 + phase) * 0.2 + Math.cos(d * 0.045 + phase * 0.7) * 0.12;
+        const spike = (d + seed) % 19 === 0 ? 0.18 : 0;
+        const load = Math.max(0.18, Math.min(1.08, baseLoad + wave + spike));
+        const total = capacity * load;
+        const w0 = 0.34 + 0.1 * Math.sin(d * 0.11 + phase);
+        const w1 = 0.24 + 0.1 * Math.cos(d * 0.13 + phase * 1.3);
+        const w2 = 0.22 + 0.08 * Math.sin(d * 0.09 + phase * 2.1);
+        const w3 = 0.2 + 0.08 * Math.cos(d * 0.07 + phase * 0.5);
+        const wSum = w0 + w1 + w2 + w3;
+        const weights = [w0 / wSum, w1 / wSum, w2 / wSum, w3 / wSum];
+        const dayMap = new SortedMap<string, number>([], compareString);
+        for (let c = 0; c < DEEP_CATEGORIES.length; c++) {
+            dayMap.set(DEEP_CATEGORIES[c]!, Math.round(total * weights[c]! * 10) / 10);
+        }
+        out.set(dates[d]!, dayMap);
     }
     return out;
 }
@@ -173,7 +200,9 @@ structureIds.push({
         hasChildren: true, childCount: some(BigInt(groupCount)),
         root: "assets", group: none, set: none, resource: none,
         branches: allBranches, worktypes: allWorktypes,
-        occupancy: makeOccupancySeries(1), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+        occupancy: makeOccupancySeries(1),
+        capacity: 500, composition: makeCompositionSeries(1, 500),
+        dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
     }),
 });
 
@@ -190,7 +219,9 @@ for (const [rIdx, sibling] of [
             hasChildren: true, childCount: some(1n),
             root: sibling.id, group: none, set: none, resource: none,
             branches: allBranches, worktypes: allWorktypes,
-            occupancy: makeOccupancySeries(10 + rIdx), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+            occupancy: makeOccupancySeries(10 + rIdx),
+            capacity: 120 + rIdx * 40, composition: makeCompositionSeries(10 + rIdx, 120 + rIdx * 40),
+            dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
         }),
     });
     const gId = `${sibling.id}-g00`;
@@ -203,7 +234,9 @@ for (const [rIdx, sibling] of [
             hasChildren: true, childCount: some(BigInt(sibling.sets)),
             root: sibling.id, group: some(gId), set: none, resource: none,
             branches: allBranches, worktypes: allWorktypes,
-            occupancy: makeOccupancySeries(20 + rIdx), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+            occupancy: makeOccupancySeries(20 + rIdx),
+            capacity: 80 + rIdx * 20, composition: makeCompositionSeries(20 + rIdx, 80 + rIdx * 20),
+            dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
         }),
     });
     for (let s = 0; s < sibling.sets; s++) {
@@ -217,7 +250,9 @@ for (const [rIdx, sibling] of [
                 hasChildren: true, childCount: some(BigInt(sibling.resPerSet)),
                 root: sibling.id, group: some(gId), set: some(sId), resource: none,
                 branches: allBranches, worktypes: allWorktypes,
-                occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                occupancy: emptyDates(),
+                capacity: 40 + s * 10, composition: makeCompositionSeries(30 + rIdx * 10 + s, 40 + s * 10),
+                dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
             }),
         });
         for (let r = 0; r < sibling.resPerSet; r++) {
@@ -235,6 +270,7 @@ for (const [rIdx, sibling] of [
                     root: sibling.id, group: some(gId), set: some(sId), resource: some(rId),
                     branches: allBranches, worktypes: wtSet,
                     occupancy: makeOccupancySeries(100 + rIdx * 50 + s * 10 + r),
+                    capacity: 0, composition: emptyComposition(),
                     dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
@@ -248,7 +284,7 @@ for (const [rIdx, sibling] of [
                     hasChildren: true, childCount: none,
                     root: sibling.id, group: some(gId), set: some(sId), resource: some(rId),
                     branches: new Set(["telemetry"]), worktypes: new Set(),
-                    occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                    occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
             for (let c = 0; c < 3; c++) {
@@ -272,7 +308,7 @@ for (const [rIdx, sibling] of [
                     hasChildren: true, childCount: some(BigInt(resWts.length)),
                     root: sibling.id, group: some(gId), set: some(sId), resource: some(rId),
                     branches: new Set(["work"]), worktypes: wtSet,
-                    occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                    occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
             for (const wt of resWts) {
@@ -287,7 +323,7 @@ for (const [rIdx, sibling] of [
                         hasChildren: false, childCount: some(0n),
                         root: sibling.id, group: some(gId), set: some(sId), resource: some(rId),
                         branches: new Set(["work"]), worktypes: new Set([wt]),
-                        occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                        occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                     }),
                 });
             }
@@ -318,7 +354,10 @@ for (let g = 0; g < groupCount; g++) {
             hasChildren: true, childCount: some(BigInt(setsInGroup)),
             root: "assets", group: some(gId), set: none, resource: none,
             branches: allBranches, worktypes: allWorktypes,
-            occupancy: makeOccupancySeries(g + 50), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+            occupancy: makeOccupancySeries(g + 50),
+            capacity: Math.max(40, setsInGroup * resPerSet * 4),
+            composition: makeCompositionSeries(g + 50, Math.max(40, setsInGroup * resPerSet * 4)),
+            dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
         }),
     });
 
@@ -334,7 +373,10 @@ for (let g = 0; g < groupCount; g++) {
                 hasChildren: true, childCount: some(BigInt(resPerSet)),
                 root: "assets", group: some(gId), set: some(sId), resource: none,
                 branches: allBranches, worktypes: allWorktypes,
-                occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                occupancy: emptyDates(),
+                capacity: Math.max(20, resPerSet * 4),
+                composition: makeCompositionSeries(g * 17 + s + 200, Math.max(20, resPerSet * 4)),
+                dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
             }),
         });
 
@@ -354,6 +396,7 @@ for (let g = 0; g < groupCount; g++) {
                     root: "assets", group: some(gId), set: some(sId), resource: some(rId),
                     branches: allBranches, worktypes: allWorktypes,
                     occupancy: makeOccupancySeries(1000 + rSeed),
+                    capacity: 0, composition: emptyComposition(),
                     dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
@@ -369,7 +412,7 @@ for (let g = 0; g < groupCount; g++) {
                     hasChildren: true, childCount: none,
                     root: "assets", group: some(gId), set: some(sId), resource: some(rId),
                     branches: new Set(["telemetry"]), worktypes: new Set(),
-                    occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                    occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
 
@@ -396,7 +439,7 @@ for (let g = 0; g < groupCount; g++) {
                     hasChildren: true, childCount: some(BigInt(DEEP_WORK_TYPES.length)),
                     root: "assets", group: some(gId), set: some(sId), resource: some(rId),
                     branches: new Set(["work"]), worktypes: allWorktypes,
-                    occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                    occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                 }),
             });
 
@@ -412,7 +455,7 @@ for (let g = 0; g < groupCount; g++) {
                         hasChildren: false, childCount: some(0n),
                         root: "assets", group: some(gId), set: some(sId), resource: some(rId),
                         branches: new Set(["work"]), worktypes: new Set([wt]),
-                        occupancy: emptyDates(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
+                        occupancy: emptyDates(), capacity: 0, composition: emptyComposition(), dailyMin: emptyDates(), dailyMean: emptyDates(), dailyMax: emptyDates(),
                     }),
                 });
             }
@@ -439,6 +482,8 @@ for (const ch of telemetryJobs) {
         root: ch.root, group: some(ch.group), set: some(ch.set), resource: some(ch.resource),
         branches: new Set(["telemetry"]), worktypes: new Set(),
         occupancy: emptyDates(),
+        capacity: 0,
+        composition: emptyComposition(),
         dailyMin: series.dailyMin,
         dailyMean: series.dailyMean,
         dailyMax: series.dailyMax,

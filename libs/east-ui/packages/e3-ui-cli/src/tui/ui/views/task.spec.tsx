@@ -70,7 +70,7 @@ describe('the task view — Output', () => {
     test('a collection of wide rows starts collapsed: structs past twelve fields, and collections', async () => {
         const api = repo();
         const up = variant('up-to-date', { cached: true });
-        const WideType = StructType(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, IntegerType])));
+        const WideType = StructType(Array.from({ length: 20 }, (_, i) => [`f${i}`, IntegerType] as const));
         api.task('main', { name: 'wide', status: up, inputs: [], dependsOn: [], output: {
             type: DictType(StringType, WideType),
             value: new Map(Array.from({ length: 40 }, (_, r) => [`k${String(r).padStart(4, '0')}`, Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, BigInt(r * i)]))])),

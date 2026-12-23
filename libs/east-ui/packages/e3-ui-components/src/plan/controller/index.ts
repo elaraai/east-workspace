@@ -192,8 +192,9 @@ import {
 import {
     createPagingDriver, pagedSourceEquivalent, type PlanPagedBlock, type PlanPagingSnapshot, type PlanRowOrigin, type PlanRowPlace,
 } from "./paging.js";
-import { createSeekDriver, firstAtOrAfter, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
+import { createSeekDriver, firstAtOrAfter, planRowKeyText, planRowKeys, type PlanSeekSnapshot } from "./seek.js";
 import { STRING_KEYS, type KindKeys } from "../../shared/schedule/kind-keys.js";
+import { axisTimePeriodMode } from "../axis.js";
 import { currentScale, runPlanEffects } from "./effects.js";
 import { planPart, planSlices, planWindowParts, ROWS_SOURCE } from "../root/sources.js";
 import type { PlanWindowHold } from "../root/window.js";
@@ -1537,7 +1538,8 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
     /** A row's name as the live region says it — its gutter label, or its
      *  key's words when the row is not at hand (#822). */
     function labelOf(key: RowKey): string {
-        return rows().find((r) => r.key === key)?.gutter.label ?? rowKeyWords(key);
+        return rows().find((r) => r.key === key)?.gutter.label
+            ?? rowKeyWords(key, (entry) => (data === undefined ? STRING_KEYS.drawnOfText : planRowKeyText(data))(entry));
     }
 
     /** Put words in the live region (#819) — nothing when there are none. */
@@ -2915,12 +2917,13 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         }
     }
 
-    /** Ask for the row of the element `row` under the standing search. */
+    /** Ask for the row of the standing search's match the box names by `row`: one past its last asks for none. */
     function requestSearch(row: number): void {
         const sought = seek.getSnapshot().sought;
-        if (sought !== null) {
+        const element = seek.elementAt(row);
+        if (sought !== null && element !== undefined) {
             clearSearchThrough();
-            searchRequest = { key: seek.keyAt(row) ?? sought.key, row };
+            searchRequest = { key: seek.keyAt(row) ?? sought.key, row: element };
         }
     }
 
@@ -2951,8 +2954,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
         // the search's row once that window lands.
         jump: (row) => batch(() => {
             const seq = ++searchJump;
-            openAtElement(row);
-            paging.jumpToElement(row);
+            const element = seek.elementAt(row);
+            if (element === undefined) return;
+            openAtElement(element);
+            paging.jumpToElement(element);
             if (seek.keyAt(row) !== undefined) requestSearch(row);
             else void seek.listRange(row, 1).then(() => batch(() => {
                 if (seq === searchJump) requestSearch(row);
@@ -3076,8 +3081,12 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
             batch(() => {
                 const before = store.ui;
                 // The period the columns take follows the range a preset sets: what it was, to say what it became.
+                const periodModeBefore = e.t === "resolution.set" && value !== undefined ? axisTimePeriodMode(value.axis) : undefined;
                 const resolutionBefore = e.t === "resolution.set" && value !== undefined
-                    ? currentScale(value, options.windowHold)?.resolution : undefined;
+                    ? (periodModeBefore !== undefined
+                        ? (options.windowHold?.activePeriod ?? periodModeBefore.period)
+                        : currentScale(value, options.windowHold)?.resolution)
+                    : undefined;
                 // Bound, what the user did is the host's to hold (#824) —
                 // written back by the step, ahead of the callbacks it fires.
                 step(e);
@@ -3094,7 +3103,10 @@ export function createPlanController(options: PlanControllerOptions): PlanContro
                 // that moves the same state says nothing.
                 say(announcementOf(e, before, store.ui, labelOf, words));
                 if (e.t === "resolution.set" && value !== undefined) {
-                    const after = currentScale(value, options.windowHold)?.resolution;
+                    const periodModeAfter = axisTimePeriodMode(value.axis);
+                    const after = periodModeAfter !== undefined
+                        ? (options.windowHold?.activePeriod ?? periodModeAfter.period)
+                        : currentScale(value, options.windowHold)?.resolution;
                     if (after !== undefined && after !== resolutionBefore) say(words.m.announceResolution({ resolution: after }));
                 }
             });

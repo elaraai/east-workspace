@@ -13,6 +13,7 @@
 
 import type { EastTypeValue } from '@elaraai/east';
 import type { ExecutionStatus, PartitionProgress, RunnerValue, StopReason } from '@elaraai/e3-types';
+import type { CompositeDeltaResult, CompositeDeltaState } from '../record-apply.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 
 // =============================================================================
@@ -56,6 +57,11 @@ export interface TaskExecuteOptions {
    *  of its rows decoded, which no run of its program measured: a local
    *  runner reserves it, and does not cap the unit by it. Runtime-only. */
   expectedPeakGuessed?: boolean;
+  /** Live view of the split stage's expected peak memory for units queued or
+   *  waiting to be claimed ({@link ExpectedPeakWatch}): lets a runner tighten
+   *  a waiting unit's reservation as soon as an earlier unit of the stage
+   *  settles and establishes a measured peak. Runtime-only. */
+  expectedPeakWatch?: ExpectedPeakWatch;
   /** Called as each unit of a split task (a piece, or a merge of their
    *  outputs) starts, and as it succeeds. Runtime-only progress reporting. */
   onPartitionProgress?: (progress: PartitionProgress) => void;
@@ -130,6 +136,32 @@ export interface SplitScope {
    *  left mid-stage, or dropped by its driver — after which none of its units
    *  runs. */
   readonly ended: AbortSignal;
+}
+
+/**
+ * Live view of a split stage's expected peak memory for units already queued
+ * or waiting to be claimed.
+ *
+ * @remarks
+ * A stage that starts with an estimate launches its first wave together, each
+ * unit initially expecting the stage's estimate. Once any unit settles and
+ * establishes a measured peak, the stage's expected peak updates (for example,
+ * replacing an unmeasured `from=rows` guess with the measured peak). Runners
+ * observe this watch so waiting units immediately tighten their reservation
+ * instead of blocking on the stale initial guess.
+ */
+export interface ExpectedPeakWatch {
+  /** The stage's current expected peak memory in bytes, or `undefined` while none is known. */
+  current(): number | undefined;
+  /** Whether {@link current} is still an unmeasured `from=rows` guess. */
+  guessed(): boolean;
+  /**
+   * Registers a listener called whenever {@link current} or {@link guessed} changes.
+   *
+   * @param listener - Called synchronously when the stage's expected peak updates
+   * @returns Unsubscribes the listener
+   */
+  subscribe(listener: () => void): () => void;
 }
 
 /** A unit stopped and run again (see {@link TaskExecuteOptions.onRequeued}). */
@@ -290,6 +322,96 @@ export interface IntakeResult {
   readonly fallback?: string;
   /** The runner's peak resident memory, in bytes, when it reported one. */
   readonly peakBytes?: number;
+}
+
+// =============================================================================
+// Mutations
+// =============================================================================
+
+/**
+ * The collections of a record a mutation's delta may change, each by the
+ * manifest it holds: what the delta is applied to, as data, so a launch on
+ * another machine is given it as it stands.
+ */
+export type MutationTargets =
+  /** A plain record's: `primary`, and each index by its name. */
+  | { readonly kind: 'plain'; readonly targets: ReadonlyMap<string, string> }
+  /** A composite record's: its state, and the sources the write may change. */
+  | { readonly kind: 'composite'; readonly state: CompositeDeltaState; readonly allowed: ReadonlySet<string> };
+
+/**
+ * One collection of a record alone, whose program emits its operations rather
+ * than a delta of the record's: the Dict a `patch` job takes, so nothing is
+ * routed between the launch's two units, and nothing outside its runner reads
+ * a change.
+ */
+export interface CollectionTarget {
+  readonly kind: 'collection';
+  /** The collection, as a refusal names it. */
+  readonly target: string;
+  /** The manifest it holds. */
+  readonly base: string;
+  /** Whether it is a summary's, whose operations are what each adds to a
+   *  total. */
+  readonly summary: boolean;
+}
+
+/** What a launch applies its program's output to ({@link MutationSpec}). */
+export type LaunchTargets = MutationTargets | CollectionTarget;
+
+/** The manifests a mutation's delta left, for the collections it changed. */
+export type MutationWritten =
+  | { readonly kind: 'plain'; readonly targets: Map<string, string> }
+  | { readonly kind: 'composite'; readonly result: CompositeDeltaResult };
+
+/** The manifest a {@link CollectionTarget}'s operations left: the one it held,
+ *  where its program emitted none. */
+export interface CollectionWritten {
+  readonly kind: 'collection';
+  readonly manifest: string;
+}
+
+/** What a launch left of what it was given ({@link LaunchTargets}). */
+export type LaunchWritten = MutationWritten | CollectionWritten;
+
+/**
+ * How a launch applied the delta its program emitted.
+ */
+export type MutationApply =
+  /** Every collection the delta names is stored as it leaves it. */
+  | { readonly kind: 'applied'; readonly written: LaunchWritten }
+  /** The delta is refused, and nothing of it is applied. `external`: it writes
+   *  a source no mutation may, and is never retried. `conflict`: the write is
+   *  stale, and may be made again over the record as it now stands.
+   *  `integrity`: a summary cannot hold a total it comes to. `message` is what
+   *  the same refusal says in the process. */
+  | { readonly kind: 'refused'; readonly refusal: 'external' | 'conflict' | 'integrity'; readonly message: string }
+  /** The launch did not apply it, and `why`: the execution was served from the
+   *  cache, say, or no runner there patches. Whoever asked applies the delta,
+   *  which is the execution's output, in its own process. */
+  | { readonly kind: 'left'; readonly why: string };
+
+/**
+ * One mutation: a record's program, and what the delta it emits is applied to
+ * (see {@link TaskRunner.executeMutation}).
+ */
+export interface MutationSpec {
+  /** Hash of the program's TaskObject, whose output is the delta, or one
+   *  collection's operations. */
+  readonly taskHash: string;
+  /** Hashes of the program's inputs. */
+  readonly inputHashes: string[];
+  /** What the delta is applied to. */
+  readonly targets: LaunchTargets;
+}
+
+/** What {@link TaskRunner.executeMutation} answers. */
+export interface MutationResult {
+  /** The program's execution, as {@link TaskRunner.execute} answers it: its
+   *  output is the delta, whether the delta was applied or refused. */
+  readonly execution: TaskResult;
+  /** How its delta was applied; `left` when the execution did not succeed. */
+  readonly apply: MutationApply;
 }
 
 // =============================================================================
@@ -537,4 +659,29 @@ export interface TaskRunner {
    *   without saying why the delivery is refused.
    */
   intake(storage: StorageBackend, spec: IntakeSpec, options?: IntakeOptions): Promise<IntakeResult>;
+
+  /**
+   * Run a record's program and apply the delta it emits to the record's
+   * collections, in one launch.
+   *
+   * @remarks
+   * The program is run as {@link execute} runs it, the same execution recorded,
+   * logged, and served from the cache. Its delta is then applied where it
+   * lies, by a `patch` unit beside it, and stored with the manifests it leaves.
+   * The execution is recorded a success once there is an answer, applied or
+   * refused, since the delta is the program's output either way. A time limit
+   * the caller keeps with `signal` covers the launch, its apply with it.
+   *
+   * A launch that cannot apply leaves the delta (`left`), and the caller
+   * applies it in its own process, to the same bytes: an execution the cache
+   * served starts no launch, and a runner of another release may not patch. So
+   * a runner may go without this member too, and its caller then calls
+   * `execute`, and applies the delta itself.
+   *
+   * @param storage - Storage backend
+   * @param spec - The program, its inputs, and what its delta is applied to
+   * @param options - Execution options, as `execute` takes them
+   * @returns The program's execution, and how its delta was applied
+   */
+  executeMutation?(storage: StorageBackend, spec: MutationSpec, options?: TaskExecuteOptions): Promise<MutationResult>;
 }

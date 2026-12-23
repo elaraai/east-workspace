@@ -10,7 +10,7 @@ import {
     readBeast2Type, readBeast2Extents, isBeast2LazySafe, openBeast2LazyFor, decodeBeast2For,
 } from "@elaraai/east";
 import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import {
     readFileSync,
     writeFileSync,
@@ -372,8 +372,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_read_file.implement((path: string) => {
         try {
             return readFileSync(path, 'utf-8');
-        } catch (err: any) {
-            throw new EastError(`Failed to read file ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to read file ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_read_file", line: 0n, column: 0n }],
                 cause: err
             });
@@ -382,8 +382,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_write_file.implement((path: string, content: string) => {
         try {
             writeFileSync(path, content, 'utf-8');
-        } catch (err: any) {
-            throw new EastError(`Failed to write file ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to write file ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_write_file", line: 0n, column: 0n }],
                 cause: err
             });
@@ -392,8 +392,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_append_file.implement((path: string, content: string) => {
         try {
             appendFileSync(path, content, 'utf-8');
-        } catch (err: any) {
-            throw new EastError(`Failed to append to file ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to append to file ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_append_file", line: 0n, column: 0n }],
                 cause: err
             });
@@ -402,8 +402,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_delete_file.implement((path: string) => {
         try {
             unlinkSync(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to delete file ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to delete file ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_delete_file", line: 0n, column: 0n }],
                 cause: err
             });
@@ -429,8 +429,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_create_directory.implement((path: string) => {
         try {
             mkdirSync(path, { recursive: true });
-        } catch (err: any) {
-            throw new EastError(`Failed to create directory ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to create directory ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_create_directory", line: 0n, column: 0n }],
                 cause: err
             });
@@ -439,8 +439,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_read_directory.implement((path: string) => {
         try {
             return readdirSync(path);
-        } catch (err: any) {
-            throw new EastError(`Failed to read directory ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to read directory ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_read_directory", line: 0n, column: 0n }],
                 cause: err
             });
@@ -450,8 +450,8 @@ const FileSystemImpl: PlatformFunction[] = [
         try {
             const buffer = readFileSync(path);
             return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-        } catch (err: any) {
-            throw new EastError(`Failed to read file bytes ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to read file bytes ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_read_file_bytes", line: 0n, column: 0n }],
                 cause: err
             });
@@ -460,8 +460,8 @@ const FileSystemImpl: PlatformFunction[] = [
     fs_write_file_bytes.implement((path: string, content: Uint8Array) => {
         try {
             writeFileSync(path, content);
-        } catch (err: any) {
-            throw new EastError(`Failed to write file bytes ${path}: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Failed to write file bytes ${path}: ${thrownMessage(err)}`, {
                 location: [{ filename: "fs_write_file_bytes", line: 0n, column: 0n }],
                 cause: err
             });
@@ -523,8 +523,8 @@ const FileSystemImpl: PlatformFunction[] = [
                 }
                 whole ??= decodeBeast2For(T, { frozen: true });
                 return whole(data);
-            } catch (err: any) {
-                throw new EastError(`Failed to open beast file ${file}: ${err.message}`, {
+            } catch (err) {
+                throw new EastError(`Failed to open beast file ${file}: ${thrownMessage(err)}`, {
                     location: [{ filename: "fs_open_beast", line: 0n, column: 0n }],
                     cause: err
                 });

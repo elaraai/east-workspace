@@ -224,7 +224,9 @@ describe("FileSystem.openBeast laziness and build-time checks", () => {
     });
 
     unitTest("the opened value is frozen and stays un-hydrated after served reads", () => {
-        const table = open(path) as SortedMap<bigint, { id: bigint; name: string }>;
+        // What the platform function hands back is not yet known to be anything: asked
+        // here, of the value itself, before it is read as East's sorted collection.
+        const table = open(path);
         assert.ok(table instanceof SortedMap);
         assert.equal(table.size, 30);
         assert.equal(table.get(7n)?.name, "row-7");

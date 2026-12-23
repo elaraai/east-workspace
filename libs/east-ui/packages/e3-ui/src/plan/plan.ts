@@ -106,7 +106,7 @@ import { PlanRootType } from "./ir.js";
 import {
     PlanAxisType, PlanBlockType, PlanBlocksType, PlanLinkType, PlanRowsCollectionType, PlanRunRefType, type PlanAxisKindLiteral, type PlanRowsValue,
 } from "./types.js";
-import { WINDOWLESS_AXES, axisKindOf, linkEventKinds } from "./builders.js";
+import { PERIOD_AXES, WINDOWLESS_AXES, axisKindOf, linkEventKinds } from "./builders.js";
 import { buildPlanRoot, type PlanConfig, type PlanRecordHandle } from "./root.js";
 import { pickRefusal, planShown } from "./pick.js";
 import { nestedPartOf } from "./nested-checks.js";
@@ -746,7 +746,7 @@ function checkedRowsRange(config: ExprType<RecordSliceConfigType>): ExprType<Nul
  * @returns An East expression of {@link PlanPayloadType}
  * @throws {Error} Naming the prop and the remedy: no rows from any source; `resources`, which is gone (#1541); event kinds
  *   over no rows, or over a `series` known only as it runs; an event kind's `resource.of` naming no resources series or
- *   kinds case, or one whose rows are not keyed by String; an event kind landing on a row that draws a summary (#1827),
+ *   kinds case, or one whose rows are keyed by another type than the event's resource field or case holds; an event kind landing on a row that draws a summary (#1827),
  *   naming #1789; an event kind with no `title` (#1367); event kinds on a number
  *   or ordinal axis; a link naming an event kind `events` has not; a `links` that is neither a list of links nor link
  *   kinds by slot, or a slot holding neither; a link kind under an event kind's slot; a link kind's end naming no
@@ -843,7 +843,14 @@ export function createPlanPayload(props: PlanProps): ExprType<PlanPayloadType> {
     const named = new Set<string>([ROWS, ...eventKinds.map(([slot, kind]) => kind.source ?? slot),
         ...eventKinds.flatMap(([, kind]) => (kind.templatesSource === undefined ? [] : [kind.templatesSource])),
         ...(library ?? []).flatMap((tab) => (tab.kind === "tab" && tab.config.source !== undefined ? [tab.config.source] : []))]);
-    const sources = recordSources(narrowing === undefined ? undefined : { ...narrowing, affordances: narrowing.affordances ?? PLAN_AFFORDANCES },
+    const isPeriodAxis = PERIOD_AXES.has(canvas.axis as object);
+    if (isPeriodAxis && narrowing?.affordances !== undefined && narrowing.affordances.some((a) => a === "brush")) {
+        throw new Error(
+            "Plan: HorizonBrush is not used with Plan.axis.period — remove \"brush\" from slice.affordances, or use Plan.axis.time for free-range brushing",
+        );
+    }
+    const defaultAffordances = isPeriodAxis ? PLAN_AFFORDANCES.filter((a) => a !== "brush") : PLAN_AFFORDANCES;
+    const sources = recordSources(narrowing === undefined ? undefined : { ...narrowing, affordances: narrowing.affordances ?? defaultAffordances },
         { builder: "Plan", names: [...named], what: NARROWS, takes: (name) => named.has(name) });
     // The `rows` source gives the canvas its rows, paged from it in its index's order (#1344), held to its record's
     // nested series index, its type's (#1435).
@@ -1079,18 +1086,18 @@ function resourcesRefusal(): string {
 
 /**
  * The series a Plan's event kinds land on (#1541, U1), each kind's `resource.of` checked against them: every name it
- * gives is a resources series' or a kinds case's key, whose rows are keyed by String — what an event's resource field
- * holds.
+ * gives is a resources series' or a kinds case's key, whose rows are keyed by the type the event's resource field (or
+ * case) holds.
  *
  * @param series - The `series` prop
  * @param events - The event kinds, by slot, each checked a kind ({@link scheduleEventKindsCheck})
  * @returns The landings, in the series tree's order, a kinds block's cases in its variant's, each with the series it is
  *   nested in
  * @throws {Error} Naming the slot and the remedy: a `series` known only as it runs, an `of` naming no landing series,
- *   a landing series keyed by another type, a kind landing on a series that draws no row of its own, or whose own row
- *   draws a summary (#1827), with no `child`, and a `child` naming no landing series, one not among its resource's
- *   children, one keyed by another type than its field holds, one another kind's resource names, or one whose rows draw
- *   a summary
+ *   a landing series keyed by another type than the event's resource field or case holds, a kind landing on a series
+ *   that draws no row of its own, or whose own row draws a summary (#1827), with no `child`, and a `child` naming no
+ *   landing series, one not among its resource's children, one keyed by another type than its field holds, one another
+ *   kind's resource names, or one whose rows draw a summary
  */
 function eventLandings(series: unknown, events: readonly (readonly [string, ScheduleEventKind<EastType, EastType>])[]): readonly PlanTreeLanding[] {
     const landings = planLandings(series);
@@ -1100,15 +1107,24 @@ function eventLandings(series: unknown, events: readonly (readonly [string, Sche
     }
     const keys = landings.map((landing) => landing.key);
     for (const [slot, kind] of events) {
-        for (const taken of kind.takes) {
+        const resourceRole = kind.resource;
+        for (const s of resourceRole?.slots ?? []) {
+            const taken = s.slot;
             const landing = landings.find((l) => l.key === taken);
             if (landing === undefined) {
                 throw new Error(`Plan: events.${slot}'s resource names "${taken}", and no resources series or kinds case has that key ` +
                     `(${keys.join(", ") || "none"}) — the event kinds land on the rows of a Plan.series.resources series, or of a Plan.series.kinds case, by its key`);
             }
-            if (!isTypeEqual(landing.keyType, StringType)) {
-                throw new Error(`Plan: events.${slot}'s resource field "${kind.resourceField ?? ""}" holds .String, the key of a row of "${taken}" — ` +
-                    `and those rows are keyed by ${printType(landing.keyType)}: key them by String`);
+            if (!isTypeEqual(landing.keyType, s.key)) {
+                const of = s.case === undefined
+                    ? `resource field "${resourceRole!.field}"`
+                    : `resource field "${resourceRole!.field}" case "${s.case}"`;
+                const perCaseHint = s.case === undefined && s.key.type === "Variant"
+                    && !(Object.keys(s.key.cases).length === 2 && s.key.cases.none?.type === "Null" && s.key.cases.some !== undefined)
+                    ? ` — if "${resourceRole!.field}" routes to different series by case, pass a slot per case: of: { ${Object.keys(s.key.cases).map((c) => `${c}: "…"`).join(", ")} }`
+                    : "";
+                throw new Error(`Plan: events.${slot}'s ${of} holds ${printType(s.key)}, the key of a row of "${taken}" — ` +
+                    `and those rows are keyed by ${printType(landing.keyType)}${perCaseHint}`);
             }
             // A series that draws no row of its own takes no event on it (#1541, U2).
             if (!landing.row && kind.child === undefined) {

@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["bad.ts", "good.ts"]
+  "include": ["bad.ts", "good.ts", "fixable.ts"]
 }

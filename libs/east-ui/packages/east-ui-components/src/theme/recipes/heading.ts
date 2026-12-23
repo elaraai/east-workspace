@@ -8,7 +8,7 @@
  *
  * Sets DM Sans (`heading` font token) + tight tracking as the default for
  * every `<Heading>`. Sizes (`size="xl|lg|md|sm|xs"`) are the design system's
- * `h1` … `h5` (`_ds_bundle.css`): 24 / 20 / 18 / 16 / 15, the
+ * `h1` … `h5` (`components/bundle.css`): 24 / 20 / 18 / 16 / 15, the
  * `display.{xl..xs}` text styles.
  *
  * @packageDocumentation

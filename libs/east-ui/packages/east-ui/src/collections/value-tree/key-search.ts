@@ -18,17 +18,26 @@
  * as the East value a keyed paged source's `seek` is asked, and
  * {@link keyQueryRange} restates one as a single range of the key's flattened
  * leaves, so a search can be asked inside a longer key that the key ends: an
- * index's `{ik, k}`, under one `ik` (#1621). No DOM, no React: the browser's
- * search box, the builders' Search Records and the terminal's `/find` share it.
+ * index's `{ik, k}`, under one `ik` (#1621).
+ *
+ * A source's `seek` answers one run, and text typed over a composite record's
+ * keys may match several: the keys of each source whose keys are Strings. So a
+ * paged source is searched through {@link seekKeyRuns}, or — for a host that
+ * asks by request — {@link findKeyRuns}, which ask it once for each run and
+ * hand back every one that holds a match, in the keys' order (#2063). Asked of
+ * its `seek` as typed, such a query is refused by the server.
+ *
+ * No DOM, no React: the browser's search box, the builders' Search Records and
+ * the terminal's `/find` share it.
  *
  * @packageDocumentation
  */
 
 import {
     compareFor, equalFor, isVariant, keyAtOrPast, keyLeafAt, keyLeaves, none, parseFor, printFor, some, StringType, variant,
-    type EastTypeValue, type KeyLeaf, type ValueTypeOf,
+    type EastTypeValue, type KeyLeaf, type ValueTypeOf, type option,
 } from "@elaraai/east";
-import type { SeekQueryType } from "../../contracts/source.js";
+import type { SeekQueryType, SeekRangeType } from "../../contracts/source.js";
 
 /**
  * Where a query landed in the collection's canonical key order.
@@ -834,6 +843,100 @@ export function toSeekQuery(query: DatasetKeyQuery): SeekQueryValue {
     }
     if ("prefix" in query) return variant("prefix", query.prefix);
     return variant("range", { from: [...(query.from ?? [])], to: [...(query.to ?? [])] });
+}
+
+/**
+ * One run of a search's matches: where it starts in the collection's key order,
+ * and how many rows it holds, never none.
+ *
+ * @typeParam N - How the source counts its rows: `bigint` through a `seek`, `number` by request
+ */
+export interface KeyRun<N extends number | bigint = bigint> {
+    readonly row: N;
+    readonly count: N;
+}
+
+/**
+ * What a search of a keyed source finds: every run of matches, in key order.
+ *
+ * @typeParam N - How the source counts its rows: `bigint` through a `seek`, `number` by request
+ */
+export interface KeyRuns<N extends number | bigint = bigint> {
+    /** The runs, in key order, none of them empty; none where nothing matches. */
+    readonly runs: readonly KeyRun<N>[];
+    /** Where the first run starts; where nothing matches, where the first key sought would stand. */
+    readonly row: N;
+}
+
+/** A keyed paged source, as {@link seekKeyRuns} asks it: its `seek`, and the snapshot it serves where it names one. */
+export interface KeySeekSource {
+    /** Its key search: a tracked read, `none` while it is pending. */
+    readonly seek: (query: SeekQueryValue) => option<ValueTypeOf<SeekRangeType>>;
+    /** The snapshot it serves — a pinned or live source's: a tracked read, `none` while it is pending. */
+    readonly revision?: (() => option<string>) | undefined;
+}
+
+/** The runs of the parts of one search, joined: in key order, the empty ones left out ({@link KeyRuns}). */
+function joinRuns<N extends number | bigint>(answers: readonly { readonly found: boolean; readonly row: N; readonly count: N }[]): KeyRuns<N> {
+    const runs = answers.filter((at) => at.found && at.count > 0).map(({ row, count }): KeyRun<N> => ({ row, count }))
+        .sort((a, b) => (a.row < b.row ? -1 : a.row > b.row ? 1 : 0));
+    return { runs, row: (runs[0] ?? answers[0]!).row };
+}
+
+/**
+ * Searches a keyed paged source: the query asked of its `seek` once for each
+ * run it names ({@link expandKeyQueries}), and every run that holds a match
+ * handed back in key order. The one way a paged source is searched — text typed
+ * over a composite record's keys starts the keys of each of its sources whose
+ * keys are Strings, which no one `seek` can be asked (#2063).
+ *
+ * @remarks
+ * A tracked read, to be called inside a tracked evaluation: every part is asked
+ * in one turn, and none is answered until all are, at one snapshot — a source
+ * that names its revision and moved between two parts is asked again as it
+ * settles.
+ *
+ * @param keyType - The source's key type
+ * @param query - The query, as {@link parseKeyInput} makes it
+ * @param source - The source
+ * @returns What it found; `none` while any part is pending. A key type with no
+ *   key the query can start finds nothing, at row 0
+ */
+export function seekKeyRuns(keyType: EastTypeValue, query: DatasetKeyQuery, source: KeySeekSource): option<KeyRuns> {
+    const parts = expandKeyQueries(keyType, query);
+    if (parts.length === 0) return some({ runs: [], row: 0n });
+    // One part is one read, of one snapshot by itself.
+    const revision = parts.length > 1 ? source.revision : undefined;
+    const before = revision?.();
+    if (before?.type === "none") return none;
+    const answers: ValueTypeOf<SeekRangeType>[] = [];
+    for (const part of parts) {
+        const at = source.seek(toSeekQuery(part));
+        if (at.type === "some") answers.push(at.value);
+    }
+    if (answers.length < parts.length) return none;
+    const after = revision?.();
+    if (before !== undefined && (after?.type !== "some" || !equalString(before.value, after.value))) return none;
+    return some(joinRuns(answers));
+}
+
+/**
+ * {@link seekKeyRuns} for a host that searches by request: each part a request
+ * of its own, all sent at once. What holds them to one snapshot is the host's —
+ * the content hash its requests name.
+ *
+ * @param keyType - The source's key type
+ * @param query - The query, as {@link parseKeyInput} makes it
+ * @param find - Finds one part, which names one run
+ * @returns What it found
+ */
+export async function findKeyRuns(
+    keyType: EastTypeValue,
+    query: DatasetKeyQuery,
+    find: (part: DatasetKeyQuery) => Promise<DatasetKeyMatchRange>,
+): Promise<KeyRuns<number>> {
+    const parts = expandKeyQueries(keyType, query);
+    return parts.length === 0 ? { runs: [], row: 0 } : joinRuns(await Promise.all(parts.map(find)));
 }
 
 /**

@@ -16,9 +16,9 @@ import { decodeTaskObject, type PartitionProgress, type TaskObject } from '@elar
 import { DatasetSegments } from '../dataset-open.js';
 import { storeCollection, type CollectionSource } from '../store-collection.js';
 import type { StorageBackend } from '../storage/interfaces.js';
-import { piecesWeight, previousPeak } from './engine.js';
-import type { SplitUnit, TaskResult, TaskRunner } from './interfaces.js';
-import { pieceSizes, planPieces, type PiecePlan } from './pieces.js';
+import { piecesWeight, planTaskPieces, previousPeak } from './engine.js';
+import type { ExpectedPeakWatch, SplitUnit, TaskResult, TaskRunner } from './interfaces.js';
+import type { PiecePlan } from './pieces.js';
 
 /** How many units a `first` call keeps running at once when its host names
  *  no width. */
@@ -69,7 +69,7 @@ export interface FirstPiecesOptions {
  * elements.
  *
  * @remarks
- * The pieces are the ones the engine plans ({@link planPieces}), each run
+ * The pieces are the ones the engine plans ({@link planTaskPieces}), each run
  * through `runner.executeUnit` as the engine runs it, so a piece is served
  * from the execution cache when it ran before, and an `array` call of the same
  * program is served the pieces this one ran. Once a piece finishes, its
@@ -128,7 +128,7 @@ export async function runFirstPieces(
   const task = decodeTaskObject(await storage.objects.read(repo, taskHash));
   let planned: PiecePlan;
   try {
-    planned = await planPieces(storage, repo, task.inputs, inputs, pieceSizes, { signal });
+    planned = await planTaskPieces(storage, repo, task, inputs, { signal });
   } catch (err) {
     if (signal.aborted) return ended('cancelled: the run was stopped', true);
     return ended(`Failed to plan the task's pieces: ${err instanceof Error ? err.message : String(err)}`);
@@ -157,6 +157,15 @@ export async function runFirstPieces(
     : estimate.from === 'previous' ? Math.max(estimate.bytes, peakBytes ?? 0)
       : peakBytes ?? estimate.bytes);
   const guessed = (): boolean => estimate?.from === 'rows' && peakBytes === undefined;
+  const peakListeners = new Set<() => void>();
+  const expectedPeakWatch: ExpectedPeakWatch = {
+    current: expected,
+    guessed,
+    subscribe: (listener) => {
+      peakListeners.add(listener);
+      return () => { peakListeners.delete(listener); };
+    },
+  };
 
   /** Finds the end: the pieces finished from the first holding `limit`
    *  elements, every piece finished, or the failed piece the answer needs. */
@@ -191,10 +200,18 @@ export async function runFirstPieces(
         ...(options.verbose !== undefined && { verbose: options.verbose }),
         ...(expectedPeakBytes !== undefined && { expectedPeakBytes }),
         ...(guessed() && { expectedPeakGuessed: true }),
+        expectedPeakWatch,
       }).finally(() => {
         settled++;
       });
-      if (result.peakBytes !== undefined) peakBytes = Math.max(peakBytes ?? 0, result.peakBytes);
+      if (result.peakBytes !== undefined) {
+        const beforePeak = expected();
+        const beforeGuessed = guessed();
+        peakBytes = Math.max(peakBytes ?? 0, result.peakBytes);
+        if (expected() !== beforePeak || guessed() !== beforeGuessed) {
+          for (const listener of [...peakListeners]) listener();
+        }
+      }
       // Stopped past the end, or with the run: no failure of the call's.
       if (stops[i]!.signal.aborted || signal.aborted) return;
       if (result.state === 'success' && result.outputHash !== undefined) {

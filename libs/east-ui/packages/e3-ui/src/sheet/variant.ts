@@ -88,6 +88,7 @@ import {
 } from "./columns.js";
 import { RECORD_COLUMN_KINDS } from "./record-columns.js";
 import { buildComplete } from "./actions.js";
+import { describeCalculated, type SheetCalculatedMeta } from "./calculated.js";
 import { parseLink, printLink, printLinkWith, SheetRegisterMembersType } from "./link.js";
 import type { SheetBridge } from "./bridge.js";
 import type { SheetDriverValue, SheetRegisterValue } from "./registers.js";
@@ -246,7 +247,7 @@ export function variantColumn<R extends StructType, V extends VariantType>(
 /** The allowed subcell kinds inside a variant column case. @internal */
 export type SheetVariantSubcellKind =
     | "empty" | "text" | "integer" | "quantity" | "date"
-    | "reference" | "enum" | "set" | "link" | "custom"
+    | "reference" | "enum" | "set" | "link" | "custom" | "calculated"
     | "boolean" | "toggle" | "cycle" | "person" | "form";
 
 /** Value arms of {@link SheetVariantValueType} used for valid payloads. @internal */
@@ -280,6 +281,8 @@ export interface SheetVariantCaseMeta {
     formSpecs?: FieldSpecValue[];
     /** Nested variant metadata when inner `cell` is itself a `variant` column. */
     nested?: SheetVariantMeta;
+    /** Calculated metadata when inner `cell` is a `calculated` column. */
+    calculated?: SheetCalculatedMeta;
     /** Static default expression (of `valueType`) when `default` was given as a value. */
     defaultStatic?: ExprType<EastType>;
     /** Dynamic default function `(row) => valueType` when `default` was given as a function. */
@@ -326,7 +329,7 @@ export interface SheetVariantMeta {
 
 /** Subcell kinds permitted inside a variant case's `cell`. */
 const ALLOWED_SUBCELL_KINDS: ReadonlySet<SheetColumnKindLiteral> = new Set<SheetColumnKindLiteral>([
-    "text", "integer", "quantity", "date", "reference", "enum", "set", "link", "custom",
+    "text", "integer", "quantity", "date", "reference", "enum", "set", "link", "custom", "calculated",
     "boolean", "toggle", "cycle", "person", "variant",
 ]);
 
@@ -606,7 +609,7 @@ export function describeVariant(
         // Check allowed subcell kind.
         const innerKind = innerCol.kind;
         if (!ALLOWED_SUBCELL_KINDS.has(innerKind)) {
-            throw new Error(`${caseWhere}'s \`cell\` uses \`${innerKind}\`, which cannot be a variant subcell — use a value column such as text, integer, quantity, date, reference, enum, set, link, custom, boolean, toggle, cycle, person or variant`);
+            throw new Error(`${caseWhere}'s \`cell\` uses \`${innerKind}\`, which cannot be a variant subcell — use a value column such as text, integer, quantity, date, reference, enum, set, link, custom, calculated, boolean, toggle, cycle, person or variant`);
         }
 
         // Track Record-only subcell kinds so `root.ts` refuses them on `<Sheet>`.
@@ -694,6 +697,31 @@ export function describeVariant(
                 ...(defaultStatic !== undefined ? { defaultStatic } : {}),
                 ...(defaultFn !== undefined ? { defaultFn } : {}),
                 ...(summaryFn !== undefined ? { summaryFn, summaryOptional } : {}),
+                ...(detailFn !== undefined ? { detailFn, detailOptional } : {}),
+            });
+            continue;
+        }
+
+        // Inner `calculated`.
+        if (innerKind === "calculated") {
+            const calcMeta = describeCalculated(key, innerCol, rowType, `${caseWhere} calculated cell`);
+            if (!isTypeEqual(calcMeta.outputType, payloadType)) {
+                throw new Error(`${caseWhere} calculated cell outputs ${describeType(calcMeta.outputType)} — it must match the case's type ${describeType(payloadType)}`);
+            }
+            for (const rr of calcMeta.referencedRegisters) {
+                referencedRegisters.push({ caseName: `${caseName}.${rr.field}`, register: rr.register });
+            }
+            describedCases.push({
+                name: caseName,
+                valueType,
+                ...(caseOptional !== undefined ? { caseOptional } : {}),
+                config: caseCfg,
+                subcellKind: "calculated",
+                valueTag: calcMeta.cellTag,
+                innerCol,
+                calculated: calcMeta,
+                ...(defaultStatic !== undefined ? { defaultStatic } : {}),
+                ...(defaultFn !== undefined ? { defaultFn } : {}),
                 ...(detailFn !== undefined ? { detailFn, detailOptional } : {}),
             });
             continue;
@@ -1207,6 +1235,7 @@ function buildCaseSubcell(
         editable: true,
         ...(c.register !== undefined ? { register: c.register } : {}),
         ...(c.keys !== undefined ? { keys: c.keys } : {}),
+        ...(c.calculated !== undefined ? { calculated: c.calculated } : {}),
     };
     return subOf(kind, kindSettings(kind, cellMeta, bridge, driver, `variant column "${colKey}" case "${c.name}"`));
 }

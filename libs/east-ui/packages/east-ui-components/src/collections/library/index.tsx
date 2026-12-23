@@ -246,6 +246,21 @@ const readLibraryToolbar = keptRead.record<LibraryToolbarState>({
     scrollIndex: keptRead.optional(keptRead.number),
 });
 
+/**
+ * Unique React sibling keys for a list of Library items: normal unique items
+ * keep `item.key` unchanged, while duplicate keys (e.g. a component registered
+ * twice) receive a stable occurrence suffix so React reconciles filter/search
+ * changes cleanly without leaking or reordering cards.
+ */
+function itemReactKeys(items: readonly LibraryItemValue[]): string[] {
+    const seen = new Map<string, number>();
+    return items.map((item) => {
+        const count = seen.get(item.key) ?? 0;
+        seen.set(item.key, count + 1);
+        return count === 0 ? item.key : `${item.key}#${count}`;
+    });
+}
+
 function itemSearchText(item: LibraryItemValue): string {
     return (getSomeorUndefined(item.search) ?? item.label).toLowerCase();
 }
@@ -1179,15 +1194,44 @@ function LibraryCore({ value, storageKey, rail, renderMedia, empty, onCardEnter,
         const groupKey = toolbar.groupKey;
         const summaries = groupKey !== null ? value.groupSummaries.get(groupKey) : undefined;
         const out = new Map<string, LibraryGroup>();
-        for (const item of value.items) {
-            if (hides(item)) continue;
-            const label = (groupKey !== null ? item.groups.get(groupKey) : undefined) ?? "";
+        const put = (label: string, item: LibraryItemValue) => {
             let entry = out.get(label);
             if (entry === undefined) {
                 entry = { label, summary: summaries?.get(label), items: [] };
                 out.set(label, entry);
             }
             entry.items.push(item);
+        };
+        let facetGrouped = false;
+        for (const item of value.items) {
+            if (hides(item)) continue;
+            if (groupKey === null) {
+                put("", item);
+                continue;
+            }
+            const single = item.groups.get(groupKey);
+            if (single !== undefined) {
+                put(single, item);
+                continue;
+            }
+            const multi = item.facets.get(groupKey);
+            if (multi !== undefined) {
+                facetGrouped = true;
+                if (multi.length > 0) {
+                    for (const label of multi) put(label, item);
+                } else {
+                    put("", item);
+                }
+                continue;
+            }
+            put("", item);
+        }
+        // When grouping by a multi-valued facet (e.g. Tags or Collections), place items with no values at the end under "Other".
+        if (facetGrouped && out.size > 1 && out.has("")) {
+            const ungrouped = out.get("")!;
+            out.delete("");
+            const fallbackLabel = out.has("Other") ? "Ungrouped" : "Other";
+            out.set(fallbackLabel, { ...ungrouped, label: fallbackLabel, summary: summaries?.get(fallbackLabel) });
         }
         return [...out.values()];
     }, [value.items, value.groupSummaries, toolbar.groupKey, hides]);
@@ -1402,22 +1446,25 @@ function LibraryCore({ value, storageKey, rail, renderMedia, empty, onCardEnter,
                     <LibraryGroupHead label={group.label} count={group.items.length} summary={group.summary} styles={styles} mark={groupMark?.(group.label)} />
                 )}
                 <Box {...galleryGridProps}>
-                    {group.items.map(item => (
-                        <LibraryGalleryCard
-                            key={item.key}
-                            libraryId={value.id}
-                            item={item}
-                            dimOrder={dimOrder}
-                            activeDims={toolbar.activeDims}
-                            filtered={item.filtered}
-                            styles={styles}
-                            onCardClick={clickOf(item)}
-                            onCardEnter={onCardEnter}
-                            storageKey={storageKey}
-                            renderMedia={renderMedia}
-                            extras={extras?.(item)}
-                        />
-                    ))}
+                    {(() => {
+                        const keys = itemReactKeys(group.items);
+                        return group.items.map((item, idx) => (
+                            <LibraryGalleryCard
+                                key={keys[idx]!}
+                                libraryId={value.id}
+                                item={item}
+                                dimOrder={dimOrder}
+                                activeDims={toolbar.activeDims}
+                                filtered={item.filtered}
+                                styles={styles}
+                                onCardClick={clickOf(item)}
+                                onCardEnter={onCardEnter}
+                                storageKey={storageKey}
+                                renderMedia={renderMedia}
+                                extras={extras?.(item)}
+                            />
+                        ));
+                    })()}
                     {i === groups.length - 1 && addCard}
                 </Box>
             </Box>
@@ -1440,20 +1487,23 @@ function LibraryCore({ value, storageKey, rail, renderMedia, empty, onCardEnter,
                             <LibraryGroupHead label={entry.label} count={entry.count} summary={entry.summary} styles={styles} mark={groupMark?.(entry.label)} />
                         ) : (
                             <Box css={styles.rowGrid} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-                                {entry.items.map(item => (
-                                    <LibraryCard
-                                        key={item.key}
-                                        libraryId={value.id}
-                                        item={item}
-                                        dimOrder={dimOrder}
-                                        activeDims={toolbar.activeDims}
-                                        filtered={item.filtered}
-                                        styles={styles}
-                                        onCardClick={clickOf(item)}
-                                        onCardEnter={onCardEnter}
-                                        extras={extras?.(item)}
-                                    />
-                                ))}
+                                {(() => {
+                                    const keys = itemReactKeys(entry.items);
+                                    return entry.items.map((item, idx) => (
+                                        <LibraryCard
+                                            key={keys[idx]!}
+                                            libraryId={value.id}
+                                            item={item}
+                                            dimOrder={dimOrder}
+                                            activeDims={toolbar.activeDims}
+                                            filtered={item.filtered}
+                                            styles={styles}
+                                            onCardClick={clickOf(item)}
+                                            onCardEnter={onCardEnter}
+                                            extras={extras?.(item)}
+                                        />
+                                    ));
+                                })()}
                             </Box>
                         )}
                     </Box>
@@ -1467,20 +1517,23 @@ function LibraryCore({ value, storageKey, rail, renderMedia, empty, onCardEnter,
                     <LibraryGroupHead label={group.label} count={group.items.length} summary={group.summary} styles={styles} mark={groupMark?.(group.label)} />
                 )}
                 <Box css={styles.grid}>
-                    {group.items.map(item => (
-                        <LibraryCard
-                            key={item.key}
-                            libraryId={value.id}
-                            item={item}
-                            dimOrder={dimOrder}
-                            activeDims={toolbar.activeDims}
-                            filtered={item.filtered}
-                            styles={styles}
-                            onCardClick={clickOf(item)}
-                            onCardEnter={onCardEnter}
-                            extras={extras?.(item)}
-                        />
-                    ))}
+                    {(() => {
+                        const keys = itemReactKeys(group.items);
+                        return group.items.map((item, idx) => (
+                            <LibraryCard
+                                key={keys[idx]!}
+                                libraryId={value.id}
+                                item={item}
+                                dimOrder={dimOrder}
+                                activeDims={toolbar.activeDims}
+                                filtered={item.filtered}
+                                styles={styles}
+                                onCardClick={clickOf(item)}
+                                onCardEnter={onCardEnter}
+                                extras={extras?.(item)}
+                            />
+                        ));
+                    })()}
                 </Box>
             </Box>
         ))

@@ -39,8 +39,10 @@ import {
     Schedule,
     type PlanTreeNodeOutputType,
 } from "../../src/internal.js";
-import { planTreeOf } from "../../src/plan/series.js";
+import { planLandings, planTreeOf } from "../../src/plan/series.js";
 import { buildPlanTreeSeam } from "../../src/plan/tree-read.js";
+import { Assert, TestImpl, describeEast } from "@elaraai/east-node-std";
+import * as treeEx from "./plan-tree.examples.js";
 import e3 from "@elaraai/e3";
 
 // ============================================================================
@@ -922,3 +924,599 @@ describe("Plan.series.tree over node ids of any type a Dict is keyed by", () => 
         }, /`eventAncestors\.work` must be an East function `Fn\(EventRow\) -> Array<Id>`, `Id` the tree's node ids' type \.Struct /);
     });
 });
+
+// ============================================================================
+// Runnable examples (`plan-tree.examples.tsx`)
+// ============================================================================
+
+describeEast("Plan.series.tree — the examples", (t) => {
+    Assert.examples(t, {
+        planDeepTree: treeEx.planDeepTree,
+        planTypedTree: treeEx.planTypedTree,
+    });
+}, { platformFns: TestImpl });
+
+// ============================================================================
+// Variant key `case: tag` on Plan.series.* (#1979)
+// ============================================================================
+
+describe("Plan.series.* variant key case matching (#1979)", () => {
+    const KeyType = VariantType({
+        unit: StringType,
+        section: StructType({ unit: StringType, kind: StringType }),
+        other: NullType,
+    });
+    const RowType = StructType({ label: StringType });
+    type KeyVal = ValueTypeOf<typeof KeyType>;
+    type RowVal = ValueTypeOf<typeof RowType>;
+
+    const ROWS: Map<KeyVal, RowVal> = new SortedMap<KeyVal, RowVal>([
+        [variant("unit", "U1"), { label: "Unit One" }],
+        [variant("section", { unit: "U1", kind: "prep" }), { label: "Prep" }],
+        [variant("section", { unit: "U2", kind: "run" }), { label: "Run" }],
+        [variant("other", null), { label: "Ignored" }],
+    ], compareFor(KeyType));
+
+    test("`case: tag` matches key.hasTag(tag), unwraps the key case payload, and composes with `match`", () => {
+        const evalRoot = East.compile(East.function([], Plan.Types.Root, (_$) => Plan.Root({
+            axis: AXIS,
+            data: East.value(ROWS, DictType(KeyType, RowType)),
+            series: [
+                Plan.series.resources(RowType, {
+                    key: "units", title: "Units", keyType: KeyType, case: "unit",
+                    label: (r, _k, code) => East.str`${code}: ${r.label}`,
+                }),
+                Plan.series.resources(RowType, {
+                    key: "u1_sections", title: "U1 sections", keyType: KeyType, case: "section",
+                    match: (_r, _k, sec) => sec.unit.equal("U1"),
+                    label: (r, _k, sec) => East.str`${sec.kind} (${r.label})`,
+                }),
+            ],
+        })), []);
+        const root = evalRoot();
+        assert.equal(root.rows.type, "inline");
+        const rows = root.rows.value.flatMap((b) => b.rows);
+        assert.deepEqual(rows.map((r) => [r.id.value.series, r.gutter.label]), [
+            ["units", "U1: Unit One"],
+            ["u1_sections", "prep (Prep)"],
+        ]);
+    });
+
+    test("refuses variant key `case: tag` without a variant `keyType` or with an unknown tag", () => {
+        assert.throws(() => Plan.series.resources(RowType, {
+            key: "u", title: "U", case: "unit" as never, label: (r) => r.label,
+        }), /case "unit" matches a variant key — pass `keyType`/);
+        assert.throws(() => Plan.series.resources(RowType, {
+            key: "u", title: "U", keyType: StringType, case: "unit" as never, label: (r) => r.label,
+        }), /case "unit" matches a variant key, and `keyType` is/);
+        assert.throws(() => Plan.series.resources(RowType, {
+            key: "u", title: "U", keyType: OptionType(StringType), case: "some" as never, label: (r) => r.label,
+        }), /case "some" matches a variant key, and `keyType` is/);
+        assert.throws(() => Plan.series.resources(RowType, {
+            key: "u", title: "U", keyType: KeyType, case: "missing" as never, label: (r) => r.label,
+        }), /"missing" is no case of `keyType` \(other, section, unit\)/);
+    });
+});
+
+// ============================================================================
+// Plan.series.tree typed event landing — step, typed rowPath, default idType (#1979)
+// ============================================================================
+
+describe("Plan.series.tree typed event landing (#1979)", () => {
+    const SectionType = VariantType({
+        prep: NullType,
+        run: OptionType(StringType),
+    });
+    const ResourceRefType = VariantType({
+        unit: StringType,
+        machine: StringType,
+        place: StringType,
+        item: StringType,
+    });
+    const MultiNodeIdType = VariantType({
+        top: StringType,
+        group: OptionType(StringType),
+        set: StructType({ group: OptionType(StringType), set: StringType }),
+        unit: StringType,
+        machine: StringType,
+        place: StringType,
+        item: StringType,
+        synthetic: StringType,
+        section: StructType({ on: ResourceRefType, section: SectionType }),
+    });
+    const MultiNodeType = StructType({
+        parent: OptionType(MultiNodeIdType),
+        order: StringType,
+        level: IntegerType,
+        path: ArrayType(MultiNodeIdType),
+        label: StringType,
+        hasChildren: BooleanType,
+    });
+    const MultiEventType = StructType({
+        title: StringType,
+        start: DateTimeType,
+        end: DateTimeType,
+        state: EventStateType,
+        on: ResourceRefType,
+        section: OptionType(SectionType),
+    });
+
+    type MultiNodeIdVal = ValueTypeOf<typeof MultiNodeIdType>;
+    type MultiNodeVal = ValueTypeOf<typeof MultiNodeType>;
+    type MultiEventVal = ValueTypeOf<typeof MultiEventType>;
+
+    const topUnits: MultiNodeIdVal = variant("top", "units");
+    const grpA: MultiNodeIdVal = variant("group", some("A"));
+    const set1: MultiNodeIdVal = variant("set", { group: some("A"), set: "S1" });
+    const unit1: MultiNodeIdVal = variant("unit", "U1");
+    const synth1: MultiNodeIdVal = variant("synthetic", "U1");
+    const secPrep: ValueTypeOf<typeof SectionType> = variant("prep", null);
+    const unitSec: MultiNodeIdVal = variant("section", { on: variant("unit", "U1"), section: secPrep });
+    const mach1: MultiNodeIdVal = variant("machine", "M1");
+    const machSec: MultiNodeIdVal = variant("section", { on: variant("machine", "M1"), section: secPrep });
+    const place1: MultiNodeIdVal = variant("place", "P1");
+    const placeSec: MultiNodeIdVal = variant("section", { on: variant("place", "P1"), section: secPrep });
+    const item1: MultiNodeIdVal = variant("item", "I1");
+
+    const MULTI_NODES: Map<MultiNodeIdVal, MultiNodeVal> = new SortedMap<MultiNodeIdVal, MultiNodeVal>([
+        [topUnits, { parent: none, order: "0", level: 0n, path: [topUnits], label: "Units", hasChildren: true }],
+        [grpA, { parent: some(topUnits), order: "1", level: 1n, path: [topUnits, grpA], label: "Group A", hasChildren: true }],
+        [set1, { parent: some(grpA), order: "2", level: 2n, path: [topUnits, grpA, set1], label: "Set 1", hasChildren: true }],
+        [unit1, { parent: some(set1), order: "3", level: 3n, path: [topUnits, grpA, set1, unit1], label: "Unit 1", hasChildren: true }],
+        [synth1, { parent: some(unit1), order: "4", level: 4n, path: [topUnits, grpA, set1, unit1, synth1], label: "Work", hasChildren: true }],
+        [unitSec, { parent: some(synth1), order: "5", level: 5n, path: [topUnits, grpA, set1, unit1, synth1, unitSec], label: "Prep", hasChildren: false }],
+        [mach1, { parent: some(topUnits), order: "6", level: 1n, path: [topUnits, mach1], label: "Machine 1", hasChildren: true }],
+        [machSec, { parent: some(mach1), order: "7", level: 2n, path: [topUnits, mach1, machSec], label: "Prep M", hasChildren: false }],
+        [place1, { parent: some(topUnits), order: "8", level: 1n, path: [topUnits, place1], label: "Place 1", hasChildren: true }],
+        [placeSec, { parent: some(place1), order: "9", level: 2n, path: [topUnits, place1, placeSec], label: "Prep P", hasChildren: false }],
+        [item1, { parent: some(topUnits), order: "10", level: 1n, path: [topUnits, item1], label: "Item 1", hasChildren: false }],
+    ], compareFor(MultiNodeIdType));
+
+    const multiEventsRecord = e3.record("tree_typed_multi_events", DictType(StringType, MultiEventType), {
+        initial: new SortedMap<string, MultiEventVal>([
+            ["E1", { title: "Unit prep", start: D1, end: D2, state: variant("confirmed", null), on: variant("unit", "U1"), section: some(secPrep) }],
+            ["E2", { title: "Item work", start: D1, end: D2, state: variant("confirmed", null), on: variant("item", "I1"), section: none }],
+        ], compareFor(StringType)),
+        mutations: (mutation) => ({ patch: mutation.patch() }),
+    });
+
+    function buildMultiTree() {
+        return Plan.series.tree(MultiNodeType, {
+            key: "multi",
+            title: "Multi",
+            keyType: MultiNodeIdType,
+            id: (_n, k) => k,
+            parent: "parent",
+            order: "order",
+            level: "level",
+            path: (n) => n.path,
+            step: {
+                unit: (code) => code,
+                machine: (code) => code,
+                place: (code) => code,
+                item: (code) => code,
+                section: (s) => s.section,
+                synthetic: false,
+            },
+            hasChildren: (n) => n.hasChildren,
+            landingChildren: [
+                { resource: "unit", child: "unit_section" },
+                { resource: "machine", child: "machine_section" },
+                { resource: "place", child: "place_section" },
+            ],
+        }, [
+            Plan.series.group(MultiNodeType, { key: "top", title: "Top", keyType: MultiNodeIdType, case: "top", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(MultiNodeType, { key: "group", title: "Group", keyType: MultiNodeIdType, case: "group", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(MultiNodeType, { key: "set", title: "Set", keyType: MultiNodeIdType, case: "set", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(MultiNodeType, { key: "unit", title: "Unit", keyType: MultiNodeIdType, case: "unit", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(MultiNodeType, { key: "synthetic", title: "Work", keyType: MultiNodeIdType, case: "synthetic", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(MultiNodeType, {
+                key: "unit_section", title: "Unit sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("unit"), label: (n) => n.label,
+            }),
+            Plan.series.resources(MultiNodeType, { key: "machine", title: "Machine", keyType: MultiNodeIdType, case: "machine", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(MultiNodeType, {
+                key: "machine_section", title: "Machine sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("machine"), label: (n) => n.label,
+            }),
+            Plan.series.resources(MultiNodeType, { key: "place", title: "Place", keyType: MultiNodeIdType, case: "place", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(MultiNodeType, {
+                key: "place_section", title: "Place sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("place"), label: (n) => n.label,
+            }),
+            Plan.series.resources(MultiNodeType, { key: "item", title: "Item", keyType: MultiNodeIdType, case: "item", label: (n) => n.label }),
+        ]);
+    }
+
+    test("`step` projects each variant case into rowPath, skips `false` branches, resolves exact per-landing keyTypes, and builds with Schedule.events.kinds", () => {
+        const printId = printFor(MultiNodeIdType);
+        const printSection = printFor(SectionType);
+        const tree = buildMultiTree();
+
+        // Landing key types resolved from `step` + `case` (unit/machine/place/item => String, *_section => SectionType).
+        const landings = planLandings([tree])!;
+        const byKey = new Map(landings.map((l) => [l.key, l]));
+        assert.equal(byKey.get("unit")!.keyType.type, "String");
+        assert.equal(byKey.get("item")!.keyType.type, "String");
+        assert.equal(byKey.get("unit_section")!.keyType.type, "Variant");
+        assert.equal(byKey.get("unit_section")!.depth, byKey.get("unit")!.depth + 1);
+        assert.equal(byKey.get("machine_section")!.depth, byKey.get("machine")!.depth + 1);
+        assert.equal(byKey.get("place_section")!.depth, byKey.get("place")!.depth + 1);
+
+        // Seam render: `node.path` keeps synthetic node id, while `row.id.path` skips synthetic and projects unit + section!
+        const declared = planTreeOf([tree])!;
+        const seam = East.compile(East.function([], PlanTreeSeamType, (_$) => buildPlanTreeSeam({
+            meta: declared.meta,
+            sourceId: East.value("multi", StringType),
+            sourceType: DictType(MultiNodeIdType, MultiNodeType),
+            keyOf: East.function([StringType], MultiNodeIdType, (_$2, text) => text.parse(MultiNodeIdType)) as never,
+            hidden: undefined, fill: undefined, shade: undefined, booked: new Set<string>(), folded: new Set<string>(),
+        })), [])();
+        const encodeNode = encodeBeast2For(MultiNodeType);
+        const rendered = seam.render(
+            [...MULTI_NODES].map(([k, n]) => ({ id: printId(k), entry: encodeNode(n) })),
+            new Uint8Array(0), new SortedMap([], compareFor(StringType)), new SortedMap([], compareFor(StringType)),
+        );
+        const byRecordKey = new Map(rendered.map((n) => [n.recordKey, n]));
+        const renderedUnitSec = byRecordKey.get(printId(unitSec))!;
+        assert.deepEqual(renderedUnitSec.path, [printId(topUnits), printId(grpA), printId(set1), printId(unit1), printId(synth1), printId(unitSec)]);
+        assert.deepEqual(renderedUnitSec.rows[0]?.id.value.path, [printId(topUnits), printId(grpA), printId(set1), "U1", printSection(secPrep)]);
+        assert.equal(renderedUnitSec.rows[0]?.id.value.series, "unit_section");
+
+        const renderedItem = byRecordKey.get(printId(item1))!;
+        assert.deepEqual(renderedItem.rows[0]?.id.value.path, [printId(topUnits), "I1"]);
+        assert.equal(renderedItem.rows[0]?.id.value.series, "item");
+
+        // Builds full Plan.Payload with Schedule.events.kinds across all 4 branches (3 with typed SectionType child, 1 direct).
+        assert.doesNotThrow(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(multiEventsRecord));
+            const kinds = Schedule.events.kinds(evRec, "on", {
+                unit: { name: "Unit", icon: "wrench", title: "title", start: "start", end: "end", resource: { field: "on", of: { unit: "unit" } }, child: { field: "section", of: "unit_section" } },
+                machine: { name: "Machine", icon: "gear", title: "title", start: "start", end: "end", resource: { field: "on", of: { machine: "machine" } }, child: { field: "section", of: "machine_section" } },
+                place: { name: "Place", icon: "location-dot", title: "title", start: "start", end: "end", resource: { field: "on", of: { place: "place" } }, child: { field: "section", of: "place_section" } },
+                item: { name: "Item", icon: "box", title: "title", start: "start", end: "end", resource: { field: "on", of: { item: "item" } } },
+            }, { state: "state" });
+            Plan.Payload({
+                axis: AXIS,
+                data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [tree],
+                events: kinds,
+            });
+        }));
+    });
+
+    test("omitted `step`/`rowPath` lands events directly by `idType` (struct or variant), and refuses String mismatch", () => {
+        const StructEvType = StructType({
+            title: StringType, start: DateTimeType, end: DateTimeType, state: EventStateType, asset: AssetIdType, name: StringType,
+        });
+        const structEvRec = e3.record("tree_typed_struct_events", DictType(StringType, StructEvType), {
+            initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        // Matching struct resource builds cleanly!
+        assert.doesNotThrow(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(structEvRec));
+            const work = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end", state: "state",
+                resource: { field: "asset", of: "asset" },
+            });
+            Plan.Payload({
+                axis: AXIS,
+                data: East.value(ASSET_NODES, DictType(StringType, AssetNodeType)),
+                series: [buildAssetTree()],
+                events: { work },
+            });
+        }));
+        // String resource against struct-id tree is refused, naming both types.
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(structEvRec));
+            const work = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end", state: "state",
+                resource: { field: "name", of: "asset" },
+            });
+            Plan.Payload({
+                axis: AXIS,
+                data: East.value(ASSET_NODES, DictType(StringType, AssetNodeType)),
+                series: [buildAssetTree()],
+                events: { work },
+            });
+        }), /Plan: events\.work's resource field "name" holds \.String, the key of a row of "asset" — and those rows are keyed by \.Struct/);
+    });
+
+    test("typed `rowPath` returning Array<Integer> prints steps via keyText and checks events against Integer", () => {
+        const IntStepNode = StructType({
+            id: StringType, parent: OptionType(StringType), order: IntegerType, level: IntegerType,
+            path: ArrayType(StringType), steps: ArrayType(IntegerType), label: StringType, hasChildren: BooleanType,
+        });
+        const IntEv = StructType({ title: StringType, start: DateTimeType, end: DateTimeType, slot: IntegerType, text: StringType });
+        const intEvRec = e3.record("tree_typed_int_rowpath_ev", DictType(StringType, IntEv), {
+            initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        const intTree = Plan.series.tree(IntStepNode, {
+            key: "int_tree", title: "Int tree",
+            id: (n) => n.id, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, rowPath: (n) => n.steps, hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.resources(IntStepNode, { key: "node", title: "Node", label: (n) => n.label }),
+        ]);
+        const data = East.value(new SortedMap([
+            ["n1", { id: "n1", parent: none, order: 0n, level: 0n, path: ["n1"], steps: [42n], label: "Forty-two", hasChildren: false }],
+        ], compareFor(StringType)), DictType(StringType, IntStepNode));
+
+        // Row path prints Integer step 42n as "42".
+        const root = East.compile(East.function([], Plan.Types.Root, (_$) => Plan.Root({ axis: AXIS, data, series: [intTree] })), [])();
+        assert.equal(root.rows.type, "inline");
+        assert.deepEqual(root.rows.value[0]?.rows[0]?.id.value.path, ["42"]);
+
+        // Integer resource builds; String resource is refused.
+        assert.doesNotThrow(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(intEvRec));
+            const ev = Schedule.events(evRec, { name: "E", icon: "i", title: "title", start: "start", end: "end", resource: { field: "slot", of: "node" } });
+            Plan.Payload({ axis: AXIS, data, series: [intTree], events: { ev } });
+        }));
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(intEvRec));
+            const ev = Schedule.events(evRec, { name: "E", icon: "i", title: "title", start: "start", end: "end", resource: { field: "text", of: "node" } });
+            Plan.Payload({ axis: AXIS, data, series: [intTree], events: { ev } });
+        }), /Plan: events\.ev's resource field "text" holds \.String, the key of a row of "node" — and those rows are keyed by \.Integer/);
+    });
+
+    test("a variant `resource` field checks each case against its own landing's `step` type", () => {
+        const HeteroResType = VariantType({ unit: StringType, node: MultiNodeIdType });
+        const HeteroEvType = StructType({ title: StringType, start: DateTimeType, end: DateTimeType, target: HeteroResType });
+        const heteroRec = e3.record("tree_typed_hetero_ev", DictType(StringType, HeteroEvType), {
+            initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        // `unit` steps to String, `item` omitted from `step` so it steps to MultiNodeIdType!
+        const heteroTree = Plan.series.tree(MultiNodeType, {
+            key: "hetero", title: "Hetero", keyType: MultiNodeIdType,
+            id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { unit: (c) => c }, hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.resources(MultiNodeType, { key: "unit", title: "Unit", keyType: MultiNodeIdType, case: "unit", label: (n) => n.label }),
+            Plan.series.resources(MultiNodeType, { key: "item", title: "Item", keyType: MultiNodeIdType, case: "item", label: (n) => n.label }),
+        ]);
+        // Matching variant cases: unit (String) -> "unit" (String), node (MultiNodeIdType) -> "item" (MultiNodeIdType).
+        assert.doesNotThrow(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(heteroRec));
+            const ev = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end",
+                resource: { field: "target", of: { unit: "unit", node: "item" } },
+            });
+            Plan.Payload({
+                axis: AXIS, data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [heteroTree], events: { ev },
+            });
+        }));
+        // Swapped cases: node (MultiNodeIdType) -> "unit" (String) is refused naming case "node"!
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(heteroRec));
+            const ev = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end",
+                resource: { field: "target", of: { unit: "item", node: "unit" } },
+            });
+            Plan.Payload({
+                axis: AXIS, data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [heteroTree], events: { ev },
+            });
+        }), /Plan: events\.ev's resource field "target" case "node" holds \.Variant .*, the key of a row of "unit" — and those rows are keyed by \.String/);
+
+        // Variant resource field given a single slot name against a String-projected landing gets a per-case hint.
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(heteroRec));
+            const ev = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end",
+                resource: { field: "target", of: "unit" },
+            });
+            Plan.Payload({
+                axis: AXIS, data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [heteroTree], events: { ev },
+            });
+        }), /if "target" routes to different series by case, pass a slot per case: of: \{ node: "…", unit: "…" \}/);
+    });
+
+    test("`within` and `hierarchy` under `step` derive per-branch depths when one child id case sits beneath multiple resources", () => {
+        const WithAncNode = StructType({
+            parent: OptionType(MultiNodeIdType),
+            order: StringType,
+            level: IntegerType,
+            path: ArrayType(MultiNodeIdType),
+            topNode: MultiNodeIdType,
+            label: StringType,
+            hasChildren: BooleanType,
+        });
+        const tree = Plan.series.tree(WithAncNode, {
+            key: "multi_within", title: "Multi", keyType: MultiNodeIdType,
+            id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path,
+            step: {
+                unit: (c) => c,
+                machine: (c) => c,
+                section: (s) => s.section,
+                synthetic: false,
+            },
+            hierarchy: [{ field: "topNode", level: 0, index: "by_top" }],
+            landingChildren: [
+                { resource: "unit", child: "unit_section", within: ["top", "group", "set"] },
+                { resource: "machine", child: "machine_section", within: ["top"] },
+            ],
+            hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.group(WithAncNode, { key: "top", title: "Top", keyType: MultiNodeIdType, case: "top", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(WithAncNode, { key: "group", title: "Groups", keyType: MultiNodeIdType, case: "group", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.group(WithAncNode, { key: "set", title: "Sets", keyType: MultiNodeIdType, case: "set", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, { key: "unit", title: "Units", keyType: MultiNodeIdType, case: "unit", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, {
+                key: "unit_section", title: "Unit sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("unit"), label: (n) => n.label,
+            }),
+            Plan.series.resources(WithAncNode, { key: "machine", title: "Machines", keyType: MultiNodeIdType, case: "machine", label: (n) => n.label, children: Plan.children.tree() }),
+            Plan.series.resources(WithAncNode, {
+                key: "machine_section", title: "Machine sections", keyType: MultiNodeIdType,
+                case: "section", match: (_n, _k, s) => s.on.hasTag("machine"), label: (n) => n.label,
+            }),
+        ]);
+        const landings = planLandings([tree])!;
+        const byKey = new Map(landings.map((l) => [l.key, l]));
+        // `unit` is within ["top", "group", "set"] -> resourceDepth 4, child `unit_section` depth 5.
+        assert.deepEqual(byKey.get("unit")!.within, ["top", "group", "set"]);
+        assert.equal(byKey.get("unit")!.depth, 4);
+        assert.deepEqual(byKey.get("unit_section")!.within, ["top", "group", "set", "unit"]);
+        assert.equal(byKey.get("unit_section")!.depth, 5);
+        assert.equal(byKey.get("unit_section")!.keyType.type, "Variant");
+        // `machine` is within ["top"] -> resourceDepth 2, child `machine_section` depth 3 (same `section` id case!).
+        assert.deepEqual(byKey.get("machine")!.within, ["top"]);
+        assert.equal(byKey.get("machine")!.depth, 2);
+        assert.deepEqual(byKey.get("machine_section")!.within, ["top", "machine"]);
+        assert.equal(byKey.get("machine_section")!.depth, 3);
+        assert.equal(byKey.get("machine_section")!.keyType.type, "Variant");
+    });
+
+    test("`Plan.series.kinds` over a row field holding `idType` resolves its per-case `step` types", () => {
+        const FieldIdNode = StructType({
+            id: MultiNodeIdType, parent: OptionType(MultiNodeIdType), order: StringType, level: IntegerType,
+            path: ArrayType(MultiNodeIdType), label: StringType, hasChildren: BooleanType,
+        });
+        const tree = Plan.series.tree(FieldIdNode, {
+            key: "by_field", title: "By field",
+            id: (n) => n.id, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { unit: (c) => c, section: (s) => s.section }, hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.kinds(FieldIdNode, "id", {
+                top: false, group: false, set: false, machine: false, place: false, synthetic: false,
+                unit: { key: "unit", title: "Units", label: (n) => n.label },
+                section: { key: "section", title: "Sections", label: (n) => n.label },
+                item: { key: "item", title: "Items", label: (n) => n.label },
+            }),
+        ]);
+        const landings = planLandings([tree])!;
+        const byKey = new Map(landings.map((l) => [l.key, l]));
+        assert.equal(byKey.get("unit")!.keyType.type, "String");
+        assert.equal(byKey.get("section")!.keyType.type, "Variant");
+        assert.equal(byKey.get("item")!.keyType.type, "Variant");
+    });
+
+    test("refuses invalid `step`, `rowPath`, `landingChildren`, and mismatched `child` types", () => {
+        const unitMember = () => Plan.series.resources(MultiNodeType, { key: "unit", title: "Unit", keyType: MultiNodeIdType, case: "unit", label: (n) => n.label });
+
+        // Both `step` and `rowPath`.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { unit: (c) => c }, rowPath: () => ["a"], hasChildren: (n) => n.hasChildren,
+        }, [unitMember()]), /give `step` OR `rowPath`, not both/);
+
+        // `step` on non-variant `idType`.
+        assert.throws(() => Plan.series.tree(AssetNodeType, {
+            key: "t", title: "T", id: (n) => n.id, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { a: (x: unknown) => x } as never, hasChildren: (n) => n.hasChildren,
+        }, [Plan.series.resources(AssetNodeType, { key: "a", title: "A", label: (n) => n.label })]),
+            /`step` projects cases of a variant node id — and this tree's node ids are \.Struct/);
+
+        // Unknown case in `step`.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { bogus: (c: unknown) => c } as never, hasChildren: (n) => n.hasChildren,
+        }, [unitMember()]), /`step` names "bogus", which is no case of the node id variant/);
+
+        // Mutable return from `step`.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { unit: (c) => East.value([c], ArrayType(StringType)) as never }, hasChildren: (n) => n.hasChildren,
+        }, [unitMember()]), /`step\.unit` must return an immutable East type/);
+
+        // Landing series drawing a skipped (`false`) step case.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { synthetic: false }, hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.resources(MultiNodeType, { key: "synth", title: "Synth", keyType: MultiNodeIdType, case: "synthetic", label: (n) => n.label }),
+        ]), /landing series "synth" draws node id case "synthetic", which `step\.synthetic: false` skips from rowPath/);
+
+        // Landing series without `case` under heterogeneous `step` types.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, step: { unit: (c) => c, section: (s) => s.section }, hasChildren: (n) => n.hasChildren,
+        }, [
+            Plan.series.resources(MultiNodeType, { key: "unit", title: "Unit", keyType: MultiNodeIdType, match: (_n, k) => k.hasTag("unit"), label: (n) => n.label }),
+        ]), /landing series "unit" does not name which case of the node id variant it draws, and `step` projects cases to different types/);
+
+        // Mutable `rowPath` element type.
+        const BadRowPathNode = StructType({
+            id: StringType, parent: OptionType(StringType), order: StringType, level: IntegerType,
+            path: ArrayType(StringType), bad: ArrayType(ArrayType(StringType)), label: StringType, hasChildren: BooleanType,
+        });
+        assert.throws(() => Plan.series.tree(BadRowPathNode, {
+            key: "t", title: "T", id: (n) => n.id, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, rowPath: (n) => n.bad as never, hasChildren: (n) => n.hasChildren,
+        }, [Plan.series.resources(BadRowPathNode, { key: "r", title: "R", label: (n) => n.label })]),
+            /`rowPath` must return an Array of an immutable East type/);
+
+        // Invalid `resourceDepth` in `landingChildren`.
+        assert.throws(() => Plan.series.tree(MultiNodeType, {
+            key: "t", title: "T", keyType: MultiNodeIdType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+            path: (n) => n.path, hasChildren: (n) => n.hasChildren,
+            landingChildren: [{ resource: "unit", child: "unit_section", resourceDepth: 0 }],
+        }, [unitMember()]), /`resourceDepth` must be a positive integer/);
+
+        // Event `child` holding String against a SectionType-projected child landing is refused!
+        const WrongChildEv = StructType({
+            title: StringType, start: DateTimeType, end: DateTimeType, on: ResourceRefType, badChild: StringType,
+        });
+        const wrongChildRec = e3.record("tree_typed_wrong_child", DictType(StringType, WrongChildEv), {
+            initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }),
+        });
+        assert.throws(() => East.function([], NullType, ($) => {
+            const evRec = $.let(Record.bind(wrongChildRec));
+            const work = Schedule.events(evRec, {
+                name: "Work", icon: "wrench", title: "title", start: "start", end: "end",
+                resource: { field: "on", of: { unit: "unit", machine: "machine", place: "place", item: "item" } },
+                child: { field: "badChild", of: "unit_section" },
+            });
+            Plan.Payload({
+                axis: AXIS, data: East.value(MULTI_NODES, DictType(MultiNodeIdType, MultiNodeType)),
+                series: [buildMultiTree()], events: { work },
+            });
+        }), /Plan: events\.work's child field "badChild" holds \.String, the key of a row of "unit_section" — and those rows are keyed by \.Variant/);
+    });
+});
+
+/** Compile-time checks for variant key `case` and `Plan.series.tree` `step` / typed `rowPath` (#1979). */
+export function planTreeTypedChecks(): void {
+    const DualKeyType = VariantType({ unit: StringType, item: IntegerType });
+    const DualRowType = StructType({
+        parent: OptionType(DualKeyType),
+        order: StringType,
+        level: IntegerType,
+        path: ArrayType(DualKeyType),
+        kind: VariantType({ alpha: StringType, beta: IntegerType }),
+        badSteps: ArrayType(ArrayType(StringType)),
+        label: StringType,
+        hasChildren: BooleanType,
+    });
+    // Variant key `case: tag` infers the key payload type; field `case: [field, tag]` infers the field payload type.
+    Plan.series.resources(DualRowType, {
+        key: "u", title: "U", keyType: DualKeyType, case: "unit",
+        label: (_r, _k, code) => code.concat("!"),
+    });
+    Plan.series.resources(DualRowType, {
+        key: "a", title: "A", keyType: DualKeyType, case: ["kind", "alpha"],
+        label: (_r, _k, text) => text.concat("!"),
+    });
+    // @ts-expect-error — "alpha" is a case of `kind`, not of `DualKeyType`
+    Plan.series.resources(DualRowType, { key: "bad1", title: "Bad", keyType: DualKeyType, case: "alpha", label: (r) => r.label });
+    // @ts-expect-error — "unit" is a case of `DualKeyType`, not of `kind`
+    Plan.series.resources(DualRowType, { key: "bad2", title: "Bad", keyType: DualKeyType, case: ["kind", "unit"], label: (r) => r.label });
+    // @ts-expect-error — `case: tag` is not valid when `keyType` is StringType
+    Plan.series.resources(DualRowType, { key: "bad3", title: "Bad", case: "unit", label: (r) => r.label });
+    // `step` infers each case's payload type and accepts `false` to skip.
+    Plan.series.tree(DualRowType, {
+        key: "ok", title: "Ok", keyType: DualKeyType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+        path: (n) => n.path, step: { unit: (code) => code.concat(""), item: false }, hasChildren: (n) => n.hasChildren,
+    }, [Plan.series.resources(DualRowType, { key: "u", title: "U", keyType: DualKeyType, case: "unit", label: (n) => n.label })]);
+    Plan.series.tree(DualRowType, {
+        key: "bad4", title: "Bad", keyType: DualKeyType, id: (_n, k) => k, parent: "parent", order: "order", level: "level",
+        path: (n) => n.path,
+        // @ts-expect-error — `rowPath` element type must be immutable (not Array<String>)
+        rowPath: (n) => n.badSteps,
+        hasChildren: (n) => n.hasChildren,
+    }, [Plan.series.resources(DualRowType, { key: "u", title: "U", keyType: DualKeyType, case: "unit", label: (n) => n.label })]);
+}

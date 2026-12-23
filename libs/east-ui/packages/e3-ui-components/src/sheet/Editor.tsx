@@ -580,7 +580,7 @@ export const SheetEditor = memo(function SheetEditor({ styles, kind, value, date
     else field = text;
 
     const metaAdornment = link === undefined && isRegisterKind(kind) && !isCombobox && (resolve !== "" || badge !== "") && (
-        <Box display="flex" alignItems="center" gap="8px" paddingLeft="8px" flex="none">
+        <Box css={styles.editorMeta}>
             {resolve !== "" && (
                 <Box as="span" css={styles.editorResolve} data-slot="editorResolve">
                     <FontAwesomeIcon icon={faArrowRightLong} style={{ fontSize: "9px" }} />

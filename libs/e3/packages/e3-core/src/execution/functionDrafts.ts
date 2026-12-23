@@ -61,9 +61,9 @@ import {
   type TreePath,
 } from '@elaraai/e3-types';
 import {
-  decodeMutationArgs, encodeMutationArgs, readRecordState, recordDraftMutation, recordHead, recordLayDraft, recordOfPackage, writeRecordState,
-  type RecordStateRefs, type ResolvedRecord,
+  decodeMutationArgs, encodeMutationArgs, recordDraftMutation, recordHead, recordLayDraft, recordOfPackage, writableSources, type ResolvedRecord,
 } from '../records.js';
+import { readRecordState, writeRecordState, type RecordStateRefs } from '../record-state.js';
 import type { StorageBackend } from '../storage/interfaces.js';
 import type { DetachedArg, TaskRunner } from './interfaces.js';
 import { stagedInputs } from './oneShot.js';
@@ -246,7 +246,7 @@ export async function keptCallDrafts(storage: StorageBackend, repo: string, draf
 /** Declared package metadata for one drafted record, threaded to {@link recordLayDraft}
  *  so composite records enforce solution-source isolation and declared index tables. */
 export interface DraftedRecordMeta {
-  /** Declared solution source names (`kind === 'mutations'`), for composite records. */
+  /** The sources its mutations may write ({@link writableSources}). */
   readonly solutionSources?: ReadonlySet<string>;
   /** Declared index table (`name -> RecordIndexObject hash`), to verify `state.indexes`. */
   readonly declaredIndexes?: ReadonlyMap<string, string>;
@@ -282,14 +282,7 @@ export async function draftedRecordMeta(
       }
       if (!matches) continue;
     }
-    const solutionSources = rec.sources.size > 0
-      ? new Set([...rec.sources].filter(([, src]) => src.kind.type === 'mutations').map(([name]) => name))
-      : undefined;
-    meta.set(item.record, {
-      ...(solutionSources !== undefined && { solutionSources }),
-      declaredIndexes: rec.indexes,
-      declaredType: rec.type,
-    });
+    meta.set(item.record, { solutionSources: writableSources(rec.sources), declaredIndexes: rec.indexes, declaredType: rec.type });
   }
   return meta;
 }

@@ -98,7 +98,7 @@ import { PlanRootType } from "./ir.js";
 import { WINDOWLESS_AXES, axisKindOf, axisResolutionsOf } from "./builders.js";
 import { checkPlanNested, nestedPartOf, planNestedIndex, type PlanNestedIndex, type PlanNestedRead } from "./nested-checks.js";
 import { planNestedRestatement } from "./nested-patch.js";
-import { PlanNestedLevelType, PlanNestedType, PlanWalkType, planNestedShaded, planNestedUses } from "./nested-read.js";
+import { PlanNestedLevelType, PlanNestedType, PlanWalkType, planNestedShaded, planNestedShadedScalar, planNestedUses } from "./nested-read.js";
 import { buildPlanTreeSeam, checkPlanTree, type PlanTreeSeamType } from "./tree-read.js";
 import { pickRefusal, planSeriesTitles, planShown, type PlanShown } from "./pick.js";
 import { PlanCanDropType } from "./candidate.js";
@@ -654,10 +654,11 @@ export function buildPlanRoot(config: PlanCanvasOptions, extra: ExprType<PlanBlo
         // How each series' rows shade past the cap: the share booked, where they draw bars or chips; their values folded,
         // on the scale, ring and format each row's own heat declares (#1828); every other, how many.
         const booked = new Set(uses.filter((use) => use.shade.type === "booked").map((use) => use.series));
-        const folded = new Set(uses.filter((use) => use.shade.type === "fold").map((use) => use.series));
+        const folded = new Set(uses.filter((use) => use.shade.type === "fold" || use.shade.type === "bars").map((use) => use.series));
         // The shading, written out once (#1828): a window's `rows` and its `refill` both call this one function, where each
-        // holding its own wrote it out twice in every such Plan's payload.
-        const shade = index === undefined || ordered === undefined ? undefined : $.const(planNestedShaded);
+        // holding its own wrote it out twice in every such Plan's payload. Plans without `Plan.barCells` use the lean scalar variant.
+        const hasBars = uses.some((use) => use.shade.type === "bars");
+        const shade = index === undefined || ordered === undefined ? undefined : $.const(hasBars ? planNestedShaded : planNestedShadedScalar);
         // Where every series makes its rows by the walk (#1847), a window's rows by it: every row; some of them again, the
         // rows whose cells changed, which the reader patches in, rather than every row of every entry in the window
         // (#1438); and those that stand under the page's folds — the three reading the window through one reader.

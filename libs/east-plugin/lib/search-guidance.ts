@@ -46,6 +46,13 @@ export function gateText(g: SearchGuidance): string {
 }
 
 /**
+ * What a gate that reminds adds to the instruction, and one that refuses does
+ * not: the agent reads it beside the result of the write, and took the
+ * instruction's first word for a write that was stopped.
+ */
+export const REMINDED = "This write was not refused. Search before the next one, and change this one by what you find.";
+
+/**
  * The reminder a read of the installed packages or the examples gets.
  *
  * @param g - The names it speaks in

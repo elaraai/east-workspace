@@ -429,26 +429,26 @@ describe("Composite records end-to-end on e3-web", () => {
             // External ERP row and finance-approved own row carry data-locked, while PLAN-1 does not.
             const lockedRows = container.querySelectorAll("tr[data-locked], [role='row'][data-locked]");
             expect(lockedRows.length).toBe(2);
-            // Clicking the ERP row shows the composite external-source lock indicator in the inspector and disables Delete.
+            // Clicking the ERP row shows the notice of its source's lock in the inspector and disables Delete.
             const erpCell = [...container.querySelectorAll("td, [role='gridcell']")].find((el) => el.textContent?.includes("Steel Coil"));
             expect(erpCell).toBeDefined();
             await act(async () => { fireEvent.mouseDown(erpCell!, { button: 0 }); });
             await settle();
-            expect(container.querySelector("[data-inspector-lock]")?.getAttribute("aria-label")).toBe('Managed by external source "erp"');
+            expect(container.querySelector("[data-inspector-locked]")?.textContent).toContain('Managed by external source "erp"');
             expect(container.querySelector<HTMLButtonElement>('[data-inspector-action="delete"]')?.disabled).toBe(true);
             // Clicking the finance-approved own row shows the author's lock reason in the inspector.
             const finCell = [...container.querySelectorAll("td, [role='gridcell']")].find((el) => el.textContent?.includes("Finance Approved"));
             expect(finCell).toBeDefined();
             await act(async () => { fireEvent.mouseDown(finCell!, { button: 0 }); });
             await settle();
-            expect(container.querySelector("[data-inspector-lock]")?.getAttribute("aria-label")).toBe("Approved by finance");
+            expect(container.querySelector("[data-inspector-locked]")?.textContent).toContain("Approved by finance");
             expect(container.querySelector<HTMLButtonElement>('[data-inspector-action="delete"]')?.disabled).toBe(true);
             // Clicking the unlocked own row shows no lock and enables Delete.
             const ownCell = [...container.querySelectorAll("td, [role='gridcell']")].find((el) => el.textContent?.includes("Local Draft"));
             expect(ownCell).toBeDefined();
             await act(async () => { fireEvent.mouseDown(ownCell!, { button: 0 }); });
             await settle();
-            expect(container.querySelector("[data-inspector-lock]")).toBeNull();
+            expect(container.querySelector("[data-inspector-locked]")).toBeNull();
             expect(container.querySelector<HTMLButtonElement>('[data-inspector-action="delete"]')?.disabled).toBe(false);
 
             // Edit the unlocked `own` row's title via the inspector form AND duplicate the external ERP row into `.own`, then Save.
@@ -513,15 +513,11 @@ describe("Composite records end-to-end on e3-web", () => {
             await settle();
 
             // Duplicate `.own 5` — `scheduleLastKeyInCase` must seek `.own` (ignoring `.wms` after it) and mint `.own 6`.
-            // Paged `lastKey` warms `seek` and its 1-row tail `page` lazily on first demand, then mints `.own 6`.
+            // The last key is read before it is asked for, so the first press makes it (#2063).
             const dupBtn = container.querySelector<HTMLButtonElement>('[data-inspector-action="duplicate"]');
             expect(dupBtn).not.toBeNull();
-            for (let attempt = 0; attempt < 3; attempt++) {
-                await act(async () => { fireEvent.click(dupBtn!); });
-                await settle();
-                const saveBtnNow = within(container).queryByRole("button", { name: "Save" }) as HTMLButtonElement | null;
-                if (saveBtnNow !== null && !saveBtnNow.disabled) break;
-            }
+            await act(async () => { fireEvent.click(dupBtn!); });
+            await settle();
 
             const saveBtn = within(container).getByRole("button", { name: "Save" });
             expect((saveBtn as HTMLButtonElement).disabled).toBe(false);

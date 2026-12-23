@@ -23,10 +23,10 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, NullType, OptionType, StringType, toEastTypeValue, variant } from "@elaraai/east";
+import { ArrayType, BlobType, BooleanType, DateTimeType, East, FloatType, IntegerType, isTypeValueEqual, NullType, OptionType, StringType, toEastTypeValue, some, none } from "@elaraai/east";
 import type { EastType, StructTypeValue, ValueTypeOf } from "@elaraai/east";
 import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
-import { EastError } from "@elaraai/east/internal";
+import { EastError, thrownMessage } from "@elaraai/east/internal";
 import MDBReader from 'mdb-reader';
 import { readFileSync } from 'fs';
 import { createHandle, getConnection, closeHandle, closeAllHandles } from '../connection/index.js';
@@ -270,8 +270,8 @@ export const AccessImpl: PlatformFunction[] = [
                 // mdb-reader doesn't have a close method, but we clean up the handle
                 await Promise.resolve();
             }));
-        } catch (err: any) {
-            throw new EastError(`Access database open failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Access database open failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "access_open", line: 0n, column: 0n }],
                 cause: err
             });
@@ -290,8 +290,8 @@ export const AccessImpl: PlatformFunction[] = [
             });
 
             return { tables };
-        } catch (err: any) {
-            throw new EastError(`Access tables list failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Access tables list failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "access_tables", line: 0n, column: 0n }],
                 cause: err
             });
@@ -404,15 +404,15 @@ export const AccessImpl: PlatformFunction[] = [
             // Convert mdb-reader types to East types based on column metadata
             // mdb-reader returns: integer/long/byte → number, binary/ole → Buffer
             // East expects: IntegerType → bigint, BlobType → Uint8Array
-            const data = rawData.map((row: Record<string, any>) => {
-                const converted: Record<string, any> = {};
+            const data = rawData.map((row) => {
+                const converted: Record<string, unknown> = {};
                 for (const [key, value] of Object.entries(row)) {
                     const colMeta = columnMetaMap.get(key);
                     if (value === null) {
                         // For nullable columns, wrap null in the 'none' variant
-                        converted[key] = colMeta?.nullable ? variant('none', null) : null;
+                        converted[key] = colMeta?.nullable ? none : null;
                     } else {
-                        let convertedValue: any;
+                        let convertedValue: unknown;
                         switch (colMeta?.type) {
                             case 'integer':
                             case 'long':
@@ -431,7 +431,7 @@ export const AccessImpl: PlatformFunction[] = [
                                 convertedValue = value;
                         }
                         // For nullable columns, wrap value in the 'some' variant
-                        converted[key] = colMeta?.nullable ? variant('some', convertedValue) : convertedValue;
+                        converted[key] = colMeta?.nullable ? some(convertedValue) : convertedValue;
                     }
                 }
                 return converted;
@@ -439,11 +439,11 @@ export const AccessImpl: PlatformFunction[] = [
 
             // Type validation is already done field-by-field above during column metadata validation
             return data;
-        } catch (err: any) {
+        } catch (err) {
             if (err instanceof EastError) {
                 throw err;
             }
-            throw new EastError(`Access query failed: ${err.message}`, {
+            throw new EastError(`Access query failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "access_query", line: 0n, column: 0n }],
                 cause: err
             });
@@ -456,8 +456,8 @@ export const AccessImpl: PlatformFunction[] = [
             await Promise.resolve(getConnection<MDBReader>(handle));
             closeHandle(handle);
             return null;
-        } catch (err: any) {
-            throw new EastError(`Access close failed: ${err.message}`, {
+        } catch (err) {
+            throw new EastError(`Access close failed: ${thrownMessage(err)}`, {
                 location: [{ filename: "access_close", line: 0n, column: 0n }],
                 cause: err
             });

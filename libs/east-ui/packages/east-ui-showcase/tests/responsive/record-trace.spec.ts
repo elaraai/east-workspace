@@ -20,6 +20,10 @@
  * edge solid in the strong rule, and the row's other steps where a row with
  * every week's stand.
  *
+ * A trace as a field of a machine's Details, scrolled under the pinned head's
+ * band, is `record-trace-pinned.spec.ts`'s: it holds the clock, so its page is
+ * made for it alone, where this file's tests share theirs.
+ *
  * Run: `pnpm exec playwright test record-trace`.
  */
 

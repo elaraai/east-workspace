@@ -14,33 +14,38 @@ import {
 import type { UIElement } from "../runtime.js";
 
 /**
- * `<SnapGrid>` — the host's rows as tiles, in rows on a 12-column grid: the
- * Studio's canvas, a published page, and (`variant="wireframe"`) the page
- * library's thumbnails. `data` is an `Array` or a `Dict` of rows, inline or a
- * bound handle; `cell` maps one row to its tile with `SnapGrid.cell`. With
- * `edit` and `editing` over an `Array`, it is the builder's canvas: tiles
- * move, resize, drop and go as drafts of the shared editing session.
+ * `<SnapGrid>` — the host's rows as a page of tiles laid out as rows and
+ * columns that nest, on a px grid, each tile and group sized as a share of its
+ * room, in fixed px, by its content, or to fill the room left: the Studio's
+ * canvas, a published page,
+ * and (`variant="wireframe"`) the page library's thumbnails. `data` is an
+ * `Array` or a `Dict` of rows, inline or a bound handle; `cell` maps one row to
+ * a tile with `SnapGrid.cell` or a group with `SnapGrid.group`, a child naming
+ * its group by `parent`. With `edit` and `editing` over an `Array`, it is the
+ * builder's canvas: tiles move, resize, drop and go as drafts of the shared
+ * editing session.
  *
  * @example
  * ```tsx
  * // .tsx file with the `@jsxImportSource @elaraai/east-ui` pragma
- * import { ArrayType, East, IntegerType, StringType, StructType } from "@elaraai/east";
+ * import { ArrayType, East, IntegerType, StringType, StructType, variant } from "@elaraai/east";
  * import { SnapGrid, Stat, UIComponentType } from "@elaraai/east-ui";
  *
- * const Tile = StructType({ id: StringType, row: StringType, span: IntegerType, label: StringType, value: IntegerType });
+ * const Tile = StructType({ id: StringType, label: StringType, value: IntegerType });
  *
+ * // Cells with no parent are a column: each KPI the page's width, as tall as its content.
  * const page = East.function([], UIComponentType, ($) => {
  *     const tiles = $.const([
- *         { id: "orders", row: "kpis", span: 6n, label: "Orders", value: 128n },
- *         { id: "returns", row: "kpis", span: 6n, label: "Returns", value: 4n },
+ *         { id: "orders", label: "Orders", value: 128n },
+ *         { id: "returns", label: "Returns", value: 4n },
  *     ], ArrayType(Tile));
  *     return <SnapGrid data={tiles} width="1440px"
- *         cell={t => SnapGrid.cell({ key: t.id, row: t.row, span: t.span, content: <Stat label={t.label} value={t.value} /> })} />;
+ *         cell={t => SnapGrid.cell({ key: t.id, height: variant("content", null), content: <Stat label={t.label} value={t.value} /> })} />;
  * });
  * ```
  *
  * @remarks
- * Carries `SnapGrid.cell`, `SnapGrid.uiState`, `SnapGrid.viewState` and `SnapGrid.Types`. Desugars to `SnapGrid.Root(data, config)`.
+ * Carries `SnapGrid.cell`, `SnapGrid.group`, `SnapGrid.uiState`, `SnapGrid.viewState` and `SnapGrid.Types`. Desugars to `SnapGrid.Root(data, config)`.
  */
 function SnapGridTag<T extends SnapGridData>(props: { data: T } & SnapGridConfig<SnapGridRowOf<T>>): UIElement {
     const { data, ...config } = props;
@@ -50,5 +55,5 @@ function SnapGridTag<T extends SnapGridData>(props: { data: T } & SnapGridConfig
 // The tag IS the root, so `Root` is the one factory member it does not carry.
 const { Root: _root, ...authoring } = SnapGridFactory;
 
-/** The callable `<SnapGrid>` tag, carrying `SnapGrid.cell`, `SnapGrid.uiState`, `SnapGrid.viewState` and `SnapGrid.Types`. */
+/** The callable `<SnapGrid>` tag, carrying `SnapGrid.cell`, `SnapGrid.group`, `SnapGrid.uiState`, `SnapGrid.viewState` and `SnapGrid.Types`. */
 export const SnapGrid = Object.assign(SnapGridTag, authoring);

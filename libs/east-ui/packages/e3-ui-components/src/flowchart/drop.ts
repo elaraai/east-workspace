@@ -50,7 +50,7 @@ import type { FlowchartFieldWrites } from "./editing.js";
 import { dropLane, dropState, dropTransition, setFields, type FlowchartHolding, type GestureEdits } from "./edits.js";
 import type { FlowchartLayout, Pt, RouteSeg } from "./layout.js";
 import type { FlowchartDropPlaceWord, FlowchartDropRefusalWord, FlowchartDropWhatWord, FlowchartLandsWord, FlowchartMessages } from "./messages.js";
-import type { FlowchartModel, FlowchartValue, ModelNode } from "./model.js";
+import { rowLabel, type FlowchartModel, type FlowchartValue, type ModelNode } from "./model.js";
 import type { FlowchartSort } from "./read.js";
 import { drawsTransition, type FlowchartSelection } from "./selection.js";
 
@@ -457,7 +457,7 @@ function planState(model: FlowchartModel, band: string, row: number, values: Uin
     const states = bandStates(model, index);
     const r = Math.max(0, Math.min(row, states.length));
     const name = lane.band === "lane" ? lane.label : undefined;
-    const above = r > 0 ? states[r - 1]!.key : undefined;
+    const above = r > 0 ? model.keys.states.drawnOfText(states[r - 1]!.key) : undefined;
     const place: FlowchartDropPlaceWord = above !== undefined ? { place: "after", lane: name, after: above }
         : states.length > 0 ? { place: "start", lane: name } : { place: "in", lane: name };
     return { kind: "addState", band: lane.key, row: r, values, place };
@@ -478,7 +478,7 @@ function planSet(card: Extract<FlowchartDropCard, { does: "set" }>, at: Flowchar
         case "states": {
             if (at.type !== "state") return refused({ why: "onto", lands: "state" });
             const node = model.nodesByKey.get(at.value);
-            return node === undefined || node.ghost || node.dimmed ? GONE : set(node.key, { what: "state", key: node.key });
+            return node === undefined || node.ghost || node.dimmed ? GONE : set(node.key, { what: "state", key: model.keys.states.drawnOfText(node.key) });
         }
         case "transitions": {
             if (at.type !== "transition") return refused({ why: "onto", lands: "transition" });
@@ -492,7 +492,7 @@ function planSet(card: Extract<FlowchartDropCard, { does: "set" }>, at: Flowchar
         case "decisions": {
             if (at.type !== "decision") return refused({ why: "onto", lands: "decision" });
             const decision = model.triggers.get(at.value);
-            return decision === undefined ? GONE : set(decision.key, { what: "decision", label: decision.label });
+            return decision === undefined ? GONE : set(decision.key, { what: "decision", label: rowLabel(model, "decisions", decision.key) });
         }
     }
 }
@@ -501,9 +501,11 @@ function planSet(card: Extract<FlowchartDropCard, { does: "set" }>, at: Flowchar
 function whatTransition(model: FlowchartModel, key: string, plan: (what: FlowchartDropWhatWord) => FlowchartDropPlan): FlowchartDropPlan {
     if (!drawsTransition(model, key)) return GONE;
     const link = model.links.find((l) => keyEqual(l.key, key));
-    if (link !== undefined) return plan({ what: "transition", from: link.from, to: link.to });
+    const ends = (from: string, to: string): FlowchartDropWhatWord =>
+        ({ what: "transition", from: model.keys.states.drawnOfText(from), to: model.keys.states.drawnOfText(to) });
+    if (link !== undefined) return plan(ends(link.from, link.to));
     const node = model.nodes.find((n) => n.inPlaceKeys.some((k) => keyEqual(k, key)));
-    return node === undefined ? GONE : plan({ what: "transition", from: node.key, to: node.key });
+    return node === undefined ? GONE : plan(ends(node.key, node.key));
 }
 
 /**

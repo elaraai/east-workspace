@@ -20,9 +20,10 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { equalFor, some, variant } from "@elaraai/east";
 import { Plan } from "@elaraai/e3-ui/internal";
-import { initializeStore, planSlotRecipe } from "@elaraai/east-ui-components/internal";
+import { clearRefusedEdit, initializeStore, planSlotRecipe } from "@elaraai/east-ui-components/internal";
 import { UIStore } from "@elaraai/east-ui-components";
 import { announced, layOut } from "@elaraai/east-ui-components/testing";
+import { pressAndCarry, refusedAt } from "../shared/lock.test-utils.js";
 import { planMessages } from "./messages.js";
 import { rowSel } from "./plan.test-utils.js";
 import {
@@ -207,6 +208,11 @@ describe("an item its map locks (#1541, U9)", () => {
                 .toEqual([key, true, null, false, null]);
             expect(el.getAttribute("aria-label")).toMatch(/, locked$/);
             expect(el.getAttribute("data-plan-note")).toBe(planMessages.lockedTip());
+            // No load wrote it, so it names no source; and a drag of it says at it why it goes nowhere (#2079).
+            expect(el.querySelector('[data-slot="sourceTag"]')).toBeNull();
+            await pressAndCarry(el);
+            expect(refusedAt(el)).toBe(planMessages.lockedTip());
+            clearRefusedEdit();
         }
         // Hovering a locked bar or tile explains in the canvas tooltip that it cannot move (#1815), and locked elements draw a default cursor.
         const lockedBar = elementOf(c, "jobs", "m1", "j1")!;

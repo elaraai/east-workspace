@@ -125,7 +125,7 @@ function buildStyle(style: ConfiguratorStyle) {
         labelWidth: style.labelWidth !== undefined ? some(style.labelWidth) : none,
         controlsWidth: style.controlsWidth !== undefined ? some(style.controlsWidth) : none,
         previewMinHeight: style.previewMinHeight !== undefined ? some(style.previewMinHeight) : none,
-    } as any, ConfiguratorStyleType);
+    }, ConfiguratorStyleType);
 }
 
 /**
@@ -155,7 +155,7 @@ function createConfiguratorControl(
         value: some(value),
         control,
         hint: hint !== undefined ? some(hint) : none,
-    } as any, ConfiguratorControlType);
+    }, ConfiguratorControlType);
 }
 
 /**
@@ -181,7 +181,7 @@ function createConfiguratorSlot(
         value: none,
         control,
         hint: hint !== undefined ? some(hint) : none,
-    } as any, ConfiguratorControlType);
+    }, ConfiguratorControlType);
 }
 
 /**
@@ -195,7 +195,7 @@ function createConfiguratorSpec(
     label: SubtypeExprOrValue<StringType>,
     value: SubtypeExprOrValue<StringType>,
 ): ExprType<ConfiguratorSpecType> {
-    return East.value({ label, value } as any, ConfiguratorSpecType);
+    return East.value({ label, value }, ConfiguratorSpecType);
 }
 
 /**
@@ -231,14 +231,17 @@ function createConfigurator(
 
     const hasVisual = Object.values(visual).some(field => field !== undefined);
 
+    // Cast at the variant's boundary, as Tabs' items are: the inline `Configurator` arm in component.ts spells a
+    // control's slot with the recursive `node`, the same type as `UIComponentType` once unfolded, which TypeScript
+    // cannot prove of an array's elements.
     return East.value(variant("Configurator", {
-        controls,
+        controls: controls as never,
         preview,
         live: live !== undefined ? live : true,
         aside: aside !== undefined ? some({ label: aside.label, body: aside.body }) : none,
         spec: spec !== undefined ? spec : [],
         style: hasVisual ? some(buildStyle(visual)) : none,
-    } as any), UIComponentType);
+    }), UIComponentType);
 }
 
 /**

@@ -32,7 +32,8 @@ import {
   compareFor, diffFor, encodeBeast2For, equalFor, none, some, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type PartRunner } from '@elaraai/e3';
-import { recordMutate, recordReindex, readRecordState } from './records.js';
+import { PLAIN_SOURCE, readRecordState } from './record-state.js';
+import { recordMutate, recordReindex } from './records.js';
 import { packageImport } from './package-files.js';
 import { workspaceCreate } from './workspaces.js';
 import { workspaceDeploy } from './workspace-files.js';
@@ -234,7 +235,7 @@ describe('the entries index on the real runners', () => {
       for (const index of INDEXES.filter((i) => i.record === name)) {
         const built = record.indexes.get(index.name);
         assert.ok(built !== undefined, `${ws}: ${name} holds ${index.name}`);
-        held[index.name] = built.manifest;
+        held[index.name] = built.sources.get(PLAIN_SOURCE)!;
       }
     }
     return held;

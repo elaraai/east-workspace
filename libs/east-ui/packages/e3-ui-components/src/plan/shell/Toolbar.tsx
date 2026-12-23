@@ -62,11 +62,11 @@
  */
 
 import { useCallback, useMemo } from "react";
-import { Box, Button, HStack, chakra, useRecipe } from "@chakra-ui/react";
+import { Box, Button, chakra, useRecipe } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { StringType, equalFor } from "@elaraai/east";
 import { faAngleDown, faAngleUp, faAnglesDown, faAnglesUp, faArrowPointer, faLink, faTriangleExclamation, type IconDefinition } from "@fortawesome/free-solid-svg-icons";
-import { HOST_RANK, coarseHitArea, useRecordSlicesToolbarItems } from "@elaraai/east-ui-components/internal";
+import { HOST_RANK, coarseHitArea, useRecordSlicesToolbarItems, type SliceRangeBounds } from "@elaraai/east-ui-components/internal";
 import { type ToolbarItem, historyToolbarItem, useKeySearchToolbarItem } from "@elaraai/east-ui-components";
 import { usePlanDispatch } from "../context.js";
 import { usePlanController, usePlanSelector } from "../controller/react.js";
@@ -189,8 +189,9 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     // The window is the date navigator's on a time axis (#1344): every source's range leaves the rail, and the
     // leading source's range editor is the navigator's Range panel. On a number axis the leading source's range
     // stays a chip, and the others follow it. With no source holding the window, the navigator steps the canvas's own.
+    const periodMode = chrome?.periodMode;
     const timeNavigation = chrome?.scale.kind === "time"
-        && (affordances?.includes("range") === true || affordances?.includes("fields") === true);
+        && (periodMode !== undefined || affordances?.includes("range") === true || affordances?.includes("fields") === true);
     const excludeFields = useMemo(() => (windowParts ?? []).flatMap(({ source, part }, i) =>
         (i > 0 || timeNavigation) && part.config.range.type === "some" ? [`${source}.${part.config.range.value}`] : []),
     [windowParts, timeNavigation]);
@@ -199,8 +200,18 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const countWithin = usePlanCountWithin(chrome);
     const within = useMemo(() => (countWithin === undefined || windowParts === undefined || windowParts.length === 0 ? undefined
         : Object.fromEntries(windowParts.map(({ source }) => [source, countWithin]))), [countWithin, windowParts]);
+    const axisBounds = chrome?.scale.bounds;
+    const rangeBounds = useMemo(() => {
+        if (axisBounds === undefined || windowParts === undefined || windowParts.length === 0) return undefined;
+        const out: Record<string, SliceRangeBounds> = {};
+        for (const { source, part } of windowParts) {
+            if (part.config.range.type === "some") out[`${source}.${part.config.range.value}`] = axisBounds;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    }, [axisBounds, windowParts]);
     const rail = useRecordSlicesToolbarItems(slices?.slice, {
         excludeFields,
+        ...(rangeBounds === undefined ? {} : { rangeBounds }),
         ...(within === undefined ? {} : { within }),
         ...(chrome === undefined ? {} : { nouns: chrome.nouns }),
         ...(affordances === undefined ? {} : { affordances: affordances.filter((kind) => kind !== "resolution") }),
@@ -225,9 +236,9 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     const selectEvents = chrome?.selectEvents;
     const tools = chrome?.tools;
     const optimiseItem = chrome?.optimise?.toolbarItem;
-    const resolution = scale?.resolution ?? "";
-    // A period pressed moves the window, and a canvas with no slice has none to move: its segment would do nothing.
-    const showResolution = slices !== undefined && resolutionItems.length > 0;
+    const resolution = periodMode !== undefined ? periodMode.active : (scale?.resolution ?? "");
+    // A period pressed moves the window: in resolution mode requires a slice; in `Plan.axis.period` mode moves the canvas's period directly.
+    const showResolution = (slices !== undefined || periodMode !== undefined) && resolutionItems.length > 0;
     const pickResolution = useCallback((r: string) => dispatch({ t: "resolution.set", resolution: r }), [dispatch]);
     // The overlapping pairs, which the toolbar's chip counts (#1198), and the first, earliest first — what its click
     // selects (PB52), by its events' keys.
@@ -276,12 +287,12 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             <FontAwesomeIcon icon={fold ? faAngleUp : faAngleDown} />
         </Button>;
     }, [levels, words, controller]);
-    const levelStepper = useCallback((compact = false) => <HStack gap="1" data-plan-fold-levels="">
+    const levelStepper = useCallback((compact = false) => <Box css={styles?.foldLevels} data-plan-fold-levels="">
         {levelButton(true)}
         {!compact && <SegMenu label={words.m.levelsLabel()} name="levels" items={levelItems} active={String(levels.open)}
             onPick={(key) => controller.setOpenLevels(Number(key))} />}
         {levelButton(false)}
-    </HStack>, [levelButton, levelItems, levels, words, controller]);
+    </Box>, [levelButton, levelItems, levels, words, controller, styles]);
     // The tools (#1541, U10), while a link kind is editable: Select and Connect, one strip, as the Schematic's are — its
     // words first, then its icons alone — and Connect's menu of the kind it draws while several are editable. Picking a
     // kind holds Connect.
@@ -324,7 +335,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
     }, [drawn, folded, foldToggle, stepped, levels, levelItems, levelStepper, timeNavigation]);
     const timeItem = useMemo((): ToolbarItem | undefined => {
         if (!timeNavigation || scale === undefined || windowParts === undefined || moveWindow === undefined || knownTime === undefined) return undefined;
-        const window = { scale, windowParts, lead, moveWindow, knownTime };
+        const window = { scale, windowParts, lead, moveWindow, knownTime, periodMode };
         const compactControls = <>
             {(folded !== undefined || stepped) && (stepped ? levelStepper() : foldToggle())}
             {showResolution && <Seg label={words.m.resolutionLabel()} name="compact-resolution" items={resolutionItems}
@@ -342,7 +353,7 @@ export function usePlanToolbarItems(chrome: PlanChrome | undefined, overlaps?: P
             forms: [<PlanTimeNavigator {...window} />, <PlanTimeNavigator {...window} shortLabel />, <PlanTimeNavigator {...window} compact />,
                 <PlanTimeNavigator {...window} compact controls={compactControls} />],
         };
-    }, [timeNavigation, scale, windowParts, lead, moveWindow, knownTime, folded, foldToggle, stepped, levelStepper, showResolution, words,
+    }, [timeNavigation, scale, windowParts, lead, moveWindow, knownTime, periodMode, folded, foldToggle, stepped, levelStepper, showResolution, words,
         resolutionItems, resolution, pickResolution, pairs, selectFirst, toolStrip, linkMenu]);
     // A period pressed sets the window's range (`window.preset`, #1740), and the columns' period follows it. A canvas
     // with no slice keeps the axis's stated window, where the effect runner drops a preset: no slice, no segment.

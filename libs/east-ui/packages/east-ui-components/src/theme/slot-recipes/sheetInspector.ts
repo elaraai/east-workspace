@@ -9,7 +9,8 @@
  * and ruled off one from the next, as Studio's inspector's are.
  *
  * Details for one row: its number and id, a Pending or New chip, the lock of
- * a row owned upstream; its issues; its fields — `FieldForm`, whose own
+ * a row owned upstream; why a locked one takes no edit, the shared banner in
+ * a section of its own (east-workspace#2079); its issues; its fields — `FieldForm`, whose own
  * recipe lays them out — a link's halves drawn as the grid draws them, with
  * Edit in sheet; its sub rows; and its gestures. For a band, several rows, or
  * nothing selected, the same sections hold what they show. The Issues tab
@@ -34,7 +35,7 @@ import { INSPECTOR_SECTION, inspectorBase, inspectorSlots } from "./inspector.js
 export const sheetInspectorSlotRecipe = defineSlotRecipe({
     className: "elara-sheet-inspector",
     slots: [
-        ...inspectorSlots, "lock",
+        ...inspectorSlots, "lock", "lockNotice",
         "issues", "issue", "issueField", "issueText",
         "link", "linkCell", "subRows", "subRow", "subRowCode", "subRowName", "subRowFacts",
         "commit",
@@ -52,6 +53,8 @@ export const sheetInspectorSlotRecipe = defineSlotRecipe({
             color: "fg.subtle",
             "& svg": { fontSize: "9px" },
         },
+        /* Why it takes no edit: the shared banner, in the pane's padding. */
+        lockNotice: { ...INSPECTOR_SECTION },
         /* Its issues, each its field and what is wrong. */
         issues: { ...INSPECTOR_SECTION, gap: "6px" },
         issue: { display: "flex", flexDirection: "column", gap: "1px", minWidth: 0 },

@@ -10,10 +10,9 @@
  *     and the page's name scrolling with it, padded 16 16 8;
  *   - pageHead (#1673): what the host draws over the grid, under the page's
  *     head, padded as the rows are;
- *   - row, rowHead (ST9): the rows 16 apart, each under its eyebrow, its tiles
- *     12 apart;
- *   - caption, meter (ST10): 24 over a tile's frame: its name, twelve cells 4 × 8
- *     2 apart, and `N / 12`;
+ *   - row, rowHead (ST9): the tiles 12 apart in reading order, a group's under
+ *     its name;
+ *   - caption (ST10): 24 over a tile's frame: its name and its sizes;
  *   - tile (ST11, ST12): the real component in its frame, taking no touch of its
  *     own, so a tap selects and a drag scrolls; selected, a 2 px `--brand-d`
  *     edge; in conflict, dashed `--warn` (ST37);
@@ -44,9 +43,9 @@ const CONTROL = {
 
 export const snapGridPhoneSlotRecipe = defineSlotRecipe({
     className: "elara-snap-grid-phone",
-    slots: ["root", "scroll", "head", "eyebrow", "title", "pageHead", "rows", "row", "rowHead", "tiles", "tileBlock", "caption", "captionName", "captionSpan", "captionConflict", "conflictDot", "meter", "cell", "tile", "frame",
+    slots: ["root", "scroll", "head", "eyebrow", "title", "pageHead", "rows", "row", "rowHead", "tiles", "tileBlock", "caption", "captionName", "captionSpan", "captionConflict", "conflictDot", "tile", "frame",
         "add", "empty", "emptyGlyph", "emptyTitle", "emptyList",
-        "bar", "barHead", "barTitle", "barClose", "barMove", "barControls", "stepper", "stepperButton", "stepperValue", "barRemove", "barLine",
+        "bar", "barHead", "barTitle", "barClose", "barActions", "barMove", "barControls", "stepper", "stepperButton", "stepperValue", "barRemove", "barLine",
         "outline", "outlineRow", "outlineName", "outlineIcon", "slot",
         "placeBar", "placeHead", "placeTitle", "placeCancel", "placeLine", "placeCount", "saved", "savedCheck",
         "issues", "issuesIntro", "issuesNone", "issue", "issueHead", "issueTitle", "issueLine", "issueKey", "issueValue", "issueActions", "issueAction"],
@@ -73,11 +72,6 @@ export const snapGridPhoneSlotRecipe = defineSlotRecipe({
         captionSpan: { flex: "none", fontFamily: "mono", fontSize: "label.md", fontWeight: "500", color: "fg.subtle", whiteSpace: "nowrap" },
         captionConflict: { ...EYEBROW, flex: "none", display: "inline-flex", alignItems: "center", gap: "8px", color: "fg.warning" },
         conflictDot: { width: "8px", height: "8px", borderRadius: "full", background: "status.warn" },
-        meter: { flex: "none", display: "inline-flex", gap: "2px" },
-        cell: {
-            width: "4px", height: "8px", background: "border.subtle",
-            "&[data-on]": { background: "fg.subtle", "[data-tile-selected] &": { background: "brand.solid" }, "[data-outline-moving] &": { background: "brand.solid" } },
-        },
         /* A tile: its frame first, as the desktop's is; a tap on it is its own. */
         tile: {
             position: "relative", cursor: "pointer", outline: "none",
@@ -113,17 +107,18 @@ export const snapGridPhoneSlotRecipe = defineSlotRecipe({
             flex: "none", width: "44px", height: "44px", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "transparent",
             color: "fg.muted", cursor: "pointer", "& svg": { fontSize: "14px" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
         },
-        barMove: { ...CONTROL, width: "100%" },
+        barActions: { display: "flex", gap: "8px" },
+        barMove: { ...CONTROL, flex: "1", minWidth: "0" },
         barControls: { display: "flex", gap: "8px" },
-        stepper: { flex: "none", display: "inline-flex", height: "44px", boxSizing: "border-box", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md", background: "bg.surface", overflow: "hidden" },
+        stepper: { flex: "1 1 0", minWidth: "0", display: "inline-flex", height: "44px", boxSizing: "border-box", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "md", background: "bg.surface", overflow: "hidden" },
         stepperButton: {
-            flex: "none", width: "42px", height: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "transparent", cursor: "pointer", color: "fg",
+            flex: "none", width: "44px", height: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0", border: "none", background: "transparent", cursor: "pointer", color: "fg",
             "& svg": { fontSize: "14px" }, _disabled: { color: "fg.faint", cursor: "default" }, _focusVisible: { outline: "none", boxShadow: "focusInset" },
         },
         stepperValue: {
-            minWidth: "64px", paddingX: "8px", boxSizing: "border-box", display: "inline-flex", alignItems: "center", justifyContent: "center",
+            flex: "1 1 0", minWidth: "56px", paddingX: "6px", boxSizing: "border-box", display: "inline-flex", alignItems: "center", justifyContent: "center",
             borderInlineWidth: "1px", borderInlineStyle: "solid", borderInlineColor: "border.subtle",
-            fontFamily: "mono", fontSize: "body", fontWeight: "500", color: "fg", whiteSpace: "nowrap",
+            fontFamily: "mono", fontSize: "body.sm", fontWeight: "500", color: "fg", whiteSpace: "nowrap",
             "&[data-dirty]": { background: "brandTint", color: "brandPressed" },
         },
         barRemove: { ...CONTROL, flex: "1", minWidth: "0" },

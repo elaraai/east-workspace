@@ -15,11 +15,13 @@
  * down, off where no row stands that way — `aria-disabled`, so a step onto the first row or the last keeps the keyboard
  * on the chevron that has gone off — and the keyboard stays on the step pressed as the next row's Details are drawn in
  * place of these, whether the band was pinned or not. In a phone's drawer the head is drawn at touch size (SH12), with no
- * band, no steps and none of the host's marks. The issues list each field an issue names and what is wrong.
+ * band, no steps and none of the host's marks. A place that takes no edit — one a load wrote, or one the app's own rule
+ * locks — says why in a notice under its head (east-workspace#2079), with no padlock, which is a place's owned upstream.
+ * The issues list each field an issue names and what is wrong.
  *
  * Styles are the `sheetInspector` recipe's — its eyebrow's, its marks', its steps' and its name's the inspector's shared
- * parts (`inspector.ts`) — the band's the `pinnedBand` recipe's, and a step is the shared `iconButton`, its small ghost
- * square.
+ * parts (`inspector.ts`) — the band's the `pinnedBand` recipe's, the notice the shared banner, and a step is the shared
+ * `iconButton`, its small ghost square.
  *
  * @packageDocumentation
  */
@@ -28,7 +30,9 @@ import { useLayoutEffect, useRef, type MutableRefObject, type ReactNode } from "
 import { Box, chakra, useRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronDown, faChevronUp, faLock } from "@fortawesome/free-solid-svg-icons";
+import { BannerView } from "@elaraai/east-ui-components";
 import { PinnedBand, WordsLine } from "@elaraai/east-ui-components/internal";
+import { lockText } from "../../shared/lock.js";
 import type { SheetWords } from "../words.js";
 import type { TargetIssue } from "./inspector.js";
 
@@ -91,16 +95,16 @@ export interface DetailsHeadProps {
     name: ReactNode;
     /** A draft's chip ({@link draftChip}); none while its drafts leave it as the record holds it. */
     chip: DetailsChip | undefined;
-    /** Owned upstream: its stamped cells are read only, and its head carries the lock. */
+    /** Owned upstream: its stamped cells are read only, and its head carries a padlock — which one that takes no edit has not ({@link DetailsLock}). */
     owned: boolean;
-    /** The lock's words. */
+    /** The padlock's words. */
     ownedWords: string;
     /**
      * The view takes edits: a phone's head keeps a chip's row while there is none (#1584), so the first edit moves nothing
      * under it — the band keeps its marks' row at its own height whatever.
      */
     writes: boolean;
-    /** What the host adds after the chip and the lock: a band's line count. */
+    /** What the host adds after the chip and the padlock: a band's line count. */
     marks?: ReactNode;
     /** The steps to the row before and after, where the host offers them; absent, none. */
     steps?: DetailsSteps | undefined;
@@ -172,6 +176,22 @@ export function DetailsHead({ styles, phone, what, name, chip, owned, ownedWords
             </PinnedBand>
             <Box css={styles.headTitle} data-inspector-id="">{name}</Box>
         </>
+    );
+}
+
+/**
+ * Why a place takes no edit (east-workspace#2079), under its head: its lock's reason, and what the lock stops — the
+ * notice every builder's Details draw for a row a load wrote, or one the app's own rule locks.
+ *
+ * @param props - The `sheetInspector` recipe's slots, the sheet's words, and the place's lock's reason
+ * @returns The notice, or nothing for a place that takes edits
+ */
+export function DetailsLock({ styles, words, locked }: { styles: Styles; words: SheetWords; locked: string | undefined }) {
+    if (locked === undefined) return null;
+    return (
+        <Box css={styles.lockNotice} data-inspector-locked="">
+            <BannerView status="neutral" title={lockText(locked, words.m)} description={words.m.lockStops()} />
+        </Box>
     );
 }
 

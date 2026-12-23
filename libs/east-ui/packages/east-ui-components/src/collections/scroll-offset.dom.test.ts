@@ -18,7 +18,7 @@
  */
 
 import { describe, test, expect, vi } from "vitest";
-import { observeElementOffset } from "@tanstack/react-virtual";
+import { Virtualizer, observeElementOffset } from "@tanstack/react-virtual";
 
 describe("TanStack's scroll-end report", () => {
     test("carries the element's offset now, not the one its last scroll event saw", () => {
@@ -54,5 +54,37 @@ describe("TanStack's scroll-end report", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+/**
+ * How far an offset may be asked for (`virtual-rows.tsx`): the rows of a
+ * bounded frame scroll further than the box they are laid out in once they are
+ * taller than a browser lays an element out (`scroll-extent.ts`), so the frame
+ * says how far. TanStack keeps the method private in its types.
+ */
+describe("TanStack's furthest offset", () => {
+    test("is its own `getMaxScrollOffset`, asked each time a row or an offset is", () => {
+        const element = document.createElement("div");
+        Object.defineProperty(element, "scrollHeight", { configurable: true, get: () => 1_000 });
+        Object.defineProperty(element, "clientHeight", { configurable: true, get: () => 200 });
+        const asked: number[] = [];
+        const virtualizer = new Virtualizer<HTMLElement, Element>({
+            count: 100,
+            estimateSize: () => 32,
+            getScrollElement: () => element,
+            observeElementRect: (_instance, cb) => { cb({ width: 240, height: 200 }); },
+            observeElementOffset: () => {},
+            scrollToFn: (offset) => { asked.push(offset); },
+        });
+        virtualizer._willUpdate();
+        virtualizer.getTotalSize();
+        const furthest = () => {
+            virtualizer.scrollToOffset(9_000);
+            return [virtualizer.getOffsetForIndex(99, "end")?.[0], virtualizer.getOffsetForIndex(90, "start")?.[0], asked.at(-1)];
+        };
+        expect(furthest(), "by itself, how far the element scrolls").toEqual([800, 800, 800]);
+        Object.assign(virtualizer, { getMaxScrollOffset: () => 3_000 });
+        expect(furthest()).toEqual([3_000, 90 * 32, 3_000]);
     });
 });

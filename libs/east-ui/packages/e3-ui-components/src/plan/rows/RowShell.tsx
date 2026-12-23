@@ -11,8 +11,10 @@
  * axis reads its numbers in and every other row leaves empty. The shell renders the gutter identity
  * vocabulary (name / id / sub / value / meta / swatches / status / caret, one
  * grid of caret, name and value slot, a level's indent the caret's cell and
- * its gap), the plot's bucket grid lines, and the shared now / cursor
- * hairlines; the kind renderer supplies the plot content.
+ * its gap), the source a load wrote the row from, tagged after its name and
+ * its meta (`element-source.tsx`), the plot's bucket grid lines, and the shared now / cursor
+ * hairlines; the kind renderer supplies the plot content. The columns a React
+ * host sets stand inside the gutter's cell, after the name (`../columns.tsx`).
  *
  * It is also a treegrid ROW (#819): `role="row"` at its level, selected and
  * expanded as it is, its gutter the `rowheader` and its plot a `gridcell`,
@@ -37,6 +39,7 @@ import { holdsKey, movedCandidate } from "../edit/use-carry.js";
 import { itemCandidate, itemRef, type PlanCandidateGesture, type PlanVeto } from "../edit/candidate.js";
 import type { PlanEventDrop } from "../edit/event-drag.js";
 import { LoadingRowBar, resolveColor, useSlotClass } from "@elaraai/east-ui-components/internal";
+import { PlanRowGutter } from "../columns.js";
 import { usePlanCursor, usePlanDispatch, usePlanGeometry, usePlanScale } from "../context.js";
 import { rowItemKey, type PlanRowValue } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -44,6 +47,7 @@ import type { PlanGridRow } from "../root/grid.js";
 import type { PlanDraftMark } from "../use-plan-editing.js";
 import { PLAN_EVENT_ELEMENT_SELECTOR } from "./element-select.js";
 import { laneBand, laneIndexAt, laneRooms, laneRulesPath } from "./lanes.js";
+import { PlanSourceTag, usePlanRowOrigin } from "./element-source.js";
 import { PlanStatusIcon } from "./StatusIcon.js";
 import { dayRulesPath } from "../../shared/time/rules.js";
 import { usePlanPlotWidth } from "../root/plot-width.js";
@@ -683,10 +687,13 @@ export function RowShell({
             <FontAwesomeIcon icon={faCaretDown} />
         </button>
     );
+    // Where a load wrote its entry, the source's tag at the end of the name's cell (east-workspace#2079).
+    const origin = usePlanRowOrigin(row, ctx);
+    const metaCell = meta !== undefined && <span className={slot(styles.gutterMeta)} data-ctx={ctxAttr} data-plan-gutter="meta">{meta}</span>;
     const nameCell = (
-        <span className={slot(styles.gutterNameCell)} data-plan-gutter="title">
+        <span className={slot(styles.gutterNameCell)} data-plan-gutter="title" data-from={origin !== undefined ? "" : undefined}>
             <span className={slot(styles.gutterLabel)} data-plan-gutter="label">{gutter.label}</span>
-            {meta !== undefined && <span className={slot(styles.gutterMeta)} data-ctx={ctxAttr} data-plan-gutter="meta">{meta}</span>}
+            {origin === undefined ? metaCell : <span className={slot(styles.gutterFrom)}>{metaCell}<PlanSourceTag origin={origin} styles={styles} /></span>}
         </span>
     );
     // A laned row (#1680's review): a gutter line per lane, the lane's height, its caption in the value slot — the
@@ -732,6 +739,7 @@ export function RowShell({
                 ? { t: "focus.clear" }
                 : { t: "row.select", key: row.key })}
         >
+            <PlanRowGutter styles={styles} row={row} height={expanded ? band : height - geometry.rule} strip={ctx === true}>
             <div
                 className={slot(styles.gutterCell)}
                 role="rowheader"
@@ -795,6 +803,7 @@ export function RowShell({
                 {gutterLegend}
                 {gutterAxis}
             </div>
+            </PlanRowGutter>
             <div
                 ref={plotRef}
                 className={slot(styles.plot)}

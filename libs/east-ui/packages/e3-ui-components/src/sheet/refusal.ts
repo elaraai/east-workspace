@@ -23,7 +23,8 @@
 import type { SheetNotice } from "./sheet-types.js";
 
 /**
- * Whether a message says a gesture was refused: nothing of it taken, or — a clear — some of it left as it was.
+ * Whether a message says a gesture was refused: nothing of it taken — a Delete's every row locked among them — or, of a
+ * clear, some of it left as it was.
  *
  * @param notice - The message a gesture left; `null` for none
  * @returns Whether the line that says it takes the danger tone
@@ -40,6 +41,7 @@ export function noticeRefuses(notice: SheetNotice | null): boolean {
         // An action not taken (east-workspace#1915): an `updates` that threw, or a row that may not take it now.
         case "actionRefused":
             return true;
+        case "deleted": return notice.n === 0;
         // A paste no cell took, or a fill (east-workspace#1915).
         case "pasted": return notice.wrote === false;
         case "filled":

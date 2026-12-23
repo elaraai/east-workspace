@@ -45,6 +45,8 @@ import { refusalsText, refusedFields, sessionEntryRefusals } from "../shared/sch
 import type { ScheduleOverlaps } from "../shared/schedule/overlaps.js";
 import { PagedChooser, pagedControl, useCalendarChooser } from "./chooser.js";
 import { EventActions, PlacementFields, useCalendarFieldWords, type CalendarShownResources } from "./controls.js";
+import { eventLock } from "./locks.js";
+import { calendarMessages } from "./messages.js";
 import { type CalendarCommands } from "./actions.js";
 import { eventKey, itemEnd, itemStart, parseResourceKey, resourceChoices, resourceKey, type CalendarItem, type CalendarKind, type CalendarRange, type CalendarRef, type CalendarResource, type CalendarStyles, type CalendarValue } from "./model.js";
 
@@ -199,7 +201,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
     const fieldWords = useCalendarFieldWords(value);
     // A reference field to the paged resource kind chooses by key, through the kind's own paged read (#1424).
     const chooser = useCalendarChooser();
-    const lockedReason = item.locked.type === "some" ? item.locked.value : commands?.editing.externalLock(kind.key, item.key);
+    const lockedReason = eventLock(kind, item);
     const isLocked = lockedReason !== undefined;
     const fieldsReadOnly = commands === undefined || !commands.editing.available(kind.key) || isLocked;
     const renderReference = useCallback((spec: FieldSpecValue) => {
@@ -240,7 +242,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
             {peers.map(peer => <Button key={eventKey(peer)} size="xs" variant="ghost" onClick={() => select([{ kind: peer.kind, key: peer.key }])}>{peer.title}</Button>)}
         </Box>}
         {isLocked && <Box css={styles.refusals} data-calendar-inspector-locked="">
-            <BannerView status="neutral" title={lockedReason} description="It can't be moved, changed or deleted." />
+            <BannerView status="neutral" title={lockedReason} description={calendarMessages.lockStops()} />
         </Box>}
         {/* Each field it names by its form's label, as the Roster's, the Allocation's and the Plan's do. In its section, as
             the Plan's: standing alone in the pane's column, the banner was squeezed to its least height, its lines run out under it. */}
@@ -265,7 +267,7 @@ function OneEvent({ event, value, shown, styles, commands, storageKey, range, ov
 }
 function ManyEvents({ events, commands, styles, select, value, shown }: InspectorArgs & { events: Inspected[] }) {
     const [error, setError] = useState<string>();
-    const isLocked = (event: Inspected) => event.item.locked.type === "some" || commands?.editing.externalLock(event.kind.key, event.item.key) !== undefined;
+    const isLocked = (event: Inspected) => eventLock(event.kind, event.item) !== undefined;
     const editable = events.filter((event) => !isLocked(event));
     const lockedCount = events.length - editable.length;
     const items = editable.map(event => event.item);
@@ -277,7 +279,7 @@ function ManyEvents({ events, commands, styles, select, value, shown }: Inspecto
         <PinnedBar title={summary} />
         {events.map(event => <Button key={eventKey(event.item)} size="xs" variant="ghost" data-locked={isLocked(event) ? "" : undefined} onClick={() => select(events.filter(other => other !== event).map(other => ({ kind: other.item.kind, key: other.item.key })))}>{event.item.title} · Remove from selection</Button>)}
         {lockedCount > 0 && <Box css={styles.refusals} data-calendar-inspector-locked="">
-            <BannerView status="neutral" title={`${lockedCount} locked: left as they are`} />
+            <BannerView status="neutral" title={calendarMessages.lockLeft({ n: lockedCount, count: String(lockedCount) })} />
         </Box>}
         {commands !== undefined && editable.length > 0 && <Box css={styles.bulk}><Box css={styles.sectionHead}>Bulk edit</Box><BulkFields events={editable} value={value} shown={shown} commands={commands} onEdit={() => setError(undefined)} /></Box>}
         {commands !== undefined && <Box css={styles.actions}>

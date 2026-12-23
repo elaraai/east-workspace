@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * Full-bleed single-example screenshots of the Slice.* examples, for precise
  * visual audit against `design/slice.html`. One legible PNG per example to
@@ -11,6 +10,7 @@ import { createServer } from "vite";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { thrownMessage } from "@elaraai/east";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HARNESS_ROOT = path.resolve(__dirname, "../snapshot");
@@ -34,12 +34,15 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1000, height: 640 } });
     const page = await ctx.newPage();
     page.on("pageerror", err => console.log("[pageerror]", err.message));
-    await page.addInitScript(() => { (globalThis as any).__name = (globalThis as any).__name || ((f: any) => f); });
+    // tsx/esbuild `keepNames` wraps fns with `__name` in the serialized evaluate
+    // body; shim it in the page so those calls resolve. The shim is the page's
+    // own script, given as its text: it names a global this file's types do not.
+    await page.addInitScript("globalThis.__name = globalThis.__name || ((fn) => fn)");
 
     for (const example of EXAMPLES) {
         try {
             await page.goto(`${baseUrl}/?file=${encodeURIComponent("slice/slice")}&example=${example}`, { waitUntil: "networkidle", timeout: 30_000 });
-            await page.evaluate(() => (document as any).fonts.ready);
+            await page.evaluate(() => document.fonts.ready);
             await page.waitForTimeout(500);
             const out = path.resolve(__dirname, `../dist-examples/probe-slice-${example}.png`);
             await page.screenshot({ path: out, fullPage: true });
@@ -54,8 +57,8 @@ async function main() {
                 await page.screenshot({ path: editorOut, fullPage: true });
                 console.log(`  shot: probe-slice-${example}-editor.png`);
             }
-        } catch (e: any) {
-            console.log(`  ERROR ${example}: ${e.message}`);
+        } catch (e) {
+            console.log(`  ERROR ${example}: ${thrownMessage(e)}`);
         }
     }
     await browser.close();

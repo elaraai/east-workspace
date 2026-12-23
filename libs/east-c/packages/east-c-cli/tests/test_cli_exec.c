@@ -9,7 +9,17 @@
  * copies each case into a scratch directory, runs `east-c exec` on it — its
  * inputs read as the unit's `decode` says — and holds the exit status, the
  * result's outcome and every output byte to the corpus, so east-c writes what
- * east-node and east-py write for every unit.
+ * east-node and east-py write for every unit. A unit that does not end ok must
+ * also say why on its stderr in the words every runner writes: `Error: ` and
+ * its message, or `Conflict: job <n>: ` and its message, then a line per
+ * source location.
+ *
+ * Then a patch unit's host, which the corpus cannot play: a unit whose host
+ * places segments as they are asked for asks for every segment its ops land in
+ * before it waits for any, takes each as the host places it, and fails in the
+ * host's words when the host says it cannot place one, the others placed or
+ * not (not on Windows, where this gate does not start a process it does not
+ * wait for).
  *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
@@ -39,7 +49,10 @@
 
 #ifndef _WIN32
 #include <dirent.h>
+#include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 
 static int failures = 0;
@@ -196,34 +209,78 @@ static EastValue *load(const char *path, EastType *type)
     return value;
 }
 
-static void test_case(const char *bin, const char *corpus, const char *scratch, const char *name)
+/* What a runner writes to its stderr for an outcome that is not ok, as
+ * TypeScript's unitOutcomeReport gives it: `Error: ` and the message, or
+ * `Conflict: job <n>: ` and the message, then a line per source location, each
+ * line ended. Allocated; NULL when out of memory. */
+static char *report_of(EastValue *outcome)
 {
-    /* A path under `dir` has room for `dir` itself and a name after it. */
-    char case_dir[4096], dir[4096], path[8192];
-    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, name) ||
-        !fmt_path(dir, sizeof(dir), "%s/%s", scratch, name) ||
-        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir))
-        return;
-    EastValue *expected = load(path, case_type());
-    CHECK(expected != NULL, "%s: case.beast2 does not decode", name);
-    if (!expected) {
-        free(east_builtin_get_error());
-        return;
+    bool conflict = strcmp(east_variant_case_name(outcome), "conflict") == 0;
+    EastValue *said = outcome->data.variant.value;
+    EastValue *message = east_struct_get_field(said, "message");
+    EastValue *locations = east_struct_get_field(said, "locations");
+    size_t cap = message->data.string.len + 64;
+    for (size_t i = 0; i < locations->data.array.len; i++)
+        cap +=
+            east_struct_get_field(locations->data.array.items[i], "filename")->data.string.len + 64;
+    char *report = malloc(cap);
+    if (!report) return NULL;
+    size_t at = 0;
+    if (conflict)
+        at += (size_t)snprintf(report, cap, "Conflict: job %lld: %s\n",
+                               (long long)east_struct_get_field(said, "job")->data.integer,
+                               message->data.string.data);
+    else
+        at += (size_t)snprintf(report, cap, "Error: %s\n", message->data.string.data);
+    for (size_t i = 0; i < locations->data.array.len; i++) {
+        EastValue *location = locations->data.array.items[i];
+        at += (size_t)snprintf(report + at, cap - at, "  at %s:%lld:%lld\n",
+                               east_struct_get_field(location, "filename")->data.string.data,
+                               (long long)east_struct_get_field(location, "line")->data.integer,
+                               (long long)east_struct_get_field(location, "column")->data.integer);
     }
-    CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", name, dir);
+    return report;
+}
 
+/* Holds a unit that has run in `dir` to its case: the exit status, the result's
+ * outcome, what its stderr says of an outcome that is not ok, every output
+ * byte, and — unless a host played the case, whose asks are then files of
+ * their own — the paths it must not write. */
+static void hold_case(const char *name, const char *dir, EastValue *expected, int rc, bool hosted)
+{
+    char path[8192];
     EastValue *outcome = east_struct_get_field_idx(expected, 1);
     bool ok = strcmp(east_variant_case_name(outcome), "ok") == 0;
-    char unit[8192], err[8192];
-    if (!fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) ||
-        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir)) {
-        east_value_release(expected);
-        return;
-    }
-    int rc = run_exec(bin, unit, err);
     CHECK(rc == (ok ? 0 : 1), "%s: exit %d, expected %d", name, rc, ok ? 0 : 1);
 
-    fmt_path(path, sizeof(path), "%s/result.beast2", dir);
+    if (!ok) {
+        /* The report ends the unit's stderr: a program's own lines may come
+         * before it. */
+        char *report = report_of(outcome);
+        size_t len = 0;
+        uint8_t *said =
+            fmt_path(path, sizeof(path), "%s.stderr.txt", dir) ? read_file(path, &len) : NULL;
+#ifdef _WIN32
+        /* A runner's stderr is a text stream, which Windows ends each line of
+         * with "\r\n": the gate holds the words, not the platform's line ends. */
+        if (said) {
+            size_t kept = 0;
+            for (size_t i = 0; i < len; i++)
+                if (!(said[i] == '\r' && i + 1 < len && said[i + 1] == '\n'))
+                    said[kept++] = said[i];
+            said[kept] = '\0';
+            len = kept;
+        }
+#endif
+        size_t want = report ? strlen(report) : 0;
+        CHECK(report && said && len >= want && memcmp(said + len - want, report, want) == 0,
+              "%s: its stderr\n%s\ndoes not end with\n%s", name, said ? (const char *)said : "?",
+              report ? report : "?");
+        free(said);
+        free(report);
+    }
+
+    if (!fmt_path(path, sizeof(path), "%s/result.beast2", dir)) return;
     EastValue *result = load(path, east_unit_result_type());
     CHECK(result != NULL, "%s: no result", name);
     if (result) {
@@ -260,13 +317,265 @@ static void test_case(const char *bin, const char *corpus, const char *scratch, 
         }
     }
     EastValue *absent = east_struct_get_field_idx(expected, 3);
-    for (size_t i = 0; i < absent->data.array.len; i++) {
+    for (size_t i = 0; !hosted && i < absent->data.array.len; i++) {
         const char *rel = absent->data.array.items[i]->data.string.data;
         if (!fmt_path(path, sizeof(path), "%s/%s", dir, rel)) continue;
         CHECK(!file_exists(path), "%s: %s is written", name, rel);
     }
+}
+
+static void test_case(const char *bin, const char *corpus, const char *scratch, const char *name)
+{
+    /* A path under `dir` has room for `dir` itself and a name after it. */
+    char case_dir[4096], dir[4096], path[8192];
+    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, name) ||
+        !fmt_path(dir, sizeof(dir), "%s/%s", scratch, name) ||
+        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir))
+        return;
+    EastValue *expected = load(path, case_type());
+    CHECK(expected != NULL, "%s: case.beast2 does not decode", name);
+    if (!expected) {
+        free(east_builtin_get_error());
+        return;
+    }
+    CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", name, dir);
+
+    char unit[8192], err[8192];
+    if (fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) &&
+        fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        hold_case(name, dir, expected, run_exec(bin, unit, err), false);
     east_value_release(expected);
 }
+
+#ifndef _WIN32
+
+/* The corpus's patch unit whose host places segments: three ops, each landing
+ * in a segment of its own. */
+#define HOSTED_CASE "patch-fetch"
+#define HOSTED_OPS 3
+
+static bool ends_with(const char *name, const char *suffix)
+{
+    size_t n = strlen(name);
+    size_t m = strlen(suffix);
+    return n >= m && strcmp(name + n - m, suffix) == 0;
+}
+
+/* The files of a directory whose names end with `suffix`. */
+static size_t count_files(const char *dir, const char *suffix)
+{
+    size_t count = 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL)
+        if (ends_with(entry->d_name, suffix)) count++;
+    closedir(d);
+    return count;
+}
+
+/* Renames every file of a directory whose name ends with `from` to end with
+ * `to` in its place. */
+static void rename_files(const char *dir, const char *from, const char *to)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL) {
+        if (!ends_with(entry->d_name, from)) continue;
+        char old[8192], new[8192];
+        size_t stem = strlen(entry->d_name) - strlen(from);
+        if (snprintf(old, sizeof(old), "%s/%s", dir, entry->d_name) >= (int)sizeof(old) ||
+            snprintf(new, sizeof(new), "%s/%.*s%s", dir, (int)stem, entry->d_name, to) >=
+                (int)sizeof(new))
+            continue;
+        rename(old, new);
+    }
+    closedir(d);
+}
+
+/* Writes to `name` the ask (`<segment>.want`) of a directory that `nth` others
+ * sort before. Returns false, and leaves it empty, when there are no more than
+ * `nth`. */
+static bool nth_ask(const char *dir, size_t nth, char *name, size_t cap)
+{
+    name[0] = '\0';
+    for (size_t i = 0; i <= nth; i++) {
+        char next[256] = "";
+        DIR *d = opendir(dir);
+        if (d) {
+            struct dirent *entry;
+            while ((entry = readdir(d)) != NULL)
+                if (ends_with(entry->d_name, ".want") && strcmp(entry->d_name, name) > 0 &&
+                    (next[0] == '\0' || strcmp(entry->d_name, next) < 0))
+                    snprintf(next, sizeof(next), "%s", entry->d_name);
+            closedir(d);
+        }
+        snprintf(name, cap, "%s", next);
+        if (next[0] == '\0') return false;
+    }
+    return true;
+}
+
+/* Answers every ask in a directory of held-back segments: a segment asked for
+ * (`<segment>.want`) and still held (`<segment>.held`) is placed, by a rename,
+ * or — when the host refuses — answered with `<segment>.error`, written under
+ * another name and renamed, as a host writes one. With `only`, that ask alone
+ * is refused, and every other segment placed. Returns how many it answered. */
+static size_t answer_asks(const char *dir, const char *refusal, const char *only)
+{
+    size_t answered = 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL) {
+        if (!ends_with(entry->d_name, ".want")) continue;
+        char segment[8192], held[8224], answer[8224], partial[8224];
+        if (snprintf(segment, sizeof(segment), "%s/%.*s", dir, (int)(strlen(entry->d_name) - 5),
+                     entry->d_name) >= (int)sizeof(segment))
+            continue;
+        snprintf(held, sizeof(held), "%s.held", segment);
+        if (!file_exists(held)) continue;
+        if (refusal && (!only || strcmp(entry->d_name, only) == 0)) {
+            snprintf(answer, sizeof(answer), "%s.error", segment);
+            snprintf(partial, sizeof(partial), "%s.error.partial", segment);
+            FILE *f = east_fopen_write(partial, "wb");
+            if (f) {
+                fputs(refusal, f);
+                fclose(f);
+                rename(partial, answer);
+            }
+            unlink(held);
+        } else {
+            rename(held, segment);
+        }
+        answered++;
+    }
+    closedir(d);
+    return answered;
+}
+
+/* A patch unit under a host that places segments as they are asked for. The
+ * case's segments are held back, the unit started, and its asks answered until
+ * it ends. Before the first is answered the unit has asked for every segment
+ * its ops land in, and for no other: a job asks for them all before it waits
+ * for any, so its host places them together. With `refusal`, the host answers
+ * that it cannot place a segment, and the unit fails in those words, naming it:
+ * every segment, or — from 0 — the `only`-th by name of those its ops land in,
+ * with the others placed. Returns how many segments the unit left written. */
+static size_t test_patch_host(const char *bin, const char *corpus, const char *scratch,
+                              const char *refusal, int only)
+{
+    char what[64], run[32];
+    if (!refusal)
+        snprintf(run, sizeof(run), "hosted");
+    else if (only < 0)
+        snprintf(run, sizeof(run), "refused");
+    else
+        snprintf(run, sizeof(run), "refused-%d", only);
+    snprintf(what, sizeof(what), HOSTED_CASE " (%s)", run);
+    char case_dir[4096], dir[4096], path[8192], segments[8192], unit[8192], err[8192];
+    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, HOSTED_CASE) ||
+        !fmt_path(dir, sizeof(dir), "%s/%s-%s", scratch, HOSTED_CASE, run) ||
+        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir) ||
+        !fmt_path(segments, sizeof(segments), "%s/base.beast2.segments", dir) ||
+        !fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) ||
+        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        return 0;
+    EastValue *expected = load(path, case_type());
+    CHECK(expected != NULL, "%s: case.beast2 does not decode", what);
+    if (!expected) {
+        free(east_builtin_get_error());
+        return 0;
+    }
+    CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", what, dir);
+    rename_files(segments, ".beast2", ".beast2.held");
+    size_t held = count_files(segments, ".held");
+    CHECK(held >= HOSTED_OPS, "%s: the case stages %zu segments, fewer than its ops land in", what,
+          held);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (!freopen(err, "w", stderr)) _exit(126);
+        execl(bin, bin, "exec", unit, (char *)NULL);
+        _exit(127);
+    }
+    CHECK(pid > 0, "%s: the runner did not start", what);
+
+    /* A minute for the whole unit: it does its work in well under a second. */
+    size_t together = 0;
+    size_t answered = 0;
+    char refused[256] = "";
+    int status = 0;
+    bool ended = pid <= 0;
+    for (int tick = 0; !ended && tick < 6000; tick++) {
+        size_t asks = count_files(segments, ".want");
+        /* Nothing is answered until the unit has asked for every segment its
+         * ops land in. */
+        if (answered > 0 || asks >= HOSTED_OPS) {
+            if (answered == 0) {
+                together = asks;
+                if (only >= 0)
+                    CHECK(nth_ask(segments, (size_t)only, refused, sizeof(refused)),
+                          "%s: no ask to refuse", what);
+            }
+            answered += answer_asks(segments, refusal, only >= 0 ? refused : NULL);
+        }
+        ended = waitpid(pid, &status, WNOHANG) == pid;
+        if (!ended) {
+            struct timespec pause = {0, 10 * 1000 * 1000};
+            nanosleep(&pause, NULL);
+        }
+    }
+    if (!ended) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    CHECK(ended, "%s: the unit did not end: it asked for %zu segments, and %zu were answered", what,
+          count_files(segments, ".want"), answered);
+    CHECK(together == HOSTED_OPS,
+          "%s: the unit asked for %zu segments before any was placed, where a job asks for the %d "
+          "its ops land in, and for no other",
+          what, together, HOSTED_OPS);
+    int rc = ended && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+    if (!refusal) {
+        hold_case(what, dir, expected, rc, true);
+    } else {
+        CHECK(rc == 1, "%s: exit %d, expected 1", what, rc);
+        EastValue *result = fmt_path(path, sizeof(path), "%s/result.beast2", dir)
+                                ? load(path, east_unit_result_type())
+                                : NULL;
+        CHECK(result != NULL, "%s: no result", what);
+        if (result) {
+            EastValue *outcome = east_struct_get_field_idx(result, 0);
+            const char *tag = east_variant_case_name(outcome);
+            CHECK(strcmp(tag, "failed") == 0, "%s: the outcome is %s, expected failed", what, tag);
+            if (strcmp(tag, "failed") == 0) {
+                const char *message =
+                    east_struct_get_field(outcome->data.variant.value, "message")->data.string.data;
+                CHECK(strncmp(message, "patch: job 0: ", 14) == 0 && strstr(message, refusal),
+                      "%s: the failure is not the job's, in its host's words: %s", what, message);
+                /* The segment refused, its ask's name less ".want". */
+                if (refused[0] != '\0') {
+                    refused[strlen(refused) - strlen(".want")] = '\0';
+                    CHECK(strstr(message, refused), "%s: the failure does not name %s: %s", what,
+                          refused, message);
+                }
+            }
+            east_value_release(result);
+        }
+        free(east_builtin_get_error());
+        if (fmt_path(path, sizeof(path), "%s/out.beast2", dir))
+            CHECK(!file_exists(path), "%s: a manifest is written", what);
+    }
+    east_value_release(expected);
+    return fmt_path(path, sizeof(path), "%s/out.beast2.segments", dir)
+               ? count_files(path, ".beast2")
+               : 0;
+}
+
+#endif /* !_WIN32 */
 
 /* A unit whose platforms are empty loads none, so a program calling one fails,
  * naming it: e3 lets a reader run a one-shot on such a unit. The program calls
@@ -352,6 +661,17 @@ int main(int argc, char **argv)
     }
     for (size_t i = 0; i < names->data.array.len; i++)
         test_case(argv[1], corpus, scratch, names->data.array.items[i]->data.string.data);
+#ifndef _WIN32
+    test_patch_host(argv[1], corpus, scratch, NULL, -1);
+    test_patch_host(argv[1], corpus, scratch, "the store is closed", -1);
+    /* Each segment its ops land in refused in turn, the others placed: one of
+     * them is the last the job comes to, after it has written what the ops
+     * before it made. */
+    size_t begun = 0;
+    for (int only = 0; only < HOSTED_OPS; only++)
+        begun += test_patch_host(argv[1], corpus, scratch, "the store is closed", only);
+    CHECK(begun > 0, "no job had written a segment before it came to the one refused");
+#endif
     size_t count = names->data.array.len;
     east_value_release(names);
     if (failures > 0) {
@@ -359,8 +679,8 @@ int main(int argc, char **argv)
         return 1;
     }
     remove_tree(scratch);
-    printf("cli exec gate: a unit given no platform fails naming it, and all %zu corpus cases "
-           "pass\n",
+    printf("cli exec gate: a unit given no platform fails naming it, a patch unit asks its host "
+           "for its segments together, and all %zu corpus cases pass\n",
            count);
     return 0;
 }

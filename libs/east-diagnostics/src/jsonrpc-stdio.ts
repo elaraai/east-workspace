@@ -11,9 +11,37 @@ export interface JsonRpcMessage {
   jsonrpc: "2.0";
   id?: number | string | null;
   method?: string;
-  params?: any;
+  /** JSON from the other end, whatever it sent: read with `valueAt` / `stringAt`. */
+  params?: unknown;
   result?: unknown;
   error?: { code: number; message: string };
+}
+
+/**
+ * The value at a path in a message's `params` or `result`: a name is an
+ * object's own key, a number an array's index, counted from the end when
+ * negative. A message is JSON from the other end, so every step is checked:
+ * `undefined` where a step is not there. Only what JSON holds is read: an
+ * array has no keys, and an object none it inherits.
+ */
+export function valueAt(value: unknown, ...path: (string | number)[]): unknown {
+  let at = value;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (!Array.isArray(at)) return undefined;
+      at = (at as unknown[]).at(step);
+    } else {
+      if (typeof at !== "object" || at === null || Array.isArray(at) || !Object.hasOwn(at, step)) return undefined;
+      at = (at as Record<string, unknown>)[step];
+    }
+  }
+  return at;
+}
+
+/** The string at a path (`valueAt`); `undefined` where there is none, or it is not a string. */
+export function stringAt(value: unknown, ...path: (string | number)[]): string | undefined {
+  const found = valueAt(value, ...path);
+  return typeof found === "string" ? found : undefined;
 }
 
 /** Encode one message as a framed chunk. */

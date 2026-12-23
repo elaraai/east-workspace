@@ -12,7 +12,7 @@
  * Note: These tests require MinIO running on localhost:9000.
  * Run `npm run dev:services` to start Docker containers.
  */
-import { East, variant, none } from "@elaraai/east";
+import { East, some, none } from "@elaraai/east";
 import { describeEast, Assert, NodePlatform } from "@elaraai/east-node-std";
 import { Storage } from "@elaraai/east-node-io";
 import * as ex from "./s3.examples.js";
@@ -21,9 +21,9 @@ import * as ex from "./s3.examples.js";
 const TEST_CONFIG = {
     region: "us-east-1",
     bucket: "test-bucket",
-    accessKeyId: variant('some', "minioadmin"),
-    secretAccessKey: variant('some', "minioadmin"),
-    endpoint: variant('some', "http://localhost:9000"),
+    accessKeyId: some("minioadmin"),
+    secretAccessKey: some("minioadmin"),
+    endpoint: some("http://localhost:9000"),
 };
 
 await describeEast("S3 platform functions", (test) => {

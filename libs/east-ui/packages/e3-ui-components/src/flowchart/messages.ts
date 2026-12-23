@@ -32,10 +32,11 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor, printFor } from "@elaraai/east";
+import { StringType, printFor } from "@elaraai/east";
 import { editingMessages, type EditingMessages, type EditingWords } from "@elaraai/east-ui-components";
 import { withArticle as aNoun } from "../shared/article.js";
 import { pagedLoadingMessages, type PagedLoadingMessages } from "../shared/loading.js";
+import { lockText, lockWords, readLockReason, type LockWords } from "../shared/lock.js";
 import { hiddenByText, joinedWords, keyRefusedText, kindPlural, lowerWord, unheldByScopeText, type HiddenWords } from "../shared/schedule/words.js";
 import type { FlowchartBinsRefusalWord } from "./details.js";
 import type { FlowchartGesture } from "./edits.js";
@@ -73,7 +74,10 @@ export type FlowchartDropPlaceWord =
     | { readonly place: "before"; readonly lane: string }
     | { readonly place: "end" };
 
-/** What a dropped card sets its fields on, as its words name it: a state by its key, a transition by its ends, a lane by its name, a decision by its label. */
+/**
+ * What a dropped card sets its fields on, as its words name it: a state by its key, a transition by its ends, a lane by its
+ * name, a decision by its label — each key as its row draws it.
+ */
 export type FlowchartDropWhatWord =
     | { readonly what: "state"; readonly key: string }
     | { readonly what: "transition"; readonly from: string; readonly to: string }
@@ -185,7 +189,7 @@ export type FlowchartLegendReadWord =
     | { readonly read: "list"; readonly label: string; readonly top: string; readonly on: "card" | "label" };
 
 /** The Flowchart's message table: its own words, the rail's, the loading line's, and the editing session's. */
-export interface FlowchartMessages extends EditingMessages, HiddenWords, PagedLoadingMessages {
+export interface FlowchartMessages extends EditingMessages, HiddenWords, PagedLoadingMessages, LockWords {
     /** A new lane's label, by its number — `Lane 3`. */
     newLane: (p: FlowchartCount) => string;
     /** "+ LANE": the word under its plus. */
@@ -526,6 +530,7 @@ export function flowchartMessagesOf(nouns: FlowchartNouns): FlowchartMessages {
     return {
         ...editingMessages,
         ...pagedLoadingMessages,
+        ...lockWords,
         // A kind read again as the rail moves: the canvas updates in place, and the line says so.
         lineFiltering: ({ noun }) => [`Updating ${noun}…`],
         lineShort: ({ kind }) => (kind === "filtering" ? "Updating…" : pagedLoadingMessages.lineShort({ kind })),
@@ -619,7 +624,7 @@ export function flowchartMessagesOf(nouns: FlowchartNouns): FlowchartMessages {
                 case "busy": return `${capital(kindPlural(p.kind))} take no edit now`;
                 case "untyped": return keysUntyped(p.kind, p.type);
                 case "placeholder": return `Type the new ${p.kind}'s key first`;
-                case "locked": return equalFor(StringType)(p.reason, "") || equalFor(StringType)(p.reason, "Locked") ? "Locked" : p.reason;
+                case "locked": return lockText(p.reason, lockWords);
             }
         },
         dropCanvas: () => "the canvas",
@@ -668,7 +673,7 @@ export function flowchartMessagesOf(nouns: FlowchartNouns): FlowchartMessages {
                     case "scoped": return `${p.name} isn't changed: ${unheldByScopeText(kindPlural(ONE[p.by]))}`;
                     case "busy": return `${p.name} isn't changed: ${kindPlural(ONE[p.by])} that may name it take no edit now — try again in a moment`;
                 }
-                case "locked": return `${capital(aNoun(ONE[p.sort]))} ${p.name} is locked${equalFor(StringType)(p.reason, "") || equalFor(StringType)(p.reason, "Locked") ? "" : `: ${p.reason}`}`;
+                case "locked": return `${capital(aNoun(ONE[p.sort]))} ${p.name} is locked${readLockReason(p.reason).by === "rule" ? "" : `: ${lockText(p.reason, lockWords)}`}`;
             }
         },
         inspectorLaneStates: ({ n, count, name }) => (n === 0 ? `Holds no ${name}` : `Holds ${count} ${counted(n, name)}`),
