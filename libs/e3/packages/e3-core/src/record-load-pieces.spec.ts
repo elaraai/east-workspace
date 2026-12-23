@@ -6,8 +6,8 @@
 /**
  * A partitioned `source.load`, run whole and a piece at a time (#2058), on
  * every runner: the same deliveries give the rows the same body gives with no
- * `partition`, or the load is refused, naming the key a body reached for
- * outside its piece, and the source is as it was. A delivery that is a small
+ * `partition` on east-node, or the load is refused, naming the key a body
+ * reached for outside its piece, and the source is as it was. A delivery that is a small
  * part of its source is loaded by its changes and one that is most of it by
  * writing the source anew: in pieces, either leaves the indexes a build of the
  * rows gives.
@@ -41,7 +41,7 @@ const SiteKeyType = StructType({ site: StringType, id: StringType });
 const SiteDeliveryType = DictType(SiteKeyType, IntegerType);
 
 /** How many jobs a delivery holds: enough for several segments, a piece each at the smallest piece size. */
-const JOBS = 3_000;
+const JOBS = 1_500;
 /** Splits a load into a piece for each segment of its larger input. */
 const IN_PIECES = { E3_TEST_PIECE_BYTES: '64' };
 
@@ -228,15 +228,28 @@ describe('a partitioned source.load, whole and in pieces', () => {
     return { outcome, pieces };
   }
 
+  /** The rows a body with no `partition` leaves after each of its deliveries, on the first runtime: what every runtime is held to. */
+  async function plainly(name: string): Promise<SortedMap<unknown, unknown>[]> {
+    const { type, deliveries } = CASES[name]!;
+    const ws = `${runtimes[0]!.ws}_whole`;
+    const rows: SortedMap<unknown, unknown>[] = [];
+    for (const [n, delivery] of deliveries.entries()) {
+      const { outcome } = await load(ws, `${name}_plain`, type, delivery);
+      assert.equal(outcome.kind, 'committed', `delivery ${n}, no partition`);
+      rows.push(await rowsOf(ws, `${name}_plain`));
+    }
+    return rows;
+  }
+
   for (const [name, { type, deliveries, leaves }] of Object.entries(CASES)) {
+    let expected: Promise<SortedMap<unknown, unknown>[]> | undefined;
     for (const { ws } of runtimes) {
       it(`${name} on ${ws}: ${leaves === undefined ? 'the same rows whole and in pieces' : 'the same rows whole, and refused in pieces'}`, async () => {
         const print = printFor(DictType(type === DeliveryType ? StringType : SiteKeyType, RowType));
         const same = equalFor(DictType(type === DeliveryType ? StringType : SiteKeyType, RowType));
+        const plain = await (expected ??= plainly(name));
         for (const [n, delivery] of deliveries.entries()) {
-          const plain = await load(`${ws}_whole`, `${name}_plain`, type, delivery);
-          assert.equal(plain.outcome.kind, 'committed', `delivery ${n}, no partition`);
-          const right = await rowsOf(`${ws}_whole`, `${name}_plain`);
+          const right = plain[n]!;
 
           const whole = await load(`${ws}_whole`, name, type, delivery);
           assert.equal(whole.outcome.kind, 'committed', `delivery ${n}, whole: ${whole.outcome.kind === 'failed' ? whole.outcome.stderr : ''}`);

@@ -5,8 +5,9 @@
 
 /**
  * The programs a load is applied with (`record-delta-programs.ts`), each run as
- * a task on east-c, as a load runs it: what a delta's merge makes of two
- * changes of one key, and what its route to a collection gives a `patch` unit.
+ * a task named for east-c, as a load runs it: on east-node where a machine has no
+ * east-c. What a delta's merge makes of two changes of one key, and what its
+ * route to a collection gives a `patch` unit.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -51,7 +52,7 @@ const row = (press: string, hours: bigint): ValueTypeOf<typeof JobType> => ({ pr
 const LARGEST = (1n << 63n) - 1n;
 const encodeTask = encodeBeast2For(TaskObjectType);
 
-describe("a load's delta programs, on east-c", () => {
+describe("a load's delta programs, as a load runs them", () => {
   let repo: string;
   let storage: LocalStorage;
   let runner: LocalTaskRunner;
@@ -76,7 +77,7 @@ describe("a load's delta programs, on east-c", () => {
       environment: none,
     }));
     let stderr = '';
-    const result = await runner.execute(storage, task, inputs, { force: true, onStderr: (text) => { stderr += text; } });
+    const result = await runner.execute(storage, task, inputs, { force: true, anyRuntime: true, onStderr: (text) => { stderr += text; } });
     if (result.state === 'success') return { output: (await datasetRead(storage, repo, result.outputHash!)).value };
     return { refused: `${stderr}${result.error ?? ''}` };
   }

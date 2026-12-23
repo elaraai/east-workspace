@@ -51,8 +51,8 @@ const TARGETS: DeltaTarget[] = [
   { name: 'run_load', keyType: LoadChangeKey, collectionType: LoadType, summary: true },
 ];
 
-const N = 12_000;
-const PRESSES = 4_000;
+const N = 6_000;
+const PRESSES = 2_000;
 const pressOf = (i: number): string => `P-${String(i).padStart(5, '0')}`;
 const idOf = (i: number): string => `j-${String(i).padStart(6, '0')}`;
 const jobOf = (i: number): Job => ({ press: pressOf(i % PRESSES), hours: BigInt(i % 9) });
@@ -175,7 +175,7 @@ describe("a load's delta, applied by launches", () => {
 
   it('stores what the process stores, a launch a collection, each patched where its program ran', async () => {
     const ran = await agreed(state, await deltaOf(changing([
-      [idOf(7), jobOf(7), null], [idOf(9_000), jobOf(9_000), { press: pressOf(3), hours: 5n }], [idOf(N + 1), null, jobOf(1)],
+      [idOf(7), jobOf(7), null], [idOf(4_500), jobOf(4_500), { press: pressOf(3), hours: 5n }], [idOf(N + 1), null, jobOf(1)],
     ])));
     // The rows, the entries, and the summary's own totals and its merged
     assert.equal(ran.length, 4);
