@@ -53,6 +53,8 @@ const decodeWeek = decodeBeast2For(sx.ScheduleWeek);
 const weekEqual = equalFor(sx.ScheduleWeek);
 const rosterRolesEqual = equalFor(Schedule.Types.RosterRoles);
 const allocationRolesEqual = equalFor(Schedule.Types.AllocationRoles);
+/** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
+const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString) };
 const statusEqual = equalFor(Schedule.Types.PeriodStatus);
 
 /** The warehouse's duty kind, every one of the Roster's roles mapped, its hours less the unpaid break. */
@@ -298,7 +300,7 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
         const B1 = await booking();
         assert.ok(allocationRolesEqual(bookingKind.read(encodeBooking(B1)), {
             at: B1.at, lane: "B-1", request: some("LD-2203"), quantity: 24, allocations: new SortedMap([["K-109", 24]], byString),
-            hold: variant("days", 9), kind: some("MC14"),
+            hold: variant("days", 9), kind: some("MC14"), ...ENDLESS,
         }));
         assert.deepEqual([bookingKind.lanes, bookingKind.allocations, bookingKind.kinded], ["bays", "kilns", true]);
         assert.ok(equalFor(OptionType(StringType))(bookingKind.unit, some("m³")), "the quantity's unit, its role's");
@@ -309,7 +311,7 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
         const B1 = await booking();
         const moved = bookingKind.write(encodeBooking(B1), {
             at: at("2027-05-11T06:35:00Z"), lane: "B-2", request: some("LD-2203"), quantity: 24,
-            allocations: new SortedMap([["K-109", 12], ["K-110", 12]], byString), hold: variant("days", 9), kind: some("MC14"),
+            allocations: new SortedMap([["K-109", 12], ["K-110", 12]], byString), hold: variant("days", 9), kind: some("MC14"), ...ENDLESS,
         });
         assert.ok(bookingEqual(decodeBooking(moved), { ...B1, bay: "B-2", at: at("2027-05-11T06:35:00Z"), kilns: new SortedMap([["K-109", 12], ["K-110", 12]], byString) }));
     });
@@ -324,8 +326,8 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
             }).buildAllocation("booking");
         });
         const bookingKind = await builtAllocation(program);
-        const roles: ValueTypeOf<typeof Schedule.Types.AllocationRoles> = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: none, quantity: 0,
-            allocations: new SortedMap([["K-109", 0]], byString), hold: variant("days", 0), kind: none };
+        const roles = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: none, quantity: 0,
+            allocations: new SortedMap([["K-109", 0]], byString), hold: variant("days", 0), kind: none, ...ENDLESS };
         assert.ok(bookingEqual(decodeBooking(bookingKind.create(roles, none)), {
             bay: "B-1", at: roles.at, load: none, m3: 0, kilns: roles.allocations, dryFor: variant("days", 0), spec: none,
             specMeasured: "unmeasured", instruction: some("Reserved in B-1"),
@@ -345,8 +347,8 @@ describe("Schedule.events — the Allocation's roles (buildAllocation)", () => {
 
     test("books a new booking from its roles and a request's values; a reservation's own fields are their type's default (B13)", async () => {
         const bookingKind = await builtAllocation(bookingProgram);
-        const roles: ValueTypeOf<typeof Schedule.Types.AllocationRoles> = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: some("LD-2235"), quantity: 8,
-            allocations: new SortedMap<string, number>([], byString), hold: variant("days", 9), kind: some("MC10") };
+        const roles = { at: at("2027-05-11T00:15:00Z"), lane: "B-1", request: some("LD-2235"), quantity: 8,
+            allocations: new SortedMap<string, number>([], byString), hold: variant("days", 9), kind: some("MC10"), ...ENDLESS };
         const Values = StructType({ specMeasured: StringType, instruction: OptionType(StringType) });
         const booked = bookingKind.create(roles, some(encodeBeast2For(Values)({ specMeasured: "MC10", instruction: some("Sticker every 600 mm") })));
         assert.ok(bookingEqual(decodeBooking(booked), {

@@ -139,7 +139,7 @@ export type AllocationFit = FitAnswers<FitAsk, Day, FitResult>;
  * @param of - The day it is asked of, where it is one the board derives
  * @returns The fit's words; `undefined` while an answer may yet come
  */
-export function fitFailure(fit: AllocationFit, ask: FitAsk, of?: Day): string | undefined {
+export function fitFailure(fit: Pick<AllocationFit, "error" | "refused">, ask: FitAsk, of?: Day): string | undefined {
     return fit.error ?? fit.refused(ask, of);
 }
 

@@ -154,6 +154,11 @@ export interface DockPaneProps {
     /** Animate the size along the axis. */
     animated?: boolean | undefined;
     /**
+     * Whether a press on the open tab collapses the pane, as one on the row's own room does (#2093): for a pane whose one tab
+     * is its name, where the whole row reads as its head. `false` by default: a tab's press opens the tab.
+     */
+    tabCollapses?: boolean | undefined;
+    /**
      * Whether, open, the pane is taken to its host's whole body — `BuilderFrame`'s `whole`, driven by the host (a hand
      * test, 8 Dec 2026). Its collapse then steps it back to its width, as a press on its row's own room does.
      */
@@ -197,7 +202,8 @@ export interface DockPaneProps {
  * click alone, never the second of a double-click, which would undo the
  * first; never the press that closes the row's own `+n` menu, which is the
  * menu's; and never on a phone's drawer's head, where a finger between two
- * tabs would close the drawer. The control stands at the middle of the rail,
+ * tabs would close the drawer. A host whose pane has its name for its one tab
+ * has a press on that collapse it too (`tabCollapses`). The control stands at the middle of the rail,
  * whatever the rail's size, open or collapsed (`--dock-rail`, a sidebar's
  * geometry), and the keyboard's focus follows it as it toggles the pane: the
  * control is drawn in the row or on the rail's bar, never the same button.
@@ -358,6 +364,14 @@ export function DockPane(props: DockPaneProps) {
     }, [step]);
     // A phone's drawer's head takes no press: its tabs are a finger apart, and a tap between two would close the drawer.
     const rowToggles = collapsible && !inDrawer;
+    const tabCollapses = rowToggles && props.tabCollapses === true;
+    // The open tab's press, where it collapses the pane: a first click alone, as the row's; and, by the keyboard, the
+    // focus goes on to the control the rail draws, for the tab goes with the row.
+    const onTabCollapse = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+        if (event.detail > 1) return;
+        refocus.current = event.detail === 0;
+        step();
+    }, [step]);
 
     // The open tab: driven by the host's `tab`, else kept by the structural
     // storage key; the first when none is.
@@ -608,7 +622,7 @@ export function DockPane(props: DockPaneProps) {
                                         css={styles.tab}
                                         {...(open ? { "data-selected": "" } : {})}
                                         {...(squeezed ? { "data-squeezed": "", title: tab.label } : {})}
-                                        onClick={() => openTabKey(tab.key)}
+                                        onClick={open && tabCollapses ? onTabCollapse : () => openTabKey(tab.key)}
                                         onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => onTabKeyDown(event, tab.key)}
                                     >
                                         <ChakraBox as="span" css={styles.tabLabel}>{tab.label}</ChakraBox>

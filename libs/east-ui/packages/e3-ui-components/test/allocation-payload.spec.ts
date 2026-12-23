@@ -8,8 +8,8 @@
  * (#1372, `Builder Interfaces Spec.md` §6): its tag's East function binds the
  * bookings, the days, the bays, the kilns and the loads as the kiln yard's example
  * does, and compiles against the platform a UI task's preview gives it, so what
- * the payload reads is e3's. The lanes, the resources and the requests come
- * from their kinds' accessors; the day's bookings through the slice's booking source,
+ * the payload reads is e3's. The board has one booking kind; its lanes, its
+ * requests and the resources its allocations are on come from their kinds' accessors; the day's bookings through the slice's booking source,
  * each one's roles as the kind reads its row, and the record never whole; a
  * booking's roles written over its row leave its own fields as they were (B1); a
  * booking is made with its request's values, a reservation with their types'
@@ -44,6 +44,8 @@ const bookingEqual = equalFor(Booking);
 const rolesEqual = equalFor(ScheduleAllocationRolesType);
 const statusEqual = equalFor(Allocation.Types.Status);
 type Payload = ValueTypeOf<typeof AllocationPayloadType>;
+/** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
+const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString) };
 
 /** The kiln yard's payload, the tag over its records as the kiln yard's example binds them. */
 const program = East.function([], AllocationPayloadType, ($) => {
@@ -88,75 +90,75 @@ async function built(): Promise<Payload> {
 
 describe("the Allocation's payload over the kiln yard's records", () => {
     test("builds the lanes, the resources and the requests from their kinds' accessors, and the booking kind over the yard's own rows", async () => {
-        const value = await built();
-        assert.ok(equalFor(ArrayType(Allocation.Types.Lane))(value.lanes, [
+        const value = await built(), yard = value.kinds[0]!;
+        assert.ok(equalFor(ArrayType(Allocation.Types.Lane))(yard.lanes, [
             { key: "B-1", label: "B-1", offset: variant("minutes", 15) },
             { key: "B-2", label: "B-2", offset: variant("minutes", 35) },
             { key: "B-3", label: "B-3", offset: variant("minutes", 55) },
         ]), "a lane per bay, at its offset past the hour");
-        assert.equal(value.resources.length, 33);
-        const k209 = value.resources.find((resource) => resource.key === "K-209")!;
+        assert.equal(value.holders.get("kilns")!.resources.length, 33);
+        const k209 = value.holders.get("kilns")!.resources.find((resource) => resource.key === "K-209")!;
         assert.ok(equalFor(Allocation.Types.Resource)(k209, {
             key: "K-209", label: "K-209", group: some("Hall B"), meta: none, note: none, min: 20, max: 40, hold: variant("days", 7),
             jobs: [{ label: "planned", start: new Date("2027-05-19T00:00:00Z"), end: new Date("2027-05-27T00:00:00Z") }],
         }), "K-209, its every accessor");
-        assert.equal(value.requests.length, 27);
-        const ld2231 = value.requests.find((request) => request.key === "LD-2231")!;
+        assert.equal(yard.requests.length, 27);
+        const ld2231 = yard.requests.find((request) => request.key === "LD-2231")!;
         assert.ok(equalFor(Allocation.Types.Request)(ld2231, {
             key: "LD-2231", label: "LD-2231", meta: none, quantity: 21, hold: variant("days", 8), kind: some("MC12"), due: none, window: none, details: [],
         }));
-        assert.ok(isTypeEqual(fromEastTypeValue(value.booking.rowType), Booking), "the booking kind's rows are the yard's own");
-        assert.deepEqual([value.booking.lanes, value.booking.allocations, value.booking.kinded, value.fit.name, value.inspector], ["bays", "kilns", true, "yard_fit", true]);
-        assert.ok(equalFor(OptionType(StringType))(value.booking.unit, some("m³")), "the quantity's unit, its role's");
+        assert.ok(isTypeEqual(fromEastTypeValue(yard.booking.rowType), Booking), "the booking kind's rows are the yard's own");
+        assert.deepEqual([yard.booking.lanes, yard.booking.allocations, yard.booking.kinded, yard.fit.name, value.inspector], ["bays", "kilns", true, "yard_fit", true]);
+        assert.ok(equalFor(OptionType(StringType))(yard.booking.unit, some("m³")), "the quantity's unit, its role's");
     });
 
     test("reads the day's bookings through the slice's booking source — Tue 11's 26, each its roles as the kind reads its row — and the record never whole", async () => {
-        const value = await built();
-        const rows = await h.ready(() => value.booking.rows(TUE, WED));
+        const yard = (await built()).kinds[0]!;
+        const rows = await h.ready(() => yard.booking.rows(TUE, WED));
         assert.equal(rows.size, 26);
         const stored = await h.read(ax.kilnBookings);
         for (const [key, entry] of rows) {
             assert.ok(bookingEqual(decodeBooking(entry.row), stored.get(key)!), `${key}: its row as the record holds it`);
-            assert.ok(rolesEqual(value.booking.read(entry.row), entry.roles), `${key}: its roles, as the kind reads them from its row`);
+            assert.ok(rolesEqual(yard.booking.read(entry.row), entry.roles), `${key}: its roles, as the kind reads them from its row`);
         }
         assert.ok(rolesEqual(rows.get("3101")!.roles, {
             at: new Date("2027-05-11T01:55:00Z"), lane: "B-3", request: some("LD-2201"), quantity: 35,
-            allocations: new SortedMap([["K-209", 35]], byString), hold: variant("days", 7), kind: some("MC14"),
+            allocations: new SortedMap([["K-209", 35]], byString), hold: variant("days", 7), kind: some("MC14"), ...ENDLESS,
         }), "its bay its lane, its load its request, its m³, its kilns its allocations, how long it dries its hold, its spec its kind");
         assert.equal(h.requests("read", "records.kiln_bookings").length, 0, "the bookings are never read whole");
         // Its session is over the record's revision, with no snapshot of the record.
-        assert.equal(value.booking.kind.editing.snapshot.type, "none");
+        assert.equal(yard.booking.kind.editing.snapshot.type, "none");
     });
 
     test("a booking's roles written over its row leave its own fields as they were (B1)", async () => {
-        const value = await built();
+        const yard = (await built()).kinds[0]!;
         const stored = (await h.read(ax.kilnBookings)).get("3113")!;
         const bytes = encodeBooking(stored);
         const at = new Date("2027-05-11T00:15:00Z");
-        const moved = decodeBooking(value.booking.write(bytes, { ...value.booking.read(bytes), lane: "B-1", at, allocations: new SortedMap([], byString) }));
+        const moved = decodeBooking(yard.booking.write(bytes, { ...yard.booking.read(bytes), lane: "B-1", at, allocations: new SortedMap([], byString) }));
         assert.ok(bookingEqual(moved, { ...stored, bay: "B-1", at, kilns: new SortedMap([], byString) }),
             "its bay, its time and its kilns written; its spec, its grades and its instruction its own");
-        assert.ok(bookingEqual(decodeBooking(value.booking.write(encodeBooking(moved), value.booking.read(bytes))), stored), "and back");
+        assert.ok(bookingEqual(decodeBooking(yard.booking.write(encodeBooking(moved), yard.booking.read(bytes))), stored), "and back");
     });
 
     test("a booking is made with its request's values, a reservation with their types' defaults (B13)", async () => {
-        const value = await built();
-        const initial = value.initial("LD-2231");
+        const yard = (await built()).kinds[0]!;
+        const initial = yard.initial("LD-2231");
         if (initial.type !== "some") assert.fail("expected LD-2231's values");
-        const Values = fromEastTypeValue(value.booking.values);
+        const Values = fromEastTypeValue(yard.booking.values);
         assert.ok(equalFor(Values)(decodeBeast2For(Values)(initial.value), {
             specBooked: "MC12", specMeasured: "MC12", gradeBooked: "R", gradeMeasured: "R2", instruction: some("Sticker every 600 mm before loading"),
         }), "LD-2231's values, its grade booked by its letter");
         const at = new Date("2027-05-11T00:15:00Z");
-        const booked = decodeBooking(value.booking.create({
-            at, lane: "B-1", request: some("LD-2231"), quantity: 21, allocations: new SortedMap([["K-601", 21]], byString), hold: variant("days", 8), kind: some("MC12"),
+        const booked = decodeBooking(yard.booking.create({
+            at, lane: "B-1", request: some("LD-2231"), quantity: 21, allocations: new SortedMap([["K-601", 21]], byString), hold: variant("days", 8), kind: some("MC12"), ...ENDLESS,
         }, initial));
         assert.ok(bookingEqual(booked, {
             bay: "B-1", at, load: some("LD-2231"), m3: 21, spec: some("MC12"), dryFor: variant("days", 8), kilns: new SortedMap([["K-601", 21]], byString),
             specBooked: "MC12", specMeasured: "MC12", gradeBooked: "R", gradeMeasured: "R2", instruction: some("Sticker every 600 mm before loading"),
         }), "its roles, and its request's values");
-        const reserved = decodeBooking(value.booking.create({
-            at, lane: "B-2", request: none, quantity: 0, allocations: new SortedMap([["K-305", 0]], byString), hold: variant("days", 0), kind: none,
+        const reserved = decodeBooking(yard.booking.create({
+            at, lane: "B-2", request: none, quantity: 0, allocations: new SortedMap([["K-305", 0]], byString), hold: variant("days", 0), kind: none, ...ENDLESS,
         }, none));
         assert.ok(bookingEqual(reserved, {
             bay: "B-2", at, load: none, m3: 0, spec: none, dryFor: variant("days", 0), kilns: new SortedMap([["K-305", 0]], byString),
@@ -179,9 +181,9 @@ describe("the Allocation's payload over the kiln yard's records", () => {
     });
 
     test("the app's columns read a booking's row as bytes", async () => {
-        const value = await built();
+        const yard = (await built()).kinds[0]!;
         const stored = (await h.read(ax.kilnBookings)).get("3113")!;
-        assert.equal(value.columns[0]!.text(encodeBooking(stored)), "booked MC08 · measured MC22");
-        assert.equal(value.columns[0]!.text(encodeBooking((await h.read(ax.kilnBookings)).get("3101")!)), "MC14");
+        assert.equal(yard.columns[0]!.text(encodeBooking(stored)), "booked MC08 · measured MC22");
+        assert.equal(yard.columns[0]!.text(encodeBooking((await h.read(ax.kilnBookings)).get("3101")!)), "MC14");
     });
 });

@@ -21,6 +21,11 @@
  * placeholders, the issues slot empty at none, and Publish in its slot, off,
  * wherever it cannot publish.
  *
+ * A board of panels (#2093, `panels-toolbar.tsx`) has the same row, each item
+ * in its place: the period beside the layouts, made as the Calendar's and
+ * folding into the View with them; the navigator stepping it; the rail counting
+ * each booking kind and each slot; and the focus in the Table too.
+ *
  * @packageDocumentation
  */
 
@@ -41,14 +46,18 @@ import type { AllocationCommands } from "./actions.js";
 import type { AllocationEditing } from "./editing.js";
 import type { AllocationWords } from "./messages.js";
 import type { AllocationWindow } from "./window.js";
-import { DAY, allocationWords, byWeek, type AllocationStyles, type AllocationValue, type Day, type Issue, type Load, type ResourceRow } from "./model.js";
+import { DAY, allocationWords, byWeek, type AllocationStyles, type AllocationValue, type AllocationView, type Day, type Issue, type Load, type ResourceRow } from "./model.js";
 import { counted, other, type Nouns } from "./nouns.js";
 import { PickerDot, PickerLegend, StatusWords } from "../shared/schedule/period-status.js";
 import { notOnPageText, plural } from "../shared/schedule/words.js";
 import type { HiddenWhy } from "../shared/schedule/hidden.js";
+import type { Period } from "../shared/schedule/window.js";
 
 /** Table, then Timeline, as the mock orders them. */
 const LAYOUTS = [{ key: "table", label: "Table", icon: faTable }, { key: "timeline", label: "Timeline", icon: faChartGantt }] as const;
+
+/** The periods, in the switch's order. */
+const PERIODS = [{ key: "day", label: "Day" }, { key: "week", label: "Week" }, { key: "month", label: "Month" }] as const;
 
 /** The eye's step into the View and the View's step that draws its entry (ruled 27 Oct 2026, "Into the View menu"): one bundle, applied together. */
 const EYE_INTO_VIEW = "allocation.optimise";
@@ -60,7 +69,7 @@ export function countedIssues(issues: readonly Issue[]): Issue[] {
 
 /**
  * What the counted issues are, each kind's count (A63, A81): the refusals holding Save first (#1525), `1 not saved
- * yet`, then `2 overlaps`, `1 over max`; the app's, `N more`.
+ * yet`, then `2 overlaps`, `1 over max`, `1 short`; the app's, `N more`.
  */
 export function issueParts(issues: readonly Issue[], refused = 0): string[] {
     const counted = countedIssues(issues);
@@ -73,6 +82,7 @@ export function issueParts(issues: readonly Issue[], refused = 0): string[] {
         n("overlap") > 0 ? plural(n("overlap"), "overlap") : "",
         n("over") > 0 ? `${n("over")} over max` : "",
         n("under") > 0 ? `${n("under")} under min` : "",
+        n("short") > 0 ? `${n("short")} short` : "",
         custom.length > 0 ? `${custom.length} more` : "",
     ].filter(p => p !== "");
 }
@@ -96,9 +106,20 @@ export function issueSummary(issues: readonly Issue[], refused = 0): { count: nu
 }
 
 interface ToolbarArgs extends AllocationWindow {
+    /** Takes the board to another layout; its view's own layout where it is not given. */
+    setLayout?: ((layout: AllocationView["layout"]) => void) | undefined;
+    /** The period a board of panels shows, those it offers, and what picks one; none on a board of one day's. */
+    period?: { readonly shown: Period; readonly offered: readonly Period[]; readonly pick: (period: Period) => void } | undefined;
+    /**
+     * What the rail counts each source in, by its name in the slice, and the booking kinds' sources, whose range is the
+     * board's own navigation: a board of panels', which has several. The board's one kind and its slots where it is not given.
+     */
+    rail?: { readonly nouns: Readonly<Record<string, string>>; readonly kinds: readonly string[] } | undefined;
+    /** What Search Records searches, in the plural, in running text; the board's bookings where it is not given. */
+    searches?: string | undefined;
     value: AllocationValue;
     styles: AllocationStyles;
-    commands: AllocationCommands;
+    commands: Pick<AllocationCommands, "canEdit" | "publish">;
     /** The editing; `undefined` for a read-only board. */
     editing: AllocationEditing | undefined;
     /** The board's words: its message table, the editing session's among them, and the app's formatters. */
@@ -131,9 +152,10 @@ interface ToolbarArgs extends AllocationWindow {
     onPickerWeeks: (weeks: readonly Date[]) => void;
     /**
      * The focus (A13): its resource, its load, and why the narrowing leaves its row out, as far as e3 has said — the
-     * filters, or a page's scope that does not hold it (#1621); `undefined` while it is shown, or not yet known.
+     * filters, or a page's scope that does not hold it (#1621); `undefined` while it is shown, or not yet known. A board of
+     * panels' is its words (`focusText`), and shows in the Table too.
      */
-    focus: { resource: ResourceRow; load: Load; hidden: HiddenWhy | undefined } | undefined;
+    focus: { resource: ResourceRow; load: Load; hidden: HiddenWhy | undefined } | { readonly name: string; readonly meta: string } | undefined;
     onClearFocus: () => void;
     /** The board's nouns: what the narrowing's summary counts each source in, and what heads each source's fields, folded. */
     nouns: Nouns;
@@ -159,17 +181,25 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     // The layouts this board offers: its switch, in every form, only where there is a choice to make.
     const layouts = LAYOUTS.filter(item => args.layouts.includes(item.key));
     const switches = layouts.length > 1;
+    // And the periods a board of panels offers, its switch only where there is a choice to make.
+    const period = args.period?.shown ?? "day";
+    const periods = PERIODS.filter(item => args.period?.offered.includes(item.key) === true);
+    const picksPeriod = periods.length > 1;
     // The narrowing: one rail over the bookings, the lanes, the resources and the requests, in both layouts, each source counted in the board's noun
     // under the slot the app names it by (#1336, #1339); the bookings' range is the board's own navigation, never a chip of the rail (#1372),
     // and the reference record the check reads narrows nothing, so the rail leaves its source out (#1551).
     const chrome = value.slice.type === "some" ? value.slice.value : undefined;
     const bookings = value.booking.kind;
-    const bookingRange = chrome?.slice.parts.find(part => part.source === bookings.key)?.slice.config.range;
+    const counts = args.rail ?? { kinds: [bookings.key], nouns: { [bookings.key]: `${bookings.name.toLocaleLowerCase(words.locale)} events`, [value.booking.lanes]: other(args.nouns.lane),
+        [value.booking.allocations]: other(args.nouns.resource), requests: other(args.nouns.request) } };
+    const ranges = counts.kinds.flatMap(kind => {
+        const range = chrome?.slice.parts.find(part => part.source === kind)?.slice.config.range;
+        return range?.type === "some" ? [`${kind}.${range.value}`] : [];
+    });
     const railSources = useRailSources(chrome?.slice);
     const rail = useRecordSlicesToolbarItems(railSources, {
-        nouns: { [bookings.key]: `${bookings.name.toLocaleLowerCase(words.locale)} events`, [value.booking.lanes]: other(args.nouns.lane),
-            [value.booking.allocations]: other(args.nouns.resource), requests: other(args.nouns.request) },
-        ...(bookingRange?.type === "some" ? { excludeFields: [`${bookings.key}.${bookingRange.value}`] } : {}),
+        nouns: counts.nouns,
+        ...(ranges.length > 0 ? { excludeFields: ranges } : {}),
         ...(chrome === undefined ? {} : { affordances: chrome.affordances.map(a => a.type) }),
         ...(chrome?.persist.type === "some" ? { persist: chrome.persist.value.type } : {}),
     });
@@ -177,7 +207,7 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     // Search Records (#1398): primary-key navigation over the bookings' record, at the row's end, its words saying so — `Search
     // bookings by key`. Its box is the first thing the row folds, to its icon, before the rail and the day's steps (ruled 25 Oct
     // 2026); at the row's last step it goes into the View, beside the date and the controls.
-    const search = useKeySearchToolbarItem(args.search, { side: "end", rank: SEARCH_BOX_RANK, label: words.m.keySearch({ bookings: other(value.labels.booking) }) });
+    const search = useKeySearchToolbarItem(args.search, { side: "end", rank: SEARCH_BOX_RANK, label: words.m.keySearch({ bookings: args.searches ?? other(value.labels.booking) }) });
     const summary = issueSummary(issues, args.refused);
     const status = args.publishing ? "Publishing" : args.status;
     const unread = args.unread;
@@ -191,9 +221,13 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     const [historyHeld, setHistoryHeld] = useState(historyNow);
     if (!unread && historyHeld !== historyNow) setHistoryHeld(historyNow);
     const showHistory = history !== undefined && (historyNow || (unread && historyHeld));
-    const layout = (key: "table" | "timeline") => setView({ ...view, layout: key });
+    const layout = args.setLayout ?? ((key: AllocationView["layout"]) => setView({ ...view, layout: key }));
     const layoutSeg = (name: string) => <Seg label="Layout" scope="allocation" name={name} items={layouts} active={view.layout} onPick={layout} />;
-    const focus = args.focus;
+    const periodSeg = (name: string) => <Seg label="Period" scope="allocation" name={name} items={periods} active={period} onPick={next => args.period?.pick(next)} />;
+    // The focus's words, and whether it shows: on a board of one day's while its links are drawn, on a board of panels in every layout.
+    const given = args.focus;
+    const focus = given === undefined || "meta" in given ? given : { name: given.resource.label, meta: loadMeta(given) };
+    const focused = focus !== undefined && (timeline || (given !== undefined && "meta" in given));
     // The Elara eye (#1409) and its entry: at the row's floor the eye goes into the View, which lists it in its place
     // (ruled 27 Oct 2026, "Into the View menu"); an eye with no entry keeps to the row.
     const eye = args.optimise !== undefined && args.optimiseEntry !== undefined ? { item: args.optimise, entry: args.optimiseEntry } : undefined;
@@ -203,33 +237,39 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     const controls = (withEye: boolean) => <Box css={styles.controls}>
         {search?.forms[0]}
         {switches && layoutSeg("compact-layout")}
-        {timeline && focus !== undefined && focusChip(false)}
+        {picksPeriod && periodSeg("compact-period")}
+        {focused && focusChip(false)}
         {value.inspector && summary.count > 0 && <Button size="xs" variant="ghost" onClick={args.onIssues}>{summary.label}</Button>}
         {withEye && eye?.entry}
         {heldPublish && <Button size="xs" variant="solid" disabled={!canPublish} loading={args.publishing} aria-label="Publish" aria-busy={args.publishing ? true : undefined}
             onClick={() => commands.publish()}>Publish</Button>}
     </Box>;
     const menu = <ChipMenu label="View" icon={faCalendarDay} onSelect={key => {
+        const picked = periods.find(item => item.key === key);
         if (key === "table" || key === "timeline") layout(key);
+        else if (picked !== undefined) args.period?.pick(picked.key);
         else if (key === "previous") args.step(-1); else if (key === "next") args.step(1);
         else if (key === "issues") args.onIssues(); else if (key === "publish" && canPublish) commands.publish();
     }}>
-        {layouts.map(item => <ChakraMenu.Item key={item.key} value={item.key}>{item.label}</ChakraMenu.Item>)}
-        <ChakraMenu.Separator /><ChakraMenu.Item value="previous">Previous day</ChakraMenu.Item><ChakraMenu.Item value="next">Next day</ChakraMenu.Item>
+        {switches && <>{layouts.map(item => <ChakraMenu.Item key={item.key} value={item.key}>{item.label}</ChakraMenu.Item>)}<ChakraMenu.Separator /></>}
+        {picksPeriod && <>{periods.map(item => <ChakraMenu.Item key={item.key} value={item.key}>{item.label}</ChakraMenu.Item>)}<ChakraMenu.Separator /></>}
+        <ChakraMenu.Item value="previous">{`Previous ${period}`}</ChakraMenu.Item><ChakraMenu.Item value="next">{`Next ${period}`}</ChakraMenu.Item>
         {value.inspector && summary.count > 0 && <ChakraMenu.Item value="issues">{summary.label}</ChakraMenu.Item>}
         {heldPublish && <><ChakraMenu.Separator /><ChakraMenu.Item value="publish" disabled={!canPublish}>Publish</ChakraMenu.Item></>}
     </ChipMenu>;
-    // The focus chip (A13, A81): `K-203 · 3 bookings · 31 m³`, `· hidden by Filters` when a choice narrows its row out, and
-    // `· not on this page` when the page's scope does not hold it (#1621) — no filter hides it; × or Esc clears it.
+    /** What a resource takes that day: `3 bookings · 31 m³`, `· hidden by Filters` when a choice narrows its row out, and `· not on this page` when the page's scope does not hold it (#1621) — no filter hides it. */
+    function loadMeta({ load, hidden }: { load: Load; hidden: HiddenWhy | undefined }): string {
+        const unit = value.booking.unit.type === "some" ? value.booking.unit.value : "";
+        const why = hidden === "filters" ? " · hidden by Filters" : hidden === "page" ? ` · ${notOnPageText([])}` : "";
+        return `${counted(Number(load.bookings), value.labels.booking)} · ${allocationWords().quantity(load.fill, unit)}${why}`;
+    }
+    // The focus chip (A13, A81): `K-203 · 3 bookings · 31 m³`; × or Esc clears it.
     function focusChip(compact: boolean) {
         if (focus === undefined) return null;
-        const unit = value.booking.unit.type === "some" ? value.booking.unit.value : "";
-        const why = focus.hidden === "filters" ? " · hidden by Filters" : focus.hidden === "page" ? ` · ${notOnPageText([])}` : "";
-        const meta = `${counted(Number(focus.load.bookings), value.labels.booking)} · ${allocationWords().quantity(focus.load.fill, unit)}${why}`;
-        return <chakra.span css={chip({ tone: "brand" })} title="The focus: its links are drawn · Esc returns to all" data-allocation-focus=""
-            aria-label={`Focus ${focus.resource.label}, ${meta}`}>
+        return <chakra.span css={chip({ tone: "brand" })} title={`The focus: ${timeline ? "its links are drawn" : "what shares it is marked"} · Esc returns to all`} data-allocation-focus=""
+            aria-label={`Focus ${focus.name}, ${focus.meta}`}>
             <span data-chip-icon=""><FontAwesomeIcon icon={faLink} /></span>
-            {!compact && <><span>{focus.resource.label}</span><span data-chip-meta="">{meta}</span></>}
+            {!compact && <><span>{focus.name}</span><span data-chip-meta="">{focus.meta}</span></>}
             <chakra.button type="button" css={styles.focusClear} aria-label="Show all" title="Show all · Esc" onClick={args.onClearFocus}><FontAwesomeIcon icon={faXmark} /></chakra.button>
         </chakra.span>;
     }
@@ -238,22 +278,23 @@ export function useAllocationToolbar(args: ToolbarArgs): ReadonlyArray<ToolbarIt
     const marker = (date: Date) => { const held = args.picker.get(date); return <PickerDot styles={styles} mark={held === undefined ? "empty" : held.type === "other" ? "draft" : held.type} />; };
     const weekly = byWeek(value);
     const legend = <PickerLegend styles={styles} scope="allocation" />;
-    const navigation = (compact = false, combined = false, withEye = false) => <TimeNavigator scope="allocation" date={view.date} period="day"
+    const navigation = (compact = false, combined = false, withEye = false) => <TimeNavigator scope="allocation" date={view.date} period={period}
         sunday={value.settings.weekStart.type === "sunday"} onChange={date => setView({ ...view, date })} compact={compact} label={combined ? "View" : "Choose plan day"}
         initialPanel="day" onWeeks={args.onPickerWeeks} legend={legend} dayMarker={marker} {...(weekly ? { weekMarker: marker } : {})}
         controls={combined ? controls(withEye) : undefined} />;
     return [
         ...rail,
-        // With no switch, nothing folds into the View, so no View to fold to.
+        // With neither switch, nothing folds into the View, so no View to fold to.
         switches && { key: "allocation.layout", side: "start", rank: HOST_RANK + 1, bundle: "allocation.view", forms: [layoutSeg("layout"), null] },
-        switches && { key: "allocation.view", side: "start", rank: [HOST_RANK + 1, HOST_RANK + 6], bundle: ["allocation.view", "allocation.controls"], forms: [null, menu, null] },
+        picksPeriod && { key: "allocation.period", side: "start", rank: HOST_RANK + 1, bundle: "allocation.view", forms: [periodSeg("period"), null] },
+        (switches || picksPeriod) && { key: "allocation.view", side: "start", rank: [HOST_RANK + 1, HOST_RANK + 6], bundle: ["allocation.view", "allocation.controls"], forms: [null, menu, null] },
         // The day's navigation: compact, then the View holding the date and the controls; and, with an eye, at the row's
         // floor the View holding its entry too, in the step that takes the eye from the row (a rung of the floor).
         { key: "allocation.navigation", side: "start", rank: [HOST_RANK + 4, HOST_RANK + 6, OPTIMISE_RANK], bundle: [undefined, "allocation.controls", EYE_INTO_VIEW],
             forms: [navigation(), navigation(true), navigation(true, true), ...(eye === undefined ? [] : [navigation(true, true, true)])] },
         // Its icon, then — in the narrowest frame — into the View's popover with the controls (A1): a chip that cannot fold would run the row
         // past its end at 294px.
-        timeline && focus !== undefined && { key: "allocation.focus", side: "start", rank: [HOST_RANK + 2, HOST_RANK + 6], bundle: [undefined, "allocation.controls"],
+        focused && { key: "allocation.focus", side: "start", rank: [HOST_RANK + 2, HOST_RANK + 6], bundle: [undefined, "allocation.controls"],
             forms: [focusChip(false), focusChip(true), null] },
         // The status, the issues and Publish keep their slots from cold load, whatever the day's read (#1398, CL1): a read
         // landing never shifts the toolbar nor folds it again. Unread, the status and the issues are placeholders.

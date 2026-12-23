@@ -20,10 +20,13 @@
  * card's line the fit's reason, under a chip that clears it — the tab's, not
  * a filter, so the rail and the board stay as they are (A98).
  *
+ * A board of panels has a tab for each kind's requests (`panel-library.tsx`):
+ * its cards, its pane and what its resources' fits show are these.
+ *
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useMemo, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Box, Button } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faInbox } from "@fortawesome/free-solid-svg-icons";
@@ -34,14 +37,15 @@ import {
 import { SliceFieldChip, formatDatePattern, narrowedCount } from "@elaraai/east-ui-components/internal";
 import { STRING_KEYS, kindKeys, type KindKeys } from "../shared/schedule/kind-keys.js";
 import { scheduleLibrary, scheduleLibraryCard } from "../shared/schedule/library.js";
-import { sourceTab, type SourceShown } from "../shared/schedule/source-tab.js";
+import { sourceTab, type SourceShown, type SourceTab } from "../shared/schedule/source-tab.js";
+import { sameDay } from "../shared/schedule/window.js";
 import type { AllocationCommands } from "./actions.js";
 import { requestCardKey, libraryGripOf, type AllocationDrag, type LibraryGrip, type Target, type Verdict } from "./drag.js";
 import {
-    allocationWords, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type FitResult,
+    allocationWords, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type Fit, type FitResult,
     type Load, type ResourceLine, type Selection, type TimeStep,
 } from "./model.js";
-import { a, counted, lower, one, other, type Nouns } from "./nouns.js";
+import { a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
 
 /** A day, in milliseconds. */
 const DAY_MS = 86_400_000;
@@ -103,18 +107,28 @@ export interface LibraryWords {
     /** A quantity with the board's unit, and without. */
     quantity: (value: number) => string;
     number: (value: number) => string;
+    /** Whether what the bookings take lands on its resource, or is drawn from it (#2095); it lands where it is not given. */
+    flow?: "in" | "out" | undefined;
+    /** What a card is dropped on, after its article: a lane's hour or a resource, or what the layout has, where it is not given. */
+    onto?: string | undefined;
+    /** What a request takes, or its bookings do, after its meta: its hold where it is not given; `""` for nothing. */
+    takes?: ((request: string, bookings: readonly Booking[]) => string) | undefined;
 }
 
-/** A booking's place, as a card says it: `B-1 06:15 on K-203`, `K-203 + 1` for a split booking, `· not linked` with none. */
-function whereOf(context: Context, words: LibraryWords, booking: Booking): string {
+/**
+ * A booking's place, as a card says it: `B-1 06:15 on K-203`, `K-203 + 1` for a split booking, `· not linked` with none;
+ * `L-2 12:00 from T-4` where it draws; and its day before its time where that is not the plan day.
+ */
+function whereOf(context: Context, words: LibraryWords, day: Date, booking: Booking): string {
     const allocations = allocationsOf(booking);
     const first = allocations[0] === undefined ? undefined : context.resources.get(allocations[0].key)?.label ?? allocations[0].key;
-    return `${words.lane(booking.lane)} ${formatDatePattern("HH:mm", booking.at)}${first === undefined ? " · not linked" : ` on ${first}${allocations.length > 1 ? ` + ${allocations.length - 1}` : ""}`}`;
+    return `${words.lane(booking.lane)} ${formatDatePattern(sameDay(booking.at, day) ? "HH:mm" : "ddd D HH:mm", booking.at)}${first === undefined ? " · not linked"
+        : ` ${words.flow === "out" ? "from" : "on"} ${first}${allocations.length > 1 ? ` + ${allocations.length - 1}` : ""}`}`;
 }
 
-/** A card's second line: its meta, then its hold. */
-const subOf = (meta: AllocationValue["requests"][number]["meta"] | undefined, hold: TimeStep) =>
-    [meta?.type === "some" ? meta.value : "", holdText(hold)].filter(part => part !== "").join(" · ");
+/** A card's second line: its meta, then what it takes. */
+const subOf = (meta: AllocationValue["requests"][number]["meta"] | undefined, takes: string) =>
+    [meta?.type === "some" ? meta.value : "", takes].filter(part => part !== "").join(" · ");
 
 /**
  * The Requests cards (A51), in their groups' order: the requests still to
@@ -124,7 +138,8 @@ const subOf = (meta: AllocationValue["requests"][number]["meta"] | undefined, ho
  * `in B-1 06:15 on K-203` or `2 bookings · …`), the draft bookings first, then by
  * their first booking's time. A request's bookings go by their times, and those at one
  * time by their keys, in the order of the bookings' key type: bookings keyed by number
- * put 9 before 10.
+ * put 9 before 10. Over more than the plan day's bookings (#2093) a request booked on
+ * another day is allocated too, after the plan day's, its line naming the day.
  *
  * @param args - The day as drafted and as the record holds it, the words, and the bookings' keys
  * @returns The cards, in order
@@ -132,7 +147,8 @@ const subOf = (meta: AllocationValue["requests"][number]["meta"] | undefined, ho
 export function requestCards(args: { context: Context; day: Date; plan: Day; held: Day | undefined; words: LibraryWords; keys: KindKeys }): RequestCard[] {
     const { context, day, plan, held, words, keys } = args;
     const { lane, resource } = words.nouns;
-    const onto = words.layout === "table" ? "a free row" : `${a(lane)} hour or ${a(resource)}`;
+    const onto = words.onto ?? (words.layout === "table" ? "a free row" : `${a(lane)} hour or ${a(resource)}`);
+    const takes = words.takes ?? ((request: string, bookings: readonly Booking[]) => holdText(bookings[0]?.hold ?? context.requests.get(request)!.hold));
     const booked = new Map<string, string[]>();
     for (const [id, booking] of plan.bookings) {
         if (booking.request.type !== "some") continue;
@@ -157,7 +173,7 @@ export function requestCards(args: { context: Context; day: Date; plan: Day; hel
         for (const key of toBook.filter(k => overdue(k) === late)) {
             const request = context.requests.get(key)!;
             cards.push({ key: requestCardKey({ kind: "request", request: key }), group: late ? words.nouns.groups.overdue : words.nouns.groups.ready, kind: late ? "overdue" : "ready", request: key, grip: { kind: "request", request: key },
-                bookings: [], draft: false, label: request.label, figure: words.quantity(request.quantity), sub: subOf(request.meta, request.hold), ready: readyOf(key),
+                bookings: [], draft: false, label: request.label, figure: words.quantity(request.quantity), sub: subOf(request.meta, takes(key, [])), ready: readyOf(key),
                 tip: `Click to see where ${request.label} fits · drag it onto ${onto}`, search: `${request.label} ${request.meta.type === "some" ? request.meta.value : ""}` });
         }
     }
@@ -166,22 +182,22 @@ export function requestCards(args: { context: Context; day: Date; plan: Day; hel
         const request = context.requests.get(key);
         const label = request?.label ?? key;
         cards.push({ key: requestCardKey({ kind: "removed", booking: id }), group: words.nouns.groups.removed, kind: "removed", request: key, grip: { kind: "removed", booking: id }, bookings: [id], draft: false,
-            label, figure: words.quantity(booking.quantity), sub: subOf(request?.meta, booking.hold), ready: { text: `was ${whereOf(context, words, booking)}` },
-            tip: `Click to see where it fits · drag ${label} back onto ${a(lane)} hour or ${a(resource)}`, search: `${label} ${request?.meta.type === "some" ? request.meta.value : ""}` });
+            label, figure: words.quantity(booking.quantity), sub: subOf(request?.meta, takes(key, [booking])), ready: { text: `was ${whereOf(context, words, day, booking)}` },
+            tip: `Click to see where it fits · drag ${label} back onto ${words.onto ?? `${a(lane)} hour or ${a(resource)}`}`, search: `${label} ${request?.meta.type === "some" ? request.meta.value : ""}` });
     }
     const allocated = [...booked].map(([key, ids]) => {
         const rank = keys.ranks(ids);
         const bookings = ids.map(id => ({ id, booking: plan.bookings.get(id)! })).sort((x, y) => compareDate(x.booking.at, y.booking.at) || rank.get(x.id)! - rank.get(y.id)!);
-        return { key, bookings, draft: bookings.every(b => held?.bookings.has(b.id) !== true) };
-    }).sort((x, y) => Number(y.draft) - Number(x.draft) || (x.draft ? 0 : compareDate(x.bookings[0]!.booking.at, y.bookings[0]!.booking.at)) || compareString(x.key, y.key));
+        return { key, bookings, draft: bookings.every(b => held?.bookings.has(b.id) !== true), today: bookings.some(b => sameDay(b.booking.at, day)) };
+    }).sort((x, y) => Number(y.draft) - Number(x.draft) || Number(y.today) - Number(x.today) || (x.draft ? 0 : compareDate(x.bookings[0]!.booking.at, y.bookings[0]!.booking.at)) || compareString(x.key, y.key));
     for (const { key, bookings, draft } of allocated) {
         const request = context.requests.get(key);
         const label = request?.label ?? key;
-        const where = bookings.map(b => whereOf(context, words, b.booking));
+        const where = bookings.map(b => whereOf(context, words, day, b.booking));
         const unlinked = bookings.some(b => b.booking.allocations.size === 0);
         cards.push({ key: requestCardKey({ kind: "request", request: key }), group: words.nouns.groups.allocated, kind: "allocated", request: key, grip: undefined, bookings: bookings.map(b => b.id), draft,
-            label, figure: words.quantity(bookings.reduce((n, b) => n + b.booking.quantity, 0)), sub: subOf(request?.meta, bookings[0]!.booking.hold),
-            ready: { text: bookings.length > 1 ? `${counted(bookings.length, words.nouns.booking)} · ${where.join(" · ")}` : `in ${where[0]}`, ...(unlinked ? { tone: "warning" as const } : {}) },
+            label, figure: words.quantity(bookings.reduce((n, b) => n + b.booking.quantity, 0)), sub: subOf(request?.meta, takes(key, bookings.map(b => b.booking))),
+            ready: { text: bookings.length > 1 ? `${counted(bookings.length, words.nouns.booking)} · ${where.join(" · ")}` : `${words.flow === "out" ? "on" : "in"} ${where[0]}`, ...(unlinked ? { tone: "warning" as const } : {}) },
             tip: draft ? `${words.nouns.groups.allocated} · click to show its ${one(words.nouns.booking)}` : `In the plan · click to highlight its ${bookings.length > 1 ? counted(bookings.length, words.nouns.booking) : one(words.nouns.booking)}`,
             search: `${label} ${request?.meta.type === "some" ? request.meta.value : ""}` });
     }
@@ -217,7 +233,7 @@ export function resourceCards(args: {
 }): ResourceCard[] {
     const { resources, plan, loads, lines, words } = args;
     const { lane, resource: noun, booking: bookingNoun, groups } = words.nouns;
-    const onto = words.layout === "table" ? `a row’s ${one(noun)} cell` : `${a(bookingNoun)} or an empty ${one(lane)} hour`;
+    const onto = words.onto ?? (words.layout === "table" ? `a row’s ${one(noun)} cell` : `${a(bookingNoun)} or an empty ${one(lane)} hour`);
     // Each resource's first booking today: the loading ones' order.
     const first = new Map<string, Date>();
     for (const [, booking] of plan.bookings) {
@@ -258,6 +274,9 @@ export interface ResourceFind {
     busy: boolean;
 }
 
+/** What a fit says of each resource, by its key: its answer's, or a drag's fits as a board of panels holds them. */
+export interface ResourceFits { readonly resources: { get(resource: string): Fit | undefined } }
+
 /**
  * The resources a fit's answer says fit, best first — its scores, ties kept in
  * the tab's order: the fit ranks, never the board (F4).
@@ -266,18 +285,100 @@ export interface ResourceFind {
  * @param answer - The fit's answer
  * @returns The cards that fit, best first
  */
-export function foundCards<C extends { key: string }>(cards: readonly C[], answer: FitResult): C[] {
+export function foundCards<C extends { key: string }>(cards: readonly C[], answer: ResourceFits): C[] {
     const scored = cards.flatMap(card => { const verdict = answer.resources.get(card.key); return verdict?.type === "fits" ? [{ card, score: verdict.value.score }] : []; });
     return scored.sort((a, b) => compareFloat(b.score, a.score)).map(fit => fit.card);
 }
 
 /** A found card's line (A74): the fit's reason, its warning after it in the warning's tone; its tooltip the whole, which a narrow card cuts. */
-function reasonOf(answer: FitResult, card: ResourceCard): LibraryCardExtras | undefined {
+export function reasonOf(answer: ResourceFits, card: { readonly key: string; readonly figure: string }): LibraryCardExtras | undefined {
     const verdict = answer.resources.get(card.key);
     if (verdict?.type !== "fits") return undefined;
     const { why, warn } = verdict.value;
     const text = warn.type === "some" ? `${why} · ${warn.value}` : why;
     return { title: text, figure: card.figure, note: warn.type === "some" ? { text, tone: "warning" } : { text } };
+}
+
+/** What of a card its item shows, whichever tab it is of. */
+export interface CardFace { readonly key: string; readonly group: string; readonly label: string; readonly sub: string; readonly search: string }
+
+/** A card as the shared Library's item: its face, whether it drags, and whether it is the one picked or selected. */
+export function libraryItem(card: CardFace, state: { readonly draggable: boolean; readonly placed: boolean }): LibraryItemValue {
+    return scheduleLibraryCard({
+        key: card.key, label: card.label, sublabel: card.sub === "" ? none : some(card.sub), icon: none, status: none, trailing: none, draggable: state.draggable, filtered: false,
+        placed: state.placed, search: some(card.search), groups: new Map([["group", card.group]]),
+    });
+}
+
+/**
+ * What a request's card says beside its face: its figure, its ready line, its tooltip, its look, and the × that returns one
+ * whose every booking is a draft.
+ *
+ * @param card - The card
+ * @param onReturn - Returns its request to the list; `undefined` where the board takes no edit
+ * @returns What the shared card draws of it
+ */
+export function requestCardExtras(card: Omit<RequestCard, "grip">, onReturn: ((request: string) => void) | undefined): LibraryCardExtras {
+    return {
+        title: card.tip, figure: card.figure, ...(card.ready === undefined ? {} : { note: card.ready }),
+        ...(card.kind === "removed" ? { look: "dashed" as const } : card.kind === "allocated" ? { look: "sunken" as const } : {}),
+        ...(card.draft && onReturn !== undefined ? { remove: { label: `Return ${card.label} to the list`, onRemove: () => onReturn(card.request) } } : {}),
+    };
+}
+
+/** What a tab's foot says of the card picked, and its button. */
+export interface PaneAction { readonly note: string; readonly tone?: "warning" | undefined; readonly button?: { readonly label: string; readonly disabled: boolean } | undefined }
+
+/** Props of {@link LibraryPane}. */
+export interface LibraryPaneProps {
+    readonly styles: AllocationStyles;
+    /** Which tab it is: `requests`, `resources`, or, on a board of panels, its slot. */
+    readonly name: string;
+    /** The list's id: what its cards' drags name, and what its toolbar is kept under. */
+    readonly library: string;
+    /** What it lists. */
+    readonly noun: Noun;
+    readonly items: readonly LibraryItemValue[];
+    /** What the rail says of it: its narrowing, its own empty state, and its pane while its source is read. */
+    readonly tab: Omit<SourceTab<unknown>, "cards" | "count">;
+    readonly extras: (item: LibraryItemValue) => LibraryCardExtras | undefined;
+    readonly groupMark?: ((label: string) => LibraryGroupMark | undefined) | undefined;
+    /** Its search box's words. */
+    readonly search: string;
+    readonly onClick: (key: string) => null;
+    /** A card about to be dragged — its pointer-down, or its pick-up key — by its key; `undefined` where no card drags. */
+    readonly onArm: ((key: string) => void) | undefined;
+    /** What stands over its cards: a find's chip. */
+    readonly head?: ReactNode;
+    readonly hint: string;
+    readonly action: PaneAction | undefined;
+    readonly onAction: () => void;
+}
+
+/** One tab's pane: its cards, its hint, and the picked card's action. */
+export function LibraryPane({ styles, name, library, noun, items, tab, extras, groupMark, search, onClick, onArm, head, hint, action, onAction }: LibraryPaneProps) {
+    // A card's pointer-down or its pick-up key arms its grip: the fit is asked before the drag needs it (A23).
+    const arm = (event: PointerEvent | KeyboardEvent) => {
+        if (onArm === undefined || ("key" in event && event.key !== " " && event.key !== "Enter")) return;
+        const key = (event.target as Element).closest?.("[data-library-item]")?.getAttribute("data-library-item");
+        if (key !== null && key !== undefined) onArm(key);
+    };
+    const value = scheduleLibrary({ id: library, items: [...items], groupOptions: [{ key: "group", label: "Group" }],
+        noun: some({ singular: one(noun), plural: other(noun) }), onCardClick: some(onClick) }, true);
+    return <Box css={styles.pane} data-allocation-library={name} {...tab.pane} onPointerDownCapture={arm} onKeyDownCapture={arm}>
+        {head}
+        {/* Every filter is the rail's (ruled 18 Oct): the tab has its search, and no filter of its own. */}
+        <EastChakraLibrary value={value} storageKey={library} extras={extras} groupMark={groupMark} search={search} empty={tab.empty} narrowing={tab.narrowing}
+            noMatch={{ title: `No ${other(noun)} match`, description: `Clear the search to see all ${items.length} ${other(noun)}.` }} />
+        <Box css={[styles.paneFoot, styles.paneHint]} data-allocation-library-hint="">{hint}</Box>
+        {action !== undefined && <Box css={[styles.paneFoot, styles.paneAction]} data-allocation-library-action="">
+            <Box as="span" css={styles.paneHint} data-tone={action.tone}>{action.note}</Box>
+            {/* A tab its source reads again holds its cards retained (#1398, CL8): its action waits until it lands. */}
+            {action.button !== undefined && <Button size="xs" variant="outline" onClick={onAction} disabled={action.button.disabled || tab.pane["aria-disabled"] === true}>
+                <FontAwesomeIcon icon={faInbox} />{action.button.label}
+            </Button>}
+        </Box>}
+    </Box>;
 }
 
 /** The Library's args. */
@@ -359,21 +460,14 @@ export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | unde
         const placed = card.grip !== undefined
             ? pick !== undefined && pick.kind === card.grip.kind && requestCardKey(card.grip) === (pick.kind === "request" || pick.kind === "removed" ? requestCardKey(pick) : "")
             : (pick?.kind === "bookings" && pick.request === card.request) || (selectedRequest?.type === "some" && selectedRequest.value === card.request);
-        return scheduleLibraryCard({ key: card.key, label: card.label, sublabel: card.sub === "" ? none : some(card.sub), icon: none, status: none, trailing: none,
-            draggable: draggable && card.grip !== undefined, filtered: false, placed, search: some(card.search), groups: new Map([["group", card.group]]) });
+        return libraryItem(card, { draggable: draggable && card.grip !== undefined, placed });
     }), [shownRequests, pick, selectedRequest, draggable]);
-    const resourceItems = useMemo(() => listedResources.map((card): LibraryItemValue => scheduleLibraryCard({
-        key: card.key, label: card.label, sublabel: card.sub === "" ? none : some(card.sub), icon: none, status: none, trailing: none, draggable, filtered: false,
-        placed: (selection?.type === "resource" && selection.key === card.key) || (pick?.kind === "resource" && pick.resource === card.key),
-        search: some(card.search), groups: new Map([["group", card.group]]),
+    const resourceItems = useMemo(() => listedResources.map((card): LibraryItemValue => libraryItem(card, {
+        draggable, placed: (selection?.type === "resource" && selection.key === card.key) || (pick?.kind === "resource" && pick.resource === card.key),
     })), [listedResources, selection, pick, draggable]);
     const unbook = commands.unbook;
     const requestExtras = useMemo(() => {
-        const byKey = new Map(requests.map((card): [string, LibraryCardExtras] => [card.key, {
-            title: card.tip, figure: card.figure, ...(card.ready === undefined ? {} : { note: card.ready }),
-            ...(card.kind === "removed" ? { look: "dashed" as const } : card.kind === "allocated" ? { look: "sunken" as const } : {}),
-            ...(card.draft && editable ? { remove: { label: `Return ${card.label} to the list`, onRemove: () => unbook(card.request) } } : {}),
-        }]));
+        const byKey = new Map(requests.map((card): [string, LibraryCardExtras] => [card.key, requestCardExtras(card, editable ? unbook : undefined)]));
         return (item: LibraryItemValue) => byKey.get(item.key);
     }, [requests, editable, unbook]);
     // A found card's line is the fit's reason (A74); every other card's, its line today.
@@ -394,11 +488,9 @@ export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | unde
     }, [requests, onRequest, onAllocated]);
     const resourceClick = useCallback((key: string): null => { onResource(key); return null; }, [onResource]);
 
-    // A card's pointer-down or its pick-up key arms its grip: the fit is asked before the drag needs it (A23).
-    const arm = (library: string) => (event: PointerEvent | KeyboardEvent) => {
-        if (!draggable || ("key" in event && event.key !== " " && event.key !== "Enter")) return;
-        const key = (event.target as Element).closest?.("[data-library-item]")?.getAttribute("data-library-item");
-        const grip = key === null || key === undefined ? undefined : libraryGripOf(drag.libraries, { library, key });
+    // A card's grip, armed as it is about to be dragged.
+    const arm = (library: string) => !draggable ? undefined : (key: string) => {
+        const grip = libraryGripOf(drag.libraries, { library, key });
         if (grip !== undefined) drag.arm(grip);
     };
 
@@ -456,32 +548,12 @@ export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | unde
     const hint = (tab: "requests" | "resources") => narrow ? `Select ${a(nouns.request)}, then Book`
         : tab === "requests" ? (layout === "table" ? `Drag onto a row’s ${one(nouns.request)} cell` : `Drag onto ${a(nouns.lane)} hour or ${a(nouns.resource)}`)
             : (layout === "table" ? `Drag onto a row’s ${one(nouns.resource)} cell` : `Drag onto ${a(nouns.booking)} or an empty ${one(nouns.lane)} hour`);
-    // A tab its source reads again holds its cards retained (#1398, CL8): its action waits until it lands.
-    const feet = (tab: "requests" | "resources") => <>
-        <Box css={[styles.paneFoot, styles.paneHint]} data-allocation-library-hint="">{hint(tab)}</Box>
-        {action !== undefined && <Box css={[styles.paneFoot, styles.paneAction]} data-allocation-library-action="">
-            <Box as="span" css={styles.paneHint} data-tone={action.tone}>{action.note}</Box>
-            {action.button !== undefined && <Button size="xs" variant="outline" onClick={runAction}
-                disabled={action.button.disabled || (tab === "requests" ? requestTab : resourceTab).pane["aria-disabled"] === true}>
-                <FontAwesomeIcon icon={faInbox} />{action.button.label}
-            </Button>}
-        </Box>}
-    </>;
     const tabs = value.library.map(tab => {
         if (tab.type === "requests") {
-            const library = scheduleLibrary({ id: drag.libraries.requests, items: requestItems, groupOptions: [{ key: "group", label: "Group" }],
-                noun: some({ singular: one(nouns.request), plural: other(nouns.request) }), onCardClick: some(requestClick) }, true);
             return { key: "requests", label: nouns.request.other, count: requestTab.count, flash: args.requestsFlash === true,
-                body: <Box css={styles.pane} data-allocation-library="requests" {...requestTab.pane}
-                onPointerDownCapture={arm(drag.libraries.requests)} onKeyDownCapture={arm(drag.libraries.requests)}>
-                <EastChakraLibrary value={library} storageKey={drag.libraries.requests} extras={requestExtras} groupMark={overdueMark}
-                    search={`Find ${a(nouns.request)} or site`} empty={requestTab.empty} narrowing={requestTab.narrowing}
-                    noMatch={{ title: `No ${other(nouns.request)} match`, description: `Clear the search to see all ${shownRequests.length} ${other(nouns.request)}.` }} />
-                {feet("requests")}
-            </Box> };
+                body: <LibraryPane styles={styles} name="requests" library={drag.libraries.requests} noun={nouns.request} items={requestItems} tab={requestTab} extras={requestExtras}
+                    groupMark={overdueMark} search={`Find ${a(nouns.request)} or site`} onClick={requestClick} onArm={arm(drag.libraries.requests)} hint={hint("requests")} action={action} onAction={runAction} /> };
         }
-        const library = scheduleLibrary({ id: drag.libraries.resources, items: resourceItems, groupOptions: [{ key: "group", label: "Group" }],
-            noun: some({ singular: one(nouns.resource), plural: other(nouns.resource) }), onCardClick: some(resourceClick) }, true);
         // A find counts its fits of every resource; with none that fit, it says so — its chip, not Clear filters, clears it — unless
         // the rail left the tab nothing, which the rail's Clear filters clears.
         const count = found === undefined ? resourceTab.count : narrowedCount(format, found.length, resources.length, true);
@@ -489,18 +561,13 @@ export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | unde
             : { empty: { title: `No ${one(nouns.resource)} has a gap that fits`, description: `Clear the find to see the ${other(nouns.resource)} the rail shows.` }, emptied: found.length === 0 };
         const pane = find?.busy === true ? { ...resourceTab.pane, "aria-busy": true as const } : resourceTab.pane;
         return { key: "resources", label: nouns.resource.other, count,
-            body: <Box css={styles.pane} data-allocation-library="resources" {...pane}
-            onPointerDownCapture={arm(drag.libraries.resources)} onKeyDownCapture={arm(drag.libraries.resources)}>
-            {/* Pressed, the chip clears the find: its name says so, its face what the find is for (A74). */}
-            {find !== undefined && args.onClearFind !== undefined && <Box css={styles.paneFoot} data-allocation-find="">
-                <SliceFieldChip label={`Find · ${find.label}`} aria-label={`Clear find · ${find.label}`} active removeLabel="Clear find" onRemove={args.onClearFind} onClick={args.onClearFind} />
-            </Box>}
-            {/* Grouped by the day's states; every filter is the rail's (ruled 18 Oct): the tab has its search, and no filter of its own. */}
-            <EastChakraLibrary value={library} storageKey={drag.libraries.resources} extras={resourceExtras} search={`Find ${a(nouns.resource)} or group`} empty={resourceTab.empty}
-                narrowing={narrowing}
-                noMatch={{ title: `No ${other(nouns.resource)} match`, description: `Clear the search to see all ${listedResources.length} ${other(nouns.resource)}.` }} />
-            {feet("resources")}
-        </Box> };
+            // Grouped by the day's states.
+            body: <LibraryPane styles={styles} name="resources" library={drag.libraries.resources} noun={nouns.resource} items={resourceItems} tab={{ narrowing, empty: resourceTab.empty, pane }} extras={resourceExtras}
+                search={`Find ${a(nouns.resource)} or group`} onClick={resourceClick} onArm={arm(drag.libraries.resources)} hint={hint("resources")} action={action} onAction={runAction}
+                // Pressed, the chip clears the find: its name says so, its face what the find is for (A74).
+                head={find !== undefined && args.onClearFind !== undefined && <Box css={styles.paneFoot} data-allocation-find="">
+                    <SliceFieldChip label={`Find · ${find.label}`} aria-label={`Clear find · ${find.label}`} active removeLabel="Clear find" onRemove={args.onClearFind} onClick={args.onClearFind} />
+                </Box>} /> };
     });
     const open = args.tab === "resources" && tabs.some(t => t.key === "resources") ? "resources" : tabs[0]!.key;
     const late = shownRequests.some(card => card.kind === "overdue");

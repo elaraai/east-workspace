@@ -1,0 +1,130 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ *
+ * @vitest-environment jsdom
+ *
+ * No DOM is under test: the board's modules load east-ui-components' entry, which needs one as it loads.
+ *
+ * What each panel of a board draws (#2093, #2094): a panel that books' rows and cards, whole bins or batches; a panel that
+ * holds' rows, an open one's moves under it; and a bar's stretches over the bins that are in view.
+ */
+import { describe, expect, test } from "vitest";
+import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import type { Booking } from "./model.js";
+import { barStretches, binsInView, holderRows, moveStretch, panelLanes, type PanelLanesArgs } from "./panel-rows.js";
+import { stockView, type StockMove } from "./stock.js";
+
+const byString = compareFor(StringType), HALF = 30 * 60_000, DAY = new Date("2027-05-11T00:00:00Z");
+const at = (hour: number) => new Date(DAY.getTime() + hour * 3_600_000);
+const booking = (lane: string, from: number, to?: number, quantity = 10, request: string | undefined = "R"): Booking => ({
+    lane, at: at(from), end: to === undefined ? none : some(at(to)), request: request === undefined ? none : some(request), quantity, kind: none, hold: variant("days", 1),
+    allocations: new SortedMap<string, number>([], byString), lands: new SortedMap<string, Date>([], byString), row: null,
+}) as unknown as Booking;
+const lanes = (args: Partial<PanelLanesArgs> & Pick<PanelLanesArgs, "bookings">) => panelLanes({ day: DAY, hours: { from: 6, to: 15 }, bin: HALF, span: true,
+    lanes: [{ key: "L1", offset: 0 }, { key: "L2", offset: 0 }], shows: () => true, ...args });
+
+describe("a panel that books", () => {
+    test("a row a bin of its hours, and a card over the whole bins of its booking, from the one holding its start", () => {
+        const drawn = lanes({ bookings: new Map([["a", booking("L1", 9.5, 11, 24)], ["b", booking("L2", 6.25, 6.75, 12)]]) });
+        expect(drawn.rows).toBe(18);
+        expect(drawn.bands[7]).toEqual({ row: 7, span: 1, at: at(9.5) });
+        expect(drawn.cards.map(({ id, lane, row, bins }) => [id, lane, row, bins])).toEqual([["b", 1, 0, 1], ["a", 0, 7, 3]]);
+        expect(drawn.heads).toEqual([{ bookings: 1, quantity: 24 }, { bookings: 1, quantity: 12 }]);
+        expect([6, 7, 9, 10].map(k => drawn.free(0, k))).toEqual([true, false, false, true]);
+    });
+    test("whole bins more at an end a booking stands outside its hours, and none past midnight", () => {
+        const drawn = lanes({ bookings: new Map([["a", booking("L1", 5, 5.5)], ["b", booking("L1", 23, 25)]]) });
+        expect(drawn.bands[0]!.at).toEqual(at(5));
+        expect(drawn.rows).toBe(38);
+        expect(drawn.cards.map(({ id, row, bins }) => [id, row, bins])).toEqual([["a", 0, 1], ["b", 36, 2]]);
+    });
+    test("a booking the narrowing hides has no card, and still has its bins and counts in its lane's figures", () => {
+        const drawn = lanes({ bookings: new Map([["a", booking("L1", 9, 10, 24)]]), shows: () => false });
+        expect(drawn.cards).toEqual([]);
+        expect(drawn.heads[0]).toEqual({ bookings: 1, quantity: 24 });
+        expect(drawn.free(0, 6)).toBe(false);
+    });
+    test("a booking in a lane that does not show, or of no request, counts in no figure; the reserved one keeps its card", () => {
+        const drawn = lanes({ bookings: new Map([["a", booking("L9", 9, 10)], ["r", { ...booking("L1", 9, 10, 0), request: none } as Booking]]) });
+        expect(drawn.cards.map(({ id }) => id)).toEqual(["r"]);
+        expect(drawn.heads).toEqual([{ bookings: 0, quantity: 0 }, { bookings: 0, quantity: 0 }]);
+    });
+    test("a lane's bins are offset: a booking is in the bin that holds its start there", () => {
+        const drawn = lanes({ lanes: [{ key: "L1", offset: 10 * 60_000 }], bookings: new Map([["a", booking("L1", 9 + 10 / 60, 10 + 10 / 60)], ["b", booking("L1", 9, 9.1)]]) });
+        expect(drawn.cards.map(({ id, row, bins }) => [id, row, bins])).toEqual([["b", 5, 1], ["a", 6, 2]]);
+    });
+    test("bookings with no end stand a row each in their bin, the band as tall as the largest batch across the lanes", () => {
+        const drawn = lanes({ bin: 3_600_000, span: false, bookings: new Map([["a", booking("L1", 7)], ["b", booking("L1", 7 + 1 / 60)], ["c", booking("L2", 7)], ["d", booking("L2", 8)]]) });
+        expect(drawn.bands.slice(0, 4).map(({ row, span }) => [row, span])).toEqual([[0, 1], [1, 2], [3, 1], [4, 1]]);
+        expect(drawn.cards.map(({ id, lane, row, bins }) => [id, lane, row, bins])).toEqual([["a", 0, 1, 1], ["c", 1, 1, 1], ["b", 0, 2, 1], ["d", 1, 3, 1]]);
+        expect(drawn.rows).toBe(10);
+    });
+});
+
+describe("where a run of the app's optimiser moved or removed a booking from (#1409)", () => {
+    const ghost = ({ lane, at: from, end }: Booking) => ({ lane, at: from, end });
+    test("a booking with an end leaves its ghost over the bins it had; no card moves, and a lane that does not show has none", () => {
+        const bookings = new Map([["a", booking("L1", 9.5, 11, 24)]]), plain = lanes({ bookings });
+        const drawn = lanes({ bookings, ghosts: [ghost(booking("L1", 9, 10)), ghost(booking("L9", 7, 8)), ghost(booking("L2", 14, 16))] });
+        expect(drawn.ghosts).toEqual([{ ghost: 0, lane: 0, row: 6, bins: 2 }, { ghost: 2, lane: 1, row: 16, bins: 4 }]);
+        expect(drawn.cards).toEqual(plain.cards);
+        // One that stood past the panel's hours stretches them, as its booking did.
+        expect([plain.rows, drawn.rows]).toEqual([18, 20]);
+    });
+    test("bookings with no end: a ghost has a row of its bin after the bin's cards, the bin grown for it and what is after it moved down", () => {
+        const args = { bin: 3_600_000, span: false, bookings: new Map([["a", booking("L1", 7)], ["b", booking("L2", 8)]]) };
+        const drawn = lanes({ ...args, ghosts: [ghost(booking("L1", 7.25)), ghost(booking("L1", 7.5)), ghost(booking("L2", 9))] });
+        expect(drawn.bands.slice(0, 4).map(({ row, span }) => [row, span])).toEqual([[0, 1], [1, 3], [4, 1], [5, 1]]);
+        expect(drawn.ghosts).toEqual([{ ghost: 0, lane: 0, row: 2, bins: 1 }, { ghost: 1, lane: 0, row: 3, bins: 1 }, { ghost: 2, lane: 1, row: 5, bins: 1 }]);
+        expect([lanes(args).cards, drawn.cards].map(cards => cards.map(({ id, row }) => [id, row]))).toEqual([[["a", 1], ["b", 2]], [["a", 1], ["b", 4]]]);
+        // A ghost takes no bin and counts in no figure: the place it left is free.
+        expect([drawn.free(1, 3), drawn.heads]).toEqual([true, lanes(args).heads]);
+    });
+    test("with none, a panel's lanes are what they were", () => {
+        const bookings = new Map([["a", booking("L1", 9.5, 11, 24)]]), { free, ...plain } = lanes({ bookings }), { free: same, ...given } = lanes({ bookings, ghosts: [] });
+        expect(given).toStrictEqual(plain);
+        expect([Object.hasOwn(plain, "ghosts"), same(0, 7), free(0, 7)]).toEqual([false, false, false]);
+    });
+});
+
+const bins = Array.from({ length: 6 }, (_, i) => ({ from: at(i * 4), to: at(i * 4 + 4) }));
+const move = (hour: number, quantity: number, flow: "in" | "out", id: string): StockMove => ({ resource: "S", at: at(hour), quantity, flow: variant(flow, null), kind: flow === "in" ? "ins" : "outs", booking: id, label: id });
+const view = (moves: StockMove[], quantity = 16) => stockView({ stock: { at: at(0), quantity }, max: 60, bins, moves });
+const ALL = { from: 0, to: 6 };
+
+describe("a panel that holds", () => {
+    const views = new Map([["S", view([move(9.5, 24, "in", "a"), move(12, 6, "out", "b")])], ["T", view([])], ["U", view([move(8, 1, "in", "c")])]]);
+    test("a row a resource; an open one's opening and each move under it in time order, the last marked", () => {
+        const drawn = holderRows(["S", "T", "U"], key => key !== "U", key => views.get(key));
+        expect(drawn.rows.map(row => row.type === "move" ? [row.type, row.key, row.step.move.booking, row.last] : [row.type, row.key])).toEqual([
+            ["resource", "S"], ["before", "S"], ["move", "S", "a", false], ["move", "S", "b", true], ["resource", "T"], ["resource", "U"]]);
+        expect([drawn.row("S"), drawn.row("T"), drawn.row("X")]).toEqual([0, 4, undefined]);
+        expect(drawn.move("S", "outs", "b")).toBe(3);
+        // Closed, of another kind, or on another resource: no row of its own.
+        expect([drawn.move("U", "ins", "c"), drawn.move("S", "ins", "b"), drawn.move("T", "ins", "a")]).toEqual([undefined, undefined, undefined]);
+    });
+    test("its bar is what was there up to the first landing's bin, then what is there", () => {
+        expect(barStretches(views.get("S")!, ALL)).toEqual([{ from: 0, to: 2, look: "prior", figures: [16, 16] }, { from: 2, to: 6, look: "load", figures: [40, 40, 34, 34] }]);
+        expect(barStretches(views.get("T")!, ALL)).toEqual([{ from: 0, to: 6, look: "prior", figures: [16, 16, 16, 16, 16, 16] }]);
+    });
+    test("none where it has nothing, and a figure under nothing is drawn as what is there", () => {
+        expect(barStretches(view([move(12, 4, "in", "a")], 0), ALL)).toEqual([{ from: 3, to: 6, look: "load", figures: [4, 4, 4] }]);
+        expect(barStretches(view([move(1, 19, "out", "b")]), ALL)).toEqual([{ from: 0, to: 1, look: "prior", figures: [16] }, { from: 1, to: 6, look: "load", figures: [-3, -3, -3, -3, -3] }]);
+    });
+    test("each move's own bar: a landing from its bin to the end, a draw in its own bin, taken off; what was there across, none of nothing", () => {
+        const drawn = holderRows(["S"], () => true, key => views.get(key)), of = (i: number, from = ALL) => { const row = drawn.rows[i]!; return row.type === "resource" ? undefined : moveStretch(row, views.get("S")!, bins, from); };
+        expect(of(1)).toEqual({ from: 0, to: 6, look: "prior", figures: [16, 16, 16, 16, 16, 16] });
+        expect(of(2)).toEqual({ from: 2, to: 6, look: "load", figures: [24, 24, 24, 24] });
+        expect(of(3)).toEqual({ from: 3, to: 4, look: "prior", figures: [-6] });
+        expect(moveStretch({ type: "before", key: "S", last: false }, view([move(9, 1, "in", "a")], 0), bins, ALL)).toBeUndefined();
+        // Only the bins in view are drawn.
+        expect(of(2, { from: 3, to: 5 })).toEqual({ from: 3, to: 5, look: "load", figures: [24, 24] });
+        expect(of(3, { from: 4, to: 6 })).toBeUndefined();
+    });
+    test("the bins in view and two either side; every one before the panel is measured", () => {
+        expect(binsInView(48, 480, 240, 48 * 48)).toEqual({ from: 8, to: 17 });
+        expect(binsInView(48, 0, 240, 48 * 48)).toEqual({ from: 0, to: 7 });
+        expect(binsInView(6, 0, 0, 0)).toEqual({ from: 0, to: 6 });
+    });
+});

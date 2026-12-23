@@ -9,8 +9,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { DateTimeType, parseFor } from "@elaraai/east";
-import { MAX_BUCKETS, timeScale, type TimeStep } from "./scale.js";
+import { DateTimeType, parseFor, variant } from "@elaraai/east";
+import { MAX_BUCKETS, timeScale, timeStepOf, type ScaleStep } from "./scale.js";
 
 const readDateTime = parseFor(DateTimeType);
 
@@ -22,9 +22,20 @@ function at(text: string): Date {
 }
 
 /** A window cut into a step. Its resolution is a week, which no step below is cut by: the step stands in its place. */
-const cut = (min: string, max: string, step: TimeStep) => timeScale({ window: { min: at(min), max: at(max) }, resolution: "week", step })!;
+const cut = (min: string, max: string, step: ScaleStep) => timeScale({ window: { min: at(min), max: at(max) }, resolution: "week", step })!;
 const DAY = ["2027-05-11T00:00:00", "2027-05-12T00:00:00"] as const;
 const MINUTE = 60_000;
+
+describe("timeStepOf — an app's step as the scale's", () => {
+    const from = at(DAY[0]);
+    it.each([
+        [variant("minutes", 30), "minute", 30], [variant("minutes", 60), "hour", 1], [variant("minutes", 90), "minute", 90], [variant("hours", 0.5), "minute", 30], [variant("hours", 4), "hour", 4],
+        [variant("hours", 24), "day", 1], [variant("days", 0.5), "hour", 12], [variant("days", 1), "day", 1], [variant("days", 14), "week", 2], [variant("weeks", 1), "week", 1],
+        [variant("months", 1), "month", 1], [variant("months", 3), "month", 3], [variant("minutes", 0), "minute", 1],
+    ] as const)("%o is %s × %i", (step, unit, count) => {
+        expect(timeStepOf(step, from)).toEqual({ unit, count, from });
+    });
+});
 
 describe("timeScale — a step in place of its resolution (#2092)", () => {
     it.each([5, 10, 15, 20, 30, 45, 60, 90, 240, 720])("a day in bins of %i minutes: whole, contiguous and in place", (count) => {
@@ -88,7 +99,7 @@ describe("timeScale — a step in place of its resolution (#2092)", () => {
     });
 
     it("scales with one step share a period, whatever day each starts from; one off the step has its own (#824)", () => {
-        const step = (from: string): TimeStep => ({ unit: "hour", count: 4, from: at(from) });
+        const step = (from: string): ScaleStep => ({ unit: "hour", count: 4, from: at(from) });
         const tuesday = cut(...DAY, step(DAY[0]));
         expect(cut("2027-05-12T00:00:00", "2027-05-13T00:00:00", step(DAY[1])).period).toBe(tuesday.period);
         expect(cut(...DAY, step("2027-05-11T06:00:00")).period).not.toBe(tuesday.period);

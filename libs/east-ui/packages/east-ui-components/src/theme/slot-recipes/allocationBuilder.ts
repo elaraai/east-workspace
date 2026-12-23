@@ -68,6 +68,17 @@
  *   placeholders' place, blank (`data-blank`). While a narrowing is
  *   read, the day it filters stands in, retained (`data-allocation-stale` on main, CL5): the lane cells' and the bands'
  *   rules dashed, the Table's rows the shared retained row, the bookings' and the cards' words in the third ink.
+ * - A board of panels (#2093 – #2096): the panels side by side, `panels`, each the shared Dock's pane, `panel`; the channel
+ *   their links cross, `panelChannel`, `panelChannelHead`; a folded one's boxes, `railBoxes`, `railBox`, `railBoxCode`,
+ *   `railBoxAmount`, `railBoxWhen`. The panel that books draws the lane pane's own parts, its lanes as wide as the panel gives
+ *   them (`--allocation-lane`), its hours at its end where it is mirrored (`data-mirrored`), a card as tall as its bins
+ *   (`--card-bins`), ticked at each (`binTick`), and at a cut the lane shows through (`cut`, `cutAmount`). The panel that holds draws the
+ *   resource pane's, a bar over its bins with a figure in each (`binValue`), the bins a landing moves to (`landingBin`), an open row's caret, stem, sub rows and their
+ *   tree (`rowCaret`, `rowStem`, `subRow`, `subRowLabel`), and the plan day's column (`span`). What stands over the links is in
+ *   `overLinks`. In the Table each panel is a table of its own, `panelTable`, its tracks by what its bookings do
+ *   (`data-panel-table`: `in`, `out`, or `holds`); a ledger's sub rows, `ledgerRow`, `ledgerName`, `ledgerTree`, its
+ *   `ledgerMeter`, and a cell that says when an allocation lands, `tableLands`. What shares the selection's allocation wears a
+ *   ring (`data-linked`): 2px a link away, 1px through a resource.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
@@ -80,6 +91,7 @@ import { linkRibbons, linkSelectedInk } from "./links/ribbons.js";
 import { refusedEdit } from "../refused-mark.js";
 import { planElementConflict, planElementFocus, planRowFocus } from "./plan/focus.js";
 import { sourceTagBox } from "./rosterBuilder.js";
+import { SUB_ROW_LAST, SUB_ROW_WELL, SUB_ROW_WELL_HOVER, subRowBranch, subRowStem } from "./subRows.js";
 import { moveGhostBase, moveGhostSlots } from "./time/move-ghost.js";
 import { nowBase, nowSlots } from "./time/now.js";
 import { scheduleAgenda, scheduleCard, scheduleCardActions, scheduleCardHead, scheduleCardTitle } from "./schedule-agenda.js";
@@ -108,6 +120,17 @@ const ownStages = {
 } as const;
 /** A refusal's wash: warn at 6% on the paper, opaque so a sticky label over it hides what scrolls under it (A29). */
 const warnWash = "color-mix(in oklch, {colors.status.warn} 6%, {colors.bg.surface})";
+/** A lane's width, as its panel gives it; 96px on a board without panels. The hours' column before them: none where the panel is mirrored. */
+const LANE = "var(--allocation-lane, 96px)", LANES = `var(--allocation-lanes) * ${LANE}`, HOURS = "var(--allocation-hours, 48px)";
+/** A resource's label column. */
+const LABELS = "152px";
+/** The ring of what shares the selection's allocation (#2094): 2px of ink a link away, 1px through a resource. */
+const linked = {
+    "&[data-linked=direct]": { outline: "2px solid", outlineColor: "fg", outlineOffset: "1px" },
+    "&[data-linked=through]": { outline: "1px solid", outlineColor: "fg.strong", outlineOffset: "1px" },
+} as const;
+/** Where a sub row's tree stands, under its row's caret, and how far its elbow runs: on the panel that holds, and in its ledger. */
+const TREE = { left: "10px", reach: "18px" } as const, LEDGER_TREE = { left: "26px", reach: "18px" } as const;
 /** A row that refuses the drag recedes, unless the pointer is on it (A27). */
 const receded = "[data-refused]:not([data-drop-invalid]) &";
 /**
@@ -128,6 +151,33 @@ const tableColumns = {
  * column — so a row holds every cell, its rule and its hover under them all, and a band is as wide as its rows (#1398).
  */
 const tableLeast = `max(900px, calc(${TRACK.time + TRACK.lane + TRACK.request + TRACK.units + TRACK.resource + TRACK.load + TRACK.status}px + var(--allocation-columns, 0) * ${TRACK.column}px))`;
+/**
+ * A panel's table's tracks (#2096), by what its bookings do — `in` where they land, `out` where they draw — or `holds` for
+ * its ledger: as narrow as its words let it be, and wider from 860px of its own.
+ */
+const PANEL_TRACKS = {
+    in: { narrow: ["62px 60px minmax(144px, 1.4fr) 60px", "minmax(150px, 1fr) 104px 92px 32px", 704], wide: ["76px 72px minmax(190px, 1.4fr) 72px", "minmax(168px, 1fr) 124px 108px 124px", 856] },
+    out: { narrow: ["62px 60px minmax(144px, 1.4fr) 60px", "minmax(150px, 1fr) 60px 64px 32px", 632], wide: ["76px 72px minmax(190px, 1.4fr) 72px", "minmax(168px, 1fr) 80px 80px 124px", 800] },
+    holds: { narrow: ["92px 120px minmax(168px, 1fr) 56px 56px 60px", "minmax(96px, .5fr)", 648], wide: ["112px 136px minmax(200px, 1fr) 72px 72px 72px", "minmax(140px, .6fr)", 804] },
+} as const;
+/** A panel's table's own width from which its tracks and its cells' padding are the wider ones. */
+const PANEL_WIDE = "@container allocation-table (min-width: 860px)";
+/** One table's tracks and least width, the app's columns — 72px each, after the quantity — in both. */
+const panelTracks = ([before, after, least]: readonly [string, string, number]) => ({
+    "--allocation-tracks": `${before} repeat(var(--allocation-columns), ${TRACK.column}px) ${after}`,
+    "--allocation-table-least": `calc(${least}px + var(--allocation-columns, 0) * ${TRACK.column}px)`,
+    "&[data-columns=none]": { "--allocation-tracks": `${before} ${after}` },
+});
+/** A row or the head of a panel's table: its tracks, and its cells 8px in, the first 16; 12 and 20 where it is wide. */
+const panelColumns = {
+    "[data-panel-table] &&": { gridTemplateColumns: "var(--allocation-tracks)" },
+    "[data-panel-table] &": {
+        "& > *": { paddingInline: "8px" }, "& > :first-of-type": { paddingInlineStart: "16px" },
+        [PANEL_WIDE]: { "& > *": { paddingInline: "12px" }, "& > :first-of-type": { paddingInlineStart: "20px" } },
+    },
+} as const;
+/** A panel's table under 860px says a row's status by its dot alone, its word in the title. */
+const statusWordFold = { "[data-panel-table] & [data-status-word]": { display: "none", [PANEL_WIDE]: { display: "inline" } } } as const;
 /** A Table cell's text: mono, one line, cut with an ellipsis. */
 const tableText = { fontFamily: "mono", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } as const;
 /**
@@ -154,6 +204,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         "tableChipMeta", "tableChipButton", "tableSource", "tablePlaceholder", "tablePlaceholderText", "tableParts", "tablePart", "tablePartFace", "tableChipQty",
         "cards", "agenda", "agendaItem", "agendaCard", "agendaCardHead", "agendaCardTitle", "agendaLine", "agendaActions", "agendaBooking", "agendaBookingHead", "agendaStatus",
         "heldSlot", "widestSlot", "readLine", "tableReadLine", "tableUnreadCell",
+        "panels", "panelSwitch", "panel", "panelChannel", "panelChannelHead", "railBoxes", "railBox", "railBoxCode", "railBoxAmount", "railBoxWhen",
+        "binValue", "landingBin", "rowCaret", "rowStem", "subRow", "subRowLabel", "binTick", "cut", "cutAmount", "overLinks",
+        "panelTable", "ledgerRow", "ledgerName", "ledgerCaret", "ledgerTree", "ledgerMeter", "tableLands",
     ],
     base: {
         ...nowBase,
@@ -204,11 +257,20 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // Rows snap under the pane's sticky head, never behind it.
             scrollPaddingTop: "48px",
             borderRightWidth: "1px", borderColor: "border.subtle",
+            // To the right of the panel its allocations are on (#2093), the mirror of one to its left: its hours and its scrollbar at its
+            // right, and the channel at its left. In a panel its rule is the panel's own.
+            "&[data-mirrored]": { direction: "ltr" },
+            // Where one panel shows at a time its lanes may be wider than it: they scroll across under their heads.
+            "&[data-in-panel]": { borderRightWidth: 0, flex: 1, minWidth: 0, minHeight: 0, "[data-allocation-narrow] &": { overflowX: "auto", direction: "ltr" } },
         },
-        laneContent: { position: "relative", direction: "ltr", width: "calc(48px + var(--allocation-lanes) * 96px)" },
+        laneContent: { position: "relative", direction: "ltr", width: `calc(48px + ${LANES})`, "[data-mirrored] &": { "--allocation-hours": "0px" } },
         laneHead: {
-            display: "grid", gridTemplateColumns: "48px repeat(var(--allocation-lanes), 96px)", gridTemplateRows: "47px",
+            display: "grid", gridTemplateColumns: `48px repeat(var(--allocation-lanes), ${LANE})`, gridTemplateRows: "47px",
             "& > [data-head-caption] > span": { justifyContent: "flex-end", paddingRight: "12px" },
+            "[data-mirrored] &": {
+                gridTemplateColumns: `repeat(var(--allocation-lanes), ${LANE}) 48px`,
+                "& > [data-head-caption]": { borderLeftWidth: "1px", borderColor: "border.subtle", "& > span": { justifyContent: "flex-start", paddingRight: 0, paddingLeft: "8px" } },
+            },
         },
         laneHeadCell: {
             display: "flex", flexDirection: "column", minWidth: 0, borderLeftWidth: "1px", borderColor: "border.subtle",
@@ -235,9 +297,10 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         laneHour: {
             position: "absolute", left: 0, top: "12px", width: "48px", boxSizing: "border-box", paddingRight: "12px", textAlign: "right", lineHeight: "12px",
             fontFamily: "mono", fontSize: "label.sm", fontWeight: "medium", fontVariantNumeric: "tabular-nums", color: "fg.subtle",
+            "[data-mirrored] &": { left: "auto", right: 0, paddingRight: 0, paddingLeft: "8px", textAlign: "left" },
         },
         laneCell: {
-            position: "absolute", left: "calc(48px + var(--cell-lane) * 96px)", top: "calc(var(--cell-row) * 36px)", width: "96px",
+            position: "absolute", left: `calc(${HOURS} + var(--cell-lane) * ${LANE})`, top: "calc(var(--cell-row) * 36px)", width: LANE,
             height: "calc(var(--cell-span) * 36px)", boxSizing: "border-box", borderLeftWidth: "1px", borderColor: "border.subtle",
             ...ownStages, "&[data-drag-cell][data-drop-active]": { background: "transparent" },
             // Retained while a narrowing is read (#1398, CL5): the shared retained column's rules.
@@ -255,8 +318,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // A booking's card, 88 × 28 at its lane and grid row (A16).
         card: {
-            position: "absolute", zIndex: 2, left: "calc(52px + var(--card-lane) * 96px)", top: "calc(4px + var(--card-row) * 36px)",
-            width: "88px", height: "28px", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
+            position: "absolute", zIndex: 2, left: `calc(${HOURS} + 4px + var(--card-lane) * ${LANE})`, top: "calc(4px + var(--card-row) * 36px)",
+            width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
             padding: "0 8px", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "sm",
             background: "bg.surface", cursor: "pointer", textAlign: "left", outlineOffset: "4px",
             "&[data-draggable]": { cursor: "grab", touchAction: "none" },
@@ -265,8 +328,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-draft]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
             "&[data-selected]": { borderStyle: "solid", borderColor: "fg", background: "bg.subtle" },
             "&[data-selected][data-draft]": { borderStyle: "dashed" },
+            // Of two bins or more (#2093), its lines stay at its top, where a card of one has them.
+            "&[data-bins]": { justifyContent: "flex-start", paddingTop: "1px" },
             // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13).
             "&[data-dim]:not(:hover)": { borderColor: "border.subtle", background: "bg.surface" },
+            ...linked,
             // A conflict not yet chosen, or a number outside its bounds: the warn ring at the booking's edge, over the bookings beside it.
             ...planElementConflict,
             // Hovered or selected, it rises over the link layer with its connector (A21).
@@ -330,8 +396,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // The connector: a 22px target on the card's right edge, centred where the link leaves; shown hovered or selected (A21).
         connector: {
-            position: "absolute", right: "-12px", top: "2px", zIndex: 3, width: "22px", height: "22px", display: "none", placeItems: "center",
+            position: "absolute", right: "-12px", top: "calc(50% - 11px)", zIndex: 3, width: "22px", height: "22px", display: "none", placeItems: "center",
             padding: 0, cursor: "crosshair", touchAction: "none", background: "transparent",
+            "[data-mirrored] &": { right: "auto", left: "-12px" },
             "[data-allocation-card]:hover > &": { display: "grid" },
             "[data-allocation-card][data-selected] > &": { display: "grid" },
             "&:focus-visible": { display: "grid" },
@@ -363,12 +430,12 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         resourceHead: {
             "& > [data-head-caption]": {
-                position: "sticky", left: 0, zIndex: 2, width: "152px", boxSizing: "border-box", background: "bg.surface",
+                position: "sticky", left: 0, zIndex: 2, width: LABELS, boxSizing: "border-box", background: "bg.surface",
                 borderRightWidth: "1px", borderColor: "border.subtle", "& > span": { padding: "0 12px 0 20px" },
             },
         },
         // The ruler over the plot: the weeks over the days, on the plot's own scale.
-        ruler: { position: "relative", flex: 1, minWidth: 0, display: "flex", flexDirection: "column" },
+        ruler: { position: "relative", flex: 1, minWidth: 0, display: "flex", flexDirection: "column", "&[data-allocation-days]": { cursor: "pointer" } },
         rulerRow: {
             ...timeRulerBase.rulerRow,
             "&[data-time-ruler=units]": { height: "24px", boxSizing: "border-box", borderBottomWidth: "1px" },
@@ -401,7 +468,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-drag-cell][data-drop-invalid]": { background: warnWash },
         },
         resourceLabel: {
-            position: "sticky", left: 0, zIndex: 3, flex: "none", width: "152px", boxSizing: "border-box", display: "flex", alignItems: "center",
+            position: "sticky", left: 0, zIndex: 3, flex: "none", width: LABELS, boxSizing: "border-box", display: "flex", alignItems: "center",
             gap: "8px", padding: "0 12px 0 20px", background: "inherit", borderRightWidth: "1px", borderColor: "border.subtle",
         },
         resourceText: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" },
@@ -409,6 +476,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             fontFamily: "mono", fontSize: "label.lg", fontWeight: "semibold", lineHeight: "14px", color: "fg",
             whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
             [receded]: { color: "fg.subtle" },
+            ...linked,
         },
         // Its line: ink-4; neg-text over max, warn-text overlapping or under min, both 600 (A19).
         resourceLine: {
@@ -434,6 +502,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-kind=load][data-draft]": { background: "brandTint", borderWidth: "1px", borderStyle: "dashed", borderColor: "brand.solid" },
             "&[data-kind=load][data-over]": { borderWidth: "1px", borderStyle: "solid", borderColor: "status.neg" },
             "&[data-kind=load][data-focus]": { outline: "2px solid", outlineColor: "fg", outlineOffset: "1px" },
+            ...linked,
+            // A selected booking's own bar on an open row (#2095) takes the pointer: it is a grip, and its actions stand on it.
+            "&[data-allocation-landing]": { pointerEvents: "auto", overflow: "visible", "&[data-draggable]": { cursor: "grab", touchAction: "none" } },
+            // Moved, it lets the pointer through to the bins it may land in, which are under it, until the drop is done.
+            "[data-allocation-drag=land] &&": { pointerEvents: "none" },
             // A conflict not yet chosen: the warn ring at the load's edge — its focus its own outline just outside it.
             "&[data-kind=load][data-conflict]": { boxShadow: CONFLICT_RING, zIndex: 3 },
             // A lit link's halo round its resource's load (A67).
@@ -476,6 +549,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         links: {
             // As wide as the board: the links keep to their bounds, and a selected caption's × may overhang the resource rows' edge, as the mock's does.
             ...linkRibbons, position: "absolute", left: 0, right: 0, top: "48px", zIndex: 5, overflow: "hidden", pointerEvents: "none",
+            // On a board of panels, under each panel's own row and its head.
+            "[data-allocation-panels] > &": { top: "92px" },
             // A draft link is the brand's; a lit one the brand's darker step.
             "& [data-tone=draft] [data-plan-ribbon-band]": { stroke: "brand.solid" },
             "& [data-tone=draft] [data-plan-ribbon-head]": { fill: "brand.solid" },
@@ -489,16 +564,17 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // The links a run of the optimiser added or changed, for the highlight (#1409): outlined, never filled — the casing in the
             // Elara edge, the band and the heads the Elara wash, a soft glow round them, the caption in the Elara ink — so a result's
             // many links stay readable; hovered, the Elara colour itself. They fade in as the result lands.
-            "& [data-plan-ribbon-casing][data-tone=elara] [data-plan-casing=band]": { stroke: "elara.edge" },
-            "& [data-plan-ribbon-casing][data-tone=elara] [data-plan-casing=head]": { fill: "elara.edge", stroke: "elara.edge" },
-            "& [data-plan-link][data-tone=elara]": { filter: "drop-shadow(0 0 3px {colors.elara.soft})" },
-            "& [data-plan-link][data-tone=elara] [data-plan-ribbon-band]": { stroke: "elara.wash" },
-            "& [data-plan-link][data-tone=elara] [data-plan-ribbon-head]": { fill: "elara.wash" },
+            // The stretch links share between two panels (#2094) is drawn as they are.
+            "& :is([data-plan-ribbon-casing], [data-plan-trunk-casing])[data-tone=elara] [data-plan-casing=band]": { stroke: "elara.edge" },
+            "& :is([data-plan-ribbon-casing], [data-plan-trunk-casing])[data-tone=elara] [data-plan-casing=head]": { fill: "elara.edge", stroke: "elara.edge" },
+            "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara]": { filter: "drop-shadow(0 0 3px {colors.elara.soft})" },
+            "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara] [data-plan-ribbon-band]": { stroke: "elara.wash" },
+            "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara] [data-plan-ribbon-head]": { fill: "elara.wash" },
             "& [data-plan-link][data-tone=elara][data-lit] [data-plan-ribbon-band]": { stroke: "elara" },
             "& [data-plan-link][data-tone=elara][data-lit] [data-plan-ribbon-head]": { fill: "elara" },
             "& [data-plan-ribbon-label][data-tone=elara] [data-plan-ribbon-caption]": { fill: "elara.ink" },
             "[data-optimise-landing] &": {
-                "& [data-plan-link][data-tone=elara], & [data-plan-ribbon-casing][data-tone=elara], & [data-plan-ribbon-label][data-tone=elara]": {
+                "& :is([data-plan-link], [data-plan-link-trunk], [data-plan-ribbon-casing], [data-plan-trunk-casing], [data-plan-ribbon-label])[data-tone=elara]": {
                     animation: "optimise-fade-in 600ms {easings.out} both",
                 },
             },
@@ -525,6 +601,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // mock draws them, a link's or a connector's new line over the cards too, as the mock's own layer does.
         linkLines: {
             ...linkRibbons, position: "absolute", left: 0, right: 0, top: "48px", zIndex: 5, overflow: "hidden", pointerEvents: "none",
+            "[data-allocation-panels] > &": { top: "92px" },
             "[data-allocation-drag=link] > &, [data-allocation-drag=port] > &": { zIndex: 7 },
         },
         // A ranked fit's badge, #1 #2 #3 before its name (A28): a one-line box, its figure on a line its own 16px.
@@ -534,8 +611,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             fontFamily: "mono", fontSize: "label.sm", fontWeight: "semibold", fontVariantNumeric: "tabular-nums", color: "bg.surface",
         },
         // A row's reason at the plot's right: a ranked fit's always, any row's under the pointer (A29).
+        // In a panel that scrolls across it stands at the end of what shows (`--reason-end`).
         reason: {
-            display: "none", position: "absolute", right: "22px", top: "10px", zIndex: 5, padding: "0 4px", borderRadius: "sm", background: "bg.surface",
+            display: "none", position: "absolute", right: "var(--reason-end, 22px)", top: "10px", zIndex: 5, padding: "0 4px", borderRadius: "sm", background: "bg.surface",
             fontFamily: "mono", fontSize: "label.xs", fontWeight: "semibold", lineHeight: "16px", fontVariantNumeric: "tabular-nums", color: "fg.strong",
             whiteSpace: "nowrap", pointerEvents: "none",
             "&[data-refused]": { color: "fg.warning" },
@@ -556,7 +634,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         runMeta: { fontWeight: "medium", color: "fg.muted" },
         // The fits marker at the pane's edge, 12px in from the plot's start: a drop on it goes to the #1 (A31).
         fitsMarker: {
-            position: "absolute", left: "calc(152px + 12px)", zIndex: 8, ...oneLineBox(28), display: "inline-flex", alignItems: "center", gap: "8px",
+            position: "absolute", left: `calc(${LABELS} + 12px)`, zIndex: 8, ...oneLineBox(28), display: "inline-flex", alignItems: "center", gap: "8px",
             padding: "0 12px", boxSizing: "border-box", borderWidth: "1px", borderStyle: "dashed", borderColor: "brand.solid", borderRadius: "md",
             background: "bg.surface", fontFamily: "mono", fontSize: "label.md", fontWeight: "semibold", fontVariantNumeric: "tabular-nums",
             color: "brandPressed", whiteSpace: "nowrap", pointerEvents: "auto",
@@ -586,6 +664,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& > span:first-of-type": { paddingLeft: "20px" },
             "& > span:last-of-type": { paddingRight: "20px" },
             "& > [data-align=end]": { textAlign: "right" },
+            ...panelColumns, ...statusWordFold,
         },
         // A row, 36px over its rule: paper-2 under the pointer, paper-3 selected (A44).
         tableRow: {
@@ -600,6 +679,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             ...refusedEdit,
             // Retained while a narrowing is read (#1398, CL5): the shared retained row.
             "[data-allocation-stale] &": retainedRow,
+            ...panelColumns,
+            // In a panel's table (#2096) a booking on several resources is one row, a 36px line an allocation: each cell on its own line.
+            "&[data-lines]": { height: "calc(var(--row-lines) * 36px)", gridTemplateRows: "repeat(var(--row-lines), 36px)", "& > *": { gridRow: "var(--cell-line, 1)" } },
         },
         tableTime: { ...tableText, padding: "0 12px 0 20px", fontSize: "label.lg", fontWeight: "medium", color: "fg.muted", "&[data-holds]": { color: "fg" } },
         tableLane: { ...tableText, padding: "0 12px", fontSize: "label.md", fontWeight: "medium", color: "fg.muted" },
@@ -607,7 +689,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-drag-cell][data-drop-active]": { background: "transparent" }, "&[data-drag-cell][data-drop-invalid]": { background: "transparent" } },
         tableSpan: { gridColumn: "span var(--allocation-request-span)" },
         tableResourceSpan: { gridColumn: "span 2" },
-        tableUnits: { ...tableText, padding: "0 12px", textAlign: "right", fontSize: "label.lg", fontWeight: "medium", color: "fg" },
+        tableUnits: { ...tableText, padding: "0 12px", textAlign: "right", fontSize: "label.lg", fontWeight: "medium", color: "fg", "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" } },
         // The app's column: its tone in warn-text 600 (A43).
         tableValue: { ...tableText, padding: "0 12px", fontSize: "label.lg", fontWeight: "medium", color: "fg", "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" } },
         // The load line, ink-2 500; neg-text over max, warn-text overlapping or under min, both 600 (A43, A19).
@@ -616,9 +698,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& > span:first-of-type": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
             "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" },
             "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
+            // What a ledger says of no move: what was there before, or a figure that is not in view (#2096).
+            "&[data-quiet]": { fontStyle: "italic", fontWeight: "normal", color: "fg.muted" },
         },
         // The status: an 8px dot and the word, mono 10.5px 600 uppercase, ink-3.
-        tableStatus: { ...tableText, padding: "0 20px 0 12px", display: "flex", alignItems: "center", gap: "8px", ...statusWord },
+        tableStatus: { ...tableText, padding: "0 20px 0 12px", display: "flex", alignItems: "center", gap: "8px", ...statusWord, ...statusWordFold },
         tableStatusDot: {
             flex: "none", width: "8px", height: "8px", borderRadius: "full", background: "fg.faint",
             "[data-status='Not linked'] > &": { background: "status.warn" },
@@ -640,6 +724,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-drop-active] > &": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
             // A loaded booking's ends in its source, in the place of its buttons: the words before it start from their own width.
             "& > :has(+ [data-allocation-source])": { flex: "1 1 auto", marginInlineEnd: "auto" },
+            // In a panel's table a resource's chip holds its amount too, in the narrower column.
+            "&:is([data-allocation-chip=resource], [data-allocation-chip=part])": { "[data-panel-table] &": { gap: "4px" } },
+            ...linked,
             ...planElementFocus,
         },
         tableSource: sourceTagBox("15px", "8px", "50%"),
@@ -762,7 +849,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // a row high but its rule; the paper over the lanes' rules, so they never cross its words. It takes no pointer but its
         // Retry, and steps aside while a drag or a pick marks the cells under it.
         readLine: {
-            position: "absolute", zIndex: 1, left: "48px", top: "calc(var(--band-row) * 36px)", width: "calc(var(--allocation-lanes) * 96px)", height: "35px",
+            position: "absolute", zIndex: 1, left: HOURS, top: "calc(var(--band-row) * 36px)", width: `calc(${LANES})`, height: "35px",
             boxSizing: "border-box", display: "flex", alignItems: "center", minWidth: 0, padding: "0 12px", overflow: "hidden",
             borderLeftWidth: "1px", borderColor: "border.subtle", background: "bg.surface", pointerEvents: "none",
             "& button": { pointerEvents: "auto" },
@@ -774,6 +861,95 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         tableUnreadCell: {
             display: "flex", alignItems: "center", minWidth: 0, height: "100%", padding: "0 12px", overflow: "hidden",
             "&:first-of-type": { paddingLeft: "20px" }, "&:last-of-type": { paddingRight: "20px" }, "&[data-align=end]": { justifyContent: "flex-end" },
+        },
+        // ── A board of panels (#2093) ── the panels side by side, a rule between each and the next; the links over them all.
+        panels: { position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden", isolation: "isolate", background: "bg.surface",
+            "&[data-narrow]": { flexDirection: "column" } },
+        // Its row's range is words where a tab's count is a number: they keep their own case.
+        panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" } },
+        // Under 480px one panel shows at a time (#2097), the strip that switches them over it.
+        panelSwitch: { flex: "none", padding: "8px", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface" },
+        // The channel two open neighbours' links cross, 48px of paper-2 from under the panels' rows to the bottom; over it, as tall as they are.
+        panelChannel: { flex: "none", display: "flex", flexDirection: "column", width: "48px", height: "100%", background: "bg.canvas" },
+        panelChannelHead: { flex: "none", height: "44px", boxSizing: "border-box", borderBottomWidth: "1px", borderColor: "border.subtle" },
+        // ── A folded panel's rail ── what it has that shares the selection's allocation, each a box drawn as its panel draws it.
+        railBoxes: { display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", width: "100%", padding: "4px 0" },
+        railBox: {
+            flex: "none", boxSizing: "border-box", width: "44px", padding: "4px 0", display: "flex", flexDirection: "column", alignItems: "center",
+            borderWidth: "1px", borderColor: "border.strong", borderRadius: "md", background: "bg.surface", color: "fg", overflow: "hidden", cursor: "pointer",
+            fontFamily: "body", fontSize: "12.5px", fontWeight: "medium", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
+            "&[data-look=load]": { borderColor: "brand.solid", background: "brand.solid", color: "bg.surface" },
+            "&:hover": { borderColor: "fg.muted" },
+            "&[data-selected]": { borderColor: "fg", background: "bg.subtle", color: "fg" },
+            // Its ring is its own edge.
+            "&[data-linked]": { borderColor: "fg" },
+            "&[data-linked=direct]": { borderWidth: "2px", padding: "3px 0" },
+            _focusVisible: { outline: "2px solid", outlineColor: "border.focus", outlineOffset: "1px" },
+        },
+        railBoxCode: { fontFamily: "mono", fontSize: "11px", fontWeight: "semibold", letterSpacing: "-0.04em" },
+        // The amount, then its unit: one that does not fit wraps out of sight, whole, never cut.
+        railBoxAmount: { display: "flex", flexWrap: "wrap", justifyContent: "center", columnGap: "0.25em", width: "100%", height: "16px", overflow: "hidden" },
+        railBoxWhen: { fontSize: "11px", fontWeight: "normal", lineHeight: "14px", color: "fg.muted", "[data-look=load]:not([data-selected]) &": { color: "inherit" } },
+        // ── The panel that holds (#2094) ── a figure in each bin of a bar, a hair of its ink between two.
+        binValue: {
+            flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", fontVariantNumeric: "tabular-nums",
+            "&:not(:first-of-type)": { boxShadow: "inset 1px 0 0 color-mix(in srgb, currentColor 30%, transparent)" },
+        },
+        // A bin a landing may be moved to (#2095), under its bar: the brand's tint where a drop there is taken, warn where it is not.
+        landingBin: {
+            position: "absolute", top: 0, bottom: 0, ...ownStages,
+            "&[data-drag-cell][data-drop-active]": { background: "brandTint" }, "&[data-drag-cell][data-drop-invalid]": { background: warnWash },
+        },
+        rowCaret: {
+            position: "absolute", left: "3px", top: "50%", transform: "translateY(-50%)", width: "14px", height: "20px", display: "grid", placeItems: "center",
+            padding: 0, borderRadius: "sm", background: "transparent", color: "fg.muted", cursor: "pointer", "& svg": fontAwesomeSize("9px"),
+            "&:hover": { color: "fg" }, ...planElementFocus,
+        },
+        // An open row's tree, the shared one: its stem under the caret, down through its sub rows on the well, the last one's to its middle.
+        rowStem: subRowStem(TREE.left),
+        subRow: { background: SUB_ROW_WELL, "&:hover": { background: SUB_ROW_WELL_HOVER } },
+        subRowLabel: { paddingLeft: "34px", paddingRight: "8px", ...subRowBranch(TREE.left, TREE.reach), "&[data-last]": SUB_ROW_LAST },
+        // ── The panel that books ── a card's bins, a 6px tick at each on both its edges.
+        binTick: {
+            position: "absolute", left: 0, top: "calc(var(--tick-bin) * 36px - 5px)", width: "6px", height: "1px", background: "border.strong", pointerEvents: "none",
+            "&[data-edge=end]": { left: "auto", right: 0 },
+            "[data-draft] > &": { background: "brand.solid" },
+        },
+        // A card about to be cut (#2095) is still one card: its lane shows through at the cut, between two dashed brand edges.
+        cut: {
+            position: "absolute", left: "-1px", right: "-1px", top: "calc(var(--cut-bin) * 36px - 10px)", height: "10px", boxSizing: "border-box", background: "bg.surface", pointerEvents: "none",
+            borderTopWidth: "1px", borderBottomWidth: "1px", borderStyle: "dashed", borderColor: "brand.solid",
+        },
+        // What the part after the cut takes, at its top, as the card says its own at its.
+        cutAmount: {
+            position: "absolute", right: "8px", top: "calc(var(--cut-bin) * 36px + 2px)", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", lineHeight: "12px",
+            fontVariantNumeric: "tabular-nums", color: "fg.strong", whiteSpace: "nowrap", pointerEvents: "none",
+        },
+        // What stands over the links: the selected card's bar, and a selected bar's.
+        overLinks: { position: "absolute", inset: 0, zIndex: 8, pointerEvents: "none", "& > *": { position: "absolute" }, "& > * > *": { pointerEvents: "auto" } },
+        // ── The Table of a board of panels (#2096) ── each open panel a table with its own scroll, its tracks its own width's.
+        panelTable: {
+            containerType: "inline-size", containerName: "allocation-table", flex: 1, height: "100%", minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column",
+            "& > [data-panel-table]": {
+                "&[data-panel-table=in]": { ...panelTracks(PANEL_TRACKS.in.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.in.wide) },
+                "&[data-panel-table=out]": { ...panelTracks(PANEL_TRACKS.out.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.out.wide) },
+                "&[data-panel-table=holds]": { ...panelTracks(PANEL_TRACKS.holds.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.holds.wide) },
+            },
+        },
+        // A ledger's sub row, on the well: what was there, then each move; the selected booking's own on the selected fill.
+        ledgerRow: { background: SUB_ROW_WELL, "&:hover": { background: SUB_ROW_WELL_HOVER }, "&[data-selected]": { background: "bg.subtle" } },
+        ledgerName: { position: "relative", display: "flex", alignItems: "center", gap: "4px", "[data-panel-table] &&": { paddingLeft: "8px" } },
+        // Its caret stands in the flow before the name.
+        ledgerCaret: {
+            flex: "none", width: "20px", height: "20px", display: "grid", placeItems: "center", padding: 0, borderRadius: "sm", background: "transparent", color: "fg.muted",
+            cursor: "pointer", "& svg": fontAwesomeSize("9px"), "&:hover": { color: "fg" }, ...planElementFocus,
+        },
+        ledgerTree: { position: "relative", alignSelf: "stretch", ...subRowBranch(LEDGER_TREE.left, LEDGER_TREE.reach), "&[data-last]": SUB_ROW_LAST },
+        ledgerMeter: { display: "flex", alignItems: "center", minWidth: 0, "& > *": { flex: "1 1 0" } },
+        // When an allocation lands, a button that moves it: its words underlined under the pointer.
+        tableLands: {
+            display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer", "& svg": { ...fontAwesomeSize("9px"), color: "fg.muted" },
+            "&:hover > span": { textDecoration: "underline", textUnderlineOffset: "3px" }, ...planElementFocus,
         },
     },
 });

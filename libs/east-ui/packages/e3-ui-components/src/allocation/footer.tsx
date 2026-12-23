@@ -9,6 +9,9 @@ import { FooterMore, LoadingLine, footerCut, useFooterFit, useRevealed, useSlotS
 import type { AllocationStyles } from "./model.js";
 import { one, useNouns, type Nouns } from "./nouns.js";
 
+/** One item of a legend: its swatch, by its kind (`legendSwatch`), and its words. */
+export interface LegendItem { readonly kind: string; readonly label: string }
+
 /**
  * Each layout's legend, as the mock's footer lists it (§8): a link is `Link`, its width unexplained (ruled 17 Oct), and
  * the Table's chip the board's nouns' (#1338).
@@ -40,17 +43,29 @@ export const legends = (nouns: Nouns) => ({
  * optimiser does (#1409), at once. During a run's highlight the legend ends
  * with `Elara change`.
  */
-export function AllocationFooter({ styles, layout, line, optimise }: {
+export function AllocationFooter(props: Omit<LegendFooterProps, "items">) {
+    return <LegendFooter {...props} items={legends(useNouns())[props.layout]} />;
+}
+
+/** Props of {@link LegendFooter}. */
+export interface LegendFooterProps {
     styles: AllocationStyles; layout: "timeline" | "table";
+    /** The layout's legend. */
+    items: readonly LegendItem[];
     /** What the day's read says: the day being read, or why it could not be; `undefined` while it has landed. */
     line: LoadingLineValue | undefined;
     /** A run of the app's optimiser (#1409): what its line says while the call is out or just stopped, and whether its highlight is on. */
     optimise?: { readonly line: LoadingLineValue | undefined; readonly legend: boolean } | undefined;
-}) {
+}
+
+/**
+ * The footer rail over a legend of the board's own (see {@link AllocationFooter}): a board of panels' is its panels'
+ * (`panels-footer.tsx`).
+ */
+export function LegendFooter({ styles, layout, items, line, optimise }: LegendFooterProps) {
     const ref = useRef<HTMLDivElement>(null);
     const fit = useFooterFit(ref);
     const shown = useRevealed() === true;
-    const items = legends(useNouns())[layout];
     const elara = optimise?.legend === true;
     const runLine = optimise?.line;
     const units = items.length + (elara ? 1 : 0);

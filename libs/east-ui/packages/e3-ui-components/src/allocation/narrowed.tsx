@@ -7,7 +7,7 @@
  * What the narrowing shows (#1336, #1339, #1372): the board reads each source
  * of its `Slice.bindRecords` itself — the lanes, the resources and the
  * requests, each under the slot the app names it by (the booking kind's
- * `resource.of`, its `allocations.of`, and `requests`) — through the shared source
+ * `resource.of`, its `allocations.of` and its `request.of`) — through the shared source
  * visibility, and a source with nothing chosen and no page scope (#1621)
  * reads no page and hides nothing. Fits, checks and totals never see it.
  *
@@ -33,15 +33,16 @@ export type NarrowedSource = "lanes" | "resources" | "requests";
 const NOUN = { lanes: "lane", resources: "resource", requests: "request" } as const;
 
 /**
- * The slot the slice names a source by: the lanes' and the resources' the booking
- * kind's own (`resource.of`, `allocations.of`), the requests' `requests`.
+ * The slot the slice names a source by, each the booking kind's own: the lanes'
+ * `resource.of`, the resources' `allocations.of` and the requests' `request.of` —
+ * `requests` where the app declares them bare.
  *
  * @param value - The payload
  * @param source - The source's role
  * @returns Its name in the slice
  */
 export function narrowingSlot(value: AllocationValue, source: NarrowedSource): string {
-    return source === "lanes" ? value.booking.lanes : source === "resources" ? value.booking.allocations : "requests";
+    return source === "lanes" ? value.booking.lanes : source === "resources" ? value.booking.allocations : value.source;
 }
 
 /**

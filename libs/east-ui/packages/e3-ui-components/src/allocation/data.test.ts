@@ -17,8 +17,11 @@ import { SortedMap, StringType, compareFor, printFor, variant } from "@elaraai/e
 import { RecordSliceWhereType } from "@elaraai/east-ui/internal";
 import { filteringBookings } from "./data.js";
 
-const TUE = new Date("2027-05-11T00:00:00Z");
-const WED = new Date("2027-05-12T00:00:00Z");
+const at = (day: string) => new Date(`2027-05-${day}T00:00:00Z`);
+const TUE = { from: at("11"), to: at("12") };
+const WED = { from: at("12"), to: at("13") };
+/** The week Tuesday starts, read over by a board that shows a week: it starts where Tuesday does. */
+const WEEK = { from: at("11"), to: at("18") };
 const printWhere = printFor(RecordSliceWhereType);
 const printString = printFor(StringType);
 /** The bookings' source's choices, printed as the board compares them: none, or one field's values. */
@@ -27,22 +30,24 @@ const choices = (field?: string, ...values: string[]) => printWhere(new SortedMa
 
 describe("filteringBookings", () => {
     test("a read of the day the board holds, under other choices of the bookings' source, is the bookings being filtered", () => {
-        expect(filteringBookings(true, { day: TUE, choices: choices() }, TUE, choices("spec", "Red"))).toBe(true);
-        expect(filteringBookings(true, { day: TUE, choices: choices("spec", "Red") }, TUE, choices("spec", "Blue"))).toBe(true);
-        expect(filteringBookings(true, { day: TUE, choices: choices("spec", "Red") }, TUE, choices())).toBe(true);
+        expect(filteringBookings(true, { window: TUE, choices: choices() }, TUE, choices("spec", "Red"))).toBe(true);
+        expect(filteringBookings(true, { window: TUE, choices: choices("spec", "Red") }, TUE, choices("spec", "Blue"))).toBe(true);
+        expect(filteringBookings(true, { window: TUE, choices: choices("spec", "Red") }, TUE, choices())).toBe(true);
     });
 
     test("a read of a day the board does not hold is the day being loaded, whatever the choices", () => {
-        expect(filteringBookings(true, { day: TUE, choices: choices() }, WED, choices())).toBe(false);
-        expect(filteringBookings(true, { day: TUE, choices: choices() }, WED, choices("spec", "Red"))).toBe(false);
+        expect(filteringBookings(true, { window: TUE, choices: choices() }, WED, choices())).toBe(false);
+        expect(filteringBookings(true, { window: TUE, choices: choices() }, WED, choices("spec", "Red"))).toBe(false);
+        // More of the same days is more to load, never the days held being filtered.
+        expect(filteringBookings(true, { window: TUE, choices: choices() }, WEEK, choices("spec", "Red"))).toBe(false);
     });
 
     test("the day it holds read again under the same choices — a new revision — is no filtering", () => {
-        expect(filteringBookings(true, { day: TUE, choices: choices("spec", "Red") }, TUE, choices("spec", "Red"))).toBe(false);
+        expect(filteringBookings(true, { window: TUE, choices: choices("spec", "Red") }, TUE, choices("spec", "Red"))).toBe(false);
     });
 
     test("before any complete read, and with nothing in flight, nothing is filtered", () => {
         expect(filteringBookings(true, undefined, TUE, choices("spec", "Red"))).toBe(false);
-        expect(filteringBookings(false, { day: TUE, choices: choices() }, TUE, choices("spec", "Red"))).toBe(false);
+        expect(filteringBookings(false, { window: TUE, choices: choices() }, TUE, choices("spec", "Red"))).toBe(false);
     });
 });

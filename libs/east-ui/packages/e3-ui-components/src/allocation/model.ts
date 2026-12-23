@@ -13,36 +13,70 @@
  * through these, and draws every figure and word from e3-ui's own functions —
  * it reimplements none.
  *
+ * A board holds one booking kind or several (#2091). What each kind's parts
+ * read is its own view of the board ({@link AllocationValue}, made by
+ * {@link kindValue}): its bookings, its lanes, its requests, the resources its
+ * allocations are on and its own nouns, beside what the board has once.
+ *
  * @packageDocumentation
  */
 
 import {
-    BlobType, DateTimeType, DictType, East, EastTypeType, FloatType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-    fromEastTypeValue, parseFor, printFor, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
+    BlobType, DateTimeType, DictType, East, EastTypeType, FloatType, SortedMap, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
+    fromEastTypeValue, none, parseFor, printFor, some, variant, type EastType, type EastTypeValue, type ValueTypeOf, type option,
 } from "@elaraai/east";
 import {
     AllocationRequestType, AllocationBookingTypeFor, AllocationCandidateType, AllocationCheckContextTypeFor, AllocationContextType, AllocationDayTypeFor,
     AllocationFitAskType, AllocationFitContextType, AllocationFitRequestType, AllocationFitResultType, AllocationFitType, AllocationIssueType, AllocationLoadType,
-    AllocationPayloadType, AllocationResourceLineType, AllocationResourceType, AllocationSlotType, ScheduleAllocationRolesType, allocationBookingOf,
+    AllocationCourseType, AllocationHolderType, AllocationPayloadType, AllocationResourceLineType, AllocationResourceType, AllocationSlotType, AllocationStockCheckContextTypeFor,
+    ScheduleAllocationBookingType, allocationBookingOf,
     allocationCandidates, allocationCheck, allocationLoadText, allocationLoads, allocationMilliseconds, allocationQuantityText, allocationResourceLine,
     allocationSlots, type AllocationBookingType, type AllocationDayType,
 } from "@elaraai/e3-ui/internal";
 import { DAY, weekStart } from "../shared/schedule/window.js";
 export { DAY, NARROW_WIDTH, dayStart } from "../shared/schedule/window.js";
 
-/** The decoded payload. */
-export type AllocationValue = ValueTypeOf<typeof AllocationPayloadType>;
-/** A booking as the board reads it: its roles, and the app's row — opaque here, read through the app's columns, check and forms. */
-export type Booking = ValueTypeOf<AllocationBookingType<EastType>>;
+/** The decoded payload: its booking kinds, the slots their allocations are on, and its panels. */
+export type AllocationPayload = ValueTypeOf<typeof AllocationPayloadType>;
+/** One booking kind of the board's: what books into one slot's lanes, its allocations on another's resources. */
+export type KindPart = AllocationPayload["kinds"][number];
+/** A slot's resources that allocations are on. */
+export type Holder = ValueTypeOf<typeof AllocationHolderType>;
+/** One panel of a board that has them, left to right. */
+export type Panel = AllocationPayload["panels"][number];
+/** What the board has once, whatever its kinds. */
+type BoardParts = Pick<AllocationPayload, "periods" | "optimise" | "reference" | "rules" | "toolbarItems" | "library" | "inspector" | "slice" | "settings" | "id" | "table">;
+/**
+ * The board as one of its booking kinds sees it ({@link kindValue}): the kind's own bookings, lanes, requests, fit, check
+ * and columns; the resources its allocations are on; and the board's nouns, the kind's own in their place.
+ */
+export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | "lanes" | "every" | "source" | "requests" | "durations" | "initial" | "fit" | "check" | "columns"> {
+    readonly resources: Holder["resources"];
+    /** What each resource was last counted at; `none` where they keep no stock. */
+    readonly stocks: Holder["stocks"];
+    /** Each narrowed source's keys, by its role for the kind. */
+    readonly narrowed: { readonly lanes: Holder["narrowed"]; readonly requests: Holder["narrowed"]; readonly resources: Holder["narrowed"] };
+    /** The board's nouns, the kind's own in their place. */
+    readonly labels: AllocationPayload["labels"];
+}
+/**
+ * A booking as the board reads it: its roles, its end and where its allocations land, and the app's row — opaque here,
+ * read through the app's columns, check and forms.
+ */
+export type Booking = ValueTypeOf<AllocationBookingType<EastType>> & { end: Roles["end"]; lands: Roles["lands"] };
 /** One day as the board reads it: its period's status, and its bookings. */
-export type Day = ValueTypeOf<AllocationDayType<EastType>>;
-/** A booking's roles, as the booking kind reads them from its row and writes them into one. */
-export type Roles = ValueTypeOf<typeof ScheduleAllocationRolesType>;
+export type Day = Omit<ValueTypeOf<AllocationDayType<EastType>>, "bookings"> & { bookings: SortedMap<string, Booking> };
+/** A booking's roles, its end and its landings, as the booking kind reads them from its row and writes them into one. */
+export type Roles = ValueTypeOf<typeof ScheduleAllocationBookingType>;
 export type Context = ValueTypeOf<typeof AllocationContextType>;
 /** What the board books from: a request, as the tag reads it from the app's rows. */
 export type RequestRow = ValueTypeOf<typeof AllocationRequestType>;
 export type ResourceRow = ValueTypeOf<typeof AllocationResourceType>;
 export type Load = ValueTypeOf<typeof AllocationLoadType>;
+/** Every resource's load, by its key. */
+export type SortedLoads = SortedMap<string, Load>;
+/** One resource's stock over a stretch of time: what it opens with, and each move with what is there before and after it. */
+export type StockCourse = ValueTypeOf<typeof AllocationCourseType>;
 export type Issue = ValueTypeOf<typeof AllocationIssueType>;
 export type Slot = ValueTypeOf<typeof AllocationSlotType>;
 /** A resource's line on the day, and its marks. */
@@ -71,7 +105,7 @@ export const parseDay = parseFor(DateTimeType);
 export const compareDate = compareFor(DateTimeType);
 export const compareString = compareFor(StringType);
 export const compareFloat = compareFor(FloatType);
-const sameRolesValue = equalFor(ScheduleAllocationRolesType);
+const sameRolesValue = equalFor(ScheduleAllocationBookingType);
 const sameBytes = equalFor(BlobType);
 
 /** The board's codecs and pure functions at one booking row type, compiled once. */
@@ -89,8 +123,12 @@ export interface AllocationDomain {
     sameBooking: (a: Booking, b: Booking) => boolean;
     /** A booking as the board reads it on a day (B12): its roles beside its row; `none` for a booking of another day. */
     bookingOf: (roles: Roles, row: unknown, day: Date) => option<Booking>;
+    /** A booking as the board reads it, whatever its day: what a board that shows more than a day of bookings holds. */
+    booking: (roles: Roles, row: unknown) => Booking;
     /** The app's check's input, as bytes. */
     encodeCheckContext: (context: { day: Date; plan: Day; context: Context; loads: SortedMap<string, Load> }) => Uint8Array;
+    /** The app's check's input where its resources keep stock (#2091), as bytes: each one's stock through the day in place of a load. */
+    encodeStockCheck: (context: { day: Date; plan: Day; context: Context; courses: SortedMap<string, StockCourse> }) => Uint8Array;
     /** Every resource's load. */
     loads: (day: Date, plan: Day, context: Context) => SortedMap<string, Load>;
     /** The built-in checks. */
@@ -127,15 +165,25 @@ export function allocationDomain(rowType: EastTypeValue): AllocationDomain {
     if (known !== undefined) return known.domain;
     const row = fromEastTypeValue(rowType) as EastType;
     const dayType = AllocationDayTypeFor(row);
-    const encodeDay = encodeBeast2For(dayType), decodeDay = decodeBeast2For(dayType);
+    // The board's own booking: the one an app's functions read, its end and its landings beside.
+    const { end, lands } = ScheduleAllocationBookingType.fields;
+    const bookingType = StructType({ ...AllocationBookingTypeFor(row).fields, end, lands });
+    const boardDayType = StructType({ ...dayType.fields, bookings: DictType(StringType, bookingType) });
+    const encodeDay = encodeBeast2For(boardDayType), decodeDay = decodeBeast2For(boardDayType);
+    const onDay = East.compile(allocationBookingOf(row), []) as unknown as (roles: Roles, row: unknown, day: Date) => option<ValueTypeOf<AllocationBookingType<EastType>>>;
     const domain: AllocationDomain = {
         rowType: row, dayType,
         encodeRow: encodeBeast2For(row) as (value: unknown) => Uint8Array,
         decodeRow: decodeBeast2For(row) as (bytes: Uint8Array) => unknown,
         copyDay: day => decodeDay(encodeDay(day as never)) as unknown as Day,
-        sameBooking: equalFor(AllocationBookingTypeFor(row)) as unknown as AllocationDomain["sameBooking"],
-        bookingOf: East.compile(allocationBookingOf(row), []) as unknown as AllocationDomain["bookingOf"],
+        sameBooking: equalFor(bookingType) as unknown as AllocationDomain["sameBooking"],
+        bookingOf: (roles, value, day) => {
+            const read = onDay(roles, value, day);
+            return read.type === "some" ? some({ ...read.value, end: roles.end, lands: roles.lands }) : none;
+        },
+        booking: (roles, value) => ({ ...roles, row: value }) as Booking,
         encodeCheckContext: encodeBeast2For(AllocationCheckContextTypeFor(row)) as unknown as AllocationDomain["encodeCheckContext"],
+        encodeStockCheck: encodeBeast2For(AllocationStockCheckContextTypeFor(row)) as unknown as AllocationDomain["encodeStockCheck"],
         loads: East.compile(allocationLoads(row), []) as unknown as AllocationDomain["loads"],
         check: East.compile(allocationCheck(row), []) as unknown as AllocationDomain["check"],
         slots: East.compile(allocationSlots(row), []) as unknown as AllocationDomain["slots"],
@@ -189,6 +237,35 @@ export function allocationWords() {
         ms: East.compile(allocationMilliseconds, []) as unknown as (step: TimeStep) => bigint,
     };
     return words;
+}
+
+/** Each payload's kinds as they see the board, made once: a kind's view is the same object while the payload is. */
+const views = new WeakMap<AllocationPayload, AllocationValue[]>();
+
+/**
+ * The board as one of its booking kinds sees it (see {@link AllocationValue}).
+ *
+ * @param payload - The payload
+ * @param index - The kind, by its place among the payload's kinds; the first unless said
+ * @returns The kind's view of the board: the same object for the same payload
+ */
+export function kindValue(payload: AllocationPayload, index = 0): AllocationValue {
+    let made = views.get(payload);
+    if (made === undefined) { made = []; views.set(payload, made); }
+    return made[index] ??= viewOf(payload, payload.kinds[index]!);
+}
+
+function viewOf(payload: AllocationPayload, kind: KindPart): AllocationValue {
+    const { periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table } = payload;
+    const { booking, lanes, every, source, requests, durations, initial, fit, check, columns, labels, narrowed } = kind;
+    const holder = payload.holders.get(booking.allocations)!;
+    return {
+        periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table,
+        booking, lanes, every, source, requests, durations, initial, fit, check, columns,
+        resources: holder.resources, stocks: holder.stocks,
+        narrowed: { lanes: narrowed.lanes, requests: narrowed.requests, resources: holder.narrowed },
+        labels: { ...payload.labels, ...labels, groups: { ...payload.labels.groups, ...labels.groups } },
+    };
 }
 
 /** Every request and resource, by key, and the board's configuration: what the fit, the checks and the loads read, whatever the narrowing hides. */
@@ -272,7 +349,8 @@ export interface DraftedBooking { readonly bytes: Uint8Array; readonly roles: Ro
 
 /** A booking's roles, as the board reads them from it: what the kind writes into its row. */
 export function rolesOf(booking: Booking): Roles {
-    return { at: booking.at, lane: booking.lane, request: booking.request, quantity: booking.quantity, allocations: booking.allocations, hold: booking.hold, kind: booking.kind };
+    const { at, end, lane, request, quantity, allocations, lands, hold, kind } = booking;
+    return { at, end, lane, request, quantity, allocations, lands, hold, kind };
 }
 /** Whether two bookings' roles are the same: what a command changed of a booking, and what its row is written with. */
 export const sameRoles = (a: Booking, b: Booking): boolean => sameRolesValue(rolesOf(a), rolesOf(b));
@@ -344,7 +422,7 @@ export function statusText(period: PlacedPeriod): string {
 }
 
 /** Whether the board publishes a week at a time (#1550): its periods every `"week"`; else a day at a time. */
-export function byWeek(value: AllocationValue): boolean {
+export function byWeek(value: Pick<AllocationValue, "periods">): boolean {
     return value.periods.type === "some" && value.periods.value.every.type === "week";
 }
 
@@ -357,7 +435,7 @@ export function byWeek(value: AllocationValue): boolean {
  * @param day - A day, at UTC midnight
  * @returns The period's first day — its row's key — and the day after its last
  */
-export function periodSpan(value: AllocationValue, day: Date): { readonly from: Date; readonly to: Date } {
+export function periodSpan(value: Pick<AllocationValue, "periods" | "settings">, day: Date): { readonly from: Date; readonly to: Date } {
     if (!byWeek(value)) return { from: day, to: new Date(day.getTime() + DAY) };
     const from = weekStart(day, value.settings.weekStart.type === "sunday");
     return { from, to: new Date(from.getTime() + 7 * DAY) };

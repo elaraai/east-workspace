@@ -149,6 +149,20 @@ describe("useFit", () => {
         expect([calls.calls(NAME), sessions.asked]).toEqual([3, [[BOOKINGS], [BOOKINGS]]]);
     });
 
+    test("what is handed on from a fit is drawn again as an answer lands: `settled` counts it, where `answer` stays the same function; asking, and a question already answered, count nothing", async () => {
+        const { ask, answered, fit } = mount();
+        const { answer } = fit();
+        expect(fit().settled).toBe(0);
+        await ask(LD_2231);
+        await answered(LD_2231);
+        expect([fit().settled, Object.is(fit().answer, answer)]).toEqual([1, true]);
+        await ask(LD_2231);
+        expect(fit().settled).toBe(1);
+        await ask(LD_2236);
+        await answered(LD_2236);
+        expect(fit().settled).toBe(2);
+    });
+
     test("a function that lists no drafts is called with its request alone, and its sessions are not asked", async () => {
         const sessions = sessionsOf();
         sessions.drafts = [await draft()];
@@ -192,9 +206,11 @@ describe("useFit", () => {
         await ask(LD_2231, derived);
         await waitFor(() => expect(fit().refused(LD_2231, derived)).toBe(WORDS), { timeout: 10_000 });
         expect([fit().error, fit().pending, fit().answer(LD_2231, derived)]).toEqual([undefined, false, undefined]);
+        expect(fit().settled).toBe(1);
         // A question of the plan as it stands carries no change of the bookings, and is answered.
         await ask(LD_2236);
         await answered(LD_2236);
+        expect(fit().settled).toBe(2);
         expect([calls.outcomes(LOCKED), fit().error, fit().refused(LD_2236)]).toEqual([["failed", "success"], undefined, undefined]);
         // Asked again of the same derived plan, it stays failed and goes nowhere: the record would refuse it as it stands.
         await ask(LD_2231, derived);
