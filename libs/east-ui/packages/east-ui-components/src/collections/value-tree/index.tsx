@@ -14,7 +14,10 @@
  * rows the terminal shows) and virtualizes them through the shared
  * {@link VirtualRows} frame (bounded when `style.height` / `maxHeight`
  * is set), with the expand-set and top visible row persisted per
- * `storageKey` — the Table discipline (#143).
+ * `storageKey` — the Table discipline (#143). Where the view is, the frame
+ * says, and moves: the tree names rows, and never the element's pixels, which
+ * a value of more rows than a browser lays out does not go by
+ * (`scroll-extent.ts`).
  *
  * The surface is written for END USERS, not developers: struct field
  * names are humanized ("flowRate" → "Flow rate"), array elements carry
@@ -40,7 +43,7 @@
  * stay, at touch size.
  */
 
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Box, Skeleton, chakra, useSlotRecipe, type SystemStyleObject } from "@chakra-ui/react";
 import { useContainerWidth } from "../../contracts/adaptive.js";
 import { NARROW_FRAME } from "../../layout/builder-frame/place.js";
@@ -65,7 +68,7 @@ import {
 import { getSomeorUndefined } from "../../utils";
 import { usePersistedState } from "../../hooks/usePersistedState";
 import { keptRead } from "../../platform/kept.js";
-import { VirtualRows } from "../virtual-rows.js";
+import { VirtualRows, type VirtualRowsProps } from "../virtual-rows.js";
 import { parseCssSize } from "../../style/parse-size.js";
 import {
     EastChakraStringInput,
@@ -131,15 +134,14 @@ type SlotStyles = Record<string, SystemStyleObject>;
 
 /** Exact row height (px) — rows are fixed-height lines (the recipe pins
  *  `height`), so the virtualizer positions rows at exact multiples without
- *  per-row measurement (#533) and scroll math is exact. */
+ *  per-row measurement (#533). */
 const ROW_H = 32;
 /** Indent per depth level (px). */
 const INDENT = 18;
-/** A phone's rows (QP13): a branch's, a field's at least, their indent, and what the scroll's sums take a row at. */
+/** A phone's rows (QP13): a branch's, a field's at least, and their indent. */
 const PHONE_BRANCH_H = 44;
 const PHONE_FIELD_H = 36;
 const PHONE_INDENT = 24;
-const PHONE_ROW_H = 40;
 /** Context rows kept above a jumped-to row. */
 const JUMP_CONTEXT_ROWS = 2;
 
@@ -508,9 +510,6 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
     // Roving tab index + arrow-key traversal (transient, not persisted).
     const rootElRef = useRef<HTMLDivElement | null>(null);
     const phone = ownPhone;
-    const rowH = phone ? PHONE_ROW_H : ROW_H;
-    // A jump over rows measured as they mount goes by the row, never by a sum of heights.
-    const [phoneJump, setPhoneJump] = useState<{ index: number; nonce: number } | undefined>(undefined);
     const [focusId, setFocusId] = useState<string | undefined>(undefined);
     const onFocusRow = useCallback((rowId: string) => { setFocusId(rowId); }, []);
     const focusRowEl = useCallback((rowId: string) => {
@@ -559,52 +558,52 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
         }
     }, [rows, focusRowEl, onToggle]);
 
+    // The tree's own bound (`style.height` / `maxHeight`): its rows then scroll
+    // in the tree, and where they were left is the tree's to keep. The sized
+    // flex-column WRAPPER takes the bound and the frame fills the remainder
+    // (`fillParent`) — otherwise a percentage / `fill` height would resolve
+    // against the auto-height wrapper and silently unbind, leaving every row
+    // rendered instead of the visible window. `width: 100%`: the virtualized
+    // rows are absolutely positioned, so the wrapper has NO intrinsic width —
+    // in a shrink-to-fit context (flex/grid centering) it would collapse to
+    // the scrollbar gutter.
+    const height = style !== undefined ? getSomeorUndefined(style.height) : undefined;
+    const maxHeight = style !== undefined ? getSomeorUndefined(style.maxHeight) : undefined;
+    const heightCss = parseCssSize(height);
+    const maxHeightCss = parseCssSize(maxHeight);
+    const frameFills = heightCss !== undefined || maxHeightCss !== undefined;
+
     // Scroll persistence — top visible ROW INDEX, never a pixel offset
     // (the Table rule: an index survives row-height changes; #143).
-    const scrollElRef = useRef<HTMLDivElement | null>(null);
-    const restoredRef = useRef(false);
-    useLayoutEffect(() => {
-        if (restoredRef.current) return;
-        restoredRef.current = true;
-        const el = scrollElRef.current;
-        if (el !== null && persisted.topRow > 0) el.scrollTop = persisted.topRow * rowH;
-    }, [persisted.topRow, rowH]);
+    const [restore] = useState(() => (persisted.topRow > 0 ? { index: Math.min(persisted.topRow, Math.max(0, rowCount - 1)), offset: 0 } : undefined));
 
-    // Paged mode: translate the visible flat window into a root-row range and
-    // ask the host for it (the host dedupes). One page of margin each side so
+    // What the view shows, as the frame reports it. Its first row, at rest, is
+    // the place kept. Paged, the rows are translated into a root-row range the
+    // host is asked for (the host dedupes), one page of margin each side so
     // scrolling never quite catches the placeholders.
-    const requestVisibleRows = useCallback(() => {
+    const onRangeChange = useCallback<NonNullable<VirtualRowsProps["onRangeChange"]>>((range, isScrolling, _center, shown) => {
+        // Nothing is shown while the tree is out of the layout, and its place stays.
+        if (frameFills && !isScrolling && shown !== undefined) {
+            setPersisted(prev => (prev.topRow === shown.startIndex ? prev : { ...prev, topRow: shown.startIndex }));
+        }
         if (paging === undefined || pagedFlat === undefined || paging.totalRows === 0) return;
-        const el = scrollElRef.current;
-        const startFlat = el === null ? 0 : Math.max(0, Math.floor(el.scrollTop / rowH));
-        const viewRows = el === null ? 60 : Math.ceil(el.clientHeight / rowH) + 1;
-        const endFlat = Math.min(pagedFlat.totalFlat - 1, startFlat + viewRows);
-        const firstPage = Math.max(0, pageOfFlat(pagedFlat.prefix, startFlat) - 1);
-        const lastPage = Math.min(pagedFlat.pageCount - 1, pageOfFlat(pagedFlat.prefix, endFlat) + 1);
-        pagedDebug(`visible: scrollTop=${el?.scrollTop ?? 'null'} clientH=${el?.clientHeight ?? 'null'} flat[${startFlat},${endFlat}] → pages ${firstPage}..${lastPage} → rows [${firstPage * paging.pageSize}, ${Math.min(paging.totalRows, (lastPage + 1) * paging.pageSize)})`);
+        const { startIndex, endIndex } = shown ?? range;
+        const firstPage = Math.max(0, pageOfFlat(pagedFlat.prefix, startIndex) - 1);
+        const lastPage = Math.min(pagedFlat.pageCount - 1, pageOfFlat(pagedFlat.prefix, Math.min(pagedFlat.totalFlat - 1, endIndex)) + 1);
+        pagedDebug(`visible: flat[${startIndex},${endIndex}] → pages ${firstPage}..${lastPage} → rows [${firstPage * paging.pageSize}, ${Math.min(paging.totalRows, (lastPage + 1) * paging.pageSize)})`);
         paging.onNeedRows(firstPage * paging.pageSize, Math.min(paging.totalRows, (lastPage + 1) * paging.pageSize));
-    }, [paging, pagedFlat, rowH]);
-    useLayoutEffect(() => {
-        requestVisibleRows();
-    }, [requestVisibleRows]);
+    }, [frameFills, setPersisted, paging, pagedFlat]);
 
-    const onScroll = useCallback(() => {
-        const el = scrollElRef.current;
-        if (el === null) return;
-        const topRow = Math.round(el.scrollTop / rowH);
-        setPersisted(prev => (prev.topRow === topRow ? prev : { ...prev, topRow }));
-        requestVisibleRows();
-    }, [setPersisted, requestVisibleRows, rowH]);
-
-    // Controlled jump (#520): on each change of the target root row, scroll
-    // it into view (with a couple of context rows above), highlight it, and
-    // request the destination window — an unloaded target self-loads
-    // through the ordinary paging path. The highlight HOLDS until the host
+    // Controlled jump (#520): on each change of the target root row, have the
+    // frame bring it in (with a couple of context rows above) and highlight
+    // it. The frame then reports the rows there, so an unloaded target
+    // self-loads through the ordinary paging path. The highlight HOLDS until the host
     // clears the target (search cleared, dataset changed); page loads
     // re-running the effect no-op on the jumpedRef guard, and clearing
     // resets the guard so re-jumping the same row works.
     const jumpTarget = paging !== undefined ? paging.scrollToRow : scrollToRow;
     const [matchRow, setMatchRow] = useState<number | undefined>(undefined);
+    const [jump, setJump] = useState<{ index: number; nonce: number } | undefined>(undefined);
     const jumpedRef = useRef<number | undefined>(undefined);
     useEffect(() => {
         if (jumpTarget === undefined) {
@@ -619,17 +618,9 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
         const flatIdx = pagedFlat !== undefined && paging !== undefined
             ? pagedFlatIndexOfRoot(pagedFlat, paging, jumpTarget)
             : flatIndexOfRoot(rows, jumpTarget);
-        const el = scrollElRef.current;
-        if (el !== null && flatIdx !== undefined) {
-            if (phone) setPhoneJump(was => ({ index: Math.max(0, flatIdx - JUMP_CONTEXT_ROWS), nonce: (was?.nonce ?? 0) + 1 }));
-            else el.scrollTop = Math.max(0, (flatIdx - JUMP_CONTEXT_ROWS) * ROW_H);
-        }
-        requestVisibleRows();
+        if (flatIdx !== undefined) setJump(was => ({ index: Math.max(0, flatIdx - JUMP_CONTEXT_ROWS), nonce: (was?.nonce ?? 0) + 1 }));
         setMatchRow(jumpTarget);
-    }, [jumpTarget, pagedFlat, paging, rows, requestVisibleRows, phone]);
-
-    const height = style !== undefined ? getSomeorUndefined(style.height) : undefined;
-    const maxHeight = style !== undefined ? getSomeorUndefined(style.maxHeight) : undefined;
+    }, [jumpTarget, pagedFlat, paging, rows]);
 
     if (rowCount === 0) {
         return (
@@ -641,16 +632,6 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
     const tabbableId = focusId !== undefined && rows.some(r => r.id === focusId)
         ? focusId
         : rows[0]?.id;
-    // The sized flex-column WRAPPER takes the component's bound and the frame
-    // fills the remainder (`fillParent`) — otherwise a percentage / `fill`
-    // height would resolve against the auto-height wrapper and silently unbind,
-    // leaving every row rendered instead of the visible window.
-    // `width: 100%`: the virtualized rows are absolutely positioned, so the
-    // wrapper has NO intrinsic width — in a shrink-to-fit context (flex/grid
-    // centering) it would collapse to the scrollbar gutter.
-    const heightCss = parseCssSize(height);
-    const maxHeightCss = parseCssSize(maxHeight);
-    const frameFills = heightCss !== undefined || maxHeightCss !== undefined;
     // Sticky in bounded mode via the VirtualRows header slot.
     const toolbar = showToolbar ? (
         <Box css={styles["toolbar"]}>
@@ -685,11 +666,13 @@ export const EastChakraValueTree = memo(function EastChakraValueTree(
                 count={rowCount}
                 estimateSize={phone ? (i) => (rows[i]?.expandable === true ? PHONE_BRANCH_H : PHONE_FIELD_H) : () => ROW_H}
                 measureRows={phone}
-                {...(phone && phoneJump !== undefined && { scrollToIndex: phoneJump.index, scrollNonce: phoneJump.nonce, scrollAlign: "start" as const })}
+                scrollToIndex={jump?.index}
+                scrollNonce={jump?.nonce}
+                scrollAlign="start"
+                restoreAnchor={restore}
+                onRangeChange={frameFills || paging !== undefined ? onRangeChange : undefined}
                 overscan={8}
                 rootCss={styles["root"] as Record<string, unknown>}
-                scrollElRef={scrollElRef}
-                onScroll={onScroll}
                 renderRow={(i) => {
                     let row: RowModel | undefined;
                     if (pagedFlat !== undefined && paging !== undefined) {

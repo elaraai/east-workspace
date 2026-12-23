@@ -18,7 +18,7 @@
  */
 
 import { createRef, useState } from "react";
-import { describe, test, expect, afterEach, vi } from "vitest";
+import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
 import { ChakraProvider } from "@chakra-ui/react";
 import {
@@ -27,6 +27,7 @@ import {
 } from "@elaraai/east";
 import { ValueTree } from "@elaraai/east-ui";
 import { system } from "../../theme/index.js";
+import { scrollingPage, type ScrollingPage } from "../scrolling-page.test-utils.js";
 import { EastChakraValueTree, type ValueTreeValue, type ValueTreeNodeValue, type ValueTreeLeafValue, type ValueTreePaging, type ValueTreePagedRow, type ValueTreeControls } from "./index.js";
 
 afterEach(cleanup);
@@ -575,24 +576,74 @@ describe("EastChakraValueTree — remote paging", () => {
         expect(mill.hasAttribute("data-match")).toBe(true);
     });
 
-    test("scrollToRow scrolls a bounded tree to the target and requests its window", () => {
-        const onNeedRows = vi.fn();
-        const view = renderPaged({
-            totalRows: 1000,
-            pageSize: 2,
-            pages: new Map([[0, [pagedItem("Press", 0), pagedItem("Mill", 1)]]]),
-            onNeedRows,
-            scrollToRow: 500,
-        }, { height: "300px" });
-        // Page 0's two loaded roots flatten to 6 rows (struct children start
-        // expanded); rows 2..499 are one placeholder each — flat 504 — and
-        // the jump leaves two context rows above.
-        const scrollEl = view.container.querySelector('[role="tree"]')!.firstElementChild as HTMLElement;
-        expect(scrollEl.scrollTop).toBe((504 - 2) * 32);
-        expect(
-            onNeedRows.mock.calls.some(([start, end]) => (start as number) <= 500 && 500 < (end as number)),
-            "the destination window was requested",
-        ).toBe(true);
+    describe("in a view of its own", () => {
+        const ROW_H = 32;
+        const VIEW_H = 320;
+        let page: ScrollingPage;
+        beforeEach(() => { page = scrollingPage(VIEW_H, ROW_H); });
+        afterEach(() => {
+            cleanup();
+            page.leave();
+        });
+        const scrollElOf = (view: { container: HTMLElement }) => view.container.querySelector('[role="tree"]')!.firstElementChild as HTMLElement;
+        /** Whether the host was asked for a window holding a root row. */
+        const askedFor = (onNeedRows: ReturnType<typeof vi.fn>, row: number) =>
+            onNeedRows.mock.calls.some(([start, end]) => (start as number) <= row && row < (end as number));
+
+        test("scrollToRow scrolls a bounded tree to the target and requests its window", () => {
+            const onNeedRows = vi.fn();
+            const view = renderPaged({
+                totalRows: 1000,
+                pageSize: 2,
+                pages: new Map([[0, [pagedItem("Press", 0), pagedItem("Mill", 1)]]]),
+                onNeedRows,
+                scrollToRow: 500,
+            }, { height: `${VIEW_H}px` });
+            // Page 0's two loaded roots flatten to 6 rows (struct children start
+            // expanded); rows 2..499 are one placeholder each — flat 504 — and
+            // the jump leaves two context rows above.
+            expect(scrollElOf(view).scrollTop).toBe((504 - 2) * ROW_H);
+            expect(askedFor(onNeedRows, 500), "the destination window was requested").toBe(true);
+        });
+
+        // A browser lays no element out past 33,554,432 px: 1,048,576 of these rows.
+        test("a value of more entries than a browser lays out as rows scrolls to its last, asks for it, and is found there again", () => {
+            const LAST = 2_049_999;
+            const onNeedRows = vi.fn();
+            const paging: ValueTreePaging = { totalRows: LAST + 1, pageSize: 500, pages: new Map(), onNeedRows };
+            const value = rootValue(arrN([]), {}, { height: `${VIEW_H}px` });
+            keyCounter += 1;
+            const tree = (
+                <ChakraProvider value={system}>
+                    <EastChakraValueTree value={value} storageKey={`vt-tall-${keyCounter}`} paging={paging} />
+                </ChakraProvider>
+            );
+            const first = render(tree);
+            const entry = (view: { container: HTMLElement }, row: number) => view.container.querySelector(`[data-placeholder-row="${row}"]`);
+            expect(entry(first, 0)).not.toBeNull();
+            expect(askedFor(onNeedRows, LAST)).toBe(false);
+
+            const el = scrollElOf(first);
+            page.scroll(el, el.scrollHeight - el.clientHeight);
+            page.rest();
+            expect(entry(first, LAST), "the scrollbar's end is the last entry").not.toBeNull();
+            expect(entry(first, 0)).toBeNull();
+            expect(askedFor(onNeedRows, LAST), "which the host is asked for").toBe(true);
+
+            first.unmount();
+            const again = render(tree);
+            expect(entry(again, LAST), "left there, it opens there").not.toBeNull();
+        });
+
+        test("a jump to an entry past that is drawn at once, marked, two rows under the view's top", () => {
+            const target = 1_700_000;
+            const view = renderPaged({ totalRows: 2_050_000, pageSize: 500, pages: new Map(), onNeedRows: () => {}, scrollToRow: target }, { height: `${VIEW_H}px` });
+            const marked = view.container.querySelector("[data-match]")!;
+            expect(marked.getAttribute("data-placeholder-row")).toBe(String(target));
+            const box = marked.closest<HTMLElement>("[data-index]")!;
+            const column = Number(/translateY\((-?\d+)px\)/.exec(box.parentElement!.style.transform)![1]);
+            expect(column + [...box.parentElement!.children].indexOf(box) * ROW_H - scrollElOf(view).scrollTop).toBe(2 * ROW_H);
+        });
     });
 });
 
