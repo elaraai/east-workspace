@@ -10,7 +10,9 @@
  * in the renderer, and stored nowhere: the bookings and the days are the app's
  * records. Beside them, the requests and resources an app gives the board, and
  * the fit's question and answer, neither of which carries a row
- * (east-workspace#1624).
+ * (east-workspace#1624) — and, for resources that keep stock, what each was
+ * last counted at, what lands on it and is drawn from it, and the fit's
+ * question and answer over those.
  *
  * The types over a day take the app's booking row type, `R`: each is a
  * constructor, and the same `R` gives the same East type (`isTypeEqual`), so a
@@ -27,7 +29,8 @@ import {
     VariantType, type EastType, type PatchTypeOf,
 } from "@elaraai/east";
 import { StatusTokenType, TimeStepType } from "@elaraai/east-ui";
-import { ScheduleAllocationRolesType, ScheduleFitType, SchedulePeriodStatusType, ScheduleRefusalType } from "../schedule/types.js";
+import { ScheduleOptimiseResultTypeFor, type ScheduleOptimiseRecords, type ScheduleOptimiseResultType } from "../schedule/optimise.js";
+import { ScheduleAllocationRolesType, ScheduleFitType, SchedulePeriodStatusType, SchedulePeriodType, ScheduleRefusalType } from "../schedule/types.js";
 import { OptimiseSliceType, optimisedRecordType, optionKeyType } from "../utils/optimise.js";
 
 // ============================================================================
@@ -330,7 +333,7 @@ export type AllocationCandidateType<K extends EastType = StringType> = StructTyp
  *
  * @property day - The plan day
  * @property booking - The booking it is for; `none` for a request not yet booked and for a new reservation
- * @property reserve - Whether it reserves a slot (a reservation, or a booking booking no request): checked with no quantity, and refused when the resource is full
+ * @property reserve - Whether it reserves a slot (a reservation, or a booking of no request): checked with no quantity, and refused when the resource is full
  * @property quantity - What the resource would hold of it
  * @property request - Its request, if it has one
  * @property kind - Its kind
@@ -537,10 +540,11 @@ export type AllocationFixType = typeof AllocationFixType;
  * @property over - A resource over its maximum
  * @property under - A resource under its minimum
  * @property overlap - A resource whose hold runs into its next job
+ * @property short - A resource that keeps stock, drawn for more than it has
  * @property custom - One of the app's, by its group's name (`Spec mismatch`)
  */
 export const AllocationIssueKindType = VariantType({
-    unlinked: NullType, unallocated: NullType, over: NullType, under: NullType, overlap: NullType, custom: StringType,
+    unlinked: NullType, unallocated: NullType, over: NullType, under: NullType, overlap: NullType, short: NullType, custom: StringType,
 });
 
 /** Type representing {@link AllocationIssueKindType}. */
@@ -615,6 +619,221 @@ export function AllocationCheckContextTypeFor<R extends EastType, P extends East
         ? StructType({ day: DateTimeType, plan, context: AllocationContextType, loads })
         : StructType({ day: DateTimeType, plan, context: AllocationContextType, loads, reference: DictType(StringType, reference) })) as unknown as
         AllocationCheckContextType<R> | AllocationReferenceCheckContextType<R, P>;
+}
+
+// ============================================================================
+// Stock: resources counted at a time, and what lands on them and is drawn
+// ============================================================================
+
+/**
+ * What a resource was last counted at, and when: what its stock is worked out from, on from the count or back from it.
+ *
+ * @property at - When it was counted
+ * @property quantity - What it had then, in the quantity's unit
+ */
+export const AllocationStockType = StructType({ at: DateTimeType, quantity: FloatType });
+
+/** Type representing {@link AllocationStockType}. */
+export type AllocationStockType = typeof AllocationStockType;
+
+/**
+ * Whether an allocation lands on its resource or is drawn from it.
+ *
+ * @property in - It lands: the resource has more after it
+ * @property out - It is drawn: the resource has less after it
+ */
+export const AllocationFlowType = VariantType({ in: NullType, out: NullType });
+
+/** Type representing {@link AllocationFlowType}. */
+export type AllocationFlowType = typeof AllocationFlowType;
+
+/**
+ * How much time a board of panels shows: a day, a week or a month, as the
+ * Calendar and the Roster take it.
+ */
+export const AllocationPeriodType = SchedulePeriodType;
+
+/** Type representing {@link AllocationPeriodType}. */
+export type AllocationPeriodType = typeof AllocationPeriodType;
+
+/**
+ * One allocation as stock moving: what lands on a resource, or is drawn from it, at an instant.
+ *
+ * @property resource - The resource's key
+ * @property at - When it lands or is drawn
+ * @property quantity - How much
+ * @property flow - Whether it lands or is drawn
+ * @property kind - Its booking's kind, by its `events` slot
+ * @property booking - Its booking's key, as text: a String key as it is, any other as East prints it
+ * @property label - What a refusal calls its booking (`REQ-12`)
+ */
+export const AllocationMoveType = StructType({
+    resource: StringType, at: DateTimeType, quantity: FloatType, flow: AllocationFlowType, kind: StringType, booking: StringType, label: StringType,
+});
+
+/** Type representing {@link AllocationMoveType}. */
+export type AllocationMoveType = typeof AllocationMoveType;
+
+/**
+ * One move in a resource's course.
+ *
+ * @property move - The move
+ * @property before - What the resource has as it comes
+ * @property after - What it has after it
+ */
+export const AllocationStepType = StructType({ move: AllocationMoveType, before: FloatType, after: FloatType });
+
+/** Type representing {@link AllocationStepType}. */
+export type AllocationStepType = typeof AllocationStepType;
+
+/**
+ * One resource's stock over a stretch of time.
+ *
+ * @property opening - What it has as the stretch starts
+ * @property steps - Each move in the stretch, in time order: at one instant what lands before what is drawn, then by booking
+ */
+export const AllocationCourseType = StructType({ opening: FloatType, steps: ArrayType(AllocationStepType) });
+
+/** Type representing {@link AllocationCourseType}. */
+export type AllocationCourseType = typeof AllocationCourseType;
+
+/**
+ * Type representing {@link AllocationStockCandidateTypeFor}: one placement asked about, its booking by a key of type `K`.
+ *
+ * @typeParam K - The bookings' key type
+ */
+export type AllocationStockCandidateType<K extends EastType = StringType> = StructType<{
+    booking: OptionType<K>; request: OptionType<StringType>; label: StringType; resource: StringType; quantity: FloatType; at: DateTimeType; from: OptionType<StringType>;
+}>;
+
+/**
+ * One placement a board that keeps stock asks its fit about: so much on this resource, at this time.
+ *
+ * @typeParam K - The bookings' key type
+ * @param options - The bookings' key type, `key`, where they are keyed by other than String: `{ key: IntegerType }`
+ * @returns `StructType({ booking, request, label, resource, quantity, at, from })`
+ * @throws {Error} When the options are no `{ key }`, or `key` is no East type
+ *
+ * @property booking - The booking whose allocation it is, by its own key; `none` for a request not yet booked
+ * @property request - The request it books, or would
+ * @property label - What a refusal calls it
+ * @property resource - The resource's key
+ * @property quantity - How much would land on it, or be drawn from it
+ * @property at - When
+ * @property from - The resource the allocation leaves; `none` for one that is on none yet
+ */
+export function AllocationStockCandidateTypeFor<K extends EastType = StringType>(options?: AllocationFitOptions<K>): AllocationStockCandidateType<K> {
+    const key = allocationFitKey(options, "Allocation.Types.StockCandidate");
+    return StructType({
+        booking: OptionType(key), request: OptionType(StringType), label: StringType, resource: StringType, quantity: FloatType, at: DateTimeType, from: OptionType(StringType),
+    }) as unknown as AllocationStockCandidateType<K>;
+}
+
+/**
+ * Type representing {@link AllocationStockFitRequestTypeFor}: a stock fit's request, its candidates' bookings by keys of type `K`.
+ *
+ * @typeParam K - The bookings' key type
+ */
+export type AllocationStockFitRequestType<K extends EastType = StringType> = StructType<{
+    ask: StringType; day: DateTimeType; kind: StringType; flow: AllocationFlowType; candidates: ArrayType<AllocationStockCandidateType<K>>; scope: OptimiseSliceType;
+}>;
+
+/**
+ * One question to the fit of a board whose resources keep stock: the placements it wants judged. It carries no row, as
+ * {@link AllocationFitRequestTypeFor} carries none: the function reads the bookings that move the stock, and the
+ * resources' counts, from the workspace, the board's unsaved edits laid over them.
+ *
+ * @typeParam K - The bookings' key type
+ * @param options - The bookings' key type, `key`, where they are keyed by other than String: `{ key: IntegerType }`
+ * @returns `StructType({ ask, day, kind, flow, candidates, scope })`
+ * @throws {Error} When the options are no `{ key }`, or `key` is no East type
+ *
+ * @property ask - The question's id, which the answer echoes
+ * @property day - The plan day, or the first day of the period in view
+ * @property kind - The booking kind asked about, by its `events` slot
+ * @property flow - Whether its allocations land or are drawn
+ * @property candidates - The placements, a verdict asked for each by its index
+ * @property scope - Each rail source's scope by the source's name, as a fit's request carries it
+ */
+export function AllocationStockFitRequestTypeFor<K extends EastType = StringType>(options?: AllocationFitOptions<K>): AllocationStockFitRequestType<K> {
+    const key = allocationFitKey(options, "Allocation.Types.StockFitRequest");
+    return StructType({
+        ask: StringType, day: DateTimeType, kind: StringType, flow: AllocationFlowType, candidates: ArrayType(AllocationStockCandidateTypeFor({ key })), scope: OptimiseSliceType,
+    }) as unknown as AllocationStockFitRequestType<K>;
+}
+
+/**
+ * A stock fit's answer.
+ *
+ * @property ask - The question answered, by its id
+ * @property fits - Each candidate's verdict, by its index in the request; one missing is not offered
+ * @property basis - How the fits are ranked, in words, at the foot of a list of them
+ */
+export const AllocationStockFitResultType = StructType({ ask: StringType, fits: DictType(IntegerType, AllocationFitType), basis: StringType });
+
+/** Type representing {@link AllocationStockFitResultType}. */
+export type AllocationStockFitResultType = typeof AllocationStockFitResultType;
+
+/**
+ * What a stock fit's function read: what `Allocation.stock.readings()` and `Allocation.stock.answer()` answer from, which
+ * the function makes of the app's own records.
+ *
+ * @property stocks - Each resource's last count, by its key: a candidate on a resource with none has no reading
+ * @property most - The most each resource takes, by its key: an entry for every resource of `stocks`
+ * @property moves - Every move between the counts and the days asked about, of every kind that moves the stock
+ * @property unit - The quantity's unit, or empty
+ */
+export const AllocationStockFitContextType = StructType({
+    stocks: DictType(StringType, AllocationStockType), most: DictType(StringType, FloatType), moves: ArrayType(AllocationMoveType), unit: StringType,
+});
+
+/** Type representing {@link AllocationStockFitContextType}. */
+export type AllocationStockFitContextType = typeof AllocationStockFitContextType;
+
+/**
+ * What a candidate finds on its resource, and leaves for the rest of its day: what a rule judges.
+ *
+ * @property index - The candidate's index in the request
+ * @property resource - The resource's key
+ * @property flow - Whether it lands or is drawn
+ * @property at - When
+ * @property quantity - How much
+ * @property most - The most the resource takes
+ * @property before - What the resource has as the candidate arrives
+ * @property highest - The most it has from the candidate to the day's end
+ * @property lowest - The least it has from the candidate to the day's end
+ * @property needs - The first later draw it would leave short, by its booking's label and its time; `none` when it leaves none short
+ */
+export const AllocationStockReadingType = StructType({
+    index: IntegerType, resource: StringType, flow: AllocationFlowType, at: DateTimeType, quantity: FloatType, most: FloatType,
+    before: FloatType, highest: FloatType, lowest: FloatType, needs: OptionType(StructType({ label: StringType, at: DateTimeType })),
+});
+
+/** Type representing {@link AllocationStockReadingType}. */
+export type AllocationStockReadingType = typeof AllocationStockReadingType;
+
+/** What the app's check of a kind whose resources keep stock is given, over its booking row type `R` — what {@link AllocationStockCheckContextTypeFor} constructs. */
+export type AllocationStockCheckContextType<R extends EastType> = StructType<{
+    day: DateTimeType; plan: AllocationDayType<R>; context: AllocationContextType; courses: DictType<StringType, AllocationCourseType>;
+}>;
+
+/**
+ * What the app's `check` is given where the resources keep stock: the drafted day, and each resource's stock through it in
+ * place of a load.
+ *
+ * @typeParam R - The app's booking row type
+ * @param row - The app's booking row type
+ * @returns `StructType({ day, plan, context, courses })`
+ *
+ * @property day - The plan day
+ * @property plan - The day as drafted: each booking its roles and its own row, which the app's check reads
+ * @property context - Every request and resource
+ * @property courses - Every resource's stock through the day, by its key
+ */
+export function AllocationStockCheckContextTypeFor<R extends EastType>(row: R): AllocationStockCheckContextType<R> {
+    return StructType({
+        day: DateTimeType, plan: AllocationDayTypeFor(row), context: AllocationContextType, courses: DictType(StringType, AllocationCourseType),
+    }) as unknown as AllocationStockCheckContextType<R>;
 }
 
 /**
@@ -695,8 +914,26 @@ export type AllocationOptimiseResultType<D extends DictType<EastType, EastType> 
  *
  * @property bookings - The bookings' patch; a new booking's key is the optimiser's own
  */
-export function AllocationOptimiseResultTypeFor<D extends DictType<EastType, EastType>>(bookings: D): AllocationOptimiseResultType<D> {
-    const record = optimisedRecordType(bookings as EastType, (given) =>
+export function AllocationOptimiseResultTypeFor<D extends DictType<EastType, EastType>>(bookings: D): AllocationOptimiseResultType<D>;
+/**
+ * The app's optimiser's answer on a board of several booking kinds: a patch of
+ * each kind's record, by its `events` slot, as a Calendar's and a Plan's
+ * optimiser answers ({@link ScheduleOptimiseResultTypeFor}).
+ *
+ * @typeParam E - The booking kinds' record types by slot
+ * @param events - Each booking kind's record type by its `events` slot: `{ deliveries: Deliveries, runs: Runs }`
+ * @returns `StructType({ events })`, the slots in name order
+ * @throws {Error} Naming a slot given a type that is no Dict of bookings by key
+ *
+ * @property events - Each kind's patch by slot; a new booking's key is the optimiser's own
+ */
+export function AllocationOptimiseResultTypeFor<E extends ScheduleOptimiseRecords>(events: E): ScheduleOptimiseResultType<E>;
+export function AllocationOptimiseResultTypeFor(records: DictType<EastType, EastType> | ScheduleOptimiseRecords): AllocationOptimiseResultType | ScheduleOptimiseResultType {
+    // An East type names itself; several kinds' are an object of them by slot.
+    if (typeof records === "object" && records !== null && typeof (records as { readonly type?: unknown }).type !== "string") {
+        return ScheduleOptimiseResultTypeFor(records as ScheduleOptimiseRecords);
+    }
+    const record = optimisedRecordType(records as EastType, (given) =>
         `Allocation.Types.OptimiseResult: is given ${given} — it takes the bookings' record type, a Dict of bookings by their key: DictType(StringType, Booking), or DictType(IntegerType, Booking) for bookings keyed by number`);
-    return StructType({ bookings: PatchType(record) }) as unknown as AllocationOptimiseResultType<D>;
+    return StructType({ bookings: PatchType(record) }) as unknown as AllocationOptimiseResultType;
 }

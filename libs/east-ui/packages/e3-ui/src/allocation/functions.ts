@@ -257,11 +257,11 @@ export function allocationBookingOf<R extends EastType>(row: R) {
 // ============================================================================
 
 /**
- * One booking's part on one resource, as loads and candidates read it.
+ * One booking's allocation on one resource, as loads and candidates read it.
  *
- * @property booking - The booking, by its key's East text — what tells one booking's part from another's, whatever the bookings' key
- *   type; empty for a placement the look-ahead adds
- * @property quantity - Its part's quantity
+ * @property booking - The booking, by its key's East text — what tells one booking's allocation from another's, whatever the
+ *   bookings' key type; empty for a placement the look-ahead adds
+ * @property quantity - Its quantity
  * @property hold - Its hold, in milliseconds
  * @property kind - Its kind
  * @property reserve - Whether it is a reservation
@@ -269,22 +269,22 @@ export function allocationBookingOf<R extends EastType>(row: R) {
  */
 export const AllocationMateType = StructType({ booking: StringType, quantity: FloatType, hold: IntegerType, kind: OptionType(StringType), reserve: BooleanType });
 
-/** The bookings' parts on every resource, by the resource's key. @internal */
+/** The bookings' allocations on every resource, by the resource's key. @internal */
 const MatesType = DictType(StringType, ArrayType(AllocationMateType));
 
 /** A day's bookings by key, each its roles: what the page's own bookings are without their rows. */
 const BookingsType = DictType(StringType, ScheduleAllocationRolesType);
 
 /**
- * Every resource's parts of the bookings given, an entry for every resource: the
+ * Every resource's allocations of the bookings given, an entry for every resource: the
  * one measure of what a resource holds, which the page's loads and its checks
  * ({@link allocationMates}) and a fit's candidates ({@link allocationCandidates},
  * east-workspace#1624) both read.
  *
- * @param key - The bookings' key type (east-workspace#1709): each part names its booking by its key's East text
+ * @param key - The bookings' key type (east-workspace#1709): each allocation names its booking by its key's East text
  * @returns An East function `(bookings, resources) → Dict<String, Array<Mate>>`: the day's bookings by key, each its roles, and
- *   the resources by key, to the parts on each resource, by the resource's key; a booking's part on a resource not given is
- *   on none
+ *   the resources by key, to the allocations on each resource, by the resource's key; a booking's allocation on a resource not
+ *   given is on none
  * @internal
  */
 export function allocationMatesOf(key: EastType) {
@@ -306,11 +306,11 @@ export function allocationMatesOf(key: EastType) {
 }
 
 /**
- * Every resource's parts of the day's bookings, an entry for every resource.
+ * Every resource's allocations of the day's bookings, an entry for every resource.
  *
  * @typeParam R - The app's booking row type
  * @param row - The app's booking row type
- * @returns An East function from the day and the context to the parts on each resource
+ * @returns An East function from the day and the context to the allocations on each resource
  * @internal
  */
 export function allocationMates<R extends EastType>(row: R) {
@@ -326,11 +326,11 @@ export function allocationMates<R extends EastType>(row: R) {
 }
 
 /**
- * A resource's load from its parts.
+ * A resource's load from its allocations.
  *
  * @param day - The plan day
  * @param resource - The resource
- * @param mates - Its parts
+ * @param mates - Its allocations
  * @returns Its load
  * @internal
  */
@@ -362,12 +362,12 @@ export const allocationLoadOf = East.function([DateTimeType, AllocationResourceT
 });
 
 /**
- * One candidate: a quantity on a resource, against the parts it already holds.
+ * One candidate: a quantity on a resource, against the allocations it already holds.
  *
  * @param key - The bookings' key type (east-workspace#1709): the candidate names its booking by a key of it
  * @returns An East function `(day, booking, reserve, quantity, request, kind, hold, resource, mates, load, rules, unit) →
  *   Candidate`: the plan day, the booking it is for if any, whether it reserves a slot, what the resource would hold of it,
- *   its request if any, its kind, its hold in milliseconds, the resource, the resource's other parts, its load, the
+ *   its request if any, its kind, its hold in milliseconds, the resource, the resource's other allocations, its load, the
  *   built-in rules and the quantity's unit, to the candidate
  * @internal
  */
@@ -514,8 +514,8 @@ export function allocationLoads<R extends EastType>(row: R) {
  * @remarks
  * A booking is placed with its own kind and hold, a request with its, and a booking
  * booking no request — a reservation — with no quantity and each resource's
- * own hold (§12.3, rule 4); the resource's other parts are every booking's but
- * the subject's. A take places each booking's unallocated quantity (with its part
+ * own hold (§12.3, rule 4); the resource's other allocations are every booking's but
+ * the subject's. A take places each booking's unallocated quantity (with its allocation
  * already there), or the whole booking when it has none; then each request no booking
  * of the day books, whole, as a place of it would; and last a reservation with
  * the resource's hold.
@@ -531,7 +531,7 @@ export function allocationLoads<R extends EastType>(row: R) {
 export function allocationCandidates<K extends EastType = StringType>(options?: AllocationFitOptions<K>): ExprType<FunctionType<
     [AllocationFitRequestType<K>, AllocationFitContextType<K>], ArrayType<AllocationCandidateType<K>>>> {
     const key = allocationFitKey(options, "Allocation.candidates");
-    // A booking is named by a key of the bookings' own type: the subject's parts are told from the others' by its key's text.
+    // A booking is named by a key of the bookings' own type: the subject's allocations are told from the others' by its key's text.
     const Request = AllocationFitRequestTypeFor({ key }) as unknown as AllocationFitRequestType;
     const Context = AllocationFitContextTypeFor({ key }) as unknown as AllocationFitContextType;
     const Candidate = AllocationCandidateTypeFor({ key }) as unknown as AllocationCandidateType;
@@ -581,7 +581,7 @@ export function allocationCandidates<K extends EastType = StringType>(options?: 
                 const load = $2.const(loadOf(day, resource, all));
                 $2.for(context.bookings, ($3, booking, id) => {
                     const allocated = $3.let(0.0, FloatType);
-                    $3.for(booking.allocations, ($4, part) => { $4.assign(allocated, allocated.add(part)); });
+                    $3.for(booking.allocations, ($4, allocation) => { $4.assign(allocated, allocated.add(allocation)); });
                     const reserve = $3.const(booking.request.hasTag("none"));
                     const quantity = $3.let(booking.quantity, FloatType);
                     $3.if(reserve, ($4) => { $4.assign(quantity, 0.0); }).else(($4) => {
@@ -705,7 +705,7 @@ export function allocationLookahead<K extends EastType = StringType>(options?: A
     AllocationFitContextType<K>, AllocationCandidateType<K>, FunctionType<[AllocationCandidateType<K>], typeof AllocationFitType>,
 ], typeof AllocationFitType>> {
     const key = allocationFitKey(options, "Allocation.lookahead");
-    // The candidate's booking is keyed by the bookings' own type: its parts are told from the others' by its key's text.
+    // The candidate's booking is keyed by the bookings' own type: its allocations are told from the others' by its key's text.
     const Context = AllocationFitContextTypeFor({ key }) as unknown as AllocationFitContextType;
     const Candidate = AllocationCandidateTypeFor({ key }) as unknown as AllocationCandidateType;
     const matesOf = allocationMatesOf(key), candidateFor = allocationCandidateOf(key);
@@ -811,7 +811,7 @@ export function allocationCheck<R extends EastType>(row: R) {
             $2.match(booking.request, {
                 some: ($3, key) => {
                     const allocated = $3.let(0.0, FloatType);
-                    $3.for(booking.allocations, ($4, part) => { $4.assign(allocated, allocated.add(part)); });
+                    $3.for(booking.allocations, ($4, allocation) => { $4.assign(allocated, allocated.add(allocation)); });
                     $3.if(East.greater(booking.allocations.size(), 0n).and(() => East.less(allocated, booking.quantity)), ($4) => {
                         $4(issues.pushLast({ kind: variant("unallocated", null), tone: variant("warning", null),
                             title: East.str`${labelOf(key)} · ${qty(booking.quantity, context.unit)}`,
@@ -821,7 +821,7 @@ export function allocationCheck<R extends EastType>(row: R) {
                 },
             });
         });
-        // The latest booking booking a request on each resource: what its issues offer to move.
+        // The latest booking of a request on each resource: what its issues offer to move.
         const lastOf = $.const(East.function([StringType], OptionType(StringType), ($2, resource) => {
             const last = $2.let(none, OptionType(StringType));
             const lastAt = $2.let(day, DateTimeType);
@@ -892,7 +892,7 @@ export function allocationCheck<R extends EastType>(row: R) {
  * @remarks
  * A booking is in the slot whose time it follows: from ten minutes before the
  * slot's time to ten minutes before the next one's, as a batch follows its
- * slot by a minute a booking. A slot holding a booking booking a request is booked,
+ * slot by a minute a booking. A slot holding a booking of a request is booked,
  * one holding only reservations reserved, an empty one free. A booking in a lane
  * the context does not have is in no slot.
  */

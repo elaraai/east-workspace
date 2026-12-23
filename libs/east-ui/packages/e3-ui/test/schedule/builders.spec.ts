@@ -21,7 +21,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, BlobType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SetType, SortedMap, SortedSet, StringType, StructType,
-    VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isTypeEqual, none, printType, some, variant, type ExprType,
+    VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isTypeEqual, none, printType, some, variant, type EastType, type ExprType,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import { CalendarPayloadType, Plan, PlanPayloadType, Record, Schedule, ScheduleTemplateType, createCalendarPayload, templateValues } from "@elaraai/e3-ui/internal";
@@ -54,15 +54,23 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
             if (build === "allocation") kind.buildAllocation("duty");
         });
     }
-    function bookings(options: object): void {
+    /** Declare a booking kind over `options` inside a bound block, built for the Allocation: over resources that keep stock when `stocked`. */
+    function bookings(options: object, record: unknown = bookingsRecord, stocked = false): void {
         East.function([], NullType, ($) => {
-            const bound = $.let(Record.bind(bookingsRecord, ["patch"]));
+            const def = record as typeof bookingsRecord;
+            const bound = $.let(Record.bind(def, ["patch"]));
             Schedule.events(bound as never, {
                 name: "Booking", icon: "i", at: "at", resource: { field: "bay", of: "bays" }, request: "load", quantity: { field: "m3" },
                 allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", ...options,
-            } as never).buildAllocation("booking");
+            } as never).buildAllocation("booking", undefined, stocked);
         });
     }
+    /** Bookings that run from a start to an end, some of each landing later: a record of their own, its times as given. */
+    const spans = (name: string, time: EastType) => e3.record(name, DictType(StringType, StructType({
+        bay: StringType, start: time, end: time, load: OptionType(StringType), m3: FloatType,
+        kilns: DictType(StringType, FloatType), later: DictType(StringType, DateTimeType), dryFor: TimeStepType, note: StringType,
+    })), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+    const span = { at: undefined, start: "start", end: "end" };
 
     test("a Roster role naming a field of another type", () => {
         assert.throws(() => duties({ shift: "unpaidBreak", group: "team" }), /`shift` names a String field — "unpaidBreak" holds \.Float/);
@@ -84,6 +92,29 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
         assert.throws(() => bookings({ allocations: { field: "kilns", of: "" } }), /`allocations\.of` names the resource slot its keys are of/);
         assert.throws(() => bookings({ hold: "m3" }), /`hold` names a TimeStep field — "m3" holds \.Float/);
         assert.throws(() => bookings({ kind: "bay" }), /`kind` names an Option of a String field — "bay" holds \.String/);
+    });
+
+    test("a booking's `request` beside the `requests` slot it is of, its landings and which way its allocations go: each held to its form", () => {
+        const spanned = spans("builders_spec_spans", DateTimeType);
+        const lands = (field: string) => ({ ...span, allocations: { field: "kilns", of: "kilns", lands: field } });
+        assert.doesNotThrow(() => bookings({ request: { field: "load", of: "loads" } }));
+        assert.throws(() => bookings({ request: { field: "bay", of: "loads" } }), /`request\.field` names an Option of a String field — "bay" holds \.String/);
+        assert.throws(() => bookings({ request: { field: "load" } }), /`request\.of` names the `requests` slot its requests are of — request: \{ field, of \}/);
+        assert.doesNotThrow(() => bookings(lands("later"), spanned));
+        assert.throws(() => bookings(lands("kilns"), spanned), /`allocations\.lands` names a Dict of String to DateTime field — "kilns" holds \.Dict/);
+        assert.throws(() => bookings(lands("nope"), spanned), /`allocations\.lands` names "nope", a field the row does not have/);
+        assert.doesNotThrow(() => bookings({ allocations: { field: "kilns", of: "kilns", flow: "out" } }));
+        assert.throws(() => bookings({ allocations: { field: "kilns", of: "kilns", flow: "both" } }),
+            /`allocations\.flow` is "in", an allocation landing on its resource, or "out", one drawn from it — and it is "both"/);
+    });
+
+    test("the Allocation's options under their old names, `arrival` and `parts`, each naming what replaces it", () => {
+        assert.throws(() => bookings({ request: undefined, arrival: "load" }), {
+            message: "Schedule.events: \"Booking\": `arrival` is `request` now — the field naming the request a booking books, a key of the Allocation's `requests`",
+        });
+        assert.throws(() => bookings({ allocations: undefined, parts: { field: "kilns", of: "kilns" } }), {
+            message: "Schedule.events: \"Booking\": `parts` is `allocations` now — allocations: { field, of }, a booking's quantity on each resource and the slot of those resources",
+        });
     });
 
     test("an hours accessor returning another type than a Float", () => {
@@ -126,8 +157,29 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
         assert.throws(() => duties({ shift: "shift", group: "team" }), /the Roster rosters each duty to a person or an agency, its `resource` — give it/);
     });
 
-    test("the Allocation refuses a span kind, a missing role, and a lane that is no String key", () => {
-        assert.throws(() => duties({}, "allocation"), /the Allocation's bookings are an instant kind: give `at` in place of `start` and `end`/);
+    test("the Allocation takes a kind with a start and an end — a board with no `panels` refuses one itself (`allocation.spec.ts`) — and refuses Option times, and `values` given the Roster's duty", () => {
+        const spanned = spans("builders_spec_spans_built", DateTimeType);
+        assert.doesNotThrow(() => bookings(span, spanned));
+        assert.throws(() => bookings(span, spans("builders_spec_spans_optional", OptionType(DateTimeType))), /a booking has its times — `start` and `end` are DateTime fields, not Options/);
+        assert.throws(() => bookings({ ...span, values: () => ({ note: "", later: new Map() }) }, spanned),
+            /`values` on a kind with `start` and `end` gives the Roster's new duty its own fields — leave it out/);
+        // What an allocation lands at is one of its roles: a field of its own, which no form shows.
+        assert.throws(() => bookings({ ...span, allocations: { field: "kilns", of: "kilns", lands: "later" }, kind: "later" }, spanned), /`kind` names an Option of a String field — "later" holds \.Dict/);
+        East.function([], NullType, ($) => {
+            const bound = $.let(Record.bind(spanned as unknown as typeof bookingsRecord, ["patch"]));
+            const kind = (allocations: object) => Schedule.events(bound as never, {
+                name: "Booking", icon: "i", ...span, resource: { field: "bay", of: "bays" }, request: "load", quantity: { field: "m3" }, allocations, hold: "dryFor",
+            } as never);
+            const landing = kind({ field: "kilns", of: "kilns", lands: "later" }), plain = kind({ field: "kilns", of: "kilns" });
+            assert.ok(isTypeEqual(landing.allocationValues, StructType({ note: StringType })), "the landings are no field of the app's own");
+            assert.ok(isTypeEqual(plain.allocationValues, StructType({ later: DictType(StringType, DateTimeType), note: StringType })));
+            assert.deepEqual([landing.landing, landing.flow, landing.requestsOf], [true, "in", undefined]);
+            assert.equal(plain.landing, false);
+        });
+    });
+
+    test("the Allocation refuses a missing role, a `hold` left out where the resources keep no stock among them, and a lane that is no String key", () => {
+        assert.doesNotThrow(() => bookings({ hold: undefined }, bookingsRecord, true), "resources that keep stock hold a booking for no time");
         assert.throws(() => bookings({ request: undefined }), /the Allocation books a booking's `request` — give it/);
         assert.throws(() => bookings({ allocations: undefined }), /the Allocation allocates a booking's `allocations` — give it/);
         assert.throws(() => bookings({ hold: undefined }), /the Allocation holds a booking for its `hold` — give it/);
@@ -331,6 +383,12 @@ export function builderTypeChecks(): void {
     Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "m3", of: "kilns" } });
     // @ts-expect-error — `request` is an Option of a String field, and "bay" is a String one
     Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", request: "bay" });
+    // @ts-expect-error — `request.field` is an Option of a String field, and "bay" is a String one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", request: { field: "bay", of: "loads" } });
+    // @ts-expect-error — `allocations.lands` is a Dict of String to DateTime field, and "kilns" is a Dict of String to Float one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "kilns", of: "kilns", lands: "kilns" } });
+    // @ts-expect-error — `allocations.flow` is "in" or "out"
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "kilns", of: "kilns", flow: "both" } });
     // A `title` naming a field compiles whatever it holds: it may name a field only a copy of each event holds (#1725),
     // which the row's type cannot say. The build refuses one of another type (`schedule.spec.ts`).
     // @ts-expect-error — a `title` function returns a String, and this one a Float

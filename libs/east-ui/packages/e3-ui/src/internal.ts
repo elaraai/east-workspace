@@ -973,7 +973,7 @@ export {
 export * from './schedule/types.js';
 export {
     scheduleEvents,
-    type ScheduleAtField, type ScheduleBacklog, type ScheduleCaseOf, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
+    type ScheduleAtField, type ScheduleBacklog, type ScheduleCaseOf, type ScheduleDictDateTimeField, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
     type ScheduleEventsConfig, type ScheduleFloatField, type ScheduleInstantEventsConfig, type ScheduleIntegerField, type ScheduleInstantField, type ScheduleInstantTemplate,
     type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleAllocations, type ScheduleQuantity, type ScheduleRecordHandle,
     type ScheduleResourceField, type ScheduleResourceOf, type ScheduleSetStringField, type ScheduleStateField, type ScheduleStatusCasesOf,
@@ -1105,3 +1105,5 @@ export * from "./allocation/index.js";
 export * from "./allocation/types.js";
 export * from "./allocation/functions.js";
 export * from "./allocation/adapters.js";
+export * from "./allocation/panels.js";
+export * from "./allocation/stock.js";

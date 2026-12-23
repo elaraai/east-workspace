@@ -29,7 +29,7 @@
  * Roster's people — a person's position, skills, contract hours, and whether
  * they are an agency's, a trainer or a trainee, and their usual shift — and
  * the Allocation's lanes (`offset`) and resources (`min`, `max`, `note`,
- * `hold`, `jobs`). Each accessor is reified once, held to the type it returns,
+ * `hold`, `jobs`, `stock`). Each accessor is reified once, held to the type it returns,
  * and the kind carries them all (`accessors`) for its builder to call per row.
  *
  * @packageDocumentation
@@ -41,7 +41,7 @@ import {
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import { resolveRowSource } from "@elaraai/east-ui/internal";
-import { AllocationJobType } from "../allocation/types.js";
+import { AllocationJobType, AllocationStockType } from "../allocation/types.js";
 import type { PagedValue } from "../bind/data.js";
 import { scheduleAccessor } from "./accessor.js";
 import { ScheduleResourceRowType, ScheduleResourcesType } from "./types.js";
@@ -92,6 +92,8 @@ export interface ScheduleResourcesConfig<K extends EastType, R extends EastType>
     hold?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<TimeStepType>;
     /** The Allocation's resources: the other work on a resource. */
     jobs?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<ArrayType<AllocationJobType>>;
+    /** The Allocation's resources that keep stock: what a resource was last counted at, and when. */
+    stock?: (row: ExprType<R>, key: ExprType<K>) => SubtypeExprOrValue<AllocationStockType>;
 }
 
 /** One of a resource kind's accessors, reified: an East function over a resource's row and its key, erased over both. */
@@ -135,6 +137,8 @@ export interface ScheduleResourceAccessors {
     readonly hold: ScheduleResourceAccessor<TimeStepType> | undefined;
     /** The Allocation's resources: the other work on a resource. */
     readonly jobs: ScheduleResourceAccessor<ArrayType<AllocationJobType>> | undefined;
+    /** The Allocation's resources that keep stock: what a resource was last counted at, and when. */
+    readonly stock: ScheduleResourceAccessor<AllocationStockType> | undefined;
 }
 
 /**
@@ -313,6 +317,7 @@ export function scheduleResources(rows: unknown, input: unknown): ScheduleResour
         note: accessor("note", optString, "an Option of a String, a line about a resource's next job", config.note),
         hold: accessor("hold", TimeStepType, "a TimeStep, how long a reservation on a resource is held", config.hold),
         jobs: accessor("jobs", ArrayType(AllocationJobType), "an Array of Allocation.Types.Job, the other work on a resource", config.jobs),
+        stock: accessor("stock", AllocationStockType, "an Allocation.Types.Stock, what a resource was last counted at and when", config.stock),
     };
     // One resource as the Calendar takes it (#1424): its key's text, its name and its second line.
     const calendarRow = East.function([rowType, keyType], ScheduleResourceRowType, ($, row, key) => {

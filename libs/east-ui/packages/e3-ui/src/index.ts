@@ -372,9 +372,11 @@ export type { RosterLibraryTab } from "./roster/library.js";
 
 // The Allocation (#1371): a day's requests booked into lane slots and
 // allocated to resources, over the app's own bookings, lanes, resources, requests
-// and days, with the app's fit on e3.
+// and days, with the app's fit on e3; and a board of linked panels, over one
+// booking kind or several, its resources' stock over time.
 export {
-    Allocation, type AllocationNamespace, type AllocationProps, type AllocationColumn, type AllocationContextConfig, type AllocationLibraryDeclaration,
-    type AllocationNoun,
+    Allocation, type AllocationNamespace, type AllocationProps, type AllocationKindsProps, type AllocationKinds, type AllocationRowOf, type AllocationColumn,
+    type AllocationContextConfig, type AllocationKindLabels, type AllocationLibraryDeclaration, type AllocationNoun,
 } from "./allocation/index.js";
+export type { AllocationPanel, AllocationPeriod } from "./allocation/panels.js";
 export type { AllocationRequests, AllocationRequestsConfig } from "./allocation/adapters.js";

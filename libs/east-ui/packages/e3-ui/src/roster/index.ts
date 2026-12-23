@@ -42,7 +42,7 @@ import type { ScheduleEventKind } from "../schedule/events.js";
 import { ScheduleAuthorTabType, buildScheduleTab } from "../schedule/library.js";
 import type { SchedulePeriods } from "../schedule/periods.js";
 import type { ScheduleResourceKind } from "../schedule/resources.js";
-import { ScheduleClockType, SchedulePeriodsKindType, ScheduleRosterKindType, ScheduleRosterNewDutyType } from "../schedule/types.js";
+import { ScheduleClockType, SchedulePeriodType, SchedulePeriodsKindType, ScheduleRosterKindType, ScheduleRosterNewDutyType } from "../schedule/types.js";
 import { OptimisePeriodType, optimiseBinding, type OptimiseHandle } from "../utils/optimise.js";
 import { SCHEDULE_REFERENCE, ScheduleReferenceType, referenceCheckRefusal, referenceRowType, scheduleReference } from "../schedule/reference.js";
 import { recordSources } from "../utils/record-sources.js";
@@ -66,8 +66,8 @@ import * as T from "./types.js";
 
 /** Roster's layout: group shifts, or people across the week or the month. */
 export const RosterLayoutType = VariantType({ shifts: NullType, people: NullType });
-/** Roster's displayed period: Shifts shows a day or a week, People a week or a month (#1406); each layout keeps its own. */
-export const RosterPeriodType = VariantType({ day: NullType, week: NullType, month: NullType });
+/** Roster's displayed period: Shifts shows a day or a week, People a week or a month (#1406); each layout keeps its own. The builders' one period. */
+export const RosterPeriodType = SchedulePeriodType;
 /** The layouts, in the switch's order. */
 const ROSTER_LAYOUTS = ["shifts", "people"] as const;
 /** The periods each layout takes, in the Period segment's order. */

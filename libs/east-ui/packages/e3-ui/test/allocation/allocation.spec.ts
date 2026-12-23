@@ -37,7 +37,7 @@ describeEast("Allocation — inline bound examples", test => {
         allocationPublished: ex.allocationPublished, allocationWeekly: ex.allocationWeekly, allocationNoPublish: ex.allocationNoPublish, allocationSplit: ex.allocationSplit,
         allocationWindowed: ex.allocationWindowed, allocationMobile: ex.allocationMobile, allocationCustomBooking: ex.allocationCustomBooking,
         allocationFitRule: ex.allocationFitRule, allocationConflicts: ex.allocationConflicts, allocationDeliveries: ex.allocationDeliveries,
-        allocationNoSearchRecords: ex.allocationNoSearchRecords,
+        allocationNoSearchRecords: ex.allocationNoSearchRecords, allocationPanels: ex.allocationPanels,
     });
 }, { platformFns: TestImpl });
 
@@ -204,6 +204,21 @@ describe("the bookings, the lanes and the resources", () => {
             /Schedule\.events: "Booking": the Allocation books a booking's `request` — give it/);
     });
 
+    test("a booking kind with a start and an end, and requests with no `hold`, are refused of a board with no `panels`", () => {
+        const spans = e3.record("allocation_spec_span_bookings", DictType(StringType, StructType({ ...KilnBooking.fields, until: DateTimeType })), {
+            initial: new Map(),
+            mutations: (mutation) => ({
+                patch: mutation.patch(),
+            }),
+        });
+        assert.throws(() => payload(() => ({ events: { booking: Schedule.events(Record.bind(spans), {
+            name: "Booking", icon: "box", start: "at", end: "until", resource: { field: "bay", of: "bays" }, request: "load",
+            quantity: { field: "m3" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
+        }) } })), { message: "Schedule.events: \"Booking\": the Allocation's bookings are an instant kind: give `at` in place of `start` and `end`" });
+        assert.throws(() => payload(() => ({ requests: Allocation.requests(Data.bind(ex.requests).read(), { label: l => l.code, quantity: l => l.m3 }) })),
+            { message: "Allocation.requests: `hold` is an accessor, (row, key) => …, which the board reads of every request — give it" });
+    });
+
     test("a booking kind whose lane field names a kind per case, or whose slots the slice would name twice, is refused", () => {
         // A lane field with a case per kind: the board books each booking into one lane of one kind.
         const Cased = StructType({
@@ -241,7 +256,7 @@ describe("the bookings, the lanes and the resources", () => {
             values: l => ({ specBooked: l.spec, specMeasured: l.spec, gradeBooked: l.grade, gradeMeasured: l.grade, instruction: l.instruction }) }) })));
         assert.throws(() => payload(() => ({ requests: Allocation.requests(loads(), { label: l => l.code, quantity: l => l.m3, hold: l => variant("days", l.dryingDays),
             values: l => ({ specBooked: l.spec }) }) })),
-        /Allocation\.requests: `values` returns a booked booking's own fields, the booking kind's fields no role maps — \.Struct \[.*gradeBooked.*\] — and this one returns/);
+        /Allocation\.requests: `values` returns a new booking's own fields, the booking kind's fields no role maps — \.Struct \[.*gradeBooked.*\] — and this one returns/);
     });
 });
 

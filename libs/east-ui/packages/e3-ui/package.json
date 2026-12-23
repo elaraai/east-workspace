@@ -39,6 +39,7 @@
     "dist/test/**/*.examples.*",
     "dist/test/roster/warehouse.*",
     "dist/test/allocation/kiln-yard.*",
+    "dist/test/allocation/warehouse.*",
     "dist/test/examples-package.*",
     "!dist/**/*.spec.*",
     "README.md",

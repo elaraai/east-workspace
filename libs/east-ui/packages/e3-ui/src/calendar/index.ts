@@ -22,7 +22,7 @@ import { OptimisePeriodType } from "../utils/optimise.js";
 import type { ScheduleEventKind } from "../schedule/events.js";
 import type { ScheduleResourceKind } from "../schedule/resources.js";
 import { ScheduleAuthorTabType, buildScheduleTab, type ScheduleTabDeclaration, type ScheduleLibraryTabConfig } from "../schedule/library.js";
-import { ScheduleCandidateType, ScheduleEventRefType, ScheduleKindType, ScheduleResourcesType } from "../schedule/types.js";
+import { ScheduleCandidateType, ScheduleEventRefType, ScheduleKindType, SchedulePeriodType, ScheduleResourcesType } from "../schedule/types.js";
 import { CalendarPagedType, createCalendarPaged } from "./paged.js";
 
 export { CalendarPagedType, createCalendarPaged } from "./paged.js";
@@ -33,8 +33,8 @@ export const CalendarLayoutType = VariantType({ calendar: NullType, resources: N
 const CALENDAR_LAYOUTS = ["calendar", "resources", "timeline"] as const;
 /** The periods, in the switch's order. */
 const CALENDAR_PERIODS = ["day", "week", "month"] as const;
-/** The stretch shown: a day, week or month. */
-export const CalendarPeriodType = VariantType({ day: NullType, week: NullType, month: NullType });
+/** The stretch shown: a day, week or month — the builders' one period. */
+export const CalendarPeriodType = SchedulePeriodType;
 /** A viewer's layout, period and reference date. */
 export const CalendarViewType = StructType({ layout: CalendarLayoutType, period: CalendarPeriodType, date: DateTimeType });
 /** One library tab: templates, unscheduled events or author-defined cards. */

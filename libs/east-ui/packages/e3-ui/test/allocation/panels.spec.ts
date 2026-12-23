@@ -1,0 +1,610 @@
+/**
+ * Copyright (c) 2025 Elara AI Pty Ltd
+ * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
+ */
+
+/**
+ * The Allocation's linked panels: the boards an app may declare, each built
+ * and evaluated over its own records (`reading-platform.ts`) — a warehouse's
+ * bays, shelves and lines; a hospital's theatres, wards and desks; two kinds
+ * landing on one resource from both sides; resources on the left that one kind
+ * draws from; and the kiln yard with panels and no stock — what each refuses
+ * at build, in its words; what fails to compile; and a booking read and
+ * written back.
+ */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import {
+    ArrayType, BlobType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, compareFor, decodeBeast2For,
+    encodeBeast2For, equalFor, none, printType, some, variant, type EastType, type ValueTypeOf,
+} from "@elaraai/east";
+import { Slice, TimeStepType } from "@elaraai/east-ui";
+import e3 from "@elaraai/e3";
+import { Allocation, Data, Func, Record, Schedule, type AllocationKinds, type AllocationKindsProps } from "@elaraai/e3-ui";
+import {
+    AllocationPayloadType, FuncBindingType, ScheduleAllocationBookingType, allocationOptimiseBinding, createAllocationPayload,
+} from "@elaraai/e3-ui/internal";
+import { refusingPlatform } from "../refusing-platform.js";
+import * as yard from "./allocation.examples.js";
+import { KilnBooking, yardBayRows, yardBookingRows, yardDay, yardKilns, yardRequests } from "./kiln-yard.js";
+import { readingPlatform } from "./reading-platform.js";
+import * as wh from "./warehouse.js";
+
+type Payload = ValueTypeOf<typeof AllocationPayloadType>;
+type Step = ValueTypeOf<typeof TimeStepType>;
+type Roles = ValueTypeOf<typeof ScheduleAllocationBookingType>;
+
+const byString = compareFor(StringType);
+const sameRoles = equalFor(ScheduleAllocationBookingType);
+const sameStep = equalFor(TimeStepType);
+const sameBytes = equalFor(BlobType);
+const DAY = 86_400_000;
+const nextDay = new Date(wh.warehouseDay.getTime() + DAY);
+/** A bin the same in every period. */
+const same = (step: Step) => ({ day: step, week: step, month: step });
+/** What an evaluated payload names, without its functions: its kinds, its holders, its panels and its first view. */
+const shape = (payload: Payload) => ({
+    kinds: payload.kinds.map((kind) => [kind.booking.kind.key, kind.booking.lanes, kind.booking.allocations, kind.source]),
+    flows: payload.kinds.map((kind) => [kind.booking.flow.type, kind.booking.span, kind.booking.landing]),
+    holders: [...payload.holders].map(([slot, holder]) => [slot, holder.resources.length, holder.stocks.type]),
+    panels: payload.panels.map((panel) => [panel.slot, panel.axis.type]),
+    period: payload.settings.period.type, open: payload.settings.open,
+});
+/** A kind's stored bookings of a stretch of time. */
+const stored = (payload: Payload, kind: number, from: Date, to: Date) => {
+    const rows = payload.kinds[kind]!.booking.rows(from, to);
+    if (rows.type !== "some") assert.fail("the record is read whole: its rows are at hand");
+    return rows.value;
+};
+
+// ============================================================================
+// The warehouse: bays, shelves and lines
+// ============================================================================
+
+/** The warehouse's records, as they are read. */
+const warehouse = readingPlatform({
+    warehouse_deliveries: wh.warehouseDeliveryRows, warehouse_runs: wh.warehouseRunRows, warehouse_shelves: wh.warehouseShelfRows,
+    warehouse_orders: new SortedMap([["D-4466", { code: "D-4466", goods: "Chilled", pallets: 24, hours: 1.5, due: wh.warehouseDay }]], byString),
+    warehouse_pulls: new SortedMap([["U-7101", { code: "U-7101", goods: "Bulk", pallets: 12, hours: 2, due: wh.warehouseDay }]], byString),
+    warehouse_bays: new SortedMap(["Bay 1", "Bay 2", "Bay 3"].map((name) => [name, { name }] as const), byString),
+    warehouse_lines: new SortedMap(["Line 1", "Line 2", "Line 3"].map((name) => [name, { name }] as const), byString),
+});
+
+/** What the warehouse's board is given before a test changes it, and the records it is bound over. */
+interface Base { readonly props: Props; readonly deliveries: unknown; readonly runs: unknown; readonly shelves: { read(): never } }
+type Props = Readonly<Record<"panels" | "events" | "resources" | "requests" | "fit", never>>;
+
+/** The deliveries' options and the runs', as the board declares them. */
+const DELIVERIES = {
+    name: "Delivery", icon: "box", start: "start", end: "end", resource: { field: "lane", of: "bays" }, request: { field: "order", of: "orders" },
+    quantity: { field: "pallets", unit: "pal" }, allocations: { field: "shelves", of: "shelves", lands: "lands" },
+};
+const RUNS = {
+    name: "Run", icon: "play", start: "start", end: "end", resource: { field: "lane", of: "lines" }, request: { field: "order", of: "pulls" },
+    quantity: { field: "pallets", unit: "pal" }, allocations: { field: "shelves", of: "shelves", flow: "out" },
+};
+/** A shelf's accessors; `stock` left out for shelves that keep none. */
+const SHELVES = { name: "Shelves", icon: "boxes-stacked", label: (s: { name: unknown }) => s.name, min: () => 0.0, max: (s: { max: unknown }) => s.max };
+const STOCK = { stock: (s: { countedAt: unknown; counted: unknown }) => ({ at: s.countedAt, quantity: s.counted }) };
+
+/** The warehouse's payload program, the props a test gives beside or in place of the board's own: refused, if it is, as it is built. */
+function board(change: (base: Base) => object = () => ({})) {
+    return East.function([], AllocationPayloadType, ($) => {
+        const deliveries = $.let(Record.bind(wh.warehouseDeliveries)), runs = $.let(Record.bind(wh.warehouseRuns));
+        const orders = $.let(Data.bind(wh.warehouseOrders)), pulls = $.let(Data.bind(wh.warehousePulls));
+        const shelves = $.let(Data.bind(wh.warehouseShelves)), bays = $.let(Data.bind(wh.warehouseBays)), lines = $.let(Data.bind(wh.warehouseLines));
+        const fit = $.let(Func.bind(wh.warehouseShelfFit));
+        const waiting = (rows: unknown, values: object = {}) => Allocation.requests(rows as never, {
+            label: (o: { code: unknown }) => o.code, quantity: (o: { pallets: unknown }) => o.pallets, duration: (o: { hours: never }) => variant("hours", o.hours), ...values,
+        } as never);
+        const lane = (rows: unknown, name: string, icon: string) => Schedule.resources(rows as never, { name, icon, label: (l: { name: unknown }) => l.name } as never);
+        const props = {
+            panels: [
+                { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 } }, { of: "shelves", every: { day: variant("hours", 4) } },
+                { of: "lines", every: variant("hours", 1), hours: { from: 6, to: 22 } },
+            ],
+            events: { deliveries: Schedule.events(deliveries as never, DELIVERIES as never), runs: Schedule.events(runs as never, RUNS as never) },
+            resources: {
+                bays: lane(bays.read(), "Bays", "truck-ramp-box"), shelves: Schedule.resources(shelves.read() as never, { ...SHELVES, ...STOCK } as never),
+                lines: lane(lines.read(), "Lines", "industry"),
+            },
+            requests: { orders: waiting(orders.read(), { values: () => ({ note: some("booked") }) }), pulls: waiting(pulls.read()) },
+            fit: { deliveries: fit, runs: fit },
+        } as unknown as Props;
+        return createAllocationPayload({ ...props, ...change({ props, deliveries, runs, shelves: shelves as never }) } as never);
+    });
+}
+/** The warehouse's payload, evaluated over its records. */
+const evaluated = (change?: (base: Base) => object): Payload => East.compile(board(change), warehouse)();
+/** Holds a board to being refused as it is built, in these words. */
+const refused = (change: (base: Base) => object, message: string): void => { assert.throws(() => board(change), { message }); };
+/** The board's props with a change to one of its slots. */
+const within = (props: Props, prop: keyof Props, change: object): object => ({ [prop]: { ...(props[prop] as object), ...change } });
+
+describe("the warehouse: bays, shelves and lines, a kind booking into each side and one stock between", () => {
+    const payload = evaluated((base) => ({
+        view: { period: "day", open: ["bays"] }, library: [Allocation.library.requests("orders"), Allocation.library.requests("pulls"), Allocation.library.resources()],
+        columns: { deliveries: [{ key: "note", label: "Note", text: (b: { note: { unwrap(tag: "some", otherwise: () => string): unknown } }) => b.note.unwrap("some", () => "") }] },
+        labels: { resource: { one: "Shelf", other: "Shelves" }, stock: { name: "Held" }, kinds: {
+            deliveries: { lane: "Bay", request: { one: "Delivery", other: "Deliveries" } }, runs: { lane: "Line", request: "Run", booking: "Run", groups: { ready: "Due today" } },
+        } }, ...within(base.props, "events", {}),
+    }));
+
+    test("each kind joins two panels, its requests under their own slot; the shelves keep stock, and the board opens as it says", () => {
+        assert.deepEqual(shape(payload), {
+            kinds: [["deliveries", "bays", "shelves", "orders"], ["runs", "lines", "shelves", "pulls"]],
+            flows: [["in", true, true], ["out", true, false]],
+            holders: [["shelves", 12, "some"]],
+            panels: [["bays", "vertical"], ["shelves", "horizontal"], ["lines", "vertical"]],
+            period: "day", open: ["bays"],
+        });
+        assert.deepEqual(payload.kinds.map((kind) => kind.lanes.map((lane) => lane.key)), [["Bay 1", "Bay 2", "Bay 3"], ["Line 1", "Line 2", "Line 3"]]);
+        const stocks = payload.holders.get("shelves")!.stocks;
+        if (stocks.type !== "some") assert.fail("the shelves keep stock");
+        assert.deepEqual([...stocks.value].map(([key, stock]) => [key, stock.at, stock.quantity]),
+            [...wh.warehouseShelfRows].map(([key, shelf]) => [key, shelf.countedAt, shelf.counted]));
+    });
+
+    test("each panel's bin is resolved for every period, and its hours; a kind's slots are its lanes' panel's bin", () => {
+        const [bays, shelves, lines] = payload.panels;
+        assert.deepEqual([bays!.name, bays!.icon, shelves!.name, lines!.name], ["Bays", "truck-ramp-box", "Shelves", "Lines"]);
+        assert.deepEqual([bays!.every, shelves!.every, lines!.every],
+            [same(variant("minutes", 30)), { day: variant("hours", 4), week: variant("days", 1), month: variant("days", 1) }, same(variant("hours", 1))]);
+        assert.deepEqual([bays!.hours, shelves!.hours, lines!.hours], [{ from: 6, to: 15 }, { from: 0, to: 24 }, { from: 6, to: 22 }]);
+        assert.ok(sameStep(payload.kinds[0]!.every, variant("minutes", 30)) && sameStep(payload.kinds[1]!.every, variant("hours", 1)));
+    });
+
+    test("a kind's own: its fit, its columns, its durations, its nouns over the board's, and the library's tab of its requests", () => {
+        assert.deepEqual(payload.kinds.map((kind) => kind.fit.name), ["warehouse_shelf_fit", "warehouse_shelf_fit"]);
+        assert.deepEqual(payload.kinds.map((kind) => kind.columns.map((column) => column.key)), [["note"], []]);
+        assert.ok(sameStep(payload.kinds[0]!.durations.get("D-4466")!, variant("hours", 1.5)));
+        const [deliveries, runs] = payload.kinds.map((kind) => kind.labels);
+        assert.deepEqual([deliveries!.lane.one, deliveries!.request.other, deliveries!.resource.other, deliveries!.booking.one, deliveries!.groups.ready],
+            ["Bay", "Deliveries", "Shelves", "Booking", "Ready around now"]);
+        assert.deepEqual([runs!.lane.one, runs!.request.other, runs!.resource.other, runs!.booking.one, runs!.groups.ready], ["Line", "Runs", "Shelves", "Run", "Due today"]);
+        assert.deepEqual(payload.stock, { name: "Held", before: "On hand", in: "Lands", out: "Drawn", left: "Left" });
+        assert.deepEqual(payload.library, [variant("requests", "orders"), variant("requests", "pulls"), variant("resources", null)]);
+    });
+
+    test("Tue 11's bookings are the design's: eleven deliveries and twelve runs, D-4466 as 3102 on S-A2 from 09:30 to 11:00", () => {
+        const deliveries = stored(payload, 0, wh.warehouseDay, nextDay);
+        assert.deepEqual([deliveries.size, stored(payload, 1, wh.warehouseDay, nextDay).size], [11, 12]);
+        assert.ok(sameRoles(deliveries.get("3102")!.roles, {
+            at: new Date("2027-05-11T09:30:00Z"), end: some(new Date("2027-05-11T11:00:00Z")), lane: "Bay 1", request: some("D-4466"), quantity: 24,
+            allocations: new SortedMap([["S-A2", 24]], byString), lands: new SortedMap<string, Date>([], byString), hold: variant("days", 1), kind: none,
+        }));
+    });
+
+    const bytesOf = encodeBeast2For(wh.WarehouseBooking), rowOf = decodeBeast2For(wh.WarehouseBooking);
+    /** A delivery on two shelves, one of them set to land at 14:00. */
+    const split: ValueTypeOf<typeof wh.WarehouseBooking> = {
+        lane: "Bay 1", start: new Date("2027-05-11T09:30:00Z"), end: new Date("2027-05-11T11:00:00Z"), order: some("D-4466"), pallets: 24,
+        shelves: new SortedMap([["S-A1", 10], ["S-A2", 14]], byString), lands: new SortedMap([["S-A2", new Date("2027-05-11T14:00:00Z")]], byString), note: some("two lorries"),
+    };
+
+    test("a booking read and written back is the same bytes, every one of the month's and one with a landing of its own", () => {
+        const { read, write } = payload.kinds[0]!.booking;
+        for (const row of [split, ...wh.warehouseDeliveryRows.values()]) {
+            const bytes = bytesOf(row);
+            assert.ok(sameBytes(write(bytes, read(bytes)), bytes));
+        }
+        const runs = payload.kinds[1]!.booking;
+        for (const row of wh.warehouseRunRows.values()) {
+            const bytes = bytesOf(row);
+            assert.ok(sameBytes(runs.write(bytes, runs.read(bytes)), bytes));
+        }
+    });
+
+    test("`lands` stays sparse: only the allocation that lands later is there, read and written, whatever else a write changes", () => {
+        const { read, write } = payload.kinds[0]!.booking;
+        const roles = read(bytesOf(split));
+        assert.deepEqual([...roles.lands], [["S-A2", new Date("2027-05-11T14:00:00Z")]]);
+        const moved: Roles = { ...roles, at: new Date("2027-05-11T08:00:00Z"), end: some(new Date("2027-05-11T09:30:00Z")), lane: "Bay 2" };
+        const row = rowOf(write(bytesOf(split), moved));
+        assert.deepEqual([[...row.lands], [...row.shelves], row.lane, row.start, row.end, row.note],
+            [[["S-A2", new Date("2027-05-11T14:00:00Z")]], [["S-A1", 10], ["S-A2", 14]], "Bay 2", moved.at, new Date("2027-05-11T09:30:00Z"), some("two lorries")]);
+    });
+
+    test("a kind that names no `lands` reads none, and leaves the row's own field as it was", () => {
+        const { read, write } = payload.kinds[1]!.booking;
+        const bytes = bytesOf(split);
+        assert.equal(read(bytes).lands.size, 0);
+        assert.equal(rowOf(write(bytes, { ...read(bytes), quantity: 20 })).lands.size, 1);
+    });
+
+    test("a new booking is its roles and its request's `values`", () => {
+        const [deliveries] = payload.kinds;
+        const row = rowOf(deliveries!.booking.create({ ...deliveries!.booking.read(bytesOf(split)), lands: new SortedMap<string, Date>([], byString) }, deliveries!.initial("D-4466")));
+        assert.deepEqual([row.lane, row.end, row.note, row.lands.size], ["Bay 1", split.end, some("booked"), 0]);
+    });
+});
+
+// ============================================================================
+// Four more boards
+// ============================================================================
+
+/** A stock fit that answers nothing, over bookings of a key type: what the boards below hold their `fit` to. */
+const quietFit = (name: string, key: EastType) => e3.function(name, East.function([Allocation.Types.StockFitRequest({ key })], Allocation.Types.StockFitResult,
+    (_$, request) => ({ ask: (request as unknown as { ask: never }).ask, fits: new Map(), basis: "" })));
+const patched = { mutations: (mutation: { patch(): unknown }) => ({ patch: mutation.patch() }) } as never;
+const Named = StructType({ name: StringType });
+const Kept = StructType({ name: StringType, most: FloatType, had: FloatType, on: DateTimeType });
+const Asked = StructType({ code: StringType, many: FloatType });
+const named = e3.record("panels_spec_named", DictType(StringType, Named), { initial: new Map() });
+const kept = e3.record("panels_spec_kept", DictType(StringType, Kept), { initial: new Map() });
+const asked = e3.record("panels_spec_asked", DictType(StringType, Asked), { initial: new Map() });
+const small = {
+    panels_spec_named: new SortedMap([["1", { name: "One" }]], byString), panels_spec_asked: new SortedMap([["A-1", { code: "A-1", many: 3 }]], byString),
+    panels_spec_kept: new SortedMap([["W-1", { name: "West", most: 30, had: 21, on: wh.warehouseDay }]], byString),
+};
+/** The records the boards below are bound over, read: their lanes, what they keep and what they book. */
+const lanes = (rows: unknown, name: string) => Schedule.resources(rows as never, { name, icon: "i", label: (l: { name: unknown }) => l.name } as never);
+const keeps = (rows: unknown, name: string) => Schedule.resources(rows as never, {
+    name, icon: "i", label: (k: { name: unknown }) => k.name, min: () => 0.0, max: (k: { most: unknown }) => k.most, stock: (k: { on: unknown; had: unknown }) => ({ at: k.on, quantity: k.had }),
+} as never);
+const asks = (rows: unknown) => Allocation.requests(rows as never, { label: (a: { code: unknown }) => a.code, quantity: (a: { many: unknown }) => a.many } as never);
+
+describe("the same component, other boards", () => {
+    test("a hospital: theatre lists put patients on wards and discharges take them off — keyed by number, half-day bins, an instant kind, its own words", () => {
+        const List = StructType({ theatre: StringType, from: DateTimeType, until: DateTimeType, referral: OptionType(StringType), patients: FloatType, wards: DictType(StringType, FloatType) });
+        const Discharge = StructType({ desk: StringType, at: DateTimeType, referral: OptionType(StringType), patients: FloatType, wards: DictType(StringType, FloatType) });
+        const lists = e3.record("panels_spec_lists", DictType(IntegerType, List), { initial: new Map(), ...patched as object });
+        const discharges = e3.record("panels_spec_discharges", DictType(IntegerType, Discharge), { initial: new Map(), ...patched as object });
+        const fit = quietFit("panels_spec_ward_fit", IntegerType);
+        const payload = East.compile(East.function([], AllocationPayloadType, ($) => {
+            const listed = $.let(Record.bind(lists as never)), left = $.let(Record.bind(discharges as never));
+            const names = $.let(Data.bind(named)), wards = $.let(Data.bind(kept)), referrals = $.let(Data.bind(asked)), judged = $.let(Func.bind(fit));
+            return createAllocationPayload({
+                panels: [{ of: "theatres", every: variant("minutes", 15), hours: { from: 7, to: 19 } }, { of: "wards", every: { week: variant("hours", 12) } }, { of: "desks" }],
+                view: { period: "week" }, viewPeriods: ["day", "week"],
+                events: {
+                    lists: Schedule.events(listed as never, { name: "List", icon: "i", start: "from", end: "until", resource: { field: "theatre", of: "theatres" }, request: { field: "referral", of: "referrals" },
+                        quantity: { field: "patients" }, allocations: { field: "wards", of: "wards" } } as never),
+                    discharges: Schedule.events(left as never, { name: "Discharge", icon: "i", at: "at", resource: { field: "desk", of: "desks" }, request: { field: "referral", of: "referrals" },
+                        quantity: { field: "patients" }, allocations: { field: "wards", of: "wards", flow: "out" } } as never),
+                },
+                resources: { theatres: lanes(names.read(), "Theatres"), wards: keeps(wards.read(), "Wards"), desks: lanes(names.read(), "Desks") },
+                requests: { referrals: asks(referrals.read()) }, fit: { lists: judged, discharges: judged },
+                labels: { resource: "Ward", request: "Referral", stock: { name: "Occupied", before: "Already in", in: "Admitted", out: "Discharged", left: "Occupied" },
+                    kinds: { lists: { lane: "Theatre", booking: "List" }, discharges: { lane: "Desk", booking: "Discharge" } } },
+            } as never);
+        }), readingPlatform({ ...small,
+            panels_spec_lists: new SortedMap([[12n, { theatre: "1", from: wh.warehouseDay, until: new Date("2027-05-11T04:00:00Z"), referral: some("A-1"), patients: 3, wards: new SortedMap([["W-1", 3]], byString) }]], compareFor(IntegerType)),
+            panels_spec_discharges: new SortedMap([[7n, { desk: "1", at: new Date("2027-05-11T10:00:00Z"), referral: none, patients: 2, wards: new SortedMap([["W-1", 2]], byString) }]], compareFor(IntegerType)) }))();
+        assert.deepEqual(shape(payload), {
+            kinds: [["lists", "theatres", "wards", "referrals"], ["discharges", "desks", "wards", "referrals"]], flows: [["in", true, false], ["out", false, false]],
+            holders: [["wards", 1, "some"]], panels: [["theatres", "vertical"], ["wards", "horizontal"], ["desks", "vertical"]], period: "week", open: ["theatres", "wards", "desks"],
+        });
+        assert.deepEqual(payload.settings.viewPeriods, [variant("day", null), variant("week", null)]);
+        // The defaults: an hour down, 4 hours of a day and a day of a month across.
+        assert.deepEqual(payload.panels.map((panel) => panel.every),
+            [same(variant("minutes", 15)), { day: variant("hours", 4), week: variant("hours", 12), month: variant("days", 1) }, same(variant("hours", 1))]);
+        assert.deepEqual(payload.kinds.map((kind) => [kind.labels.lane.one, kind.labels.booking.other, kind.labels.request.one]), [["Theatre", "Lists", "Referral"], ["Desk", "Discharges", "Referral"]]);
+        const [list] = [...stored(payload, 0, wh.warehouseDay, nextDay)], [discharge] = [...stored(payload, 1, wh.warehouseDay, nextDay)];
+        assert.deepEqual([list![0], list![1].roles.end], ["12", some(new Date("2027-05-11T04:00:00Z"))]);
+        assert.deepEqual([discharge![0], discharge![1].roles.end], ["7", none], "an instant kind's booking is one bin long");
+    });
+
+    /** A two-kind or one-kind board over plain bookings: `kinds`' slots, each with its lanes, what its allocations are on and its flow. */
+    const Plain = StructType({ on: StringType, at: DateTimeType, of: OptionType(StringType), many: FloatType, split: DictType(StringType, FloatType) });
+    const plain = (name: string) => e3.record(name, DictType(StringType, Plain), { initial: new Map(), ...patched as object });
+    const north = plain("panels_spec_north"), south = plain("panels_spec_south");
+    const plainFit = quietFit("panels_spec_plain_fit", StringType);
+    const over = (props: (bound: { north: never; south: never; lanes: (name: string) => unknown; keeps: (name: string) => unknown; requests: unknown; fit: unknown }) => object) =>
+        East.compile(East.function([], AllocationPayloadType, ($) => {
+            const a = $.let(Record.bind(north as never)), b = $.let(Record.bind(south as never));
+            const names = $.let(Data.bind(named)), rows = $.let(Data.bind(kept)), codes = $.let(Data.bind(asked)), fit = $.let(Func.bind(plainFit));
+            return createAllocationPayload(props({
+                north: a as never, south: b as never, lanes: (name) => lanes(names.read(), name), keeps: (name) => keeps(rows.read(), name), requests: asks(codes.read()), fit,
+            }) as never);
+        }), readingPlatform({ ...small, panels_spec_north: new SortedMap([], byString), panels_spec_south: new SortedMap([], byString) }))();
+    const booking = (record: never, name: string, of: string, allocations: object, request: unknown) =>
+        Schedule.events(record, { name, icon: "i", at: "at", resource: { field: "on", of }, request, quantity: { field: "many" }, allocations: { field: "split", ...allocations } } as never);
+
+    test("two kinds landing on one resource from both sides", () => {
+        const payload = over((bound) => ({
+            panels: [{ of: "docksNorth" }, { of: "floor" }, { of: "docksSouth" }],
+            events: {
+                north: booking(bound.north, "North", "docksNorth", { of: "floor" }, { field: "of", of: "loads" }),
+                south: booking(bound.south, "South", "docksSouth", { of: "floor" }, { field: "of", of: "loads" }),
+            },
+            resources: { docksNorth: bound.lanes("North"), floor: bound.keeps("Floor"), docksSouth: bound.lanes("South") }, requests: { loads: bound.requests }, fit: { north: bound.fit, south: bound.fit },
+        }));
+        assert.deepEqual(shape(payload), {
+            kinds: [["north", "docksNorth", "floor", "loads"], ["south", "docksSouth", "floor", "loads"]], flows: [["in", false, false], ["in", false, false]],
+            holders: [["floor", 1, "some"]], panels: [["docksNorth", "vertical"], ["floor", "horizontal"], ["docksSouth", "vertical"]], period: "day", open: ["docksNorth", "floor", "docksSouth"],
+        });
+    });
+
+    test("resources on the left, and one kind drawing from them: what is one kind's own is given bare", () => {
+        const payload = over((bound) => ({
+            panels: [{ of: "racks" }, { of: "packers" }], view: { open: ["packers", "racks"] },
+            events: { fills: booking(bound.north, "Fill", "packers", { of: "racks", flow: "out" }, "of") },
+            resources: { racks: bound.keeps("Racks"), packers: bound.lanes("Packers") }, requests: bound.requests, fit: bound.fit,
+            library: [Allocation.library.requests()],
+        }));
+        assert.deepEqual(shape(payload), {
+            kinds: [["fills", "packers", "racks", "requests"]], flows: [["out", false, false]], holders: [["racks", 1, "some"]],
+            panels: [["racks", "horizontal"], ["packers", "vertical"]], period: "day", open: ["racks", "packers"],
+        }, "the open panels in the board's order");
+        assert.deepEqual(payload.library, [variant("requests", "requests")]);
+        assert.equal(payload.kinds[0]!.durations.size, 0);
+    });
+
+    /** The kiln yard's board, with what a test gives beside its own props. */
+    const kilns = (change: object): Payload => East.compile(East.function([], AllocationPayloadType, ($) => {
+        const bookings = $.let(Record.bind(yard.kilnBookings));
+        const loads = $.let(Data.bind(yard.requests)), rows = $.let(Data.bind(yard.kilns)), bays = $.let(Data.bind(yard.yardBays)), fit = $.let(Func.bind(yard.yardFit));
+        return createAllocationPayload({
+            fit, ...change,
+            events: { booking: Schedule.events(bookings, {
+                name: "Booking", icon: "box", at: "at", resource: { field: "bay", of: "bays" }, request: "load",
+                quantity: { field: "m3", unit: "m³" }, allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", kind: "spec",
+            }) },
+            resources: {
+                bays: Schedule.resources(bays.read(), { name: "Bays", icon: "warehouse", label: (b) => b.name, offset: (b) => b.offset }),
+                kilns: Schedule.resources(rows.read(), { name: "Kilns", icon: "fire", label: (k) => k.name, min: (k) => k.min, max: (k) => k.max }),
+            },
+            requests: Allocation.requests(loads.read(), { label: (l) => l.code, quantity: (l) => l.m3, hold: (l) => variant("days", l.dryingDays) }),
+        } as never);
+    }), readingPlatform({ kiln_bookings: yardBookingRows, kilns: yardKilns, requests: yardRequests, yard_bays: yardBayRows }))();
+
+    test("the kiln yard on its own records with `panels` and no stock: its kilns hold a day's loads, as they do without", () => {
+        const payload = kilns({ panels: [{ of: "bays" }, { of: "kilns" }] });
+        assert.deepEqual(shape(payload), {
+            kinds: [["booking", "bays", "kilns", "requests"]], flows: [["in", false, false]], holders: [["kilns", 33, "none"]],
+            panels: [["bays", "vertical"], ["kilns", "horizontal"]], period: "day", open: ["bays", "kilns"],
+        });
+        const day = stored(payload, 0, yardDay, new Date(yardDay.getTime() + DAY));
+        assert.equal(day.size, 26);
+        const row = yardBookingRows.get("3101")!, roles = day.get("3101")!.roles;
+        assert.ok(sameStep(roles.hold, row.dryFor) && roles.end.type === "none" && roles.lands.size === 0);
+        const bytes = encodeBeast2For(KilnBooking)(row), { read, write } = payload.kinds[0]!.booking;
+        assert.ok(sameBytes(write(bytes, read(bytes)), bytes));
+    });
+
+    test("a board with no `panels` is one kind and one holder, and no panel", () => {
+        const payload = kilns({ every: variant("minutes", 30) });
+        assert.deepEqual(shape(payload), {
+            kinds: [["booking", "bays", "kilns", "requests"]], flows: [["in", false, false]], holders: [["kilns", 33, "none"]], panels: [], period: "day", open: [],
+        });
+        assert.ok(sameStep(payload.kinds[0]!.every, variant("minutes", 30)));
+        assert.ok(sameStep(payload.settings.horizon.before, variant("days", 3)) && sameStep(payload.settings.horizon.after, variant("days", 10)));
+    });
+
+    test("what only a board of panels reads is refused without them", () => {
+        const only = (what: string) => ({ message: `Allocation: ${what} is read by a board of \`panels\` — give them, one for each slot the events book into or have allocations on: panels={[{ of: "bays" }, { of: "kilns" }]}` });
+        assert.throws(() => kilns({ view: { period: "week" } }), only("`view.period`"));
+        assert.throws(() => kilns({ view: { open: ["bays"] } }), only("`view.open`"));
+        assert.throws(() => kilns({ viewPeriods: ["day"] }), only("`viewPeriods`"));
+        assert.throws(() => kilns({ labels: { stock: { name: "Held" } } }), only("`labels.stock`"));
+        assert.throws(() => kilns({ labels: { kinds: { booking: { lane: "Bay" } } } }), only("`labels.kinds`"));
+    });
+});
+
+// ============================================================================
+// What the build refuses
+// ============================================================================
+
+describe("a board of panels, refused as it is built, in its words", () => {
+    const [bays, shelves, lines] = [{ of: "bays" }, { of: "shelves" }, { of: "lines" }];
+    const slots = "\"bays\", \"shelves\", \"lines\"";
+    /** The deliveries' kind and the runs', their options changed; and the shelves', with no `stock` unless given. */
+    const deliveries = (base: Base, change: object) => within(base.props, "events", { deliveries: Schedule.events(base.deliveries as never, { ...DELIVERIES, ...change } as never) });
+    const runs = (base: Base, change: object) => within(base.props, "events", { runs: Schedule.events(base.runs as never, { ...RUNS, ...change } as never) });
+    const unstocked = (base: Base) => within(base.props, "resources", { shelves: Schedule.resources(base.shelves.read(), SHELVES as never) });
+
+    test("`panels` missing a slot, or naming another, or one twice", () => {
+        const list = (listed: string) => `Allocation: \`panels\` lists each slot the events book into or have allocations on, once each — ${slots} — and it lists ${listed}`;
+        refused(() => ({ panels: [bays, shelves] }), list("\"bays\", \"shelves\""));
+        refused(() => ({ panels: [bays, shelves, { of: "docks" }] }), list("\"bays\", \"shelves\", \"docks\""));
+        refused(() => ({ panels: [bays, shelves, shelves] }), list("\"bays\", \"shelves\", \"shelves\""));
+        refused(() => ({ panels: [] }), list("none"));
+    });
+
+    test("a kind whose two panels are not neighbours", () => {
+        refused(() => ({ panels: [lines, bays, shelves] }),
+            "Allocation: events.runs books into \"lines\" and has its allocations on \"shelves\", and those panels are not beside each other — a link joins two neighbours");
+    });
+
+    test("a landing set later, a draw, and two kinds on resources that give no `stock`", () => {
+        const needs = (why: string) => `Allocation: resources.shelves gives no \`stock\` — ${why}, which needs what each was last counted at: stock: row => ({ at, quantity })`;
+        refused(unstocked, needs("events.deliveries lands on it later than it starts"));
+        const plain = { allocations: { field: "shelves", of: "shelves" } };
+        refused((base) => ({ ...unstocked(base), ...deliveries(base, plain) }), needs("events.runs is drawn from it"));
+        refused((base) => ({ ...unstocked(base), events: {
+            deliveries: Schedule.events(base.deliveries as never, { ...DELIVERIES, ...plain } as never), runs: Schedule.events(base.runs as never, { ...RUNS, ...plain } as never),
+        } }), needs("events.deliveries and events.runs both have allocations on it"));
+    });
+
+    test("`every` or `horizon` beside `panels`", () => {
+        for (const prop of ["every", "horizon"]) {
+            refused(() => ({ [prop]: variant("hours", 1) }), `Allocation: \`${prop}\` moves to \`panels\` — each panel has its own \`every\`, and the period is the board's \`view.period\``);
+        }
+    });
+
+    test("`view.open` naming no panel, and `view.period` left out of `viewPeriods`", () => {
+        const open = `Allocation: \`view.open\` names panels, at least one — ${slots}`;
+        refused(() => ({ view: { open: ["docks"] } }), open);
+        refused(() => ({ view: { open: [] } }), open);
+        refused(() => ({ view: { period: "month" }, viewPeriods: ["day", "week"] }),
+            "Allocation: `view.period` is \"month\", and `viewPeriods` leaves it out — list it, or open on one of \"day\", \"week\"");
+    });
+
+    test("a bare `fit`, `check` or `columns` with several kinds, and one naming no kind", () => {
+        const each = (prop: string) => `Allocation: \`${prop}\` is each kind's own on a board of 2 — ${prop}={{ deliveries: …, runs: … }}`;
+        refused((base) => ({ fit: (base.props.fit as { runs: unknown }).runs }), each("fit"));
+        refused(() => ({ check: East.function([Allocation.Types.StockCheckContext(wh.WarehouseBooking)], ArrayType(Allocation.Types.Issue), () => []) }), each("check"));
+        refused(() => ({ columns: [{ key: "note", label: "Note", text: () => "" }] }), each("columns"));
+        refused(() => ({ columns: { loads: [] } }), "Allocation: `columns` is each kind's own, by its `events` slot — \"deliveries\", \"runs\" — and it names \"loads\"");
+        assert.throws(() => board((base) => ({ fit: { deliveries: (base.props.fit as { deliveries: unknown }).deliveries } })),
+            /^Error: Allocation: `fit\.runs` is Func\.bind of the app's e3\.function from Allocation\.Types\.StockFitRequest\(\) to Allocation\.Types\.StockFitResult — /);
+    });
+
+    test("`request.of` naming no slot, or none; requests with no slot for several kinds; and a slot no kind books from", () => {
+        const from = (named: string) => `Allocation: events.deliveries books from a \`requests\` slot — request: { field, of }, of one of "orders", "pulls", and it names ${named}`;
+        refused((base) => deliveries(base, { request: { field: "order", of: "loads" } }), from("\"loads\""));
+        refused((base) => deliveries(base, { request: "order" }), from("none"));
+        assert.throws(() => board((base) => ({ requests: (base.props.requests as { orders: unknown }).orders })),
+            /^Error: Allocation: `requests` is by slot on a board of 2 kinds, each under the slot its kind's `request\.of` names — requests=\{\{ <requests>: Allocation\.requests\(/);
+        refused((base) => deliveries(base, { request: { field: "order", of: "pulls" } }),
+            "Allocation: `requests` holds \"orders\", which no `events` kind books from — name it in one's request: { field, of: \"orders\" }, or leave it out");
+    });
+
+    test("`labels.kinds` or a library tab naming no slot, each naming the slots there are", () => {
+        refused(() => ({ labels: { kinds: { loads: { lane: "Bay" } } } }), "Allocation: `labels.kinds` names a kind's `events` slot — \"deliveries\", \"runs\" — and it names \"loads\"");
+        const tab = (named: string) => "Allocation: a Requests tab lists one of the board's `requests` slots — Allocation.library.requests(slot), " +
+            `slot one of "orders", "pulls" — and this one names ${named}`;
+        refused(() => ({ library: [Allocation.library.requests("loads")] }), tab("\"loads\""));
+        refused(() => ({ library: [Allocation.library.requests()] }), tab("none"));
+        refused(() => ({ library: [Allocation.library.requests("pulls"), Allocation.library.requests("pulls")] }), "Allocation: duplicate library tab requests \"pulls\"");
+    });
+
+    test("a `requests` slot named as a `resources` slot is, or an `events` one: the slice names a source after each, and the rail would take one for the other", () => {
+        const twice = (slot: string, one: string) => `Allocation: the slice names a source after each slot of \`events\`, \`resources\` and \`requests\`, and "${slot}" is one of \`${one}\` and of \`requests\` — ` +
+            "give each a name of its own";
+        for (const [slot, one] of [["bays", "resources"], ["runs", "events"]] as const) {
+            refused((base) => ({ ...deliveries(base, { request: { field: "order", of: slot } }), requests: { [slot]: (base.props.requests as { orders: unknown }).orders, pulls: (base.props.requests as { pulls: unknown }).pulls } }), twice(slot, one));
+        }
+    });
+
+    test("the arrangements that are not drawn yet", () => {
+        const notYet = (what: string) => `Allocation: ${what} is not drawn yet`;
+        refused(() => ({ panels: [{ of: "bays", axis: "horizontal" }, shelves, lines] }), notYet("a horizontal panel that books (\"bays\")"));
+        refused(() => ({ panels: [bays, { of: "shelves", axis: "vertical" }, lines] }), notYet("a vertical panel that holds (\"shelves\")"));
+        // One kind alone, whose allocations are on its own lanes, or on nothing: a board of one panel.
+        const alone = (allocations: object | undefined) => (base: Base) => ({
+            panels: [bays], events: { deliveries: Schedule.events(base.deliveries as never, { ...DELIVERIES, allocations } as never) },
+            resources: { bays: (base.props.resources as { bays: unknown }).bays }, requests: { orders: (base.props.requests as { orders: unknown }).orders },
+        });
+        refused(alone({ field: "shelves", of: "bays" }), notYet("a board of one panel (\"bays\")"));
+        refused(alone(undefined), notYet("a board of one panel (\"bays\")"));
+        refused((base) => ({ panels: [bays, shelves], ...runs(base, { resource: { field: "lane", of: "bays" } }),
+            resources: { bays: (base.props.resources as { bays: unknown }).bays, shelves: (base.props.resources as { shelves: unknown }).shelves } }),
+        notYet("two kinds booking into one panel (\"bays\")"));
+        refused((base) => ({ panels: [bays, shelves], ...runs(base, { resource: { field: "lane", of: "shelves" }, allocations: { field: "shelves", of: "bays" } }),
+            resources: { bays: (base.props.resources as { bays: unknown }).bays, shelves: (base.props.resources as { shelves: unknown }).shelves } }),
+        notYet("a panel that both books and holds (\"bays\")"));
+        refused((base) => ({ panels: [bays, shelves, lines, { of: "racks" }], ...runs(base, { allocations: { field: "shelves", of: "racks", flow: "out" } }),
+            resources: { ...(base.props.resources as object), racks: (base.props.resources as { shelves: unknown }).shelves } }),
+        notYet("a board of 4 panels (\"bays\", \"shelves\", \"lines\", \"racks\")"));
+    });
+
+    test("a panel's axis, bin or hours of another form", () => {
+        refused(() => ({ panels: [{ of: "bays", axis: "diagonal" }, shelves, lines] }), "Allocation: `panels`' \"bays\" runs \"vertical\" or \"horizontal\" — and its `axis` is \"diagonal\"");
+        refused(() => ({ panels: [bays, { of: "shelves", every: { year: variant("days", 7) } }, lines] }),
+            "Allocation: `panels`' \"shelves\" gives its `every` for \"year\" — a panel's bin is one step, or one for each of \"day\", \"week\", \"month\"");
+        refused(() => ({ panels: [{ of: "bays", every: { week: variant("hours", 2) } }, shelves, lines] }), "Allocation: `panels`' \"bays\" draws the plan day in every period — give its `every` as one step");
+        for (const [from, to] of [[15, 6], [6, 6], [-1, 6], [6, 25]] as const) {
+            refused(() => ({ panels: [{ of: "bays", hours: { from, to } }, shelves, lines] }),
+                `Allocation: \`panels\`' "bays" draws its \`hours\` from ${from} to ${to} — hours are within a day, 0 to 24, from before to`);
+        }
+    });
+
+    test("a check of loads over resources that keep stock, a fit of loads, and the slice's `reference` source, whose rows no stock check is given", () => {
+        assert.throws(() => board(() => ({ check: { runs: East.function([Allocation.Types.CheckContext(wh.WarehouseBooking)], ArrayType(Allocation.Types.Issue), () => []) } })),
+            /^Error: Allocation: `check\.runs` is an East function from Allocation\.Types\.StockCheckContext\(\.Struct \[.*\]\) to Array<Allocation\.Types\.Issue>$/);
+        assert.doesNotThrow(() => board(() => ({ check: { runs: East.function([Allocation.Types.StockCheckContext(wh.WarehouseBooking)], ArrayType(Allocation.Types.Issue), () => []) } })));
+        const loads = e3.function("panels_spec_loads_fit", East.function([Allocation.Types.FitRequest()], Allocation.Types.FitResult(),
+            (_$, request) => ({ ask: request.ask, resources: new Map(), bookings: new Map(), requests: new Map(), reserve: none, basis: "" })));
+        assert.throws(() => board((base) => within(base.props, "fit", { runs: Func.bind(loads) })), {
+            message: `Allocation: \`fit.runs\` asks ${printType(Allocation.Types.FitRequest())}, not Allocation.Types.StockFitRequest() — ` +
+                "a request carries the placements asked about and the page's scope, and no row: the function reads what it needs from the workspace",
+        });
+        refused(() => ({ slice: { slice: Slice.bindRecords("spec.panels", { reference: {
+            source: Data.bindPaged(wh.warehouseRuns, { indexes: ["warehouse_runs_by_time"] }), range: "start",
+        } }) } }), "Allocation: the slice's `reference` source is read for a check of a day's loads, and resources.shelves keeps stock, whose check is from " +
+            "Allocation.Types.StockCheckContext(R) — leave the source out");
+    });
+
+    test("one fit for two kinds serves where their records are of one key type: over bookings keyed otherwise it is refused, naming the kind and the key type", () => {
+        const numbered = e3.record("panels_spec_numbered_runs", DictType(IntegerType, wh.WarehouseBooking), { initial: new Map(), ...patched as object });
+        assert.throws(() => board((base) => within(base.props, "events", { runs: Schedule.events(Record.bind(numbered as never), RUNS as never) })),
+            /^Error: Allocation: `fit\.runs` asks .*, not Allocation\.Types\.StockFitRequest\(\{ key: K \}\), K the bookings' key type \.Integer — /);
+    });
+});
+
+// ============================================================================
+// The narrowing, the drafts rule and the optimiser over several kinds
+// ============================================================================
+
+describe("a board of several kinds: its slice, its fits' drafts and its optimiser", () => {
+    test("the slice narrows each kind's bookings, its lanes, its resources and its requests, each by its own slot", () => {
+        const slice = (names: readonly string[]) => () => ({ slice: { slice: Slice.bindRecords("spec.panels.named", Object.fromEntries(names.map((name) =>
+            [name, { source: Data.bindPaged(wh.warehouseRuns, { indexes: ["warehouse_runs_by_time"] }) }])) as never) } });
+        assert.throws(() => board(slice(["requests"])),
+            /^Error: Allocation: `slice` narrows its bookings \(deliveries, runs\), its lanes \(bays, lines\), its resources \(shelves\), its requests \(orders, pulls\) and the reference record its check reads — its source 'requests' is none of them/);
+    });
+
+    test("a kind's fit that reads another kind's record lists it in `drafts` too: every kind's bookings are the board's to edit", () => {
+        const undrafted = e3.function("panels_spec_undrafted_fit", {
+            inputs: [wh.warehouseDeliveries, wh.warehouseRuns], drafts: [wh.warehouseDeliveries], args: [Allocation.Types.StockFitRequest()], output: Allocation.Types.StockFitResult,
+        }, (_$, _ins, _outs, request) => ({ ask: request.ask, fits: new Map(), basis: "" }));
+        assert.throws(() => evaluated((base) => within(base.props, "fit", { deliveries: Func.bind(undrafted) })), (error: Error) => error.message.includes(
+            "Allocation: `fit.deliveries` is the function 'panels_spec_undrafted_fit', which reads the record 'warehouse_runs' that the Allocation edits and does not list it in `drafts`"));
+    });
+
+    test("`optimise` answers a patch of each kind's record by its slot, Allocation.Types.OptimiseResult({ … }); one kind's, a patch of its own, is refused", () => {
+        const Several = Allocation.Types.OptimiseResult({ deliveries: wh.WarehouseBookings, runs: wh.WarehouseBookings });
+        const optimiser = (name: string, output: EastType, answer: (held: never) => object) => e3.function(name, { inputs: [], args: [Allocation.Types.OptimiseRequest], output }, ($) => {
+            const held = $.const(new Map(), wh.WarehouseBookings);
+            return answer(held as never) as never;
+        });
+        const several = optimiser("panels_spec_optimise", Several, (held) => ({ events: { deliveries: East.diff(held, held), runs: East.diff(held, held) } }));
+        const one = optimiser("panels_spec_optimise_one", Allocation.Types.OptimiseResult(wh.WarehouseBookings), (held) => ({ bookings: East.diff(held, held) }));
+        const payload = evaluated(() => ({ optimise: Func.bind(several as never) }));
+        assert.equal(payload.optimise.type === "some" && payload.optimise.value.name, "panels_spec_optimise");
+        assert.throws(() => board(() => ({ optimise: Func.bind(one as never) })), (error: Error) =>
+            error.message.includes("not Allocation.Types.OptimiseResult({ deliveries: ") && error.message.endsWith(" — a patch of each record the Allocation edits"));
+        assert.throws(() => East.compile(East.function([], FuncBindingType, () => allocationOptimiseBinding(undefined, { runs: wh.WarehouseBookings }, [])), refusingPlatform),
+            /`optimise` is Func\.bind of the app's e3\.function from Allocation\.Types\.OptimiseRequest to Allocation\.Types\.OptimiseResult\(D\), D the bookings' record type of each kind, by its slot — here \{ runs: /);
+        assert.throws(() => Allocation.Types.OptimiseResult({ runs: wh.WarehouseBooking as never }), /OptimiseResult: `runs` is given \.Struct/);
+    });
+});
+
+// ============================================================================
+// What fails to compile
+// ============================================================================
+
+/** Never run: each line marked below must fail to compile, or the build fails on the unused directive. */
+export function panelsTypeChecks(): void {
+    /** The props of a board of several kinds, alone: an error is on the prop that is wrong. */
+    const props = <E extends AllocationKinds>(given: AllocationKindsProps<E>) => given;
+    East.function([], NullType, ($) => {
+        const bound = $.let(Record.bind(wh.warehouseDeliveries)), out = $.let(Record.bind(wh.warehouseRuns));
+        const orders = $.let(Data.bind(wh.warehouseOrders)), rows = $.let(Data.bind(wh.warehouseShelves)), bays = $.let(Data.bind(wh.warehouseBays));
+        const fit = $.let(Func.bind(wh.warehouseShelfFit));
+        const common = { name: "Delivery", icon: "box", start: "start", end: "end", resource: { field: "lane", of: "bays" }, quantity: { field: "pallets" } } as const;
+        const request = { field: "order", of: "orders" } as const, allocations = { field: "shelves", of: "shelves" } as const;
+        const deliveries = Schedule.events(bound, { ...common, request, allocations: { ...allocations, lands: "lands" } });
+        const runs = Schedule.events(out, { ...common, request, allocations: { ...allocations, flow: "out" } });
+        // @ts-expect-error — `lands` is a Dict of String to DateTime field, and "shelves" is a Dict of String to Float one
+        Schedule.events(bound, { ...common, request, allocations: { ...allocations, lands: "shelves" } });
+        // @ts-expect-error — `request.field` is an Option of a String field, and "lane" is a String one
+        Schedule.events(bound, { ...common, request: { field: "lane", of: "orders" }, allocations });
+        const shelves = Schedule.resources(rows.read(), {
+            name: "Shelves", icon: "i", label: (s) => s.name, min: () => 0.0, max: (s) => s.max, stock: (s) => ({ at: s.countedAt, quantity: s.counted }),
+        });
+        // @ts-expect-error — `stock` returns an Allocation.Types.Stock, what a resource was counted at and when
+        Schedule.resources(rows.read(), { name: "Shelves", icon: "i", label: (s) => s.name, min: () => 0.0, max: (s) => s.max, stock: (s) => s.counted });
+        const board = {
+            panels: [{ of: "bays" }, { of: "shelves" }], events: { deliveries, runs }, requests: { orders: Allocation.requests(orders.read(), { label: (o) => o.code, quantity: (o) => o.pallets }) },
+            resources: { bays: Schedule.resources(bays.read(), { name: "Bays", icon: "i", label: (b) => b.name }), shelves },
+        };
+        props({ ...board, fit: { deliveries: fit, runs: fit }, columns: { deliveries: [{ key: "note", label: "Note", text: (b) => b.note.unwrap("some", () => "") }] } });
+        // @ts-expect-error — a column reads its own kind's row, which has no field "carrier"
+        props({ ...board, fit: { deliveries: fit, runs: fit }, columns: { deliveries: [{ key: "carrier", label: "Carrier", text: (b) => b.carrier }] } });
+        // @ts-expect-error — a fit for each kind, and the runs have none
+        props({ ...board, fit: { deliveries: fit } });
+        // @ts-expect-error — a period is a day, a week or a month
+        props({ ...board, fit: { deliveries: fit, runs: fit }, view: { period: "year" } });
+        // @ts-expect-error — an axis is vertical or horizontal
+        props({ ...board, fit: { deliveries: fit, runs: fit }, panels: [{ of: "bays", axis: "diagonal" }, { of: "shelves" }] });
+        // The tag takes the board of several kinds, and the board of one.
+        Allocation({ ...board, fit: { deliveries: fit, runs: fit } });
+        Allocation({ ...board, events: { deliveries }, requests: Allocation.requests(orders.read(), { label: (o) => o.code, quantity: (o) => o.pallets }), fit });
+        // @ts-expect-error — nor does either form of the tag take a fit for one kind of two
+        Allocation({ ...board, fit: { deliveries: fit } });
+        return null;
+    });
+}

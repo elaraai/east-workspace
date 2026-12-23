@@ -99,8 +99,18 @@ describe("the lanes, the resources and the requests: the app's rows through thei
 
     test("Allocation.requests refuses rows that are not a Dict keyed by String, an accessor returning another type, naming what it returns, and one it needs left out", () => {
         assert.throws(() => East.function([DictType(StringType, TimberLoad)], NullType, (_$, loads) => {
-            Allocation.requests(loads, { label: l => l.code, quantity: l => l.m3, hold: undefined as never });
-        }), /Allocation\.requests: `hold` is an accessor, \(row, key\) => …, which the board reads of every request — give it/);
+            Allocation.requests(loads, { label: l => l.code, quantity: undefined as never, hold: l => variant("days", l.dryingDays) });
+        }), /Allocation\.requests: `quantity` is an accessor, \(row, key\) => …, which the board reads of every request — give it/);
+        // `hold` is needed where the resources keep no stock, which the declaration alone cannot say: the board and its context refuse it.
+        assert.doesNotThrow(() => East.function([DictType(StringType, TimberLoad)], NullType, (_$, loads) => { Allocation.requests(loads, { label: l => l.code, quantity: l => l.m3 }); }));
+        assert.throws(() => East.function([DictType(StringType, TimberLoad), DictType(StringType, Bay), DictType(StringType, Kiln)], Allocation.Types.Context, (_$, loads, bays, kilns) => Allocation.context({
+            lanes: Schedule.resources(bays, { name: "Bays", icon: "warehouse", label: b => b.name }),
+            resources: Schedule.resources(kilns, { name: "Kilns", icon: "fire", label: k => k.name, min: k => k.min, max: k => k.max }),
+            requests: Allocation.requests(loads, { label: l => l.code, quantity: l => l.m3 }),
+        })), /Allocation\.requests: `hold` is an accessor, \(row, key\) => …, which the board reads of every request — give it/);
+        assert.throws(() => East.function([DictType(StringType, TimberLoad)], NullType, (_$, loads) => {
+            Allocation.requests(loads, { label: l => l.code, quantity: l => l.m3, duration: l => l.dryingDays as never });
+        }), /Allocation\.requests: `duration` returns a TimeStep, how long a booking of it takes its lane — and this one returns \.Float/);
         assert.throws(() => East.function([DictType(DateTimeType, TimberLoad)], NullType, (_$, loads) => {
             Allocation.requests(loads as never, { label: () => "", quantity: () => 0, hold: () => variant("days", 0) });
         }), /Allocation\.requests: requests are a Dict keyed by String — a record's read\(\) — and these are \.Dict/);
