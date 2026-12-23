@@ -150,6 +150,8 @@ const PANEL_TRACKS = {
 } as const;
 /** A panel's table's own width from which its tracks and its cells' padding are the wider ones. */
 const PANEL_WIDE = "@container allocation-table (min-width: 860px)";
+/** A chip's own width from which its request's second words show: with less there is room for no more than a letter of them. */
+const CHIP_WIDE = "@container allocation-chip (min-width: 190px)";
 /** One table's tracks and least width, the app's columns — 72px each, after the quantity — in both. */
 const panelTracks = ([before, after, least]: readonly [string, string, number]) => ({
     "--allocation-tracks": `${before} repeat(var(--allocation-columns), ${COLUMN}px) ${after}`,
@@ -711,8 +713,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-drop-active] > &": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
             // A loaded booking's ends in its source, in the place of its buttons: the words before it start from their own width.
             "& > :has(+ [data-allocation-source])": { flex: "1 1 auto", marginInlineEnd: "auto" },
-            // In a panel's table a resource's chip holds its amount too, in the narrower column.
+            // In a panel's table a resource's chip holds its amount too, in the narrower column; under 860px a request's is as close.
             "&:is([data-allocation-chip=resource], [data-allocation-chip=part])": { "[data-panel-table] &": { gap: "4px" } },
+            "&[data-allocation-chip=request]": { containerType: "inline-size", containerName: "allocation-chip", "[data-panel-table] &": { gap: "4px", [PANEL_WIDE]: { gap: "8px" } } },
             ...linked,
             ...planElementFocus,
         },
@@ -731,7 +734,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "[data-allocation-chip=part] &": { flex: "0 1 auto", maxWidth: "none" },
             "[data-allocation-chip=part][data-draft] &": { color: "brandPressed" },
         },
-        tableChipMeta: { ...tableText, flex: 1, fontSize: "label.sm", fontWeight: "normal", color: "fg.subtle" },
+        // A request's second words, whole or cut with an ellipsis, and none where there is room for a letter alone: its title has them.
+        tableChipMeta: { ...tableText, flex: 1, fontSize: "label.sm", fontWeight: "normal", color: "fg.subtle", display: "none", [CHIP_WIDE]: { display: "block" } },
         // An allocation's quantity (A71): mono 10.5 / 500 in ink-2, a draft's in the brand's darker step, as a card's quantity is.
         tableChipQty: { ...tableText, flex: "none", fontSize: "label.md", fontWeight: "medium", color: "fg.strong", "[data-allocation-chip=part][data-draft] &": { color: "brandPressed" } },
         // A chip's chevron and ×: 20px targets, ink-3.

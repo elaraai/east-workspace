@@ -8,7 +8,7 @@
  * and the statuses — and the shared Chooser where a cell lays it (#1322),
  * measured in the page (`Allocation Spec.md` §8); its columns at their narrow and
  * their wide tracks (#2096); the Table at every width, scrolling inside its
- * panel with nothing overflowing the page; and a
+ * panel with nothing overflowing the page, each chip holding its parts; and a
  * chip's drag onto a free row (A45, A47).
  */
 import { expect, type Locator } from "playwright/test";
@@ -184,6 +184,30 @@ for (const theme of LAYOUT_THEMES) {
             });
             expect(at, `${width}px`).toEqual([]);
             expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px page`).toBeLessThanOrEqual(0);
+        }
+    });
+
+    test(`a chip holds its parts at each width of its table: its code whole, its buttons inside its edge, its second words shown with room for more than a letter of them, or not at all (${theme}) @desktop`, async ({ page }) => {
+        await page.setViewportSize({ width: 2800, height: 1200 });
+        for (const [name, widths] of [["allocationTable", [1024, 1440, 1680, 2400]], ["allocationPanels", [1440, 1920]]] as const) {
+            const entry = await open(page, name, theme);
+            for (const width of widths) {
+                await size(page, entry, width);
+                const layout = entry.getByRole("radio", { name: "Table", exact: true });
+                if (await layout.getAttribute("aria-checked") !== "true") { await layout.click(); await settled(page); }
+                const faults = await entry.locator("[data-allocation-table]").first().evaluate(table => [...new Set([...table.querySelectorAll("[data-allocation-chip]")].flatMap((chip) => {
+                    const box = chip.getBoundingClientRect(), says = chip.getAttribute("data-allocation-chip"), out: string[] = [];
+                    for (const part of chip.children) {
+                        const p = part.getBoundingClientRect();
+                        if (p.width > 0 && (p.right > box.right - 1 || p.left < box.left + 1)) out.push(`the ${says} chip's ${part.tagName.toLowerCase()} is ${Math.round(p.right - box.right + 1)}px past its edge`);
+                    }
+                    const [, code, meta] = chip.children;
+                    if (says === "request" && code!.scrollWidth > code!.clientWidth + 1) out.push(`${code!.textContent} is cut`);
+                    if (says === "request" && meta!.tagName === "SPAN" && getComputedStyle(meta!).display !== "none" && meta!.scrollWidth > meta!.clientWidth && meta!.clientWidth < 24) out.push(`${meta!.clientWidth}px of the request's second words`);
+                    return out;
+                }))]);
+                expect(faults, `${name} at ${width}px`).toEqual([]);
+            }
         }
     });
 
