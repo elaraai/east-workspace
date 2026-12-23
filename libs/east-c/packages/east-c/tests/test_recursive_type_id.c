@@ -4,8 +4,14 @@
  * ids are pinned in TypeScript's `east/src/type_of_type.recursive_id.spec.ts`
  * and east-py's tests as well: a type built here must get the id TypeScript
  * gives it, and east_type_to_value must write it on the wrapper.
+ *
+ * Two types whose tables hash to one id are refused, not taken for one type:
+ * the second is no value, in TypeScript's words (recursiveIdFromDigest), and
+ * the process goes on.
  */
 #include <east/east.h>
+
+#include "../src/serialization/beast2/internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +72,59 @@ static void check_id(const char *name, EastType *type, int64_t expected)
           (long long)written, (long long)expected);
 }
 
+#define TREE_ID 1820754330669801663LL
+
+/* A digest whose first 62 bits are `id`, and whose rest is `fill`. */
+static void digest_of_id(int64_t id, uint8_t fill, uint8_t digest[32])
+{
+    memset(digest, fill, 32);
+    uint64_t head = (uint64_t)id << 2;
+    for (int i = 0; i < 8; i++)
+        digest[i] = (uint8_t)(head >> (56 - 8 * i));
+}
+
+/* Tree's id, taken first by a digest that is not Tree's table: Tree is then
+ * refused, and so is a second digest of one id. */
+static void test_id_taken(void)
+{
+    east_type_of_type_init();
+
+    uint8_t taken[32];
+    digest_of_id(TREE_ID, 0x00, taken);
+    CHECK(b2_recursive_id_of_digest(taken) == TREE_ID, "a digest names its first 62 bits");
+    CHECK(b2_recursive_id_of_digest(taken) == TREE_ID, "and names them again");
+
+    EastType *tree = tree_type();
+    EastValue *value = east_type_to_value(tree);
+    CHECK(value == NULL, "a type whose id another table has is no value");
+    /* The message's start: its words, the digest in hex, " and ". */
+    static const char hex[] = "0123456789abcdef";
+    char digits[2 * 32 + 1];
+    for (int i = 0; i < 32; i++) {
+        digits[2 * i] = hex[taken[i] >> 4];
+        digits[2 * i + 1] = hex[taken[i] & 15];
+    }
+    digits[2 * 32] = '\0';
+    char expected[160];
+    snprintf(expected, sizeof expected,
+             "Two recursive types have the id %lld: their type tables hash to %s and ", TREE_ID,
+             digits);
+    char *err = east_builtin_get_error();
+    CHECK(err && strncmp(err, expected, strlen(expected)) == 0,
+          "refused in TypeScript's words, not \"%s\"", err ? err : "(none)");
+    free(err);
+    if (value) east_value_release(value);
+    CHECK(east_type_structural_id(tree) == -1, "and it has no id");
+    free(east_builtin_get_error());
+
+    uint8_t other[32];
+    digest_of_id(TREE_ID, 0x01, other);
+    CHECK(b2_recursive_id_of_digest(other) == -1, "a second digest of one id is refused");
+    err = east_builtin_get_error();
+    CHECK(err && strstr(err, "Two recursive types have the id"), "with the reason posted");
+    free(err);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -87,6 +146,9 @@ int main(void)
     CHECK(east_type_structural_id(&east_integer_type) == -1,
           "a type that is not recursive has an id");
 
+    east_type_registry_clear();
+
+    test_id_taken();
     east_type_registry_clear();
 
     if (failures == 0) {

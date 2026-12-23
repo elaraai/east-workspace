@@ -50,7 +50,8 @@ export const FtpConfigType = StructType({
     password: StringType,
 
     /**
-     * Use secure FTP (FTPS - FTP over SSL/TLS).
+     * Use FTPS: implicit TLS from the first byte (typically port 990), the
+     * server's certificate verified against the process's trust store.
      */
     secure: BooleanType,
 });
@@ -87,6 +88,15 @@ export const SftpConfigType = StructType({
      * Optional if using password authentication.
      */
     privateKey: OptionType(StringType),
+
+    /**
+     * The server's host key fingerprint, in OpenSSH's `SHA256:<base64>` form
+     * (as `ssh-keygen -lf` prints it for the server's public host key).
+     * `some(fingerprint)`: connect only to a server whose host key has it.
+     * `none`: the server's key must be listed for its host and port in the
+     * user's `~/.ssh/known_hosts`.
+     */
+    hostKey: OptionType(StringType),
 });
 
 /**

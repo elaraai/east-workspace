@@ -10,7 +10,9 @@
  *     order differs from the type's) never hits the cache, even when it is
  *     stamped with the same type — its layout is not the type's;
  *   - a value stamped with a recursive wrapper reads through the cache like
- *     any other, since the wrapper pointer is the key.
+ *     any other, since the wrapper pointer is the key;
+ *   - a value of no fields stamped with a type that has some keeps its own
+ *     (empty) names, so it never hits the cache for fields it does not have.
  *
  * Run under ASan/LSan for the type and value lifetimes it exercises.
  */
@@ -158,6 +160,51 @@ static void test_recursive_wrapper_hits_cache(BuiltinRegistry *builtins, Platfor
     ir_node_release(fn_node);
 }
 
+/* A struct of no fields stamped with a type that has some holds no field at
+ * any index: it keeps its own (empty) names, so a GetField node whose cache
+ * holds that type looks the name up, finds none, and fails — rather than read
+ * the cached index of fields it does not have. */
+static void test_empty_struct_bypasses_cache(BuiltinRegistry *builtins, PlatformRegistry *platform)
+{
+    const char *names[2] = {"a", "b"};
+    EastType *types[2] = {&east_integer_type, &east_integer_type};
+    EastType *stype = east_struct_type(names, types, 2);
+
+    IRNode *get = NULL, *fn_node = NULL;
+    EastCompiledFn *fn = compile_reader(stype, "b", &get, &fn_node, builtins, platform);
+    CHECK(fn != NULL, "empty: compile failed");
+    if (!fn) return;
+
+    EastValue *v1 = east_integer(1), *v2 = east_integer(2);
+    EastValue *vals[2] = {v1, v2};
+    EastValue *full = east_struct_new(names, vals, 2, stype);
+    EastValue *empty = east_struct_new(NULL, NULL, 0, stype);
+    CHECK(empty && empty->data.struct_.field_names != NULL,
+          "empty: a struct of no fields keeps its own names beside a type that has some");
+
+    CHECK(read_field(fn, full, "empty: first read") == 2, "empty: s.b of the full value");
+    CHECK(get->data.get_field.cache_type == stype, "empty: the first read fills the cache");
+    EastValue *args[1] = {empty};
+    EvalResult r = east_call(fn, args, 1);
+    CHECK(r.status == EVAL_ERROR, "empty: reading s.b of a struct with no fields fails");
+    if (r.value) east_value_release(r.value);
+    eval_result_free(&r);
+
+    /* A struct of no fields of a type of none borrows, as it always has. */
+    EastType *none = east_struct_type(NULL, NULL, 0);
+    EastValue *unit = east_struct_new(NULL, NULL, 0, none);
+    CHECK(unit && unit->data.struct_.field_names == NULL,
+          "empty: a struct of no fields of an empty type borrows its names");
+
+    east_value_release(unit);
+    east_value_release(empty);
+    east_value_release(full);
+    east_value_release(v1);
+    east_value_release(v2);
+    east_compiled_fn_free(fn);
+    ir_node_release(fn_node);
+}
+
 int main(void)
 {
     east_type_of_type_init();
@@ -167,6 +214,7 @@ int main(void)
 
     test_coerced_struct_bypasses_cache(builtins, platform);
     test_recursive_wrapper_hits_cache(builtins, platform);
+    test_empty_struct_bypasses_cache(builtins, platform);
 
     platform_registry_release(platform);
     builtin_registry_free(builtins);

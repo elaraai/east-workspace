@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { HookInput } from "./hook-io.js";
+import { runtimeFile } from "./runtime-dir.js";
 
 // Antigravity's hooks, translated. `agy plugin import claude` takes a Claude
 // Code plugin as it is and points its hooks at Antigravity's own tools, but the
@@ -106,10 +105,10 @@ export function fromAntigravity(event: AntigravityEvent): HookInput {
   };
 }
 
-/** The file that holds what a hook before a call had to say, until the call's result can carry it. */
-function heldPath(event: AntigravityEvent): string {
+/** The file of the plugin's per-user directory that holds what a hook before a call had to say, until the call's result can carry it; null where there is no such directory. */
+function heldPath(event: AntigravityEvent): string | null {
   const key = createHash("sha256").update(`${event.conversationId}\0${event.toolCall?.id ?? ""}`).digest("hex").slice(0, 24);
-  return join(tmpdir(), `east-antigravity-held-${key}`);
+  return runtimeFile(`east-antigravity-held-${key}`);
 }
 
 /**
@@ -120,6 +119,7 @@ function heldPath(event: AntigravityEvent): string {
  */
 export function takeHeld(event: AntigravityEvent): string {
   const path = heldPath(event);
+  if (path === null) return "";
   try {
     const held = readFileSync(path, "utf8");
     rmSync(path, { force: true });
@@ -142,13 +142,15 @@ export function takeHeld(event: AntigravityEvent): string {
  */
 export function antigravityContext(event: AntigravityEvent, context: string): Record<string, unknown> {
   switch (event.hookEventName) {
-    case "PreToolUse":
+    case "PreToolUse": {
+      const path = heldPath(event);
       try {
-        appendFileSync(heldPath(event), `${context}\n\n`);
+        if (path !== null) appendFileSync(path, `${context}\n\n`);
       } catch {
         /* what cannot be held is not said; the call goes on */
       }
       return { decision: "allow" };
+    }
     case "PostToolUse": {
       // A call that failed has no result to add to: its error stays what the model reads.
       const result = event.result !== undefined && event.result !== "" ? event.result : event.error ?? "";

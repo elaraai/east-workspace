@@ -5,6 +5,7 @@
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
 #include <east/values.h>
 #include <east/eval_result.h>
 #include <east/types.h>
@@ -23,7 +24,7 @@ static EvalResult path_join(EastValue **args, size_t num_args, EastType **input_
     size_t count = east_array_len(segments);
 
     if (count == 0) {
-        return eval_ok(east_string("."));
+        return east_std_ok(east_string("."));
     }
 
     /* Calculate total length needed */
@@ -38,7 +39,7 @@ static EvalResult path_join(EastValue **args, size_t num_args, EastType **input_
 
     char *buf = malloc(total_len + 1);
     if (!buf) {
-        return eval_ok(east_string("."));
+        return eval_error("Failed to join path segments: out of memory");
     }
 
     size_t pos = 0;
@@ -56,7 +57,7 @@ static EvalResult path_join(EastValue **args, size_t num_args, EastType **input_
 
     EastValue *result = east_string_len(buf, pos);
     free(buf);
-    return eval_ok(result);
+    return east_std_ok(result);
 }
 
 static EvalResult path_resolve(EastValue **args, size_t num_args, EastType **input_types,
@@ -67,7 +68,7 @@ static EvalResult path_resolve(EastValue **args, size_t num_args, EastType **inp
 
     /* If already absolute, return as-is */
     if (path[0] == '/') {
-        return eval_ok(east_string(path));
+        return east_std_ok(east_string(path));
     }
 
     /* Prepend cwd for relative paths (like Node.js path.resolve) */
@@ -84,10 +85,10 @@ static EvalResult path_resolve(EastValue **args, size_t num_args, EastType **inp
             buf[total] = '\0';
             EastValue *result = east_string_len(buf, total);
             free(buf);
-            return eval_ok(result);
+            return east_std_ok(result);
         }
     }
-    return eval_ok(east_string(path));
+    return east_std_ok(east_string(path));
 }
 
 static EvalResult path_dirname(EastValue **args, size_t num_args, EastType **input_types,
@@ -107,15 +108,15 @@ static EvalResult path_dirname(EastValue **args, size_t num_args, EastType **inp
 
     if (!last_slash) {
         /* No slash found, return empty string (like Python os.path.dirname) */
-        return eval_ok(east_string(""));
+        return east_std_ok(east_string(""));
     }
 
     size_t dir_len = (size_t)(last_slash - path);
     if (dir_len == 0) {
         /* Root directory */
-        return eval_ok(east_string("/"));
+        return east_std_ok(east_string("/"));
     }
-    return eval_ok(east_string_len(path, dir_len));
+    return east_std_ok(east_string_len(path, dir_len));
 }
 
 static EvalResult path_basename(EastValue **args, size_t num_args, EastType **input_types,
@@ -135,10 +136,10 @@ static EvalResult path_basename(EastValue **args, size_t num_args, EastType **in
 
     if (!last_slash) {
         /* No slash, entire path is basename */
-        return eval_ok(east_string(path));
+        return east_std_ok(east_string(path));
     }
 
-    return eval_ok(east_string(last_slash + 1));
+    return east_std_ok(east_string(last_slash + 1));
 }
 
 static EvalResult path_extname(EastValue **args, size_t num_args, EastType **input_types,
@@ -166,17 +167,19 @@ static EvalResult path_extname(EastValue **args, size_t num_args, EastType **inp
 
     if (!last_dot || last_dot == base) {
         /* No dot, or dot is the first char (hidden file) */
-        return eval_ok(east_string(""));
+        return east_std_ok(east_string(""));
     }
 
-    return eval_ok(east_string(last_dot));
+    return east_std_ok(east_string(last_dot));
 }
 
 void east_std_register_path(PlatformRegistry *reg)
 {
-    platform_registry_add(reg, "path_join", path_join, false);
-    platform_registry_add(reg, "path_resolve", path_resolve, false);
-    platform_registry_add(reg, "path_dirname", path_dirname, false);
-    platform_registry_add(reg, "path_basename", path_basename, false);
-    platform_registry_add(reg, "path_extname", path_extname, false);
+    EastType *segments[] = {east_array_type(&east_string_type)};
+    EastType *str[] = {&east_string_type};
+    east_std_add(reg, "path_join", path_join, false, segments, 1, &east_string_type);
+    east_std_add(reg, "path_resolve", path_resolve, false, str, 1, &east_string_type);
+    east_std_add(reg, "path_dirname", path_dirname, false, str, 1, &east_string_type);
+    east_std_add(reg, "path_basename", path_basename, false, str, 1, &east_string_type);
+    east_std_add(reg, "path_extname", path_extname, false, str, 1, &east_string_type);
 }

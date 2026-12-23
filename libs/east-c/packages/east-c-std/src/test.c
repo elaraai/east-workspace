@@ -7,6 +7,7 @@
  */
 
 #include "east_std/east_std.h"
+#include "std_internal.h"
 #include <east/eval_result.h>
 #include <east/values.h>
 #include <stdio.h>
@@ -71,8 +72,12 @@ static EvalResult describe_impl(EastValue **args, size_t num_args, EastType **in
 
 void east_std_register_test(PlatformRegistry *reg)
 {
-    platform_registry_add(reg, "testPass", test_pass, false);
-    platform_registry_add(reg, "testFail", test_fail, false);
-    platform_registry_add(reg, "test", test_impl, false);
-    platform_registry_add(reg, "describe", describe_impl, false);
+    /* test and describe take a name and an async body () -> Null. */
+    EastType *str[] = {&east_string_type};
+    EastType *named_body[] = {&east_string_type,
+                              east_async_function_type(NULL, 0, &east_null_type)};
+    east_std_add(reg, "testPass", test_pass, false, NULL, 0, &east_null_type);
+    east_std_add(reg, "testFail", test_fail, false, str, 1, &east_null_type);
+    east_std_add(reg, "test", test_impl, true, named_body, 2, &east_null_type);
+    east_std_add(reg, "describe", describe_impl, true, named_body, 2, &east_null_type);
 }

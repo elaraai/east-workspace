@@ -12,6 +12,8 @@ keeps chatty ML libraries quiet inside a platform function.
 from __future__ import annotations
 
 import importlib.util
+import io
+import pickle
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -19,36 +21,73 @@ from typing import Any
 
 from east.types.values import EastBlob, EastVariant
 
+from east_py_datascience._blob_codec import LEGACY_RETRAIN_MESSAGE
+from east_py_datascience._saved_globals import SAVED_GLOBALS
+
 
 def serialize(obj: Any) -> EastBlob:
-    """Cloudpickle ``obj`` (a model, explainer, or fitted transformer) into an East ``Blob``."""
+    """Cloudpickle ``obj`` (a fitted estimator) into an East ``Blob``.
+
+    Every module attribute the pickle names must be in :data:`SAVED_GLOBALS`,
+    or :func:`deserialize` refuses the blob: save named, importable objects
+    only, never a lambda or closure (cloudpickle would store its code).
+    """
     import cloudpickle
 
     return EastBlob(cloudpickle.dumps(obj))
 
 
-def deserialize(blob: EastBlob) -> Any:
-    """Load an object serialised by :func:`serialize`.
+class _Refused(pickle.UnpicklingError):
+    """A pickle names a module attribute outside :data:`SAVED_GLOBALS`."""
 
-    A blob holds the classes of the libraries that saved it: one saved by an
-    earlier release whose libraries since moved or removed a class (arviz 1.x
-    removed the ``InferenceData`` a PyMC trace of pymc 5 was) does not load.
+    def __init__(self, module: str, name: str) -> None:
+        super().__init__(f"{module}.{name}")
+        self.module = module
+        self.name = name
+
+
+class _SavedObjectUnpickler(pickle.Unpickler):
+    """Rebuilds only what this package saves.
+
+    ``find_class`` returns a module attribute only when the exact
+    ``(module, name)`` pair is in :data:`SAVED_GLOBALS`, and refuses every
+    other before it is imported or called: a dotted name through a listed
+    class is another pair, and refused too.
+    """
+
+    def find_class(self, module: str, name: str) -> Any:
+        if (module, name) in SAVED_GLOBALS:
+            return super().find_class(module, name)
+        raise _Refused(module, name)
+
+
+def deserialize(blob: EastBlob | bytes, fn: str) -> Any:
+    """Load an object serialised by :func:`serialize`; the package's only reader of a pickle.
+
+    The blob is read by an unpickler that rebuilds only the classes and
+    functions this package's savers save, and the pickles earlier releases
+    wrote for XGBoost and LightGBM (:data:`SAVED_GLOBALS`): a blob that names
+    anything else is refused before it is called.
+
+    Args:
+        blob: The pickle.
+        fn: The platform function reading it, which the refusal names.
 
     Raises:
-        RuntimeError: the blob names a module or class these libraries no
-            longer have; it says to train the model again.
+        RuntimeError: ``"{fn}: "`` then
+            :data:`~east_py_datascience._blob_codec.LEGACY_RETRAIN_MESSAGE` and
+            the reason: the blob names a module attribute this package does
+            not read (a model of a module this release no longer has, or of
+            libraries it cannot read), or is not a whole pickle.
     """
-    import pickle
-
-    import cloudpickle
-
     try:
-        return cloudpickle.loads(bytes(blob))
-    except (AttributeError, ImportError, pickle.UnpicklingError) as e:
+        return _SavedObjectUnpickler(io.BytesIO(bytes(blob))).load()
+    except _Refused as e:
         raise RuntimeError(
-            "this model was saved by an earlier release of east-py-datascience, whose libraries "
-            f"this one cannot read ({type(e).__name__}: {e}): train it again with this release"
+            f"{fn}: {LEGACY_RETRAIN_MESSAGE} (it names {e.module}.{e.name}, which east-py-datascience does not read)"
         ) from e
+    except Exception as e:  # noqa: BLE001 - whatever stops the load, the blob is not one this release reads
+        raise RuntimeError(f"{fn}: {LEGACY_RETRAIN_MESSAGE} ({type(e).__name__}: {e})") from e
 
 
 def extra_guard(module: str, extra: str, label: str) -> Callable[[], None]:

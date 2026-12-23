@@ -1,10 +1,10 @@
 import { createConnection } from "node:net";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { existsSync, unlinkSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runtimeSocket } from "./runtime-dir.js";
 
 type RequestResult =
   | { kind: "text"; text: string }
@@ -17,10 +17,12 @@ type RequestResult =
 // It serves every project: createDiagnosticsService caches a LanguageService per
 // tsconfig, so each project cold-loads once and then stays warm. This avoids
 // per-directory daemon churn, and a new plugin version spawns a fresh daemon
-// instead of reusing a stale one.
-function daemonSocket(): string {
+// instead of reusing a stale one. The socket is in the user's own directory
+// (lib/runtime-dir.ts); null when that directory is refused, and there is then
+// no daemon.
+export function daemonSocket(): string | null {
   const hash = createHash("sha1").update(daemonEntry()).digest("hex").slice(0, 16);
-  return join(tmpdir(), `east-diag-${hash}.sock`);
+  return runtimeSocket(`east-diag-${hash}.sock`);
 }
 
 // Inlined by esbuild into .build/hooks/diagnose.js, so import.meta.url is that
@@ -81,6 +83,7 @@ function spawnDaemon(socketPath: string, workspace: string): void {
  * nothing is listening (so a live daemon is never disrupted). */
 export function warmDaemon(workspace: string): void {
   const socketPath = daemonSocket();
+  if (socketPath === null) return;
   const conn = createConnection(socketPath);
   conn.on("connect", () => conn.destroy());
   conn.on("error", (err: NodeJS.ErrnoException) => {
@@ -107,6 +110,7 @@ export async function getDiagnosticsText(
   budgetMs = 4000,
 ): Promise<string | null> {
   const socketPath = daemonSocket();
+  if (socketPath === null) return null;
   const deadline = Date.now() + budgetMs;
   let spawned = false;
 

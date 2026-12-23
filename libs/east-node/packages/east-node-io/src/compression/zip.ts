@@ -98,6 +98,8 @@ export const zip_compress = East.platform("zip_compress", [ZipEntriesType, ZipOp
  * - Corrupted archive, an entry's bytes not matching their CRC-32 among
  *   them (location: "zip_decompress")
  * - An encrypted entry (location: "zip_decompress")
+ * - An entry whose name is absolute or climbs out of the archive with `..`
+ *   (location: "zip_decompress")
  * - Memory allocation errors (location: "zip_decompress")
  * - Internal decompression errors (location: "zip_decompress")
  *
@@ -120,6 +122,8 @@ export const zip_compress = East.platform("zip_compress", [ZipEntriesType, ZipOp
  * - Uses the fflate library for ZIP operations
  * - Automatically detects and validates ZIP format
  * - Preserves directory structure in file names
+ * - Refuses the whole archive when any entry's name is absolute (`/x`, `\x`,
+ *   `C:x`) or climbs above the archive's root with `..` (`../x`, `a/../../x`)
  * - Entry names are read as UTF-8
  */
 export const zip_decompress = East.platform("zip_decompress", [BlobType], ZipExtractedType);
@@ -216,6 +220,36 @@ function compressZip(
     return result;
 }
 
+/**
+ * Refuses an entry whose name would land outside the directory the archive
+ * is extracted into: an absolute name, or one whose `..` steps climb above
+ * the archive's root.
+ *
+ * @param name - The entry's name
+ * @throws {EastError} When the name is absolute or climbs out with `..`
+ */
+function refuseOutside(name: string): void {
+    const absolute = name.startsWith("/") || name.startsWith("\\") || /^[A-Za-z]:/.test(name);
+    let depth = 0;
+    let climbs = false;
+    for (const part of name.split(/[\\/]/)) {
+        if (part === "..") {
+            depth -= 1;
+            if (depth < 0) {
+                climbs = true;
+                break;
+            }
+        } else if (part !== "" && part !== ".") {
+            depth += 1;
+        }
+    }
+    if (absolute || climbs) {
+        throw new EastError(`ZIP entry "${name}" is outside the archive: its name ${absolute ? "is absolute" : "climbs out with .."}`, {
+            location: [{ filename: "zip_decompress", line: 0n, column: 0n }]
+        });
+    }
+}
+
 /** Reads an entry name that is not marked as UTF-8 as UTF-8 all the same. */
 const utf8 = new TextDecoder();
 
@@ -267,14 +301,15 @@ function entryRecords(zip: Uint8Array): EntryRecord[] {
 function decompressZip(zipData: ValueTypeOf<typeof BlobType>): Map<string, Uint8Array> {
     const files = new SortedMap<string, Uint8Array>();
 
-    // An encrypted entry is refused; directories are not extracted, only
-    // files, each checked against the CRC-32 its record gives (the last of a
-    // name is the one kept)
+    // Every entry's name is checked before any is extracted, and an encrypted
+    // entry refused; directories are not extracted, only files, each checked
+    // against the CRC-32 its record gives (the last of a name is the one kept)
     const records = entryRecords(zipData);
     const crcs = new Map<string, number>();
     let next = 0;
     const extracted = unzipSync(zipData, {
         filter: (file) => {
+            refuseOutside(file.name);
             const record = records[next++];
             if (record === undefined) {
                 throw new EastError("Invalid ZIP archive: its central directory does not list its entries", {

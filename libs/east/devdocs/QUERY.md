@@ -65,8 +65,7 @@ runtime reads query text or evaluates jq.
 
 Every example runs over the shared fixture, `queryFixture()` in
 `test/query.fixture.ts`. It is the data the query editor's mock shows
-(`libs/east-ui/docs/proposals/Query Editor Spec.html`, generated from seed
-875), with two extra datasets whose keys are not strings. Its root is
+(generated from seed 875), with two extra datasets whose keys are not strings. Its root is
 `FixtureRoot`, and a query over it is checked as an e3 root (§15.6):
 
 | Field | Type |
@@ -1864,8 +1863,7 @@ runs a query: no runtime, and no server, has query code of its own.
   (#1031), whose dataset arguments e3 pins by hash as the call starts and
   hands the runner by reference, reading nothing itself. A platform-free call
   runs for any caller who may read the workspace. The query builder in e3-ui
-  makes such a call from the datasets a page binds
-  (`libs/east-ui/docs/proposals/Query Editor Spec.md`); a query over a dataset
+  makes such a call from the datasets a page binds; a query over a dataset
   larger than one piece runs as a split call, which the builder plans with
   `splitJq` (§17.1).
 - **Limits.** `maxOutputs` stops a `many` query one output past its limit
@@ -1875,7 +1873,7 @@ runs a query: no runtime, and no server, has query code of its own.
 
 `splitJq(checked, { maxOutputs })` (`src/query/jq/split.ts`, #941) splits a
 query checked as an e3 root over the pieces of one dataset it reads, as an e3
-split call runs a program (`libs/e3/design/e3-data-architecture.md` §3.7):
+split call runs a program:
 - each piece runs the query's row work over its piece, and emits into an
   output kind;
 - e3 combines the pieces' outputs by that kind;
@@ -1951,8 +1949,8 @@ the engine groups the additions.
   key (`.[0].region`, grouped by `.region`); `unique`; and a `reduce` that
   adds numbers. A Float sum is added in another grouping, as any split's is.
   Whether to re-key is the caller's, by what the datasets weigh: the query
-  builder re-keys only when the joined dict weighs more than one piece too
-  (`Query Editor Spec.md` §4.15). A dict the final function reads too is
+  builder re-keys only when the joined dict weighs more than one piece too.
+  A dict the final function reads too is
   never re-keyed: the join call partitions it, and its final function is
   given only the inputs not partitioned (#1107). The re-key call sends each
   row as the query reads it, of the fields read (#1141), the join key's
@@ -2237,7 +2235,7 @@ a row.
   lists.
 - **Composable.** `prefix + " | " + summaryProgram(typeAfterPrefix)`
   summarises the rows at any stage, which is how the query editor fills its
-  value slots (`Query Editor Spec.md` §4.5).
+  value slots.
 - The program binds its rows once, and lists two prototype leaves first, one
   with every optional part and one with none, and then drops them: they give
   each part its `Option` type whatever the rows hold.

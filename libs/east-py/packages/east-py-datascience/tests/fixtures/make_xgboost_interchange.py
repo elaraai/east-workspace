@@ -146,7 +146,7 @@ def main() -> None:
     # earlier release wrote. Every runner refuses it, naming xgboost_resave, which
     # rewrites it on this runner (tests/test_xgboost_resave.py).
     legacy_fields = dict(regressor.value.items())
-    legacy_fields["data"] = serialize(load_regressor(regressor.value["data"]))
+    legacy_fields["data"] = serialize(load_regressor(regressor.value["data"], "make_xgboost_interchange"))
     legacy = type(regressor)("xgboost_regressor", EastStruct(legacy_fields))
 
     fixture = {

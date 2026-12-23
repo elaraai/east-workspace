@@ -110,7 +110,7 @@ async function ended(ctx: TestContext, ws: string, id: string, opts: RequestOpti
   }
 }
 
-/** A UUIDv7 of an hour ago: a call's id from a client whose clock is that far off. */
+/** A UUIDv7 of an hour ago: a call's id from a caller whose clock is that far off. */
 function idOfAnHourAgo(): string {
   const time = (Date.now() - 60 * 60_000).toString(16).padStart(12, '0');
   return `${time.slice(0, 8)}-${time.slice(8, 12)}${uuidv7().slice(13)}`;

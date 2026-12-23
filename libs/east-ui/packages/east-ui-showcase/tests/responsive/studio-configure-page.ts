@@ -66,7 +66,9 @@ export async function openConfigure(page: Page, theme: "light" | "dark" = "light
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${HASH}"]`) });
     await entry.scrollIntoViewIfNeeded();
     const tile = entry.locator("[data-snap-grid-tile]", { has: page.locator("[data-studio-visual-tile]") }).first();
-    await expect(tile).toBeVisible({ timeout: 30_000 });
+    // Its chart drawn before it is pressed: a press on its loading blocks, let go once its answer has replaced them, clicks
+    // nothing, and nothing is selected.
+    await expect(tile.locator("[data-studio-chart]")).toBeVisible({ timeout: 30_000 });
     const tab = await inspectTile(page, entry, tile);
     await expect(tab.locator("[data-configure=fields] [data-field-row]").first()).toBeVisible({ timeout: 20_000 });
     await settled(page);

@@ -216,27 +216,19 @@ void beast2_encode_value(ByteBuffer *buf, EastValue *value, EastType *type, Beas
         /* 3. Write capture count */
         write_varint(buf, (uint64_t)ncaps);
 
-        /* 4. For each capture, encode its value from the environment */
+        /* 4. For each capture, encode its value from the environment: the
+         *    value its variable holds (a frame holds captures unboxed), under
+         *    the variable's own type — what the decoder binds it to. The
+         *    environment's value is borrowed. */
         for (size_t i = 0; i < ncaps; i++) {
             EastValue *cap_var = caps_arr->data.array.items[i];
             EastValue *cap_s = cap_var->data.variant.value;
             EastValue *name_v = east_struct_get_field_idx(cap_s, 2); /* name */
             EastValue *type_v = east_struct_get_field_idx(cap_s, 0); /* type */
-            bool is_mutable = false;
-            EastValue *mut_v = east_struct_get_field_idx(cap_s, 3); /* mutable */
-            if (mut_v && mut_v->kind == EAST_VAL_BOOLEAN) is_mutable = mut_v->data.boolean;
 
-            const char *cap_name = name_v->data.string.data;
             EastType *cap_type = east_type_from_value(type_v);
-
-            EastValue *cap_val = env_get(fn->captures, cap_name);
-            if (cap_val && is_mutable && cap_val->kind == EAST_VAL_REF) {
-                EastValue *inner = east_ref_get(cap_val);
-                beast2_encode_value(buf, inner, cap_type, ctx);
-                east_value_release(inner);
-            } else if (cap_val) {
-                beast2_encode_value(buf, cap_val, cap_type, ctx);
-            }
+            EastValue *cap_val = env_get(fn->captures, name_v->data.string.data);
+            if (cap_val) beast2_encode_value(buf, cap_val, cap_type, ctx);
 
             if (cap_type) east_type_release(cap_type);
         }
@@ -266,6 +258,13 @@ ByteBuffer *east_beast2_encode(EastValue *value, EastType *type)
             free(saved_err);
             return NULL;
         }
+    }
+    /* A buffer that could not grow holds a short encoding: the encode fails
+     * rather than return it. */
+    if (byte_buffer_failed(buf)) {
+        byte_buffer_free(buf);
+        east_builtin_error("beast2 encode: out of memory");
+        return NULL;
     }
     return buf;
 }

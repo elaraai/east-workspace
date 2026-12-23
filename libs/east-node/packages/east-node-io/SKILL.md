@@ -82,6 +82,8 @@ Task → What do you need?
     │   └─ .putObject() · .getObject() · .headObject() · .deleteObject() · .listObjects() · .presignUrl()
     │
     ├─ Transfer.FTP · Transfer.SFTP → .connect() · .put(h, path, blob) · .get(h, path) · .list(h, path) · .delete(h, path) · .close()
+    │   (FTP secure: true = implicit TLS, certificate verified · SFTP hostKey: some("SHA256:…") — hostKey is the SHA256
+    │    fingerprint of any of the server's host keys (ssh-keygen -lf); none only if ~/.ssh/known_hosts lists its key for host and port)
     │
     ├─ Format (sync)
     │   ├─ Format.XLSX → .read(blob, options) (a sheet: rows of cells) · .write(sheet, options) → Blob · .info(blob)
@@ -113,6 +115,7 @@ import { SQL, Storage, NoSQL, Format, Compression } from "@elaraai/east-node-io"
 
 // Module.SubModule.Types.TypeName
 SQL.Postgres.Types.Config        // { host, port, database, user, password, ssl: Option, maxConnections: Option }
+                                 //   ssl: some(true) = TLS, the server's certificate verified (a private CA: NODE_EXTRA_CA_CERTS)
 SQL.Postgres.Types.Result        // and Parameter, Parameters, Row
 Storage.S3.Types.Config          // and ObjectMetadata, ListResult
 NoSQL.Redis.Types.Config

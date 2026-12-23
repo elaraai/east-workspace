@@ -29,7 +29,7 @@
 /* JavaScript's Number.MAX_SAFE_INTEGER: the largest length a varint says. */
 #define WALK_SAFE_INTEGER_MAX 9007199254740991ULL
 
-static bool walk_refuse(B2V5Walker *w, const char *fmt, ...)
+static EAST_PRINTF_FMT(2, 3) bool walk_refuse(B2V5Walker *w, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -229,7 +229,7 @@ static bool walk_run(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, c
     if (*n == 0) return true;
     if (index > 0 && !w->lenient)
         return walk_refuse(w, "%s's elements are not written in one run", noun);
-    if (zero && index + *n > B2V5_WALK_ZERO_WIDTH_MAX)
+    if (zero && *n > BEAST2_MAX_ZERO_WIDTH_ELEMS - index)
         return walk_refuse(w, "%s holds more elements than a reader takes", noun);
     return true;
 }
@@ -306,6 +306,15 @@ bool b2v5_walk_value(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, E
     return ok;
 }
 
+/* Whether a value that holds others may be walked here: the thread's stack
+ * has room for a level more (stack_guard.h), or the walk is refused. Checked
+ * where a value recurses; a scalar never does, and pays nothing. */
+static inline bool walk_stack_room(B2V5Walker *w)
+{
+    return east_stack_room_left(&w->stack) ||
+           walk_refuse(w, "a value nests deeper than the thread's stack holds");
+}
+
 static bool walk_inner(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off, EastType *type)
 {
     switch (type->kind) {
@@ -352,6 +361,7 @@ static bool walk_inner(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off,
         return true;
     }
     case EAST_TYPE_ARRAY: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         EastType *element = type->data.element;
@@ -365,6 +375,7 @@ static bool walk_inner(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off,
         }
     }
     case EAST_TYPE_SET: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return walk_keyed(w, d, len, off, type->data.element, NULL, "a Set",
@@ -372,21 +383,25 @@ static bool walk_inner(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off,
                           "a Set's element does not decode");
     }
     case EAST_TYPE_DICT: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return walk_keyed(w, d, len, off, type->data.dict.key, type->data.dict.value, "a Dict",
                           "a Dict's keys do not strictly ascend", "a Dict's key does not decode");
     }
     case EAST_TYPE_REF: {
+        if (!walk_stack_room(w)) return false;
         int tag = walk_container(w, d, len, off, type);
         if (tag <= 0) return tag == 0;
         return b2v5_walk_value(w, d, len, off, type->data.element);
     }
     case EAST_TYPE_STRUCT:
+        if (!walk_stack_room(w)) return false;
         for (size_t i = 0; i < type->data.struct_.num_fields; i++)
             if (!b2v5_walk_value(w, d, len, off, type->data.struct_.fields[i].type)) return false;
         return true;
     case EAST_TYPE_VARIANT: {
+        if (!walk_stack_room(w)) return false;
         uint64_t tag;
         if (!walk_varint(w, d, len, off, "a Variant's case", &tag)) return false;
         if (tag >= type->data.variant.num_cases)
@@ -396,6 +411,7 @@ static bool walk_inner(B2V5Walker *w, const uint8_t *d, size_t len, size_t *off,
     }
     case EAST_TYPE_RECURSIVE:
         if (!type->data.recursive.node) return walk_refuse(w, "a recursive type holds no type");
+        if (!walk_stack_room(w)) return false;
         return b2v5_walk_value(w, d, len, off, type->data.recursive.node);
     case EAST_TYPE_FUNCTION:
     case EAST_TYPE_ASYNC_FUNCTION:

@@ -13,7 +13,10 @@
 #include "east/values.h"
 #include "east/ir.h"
 #include "east/builtins.h"
+#include "east/checked.h"
+#include "east/compiler.h" /* east_stack_exhausted */
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,68 +116,51 @@ static EastType *make_struct3(const char *n1, EastType *t1, const char *n2, East
 /*  transform_type_tree: clone a type tree with substitutions          */
 /* ================================================================== */
 
+/* NULL when memory cannot be had: every constructor it calls returns NULL for
+ * a NULL child, so the failure carries up to the root. Types are immortal, so
+ * nothing is released. */
 static EastType *transform_type_tree(EastType *type, EastType *from, EastType *to,
                                      EastType *rec_from, EastType *rec_to)
 {
-    if (type == from) {
-        east_type_retain(to);
-        return to;
-    }
-    if (rec_from && type == rec_from) {
-        east_type_retain(rec_to);
-        return rec_to;
-    }
+    if (!type) return NULL;
+    if (type == from) return to;
+    if (rec_from && type == rec_from) return rec_to;
 
     switch (type->kind) {
-    case EAST_TYPE_STRUCT: {
-        size_t nf = type->data.struct_.num_fields;
-        const char **names = malloc(nf * sizeof(char *));
-        EastType **types = malloc(nf * sizeof(EastType *));
-        for (size_t i = 0; i < nf; i++) {
-            names[i] = type->data.struct_.fields[i].name;
-            types[i] =
-                transform_type_tree(type->data.struct_.fields[i].type, from, to, rec_from, rec_to);
-        }
-        EastType *result = east_struct_type(names, types, nf);
-        for (size_t i = 0; i < nf; i++)
-            east_type_release(types[i]);
-        free(names);
-        free(types);
-        return result;
-    }
+    case EAST_TYPE_STRUCT:
     case EAST_TYPE_VARIANT: {
-        size_t nc = type->data.variant.num_cases;
-        const char **names = malloc(nc * sizeof(char *));
-        EastType **types = malloc(nc * sizeof(EastType *));
-        for (size_t i = 0; i < nc; i++) {
-            names[i] = type->data.variant.cases[i].name;
-            types[i] =
-                transform_type_tree(type->data.variant.cases[i].type, from, to, rec_from, rec_to);
+        bool is_struct = type->kind == EAST_TYPE_STRUCT;
+        size_t n = is_struct ? type->data.struct_.num_fields : type->data.variant.num_cases;
+        EastTypeField *fields = is_struct ? type->data.struct_.fields : type->data.variant.cases;
+        const char **names = east_alloc_array(n, sizeof(char *));
+        EastType **types = east_alloc_array(n, sizeof(EastType *));
+        bool ok = names && types;
+        for (size_t i = 0; ok && i < n; i++) {
+            names[i] = fields[i].name;
+            types[i] = transform_type_tree(fields[i].type, from, to, rec_from, rec_to);
+            ok = types[i] != NULL;
         }
-        EastType *result = east_variant_type(names, types, nc);
-        for (size_t i = 0; i < nc; i++)
-            east_type_release(types[i]);
+        EastType *result = !ok         ? NULL
+                           : is_struct ? east_struct_type(names, types, n)
+                                       : east_variant_type(names, types, n);
         free(names);
         free(types);
         return result;
     }
-    case EAST_TYPE_ARRAY: {
-        EastType *elem = transform_type_tree(type->data.element, from, to, rec_from, rec_to);
-        EastType *result = east_array_type(elem);
-        east_type_release(elem);
-        return result;
-    }
+    case EAST_TYPE_ARRAY:
+        return east_array_type(transform_type_tree(type->data.element, from, to, rec_from, rec_to));
     case EAST_TYPE_RECURSIVE: {
         EastType *new_rec = east_recursive_type_new();
+        if (!new_rec) return NULL;
         EastType *new_node =
             transform_type_tree(type->data.recursive.node, from, to, type, new_rec);
+        if (!new_node) return NULL;
+        /* east_recursive_type_set does not retain new_node (the wrapper and
+         * its node are arena-immortal and hold each other). */
         east_recursive_type_set(new_rec, new_node);
-        /* NOTE: east_recursive_type_set does NOT retain new_node (to avoid
-         * cycles), so we must NOT release it here — it's owned by new_rec. */
         return new_rec;
     }
     default:
-        east_type_retain(type);
         return type;
     }
 }
@@ -186,6 +172,16 @@ static EastType *transform_type_tree(EastType *type, EastType *from, EastType *t
 void east_type_of_type_init(void)
 {
     if (east_type_type != NULL) return; /* already initialized */
+
+    /* Built into locals and published together at the end, and only when
+     * every one was made: a constructor returns NULL when memory cannot be
+     * had (and for a NULL child, so a failure carries up to each root), and
+     * a half-published set would read as initialized. A failed attempt is
+     * tried again by the next caller. */
+    EastType *literal_value_type = NULL;
+    EastType *type_type = NULL;
+    EastType *ir_type = NULL;
+    EastType *ir_type_with_refs = NULL;
 
     /* ============================================================== */
     /*  LiteralValueType                                               */
@@ -199,7 +195,8 @@ void east_type_of_type_init(void)
         EastType *types[] = {&east_null_type,  &east_boolean_type, &east_integer_type,
                              &east_float_type, &east_string_type,  &east_datetime_type,
                              &east_blob_type};
-        east_literal_value_type = east_variant_type(names, types, 7);
+        literal_value_type = east_variant_type(names, types, 7);
+        if (!literal_value_type) return;
     }
 
     /* ============================================================== */
@@ -208,6 +205,7 @@ void east_type_of_type_init(void)
     /* ============================================================== */
     {
         EastType *rec = east_recursive_type_new();
+        if (!rec) return;
 
         /* Build helper types using self-reference */
         EastType *dict_payload = make_struct2("key", rec, "value", rec);
@@ -253,8 +251,9 @@ void east_type_of_type_init(void)
         };
 
         EastType *inner = east_variant_type(names, types, 19);
+        if (!inner) return;
         east_recursive_type_set(rec, inner);
-        east_type_type = rec;
+        type_type = rec;
 
         /* Release temporaries (rec holds refs via inner) */
         east_type_release(dict_payload);
@@ -272,8 +271,9 @@ void east_type_of_type_init(void)
     /* ============================================================== */
     {
         EastType *ir = east_recursive_type_new();
-        EastType *tt = east_type_type;
-        EastType *lv = east_literal_value_type;
+        if (!ir) return;
+        EastType *tt = type_type;
+        EastType *lv = literal_value_type;
 
         /* Shared sub-types.
          * Field order must match TypeScript declaration order exactly,
@@ -388,8 +388,9 @@ void east_type_of_type_init(void)
                                 c_continue,   c_break,      c_builtin,   c_platform};
 
         EastType *ir_inner = east_variant_type(ir_names, ir_types, 34);
+        if (!ir_inner) return;
         east_recursive_type_set(ir, ir_inner);
-        east_ir_type = ir;
+        ir_type = ir;
 
 #undef S4
 #undef S5
@@ -447,14 +448,18 @@ void east_type_of_type_init(void)
         east_type_release(c_variant);
         /* Build IRTypeWithTableRefs BEFORE releasing intermediates,
          * since transform_type_tree walks the inner type tree. */
-        east_ir_type_with_refs =
-            transform_type_tree(east_ir_type, east_type_type, &east_integer_type, NULL, NULL);
-
-        /* (no debug) */
+        ir_type_with_refs = transform_type_tree(ir_type, type_type, &east_integer_type, NULL, NULL);
 
         east_type_release(c_while);
         east_type_release(c_wrap);
+        if (!ir_type_with_refs) return;
     }
+
+    east_literal_value_type = literal_value_type;
+    east_ir_type = ir_type;
+    east_ir_type_with_refs = ir_type_with_refs;
+    /* Last: it is what says the set is initialized. */
+    east_type_type = type_type;
 }
 
 /* ================================================================== */
@@ -463,33 +468,163 @@ void east_type_of_type_init(void)
 /*  Internal helper: converts a decoded EastTypeType variant value to  */
 /*  EastType*. Recursive types arrive as a Recursive(wrapper({id,      */
 /*  inner})) registration plus Recursive(ref(id)) back-references,     */
-/*  resolved through ctx->id_map.                                       */
+/*  resolved through ctx->ids.                                          */
 /* ================================================================== */
 
+/* A Recursive wrapper met while converting, under the id the value gives it. */
 typedef struct {
-    /* id → wrapper map for Recursive(ref(id)) resolution */
-    struct {
-        int64_t id;
-        EastType *wrapper;
-    } *id_map;
-    int id_map_len;
-    int id_map_cap;
+    int64_t id;
+    EastType *wrapper;
+} RecBinding;
+
+/* The arrays of a type value — a Struct's fields, a Variant's cases, a
+ * Function's inputs — are the parts a beast2 blob can alias: one array met at
+ * several places in the value, or met again inside itself. Each is converted
+ * once and what it stood for kept, so a value whose parts are shared converts
+ * in work linear in its parts. One met again while it is still being
+ * converted holds itself, which no type does — a type that refers to itself is
+ * a Recursive wrapper and refs to its id — and is refused, as TypeScript's
+ * conversion, which recurses until its stack runs out, refuses it. */
+typedef enum { PART_FIELDS, PART_CASES, PART_INPUTS } PartRole;
+
+typedef struct {
+    const EastValue *array;
+    PartRole role;
+    bool done;         /* false while the array is being converted */
+    EastType *type;    /* fields, cases: the Struct or Variant type they make */
+    EastType **inputs; /* inputs: the input types, `count` of them (owned) */
+    size_t count;
+} TypePart;
+
+/* The parts a conversion keeps in its own context before it needs memory for
+ * them, looked up one by one; past these they move to the heap and are looked
+ * up by a hash of the array's address. */
+#define TYPE_PARTS_INLINE 8
+
+/* One conversion of a type value. Recursive types are resolved through the
+ * wrapper({id, inner}) / ref(id) form: every wrapper is registered under its
+ * id as it is met, and a ref names the last one registered with its id, as
+ * TypeScript's fromEastTypeValue resolves one. */
+typedef struct {
+    RecBinding *ids;
+    size_t ids_len, ids_cap;
+    TypePart *parts; /* `local` until it outgrows it */
+    size_t parts_len, parts_cap;
+    size_t *index; /* (array, role) -> part + 1, 0 for an empty slot; NULL while
+                      the parts are few enough to search one by one */
+    size_t index_mask;
+    TypePart local[TYPE_PARTS_INLINE];
 } RecCtx;
 
-/* Recursive types are resolved entirely through the wrapper({id, inner}) /
- * ref(id) form via ctx->id_map (see TT_RECURSIVE below). The older
- * speculative-wrapper scheme — allocate an arena wrapper at every compound
- * level, then keep it only if a Recursive(depth) referenced it — is gone:
- * under the arena-immortal model wrappers are ref_count == -1, so the
- * "was it referenced?" test (ref_count > 1) was always false (the wrapper
- * was always discarded), it leaked a fresh immortal wrapper per compound
- * node on every decode (unbounded arena growth), and the Recursive(depth)
- * fallback that depended on it could only ever resolve to a NULL-node
- * wrapper. rec_ctx_pop now just propagates the constructed type. */
-static inline EastType *rec_ctx_pop(RecCtx *ctx, EastType *inner)
+/* Why a type value converts to no type, posted through east_builtin_error. */
+#define TYPE_VALUE_HOLDS_ITSELF                                                                    \
+    "the type value holds itself: one of its arrays is inside that same array, which no type "     \
+    "spells (a type that refers to itself is a Recursive wrapper and refs to its id)"
+#define TYPE_VALUE_TOO_DEEP "the type value is nested too deeply"
+#define TYPE_VALUE_NO_TYPE                                                                         \
+    "the recursive type stands for no type: its wrapper's inner type comes back round to a "       \
+    "wrapper"
+#define TYPE_VALUE_NO_MEMORY "out of memory converting a type value"
+
+static void rec_ctx_init(RecCtx *ctx)
 {
-    (void)ctx;
-    return inner;
+    ctx->ids = NULL;
+    ctx->ids_len = ctx->ids_cap = 0;
+    ctx->parts = ctx->local;
+    ctx->parts_len = 0;
+    ctx->parts_cap = TYPE_PARTS_INLINE;
+    ctx->index = NULL;
+    ctx->index_mask = 0;
+}
+
+static void rec_ctx_free(RecCtx *ctx)
+{
+    for (size_t i = 0; i < ctx->parts_len; i++)
+        free(ctx->parts[i].inputs);
+    if (ctx->parts != ctx->local) free(ctx->parts);
+    free(ctx->index);
+    free(ctx->ids);
+}
+
+/* Posts why the type value is refused; NULL, for the caller to return. */
+static EastType *type_value_refused(const char *why)
+{
+    east_builtin_error(why);
+    return NULL;
+}
+
+static size_t part_hash(const EastValue *array, PartRole role)
+{
+    uint64_t x = (uint64_t)(uintptr_t)array ^ (uint64_t)role;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    return (size_t)x;
+}
+
+static void part_index_put(size_t *index, size_t mask, const TypePart *part, size_t at)
+{
+    size_t i = part_hash(part->array, part->role) & mask;
+    while (index[i])
+        i = (i + 1) & mask;
+    index[i] = at + 1;
+}
+
+/* Where (array, role) is among the parts met, or SIZE_MAX. */
+static size_t part_find(const RecCtx *ctx, const EastValue *array, PartRole role)
+{
+    if (!ctx->index) {
+        for (size_t i = 0; i < ctx->parts_len; i++)
+            if (ctx->parts[i].array == array && ctx->parts[i].role == role) return i;
+        return SIZE_MAX;
+    }
+    for (size_t i = part_hash(array, role) & ctx->index_mask; ctx->index[i];
+         i = (i + 1) & ctx->index_mask) {
+        size_t at = ctx->index[i] - 1;
+        if (ctx->parts[at].array == array && ctx->parts[at].role == role) return at;
+    }
+    return SIZE_MAX;
+}
+
+/* A new part for (array, role), being converted: where it is, or SIZE_MAX
+ * when memory cannot be had, with the parts as they were. Parts are named by
+ * where they are, never by address: the array moves as it grows. */
+static size_t part_begin(RecCtx *ctx, const EastValue *array, PartRole role)
+{
+    size_t at = ctx->parts_len;
+    if (at == ctx->parts_cap) {
+        if (ctx->parts == ctx->local) {
+            TypePart *heap = east_alloc_array(at * 2, sizeof(TypePart));
+            if (!heap) return SIZE_MAX;
+            memcpy(heap, ctx->local, at * sizeof(TypePart));
+            ctx->parts = heap;
+            ctx->parts_cap = at * 2;
+        } else {
+            void *grown = ctx->parts;
+            size_t cap = ctx->parts_cap;
+            if (!east_grow(&grown, &cap, at + 1, sizeof(TypePart))) return SIZE_MAX;
+            ctx->parts = grown;
+            ctx->parts_cap = cap;
+        }
+    }
+    /* Past the inline parts, an index at most half full: rebuilt at twice the
+     * slots whenever the parts would fill more. */
+    if (at + 1 > TYPE_PARTS_INLINE && (!ctx->index || (at + 1) * 2 > ctx->index_mask + 1)) {
+        size_t slots = ctx->index ? ctx->index_mask + 1 : 4 * TYPE_PARTS_INLINE;
+        while (slots < (at + 1) * 2)
+            if (!east_size_mul(slots, 2, &slots)) return SIZE_MAX;
+        size_t *index = east_calloc_array(slots, sizeof(size_t));
+        if (!index) return SIZE_MAX;
+        for (size_t i = 0; i < at; i++)
+            part_index_put(index, slots - 1, &ctx->parts[i], i);
+        free(ctx->index);
+        ctx->index = index;
+        ctx->index_mask = slots - 1;
+    }
+    ctx->parts[at] = (TypePart){.array = array, .role = role, .done = false};
+    ctx->parts_len = at + 1;
+    if (ctx->index) part_index_put(ctx->index, ctx->index_mask, &ctx->parts[at], at);
+    return at;
 }
 
 /* EastTypeType case indices (alphabetical — east_variant_type sorts cases) */
@@ -553,9 +688,97 @@ enum {
     IR_WrapRecursive = 33
 };
 
+static EastType *east_type_from_value_ctx(EastValue *v, RecCtx *ctx);
+
+/* A Struct's fields or a Variant's cases — an array of {name, type} — and the
+ * type they make, converted once (TypePart). */
+static EastType *type_from_fields(EastValue *array, PartRole role, RecCtx *ctx)
+{
+    if (!array || array->kind != EAST_VAL_ARRAY) return NULL;
+    size_t at = part_find(ctx, array, role);
+    if (at != SIZE_MAX)
+        return ctx->parts[at].done ? ctx->parts[at].type
+                                   : type_value_refused(TYPE_VALUE_HOLDS_ITSELF);
+    at = part_begin(ctx, array, role);
+    if (at == SIZE_MAX) return type_value_refused(TYPE_VALUE_NO_MEMORY);
+
+    /* Validate each name is a String and each field type is non-NULL —
+     * east_struct_type hashes both and would crash on a NULL/garbage type. */
+    size_t n = array->data.array.len;
+    const char **names = east_alloc_array(n, sizeof(char *));
+    EastType **types = east_alloc_array(n, sizeof(EastType *));
+    bool ok = names && types;
+    if (!ok) east_builtin_error(TYPE_VALUE_NO_MEMORY);
+    for (size_t i = 0; ok && i < n; i++) {
+        EastValue *field = array->data.array.items[i];
+        EastValue *name_v = east_struct_get_field_idx(field, FE_NAME);
+        if (!name_v || name_v->kind != EAST_VAL_STRING) {
+            ok = false;
+            break;
+        }
+        names[i] = name_v->data.string.data;
+        types[i] = east_type_from_value_ctx(east_struct_get_field_idx(field, FE_TYPE), ctx);
+        ok = types[i] != NULL;
+    }
+    /* The cases as listed must be East's order: east_variant_type sorts
+     * them, which would read a type an earlier TypeScript wrote as another
+     * (#1574). */
+    if (ok && role == PART_CASES && !east_variant_cases_in_order(names, n)) ok = false;
+    EastType *t = !ok                   ? NULL
+                  : role == PART_FIELDS ? east_struct_type(names, types, n)
+                                        : east_variant_type(names, types, n);
+    free(names);
+    free(types);
+    if (t) {
+        ctx->parts[at].done = true;
+        ctx->parts[at].type = t;
+    }
+    return t;
+}
+
+/* A Function's inputs — an array of types — converted once (TypePart): the
+ * types, *count_out of them, owned by the conversion. NULL on a refusal. */
+static EastType **type_inputs(EastValue *array, RecCtx *ctx, size_t *count_out)
+{
+    if (!array || array->kind != EAST_VAL_ARRAY) return NULL;
+    size_t at = part_find(ctx, array, PART_INPUTS);
+    if (at != SIZE_MAX) {
+        if (!ctx->parts[at].done) {
+            type_value_refused(TYPE_VALUE_HOLDS_ITSELF);
+            return NULL;
+        }
+        *count_out = ctx->parts[at].count;
+        return ctx->parts[at].inputs;
+    }
+    at = part_begin(ctx, array, PART_INPUTS);
+    size_t n = array->data.array.len;
+    EastType **inputs = at != SIZE_MAX ? east_alloc_array(n, sizeof(EastType *)) : NULL;
+    if (!inputs) {
+        type_value_refused(TYPE_VALUE_NO_MEMORY);
+        return NULL;
+    }
+    for (size_t i = 0; i < n; i++) {
+        inputs[i] = east_type_from_value_ctx(array->data.array.items[i], ctx);
+        if (!inputs[i]) {
+            free(inputs);
+            return NULL;
+        }
+    }
+    ctx->parts[at].done = true;
+    ctx->parts[at].inputs = inputs;
+    ctx->parts[at].count = n;
+    *count_out = n;
+    return inputs;
+}
+
+/* Types are immortal (types.h), so what this returns is never released: a
+ * part converted once is handed to every place it is met. */
 static EastType *east_type_from_value_ctx(EastValue *v, RecCtx *ctx)
 {
     if (!v || v->kind != EAST_VAL_VARIANT) return NULL;
+    /* A value nested past what the thread's stack holds is refused, as a call
+     * nested too deeply is (stack_guard.c), rather than overflowing it. */
+    if (east_stack_exhausted()) return type_value_refused(TYPE_VALUE_TOO_DEEP);
 
     size_t ci = v->data.variant.case_idx;
     EastValue *payload = v->data.variant.value;
@@ -582,158 +805,44 @@ static EastType *east_type_from_value_ctx(EastValue *v, RecCtx *ctx)
         break;
     }
 
-    /* Container types with element: payload is the element type (variant) */
-    if (ci == TT_ARRAY) {
+    /* Container types with element: payload is the element type (variant).
+     * Each constructor returns NULL for a NULL element. */
+    if (ci == TT_ARRAY) return east_array_type(east_type_from_value_ctx(payload, ctx));
+    if (ci == TT_SET) return east_set_type(east_type_from_value_ctx(payload, ctx));
+    if (ci == TT_REF) return east_ref_type(east_type_from_value_ctx(payload, ctx));
+    /* A Vector's or Matrix's element is Float, Integer or Boolean, as
+     * TypeScript's VectorType and MatrixType take; any other is refused in
+     * their words. */
+    if (ci == TT_VECTOR || ci == TT_MATRIX) {
+        EastTypeKind kind = ci == TT_VECTOR ? EAST_TYPE_VECTOR : EAST_TYPE_MATRIX;
         EastType *elem = east_type_from_value_ctx(payload, ctx);
-        if (!elem) return rec_ctx_pop(ctx, NULL);
-        EastType *t = east_array_type(elem);
-        if (elem->ref_count > 0) east_type_release(elem);
-        return rec_ctx_pop(ctx, t);
-    }
-    if (ci == TT_SET) {
-        EastType *elem = east_type_from_value_ctx(payload, ctx);
-        if (!elem) return rec_ctx_pop(ctx, NULL);
-        EastType *t = east_set_type(elem);
-        if (elem->ref_count > 0) east_type_release(elem);
-        return rec_ctx_pop(ctx, t);
-    }
-    if (ci == TT_REF) {
-        EastType *elem = east_type_from_value_ctx(payload, ctx);
-        if (!elem) return rec_ctx_pop(ctx, NULL);
-        EastType *t = east_ref_type(elem);
-        if (elem->ref_count > 0) east_type_release(elem);
-        return rec_ctx_pop(ctx, t);
-    }
-    if (ci == TT_VECTOR) {
-        EastType *elem = east_type_from_value_ctx(payload, ctx);
-        if (!elem) return rec_ctx_pop(ctx, NULL);
-        EastType *t = east_vector_type(elem);
-        if (elem->ref_count > 0) east_type_release(elem);
-        return rec_ctx_pop(ctx, t);
-    }
-    if (ci == TT_MATRIX) {
-        EastType *elem = east_type_from_value_ctx(payload, ctx);
-        if (!elem) return rec_ctx_pop(ctx, NULL);
-        EastType *t = east_matrix_type(elem);
-        if (elem->ref_count > 0) east_type_release(elem);
-        return rec_ctx_pop(ctx, t);
+        if (!elem || !east_tensor_element_type_ok(kind, elem)) return NULL;
+        return kind == EAST_TYPE_VECTOR ? east_vector_type(elem) : east_matrix_type(elem);
     }
 
     /* Dict: payload is struct {key: type, value: type} */
     if (ci == TT_DICT) {
-        EastValue *key_v = east_struct_get_field_idx(payload, KV_KEY);
-        EastValue *val_v = east_struct_get_field_idx(payload, KV_VALUE);
-        EastType *key = east_type_from_value_ctx(key_v, ctx);
-        EastType *val = east_type_from_value_ctx(val_v, ctx);
-        if (!key || !val) {
-            if (key) east_type_release(key);
-            if (val) east_type_release(val);
-            return rec_ctx_pop(ctx, NULL);
-        }
-        EastType *t = east_dict_type(key, val);
-        if (key->ref_count > 0) east_type_release(key);
-        if (val->ref_count > 0) east_type_release(val);
-        return rec_ctx_pop(ctx, t);
+        EastType *key = east_type_from_value_ctx(east_struct_get_field_idx(payload, KV_KEY), ctx);
+        if (!key) return NULL;
+        EastType *val = east_type_from_value_ctx(east_struct_get_field_idx(payload, KV_VALUE), ctx);
+        if (!val) return NULL;
+        return east_dict_type(key, val);
     }
 
-    /* Struct: payload is array of {name: String, type: type}.
-     * Validate each name is a String and each field type is non-NULL —
-     * east_struct_type hashes both and would crash on a NULL/garbage type. */
-    if (ci == TT_STRUCT) {
-        if (!payload || payload->kind != EAST_VAL_ARRAY) return NULL;
-        size_t n = payload->data.array.len;
-        const char **names = calloc(n, sizeof(char *));
-        EastType **types = calloc(n, sizeof(EastType *));
-        bool ok = true;
-        for (size_t i = 0; i < n; i++) {
-            EastValue *field = payload->data.array.items[i];
-            EastValue *name_v = east_struct_get_field_idx(field, FE_NAME);
-            EastValue *type_v = east_struct_get_field_idx(field, FE_TYPE);
-            if (!name_v || name_v->kind != EAST_VAL_STRING) {
-                ok = false;
-                break;
-            }
-            names[i] = name_v->data.string.data;
-            types[i] = east_type_from_value_ctx(type_v, ctx);
-            if (!types[i]) {
-                ok = false;
-                break;
-            }
-        }
-        EastType *t = ok ? east_struct_type(names, types, n) : NULL;
-        for (size_t i = 0; i < n; i++) {
-            if (types[i] && types[i]->ref_count > 0) east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
-        return rec_ctx_pop(ctx, t);
-    }
-
-    /* Variant: payload is array of {name: String, type: type} */
-    if (ci == TT_VARIANT) {
-        if (!payload || payload->kind != EAST_VAL_ARRAY) return NULL;
-        size_t n = payload->data.array.len;
-        const char **names = calloc(n, sizeof(char *));
-        EastType **types = calloc(n, sizeof(EastType *));
-        bool ok = true;
-        for (size_t i = 0; i < n; i++) {
-            EastValue *cas = payload->data.array.items[i];
-            EastValue *name_v = east_struct_get_field_idx(cas, FE_NAME);
-            EastValue *type_v = east_struct_get_field_idx(cas, FE_TYPE);
-            if (!name_v || name_v->kind != EAST_VAL_STRING) {
-                ok = false;
-                break;
-            }
-            names[i] = name_v->data.string.data;
-            types[i] = east_type_from_value_ctx(type_v, ctx);
-            if (!types[i]) {
-                ok = false;
-                break;
-            }
-        }
-        /* The cases as listed must be East's order: east_variant_type sorts
-         * them, which would read a type an earlier TypeScript wrote as
-         * another (#1574). */
-        if (ok && !east_variant_cases_in_order(names, n)) ok = false;
-        EastType *t = ok ? east_variant_type(names, types, n) : NULL;
-        for (size_t i = 0; i < n; i++) {
-            if (types[i] && types[i]->ref_count > 0) east_type_release(types[i]);
-        }
-        free(names);
-        free(types);
-        return rec_ctx_pop(ctx, t);
-    }
+    /* Struct / Variant: payload is array of {name: String, type: type} */
+    if (ci == TT_STRUCT) return type_from_fields(payload, PART_FIELDS, ctx);
+    if (ci == TT_VARIANT) return type_from_fields(payload, PART_CASES, ctx);
 
     /* Function / AsyncFunction: payload is struct {inputs: [type], output: type} */
     if (ci == TT_FUNCTION || ci == TT_ASYNC_FUNCTION) {
-        EastValue *inputs_v = east_struct_get_field_idx(payload, FN_INPUTS);
-        EastValue *output_v = east_struct_get_field_idx(payload, FN_OUTPUT);
-        if (!inputs_v || inputs_v->kind != EAST_VAL_ARRAY) return NULL;
-        size_t ni = inputs_v->data.array.len;
-        EastType **inputs = calloc(ni, sizeof(EastType *));
-        bool ok = true;
-        for (size_t i = 0; i < ni; i++) {
-            inputs[i] = east_type_from_value_ctx(inputs_v->data.array.items[i], ctx);
-            if (!inputs[i]) {
-                ok = false;
-                break;
-            }
-        }
-        EastType *output = ok ? east_type_from_value_ctx(output_v, ctx) : NULL;
-        EastType *t = NULL;
-        if (ok && output) {
-            if (ci == TT_ASYNC_FUNCTION) {
-                t = east_async_function_type(inputs, ni, output);
-            } else {
-                t = east_function_type(inputs, ni, output);
-            }
-        }
-        for (size_t i = 0; i < ni; i++) {
-            if (inputs[i] && inputs[i]->ref_count > 0) east_type_release(inputs[i]);
-        }
-        free(inputs);
-        if (output && output->ref_count > 0) east_type_release(output);
-        return rec_ctx_pop(ctx, t);
+        size_t ni = 0;
+        EastType **inputs = type_inputs(east_struct_get_field_idx(payload, FN_INPUTS), ctx, &ni);
+        if (!inputs) return NULL;
+        EastType *output =
+            east_type_from_value_ctx(east_struct_get_field_idx(payload, FN_OUTPUT), ctx);
+        if (!output) return NULL;
+        return ci == TT_ASYNC_FUNCTION ? east_async_function_type(inputs, ni, output)
+                                       : east_function_type(inputs, ni, output);
     }
 
     /* Recursive(Variant("ref"|"wrapper", ...)):
@@ -744,46 +853,41 @@ static EastType *east_type_from_value_ctx(EastValue *v, RecCtx *ctx)
             EastValue *rv = payload->data.variant.value;
 
             if (rc == 0 && rv && rv->kind == EAST_VAL_INTEGER) {
-                /* ref(id): look up wrapper by id */
+                /* ref(id): the last wrapper registered with the id */
                 int64_t ref_id = rv->data.integer;
-                for (int i = ctx->id_map_len - 1; i >= 0; i--) {
-                    if (ctx->id_map[i].id == ref_id) {
-                        east_type_retain(ctx->id_map[i].wrapper);
-                        return ctx->id_map[i].wrapper;
-                    }
+                for (size_t i = ctx->ids_len; i-- > 0;) {
+                    if (ctx->ids[i].id == ref_id) return ctx->ids[i].wrapper;
                 }
                 return east_recursive_type_new();
             }
 
             if (rc == 1 && rv && rv->kind == EAST_VAL_STRUCT && rv->data.struct_.num_fields >= 2) {
                 /* wrapper({id, inner}): create recursive type, register, decode inner */
-                int64_t wid = (rv->data.struct_.field_values[0]->kind == EAST_VAL_INTEGER)
-                                  ? rv->data.struct_.field_values[0]->data.integer
-                                  : 0;
+                EastValue *id_v = rv->data.struct_.field_values[0];
+                int64_t wid = id_v && id_v->kind == EAST_VAL_INTEGER ? id_v->data.integer : 0;
                 EastType *wrapper = east_recursive_type_new();
-
-                if (ctx->id_map_len >= ctx->id_map_cap) {
-                    int nc = ctx->id_map_cap ? ctx->id_map_cap * 2 : 4;
-                    void *tmp = realloc(ctx->id_map, (size_t)nc * sizeof(ctx->id_map[0]));
-                    if (tmp) {
-                        ctx->id_map = tmp;
-                        ctx->id_map_cap = nc;
-                    }
-                }
-                ctx->id_map[ctx->id_map_len].id = wid;
-                ctx->id_map[ctx->id_map_len].wrapper = wrapper;
-                ctx->id_map_len++;
+                void *ids = ctx->ids;
+                size_t cap = ctx->ids_cap;
+                if (!wrapper || !east_grow(&ids, &cap, ctx->ids_len + 1, sizeof(RecBinding)))
+                    return type_value_refused(TYPE_VALUE_NO_MEMORY);
+                ctx->ids = ids;
+                ctx->ids_cap = cap;
+                size_t at = ctx->ids_len++;
+                ctx->ids[at] = (RecBinding){.id = wid, .wrapper = wrapper};
 
                 EastType *inner = east_type_from_value_ctx(rv->data.struct_.field_values[1], ctx);
-
-                if (inner) {
-                    east_recursive_type_set(wrapper, inner);
-                    /* Intern: return canonical pointer so types containing
-                     * this recursive type get consistent hash-based interning. */
-                    wrapper = east_recursive_type_intern(wrapper);
-                    /* Update id_map so future ref(id) lookups return canonical */
-                    ctx->id_map[ctx->id_map_len - 1].wrapper = wrapper;
-                }
+                if (!inner) return NULL;
+                east_recursive_type_set(wrapper, inner);
+                /* A wrapper whose inner type comes back round to a wrapper —
+                 * wrapper({id, ref(id)}), or wrappers that close on themselves
+                 * — stands for no type (east_type_unwrap_recursive). */
+                if (!east_type_unwrap_recursive(wrapper))
+                    return type_value_refused(TYPE_VALUE_NO_TYPE);
+                /* Intern: return canonical pointer so types containing
+                 * this recursive type get consistent hash-based interning. */
+                wrapper = east_recursive_type_intern(wrapper);
+                /* Update the binding so later ref(id) lookups return canonical */
+                ctx->ids[at].wrapper = wrapper;
                 return wrapper;
             }
         }
@@ -838,9 +942,10 @@ bool east_variant_cases_in_order(const char *const *names, size_t n)
 
 EastType *east_type_from_value(EastValue *v)
 {
-    RecCtx ctx = {.id_map = NULL, .id_map_len = 0, .id_map_cap = 0};
+    RecCtx ctx;
+    rec_ctx_init(&ctx);
     EastType *result = east_type_from_value_ctx(v, &ctx);
-    free(ctx.id_map);
+    rec_ctx_free(&ctx);
     /* Intern recursive types — returns canonical pointer for pointer-based dedup */
     if (result && result->kind == EAST_TYPE_RECURSIVE) result = east_recursive_type_intern(result);
     return result;
@@ -858,17 +963,25 @@ EastType *east_type_from_value(EastValue *v)
 /*  every runtime writes one type with one id.                         */
 /* ================================================================== */
 
+/* A recursive wrapper being written: refs to it inside its inner type are
+ * written Recursive(ref(id)). */
 typedef struct {
-    /* Compound type context stack (mirrors beast2 typeCtx) */
-    int len;
-    int cap;
-    /* Recursive wrapper tracking: wrapper pointer + its stack index */
-    struct {
-        EastType *wrapper;
-        int stack_index;
-    } *recs;
-    int num_recs;
-    int recs_cap;
+    EastType *wrapper;
+} TVRec;
+
+/* A type already written in this conversion, and the value it was written
+ * as (one reference, the memo's own). */
+typedef struct {
+    EastType *type;
+    EastValue *value;
+} TVMemo;
+
+typedef struct {
+    /* The recursive wrappers whose inner type is being written, outermost
+     * first. */
+    TVRec *recs;
+    size_t num_recs;
+    size_t recs_cap;
     /* Per-conversion type->value memo (issue #83). Mirrors the TS reference's
      * persistent `toEastTypeValueCache` (libs/east/src/type_of_type.ts:119):
      * structurally-equal sub-types are the SAME interned EastType*, so the
@@ -878,34 +991,23 @@ typedef struct {
      * emit their value sub-tree twice (302 bytes vs the TS-canonical 293).
      * Non-recursive composite kinds only; the cache OWNS one reference to
      * each stored value (released in east_type_to_value). */
-    EastType **memo_keys;
-    EastValue **memo_vals;
+    TVMemo *memo;
     size_t memo_len;
     size_t memo_cap;
 } TVCtx;
 
-static void tv_ctx_push(TVCtx *ctx)
+/* Records `wrapper` as being written; false when memory cannot be had, and
+ * then nothing is recorded, so the caller writes nothing either — a wrapper
+ * written unrecorded would write its refs as wrappers again, without end. */
+static bool tv_ctx_add_rec(TVCtx *ctx, EastType *wrapper)
 {
-    ctx->len++;
-}
-
-static void tv_ctx_pop(TVCtx *ctx)
-{
-    ctx->len--;
-}
-
-static void tv_ctx_add_rec(TVCtx *ctx, EastType *wrapper)
-{
-    if (ctx->num_recs >= ctx->recs_cap) {
-        int new_cap = ctx->recs_cap ? ctx->recs_cap * 2 : 4;
-        void *tmp = realloc(ctx->recs, (size_t)new_cap * sizeof(ctx->recs[0]));
-        if (!tmp) return;
-        ctx->recs = tmp;
-        ctx->recs_cap = new_cap;
-    }
-    ctx->recs[ctx->num_recs].wrapper = wrapper;
-    ctx->recs[ctx->num_recs].stack_index = ctx->len; /* where inner will be pushed */
-    ctx->num_recs++;
+    void *recs = ctx->recs;
+    size_t cap = ctx->recs_cap;
+    if (!east_grow(&recs, &cap, ctx->num_recs + 1, sizeof(TVRec))) return false;
+    ctx->recs = recs;
+    ctx->recs_cap = cap;
+    ctx->recs[ctx->num_recs++] = (TVRec){.wrapper = wrapper};
+    return true;
 }
 
 /* Per-conversion memo lookup (issue #83). Linear scan by pointer equality —
@@ -914,33 +1016,52 @@ static void tv_ctx_add_rec(TVCtx *ctx, EastType *wrapper)
 static EastValue *tv_memo_lookup(TVCtx *ctx, EastType *type)
 {
     for (size_t i = 0; i < ctx->memo_len; i++) {
-        if (ctx->memo_keys[i] == type) {
-            east_value_retain(ctx->memo_vals[i]);
-            return ctx->memo_vals[i];
+        if (ctx->memo[i].type == type) {
+            east_value_retain(ctx->memo[i].value);
+            return ctx->memo[i].value;
         }
     }
     return NULL;
 }
 
-/* Store (type, result) in the memo; the cache holds its own +1 reference. */
-static void tv_memo_store(TVCtx *ctx, EastType *type, EastValue *result)
+/* Store (type, result) in the memo; the cache holds its own +1 reference.
+ * False when memory cannot be had: the caller then fails the conversion, as
+ * a value written without the sharing would not be TypeScript's bytes. */
+static bool tv_memo_store(TVCtx *ctx, EastType *type, EastValue *result)
 {
-    if (ctx->memo_len >= ctx->memo_cap) {
-        size_t new_cap = ctx->memo_cap ? ctx->memo_cap * 2 : 8;
-        EastType **nk = realloc(ctx->memo_keys, new_cap * sizeof(*nk));
-        if (!nk) return;
-        ctx->memo_keys = nk;
-        EastValue **nv = realloc(ctx->memo_vals, new_cap * sizeof(*nv));
-        if (!nv) return;
-        ctx->memo_vals = nv;
-        ctx->memo_cap = new_cap;
-    }
-    ctx->memo_keys[ctx->memo_len] = type;
+    void *memo = ctx->memo;
+    size_t cap = ctx->memo_cap;
+    if (!east_grow(&memo, &cap, ctx->memo_len < 8 ? 8 : ctx->memo_len + 1, sizeof(TVMemo)))
+        return false;
+    ctx->memo = memo;
+    ctx->memo_cap = cap;
     east_value_retain(result);
-    ctx->memo_vals[ctx->memo_len] = result;
-    ctx->memo_len++;
+    ctx->memo[ctx->memo_len++] = (TVMemo){.type = type, .value = result};
+    return true;
 }
 
+/* The case `case_name` of `vtype` holding `payload`, whose reference it takes
+ * (east_variant_new retains its own). NULL when payload is NULL or memory
+ * cannot be had. */
+static EastValue *case_of(const char *case_name, EastValue *payload, EastType *vtype)
+{
+    EastValue *v = payload ? east_variant_new(case_name, payload, vtype) : NULL;
+    east_value_release(payload);
+    return v;
+}
+
+/* Appends `item` to `arr` and drops the caller's reference; false when the
+ * push could not be made (east_array_push leaves the array as it was). */
+static bool push_owned(EastValue *arr, EastValue *item)
+{
+    size_t before = east_array_len(arr);
+    if (item) east_array_push(arr, item);
+    east_value_release(item);
+    return item && east_array_len(arr) == before + 1;
+}
+
+/* A field (or case) {name, type} of a Struct (or Variant) type value; takes
+ * the reference to `type_val`. NULL when it is NULL or memory cannot be had. */
 static EastValue *make_field_value(const char *name, EastValue *type_val)
 {
     EastType *field_type = east_type_type->data.recursive.node; /* inner variant */
@@ -956,49 +1077,59 @@ static EastValue *make_field_value(const char *name, EastValue *type_val)
     }
 
     const char *names[] = {"name", "type"};
-    EastValue *vals[] = {east_string(name), type_val};
-    EastValue *s = east_struct_new(names, vals, 2, field_struct_type);
-    east_value_release(vals[0]);
+    EastValue *name_v = east_string(name);
+    EastValue *vals[] = {name_v, type_val};
+    EastValue *s = name_v && type_val ? east_struct_new(names, vals, 2, field_struct_type) : NULL;
+    east_value_release(name_v);
     east_value_release(type_val);
     return s;
 }
 
+/* The type value of `type`, a reference the caller owns; NULL when memory
+ * cannot be had. Every value it builds a part with is retained by that part
+ * (east_variant_new, east_struct_new, east_array_push), so each reference
+ * made here is dropped once the part holds its own. */
 static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
 {
     if (!type) return NULL;
 
     /* Check for self-reference: pointer matches a recursive wrapper.
      * Produce Recursive(variant("ref", id)). */
-    for (int i = ctx->num_recs - 1; i >= 0; i--) {
+    for (size_t i = ctx->num_recs; i-- > 0;) {
         if (type == ctx->recs[i].wrapper) {
+            /* A wrapper with no id — one another type has, or one memory
+             * could not be had to name — is no value: the reason is posted. */
             int64_t id = east_type_structural_id(ctx->recs[i].wrapper);
+            if (id < 0) return NULL;
             /* Get the Recursive case's variant type (VariantType({ref, wrapper})) */
             EastType *vtype = east_type_type->data.recursive.node;
             EastType *rec_case_type = vtype->data.variant.cases[TT_RECURSIVE].type;
-            EastValue *ref_val = east_variant_new("ref", east_integer(id), rec_case_type);
-            return east_variant_new("Recursive", ref_val, vtype);
+            return case_of("Recursive", case_of("ref", east_integer(id), rec_case_type), vtype);
         }
     }
 
     if (type->kind == EAST_TYPE_RECURSIVE) {
-        /* Recursive wrapper: produce Recursive(variant("wrapper", struct({id, inner}))) */
-        tv_ctx_add_rec(ctx, type);
+        /* Recursive wrapper: produce Recursive(variant("wrapper", struct({id, inner}))),
+         * under its id — named before its inner type is written, which refs
+         * to it inside take; one with no id is no value, the reason posted. */
+        int64_t id = east_type_structural_id(type);
+        if (id < 0) return NULL;
+        if (!tv_ctx_add_rec(ctx, type)) return NULL;
         EastValue *inner = type_to_value_ctx(type->data.recursive.node, ctx);
         ctx->num_recs--;
 
-        int64_t id = east_type_structural_id(type);
         EastType *vtype = east_type_type->data.recursive.node;
         EastType *rec_case_type = vtype->data.variant.cases[TT_RECURSIVE].type;
         EastType *wrapper_struct_type =
             rec_case_type->data.variant.cases[1].type; /* "wrapper" case */
         const char *w_names[] = {"id", "inner"};
-        EastValue *w_vals[] = {east_integer(id), inner};
-        EastValue *ws = east_struct_new(w_names, w_vals, 2, wrapper_struct_type);
-        east_value_release(w_vals[0]);
+        EastValue *id_v = east_integer(id);
+        EastValue *w_vals[] = {id_v, inner};
+        EastValue *ws =
+            id_v && inner ? east_struct_new(w_names, w_vals, 2, wrapper_struct_type) : NULL;
+        east_value_release(id_v);
         east_value_release(inner);
-        EastValue *wv = east_variant_new("wrapper", ws, rec_case_type);
-        east_value_release(ws);
-        return east_variant_new("Recursive", wv, vtype);
+        return case_of("Recursive", case_of("wrapper", ws, rec_case_type), vtype);
     }
 
     EastType *vtype = east_type_type->data.recursive.node; /* inner variant */
@@ -1055,47 +1186,25 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
     case EAST_TYPE_BLOB:
         return east_variant_new("Blob", east_null(), vtype);
 
-    case EAST_TYPE_ARRAY: {
-        tv_ctx_push(ctx);
-        EastValue *elem = type_to_value_ctx(type->data.element, ctx);
-        tv_ctx_pop(ctx);
-        result = east_variant_new("Array", elem, vtype);
+    case EAST_TYPE_ARRAY:
+        result = case_of("Array", type_to_value_ctx(type->data.element, ctx), vtype);
         break;
-    }
-    case EAST_TYPE_SET: {
-        tv_ctx_push(ctx);
-        EastValue *elem = type_to_value_ctx(type->data.element, ctx);
-        tv_ctx_pop(ctx);
-        result = east_variant_new("Set", elem, vtype);
+    case EAST_TYPE_SET:
+        result = case_of("Set", type_to_value_ctx(type->data.element, ctx), vtype);
         break;
-    }
-    case EAST_TYPE_REF: {
-        tv_ctx_push(ctx);
-        EastValue *elem = type_to_value_ctx(type->data.element, ctx);
-        tv_ctx_pop(ctx);
-        result = east_variant_new("Ref", elem, vtype);
+    case EAST_TYPE_REF:
+        result = case_of("Ref", type_to_value_ctx(type->data.element, ctx), vtype);
         break;
-    }
-    case EAST_TYPE_VECTOR: {
-        tv_ctx_push(ctx);
-        EastValue *elem = type_to_value_ctx(type->data.element, ctx);
-        tv_ctx_pop(ctx);
-        result = east_variant_new("Vector", elem, vtype);
+    case EAST_TYPE_VECTOR:
+        result = case_of("Vector", type_to_value_ctx(type->data.element, ctx), vtype);
         break;
-    }
-    case EAST_TYPE_MATRIX: {
-        tv_ctx_push(ctx);
-        EastValue *elem = type_to_value_ctx(type->data.element, ctx);
-        tv_ctx_pop(ctx);
-        result = east_variant_new("Matrix", elem, vtype);
+    case EAST_TYPE_MATRIX:
+        result = case_of("Matrix", type_to_value_ctx(type->data.element, ctx), vtype);
         break;
-    }
 
     case EAST_TYPE_DICT: {
-        tv_ctx_push(ctx);
         EastValue *key = type_to_value_ctx(type->data.dict.key, ctx);
-        EastValue *val = type_to_value_ctx(type->data.dict.value, ctx);
-        tv_ctx_pop(ctx);
+        EastValue *val = key ? type_to_value_ctx(type->data.dict.value, ctx) : NULL;
         /* Find Dict case type: {key: self, value: self} */
         EastType *dict_struct = NULL;
         for (size_t i = 0; i < vtype->data.variant.num_cases; i++) {
@@ -1106,10 +1215,10 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
         }
         const char *names[] = {"key", "value"};
         EastValue *vals[] = {key, val};
-        EastValue *payload = east_struct_new(names, vals, 2, dict_struct);
+        EastValue *payload = key && val ? east_struct_new(names, vals, 2, dict_struct) : NULL;
         east_value_release(key);
         east_value_release(val);
-        result = east_variant_new("Dict", payload, vtype);
+        result = case_of("Dict", payload, vtype);
         break;
     }
 
@@ -1128,16 +1237,16 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
                 break;
             }
         }
-        tv_ctx_push(ctx);
         EastValue *arr = east_array_new(arr_type ? arr_type->data.element : NULL);
-        for (size_t i = 0; i < n; i++) {
+        for (size_t i = 0; arr && i < n; i++) {
             EastValue *field =
                 make_field_value(fields[i].name, type_to_value_ctx(fields[i].type, ctx));
-            east_array_push(arr, field);
-            east_value_release(field);
+            if (!push_owned(arr, field)) {
+                east_value_release(arr);
+                arr = NULL;
+            }
         }
-        tv_ctx_pop(ctx);
-        result = east_variant_new(case_name, arr, vtype);
+        result = case_of(case_name, arr, vtype);
         break;
     }
 
@@ -1147,16 +1256,15 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
         const char *case_name = is_async ? "AsyncFunction" : "Function";
         size_t ni = type->data.function.num_inputs;
 
-        tv_ctx_push(ctx);
         /* Build inputs array */
         EastValue *inputs = east_array_new(east_type_type);
-        for (size_t i = 0; i < ni; i++) {
-            EastValue *inp = type_to_value_ctx(type->data.function.inputs[i], ctx);
-            east_array_push(inputs, inp);
-            east_value_release(inp);
+        for (size_t i = 0; inputs && i < ni; i++) {
+            if (!push_owned(inputs, type_to_value_ctx(type->data.function.inputs[i], ctx))) {
+                east_value_release(inputs);
+                inputs = NULL;
+            }
         }
-        EastValue *output = type_to_value_ctx(type->data.function.output, ctx);
-        tv_ctx_pop(ctx);
+        EastValue *output = inputs ? type_to_value_ctx(type->data.function.output, ctx) : NULL;
 
         /* Find function case type: {inputs: Array(self), output: self} */
         EastType *fn_struct = NULL;
@@ -1168,10 +1276,10 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
         }
         const char *names[] = {"inputs", "output"};
         EastValue *vals[] = {inputs, output};
-        EastValue *payload = east_struct_new(names, vals, 2, fn_struct);
+        EastValue *payload = inputs && output ? east_struct_new(names, vals, 2, fn_struct) : NULL;
         east_value_release(inputs);
         east_value_release(output);
-        result = east_variant_new(case_name, payload, vtype);
+        result = case_of(case_name, payload, vtype);
         break;
     }
 
@@ -1183,7 +1291,10 @@ static EastValue *type_to_value_ctx(EastType *type, TVCtx *ctx)
     /* Store composite results so a later occurrence of the same interned
      * EastType* shares this exact EastValue* (issue #83). The cache holds its
      * own reference; the caller's +1 is separate. */
-    if (memoizable && result) tv_memo_store(ctx, type, result);
+    if (memoizable && result && !tv_memo_store(ctx, type, result)) {
+        east_value_release(result);
+        return NULL;
+    }
 
     return result;
 }
@@ -1192,23 +1303,16 @@ EastValue *east_type_to_value(EastType *type)
 {
     if (!type) return NULL;
     if (!east_type_type) east_type_of_type_init();
-    TVCtx ctx = {.len = 0,
-                 .cap = 0,
-                 .recs = NULL,
-                 .num_recs = 0,
-                 .recs_cap = 0,
-                 .memo_keys = NULL,
-                 .memo_vals = NULL,
-                 .memo_len = 0,
-                 .memo_cap = 0};
+    if (!east_type_type) return NULL; /* the descriptors could not be built */
+    TVCtx ctx = {
+        .recs = NULL, .num_recs = 0, .recs_cap = 0, .memo = NULL, .memo_len = 0, .memo_cap = 0};
     EastValue *result = type_to_value_ctx(type, &ctx);
     /* Release the memo cache's own references (issue #83). Each stored value
      * got exactly one retain on store; this balances it. The result tree holds
      * its own references independently, so it survives. */
     for (size_t i = 0; i < ctx.memo_len; i++)
-        east_value_release(ctx.memo_vals[i]);
-    free(ctx.memo_keys);
-    free(ctx.memo_vals);
+        east_value_release(ctx.memo[i].value);
+    free(ctx.memo);
     free(ctx.recs);
     return result;
 }
@@ -1276,91 +1380,50 @@ static const char *label_from_value(EastValue *label_v)
  * Works because the beast2 decoder deduplicates Struct/Variant values
  * by byte range — identical bytes produce the same EastValue pointer.
  * So pointer equality is sufficient for cache lookup: O(1).
- *
- * When a pre-built type table is available (e.g. from beast2 decode),
- * the table is checked first for O(1) pointer-match resolution —
- * avoiding the expensive east_type_from_value path entirely.
  */
 typedef struct {
-    /* Pre-built type table (not owned — caller manages lifetime) */
-    EastValue **table_values;
-    EastType **table_types;
-    size_t table_len;
-    /* Overflow cache for types not in the table */
-    EastValue **values; /* type descriptor values (NOT retained — just pointers for comparison) */
-    EastType **types;   /* corresponding EastType* (retained) */
-    size_t len;
-    size_t cap;
-} TypeCache;
+    EastValue *value; /* a type value (borrowed: it lives as long as the IR value) */
+    EastType *type;   /* what it converts to (immortal) */
+} TypeOfValue;
 
-static TypeCache ir_type_cache = {NULL, NULL, 0, NULL, NULL, 0, 0};
+/* One conversion of an IR value (east_ir_from_value): the types its nodes'
+ * type values convert to, and whether it has failed. Each conversion has its
+ * own, so conversions on several threads at once, or one inside another,
+ * never share state. Once `failed` is set every node converts to nothing, so
+ * a refusal deep in the program ends the walk at once, and the whole program
+ * is refused — with the reason posted through east_builtin_error by the part
+ * that refused it. */
+typedef struct {
+    TypeOfValue *types;
+    size_t len, cap;
+    bool failed;
+} IRConv;
 
-static void type_cache_init(void)
+#define IR_CONV_NO_MEMORY "out of memory loading the program"
+
+/* Fails the conversion, posting `why` unless it has failed already (the
+ * first reason is the one kept). */
+static void conv_fail(IRConv *cv, const char *why)
 {
-    ir_type_cache.table_values = NULL;
-    ir_type_cache.table_types = NULL;
-    ir_type_cache.table_len = 0;
-    ir_type_cache.len = 0;
-    ir_type_cache.cap = 32;
-    ir_type_cache.values = calloc(ir_type_cache.cap, sizeof(EastValue *));
-    ir_type_cache.types = calloc(ir_type_cache.cap, sizeof(EastType *));
+    if (cv->failed) return;
+    cv->failed = true;
+    east_builtin_error(why);
 }
 
-
-static void type_cache_free(void)
-{
-    for (size_t i = 0; i < ir_type_cache.len; i++) {
-        east_type_release(ir_type_cache.types[i]);
-    }
-    free(ir_type_cache.values);
-    free(ir_type_cache.types);
-    ir_type_cache.table_values = NULL;
-    ir_type_cache.table_types = NULL;
-    ir_type_cache.table_len = 0;
-    ir_type_cache.values = NULL;
-    ir_type_cache.types = NULL;
-    ir_type_cache.len = 0;
-    ir_type_cache.cap = 0;
-}
-
-static EastType *type_cache_get(EastValue *tv)
+static EastType *type_cache_get(IRConv *cv, EastValue *tv)
 {
     if (!tv) return NULL;
 
-    /* Beast2 fast path: type stored as integer index into type table.
-     * Resolves directly to EastType* — no EastValue→EastType conversion. */
-    if (tv->kind == EAST_VAL_INTEGER && ir_type_cache.table_types) {
-        size_t idx = (size_t)tv->data.integer;
-        if (idx < ir_type_cache.table_len) {
-            east_type_retain(ir_type_cache.table_types[idx]);
-            return ir_type_cache.table_types[idx];
-        }
-    }
-
-    /* Fast path: check pre-built type table (pointer equality) */
-    if (ir_type_cache.table_values) {
-        for (size_t i = 0; i < ir_type_cache.table_len; i++) {
-            if (ir_type_cache.table_values[i] == tv) {
-                east_type_retain(ir_type_cache.table_types[i]);
-                return ir_type_cache.table_types[i];
-            }
-        }
-    }
-
-    /* Check overflow cache (pointer equality) */
-    for (size_t i = 0; i < ir_type_cache.len; i++) {
-        if (ir_type_cache.values[i] == tv) {
-            east_type_retain(ir_type_cache.types[i]);
-            return ir_type_cache.types[i];
-        }
+    /* Check the cache (pointer equality) */
+    for (size_t i = 0; i < cv->len; i++) {
+        if (cv->types[i].value == tv) return cv->types[i].type;
     }
 
     /* Fall back to value equality for non-deduped values */
-    for (size_t i = 0; i < ir_type_cache.len; i++) {
-        if (east_value_equal(ir_type_cache.values[i], tv)) {
-            ir_type_cache.values[i] = tv;
-            east_type_retain(ir_type_cache.types[i]);
-            return ir_type_cache.types[i];
+    for (size_t i = 0; i < cv->len; i++) {
+        if (east_value_equal(cv->types[i].value, tv)) {
+            cv->types[i].value = tv;
+            return cv->types[i].type;
         }
     }
 
@@ -1368,25 +1431,30 @@ static EastType *type_cache_get(EastValue *tv)
     EastType *type = east_type_from_value(tv);
     if (!type) return NULL;
 
-    if (ir_type_cache.len >= ir_type_cache.cap) {
-        ir_type_cache.cap *= 2;
-        ir_type_cache.values =
-            realloc(ir_type_cache.values, ir_type_cache.cap * sizeof(EastValue *));
-        ir_type_cache.types = realloc(ir_type_cache.types, ir_type_cache.cap * sizeof(EastType *));
+    /* A type the cache has no room for is still this node's: the next node
+     * of it converts its type value again. */
+    void *grown = cv->types;
+    size_t cap = cv->cap;
+    if (east_grow(&grown, &cap, cv->len < 32 ? 32 : cv->len + 1, sizeof(TypeOfValue))) {
+        cv->types = grown;
+        cv->cap = cap;
+        cv->types[cv->len++] = (TypeOfValue){.value = tv, .type = type};
     }
-    ir_type_cache.values[ir_type_cache.len] = tv;
-    east_type_retain(type);
-    ir_type_cache.types[ir_type_cache.len] = type;
-    ir_type_cache.len++;
-
     return type;
 }
 
-/* Convert type field (EastTypeType variant) to EastType*, with caching */
-static EastType *type_field(EastValue *s)
+/* Convert type field (EastTypeType variant) to EastType*, with caching. A
+ * type value that converts to no type fails the program: every node has one,
+ * and the evaluator reads it. Its reason is east_type_from_value's. */
+static EastType *type_field(IRConv *cv, EastValue *s)
 {
-    EastValue *tv = east_struct_get_field_idx(s, IR_TYPE);
-    return type_cache_get(tv);
+    EastType *type = type_cache_get(cv, east_struct_get_field_idx(s, IR_TYPE));
+    if (!type) {
+        char *why = east_builtin_get_error();
+        conv_fail(cv, why ? why : "a node's type does not convert to a type");
+        free(why);
+    }
+    return type;
 }
 
 /* Convert a literal value (LiteralValueType variant) to EastValue* */
@@ -1409,7 +1477,7 @@ static EastValue *literal_from_value(EastValue *v)
 }
 
 /* Forward declaration */
-static IRNode *convert_ir(EastValue *v);
+static IRNode *convert_ir(IRConv *cv, EastValue *v);
 
 /* Release a temporary array of IRNode* after passing to an ir_* constructor
  * (which retains via ir_nodes_dup).  Releases each element and frees array. */
@@ -1433,47 +1501,66 @@ static void free_temp_types(EastType **types, size_t n)
     free(types);
 }
 
-/* Convert an array of IR values to an array of IRNode* */
-static IRNode **convert_ir_array(EastValue *arr, size_t *out_count)
+/* Convert an array of IR values to an array of IRNode*. The count is set
+ * only with the array, so a builder never sees one without the other. */
+static IRNode **convert_ir_array(IRConv *cv, EastValue *arr, size_t *out_count)
 {
-    if (!arr || arr->kind != EAST_VAL_ARRAY) {
-        *out_count = 0;
+    *out_count = 0;
+    if (!arr || arr->kind != EAST_VAL_ARRAY) return NULL;
+    size_t n = arr->data.array.len;
+    if (n == 0) return NULL;
+    IRNode **nodes = east_calloc_array(n, sizeof(IRNode *));
+    if (!nodes) {
+        conv_fail(cv, IR_CONV_NO_MEMORY);
         return NULL;
     }
-    size_t n = arr->data.array.len;
     *out_count = n;
-    if (n == 0) return NULL;
-    IRNode **nodes = calloc(n, sizeof(IRNode *));
     for (size_t i = 0; i < n; i++) {
-        nodes[i] = convert_ir(arr->data.array.items[i]);
+        nodes[i] = convert_ir(cv, arr->data.array.items[i]);
     }
     return nodes;
 }
 
 /* Convert an array of type values to EastType**, with interning */
-static EastType **convert_type_array(EastValue *arr, size_t *out_count)
+static EastType **convert_type_array(IRConv *cv, EastValue *arr, size_t *out_count)
 {
-    if (!arr || arr->kind != EAST_VAL_ARRAY) {
-        *out_count = 0;
+    *out_count = 0;
+    if (!arr || arr->kind != EAST_VAL_ARRAY) return NULL;
+    size_t n = arr->data.array.len;
+    if (n == 0) return NULL;
+    EastType **types = east_calloc_array(n, sizeof(EastType *));
+    if (!types) {
+        conv_fail(cv, IR_CONV_NO_MEMORY);
         return NULL;
     }
-    size_t n = arr->data.array.len;
     *out_count = n;
-    if (n == 0) return NULL;
-    EastType **types = calloc(n, sizeof(EastType *));
     for (size_t i = 0; i < n; i++) {
-        types[i] = type_cache_get(arr->data.array.items[i]);
+        types[i] = type_cache_get(cv, arr->data.array.items[i]);
+        if (!types[i]) {
+            char *why = east_builtin_get_error();
+            conv_fail(cv, why ? why : "a type parameter does not convert to a type");
+            free(why);
+        }
     }
     return types;
 }
 
+/* A copy of `s` for a node under construction; NULL, with the conversion
+ * failed, when it cannot be had. */
+static char *conv_strdup(IRConv *cv, const char *s)
+{
+    char *copy = strdup(s);
+    if (!copy) conv_fail(cv, IR_CONV_NO_MEMORY);
+    return copy;
+}
+
 /* Extract IRVariable info from a Variable IR node value */
-static IRVariable var_from_ir_value(EastValue *v)
+static IRVariable var_from_ir_value(IRConv *cv, EastValue *v)
 {
     IRVariable var = {0};
     if (!v || v->kind != EAST_VAL_VARIANT) return var;
     EastValue *s = v->data.variant.value;
-    var.name = strdup(get_str_idx(s, VAR_NAME));
+    var.name = conv_strdup(cv, get_str_idx(s, VAR_NAME));
     var.mutable = get_bool_idx(s, VAR_MUTABLE);
     var.captured = get_bool_idx(s, VAR_CAPTURED);
     EastValue *loc_id_v = get_field_idx(s, IR_LOC_ID);
@@ -1501,20 +1588,38 @@ static IRNode *with_loc(IRNode *node, EastValue *s)
     return node;
 }
 
-static IRNode *convert_ir(EastValue *v)
+/* Every node of a program converts, or the program does not: a node that
+ * cannot be built fails the conversion (IRConv), and the caller is handed
+ * nothing. A child of a node is always an IR value — the IR type says so —
+ * so one that is not fails it too. */
+static IRNode *convert_ir(IRConv *cv, EastValue *v)
 {
-    if (!v || v->kind != EAST_VAL_VARIANT) return NULL;
+    if (cv->failed) return NULL;
+    if (!v || v->kind != EAST_VAL_VARIANT) {
+        conv_fail(cv, "the program holds a part that is no IR node");
+        return NULL;
+    }
+    /* A program nested past what the thread's stack holds — or one that holds
+     * itself, which a beast2 blob can spell by aliasing an array inside
+     * itself — is refused, as a call nested too deeply is (stack_guard.c),
+     * rather than overflowing the stack. */
+    if (east_stack_exhausted()) {
+        conv_fail(cv, "the program is nested too deeply to load");
+        return NULL;
+    }
 
     size_t ci = v->data.variant.case_idx;
     const char *tag = east_variant_case_name(v); /* kept for AsyncFunction strcmp */
     EastValue *s = v->data.variant.value;        /* struct payload */
-    EastType *type = type_field(s);
+    EastType *type = type_field(cv, s);
     IRNode *result = NULL;
+    if (cv->failed) goto cleanup;
 
     /* ----- Value ----- */
     /* Value: { type, location, value } — field 2 = value */
     if (ci == IR_Value) {
         EastValue *lit = literal_from_value(get_field_idx(s, 2));
+        if (!lit) goto cleanup;
         result = with_loc(ir_value(type, lit), s);
         east_value_release(lit); /* ir_value retained it */
         goto cleanup;
@@ -1533,8 +1638,8 @@ static IRNode *convert_ir(EastValue *v)
     /* Let: { type, location, variable, value } — 2=variable, 3=value */
     if (ci == IR_Let) {
         EastValue *var_v = get_field_idx(s, 2);
-        IRVariable var = var_from_ir_value(var_v);
-        IRNode *val = convert_ir(get_field_idx(s, 3));
+        IRVariable var = var_from_ir_value(cv, var_v);
+        IRNode *val = convert_ir(cv, get_field_idx(s, 3));
         result = with_loc(ir_let(type, var.name, var.mutable, var.captured, val), s);
         ir_node_release(val);
         free(var.name);
@@ -1550,7 +1655,7 @@ static IRNode *convert_ir(EastValue *v)
             EastValue *vs = var_v->data.variant.value;
             name = get_str_idx(vs, VAR_NAME);
         }
-        IRNode *val = convert_ir(get_field_idx(s, 3));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 3));
         result = with_loc(ir_assign(type, name, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1572,7 +1677,7 @@ static IRNode *convert_ir(EastValue *v)
      * Honouring the As annotation here means the inner node sees the
      * widened type at construction, so case_idx is correct from day one. */
     if (ci == IR_As) {
-        IRNode *inner = convert_ir(get_field_idx(s, 2));
+        IRNode *inner = convert_ir(cv, get_field_idx(s, 2));
         if (inner && type) {
             if (inner->type) east_type_release(inner->type);
             inner->type = type;
@@ -1586,7 +1691,7 @@ static IRNode *convert_ir(EastValue *v)
     /* Block: { type, location, statements } — 2=statements */
     if (ci == IR_Block) {
         size_t n;
-        IRNode **stmts = convert_ir_array(get_field_idx(s, 2), &n);
+        IRNode **stmts = convert_ir_array(cv, get_field_idx(s, 2), &n);
         result = with_loc(ir_block(type, stmts, n), s);
         free_temp_nodes(stmts, n);
         goto cleanup;
@@ -1596,7 +1701,7 @@ static IRNode *convert_ir(EastValue *v)
     /* IfElse: { type, location, ifs, else_body } — 2=ifs, 3=else_body */
     if (ci == IR_IfElse) {
         EastValue *ifs = get_field_idx(s, 2);
-        IRNode *else_body = convert_ir(get_field_idx(s, 3));
+        IRNode *else_body = convert_ir(cv, get_field_idx(s, 3));
 
         /* Chain if/elif branches from right to left */
         if (!ifs || ifs->kind != EAST_VAL_ARRAY || ifs->data.array.len == 0) {
@@ -1607,9 +1712,10 @@ static IRNode *convert_ir(EastValue *v)
         result = else_body;
         for (size_t i = ifs->data.array.len; i > 0; i--) {
             EastValue *branch = ifs->data.array.items[i - 1];
-            IRNode *pred = convert_ir(east_struct_get_field_idx(branch, IF_PRED));
-            IRNode *body = convert_ir(east_struct_get_field_idx(branch, IF_BODY));
+            IRNode *pred = convert_ir(cv, east_struct_get_field_idx(branch, IF_PRED));
+            IRNode *body = convert_ir(cv, east_struct_get_field_idx(branch, IF_BODY));
             IRNode *next = ir_if_else(type, pred, body, result);
+            if (!next) conv_fail(cv, IR_CONV_NO_MEMORY);
             ir_node_release(pred);
             ir_node_release(body);
             ir_node_release(result);
@@ -1622,22 +1728,27 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- Match ----- */
     /* Match: { type, location, variant, cases } — 2=variant, 3=cases */
     if (ci == IR_Match) {
-        IRNode *expr = convert_ir(get_field_idx(s, 2));
+        IRNode *expr = convert_ir(cv, get_field_idx(s, 2));
         EastValue *cases_v = get_field_idx(s, 3);
-        size_t nc = cases_v ? cases_v->data.array.len : 0;
-        IRMatchCase *cases = calloc(nc > 0 ? nc : 1, sizeof(IRMatchCase));
+        size_t nc = cases_v && cases_v->kind == EAST_VAL_ARRAY ? cases_v->data.array.len : 0;
+        IRMatchCase *cases = east_calloc_array(nc, sizeof(IRMatchCase));
+        if (!cases) {
+            conv_fail(cv, IR_CONV_NO_MEMORY);
+            ir_node_release(expr);
+            goto cleanup;
+        }
         for (size_t i = 0; i < nc; i++) {
             EastValue *c = cases_v->data.array.items[i];
-            cases[i].case_name = strdup(get_str_idx(c, MC_CASE));
+            cases[i].case_name = conv_strdup(cv, get_str_idx(c, MC_CASE));
             EastValue *var_v = east_struct_get_field_idx(c, MC_VAR);
             if (var_v && var_v->kind == EAST_VAL_VARIANT) {
                 EastValue *vs = var_v->data.variant.value;
-                cases[i].bind.name = strdup(get_str_idx(vs, VAR_NAME));
+                cases[i].bind.name = conv_strdup(cv, get_str_idx(vs, VAR_NAME));
                 /* Compiler/JSON path: sub-node Variable locations not
                  * reconstructed. Left as NULL — round-trip through JSON
                  * loses debug info for sub-node Variables. */
             }
-            cases[i].body = convert_ir(east_struct_get_field_idx(c, MC_BODY));
+            cases[i].body = convert_ir(cv, east_struct_get_field_idx(c, MC_BODY));
         }
         result = with_loc(ir_match(type, expr, cases, nc), s);
         ir_node_release(expr);
@@ -1653,8 +1764,8 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- While ----- */
     /* While: { type, location, predicate, label, body } — 2=predicate, 3=label, 4=body */
     if (ci == IR_While) {
-        IRNode *cond = convert_ir(get_field_idx(s, 2));
-        IRNode *body = convert_ir(get_field_idx(s, 4));
+        IRNode *cond = convert_ir(cv, get_field_idx(s, 2));
+        IRNode *body = convert_ir(cv, get_field_idx(s, 4));
         const char *label = label_from_value(get_field_idx(s, 3));
         result = with_loc(ir_while(type, cond, body, label), s);
         ir_node_release(cond);
@@ -1666,8 +1777,8 @@ static IRNode *convert_ir(EastValue *v)
     /* ForArray: { type, location, array, label, key, value, body } — 2=array, 3=label, 4=key,
      * 5=value, 6=body */
     if (ci == IR_ForArray) {
-        IRNode *arr = convert_ir(get_field_idx(s, 2));
-        IRNode *body = convert_ir(get_field_idx(s, 6));
+        IRNode *arr = convert_ir(cv, get_field_idx(s, 2));
+        IRNode *body = convert_ir(cv, get_field_idx(s, 6));
         const char *label = label_from_value(get_field_idx(s, 3));
         EastValue *val_v = get_field_idx(s, 5);
         EastValue *key_v = get_field_idx(s, 4);
@@ -1688,8 +1799,8 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- ForSet ----- */
     /* ForSet: { type, location, set, label, key, body } — 2=set, 3=label, 4=key, 5=body */
     if (ci == IR_ForSet) {
-        IRNode *set = convert_ir(get_field_idx(s, 2));
-        IRNode *body = convert_ir(get_field_idx(s, 5));
+        IRNode *set = convert_ir(cv, get_field_idx(s, 2));
+        IRNode *body = convert_ir(cv, get_field_idx(s, 5));
         const char *label = label_from_value(get_field_idx(s, 3));
         EastValue *key_v = get_field_idx(s, 4);
         const char *var_name = "";
@@ -1706,8 +1817,8 @@ static IRNode *convert_ir(EastValue *v)
     /* ForDict: { type, location, dict, label, key, value, body } — 2=dict, 3=label, 4=key, 5=value,
      * 6=body */
     if (ci == IR_ForDict) {
-        IRNode *dict = convert_ir(get_field_idx(s, 2));
-        IRNode *body = convert_ir(get_field_idx(s, 6));
+        IRNode *dict = convert_ir(cv, get_field_idx(s, 2));
+        IRNode *body = convert_ir(cv, get_field_idx(s, 6));
         const char *label = label_from_value(get_field_idx(s, 3));
         EastValue *key_v = get_field_idx(s, 4);
         EastValue *val_v = get_field_idx(s, 5);
@@ -1731,19 +1842,23 @@ static IRNode *convert_ir(EastValue *v)
     if (ci == IR_Function || ci == IR_AsyncFunction) {
         EastValue *caps_v = get_field_idx(s, 2);
         EastValue *params_v = get_field_idx(s, 3);
-        IRNode *body = convert_ir(get_field_idx(s, 4));
+        IRNode *body = convert_ir(cv, get_field_idx(s, 4));
 
-        size_t nc = caps_v ? caps_v->data.array.len : 0;
-        size_t np = params_v ? params_v->data.array.len : 0;
+        size_t nc = caps_v && caps_v->kind == EAST_VAL_ARRAY ? caps_v->data.array.len : 0;
+        size_t np = params_v && params_v->kind == EAST_VAL_ARRAY ? params_v->data.array.len : 0;
 
-        IRVariable *captures = nc > 0 ? calloc(nc, sizeof(IRVariable)) : NULL;
-        IRVariable *params = np > 0 ? calloc(np, sizeof(IRVariable)) : NULL;
+        IRVariable *captures = east_calloc_array(nc, sizeof(IRVariable));
+        IRVariable *params = east_calloc_array(np, sizeof(IRVariable));
+        if (!captures || !params) {
+            conv_fail(cv, IR_CONV_NO_MEMORY);
+            nc = np = 0; /* nothing of either to free but the arrays */
+        }
 
         for (size_t i = 0; i < nc; i++) {
-            captures[i] = var_from_ir_value(caps_v->data.array.items[i]);
+            captures[i] = var_from_ir_value(cv, caps_v->data.array.items[i]);
         }
         for (size_t i = 0; i < np; i++) {
-            params[i] = var_from_ir_value(params_v->data.array.items[i]);
+            params[i] = var_from_ir_value(cv, params_v->data.array.items[i]);
         }
 
         /* ci is an IR case index here (IR_Function / IR_AsyncFunction), not a
@@ -1757,7 +1872,7 @@ static IRNode *convert_ir(EastValue *v)
         /* Store original IR variant value for serialization.
          * Skip for arena values (ref_count < 0 / immortal) — they are freed
          * in bulk after IR conversion and must not be referenced later. */
-        if (v->ref_count >= 0) {
+        if (result && v->ref_count >= 0) {
             result->data.function.source_ir = v;
             east_value_retain(v);
         }
@@ -1774,9 +1889,9 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- Call / CallAsync ----- */
     /* Call: { type, location, function, arguments } — 2=function, 3=arguments */
     if (ci == IR_Call || ci == IR_CallAsync) {
-        IRNode *func = convert_ir(get_field_idx(s, 2));
+        IRNode *func = convert_ir(cv, get_field_idx(s, 2));
         size_t n;
-        IRNode **args = convert_ir_array(get_field_idx(s, 3), &n);
+        IRNode **args = convert_ir_array(cv, get_field_idx(s, 3), &n);
         if (ci == IR_CallAsync) {
             result = with_loc(ir_call_async(type, func, args, n), s);
         } else {
@@ -1795,8 +1910,8 @@ static IRNode *convert_ir(EastValue *v)
         bool is_async = get_bool_idx(s, 5);
         bool is_optional = get_bool_idx(s, 6);
         size_t ntp, nargs;
-        EastType **tp = convert_type_array(get_field_idx(s, 3), &ntp);
-        IRNode **args = convert_ir_array(get_field_idx(s, 4), &nargs);
+        EastType **tp = convert_type_array(cv, get_field_idx(s, 3), &ntp);
+        IRNode **args = convert_ir_array(cv, get_field_idx(s, 4), &nargs);
         result = with_loc(ir_platform(type, name, tp, ntp, args, nargs, is_async, is_optional), s);
         free_temp_types(tp, ntp);
         free_temp_nodes(args, nargs);
@@ -1808,8 +1923,8 @@ static IRNode *convert_ir(EastValue *v)
     if (ci == IR_Builtin) {
         const char *name = get_str_idx(s, 2);
         size_t ntp, nargs;
-        EastType **tp = convert_type_array(get_field_idx(s, 3), &ntp);
-        IRNode **args = convert_ir_array(get_field_idx(s, 4), &nargs);
+        EastType **tp = convert_type_array(cv, get_field_idx(s, 3), &ntp);
+        IRNode **args = convert_ir_array(cv, get_field_idx(s, 4), &nargs);
         result = with_loc(ir_builtin(type, name, tp, ntp, args, nargs), s);
         free_temp_types(tp, ntp);
         free_temp_nodes(args, nargs);
@@ -1819,7 +1934,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- Return ----- */
     /* Return: { type, location, value } — 2=value */
     if (ci == IR_Return) {
-        IRNode *val = convert_ir(get_field_idx(s, 2));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 2));
         result = with_loc(ir_return(type, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1844,7 +1959,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- Error ----- */
     /* Error: { type, location, message } — 2=message */
     if (ci == IR_Error) {
-        IRNode *msg = convert_ir(get_field_idx(s, 2));
+        IRNode *msg = convert_ir(cv, get_field_idx(s, 2));
         result = with_loc(ir_error(type, msg), s);
         ir_node_release(msg);
         goto cleanup;
@@ -1854,8 +1969,8 @@ static IRNode *convert_ir(EastValue *v)
     /* TryCatch: { type, location, try_body, catch_body, message, stack, finally_body } — 2=try,
      * 3=catch, 4=msg, 5=stack, 6=finally */
     if (ci == IR_TryCatch) {
-        IRNode *try_body = convert_ir(get_field_idx(s, 2));
-        IRNode *catch_body = convert_ir(get_field_idx(s, 3));
+        IRNode *try_body = convert_ir(cv, get_field_idx(s, 2));
+        IRNode *catch_body = convert_ir(cv, get_field_idx(s, 3));
         EastValue *msg_v = get_field_idx(s, 4);
         const char *message_var = "";
         if (msg_v && msg_v->kind == EAST_VAL_VARIANT) {
@@ -1866,7 +1981,7 @@ static IRNode *convert_ir(EastValue *v)
         if (stack_v && stack_v->kind == EAST_VAL_VARIANT) {
             stack_var = get_str_idx(stack_v->data.variant.value, VAR_NAME);
         }
-        IRNode *finally_body = convert_ir(get_field_idx(s, 6));
+        IRNode *finally_body = convert_ir(cv, get_field_idx(s, 6));
         result = with_loc(
             ir_try_catch(type, try_body, message_var, stack_var, catch_body, finally_body), s);
         ir_node_release(try_body);
@@ -1879,7 +1994,7 @@ static IRNode *convert_ir(EastValue *v)
     /* NewArray: { type, location, values } — 2=values */
     if (ci == IR_NewArray) {
         size_t n;
-        IRNode **items = convert_ir_array(get_field_idx(s, 2), &n);
+        IRNode **items = convert_ir_array(cv, get_field_idx(s, 2), &n);
         result = with_loc(ir_new_array(type, items, n), s);
         free_temp_nodes(items, n);
         goto cleanup;
@@ -1889,7 +2004,7 @@ static IRNode *convert_ir(EastValue *v)
     /* NewSet: { type, location, values } — 2=values */
     if (ci == IR_NewSet) {
         size_t n;
-        IRNode **items = convert_ir_array(get_field_idx(s, 2), &n);
+        IRNode **items = convert_ir_array(cv, get_field_idx(s, 2), &n);
         result = with_loc(ir_new_set(type, items, n), s);
         free_temp_nodes(items, n);
         goto cleanup;
@@ -1900,12 +2015,18 @@ static IRNode *convert_ir(EastValue *v)
     if (ci == IR_NewDict) {
         EastValue *vals = get_field_idx(s, 2);
         size_t n = (vals && vals->kind == EAST_VAL_ARRAY) ? vals->data.array.len : 0;
-        IRNode **keys = calloc(n > 0 ? n : 1, sizeof(IRNode *));
-        IRNode **values = calloc(n > 0 ? n : 1, sizeof(IRNode *));
+        IRNode **keys = east_calloc_array(n, sizeof(IRNode *));
+        IRNode **values = east_calloc_array(n, sizeof(IRNode *));
+        if (!keys || !values) {
+            conv_fail(cv, IR_CONV_NO_MEMORY);
+            free(keys);
+            free(values);
+            goto cleanup;
+        }
         for (size_t i = 0; i < n; i++) {
             EastValue *entry = vals->data.array.items[i];
-            keys[i] = convert_ir(east_struct_get_field_idx(entry, KV_KEY));
-            values[i] = convert_ir(east_struct_get_field_idx(entry, KV_VALUE));
+            keys[i] = convert_ir(cv, east_struct_get_field_idx(entry, KV_KEY));
+            values[i] = convert_ir(cv, east_struct_get_field_idx(entry, KV_VALUE));
         }
         result = with_loc(ir_new_dict(type, keys, values, n), s);
         free_temp_nodes(keys, n);
@@ -1916,7 +2037,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- NewRef ----- */
     /* NewRef: { type, location, value } — 2=value */
     if (ci == IR_NewRef) {
-        IRNode *val = convert_ir(get_field_idx(s, 2));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 2));
         result = with_loc(ir_new_ref(type, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1926,7 +2047,7 @@ static IRNode *convert_ir(EastValue *v)
     /* NewVector: { type, location, values } — 2=values */
     if (ci == IR_NewVector) {
         size_t n;
-        IRNode **items = convert_ir_array(get_field_idx(s, 2), &n);
+        IRNode **items = convert_ir_array(cv, get_field_idx(s, 2), &n);
         result = with_loc(ir_new_vector(type, items, n), s);
         free_temp_nodes(items, n);
         goto cleanup;
@@ -1937,12 +2058,18 @@ static IRNode *convert_ir(EastValue *v)
     if (ci == IR_Struct) {
         EastValue *fields = get_field_idx(s, 2);
         size_t n = (fields && fields->kind == EAST_VAL_ARRAY) ? fields->data.array.len : 0;
-        char **names = calloc(n > 0 ? n : 1, sizeof(char *));
-        IRNode **values = calloc(n > 0 ? n : 1, sizeof(IRNode *));
+        char **names = east_calloc_array(n, sizeof(char *));
+        IRNode **values = east_calloc_array(n, sizeof(IRNode *));
+        if (!names || !values) {
+            conv_fail(cv, IR_CONV_NO_MEMORY);
+            free(names);
+            free(values);
+            goto cleanup;
+        }
         for (size_t i = 0; i < n; i++) {
             EastValue *f = fields->data.array.items[i];
-            names[i] = strdup(get_str_idx(f, SF_NAME));
-            values[i] = convert_ir(east_struct_get_field_idx(f, SF_VALUE));
+            names[i] = conv_strdup(cv, get_str_idx(f, SF_NAME));
+            values[i] = convert_ir(cv, east_struct_get_field_idx(f, SF_VALUE));
         }
         result = with_loc(ir_struct(type, names, values, n), s);
         free_temp_nodes(values, n);
@@ -1955,7 +2082,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- GetField ----- */
     /* GetField: { type, location, field, struct } — 2=field, 3=struct */
     if (ci == IR_GetField) {
-        IRNode *expr = convert_ir(get_field_idx(s, 3));
+        IRNode *expr = convert_ir(cv, get_field_idx(s, 3));
         const char *field_name = get_str_idx(s, 2);
         result = with_loc(ir_get_field(type, expr, field_name), s);
         ir_node_release(expr);
@@ -1966,7 +2093,7 @@ static IRNode *convert_ir(EastValue *v)
     /* Variant: { type, location, case, value } — 2=case, 3=value */
     if (ci == IR_Variant) {
         const char *case_name = get_str_idx(s, 2);
-        IRNode *val = convert_ir(get_field_idx(s, 3));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 3));
         result = with_loc(ir_variant(type, case_name, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1975,7 +2102,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- WrapRecursive ----- */
     /* WrapRecursive: { type, location, value } — 2=value */
     if (ci == IR_WrapRecursive) {
-        IRNode *val = convert_ir(get_field_idx(s, 2));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 2));
         result = with_loc(ir_wrap_recursive(type, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1984,7 +2111,7 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- UnwrapRecursive ----- */
     /* UnwrapRecursive: { type, location, value } — 2=value */
     if (ci == IR_UnwrapRecursive) {
-        IRNode *val = convert_ir(get_field_idx(s, 2));
+        IRNode *val = convert_ir(cv, get_field_idx(s, 2));
         result = with_loc(ir_unwrap_recursive(type, val), s);
         ir_node_release(val);
         goto cleanup;
@@ -1993,15 +2120,35 @@ static IRNode *convert_ir(EastValue *v)
     /* ----- NewMatrix ----- */
     /* NewMatrix: { type, location, values, rows, cols } — 2=values, 3=rows, 4=cols */
     if (ci == IR_NewMatrix) {
-        size_t n;
-        IRNode **items = convert_ir_array(get_field_idx(s, 2), &n);
+        EastValue *values = get_field_idx(s, 2);
         EastValue *rows_val = get_field_idx(s, 3);
         EastValue *cols_val = get_field_idx(s, 4);
-        size_t rows =
-            (rows_val && rows_val->kind == EAST_VAL_INTEGER) ? (size_t)rows_val->data.integer : 0;
-        size_t cols =
-            (cols_val && cols_val->kind == EAST_VAL_INTEGER) ? (size_t)cols_val->data.integer : 0;
-        result = with_loc(ir_new_matrix(type, items, n, rows, cols), s);
+        int64_t rows =
+            (rows_val && rows_val->kind == EAST_VAL_INTEGER) ? rows_val->data.integer : 0;
+        int64_t cols =
+            (cols_val && cols_val->kind == EAST_VAL_INTEGER) ? cols_val->data.integer : 0;
+        size_t count = values && values->kind == EAST_VAL_ARRAY ? values->data.array.len : 0;
+        /* The evaluator stores item i at element i of a rows x cols buffer:
+         * a matrix literal holds exactly rows * cols items, in TypeScript's
+         * words when it does not, and no dimension below zero. Checked before
+         * any item is converted. */
+        size_t cells;
+        if (rows < 0 || cols < 0 || !east_size_mul((size_t)rows, (size_t)cols, &cells) ||
+            cells != count) {
+            char *why = rows < 0 || cols < 0
+                            ? east_strfmt("Matrix shape %" PRId64 "\xc3\x97%" PRId64
+                                          " has a negative dimension",
+                                          rows, cols)
+                            : east_strfmt("Matrix data length %zu does not match shape %" PRId64
+                                          "\xc3\x97%" PRId64,
+                                          count, rows, cols);
+            conv_fail(cv, why ? why : "a matrix literal does not hold rows x cols items");
+            free(why);
+            goto cleanup;
+        }
+        size_t n;
+        IRNode **items = convert_ir_array(cv, values, &n);
+        result = with_loc(ir_new_matrix(type, items, n, (size_t)rows, (size_t)cols), s);
         free_temp_nodes(items, n);
         goto cleanup;
     }
@@ -2010,6 +2157,9 @@ static IRNode *convert_ir(EastValue *v)
     result = ir_value(type, east_null());
 
 cleanup:
+    /* A node that could not be built fails the program; a reason posted by
+     * whatever failed first stands. */
+    if (!result) conv_fail(cv, IR_CONV_NO_MEMORY);
     east_type_release(type);
     return result;
 }
@@ -2025,9 +2175,14 @@ static bool slot_resolution_disabled(void)
 
 IRNode *east_ir_from_value(EastValue *value)
 {
-    type_cache_init();
-    IRNode *result = convert_ir(value);
-    type_cache_free();
+    IRConv cv = {.types = NULL, .len = 0, .cap = 0, .failed = false};
+    IRNode *result = convert_ir(&cv, value);
+    free(cv.types);
+    if (cv.failed) {
+        /* Refused, or a part could not be had: the reason stays posted. */
+        ir_node_release(result);
+        return NULL;
+    }
     if (result && !slot_resolution_disabled()) ir_resolve_scopes(result);
     return result;
 }

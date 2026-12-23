@@ -116,7 +116,7 @@ def _run_on_east_c(
     ir_path = tmp_path / f"{tag}_ir.json"
     in_path = tmp_path / f"{tag}_in.json"
     out_path = tmp_path / f"{tag}_out.json"
-    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(east_fn._east_ir) + b"}")  # type: ignore[attr-defined]
+    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(east_fn._east_ir) + b',"source_map":{"stacks":[]}}')  # type: ignore[attr-defined]
     in_path.write_bytes(encode_json_for(in_type)(in_val))
     env = dict(os.environ, EAST_C_PACKAGE_PATH=str(ds_dir))
     proc = subprocess.run(

@@ -45,27 +45,45 @@
 /* GNU thread-local storage keyword -> MSVC. */
 #define __thread __declspec(thread)
 
-/* GCC/Clang atomic builtins (used for `int` ref_count inc/dec). MSVC has none;
- * map the two we use to Interlocked ops. ref_count is 32-bit `int`, so the
- * `long` Interlocked variant matches. _Interlocked* are full barriers, so the
- * memory-order argument is ignored. __atomic_{add,sub}_fetch return the NEW
- * value, while _InterlockedExchangeAdd returns the OLD (hence the +/- val). */
+/* GCC/Clang atomic builtins. MinGW and clang have the real, width-generic
+ * ones; MSVC has none, so the four the code base uses are mapped to
+ * Interlocked operations here, for the widths it uses them on: the 32-bit
+ * `int` reference counts (add, sub, load) and the 8-bit flags (load, store —
+ * EastType::gc_can_cycle). `long` is 32 bits on Windows, so the `long`
+ * Interlocked variants are the 32-bit ones. Each mapping dispatches on the
+ * operand's width, and an operand of any other width does not compile
+ * (EAST_ATOMIC_WIDTH_ check: a char array of negative size). _Interlocked*
+ * are full barriers, so the memory-order argument is ignored.
+ * __atomic_{add,sub}_fetch return the NEW value, while _InterlockedExchangeAdd
+ * returns the OLD (hence the +/- val). */
+#if !defined(__GNUC__) && !defined(__clang__)
 #define __ATOMIC_RELAXED 0
 #define __ATOMIC_CONSUME 1
 #define __ATOMIC_ACQUIRE 2
 #define __ATOMIC_RELEASE 3
 #define __ATOMIC_ACQ_REL 4
 #define __ATOMIC_SEQ_CST 5
+/* Compiles to nothing when `ok`; refuses to compile otherwise. */
+#define EAST_ATOMIC_WIDTH_(ok) ((void)sizeof(char[(ok) ? 1 : -1]))
+#define EAST_ATOMIC_IS_32_(ptr) (sizeof(*(ptr)) == 4)
+#define EAST_ATOMIC_IS_8_OR_32_(ptr) (sizeof(*(ptr)) == 1 || sizeof(*(ptr)) == 4)
 #define __atomic_add_fetch(ptr, val, mo)                                                           \
-    (_InterlockedExchangeAdd((volatile long *)(ptr), (long)(val)) + (long)(val))
+    (EAST_ATOMIC_WIDTH_(EAST_ATOMIC_IS_32_(ptr)),                                                  \
+     _InterlockedExchangeAdd((volatile long *)(ptr), (long)(val)) + (long)(val))
 #define __atomic_sub_fetch(ptr, val, mo)                                                           \
-    (_InterlockedExchangeAdd((volatile long *)(ptr), -(long)(val)) - (long)(val))
-/* 8-bit load/store (used for the uint8_t EastType::gc_can_cycle memo). The
- * GCC builtins are polymorphic; these mappings are 8-bit only — widen them
- * before using __atomic_load_n/__atomic_store_n on any other width. */
-#define __atomic_load_n(ptr, mo) ((unsigned char)_InterlockedOr8((volatile char *)(ptr), 0))
+    (EAST_ATOMIC_WIDTH_(EAST_ATOMIC_IS_32_(ptr)),                                                  \
+     _InterlockedExchangeAdd((volatile long *)(ptr), -(long)(val)) - (long)(val))
+/* The value at `ptr`, read at its own width: an 8-bit operand zero-extended,
+ * a 32-bit one whole. */
+#define __atomic_load_n(ptr, mo)                                                                   \
+    (EAST_ATOMIC_WIDTH_(EAST_ATOMIC_IS_8_OR_32_(ptr)),                                             \
+     sizeof(*(ptr)) == 1 ? (long)(unsigned char)_InterlockedOr8((volatile char *)(ptr), 0)         \
+                         : _InterlockedOr((volatile long *)(ptr), 0))
 #define __atomic_store_n(ptr, val, mo)                                                             \
-    ((void)_InterlockedExchange8((volatile char *)(ptr), (char)(val)))
+    (EAST_ATOMIC_WIDTH_(EAST_ATOMIC_IS_8_OR_32_(ptr)),                                             \
+     sizeof(*(ptr)) == 1 ? (void)_InterlockedExchange8((volatile char *)(ptr), (char)(val))        \
+                         : (void)_InterlockedExchange((volatile long *)(ptr), (long)(val)))
+#endif
 
 /* Reentrant time conversions. MinGW does not declare gmtime_r/localtime_r;
  * gmtime/localtime use a static buffer (fine for east-c's single-threaded CLI
@@ -146,13 +164,20 @@ static inline void east_init_crash_handling(void)
 }
 
 /* Cryptographically-strong random bytes. Windows has no /dev/urandom, so use
- * the system RNG. Returns 0 on success, -1 on failure. */
+ * the system RNG. BCryptGenRandom takes a 32-bit count, so a request past it
+ * is filled a chunk at a time: every byte is filled, or the call fails.
+ * Returns 0 on success, -1 on failure. */
 static inline int east_random_bytes(void *buf, size_t len)
 {
-    return BCRYPT_SUCCESS(
-               BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)len, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
-               ? 0
-               : -1;
+    PUCHAR at = (PUCHAR)buf;
+    while (len > 0) {
+        ULONG chunk = len > (size_t)0x40000000u ? (ULONG)0x40000000u : (ULONG)len;
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, at, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+            return -1;
+        at += chunk;
+        len -= chunk;
+    }
+    return 0;
 }
 
 /* ================================================================== */
@@ -497,6 +522,16 @@ void east_set_thread_limit(int threads);
  * Windows; 0 where the platform does not say. What a whole decode added is
  * the difference across it. */
 long east_resident_kb(void);
+
+/* Opens the file at `path` for writing as fopen(path, mode) does — `mode` is
+ * "w" or "a", with or without "b": truncated or appended to, and created when
+ * it is not there — and on POSIX creates a new file with mode 0644, read and
+ * write for its owner and read for everyone else, before the process's umask,
+ * where fopen would create it with 0666 (src/file_create.c). A file already
+ * there keeps its mode. On Windows it is fopen, which has no such modes. NULL
+ * with errno set as fopen sets it, EINVAL for any other mode, and no
+ * descriptor left open. Every file east-c creates is opened through it. */
+FILE *east_fopen_write(const char *path, const char *mode);
 
 /* Run the program entry point. East evaluation can recurse deeply, so the
  * binary is linked with a large stack reserve (see -Wl,--stack in the east-c

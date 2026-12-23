@@ -6,8 +6,13 @@
  * how we index into the buffer.
  */
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/compiler.h"
 #include "east/values.h"
+#include "int_wrap.h"
+#include "shape.h"
+#include "type_params.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,7 +107,8 @@ static EastValue *vector_set_impl(EastValue **args, size_t n)
         return NULL;
     }
     EastType *et = vec->data.vector.elem_type;
-    EastValue *result = east_vector_new(et, len);
+    EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     memcpy(result->data.vector.data, vec->data.vector.data, len * elem_size(et));
     vec_set_elem(result, (size_t)idx, args[2]);
     return result;
@@ -122,9 +128,10 @@ static EastValue *vector_slice_impl(EastValue **args, size_t n)
         east_builtin_error(msg);
         return NULL;
     }
-    if (start >= end) return east_vector_new(vec->data.vector.elem_type, 0);
     size_t count = (size_t)(end - start);
-    EastValue *result = east_vector_new(vec->data.vector.elem_type, count);
+    EastValue *result = east_vector_new_uninit(vec->data.vector.elem_type, count);
+    if (!result) return east_shape_too_large("Vector");
+    if (count == 0) return result;
     size_t es = elem_size(vec->data.vector.elem_type);
     memcpy(result->data.vector.data, (char *)vec->data.vector.data + (size_t)start * es,
            count * es);
@@ -138,10 +145,13 @@ static EastValue *vector_concat_impl(EastValue **args, size_t n)
     EastValue *b = args[1];
     size_t alen = a->data.vector.len;
     size_t blen = b->data.vector.len;
-    EastValue *result = east_vector_new(a->data.vector.elem_type, alen + blen);
+    /* Both are held, so their lengths sum below their bytes. */
+    EastValue *result = east_vector_new_uninit(a->data.vector.elem_type, alen + blen);
+    if (!result) return east_shape_too_large("Vector");
     size_t es = elem_size(a->data.vector.elem_type);
-    memcpy(result->data.vector.data, a->data.vector.data, alen * es);
-    memcpy((char *)result->data.vector.data + alen * es, b->data.vector.data, blen * es);
+    if (alen > 0) memcpy(result->data.vector.data, a->data.vector.data, alen * es);
+    if (blen > 0)
+        memcpy((char *)result->data.vector.data + alen * es, b->data.vector.data, blen * es);
     return result;
 }
 
@@ -152,7 +162,8 @@ static EastValue *vector_from_array_with_type(EastValue **args, EastType *et)
 {
     EastValue *arr = args[0];
     size_t len = east_array_len(arr);
-    EastValue *result = east_vector_new(et, len);
+    EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     for (size_t i = 0; i < len; i++) {
         vec_set_elem(result, i, east_array_get(arr, i));
     }
@@ -179,9 +190,14 @@ static EastValue *vector_to_array_impl(EastValue **args, size_t n)
     (void)n;
     EastValue *vec = args[0];
     size_t len = vec->data.vector.len;
-    EastValue *result = east_array_new(vec->data.vector.elem_type);
+    EastValue *result = east_array_new_with_capacity(vec->data.vector.elem_type, len);
+    if (!result) return east_shape_too_large("Array");
     for (size_t i = 0; i < len; i++) {
         EastValue *elem = vec_get_elem(vec, i);
+        if (!elem) {
+            east_value_release(result);
+            return east_shape_too_large("Array");
+        }
         east_array_push(result, elem);
         east_value_release(elem);
     }
@@ -194,10 +210,26 @@ static EastValue *vector_to_matrix_impl(EastValue **args, size_t n)
     EastValue *vec = args[0];
     int64_t rows = args[1]->data.integer;
     int64_t cols = args[2]->data.integer;
-    if (rows * cols != (int64_t)vec->data.vector.len) return east_null();
-    EastValue *mat = east_matrix_new(vec->data.vector.elem_type, (size_t)rows, (size_t)cols);
+    size_t len = vec->data.vector.len;
+    /* TypeScript multiplies the shape as Numbers and refuses one whose
+     * product is not the length. A negative shape whose product is the
+     * length gives a matrix of negative size there, which no matrix here
+     * can be: refused alike. */
+    size_t count;
+    if ((double)rows * (double)cols != (double)len || rows < 0 || cols < 0 ||
+        !east_size_mul((size_t)rows, (size_t)cols, &count) || count != len) {
+        char r[40], c[40], msg[160];
+        east_fmt_double(r, sizeof r, (double)rows);
+        east_fmt_double(c, sizeof c, (double)cols);
+        snprintf(msg, sizeof msg, "Cannot reshape vector of length %zu to matrix %s\xC3\x97%s", len,
+                 r, c);
+        east_builtin_error(msg);
+        return NULL;
+    }
+    EastValue *mat = east_matrix_new_uninit(vec->data.vector.elem_type, (size_t)rows, (size_t)cols);
+    if (!mat) return east_shape_too_large("Matrix");
     size_t es = elem_size(vec->data.vector.elem_type);
-    memcpy(mat->data.matrix.data, vec->data.vector.data, vec->data.vector.len * es);
+    if (len > 0) memcpy(mat->data.matrix.data, vec->data.vector.data, len * es);
     return mat;
 }
 
@@ -205,11 +237,29 @@ static EastValue *vector_to_matrix_impl(EastValue **args, size_t n)
  * Float-hardwired, so `VectorOnes` with T=Integer returned a Float-buffered
  * value that decoded as double-1.0 bit patterns. Zero bits coincide across
  * kinds, so zeros only mislabelled the element type. */
+/* The length of VectorZeros, VectorOnes and VectorFill: a negative one fails
+ * as TypeScript's typed array does. */
+static bool vector_length_arg(EastValue *arg, size_t *len)
+{
+    int64_t length = arg->data.integer;
+    if (length < 0) {
+        east_shape_invalid_length((double)length);
+        return false;
+    }
+    if ((uint64_t)length > SIZE_MAX) {
+        east_shape_too_large("Vector");
+        return false;
+    }
+    *len = (size_t)length;
+    return true;
+}
+
 static EastValue *vector_zeros_with_type(EastValue **args, EastType *et)
 {
-    int64_t length = args[0]->data.integer;
-    EastValue *result = east_vector_new(et, (size_t)length);
-    memset(result->data.vector.data, 0, (size_t)length * elem_size(et));
+    size_t len;
+    if (!vector_length_arg(args[0], &len)) return NULL;
+    EastValue *result = east_vector_new(et, len); /* zero-filled */
+    if (!result) return east_shape_too_large("Vector");
     return result;
 }
 static EastValue *vector_zeros_float(EastValue **args, size_t n)
@@ -230,19 +280,21 @@ static EastValue *vector_zeros_bool(EastValue **args, size_t n)
 
 static EastValue *vector_ones_with_type(EastValue **args, EastType *et)
 {
-    int64_t length = args[0]->data.integer;
-    EastValue *result = east_vector_new(et, (size_t)length);
+    size_t length;
+    if (!vector_length_arg(args[0], &length)) return NULL;
+    EastValue *result = east_vector_new_uninit(et, length);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         double *data = (double *)result->data.vector.data;
-        for (int64_t i = 0; i < length; i++)
+        for (size_t i = 0; i < length; i++)
             data[i] = 1.0;
     } else if (et->kind == EAST_TYPE_INTEGER) {
         int64_t *data = (int64_t *)result->data.vector.data;
-        for (int64_t i = 0; i < length; i++)
+        for (size_t i = 0; i < length; i++)
             data[i] = 1;
     } else {
         bool *data = (bool *)result->data.vector.data;
-        for (int64_t i = 0; i < length; i++)
+        for (size_t i = 0; i < length; i++)
             data[i] = true;
     }
     return result;
@@ -265,11 +317,13 @@ static EastValue *vector_ones_bool(EastValue **args, size_t n)
 
 static EastValue *vector_fill_with_type(EastValue **args, EastType *et)
 {
-    int64_t length = args[0]->data.integer;
+    size_t length;
+    if (!vector_length_arg(args[0], &length)) return NULL;
     EastValue *val = args[1];
-    EastValue *result = east_vector_new(et, (size_t)length);
-    for (int64_t i = 0; i < length; i++) {
-        vec_set_elem(result, (size_t)i, val);
+    EastValue *result = east_vector_new_uninit(et, length);
+    if (!result) return east_shape_too_large("Vector");
+    for (size_t i = 0; i < length; i++) {
+        vec_set_elem(result, i, val);
     }
     return result;
 }
@@ -296,6 +350,7 @@ static EastValue *vector_map_with_type(EastValue **args, size_t n, EastType *out
     EastValue *fn = args[1];
     size_t len = vec->data.vector.len;
     EastValue *result = east_vector_new(out_type, len);
+    if (!result) return east_shape_too_large("Vector");
     for (size_t i = 0; i < len; i++) {
         EastValue *elem = vec_get_elem(vec, i);
         EastValue *idx = east_integer((int64_t)i);
@@ -452,6 +507,7 @@ static EastValue *vector_scale_impl(EastValue **args, size_t n)
     if (!require_numeric("VectorScale", et)) return NULL;
     size_t len = v->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)v->data.vector.data;
         double *out = (double *)result->data.vector.data;
@@ -463,7 +519,7 @@ static EastValue *vector_scale_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.vector.data;
         int64_t alpha = args[1]->data.integer;
         for (size_t i = 0; i < len; i++)
-            out[i] = in[i] * alpha;
+            out[i] = east_i64_mul(in[i], alpha);
     }
     return result;
 }
@@ -485,7 +541,7 @@ static EastValue *vector_sum_impl(EastValue **args, size_t n)
     const int64_t *in = (const int64_t *)v->data.vector.data;
     int64_t acc = 0;
     for (size_t i = 0; i < len; i++)
-        acc += in[i];
+        acc = east_i64_add(acc, in[i]);
     return east_integer(acc);
 }
 
@@ -499,6 +555,7 @@ static EastValue *vector_add_scaled_impl(EastValue **args, size_t n)
     if (!require_same_len(a->data.vector.len, b->data.vector.len)) return NULL;
     size_t len = a->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *ad = (const double *)a->data.vector.data;
         const double *bd = (const double *)b->data.vector.data;
@@ -512,7 +569,7 @@ static EastValue *vector_add_scaled_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.vector.data;
         int64_t alpha = args[2]->data.integer;
         for (size_t i = 0; i < len; i++)
-            out[i] = ad[i] + alpha * bd[i];
+            out[i] = east_i64_add(ad[i], east_i64_mul(alpha, bd[i]));
     }
     return result;
 }
@@ -527,6 +584,7 @@ static EastValue *vector_mul_impl(EastValue **args, size_t n)
     if (!require_same_len(a->data.vector.len, b->data.vector.len)) return NULL;
     size_t len = a->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *ad = (const double *)a->data.vector.data;
         const double *bd = (const double *)b->data.vector.data;
@@ -538,7 +596,7 @@ static EastValue *vector_mul_impl(EastValue **args, size_t n)
         const int64_t *bd = (const int64_t *)b->data.vector.data;
         int64_t *out = (int64_t *)result->data.vector.data;
         for (size_t i = 0; i < len; i++)
-            out[i] = ad[i] * bd[i];
+            out[i] = east_i64_mul(ad[i], bd[i]);
     }
     return result;
 }
@@ -551,6 +609,7 @@ static EastValue *vector_add_scalar_impl(EastValue **args, size_t n)
     if (!require_numeric("VectorAddScalar", et)) return NULL;
     size_t len = v->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)v->data.vector.data;
         double *out = (double *)result->data.vector.data;
@@ -562,7 +621,7 @@ static EastValue *vector_add_scalar_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.vector.data;
         int64_t c = args[1]->data.integer;
         for (size_t i = 0; i < len; i++)
-            out[i] = in[i] + c;
+            out[i] = east_i64_add(in[i], c);
     }
     return result;
 }
@@ -588,7 +647,7 @@ static EastValue *vector_dot_impl(EastValue **args, size_t n)
     const int64_t *bd = (const int64_t *)b->data.vector.data;
     int64_t acc = 0;
     for (size_t i = 0; i < len; i++)
-        acc += ad[i] * bd[i];
+        acc = east_i64_add(acc, east_i64_mul(ad[i], bd[i]));
     return east_integer(acc);
 }
 
@@ -672,6 +731,7 @@ static EastValue *vector_cum_sum_impl(EastValue **args, size_t n)
     if (!require_numeric("VectorCumSum", et)) return NULL;
     size_t len = v->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)v->data.vector.data;
         double *out = (double *)result->data.vector.data;
@@ -685,7 +745,7 @@ static EastValue *vector_cum_sum_impl(EastValue **args, size_t n)
         int64_t *out = (int64_t *)result->data.vector.data;
         int64_t acc = 0;
         for (size_t i = 0; i < len; i++) {
-            acc += in[i];
+            acc = east_i64_add(acc, in[i]);
             out[i] = acc;
         }
     }
@@ -700,6 +760,7 @@ static EastValue *vector_abs_impl(EastValue **args, size_t n)
     if (!require_numeric("VectorAbs", et)) return NULL;
     size_t len = v->data.vector.len;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     if (et->kind == EAST_TYPE_FLOAT) {
         const double *in = (const double *)v->data.vector.data;
         double *out = (double *)result->data.vector.data;
@@ -709,7 +770,7 @@ static EastValue *vector_abs_impl(EastValue **args, size_t n)
         const int64_t *in = (const int64_t *)v->data.vector.data;
         int64_t *out = (int64_t *)result->data.vector.data;
         for (size_t i = 0; i < len; i++)
-            out[i] = in[i] < 0 ? -in[i] : in[i];
+            out[i] = in[i] < 0 ? east_i64_neg(in[i]) : in[i];
     }
     return result;
 }
@@ -725,6 +786,7 @@ static EastValue *vector_clamp_impl(EastValue **args, size_t n)
     size_t len = v->data.vector.len;
     const void *in = v->data.vector.data;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     /* Comparisons stay on east_value_compare (NaN greatest, -0 < +0); only
      * the writes are hoisted to typed pointers. */
     if (et->kind == EAST_TYPE_FLOAT) {
@@ -768,6 +830,7 @@ static EastValue *vector_gather_impl(EastValue **args, size_t n)
     const int64_t *ixd = (const int64_t *)idx->data.vector.data;
     size_t es = elem_size(et);
     EastValue *result = east_vector_new_uninit(et, count);
+    if (!result) return east_shape_too_large("Vector");
     for (size_t j = 0; j < count; j++) {
         int64_t i = ixd[j];
         if (i < 0 || (size_t)i >= len) {
@@ -797,7 +860,8 @@ static EastValue *vector_scatter_add_impl(EastValue **args, size_t n)
     size_t count = idx->data.vector.len;
     const int64_t *ixd = (const int64_t *)idx->data.vector.data;
     EastValue *result = east_vector_new_uninit(et, len);
-    memcpy(result->data.vector.data, dst->data.vector.data, len * elem_size(et));
+    if (!result) return east_shape_too_large("Vector");
+    if (len > 0) memcpy(result->data.vector.data, dst->data.vector.data, len * elem_size(et));
     for (size_t j = 0; j < count; j++) {
         int64_t i = ixd[j];
         if (i < 0 || (size_t)i >= len) {
@@ -811,7 +875,8 @@ static EastValue *vector_scatter_add_impl(EastValue **args, size_t n)
         if (et->kind == EAST_TYPE_FLOAT) {
             ((double *)result->data.vector.data)[i] += ((const double *)src->data.vector.data)[j];
         } else {
-            ((int64_t *)result->data.vector.data)[i] += ((const int64_t *)src->data.vector.data)[j];
+            int64_t *at = (int64_t *)result->data.vector.data + i;
+            *at = east_i64_add(*at, ((const int64_t *)src->data.vector.data)[j]);
         }
     }
     return result;
@@ -827,7 +892,9 @@ static EastValue *vector_search_sorted_impl(EastValue **args, size_t n)
     size_t count = needles->data.vector.len;
     const void *hd = haystack->data.vector.data;
     const void *nd = needles->data.vector.data;
+    /* An Integer per needle, whatever the needles' own element size. */
     EastValue *result = east_vector_new_uninit(&east_integer_type, count);
+    if (!result) return east_shape_too_large("Vector");
     int64_t *out = (int64_t *)result->data.vector.data;
     for (size_t j = 0; j < count; j++) {
         size_t lo = 0;
@@ -855,6 +922,7 @@ static EastValue *vector_mask_impl(EastValue *a, EastValue *b, bool eq, int want
     const void *ad = a->data.vector.data;
     const void *bd = b->data.vector.data;
     EastValue *result = east_vector_new_uninit(&east_boolean_type, len);
+    if (!result) return east_shape_too_large("Vector");
     bool *out = (bool *)result->data.vector.data;
     for (size_t i = 0; i < len; i++) {
         out[i] = eq ? elem_eq(et, ad, i, bd, i) : elem_cmp(et, ad, i, bd, i) == want;
@@ -893,6 +961,7 @@ static EastValue *vector_select_impl(EastValue **args, size_t n)
     size_t es = elem_size(et);
     const bool *md = (const bool *)mask->data.vector.data;
     EastValue *result = east_vector_new_uninit(et, len);
+    if (!result) return east_shape_too_large("Vector");
     for (size_t i = 0; i < len; i++) {
         const void *src = md[i] ? a->data.vector.data : b->data.vector.data;
         memcpy((char *)result->data.vector.data + i * es, (const char *)src + i * es, es);
@@ -915,6 +984,7 @@ static EastValue *vector_compress_impl(EastValue **args, size_t n)
         if (md[i]) count++;
     }
     EastValue *result = east_vector_new_uninit(et, count);
+    if (!result) return east_shape_too_large("Vector");
     size_t j = 0;
     for (size_t i = 0; i < len; i++) {
         if (md[i]) {
@@ -938,17 +1008,22 @@ static EastValue *vector_count_true_impl(EastValue **args, size_t n)
     return east_integer(count);
 }
 
-/* The Struct{ix, v} sparse-accumulator result. Takes ownership of ix/v. */
+/* The Struct{ix, v} sparse-accumulator result. Takes ownership of ix/v,
+ * either of which may be NULL: a vector that could not be made, which fails
+ * the builtin, as a type or struct that cannot be made does. */
 static EastValue *sparse_result(EastValue *ix, EastValue *v, EastType *elem)
 {
     const char *names[2] = {"ix", "v"};
-    EastType *types[2] = {east_vector_type(&east_integer_type), east_vector_type(elem)};
-    EastType *st = east_struct_type(names, types, 2);
-    EastValue *fields[2] = {ix, v};
-    EastValue *result = east_struct_new(names, fields, 2, st);
+    EastValue *result = NULL;
+    if (ix && v) {
+        EastType *types[2] = {east_vector_type(&east_integer_type), east_vector_type(elem)};
+        EastType *st = types[0] && types[1] ? east_struct_type(names, types, 2) : NULL;
+        EastValue *fields[2] = {ix, v};
+        if (st) result = east_struct_new(names, fields, 2, st);
+    }
     east_value_release(ix);
     east_value_release(v);
-    return result;
+    return result ? result : east_shape_too_large("Vector");
 }
 
 static EastValue *sparse_axpy_impl(EastValue **args, size_t n)
@@ -984,6 +1059,7 @@ static EastValue *sparse_axpy_impl(EastValue **args, size_t n)
 
     EastValue *out_ix = east_vector_new_uninit(&east_integer_type, count);
     EastValue *out_v = east_vector_new_uninit(et, count);
+    if (!out_ix || !out_v) return sparse_result(out_ix, out_v, et);
     int64_t *oix = (int64_t *)out_ix->data.vector.data;
     bool is_float = et->kind == EAST_TYPE_FLOAT;
     const double *af = (const double *)v_a->data.vector.data;
@@ -1011,14 +1087,14 @@ static EastValue *sparse_axpy_impl(EastValue **args, size_t n)
             if (is_float)
                 of[k] = alpha_f * bf[j];
             else
-                oz[k] = alpha_z * bz[j];
+                oz[k] = east_i64_mul(alpha_z, bz[j]);
             j++;
         } else {
             oix[k] = ia[i];
             if (is_float)
                 of[k] = af[i] + alpha_f * bf[j];
             else
-                oz[k] = az[i] + alpha_z * bz[j];
+                oz[k] = east_i64_add(az[i], east_i64_mul(alpha_z, bz[j]));
             i++;
             j++;
         }
@@ -1036,7 +1112,7 @@ static EastValue *sparse_axpy_impl(EastValue **args, size_t n)
         if (is_float)
             of[k] = alpha_f * bf[j];
         else
-            oz[k] = alpha_z * bz[j];
+            oz[k] = east_i64_mul(alpha_z, bz[j]);
     }
     return sparse_result(out_ix, out_v, et);
 }
@@ -1094,6 +1170,10 @@ static EastValue *sparse_from_pairs_impl(EastValue **args, size_t n)
     }
     EastValue *out_ix = east_vector_new_uninit(&east_integer_type, count);
     EastValue *out_v = east_vector_new_uninit(et, count);
+    if (!out_ix || !out_v) {
+        free(order);
+        return sparse_result(out_ix, out_v, et);
+    }
     int64_t *oix = (int64_t *)out_ix->data.vector.data;
     bool is_float = et->kind == EAST_TYPE_FLOAT;
     const double *vf = (const double *)v->data.vector.data;
@@ -1114,7 +1194,7 @@ static EastValue *sparse_from_pairs_impl(EastValue **args, size_t n)
             if (is_float)
                 of[k - 1] += vf[p];
             else
-                oz[k - 1] += vz[p];
+                oz[k - 1] = east_i64_add(oz[k - 1], vz[p]);
         }
     }
     free(order);
@@ -1138,6 +1218,7 @@ static EastValue *sparse_filter_gt_impl(EastValue **args, size_t n)
     }
     EastValue *out_ix = east_vector_new_uninit(&east_integer_type, count);
     EastValue *out_v = east_vector_new_uninit(et, count);
+    if (!out_ix || !out_v) return sparse_result(out_ix, out_v, et);
     const int64_t *ixd = (const int64_t *)ix->data.vector.data;
     int64_t *oix = (int64_t *)out_ix->data.vector.data;
     size_t es = elem_size(et);
@@ -1159,7 +1240,8 @@ static EastValue *sparse_filter_gt_impl(EastValue **args, size_t n)
 
 static BuiltinImpl vector_zeros_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_zeros_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_zeros_bool;
     }
@@ -1168,7 +1250,8 @@ static BuiltinImpl vector_zeros_typed_factory(EastType **tp, size_t ntp)
 
 static BuiltinImpl vector_ones_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_ones_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_ones_bool;
     }
@@ -1177,7 +1260,8 @@ static BuiltinImpl vector_ones_typed_factory(EastType **tp, size_t ntp)
 
 static BuiltinImpl vector_fill_typed_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_fill_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_fill_bool;
     }
@@ -1218,7 +1302,8 @@ static BuiltinImpl vector_concat_factory(EastType **tp, size_t ntp)
 }
 static BuiltinImpl vector_from_array_factory(EastType **tp, size_t ntp)
 {
-    if (ntp >= 1 && tp[0]) {
+    EAST_TYPE_PARAMS(ntp, 1);
+    if (tp[0]) {
         if (tp[0]->kind == EAST_TYPE_INTEGER) return vector_from_array_int;
         if (tp[0]->kind == EAST_TYPE_BOOLEAN) return vector_from_array_bool;
     }
@@ -1239,7 +1324,8 @@ static BuiltinImpl vector_to_matrix_factory(EastType **tp, size_t ntp)
 static BuiltinImpl vector_map_factory(EastType **tp, size_t ntp)
 {
     /* tp[0]=input elem, tp[1]=output elem */
-    if (ntp >= 2 && tp[1]) {
+    EAST_TYPE_PARAMS(ntp, 2);
+    if (tp[1]) {
         if (tp[1]->kind == EAST_TYPE_INTEGER) return vector_map_int;
         if (tp[1]->kind == EAST_TYPE_BOOLEAN) return vector_map_bool;
     }

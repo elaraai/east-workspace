@@ -83,13 +83,13 @@ export const assignmentWorkerTask = example({
 });
 
 export const minCostAssignmentUnassignedPenalty = example({
-    keywords: ["google or", "minCostAssignment", "sparse", "bipartite", "unassigned penalty", "opt-out", "vessel", "tank", "berth", "contention", "scarce capacity"],
-    description: "Land vessels into scarce tanks over fenced candidates, leaving one at demurrage",
+    keywords: ["google or", "minCostAssignment", "sparse", "bipartite", "unassigned penalty", "opt-out", "truck", "dock", "loading dock", "contention", "scarce capacity"],
+    description: "Unload trucks at scarce docks over fenced candidates, leaving one waiting in the yard",
     fn: East.function([], IntegerType, ($) => {
-        // 4 vessels compete for 3 tanks, one vessel per tank. Each vessel is
-        // fenced to the tanks it can physically reach, so only 6 of the 12
-        // (vessel, tank) pairs are legal — the arcs below, not a dense matrix.
-        // Anything left on the water costs 100 in demurrage.
+        // 4 trucks compete for 3 docks, one truck per dock. Each truck is
+        // fenced to the docks it can physically reach, so only 6 of the 12
+        // (truck, dock) pairs are legal — the arcs below, not a dense matrix.
+        // A truck left waiting in the yard costs 100 in detention.
         const input = $.let({
             workers: [0n, 0n, 1n, 2n, 3n, 3n],
             tasks:   [0n, 1n, 0n, 1n, 1n, 2n],
@@ -100,9 +100,9 @@ export const minCostAssignmentUnassignedPenalty = example({
 
         const result = $.let(GoogleOr.minCostAssignment(input));
 
-        // 3 tanks for 4 vessels, so exactly one waits. Vessel 1 only reaches
-        // tank 0, and yielding it to vessel 0 (10 vs 20) is the cheapest drop:
-        // 0→0 (10), 2→1 (30), 3→2 (50), vessel 1 unassigned (100) = 190.
+        // 3 docks for 4 trucks, so exactly one waits. Truck 1 only reaches
+        // dock 0, and yielding it to truck 0 (10 vs 20) is the cheapest drop:
+        // 0→0 (10), 2→1 (30), 3→2 (50), truck 1 unassigned (100) = 190.
         return result.total_cost;
     }),
     inputs: [],

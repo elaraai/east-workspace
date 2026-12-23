@@ -352,7 +352,7 @@ def test_scale_warm_start_and_cross_runner_parity(tmp_path: Path) -> None:
     ir_path = tmp_path / "lex_scale.json"
     in_path = tmp_path / "lex_scale_in.json"
     out_path = tmp_path / "lex_scale_out.json"
-    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(run_lex._east_ir) + b"}")
+    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(run_lex._east_ir) + b',"source_map":{"stacks":[]}}')
     in_path.write_bytes(encode_json_for(in_type)(EastStruct({"model": model, "passes": passes, "config": cfg})))
 
     env = dict(os.environ, EAST_C_PACKAGE_PATH=str(ds_dir))

@@ -47,8 +47,11 @@ every run and call it serves and every upload it takes in), the call limits —
 (a split call's job, or a kept call, 10m), `--max-result` (1M, held in the server's memory while
 it is answered) and `--max-log` (256K) — `--kept-segments` (64M: the walked segments its dataset
 reads keep between requests, about that much memory; one that holds a view's segments walks none of
-them when the view is read again) — and auth: `--oidc`, a built-in provider for `e3
-auth login` (`--token-expiry`, `--refresh-token-expiry`), or an external JWT
-issuer (`--auth-key`, `--auth-issuer`, `--auth-audience`). In code,
+them when the view is read again) — and auth: an external JWT issuer's tokens, with
+`--auth-key`, `--auth-issuer` and `--auth-audience` given together (one or two of them refuse
+to start), or `--oidc`, a development login for `e3 auth login` that approves any device code
+(`--token-expiry`, `--refresh-token-expiry`): local use and CI, and on a `--host` other than
+loopback only with `--oidc-allow-network`. Bound to loopback, the server answers only a loopback
+`Host`, or a name a proxy in front of it forwards, given with `--allowed-host`. In code,
 `createServer({ reposDir | singleRepoPath, port, host, calls?, keptSegmentsBytes?, … })` starts
 one, and its route factories mount on another host.

@@ -37,8 +37,7 @@ one runtime".
 ## What is NOT guaranteed
 
 **An older runtime is not expected to decode a newer runtime's bytes.** The
-stance is lockstep upgrade, recorded in
-`libs/e3/design/e3-environment-granularity.md`. Bumping
+stance is lockstep upgrade. Bumping
 `BEAST2_WRITE_VERSION` therefore means: any consumer pinned to a previous
 release cannot read the new output until it is upgraded. Since e3
 content-addresses beast2 bytes, a bump also re-keys every stored object —

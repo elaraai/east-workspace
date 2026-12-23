@@ -33,7 +33,12 @@ void east_type_of_type_free(void);
 // Convert decoded EastTypeType variant value -> EastType*. NULL for a value
 // that is no type, and — with the refusal posted through east_builtin_error —
 // for one whose variant lists its cases out of East's order
-// (east_variant_cases_in_order).
+// (east_variant_cases_in_order), one that holds itself other than through a
+// Recursive wrapper (a beast2 blob can alias an array inside itself), one
+// whose Recursive wrapper stands for no type (its inner type is a ref to
+// itself), and one nested past what the thread's stack holds. Each array of
+// fields, cases or inputs is converted once, however often the value shares
+// it, so the work is bounded by the value's size, not by its unfolding.
 EastType *east_type_from_value(EastValue *value);
 
 // Whether `names`, a variant's cases as a type value or a type table lists
@@ -49,7 +54,12 @@ bool east_variant_cases_in_order(const char *const *names, size_t n);
 // Convert EastType* -> EastTypeType variant value
 EastValue *east_type_to_value(EastType *type);
 
-// Convert decoded IRType variant value -> IRNode*
+// Convert decoded IRType variant value -> IRNode*. NULL, with the reason
+// posted through east_builtin_error, when any node of it cannot be built:
+// a node whose type value is no type (east_type_from_value), a matrix literal
+// that does not hold rows x cols items or has a negative dimension, a value
+// that holds itself or is nested past what the stack holds, or memory that
+// cannot be had. A program loads whole or not at all.
 IRNode *east_ir_from_value(EastValue *value);
 
 // Source map: array of location stacks for loc_id → location resolution.

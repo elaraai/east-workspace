@@ -8,9 +8,11 @@
  *   patch: <type-specific structural patch>  (containers only)
  */
 #include "east/builtins.h"
+#include "east/checked.h"
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "type_params.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -122,6 +124,43 @@ static bool values_equal(EastType *type, EastValue *a, EastValue *b)
 }
 
 /* ================================================================== */
+/*  Allocation                                                         */
+/* ================================================================== */
+
+/* Fails the builtin for memory it could not have; NULL for the caller to
+ * return. */
+static EastValue *out_of_memory(void)
+{
+    east_builtin_error("out of memory");
+    return NULL;
+}
+
+/* A Set or Dict walked by position: its index synced once before the walk,
+ * so no step reads a position the index could not give. False, with the
+ * error set, when out of memory. */
+static bool synced(EastValue *c)
+{
+    bool ok = c->kind == EAST_VAL_SET    ? east_set_sync(c)
+              : c->kind == EAST_VAL_DICT ? east_dict_sync(c)
+                                         : true;
+    if (!ok) east_builtin_error("out of memory");
+    return ok;
+}
+
+/* The names and values of a struct of `nf` fields being built. False, with
+ * the error set and nothing held, when out of memory. */
+static bool field_arrays(size_t nf, const char ***names, EastValue ***vals)
+{
+    *names = malloc((nf ? nf : 1) * sizeof(char *));
+    *vals = malloc((nf ? nf : 1) * sizeof(EastValue *));
+    if (*names && *vals) return true;
+    free(*names);
+    free(*vals);
+    east_builtin_error("out of memory");
+    return false;
+}
+
+/* ================================================================== */
 /*  Apply conflicts                                                    */
 /* ================================================================== */
 
@@ -129,7 +168,7 @@ static bool values_equal(EastType *type, EastValue *a, EastValue *b)
  * to — in the TypeScript reference's words (apply.ts), so a program that
  * catches or reports one reads the same on every runtime. Returns NULL for
  * the caller to return. */
-static EastValue *apply_conflict(const char *fmt, ...)
+static EAST_PRINTF_FMT(1, 2) EastValue *apply_conflict(const char *fmt, ...)
 {
     va_list ap;
     va_list again;
@@ -576,6 +615,7 @@ static EastValue *diff_array(EastValue *before, EastValue *after, EastType *type
 static EastValue *diff_set(EastValue *before, EastValue *after, EastType *type)
 {
     if (values_equal(type, before, after)) return mk_unchanged();
+    if (!synced(before) || !synced(after)) return NULL;
 
     EastType *elem_type = type->data.element;
 
@@ -628,6 +668,7 @@ static EastValue *diff_set(EastValue *before, EastValue *after, EastType *type)
 static EastValue *diff_dict(EastValue *before, EastValue *after, EastType *type)
 {
     if (values_equal(type, before, after)) return mk_unchanged();
+    if (!synced(before) || !synced(after)) return NULL;
 
     EastType *key_type = type->data.dict.key;
     EastType *val_type = type->data.dict.value;
@@ -700,8 +741,9 @@ static EastValue *diff_struct(EastValue *before, EastValue *after, EastType *typ
     if (values_equal(type, before, after)) return mk_unchanged();
 
     size_t nf = type->data.struct_.num_fields;
-    const char **names = malloc(nf * sizeof(char *));
-    EastValue **patches = malloc(nf * sizeof(EastValue *));
+    const char **names;
+    EastValue **patches;
+    if (!field_arrays(nf, &names, &patches)) return NULL;
     bool all_unchanged = true;
 
     for (size_t i = 0; i < nf; i++) {
@@ -845,38 +887,45 @@ static EastValue *apply_array(EastValue *base, EastValue *patch_val, EastType *t
     /* patch_val is an array of {key, offset, operation} structs */
     EastType *elem_type = type->data.element;
 
-    /* Deep copy base into a mutable array */
-    EastValue *result = east_array_new(base->data.array.elem_type);
+    /* Deep copy base into a mutable array, sized up front */
+    EastValue *result =
+        east_array_new_with_capacity(base->data.array.elem_type, base->data.array.len);
+    if (!result) return out_of_memory();
     for (size_t i = 0; i < base->data.array.len; i++)
         east_array_push(result, base->data.array.items[i]);
 
     /* A delete or update addresses the element at key + offset; an insert
      * lands at key. Every operation is checked against the array as it stands
-     * at that point, as the reference does. */
+     * at that point, as the reference does, and in its arithmetic: key and
+     * offset as Numbers, so no sum overflows, and the index a conflict names
+     * is the Number the reference prints. */
     size_t nops = patch_val->data.array.len;
     for (size_t i = 0; i < nops; i++) {
         EastValue *entry = patch_val->data.array.items[i];
         EastValue *key_v = east_struct_get_field(entry, "key");
         EastValue *offset_v = east_struct_get_field(entry, "offset");
         EastValue *op = east_struct_get_field(entry, "operation");
-        int64_t key = key_v->data.integer;
-        int64_t offset = offset_v ? offset_v->data.integer : 0;
-        int64_t pos = key + offset;
+        double key_n = (double)key_v->data.integer;
+        double at = key_n + (offset_v ? (double)offset_v->data.integer : 0.0);
         int64_t len = (int64_t)result->data.array.len;
+        bool held_at = at >= 0 && at < (double)len;
+        int64_t pos = held_at ? (int64_t)at : -1;
+        char at_text[32];
+        east_fmt_double(at_text, sizeof at_text, at);
 
         const char *op_tag = east_variant_case_name(op);
         if (strcmp(op_tag, "delete") == 0) {
-            if (pos < 0 || pos >= len) {
+            if (!held_at) {
                 east_value_release(result);
-                return apply_conflict("Cannot delete at index %lld - array length is %lld",
-                                      (long long)pos, (long long)len);
+                return apply_conflict("Cannot delete at index %s - array length is %lld", at_text,
+                                      (long long)len);
             }
             EastValue *held = result->data.array.items[pos];
             if (!values_equal(elem_type, held, op->data.variant.value)) {
                 char *expected = printed(op->data.variant.value, elem_type);
                 char *found = printed(held, elem_type);
-                apply_conflict("Cannot delete at index %lld - expected %s, found %s",
-                               (long long)pos, expected, found);
+                apply_conflict("Cannot delete at index %s - expected %s, found %s", at_text,
+                               expected, found);
                 free(expected);
                 free(found);
                 east_value_release(result);
@@ -887,29 +936,35 @@ static EastValue *apply_array(EastValue *base, EastValue *patch_val, EastType *t
                     (result->data.array.len - pos - 1) * sizeof(EastValue *));
             result->data.array.len--;
         } else if (strcmp(op_tag, "insert") == 0) {
-            if (key < 0 || key > len) {
+            if (key_n < 0 || key_n > (double)len) {
+                char key_text[32];
+                east_fmt_double(key_text, sizeof key_text, key_n);
                 east_value_release(result);
-                return apply_conflict("Cannot insert at index %lld - array length is %lld",
-                                      (long long)key, (long long)len);
+                return apply_conflict("Cannot insert at index %s - array length is %lld", key_text,
+                                      (long long)len);
             }
             EastValue *val = op->data.variant.value;
-            if (result->data.array.len >= result->data.array.cap) {
-                size_t new_cap = result->data.array.cap ? result->data.array.cap * 2 : 4;
-                result->data.array.items =
-                    realloc(result->data.array.items, new_cap * sizeof(EastValue *));
-                result->data.array.cap = new_cap;
+            /* Grown through east_grow: a growth that fails leaves the array
+             * as it was and fails the apply. */
+            void *items = result->data.array.items;
+            size_t cap = result->data.array.cap;
+            if (!east_grow(&items, &cap, result->data.array.len + 1, sizeof(EastValue *))) {
+                east_value_release(result);
+                return out_of_memory();
             }
-            size_t p = (size_t)key;
+            result->data.array.items = items;
+            result->data.array.cap = cap;
+            size_t p = (size_t)key_n;
             memmove(&result->data.array.items[p + 1], &result->data.array.items[p],
                     (result->data.array.len - p) * sizeof(EastValue *));
             result->data.array.items[p] = val;
             east_value_retain(val);
             result->data.array.len++;
         } else if (strcmp(op_tag, "update") == 0) {
-            if (pos < 0 || pos >= len) {
+            if (!held_at) {
                 east_value_release(result);
-                return apply_conflict("Cannot update at index %lld - array length is %lld",
-                                      (long long)pos, (long long)len);
+                return apply_conflict("Cannot update at index %s - array length is %lld", at_text,
+                                      (long long)len);
             }
             EastValue *old = result->data.array.items[pos];
             EastValue *updated = do_apply(old, op->data.variant.value, elem_type);
@@ -931,6 +986,7 @@ static EastValue *apply_array(EastValue *base, EastValue *patch_val, EastType *t
 static EastValue *apply_set(EastValue *base, EastValue *patch_val, EastType *type)
 {
     /* patch_val is a dict: key -> Variant{delete, insert} */
+    if (!synced(base) || !synced(patch_val)) return NULL;
     EastValue *result = east_set_new(base->data.set.elem_type);
 
     /* Copy existing elements */
@@ -977,6 +1033,7 @@ static EastValue *apply_dict(EastValue *base, EastValue *patch_val, EastType *ty
     EastType *val_type = type->data.dict.value;
 
     /* Deep copy base */
+    if (!synced(base) || !synced(patch_val)) return NULL;
     EastValue *result = east_dict_new(base->data.dict.key_type, base->data.dict.val_type);
     for (size_t i = 0; i < base->data.dict.len; i++)
         east_dict_set(result, east_dict_key_at(base, i), east_dict_val_at(base, i));
@@ -1050,8 +1107,9 @@ static EastValue *apply_dict(EastValue *base, EastValue *patch_val, EastType *ty
 static EastValue *apply_struct(EastValue *base, EastValue *patch_val, EastType *type)
 {
     size_t nf = type->data.struct_.num_fields;
-    const char **names = malloc(nf * sizeof(char *));
-    EastValue **vals = malloc(nf * sizeof(EastValue *));
+    const char **names;
+    EastValue **vals;
+    if (!field_arrays(nf, &names, &vals)) return NULL;
 
     for (size_t i = 0; i < nf; i++) {
         names[i] = type->data.struct_.fields[i].name;
@@ -1200,8 +1258,9 @@ static EastValue *do_apply(EastValue *base, EastValue *patch, EastType *type)
 static EastValue *compose_struct(EastValue *first, EastValue *second, EastType *type)
 {
     size_t nf = type->data.struct_.num_fields;
-    const char **names = malloc(nf * sizeof(char *));
-    EastValue **vals = malloc(nf * sizeof(EastValue *));
+    const char **names;
+    EastValue **vals;
+    if (!field_arrays(nf, &names, &vals)) return NULL;
     bool all_unchanged = true;
 
     for (size_t i = 0; i < nf; i++) {
@@ -1283,6 +1342,7 @@ static EastValue *compose_ref(EastValue *first, EastValue *second, EastType *typ
 static EastValue *compose_set(EastValue *first, EastValue *second, EastType *type)
 {
     /* Merge operations by key */
+    if (!synced(first) || !synced(second)) return NULL;
     EastType *elem_type = type->data.element;
     EastValue *result = east_dict_new(elem_type, NULL);
 
@@ -1324,6 +1384,7 @@ static EastValue *compose_set(EastValue *first, EastValue *second, EastType *typ
 
 static EastValue *compose_dict(EastValue *first, EastValue *second, EastType *type)
 {
+    if (!synced(first) || !synced(second)) return NULL;
     EastType *key_type = type->data.dict.key;
     EastType *val_type = type->data.dict.value;
     EastValue *result = east_dict_new(key_type, NULL);
@@ -1561,6 +1622,7 @@ static EastValue *invert_array(EastValue *patch_val, EastType *type)
 
 static EastValue *invert_set(EastValue *patch_val, EastType *type)
 {
+    if (!synced(patch_val)) return NULL;
     EastType *elem_type = type->data.element;
     EastValue *result = east_dict_new(elem_type, NULL);
 
@@ -1589,6 +1651,7 @@ static EastValue *invert_set(EastValue *patch_val, EastType *type)
 
 static EastValue *invert_dict(EastValue *patch_val, EastType *type)
 {
+    if (!synced(patch_val)) return NULL;
     EastType *key_type = type->data.dict.key;
     EastType *val_type = type->data.dict.value;
     EastValue *result = east_dict_new(key_type, NULL);
@@ -1623,8 +1686,9 @@ static EastValue *invert_dict(EastValue *patch_val, EastType *type)
 static EastValue *invert_struct(EastValue *patch_val, EastType *type)
 {
     size_t nf = type->data.struct_.num_fields;
-    const char **names = malloc(nf * sizeof(char *));
-    EastValue **vals = malloc(nf * sizeof(EastValue *));
+    const char **names;
+    EastValue **vals;
+    if (!field_arrays(nf, &names, &vals)) return NULL;
     bool all_unchanged = true;
 
     for (size_t i = 0; i < nf; i++) {
@@ -1632,6 +1696,13 @@ static EastValue *invert_struct(EastValue *patch_val, EastType *type)
         EastType *ft = type->data.struct_.fields[i].type;
         EastValue *fp = east_struct_get_field(patch_val, names[i]);
         vals[i] = do_invert(fp, ft);
+        if (!vals[i]) {
+            for (size_t j = 0; j < i; j++)
+                east_value_release(vals[j]);
+            free(names);
+            free(vals);
+            return NULL;
+        }
         if (!is_tag(vals[i], "unchanged")) all_unchanged = false;
     }
 
@@ -1754,8 +1825,10 @@ static EastValue *do_invert(EastValue *patch, EastType *type)
 static void retype_patch(EastValue *v, EastType *type)
 {
     if (!v || !type) return;
-    while (type->kind == EAST_TYPE_RECURSIVE)
-        type = type->data.recursive.node;
+    /* The type a chain of wrappers stands for; NULL for one that comes back
+     * round on itself, which stands for no type: nothing to stamp. */
+    type = east_type_unwrap_recursive(type);
+    if (!type) return;
 
     switch (v->kind) {
     case EAST_VAL_VARIANT: {
@@ -1849,28 +1922,32 @@ static EastValue *patch_invert_impl(EastValue **args, size_t n)
 
 static BuiltinImpl diff_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_diff_impl;
 }
 
 static BuiltinImpl apply_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
     return patch_apply_impl;
 }
 
 static BuiltinImpl compose_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_compose_impl;
 }
 
 static BuiltinImpl invert_patch_factory(EastType **tp, size_t ntp)
 {
-    s_patch_type = (ntp > 0) ? tp[0] : NULL;
-    s_result_patch_type = (ntp > 1) ? tp[1] : NULL;
+    EAST_TYPE_PARAMS(ntp, 2);
+    s_patch_type = tp[0];
+    s_result_patch_type = tp[1];
     return patch_invert_impl;
 }
 

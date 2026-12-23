@@ -8,6 +8,7 @@
  * gate pins the mechanism. Run under ASan/LSan via make leak-check (ctest in
  * the build-asan tree).
  */
+#include <east/compat.h>
 #include <east/east.h>
 #include <east/gc.h>
 #include <east/type_of_type.h>
@@ -43,7 +44,7 @@ static const char *MISSING_PATH = "east_std_open_beast_missing.beast2";
 
 static int write_file(const char *path, const uint8_t *data, size_t len)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = east_fopen_write(path, "wb");
     if (!f) return 0;
     size_t written = fwrite(data, 1, len, f);
     return fclose(f) == 0 && written == len;

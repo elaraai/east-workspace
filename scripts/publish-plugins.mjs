@@ -21,6 +21,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { alreadyPublished } from './lib/already-published.mjs';
+import { npmPackedFiles, shipsTests, testFiles } from './lib/packed-tests.mjs';
 import { PLUGIN_DIRS, missingParts } from './lib/plugin-packages.mjs';
 import { describeTarget, waitUntilServed } from './lib/registry-served.mjs';
 
@@ -61,6 +62,14 @@ for (const rel of PLUGIN_DIRS) {
   const missing = missingParts(dir, pkg);
   if (missing.length > 0) {
     console.error(`  INCOMPLETE: ${pkg.name}@${pkg.version} lacks ${missing.join(', ')}`);
+    failed++;
+    continue;
+  }
+
+  // A plugin whose tarball would hold a spec or a test (lib/packed-tests.mjs).
+  const tests = testFiles(npmPackedFiles(dir));
+  if (tests.length > 0) {
+    console.error(shipsTests(pkg, tests));
     failed++;
     continue;
   }

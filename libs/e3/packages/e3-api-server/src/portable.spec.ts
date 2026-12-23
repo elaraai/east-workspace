@@ -93,7 +93,7 @@ describe('the portable entry', () => {
     assert.deepEqual(faults, [], 'these reach beyond the portable modules: move what needs Node to a module of the root entry');
 
     const routes = modulesOf('routes').filter((file) => file !== 'routes/data.ts' && file !== 'routes/index.ts');
-    for (const carried of [...routes, ...modulesOf('handlers'), 'middleware/repository.ts', 'identity.ts', 'errors.ts', 'beast2.ts', 'types.ts']) {
+    for (const carried of [...routes, ...modulesOf('handlers'), 'middleware/repository.ts', 'identity.ts', 'unauthorized.ts', 'errors.ts', 'beast2.ts', 'types.ts']) {
       assert.ok(modules.includes(carried), `the walk reached ${carried}`);
     }
     for (const left of ['routes/data.ts', 'middleware/auth.ts', 'auth/index.ts', 'auth/keys.ts', 'auth/device.ts', 'server.ts', 'local-dataflow.ts', 'index.ts']) {

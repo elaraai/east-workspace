@@ -11,6 +11,7 @@ add_library(east-c-std
     src/random.c
     src/fetch.c
     src/test.c
+    src/std_support.c
     src/register_all.c
 )
 
@@ -82,3 +83,39 @@ add_test(NAME std_json_reader COMMAND test_json_reader)
 add_executable(test_csv_reader tests/test_csv_reader.c)
 target_link_libraries(test_csv_reader east-c-std)
 add_test(NAME std_csv_reader COMMAND test_csv_reader)
+
+# Signatures gate: every function east_std_register_all registers carries the
+# signature the Node platform declares (only the generics whose output is
+# their type parameter cannot), and calls with too few arguments or arguments
+# of another type are refused at compile.
+add_executable(test_std_signatures tests/test_std_signatures.c)
+target_link_libraries(test_std_signatures east-c-std)
+add_test(NAME std_signatures COMMAND test_std_signatures)
+
+# Platform functions gate: text from outside decoded as Node decodes UTF-8,
+# fs failures reported, crypto and random refusals, zone names refused before
+# any lookup, the TZif reader held to a file's bytes, and fetch refusals made
+# before any request. Run under ASan/LSan for the decoders and the reader.
+add_executable(test_std_platform tests/test_std_platform.c)
+target_link_libraries(test_std_platform east-c-std)
+if(NOT WIN32)
+    target_link_libraries(test_std_platform m)
+endif()
+add_test(NAME std_platform COMMAND test_std_platform)
+set_tests_properties(std_platform PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Fetch gate, against an HTTP server the test runs on the loopback address:
+# bodies and headers read as Node's fetch reads them, non-2xx answers, at most
+# 20 redirects and only to http or https, credentials kept to their origin,
+# and the method a 303 or a 301 is followed with. Where east-c-std has
+# libcurl, on POSIX; run under ASan/LSan for each request's allocations.
+if(NOT WIN32 AND CURL_FOUND)
+    add_executable(test_fetch tests/test_fetch.c)
+    target_link_libraries(test_fetch east-c-std Threads::Threads)
+    add_test(NAME std_fetch COMMAND test_fetch)
+    set_tests_properties(std_fetch PROPERTIES TIMEOUT 120)
+endif()
+
+# Hardened as east-c is (east_c_harden, packages/east-c/CMakeLists.txt).
+get_property(_east_c_std_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+east_c_harden(${_east_c_std_targets})

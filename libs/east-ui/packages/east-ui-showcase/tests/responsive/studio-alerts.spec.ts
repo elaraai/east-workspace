@@ -86,7 +86,7 @@ import { test } from "./kept-page";
 import { escapeLayer, settled } from "./settle";
 import { inspectTile } from "./studio-configure-page";
 import { railAt } from "./studio-filters-page";
-import { DESKTOP_PAGE, pageWidth } from "./studio-visuals-page";
+import { DESKTOP_PAGE, everyFormDrawn, pageWidth } from "./studio-visuals-page";
 import { token } from "./tokens";
 
 /** The showcase's alerts page. */
@@ -166,7 +166,8 @@ const MONTHS_UNDER = [["2026-07-01", "127,009.95"], ["2026-08-01", "118,646.78"]
 const POPOVER_ROW = ["8px", "12px", "8px", "12px", "12.5px", "600", "9.5px", true];
 
 /**
- * Opens the builder in the light theme, selects a visual on its canvas, and opens the inspector on its Configure tab.
+ * Opens the builder in the light theme, every visual on its canvas answered and at rest, selects one, and opens the
+ * inspector on its Configure tab.
  *
  * @returns The tab's Alerts, scrolled to and at rest
  */
@@ -175,8 +176,11 @@ async function openInspector(page: Page, key: string): Promise<Locator> {
     await page.waitForSelector("header", { timeout: 20_000 });
     const entry = page.locator("[data-index]", { has: page.locator(`a[href="#${BUILDER}"]`) });
     await entry.scrollIntoViewIfNeeded();
+    // Its tile's body answered before it is pressed: a press on its loading blocks, let go once its answer has replaced
+    // them, clicks nothing, and nothing is selected.
+    await everyFormDrawn(entry);
+    await settled(page);
     const placed = entry.locator(`[data-snap-grid-tile="${key}"]`);
-    await expect(placed.locator("[data-studio-alert-bell]")).toBeVisible({ timeout: 60_000 });
     const section = (await inspectTile(page, entry, placed)).locator('[data-configure="alerts"]');
     await expect(section).toBeVisible({ timeout: 20_000 });
     await section.scrollIntoViewIfNeeded();

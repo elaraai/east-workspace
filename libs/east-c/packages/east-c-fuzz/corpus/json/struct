@@ -1,0 +1,2 @@
+.Struct [(name="a", type=.Integer), (name="b", type=.String)]
+{"a":"7","b":"seven"}

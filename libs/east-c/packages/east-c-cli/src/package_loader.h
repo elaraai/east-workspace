@@ -11,7 +11,7 @@
  * beside it (the npm package @elaraai/east-c-datascience, or a directory named
  * by EAST_C_PACKAGE_PATH). The library links none of east-c: it binds to the
  * runtime's own symbols, which the binary exports for it, so there is one
- * runtime in the process. See libs/east-c/docs/npm-runner-distribution.md.
+ * runtime in the process.
  */
 #ifndef EAST_CLI_PACKAGE_LOADER_H
 #define EAST_CLI_PACKAGE_LOADER_H

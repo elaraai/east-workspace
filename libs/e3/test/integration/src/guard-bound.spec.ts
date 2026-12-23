@@ -4,8 +4,7 @@
  */
 
 /**
- * The guard, end to end, as `design/e3-data-architecture.md` describes it:
- * with `--memory` below what the units need at once, a run completes, writes
+ * The guard, end to end: with `--memory` below what the units need at once, a run completes, writes
  * the outputs a run with room writes, and stays under the budget plus one
  * unit.
  *

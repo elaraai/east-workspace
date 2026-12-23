@@ -686,7 +686,7 @@ def test_east_builder_runs_identically_on_east_c(tmp_path: Path) -> None:
 
     ir_path = tmp_path / "dynamic_nn.json"
     out_path = tmp_path / "dynamic_nn_out.json"
-    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(run_dynamic_pipeline._east_ir) + b"}")
+    ir_path.write_bytes(b'{"ir":' + encode_json_for(IRType)(run_dynamic_pipeline._east_ir) + b',"source_map":{"stacks":[]}}')
 
     env = dict(os.environ, EAST_C_PACKAGE_PATH=str(ds_dir))
     proc = subprocess.run(

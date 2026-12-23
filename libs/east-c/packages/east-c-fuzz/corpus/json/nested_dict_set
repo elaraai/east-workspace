@@ -1,0 +1,2 @@
+.Dict (key=.String, value=.Dict (key=.Integer, value=.Set .String))
+[{"key":"a","value":[{"key":"1","value":["a","b"]}]}]

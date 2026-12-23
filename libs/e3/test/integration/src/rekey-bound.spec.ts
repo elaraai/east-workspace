@@ -4,8 +4,7 @@
  */
 
 /**
- * The re-key's memory bound, end to end, as `design/e3-data-architecture.md`
- * states it: a `streamTask` over a partitioned Array of nested rows emits them
+ * The re-key's memory bound, end to end: a `streamTask` over a partitioned Array of nested rows emits them
  * to a `dict` under keys unrelated to their order, and the dict's `merge` folds
  * equal keys. It runs on every runner on PATH, at two input sizes.
  *
