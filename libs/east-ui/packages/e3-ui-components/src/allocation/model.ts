@@ -50,7 +50,7 @@ type BoardParts = Pick<AllocationPayload, "periods" | "optimise" | "reference" |
  * The board as one of its booking kinds sees it ({@link kindValue}): the kind's own bookings, lanes, requests, fit, check
  * and columns; the resources its allocations are on; and the board's nouns, the kind's own in their place.
  */
-export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | "lanes" | "every" | "source" | "requests" | "durations" | "initial" | "fit" | "check" | "columns"> {
+export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | "lanes" | "every" | "source" | "requests" | "durations" | "booked" | "initial" | "fit" | "check" | "columns"> {
     readonly resources: Holder["resources"];
     /** What each resource was last counted at; `none` where they keep no stock. */
     readonly stocks: Holder["stocks"];
@@ -60,13 +60,13 @@ export interface AllocationValue extends BoardParts, Pick<KindPart, "booking" | 
     readonly labels: AllocationPayload["labels"];
 }
 /**
- * A booking as the board reads it: its roles, its end and where its allocations land, and the app's row — opaque here,
- * read through the app's columns, check and forms.
+ * A booking as the board reads it: its roles, its end, where its allocations land and how much of it is in each bin, and the
+ * app's row — opaque here, read through the app's columns, check and forms.
  */
-export type Booking = ValueTypeOf<AllocationBookingType<EastType>> & { end: Roles["end"]; lands: Roles["lands"] };
+export type Booking = ValueTypeOf<AllocationBookingType<EastType>> & { end: Roles["end"]; lands: Roles["lands"]; amounts: Roles["amounts"] };
 /** One day as the board reads it: its period's status, and its bookings. */
 export type Day = Omit<ValueTypeOf<AllocationDayType<EastType>>, "bookings"> & { bookings: SortedMap<string, Booking> };
-/** A booking's roles, its end and its landings, as the booking kind reads them from its row and writes them into one. */
+/** A booking's roles, its end, its landings and its amounts, as the booking kind reads them from its row and writes them into one. */
 export type Roles = ValueTypeOf<typeof ScheduleAllocationBookingType>;
 export type Context = ValueTypeOf<typeof AllocationContextType>;
 /** What the board books from: a request, as the tag reads it from the app's rows. */
@@ -165,9 +165,9 @@ export function allocationDomain(rowType: EastTypeValue): AllocationDomain {
     if (known !== undefined) return known.domain;
     const row = fromEastTypeValue(rowType) as EastType;
     const dayType = AllocationDayTypeFor(row);
-    // The board's own booking: the one an app's functions read, its end and its landings beside.
-    const { end, lands } = ScheduleAllocationBookingType.fields;
-    const bookingType = StructType({ ...AllocationBookingTypeFor(row).fields, end, lands });
+    // The board's own booking: the one an app's functions read, its end, its landings and its amounts beside.
+    const { end, lands, amounts } = ScheduleAllocationBookingType.fields;
+    const bookingType = StructType({ ...AllocationBookingTypeFor(row).fields, end, lands, amounts });
     const boardDayType = StructType({ ...dayType.fields, bookings: DictType(StringType, bookingType) });
     const encodeDay = encodeBeast2For(boardDayType), decodeDay = decodeBeast2For(boardDayType);
     const onDay = East.compile(allocationBookingOf(row), []) as unknown as (roles: Roles, row: unknown, day: Date) => option<ValueTypeOf<AllocationBookingType<EastType>>>;
@@ -179,7 +179,7 @@ export function allocationDomain(rowType: EastTypeValue): AllocationDomain {
         sameBooking: equalFor(bookingType) as unknown as AllocationDomain["sameBooking"],
         bookingOf: (roles, value, day) => {
             const read = onDay(roles, value, day);
-            return read.type === "some" ? some({ ...read.value, end: roles.end, lands: roles.lands }) : none;
+            return read.type === "some" ? some({ ...read.value, end: roles.end, lands: roles.lands, amounts: roles.amounts }) : none;
         },
         booking: (roles, value) => ({ ...roles, row: value }) as Booking,
         encodeCheckContext: encodeBeast2For(AllocationCheckContextTypeFor(row)) as unknown as AllocationDomain["encodeCheckContext"],
@@ -257,11 +257,11 @@ export function kindValue(payload: AllocationPayload, index = 0): AllocationValu
 
 function viewOf(payload: AllocationPayload, kind: KindPart): AllocationValue {
     const { periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table } = payload;
-    const { booking, lanes, every, source, requests, durations, initial, fit, check, columns, labels, narrowed } = kind;
+    const { booking, lanes, every, source, requests, durations, booked, initial, fit, check, columns, labels, narrowed } = kind;
     const holder = payload.holders.get(booking.allocations)!;
     return {
         periods, optimise, reference, rules, toolbarItems, library, inspector, slice, settings, id, table,
-        booking, lanes, every, source, requests, durations, initial, fit, check, columns,
+        booking, lanes, every, source, requests, durations, booked, initial, fit, check, columns,
         resources: holder.resources, stocks: holder.stocks,
         narrowed: { lanes: narrowed.lanes, requests: narrowed.requests, resources: holder.narrowed },
         labels: { ...payload.labels, ...labels, groups: { ...payload.labels.groups, ...labels.groups } },
@@ -277,6 +277,21 @@ export function allocationContext(value: AllocationValue): Context {
         rules: value.rules, unit: value.booking.unit.type === "some" ? value.booking.unit.value : "",
     };
 }
+
+/**
+ * The requests booked where the board has not read (`Allocation.requests`' `booked`): those the app says a booking has, less
+ * those of the bookings read. They are not offered again.
+ *
+ * @param booked - The requests the app says are booked
+ * @param held - The bookings read, as the record holds them
+ * @returns Their keys
+ */
+export function bookedElsewhere(booked: ReadonlySet<string> | undefined, held: Day | undefined): ReadonlySet<string> {
+    if (booked === undefined || booked.size === 0) return NONE_BOOKED;
+    const read = new Set([...held?.bookings.values() ?? []].flatMap(({ request }) => request.type === "some" ? [request.value] : []));
+    return new Set([...booked].filter(key => !read.has(key)));
+}
+const NONE_BOOKED: ReadonlySet<string> = new Set();
 
 /** What a list shows of a subject's verdict (east-workspace#1624): the fit's, still on its way, or none coming. */
 export type FitReading =
@@ -349,8 +364,8 @@ export interface DraftedBooking { readonly bytes: Uint8Array; readonly roles: Ro
 
 /** A booking's roles, as the board reads them from it: what the kind writes into its row. */
 export function rolesOf(booking: Booking): Roles {
-    const { at, end, lane, request, quantity, allocations, lands, hold, kind } = booking;
-    return { at, end, lane, request, quantity, allocations, lands, hold, kind };
+    const { at, end, lane, request, quantity, allocations, lands, amounts, hold, kind } = booking;
+    return { at, end, lane, request, quantity, allocations, lands, amounts, hold, kind };
 }
 /** Whether two bookings' roles are the same: what a command changed of a booking, and what its row is written with. */
 export const sameRoles = (a: Booking, b: Booking): boolean => sameRolesValue(rolesOf(a), rolesOf(b));

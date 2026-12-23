@@ -20,14 +20,17 @@
 import { StringType, equalFor } from "@elaraai/east";
 import type { ChooserOption, ChooserSection } from "@elaraai/east-ui-components/internal";
 import { linkedQuantity, remainderOf } from "./actions.js";
+import { amountsOf } from "./amounts.js";
 import { CHECKING, bookingCode, bookingStatus, issueGroups, type InspectorStatus, type IssueGroup } from "./inspector-model.js";
 import { binsOf, dayBins } from "./lane-time.js";
 import { DAY, compareDate, compareFloat, dayKey, dayStart, unavailableLine, type Booking, type Issue } from "./model.js";
 import { counted, one, other, type Noun } from "./nouns.js";
 import type { FitReply, Placement } from "./panel-fit.js";
 import { binText, peakFrom, standingAt, stepOf, stockAt, type Figure } from "./panel-table-rows.js";
-import { dayText, lengthText, quantityText, stepText, timeText, type BoardIssue, type HolderBoard, type KindBoard } from "./panels-board.js";
-import { sameDay, type Period } from "../shared/schedule/window.js";
+import {
+    binNoun, dayText, lengthText, periodText, quantityText, startText, stepText, timeText, type BoardIssue, type HolderBoard, type KindBoard, type TimeOf,
+} from "./panels-board.js";
+import { sameDay, type Period, type Range } from "../shared/schedule/window.js";
 import { landsOn, stockView, type StockMove } from "./stock.js";
 import { LANDS_WITHIN } from "./window.js";
 
@@ -117,6 +120,23 @@ export function amountRefusal({ booking, resource, amount, code, noun, unit }: {
     if (compareFloat(amount, own + left) <= 0) return undefined;
     return compareFloat(left, 0) > 0 ? `At most ${most}: the ${quantityText(own, "")} here and ${quantityText(left, "")} unallocated.`
         : booking.allocations.size > 1 ? `At most ${most}. The other ${other(noun)} have the rest.` : `At most ${most}, all of ${code}.`;
+}
+
+/** What a bin of a booking takes, as its field's help says it: `0–160 t · step 10`. */
+export const amountRange = (most: number, step: number, unit: string): string => `0–${quantityText(most, unit)}${compareFloat(step, 1) === 0 ? "" : ` · step ${quantityText(step, "")}`}`;
+
+/**
+ * Why a bin takes no such amount, as it is said under the field: less than nothing, or more than the others leave.
+ *
+ * @param amount - The amount typed
+ * @param most - What the booking's other bins leave of its quantity
+ * @param quantity - Its quantity
+ * @param unit - The unit
+ * @returns `At most 100 t: 300 t in all`; `undefined` for an amount that is taken
+ */
+export function amountOver(amount: number, most: number, quantity: number, unit: string): string | undefined {
+    if (compareFloat(amount, 0) < 0) return `At least ${quantityText(0, unit)}`;
+    return compareFloat(amount, most) > 0 ? `At most ${quantityText(most, unit)}: ${quantityText(quantity, unit)} in all` : undefined;
 }
 
 // ── When it lands ──
@@ -323,18 +343,20 @@ export function resourceStats(holder: Pick<HolderBoard, "today" | "unit">, kinds
         { key: "left", label: words.left, value: quantityText(view.left, holder.unit), sub: "at the day’s end" }];
 }
 
-/** What the plan day holds, with nothing selected: each kind's bookings of its requests, each slot's resources in use, and what is not saved. */
-export function dayStats(kinds: readonly Pick<KindBoard, "slot" | "value" | "context" | "domain" | "plan" | "held" | "today" | "holder">[], holders: readonly Pick<HolderBoard, "slot" | "noun" | "resources">[]): PanelStat[] {
+/** What the plan day holds, or, for a panel run across, the period in view, with nothing selected, a request booked twice counted once: each kind's bookings of its requests, each slot's resources in use, and what is not saved. */
+export function dayStats(kinds: readonly Pick<KindBoard, "slot" | "value" | "context" | "domain" | "plan" | "held" | "today" | "holder" | "across">[], holders: readonly Pick<HolderBoard, "slot" | "noun" | "resources">[],
+    { period, day }: { readonly period: Period; readonly day: Date }): PanelStat[] {
     const booked = (kind: Pick<KindBoard, "today">) => [...kind.today.plan.bookings.values()].filter(({ request }) => request.type === "some");
     const drafts = kinds.reduce((n, { plan, held, domain }) => {
         const changed = [...plan.bookings].filter(([id, booking]) => { const was = held.bookings.get(id); return was === undefined || !domain.sameBooking(was, booking); }).length;
         return n + changed + [...held.bookings.keys()].filter(id => !plan.bookings.has(id)).length;
     }, 0);
     return [
-        ...kinds.map((kind): PanelStat => ({ key: kind.slot, label: kind.value.labels.request.other, value: `${booked(kind).length}`, sub: quantityText(booked(kind).reduce((n, { quantity }) => n + quantity, 0), kind.context.unit) })),
+        ...kinds.map((kind): PanelStat => ({ key: kind.slot, label: kind.value.labels.request.other, value: `${new Set(booked(kind).map(({ request }) => request.type === "some" ? request.value : "")).size}`, sub: quantityText(booked(kind).reduce((n, { quantity }) => n + quantity, 0), kind.context.unit) })),
         ...holders.map((holder): PanelStat => {
-            const used = new Set(kinds.filter(kind => sameKey(kind.holder, holder.slot)).flatMap(kind => [...kind.today.plan.bookings.values()].flatMap(({ allocations }) => [...allocations.keys()])));
-            return { key: holder.slot, label: holder.noun.other, value: `${used.size} of ${holder.resources.length}`, sub: "in use today" };
+            const on = kinds.filter(kind => sameKey(kind.holder, holder.slot)), over = period !== "day" && on.some(({ across }) => across) ? `in ${periodText(period, day)}` : "today";
+            const used = new Set(on.flatMap(kind => [...kind.today.plan.bookings.values()].flatMap(({ allocations }) => [...allocations.keys()])));
+            return { key: holder.slot, label: holder.noun.other, value: `${used.size} of ${holder.resources.length}`, sub: `in use ${over}` };
         }),
         { key: "changes", label: "Changes", value: `${drafts}`, sub: drafts > 0 ? "not saved" : "all saved", ...(drafts > 0 ? { tone: "brand" } : {}) },
     ];
@@ -364,8 +386,32 @@ export function startSteps({ booking, bin, offset, hours }: { booking: Booking; 
 export const startHelp = ({ first, last }: Pick<StartSteps, "first" | "last">, bin: number): string => `± ${lengthText(bin)} · ${timeText(first)}–${timeText(last)} on ${dayText(first)}`;
 
 /**
+ * The bins a booking of a panel run across steps its start through: the period's, a bin at a time, as a drag of it goes.
+ *
+ * @param booking - The booking
+ * @param bin - A bin's length, in milliseconds
+ * @param range - The period in view
+ * @returns The steps; `undefined` for an end with none
+ */
+export function acrossSteps(booking: Pick<Booking, "at">, bin: number, range: Range): StartSteps {
+    const at = booking.at.getTime(), first = range.from.getTime(), last = range.to.getTime() - bin;
+    return { earlier: at <= first ? undefined : new Date(at - bin), later: at >= last ? undefined : new Date(at + bin), first: range.from, last: new Date(last) };
+}
+
+/** Its start's help line: `± 1 day · in W19`. */
+export const acrossHelp = (bin: number, period: Period, day: Date): string => `± ${binStep(bin)} · in ${periodText(period, day)}`;
+/** A bin as a step of it: `1 day`, `12 h`. */
+const binStep = (bin: number): string => bin === DAY ? "1 day" : lengthText(bin);
+
+/** The most bins a booking of a panel run across is stepped to: the period's, a week's at the least, or as many as it has. */
+export const mostBins = (booking: Pick<Booking, "at" | "end">, bin: number, count: number): number => Math.max(count, Math.round(7 * DAY / bin), binsOf(booking, bin));
+/** Its length's help line: `1–7 days · splits QTY again`. */
+export const acrossLengthHelp = (most: number, bin: number, quantity: string): string => `1–${counted(most, binNoun(bin))} · splits ${quantity} again`;
+
+/**
  * What a booking's quantity is held to, as today's Inspector holds it: no less than its allocations take, but where one
- * resource has all of it, whose allocation goes with it; and the least and the most the kind's own form gives the field.
+ * resource has all of it, whose allocation goes with it; and the least and the most the kind's own form gives the field. One
+ * with an amount in each bin has any quantity: less than they come to is shared over its bins again.
  *
  * @param value - The board as the kind sees it
  * @param booking - The booking
@@ -376,7 +422,7 @@ export function quantityBounds(value: Pick<KindBoard["value"], "booking">, booki
     const editor = field === undefined ? undefined : fields.find(({ path }) => path.length === 1 && sameKey(path[0]!, field))?.editor;
     const min = editor?.type === "number" && editor.value.min.type === "some" ? editor.value.min.value : undefined, most = editor?.type === "number" && editor.value.max.type === "some" ? editor.value.max.value : undefined;
     const allocated = [...booking.allocations.values()], whole = allocated.length === 1 && compareFloat(remainderOf(booking), 0) === 0 && compareFloat(allocated[0]!, booking.quantity) === 0;
-    const taken = whole ? 0 : allocated.reduce((n, quantity) => n + quantity, 0), higher = min !== undefined && compareFloat(min, taken) > 0 ? min : taken;
+    const taken = whole || value.booking.amounts ? 0 : allocated.reduce((n, quantity) => n + quantity, 0), higher = min !== undefined && compareFloat(min, taken) > 0 ? min : taken;
     return { taken, least: most !== undefined && compareFloat(higher, most) > 0 ? most : higher, most };
 }
 
@@ -389,9 +435,11 @@ export function quantityBounds(value: Pick<KindBoard["value"], "booking">, booki
  * @param booking - The booking
  * @returns The line
  */
-export function bookingLine(kind: Pick<KindBoard, "flow" | "context" | "value" | "bin">, holder: Pick<HolderBoard, "byKey">, booking: Booking): string {
+export function bookingLine(kind: Pick<KindBoard, "flow" | "context" | "value" | "bin" | "across">, holder: Pick<HolderBoard, "byKey">, booking: Booking): string {
     const request = booking.request.type === "some" ? kind.context.requests.get(booking.request.value) : undefined;
     const lane = kind.value.lanes.find(({ key }) => sameKey(key, booking.lane))?.label ?? booking.lane, on = [...booking.allocations.keys()].map(key => resourceName(holder, key)).join(", ");
+    // Across, how long it is in its bins, and its lane alone.
+    if (kind.across) return [request?.meta.type === "some" ? request.meta.value : "", counted(binsOf(booking, kind.bin), binNoun(kind.bin)), lane].filter(part => part !== "").join(" · ");
     const way = on === "" ? lane : kind.flow === "in" ? `${lane} to ${on}` : `${on} to ${lane}`;
     return [request?.meta.type === "some" ? request.meta.value : "", booking.end.type === "some" ? lengthText(booking.end.value.getTime() - booking.at.getTime()) : timeText(booking.at), way].filter(part => part !== "").join(" · ");
 }
@@ -413,8 +461,8 @@ export function panelStatus(booking: Booking, committed: Booking | undefined, sa
 
 // ── A booking's length, and `Divide…` ──
 
-/** What a stepper of a kind's length counts: hours where a bin is one, else bins. */
-export const lengthLabel = (bin: number): string => bin === 3_600_000 ? "Hours" : "Bins";
+/** What a stepper of a kind's length counts: days, half days or hours where a bin is one, else bins. */
+export const lengthLabel = (bin: number): string => binNoun(bin).other;
 /** A length's help line: `1.5 h · 30 min a bin`. */
 export const lengthHelp = (bins: number, bin: number): string => `${lengthText(bins * bin)} · ${lengthText(bin)} a bin`;
 
@@ -430,34 +478,60 @@ export function divideBounds(quantity: number): { readonly least: number; readon
     return { least, most: quantity - least };
 }
 
+/** What `Divide…` reads of a kind: its bins, and whether each has an amount of a booking's. */
+export type DivideKind = Pick<KindBoard, "value" | "bin" | "across">;
+
+/**
+ * The edges a booking can be cut at (§5.9), as how many of its bins stay before each: every one inside it, but, for a kind
+ * with an amount in each bin, those with something on both sides.
+ */
+export function divideEdges({ value, bin }: Pick<DivideKind, "value" | "bin">, booking: Booking): number[] {
+    const bins = binsOf(booking, bin), edges = Array.from({ length: Math.max(0, bins - 1) }, (_, i) => i + 1);
+    if (!value.booking.amounts) return edges;
+    const each = amountsOf(booking, bin), goes = (k: number) => each.slice(k).reduce((sum, amount) => sum + amount, 0);
+    return edges.filter(k => compareFloat(goes(k), 0) > 0 && compareFloat(goes(k), booking.quantity) < 0);
+}
+
 /** Whether a booking can be cut in two (§5.9): of a kind with an end, booked, two bins long or more, and holding something to share. */
-export const canDivide = (kind: Pick<KindBoard, "value" | "bin">, booking: Booking): boolean =>
-    kind.value.booking.span && booking.request.type === "some" && binsOf(booking, kind.bin) >= 2 && compareFloat(booking.quantity, 0) > 0;
+export const canDivide = (kind: Pick<DivideKind, "value" | "bin">, booking: Booking): boolean =>
+    kind.value.booking.span && booking.request.type === "some" && compareFloat(booking.quantity, 0) > 0 && divideEdges(kind, booking).length > 0;
 
 /**
  * A cut after some of a booking's bins, with the part after's share of its quantity (§5.9): in proportion to its bins, to a
- * whole number where the quantity is one, and never all of it or none.
+ * whole number where the quantity is one, and never all of it or none. One with an amount in each bin is cut with them: the
+ * part after has what its own bins have.
  *
+ * @param kind - The booking's kind: a bin's length, and whether each has an amount
  * @param booking - The booking
- * @param bin - A bin's length, in milliseconds
  * @param after - How many bins stay before the cut; just over half where it is not given
  * @returns The cut
  */
-export function divideCut(booking: Booking, bin: number, after?: number): DivideCut {
-    const bins = binsOf(booking, bin), cut = Math.max(1, Math.min(bins - 1, after ?? Math.ceil(bins / 2))), { least, most } = divideBounds(booking.quantity);
+export function divideCut(kind: Pick<DivideKind, "value" | "bin">, booking: Booking, after?: number): DivideCut {
+    const { bin } = kind, bins = binsOf(booking, bin), wanted = after ?? Math.ceil(bins / 2);
+    if (kind.value.booking.amounts) {
+        const cut = divideEdges(kind, booking).reduce((best, k) => Math.abs(k - wanted) < Math.abs(best - wanted) ? k : best, Infinity), at = Number.isFinite(cut) ? cut : 1;
+        return { after: at, at: new Date(booking.at.getTime() + at * bin), quantity: amountsOf(booking, bin).slice(at).reduce((sum, amount) => sum + amount, 0) };
+    }
+    const cut = Math.max(1, Math.min(bins - 1, wanted)), { least, most } = divideBounds(booking.quantity);
     const share = booking.quantity * (bins - cut) / bins;
     return { after: cut, at: new Date(booking.at.getTime() + cut * bin), quantity: Math.max(least, Math.min(most, Number.isInteger(booking.quantity) ? Math.round(share) : share)) };
 }
 
-/** The cut's help line: how it steps, and between what: `± 30 min · 09:00–10:30`. */
-export function divideHelp(booking: Booking, bin: number): string {
-    const bins = binsOf(booking, bin), edge = (k: number) => timeText(new Date(booking.at.getTime() + k * bin));
-    return bins === 2 ? "the one bin edge inside it" : `± ${lengthText(bin)} · ${edge(1)}–${edge(bins - 1)}`;
+/** The cut's help line: how it steps, and between what: `± 30 min · 09:00–10:30`, `± 1 day · Tue 11–Wed 12`. */
+export function divideHelp(kind: DivideKind, booking: Booking): string {
+    const edges = divideEdges(kind, booking), edge = (k: number) => startText(kind, new Date(booking.at.getTime() + k * kind.bin));
+    return edges.length < 2 ? `the one ${kind.across ? "place it can be cut" : "bin edge inside it"}` : `± ${binStep(kind.bin)} · ${edge(edges[0]!)}–${edge(edges[edges.length - 1]!)}`;
 }
 
-/** What a cut leaves the booking: `Leaves 16 pal · 09:30–10:30 in this booking`. */
-export const divideRest = (booking: Booking, cut: Pick<DivideCut, "at" | "quantity">, unit: string, noun: Noun): string =>
-    `Leaves ${quantityText(booking.quantity - cut.quantity, unit)} · ${spanText(booking.at, cut.at)} in this ${one(noun)}`;
+/** The bins from one time to another, in words: `Mon 10–Tue 11`, or its one bin's. */
+function binsText(kind: TimeOf, from: Date, to: Date): string {
+    const last = new Date(to.getTime() - kind.bin);
+    return compareDate(last, from) <= 0 ? startText(kind, from) : `${startText(kind, from)}–${startText(kind, last)}`;
+}
+
+/** What a cut leaves the booking: `Leaves 16 pal · 09:30–10:30 in this booking`, `Leaves 240 t · Mon 10–Tue 11 in this window`. */
+export const divideRest = (kind: TimeOf, booking: Booking, cut: Pick<DivideCut, "at" | "quantity">, unit: string, noun: Noun): string =>
+    `Leaves ${quantityText(booking.quantity - cut.quantity, unit)} · ${kind.across ? binsText(kind, booking.at, cut.at) : spanText(booking.at, cut.at)} in this ${one(noun)}`;
 
 // ── Issues ──
 

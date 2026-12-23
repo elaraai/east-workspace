@@ -197,6 +197,8 @@ describe("lists (A59–A61)", () => {
         ]);
         expect(options.map(o => o.grip)).toEqual([{ kind: "request", request: "LD-2" }, { kind: "request", request: "LD-1" }, { kind: "removed", booking: "3001" }]);
         expect(bookOptions({ plan, held, context: cx, day: DAY, shown: some(new Set(["LD-1"])), words }).map(o => o.key)).toEqual(["request:LD-1"]);
+        // One the app says is booked, in a booking the board has not read, is not offered.
+        expect(bookOptions({ plan, held, context: cx, day: DAY, shown: none, words, booked: new Set(["LD-1"]) }).map(o => o.key)).toEqual(options.map(o => o.key).filter(key => key !== "request:LD-1"));
     });
 
     test("A60 — the five best resources to reserve on: free first, each best first, the fit's reason after `free` or `loading`; shown ones only; nothing while pending", () => {

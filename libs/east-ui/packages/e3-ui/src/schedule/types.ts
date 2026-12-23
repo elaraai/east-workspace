@@ -780,6 +780,8 @@ export type ScheduleAllocationNewBookingType = typeof ScheduleAllocationNewBooki
  * @property allocations - The quantity on each resource, by key
  * @property lands - When an allocation lands, by its resource's key: only those the row holds one for. Any other lands as the
  *   booking starts; empty for a kind that names no `lands`
+ * @property amounts - How much of it is in each bin it covers, by the bin's start; empty for a kind that names no `amounts`. Its
+ *   `allocations` are then what they come to, on its lane
  * @property hold - How long a resource holds it; a day for a kind with no `hold`, which a board that keeps stock never reads
  * @property kind - What it goes with; `none` when it has none, or the kind has no `kind` role
  */
@@ -791,6 +793,7 @@ export const ScheduleAllocationBookingType = StructType({
     quantity: FloatType,
     allocations: DictType(StringType, FloatType),
     lands: DictType(StringType, DateTimeType),
+    amounts: DictType(DateTimeType, FloatType),
     hold: TimeStepType,
     kind: OptionType(StringType),
 });
@@ -812,6 +815,15 @@ export const ScheduleAllocationBookingEntryType = StructType({ roles: ScheduleAl
 export type ScheduleAllocationBookingEntryType = typeof ScheduleAllocationBookingEntryType;
 
 /**
+ * How a quantity is shared over a booking's bins: from the quantity and each
+ * bin's start, in order, to how much is in each, by its start.
+ */
+export const ScheduleSplitType = FunctionType([FloatType, ArrayType(DateTimeType)], DictType(DateTimeType, FloatType));
+
+/** Type representing {@link ScheduleSplitType}. */
+export type ScheduleSplitType = typeof ScheduleSplitType;
+
+/**
  * One event kind as the Allocation takes it (#1367): the Calendar's closed
  * kind, with its rows, and its roles read from a row and written into one.
  *
@@ -821,7 +833,7 @@ export type ScheduleAllocationBookingEntryType = typeof ScheduleAllocationBookin
  * @property write - The row with every mapped field written from the roles and every other field as it was; its landings as given, so a booking read and written back is the same row
  * @property create - A new row from the roles, and a request's values — the fields no role maps, as bytes at `values` — or, with none, a reservation's the kind's `values` of it (#1526) and a new booking's every such field its type's default
  * @property lanes - The resource slot its lanes are: what its `resource.of` names
- * @property allocations - The resource slot its allocations are on: what its `allocations.of` names
+ * @property allocations - The resource slot its allocations are on: what its `allocations.of` names, or its lanes' own for a kind with `amounts`
  * @property kinded - Whether it maps a `kind`
  * @property unit - Its quantity's unit (`m³`), shown everywhere a quantity is: its `quantity.unit`
  * @property values - The fields no role maps, a struct: what a request's values give a new booking
@@ -829,6 +841,8 @@ export type ScheduleAllocationBookingEntryType = typeof ScheduleAllocationBookin
  * @property flow - Whether its allocations land on their resources (`in`) or are drawn from them (`out`): its `allocations.flow`
  * @property span - Whether its bookings run from a start to an end; `false` for an instant kind, each one slot long
  * @property landing - Whether it names a field for when an allocation lands (`allocations.lands`)
+ * @property amounts - Whether it holds how much of a booking is in each bin it covers, its lane its one resource
+ * @property split - How a quantity is shared over a booking's bins; `none`, even shares, the rest in the first
  */
 export const ScheduleAllocationBookingKindType = StructType({
     kind: ScheduleKindType,
@@ -845,6 +859,8 @@ export const ScheduleAllocationBookingKindType = StructType({
     flow: VariantType({ in: NullType, out: NullType }),
     span: BooleanType,
     landing: BooleanType,
+    amounts: BooleanType,
+    split: OptionType(ScheduleSplitType),
 });
 
 /** Type representing {@link ScheduleAllocationBookingKindType}. */

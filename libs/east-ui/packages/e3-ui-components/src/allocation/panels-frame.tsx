@@ -59,6 +59,7 @@ import { AllocationDataReader, bookingChoicesOf, initialAllocationData, type All
 import type { Refusal } from "./drag.js";
 import { PERIODS, bookingBounds, useAllocationEditing, useAllocationStanding, type AllocationEditing } from "./editing.js";
 import { bookingBreaches, bookingElsewhere, breachIssues, keepOnBoard, usePeriodPublish } from "./frame-parts.js";
+import { dayOf } from "./amounts.js";
 import { bookingCode } from "./inspector-model.js";
 import { binLength } from "./lane-time.js";
 import { allocationMessages, type AllocationWords } from "./messages.js";
@@ -76,11 +77,11 @@ import { usePanelsInspector } from "./panel-inspector.js";
 import { usePanelsLibrary } from "./panel-library.js";
 import type { PanelLinkRef } from "./panel-links.js";
 import {
-    bookingFocusId, holderScale, laneOverlapIssues, periodWords, stockIssues, timeText, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
+    acrossIssues, bookingFocusId, holderScale, laneOverlapIssues, periodWords, startText, stockIssues, type BoardIssue, type CutPreview, type HolderBoard, type KindBoard, type PanelFollow, type PanelsBoard, type SlotShown,
 } from "./panels-board.js";
 import { usePanelsDrag, type PanelCardGrip } from "./panels-drag.js";
 import { PanelsFooter } from "./panels-footer.js";
-import { focusesOf, linkedOf, selectionPanel, type BookingsByKind, type PanelSelection } from "./panels-model.js";
+import { focusesOf, inView, linkedOf, selectionPanel, type BookingsByKind, type PanelSelection } from "./panels-model.js";
 import { usePanelsToolbar } from "./panels-toolbar.js";
 import { openPanel, panelsAcross, shownPanels, togglePanel, type PanelsRoom, type PanelsView as PanelsViewState } from "./panels.js";
 import { PanelsView, panelLeast, useScrollGutter } from "./panels-view.js";
@@ -160,13 +161,13 @@ type KindRead = Omit<KindBoard, "commands" | "conflicted" | "today"> & { readonl
 
 /** What every kind's read is given. */
 interface KindContext {
-    readonly data: AllocationData; readonly current: boolean; readonly day: Date; readonly status: Day["status"]; readonly heldStatus: Day["status"];
+    readonly data: AllocationData; readonly current: boolean; readonly day: Date; readonly range: Range; readonly across: ReadonlySet<string>; readonly status: Day["status"]; readonly heldStatus: Day["status"];
     readonly editing: AllocationEditing | undefined; readonly sessions: OptimiseSessions; readonly shown: ReadonlyMap<string, SlotShown>;
 }
 
 /** A kind's bookings, whatever their day, drafts in place: a draft of any day, and one a draft removes gone. */
-function useKindRead(value: AllocationValue, { data, current, day, status, heldStatus, editing, sessions, shown }: KindContext): KindRead {
-    const slot = value.booking.kind.key, domain: AllocationDomain = allocationDomain(value.booking.rowType);
+function useKindRead(value: AllocationValue, { data, current, day, range, across: runsAcross, status, heldStatus, editing, sessions, shown }: KindContext): KindRead {
+    const slot = value.booking.kind.key, domain: AllocationDomain = allocationDomain(value.booking.rowType), across = runsAcross.has(value.booking.lanes), bin = binLength(value.every);
     const rows = data.bookings.get(slot) ?? NO_STORED, drafted = editing?.bookings.get(slot), moved = editing?.schedule.movedFrom(slot);
     const stored = useMemo(() => heldUnderMoves(current ? rows : NO_STORED, moved), [current, rows, moved]);
     const heldBookings = useMemo(() => new SortedMap<string, Booking>([...stored].map(([id, { roles, row }]) => [id, domain.booking(roles, row)] as const), compareString), [stored, domain]);
@@ -180,9 +181,9 @@ function useKindRead(value: AllocationValue, { data, current, day, status, heldS
     const plan = useMemo((): Day => ({ status, bookings: planBookings }), [status, planBookings]);
     const held = useMemo((): Day => ({ status: heldStatus, bookings: heldBookings }), [heldStatus, heldBookings]);
     const today = useMemo(() => {
-        const of = (from: Day): Day => ({ status: from.status, bookings: new SortedMap([...from.bookings].filter(([, booking]) => sameDay(booking.at, day)), compareString) });
+        const of = (from: Day): Day => ({ status: from.status, bookings: new SortedMap([...from.bookings].filter(([, booking]) => inView({ across, bin }, booking, day, range)), compareString) });
         return { plan: of(plan), held: of(held) };
-    }, [plan, held, day]);
+    }, [plan, held, day, range, across, bin]);
     const context: Context = useMemo(() => allocationContext(value), [value]);
     const { fields, editing: kindEditing } = value.booking.kind, keyTypeValue = kindEditing.keyType;
     const keyType = useMemo(() => keyTypeValue.type === "some" ? fromEastTypeValue(keyTypeValue.value) as EastType : StringType, [keyTypeValue]);
@@ -195,9 +196,9 @@ function useKindRead(value: AllocationValue, { data, current, day, status, heldS
     const fit: KindFit = useKindFit({ value, domain, keyType, day, plan: stocked ? plan : today.plan, context, asked });
     const lanesShown = shown.get(value.booking.lanes)!.shown, requestsShown = shown.get(value.source)!.shown;
     return useMemo((): KindRead => ({
-        slot, value, domain, context, keyType, lanes: value.booking.lanes, holder: value.booking.allocations, flow: value.booking.flow.type, bin: binLength(value.every),
+        slot, value, domain, context, keyType, lanes: value.booking.lanes, holder: value.booking.allocations, flow: value.booking.flow.type, bin, across,
         plan, held, today, stored, drafted, fit, lanesShown, requestsShown, bounded, breaches,
-    }), [slot, value, domain, context, keyType, plan, held, today, stored, drafted, fit, lanesShown, requestsShown, bounded, breaches]);
+    }), [slot, value, domain, context, keyType, bin, across, plan, held, today, stored, drafted, fit, lanesShown, requestsShown, bounded, breaches]);
 }
 
 // ── The frame ──
@@ -248,7 +249,7 @@ function EditablePanels(props: Omit<FrameProps, "editing">) {
 
 /** The board's reads, and each kind's bookings from them, around what draws them. */
 function PanelsFrame(props: FrameProps) {
-    const { payload, values, storageKey, window, reads, windowed, shown, editing } = props, { day, view } = window;
+    const { payload, values, storageKey, window, reads, windowed, shown, editing } = props, { day, view, range } = window;
     const sunday = payload.settings.weekStart.type === "sunday";
     // Once what the board shows has landed, the periods either side are read ahead (#1398, CL7): a step to one shows it at once.
     const ahead = useMemo(() => [1, -1].map(step => { const to = stepDay(day, view.period, step); return panelReads(payload, to, periodRange(to, view.period, sunday)); }),
@@ -273,8 +274,9 @@ function PanelsFrame(props: FrameProps) {
             ...(payload.periods.type === "some" ? [[PERIODS, payload.periods.value.editing.sourceId] as const] : [])]);
         return scheduleOptimiseSessions(() => now.current?.schedule, kind => records.get(kind), words);
     }, [payload, words]);
-    const context = useMemo((): KindContext => ({ data, current, day, status: period.status, heldStatus: heldPeriod.status, editing, sessions, shown }),
-        [data, current, day, period.status, heldPeriod.status, editing, sessions, shown]);
+    const across = useMemo(() => new Set(payload.panels.flatMap(({ slot, axis }) => axis.type === "horizontal" ? [slot] : [])), [payload.panels]);
+    const context = useMemo((): KindContext => ({ data, current, day, range, across, status: period.status, heldStatus: heldPeriod.status, editing, sessions, shown }),
+        [data, current, day, range, across, period.status, heldPeriod.status, editing, sessions, shown]);
     return <>
         <AllocationDataReader value={payload} reads={reads} ahead={ahead} pickerDays={picker} choices={choices} onData={setData} />
         <EachSource sources={values} context={context} read={useKindRead}>{kinds =>
@@ -296,7 +298,8 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     const styles = useMemo(() => recipe({}) as unknown as AllocationStyles, [recipe]);
     const root = useRef<HTMLDivElement>(null), main = useRef<HTMLDivElement>(null), panes = useRef<BuilderFramePanes>(null);
     const room = useContainerWidth(main), narrow = useContainerBelow(main, NARROW_WIDTH), gutter = useScrollGutter(main);
-    const bookings = useMemo((): BookingsByKind => new Map(read.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, bookings: kind.plan.bookings }] as const)), [read]);
+    const bookings = useMemo((): BookingsByKind => new Map(read.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: kind.across, bin: kind.bin, bookings: kind.plan.bookings }] as const)), [read]);
+    const viewed = useRef(range); viewed.current = range;
 
     // ── What is selected, and what a gesture said ──
     const [selection, setSelection] = useState<PanelSelection>();
@@ -313,10 +316,10 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     const select = useCallback((next: PanelSelection | undefined, soft = false) => {
         setSelection(next); setCut(undefined); setError(undefined); setRefusal(undefined); setPick(undefined); setChooser(undefined); setLink(undefined);
         if (next !== undefined) setFollow(before => ({ nonce: before.nonce + 1, soft }));
-        // A booking of another day makes its day the plan day (§5.5).
-        const booking = next?.type === "booking" ? bookings.get(next.kind)?.bookings.get(next.id) : undefined;
-        if (booking !== undefined) toDay(booking.at);
-    }, [bookings, toDay]);
+        // A booking of another day makes its day the plan day (§5.5); one its panel draws already, in the period in view, does not.
+        const kind = next?.type === "booking" ? bookings.get(next.kind) : undefined, booking = next?.type === "booking" ? kind?.bookings.get(next.id) : undefined;
+        if (kind !== undefined && booking !== undefined && !(kind.across && inView(kind, booking, day, viewed.current))) toDay(booking.at);
+    }, [bookings, toDay, day]);
     const inspect = useCallback((next: PanelSelection | undefined, soft = false) => { select(next, soft); if (next !== undefined) setInspectorTab({ tab: "details" }); }, [select, setInspectorTab]);
     const selectLink = useCallback((next: PanelLinkRef) => { inspect({ type: "booking", kind: next.kind, id: next.booking }, true); setLink(next); }, [inspect]);
     // A pick's fits are Details' (A34): picking opens them.
@@ -339,7 +342,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
             return was?.type !== "booking" || to === undefined ? was : { ...was, id: to };
         });
     }, [renumbered]);
-    // A step of the plan day keeps a selection that is on the day; else a booking's first resource stands for it (§5.5). The
+    // A step of the plan day keeps a selection that its panel still draws; else a booking's first resource stands for it (§5.5). The
     // bookings are those read last: a step to a time not read yet reads none.
     const known = useRef(bookings);
     if (current) known.current = bookings;
@@ -349,8 +352,8 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         setSelection(was => {
             if (was === undefined || was.type === "resource") return was;
             if (was.type === "slot") return sameDay(was.at, new Date(dayEpoch)) ? was : undefined;
-            const booking = known.current.get(was.kind)?.bookings.get(was.id);
-            if (booking === undefined || sameDay(booking.at, new Date(dayEpoch))) return was;
+            const kind = known.current.get(was.kind), booking = kind?.bookings.get(was.id);
+            if (kind === undefined || booking === undefined || inView(kind, booking, new Date(dayEpoch), viewed.current)) return was;
             const focus = focusesOf(was, known.current), first = focus === undefined ? undefined : [...focus.keys][0];
             return focus === undefined || first === undefined ? undefined : { type: "resource", slot: focus.slot, key: first };
         });
@@ -456,7 +459,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
             slot: panel.slot, panel, noun: first.value.labels.resource, kinds: on, resources: holder.resources, byKey: new Map(holder.resources.map(r => [r.key, r] as const)),
             unit: first.context.unit, shown: slot.shown, source: slot.source, scale, bins, stocked: stocks !== undefined,
             stock: resource => over?.get(resource)?.view, today: resource => today?.get(resource)?.view, moves: resource => by.get(resource) ?? NO_MOVES,
-            loads: stocks === undefined ? first.domain.loads(day, first.today.plan, first.context) : undefined,
+            loads: stocks === undefined ? first.domain.loads(day, first.across ? dayOf(first.plan, first.bin, day) : first.today.plan, first.context) : undefined,
         }];
     }), [payload, kinds, shown, moves, view.period, range, nowMark, current, day]);
 
@@ -479,6 +482,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
         if (!current) return [];
         const builtIn = kinds.flatMap((kind): BoardIssue[] => {
             const holder = holders.find(h => keyEqual(h.slot, kind.holder))!;
+            if (kind.across) return acrossIssues(kind, holder);
             const checked: Issue[] = kind.domain.check(day, kind.today.plan, kind.context);
             // Over stock, what a day's loads say of a resource is not so: its own trouble is the stock's.
             const own = holder.stocked ? checked.filter(({ kind: { type } }) => type === "unlinked" || type === "unallocated") : checked;
@@ -555,7 +559,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, shown, 
     const where = (slot: string) => (issue: { entry: string }) => {
         const kind = board.kindOf(slot), booking = bookingOf(kind, issue.entry);
         return kind === undefined || booking === undefined ? drawnKey(slot, issue.entry)
-            : `${bookingCode(kind.context, booking, kind.value.labels)} · ${kind.value.lanes.find(l => keyEqual(l.key, booking.lane))?.label ?? booking.lane} ${timeText(booking.at)}`;
+            : `${bookingCode(kind.context, booking, kind.value.labels)} · ${kind.value.lanes.find(l => keyEqual(l.key, booking.lane))?.label ?? booking.lane} ${startText(kind, booking.at)}`;
     };
     const sessionOf = (issue: EditIssue) => {
         const source = history?.sourceOf(issue);

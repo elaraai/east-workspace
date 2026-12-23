@@ -127,7 +127,7 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         },
         rowValue: {
             margin: 0, minWidth: 0, ...mono, fontSize: "label.lg", fontWeight: "medium", color: "fg", overflowWrap: "anywhere", textWrap: "pretty",
-            "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" },
+            "&[data-tone=warning]": { color: "fg.warning", fontWeight: "semibold" }, "&[data-tone=danger]": { color: "fg.danger", fontWeight: "semibold" },
             "&[data-absent]": { fontStyle: "italic", fontWeight: "normal", color: "fg.subtle" },
             // A detail of the request's (`Settings`): running text.
             "&[data-text]": { fontFamily: "body", textStyle: "body.sm", fontWeight: "normal" },
@@ -136,8 +136,9 @@ export const allocationInspectorSlotRecipe = defineSlotRecipe({
         // A booking on the resource today: its time, lane, code and quantity; the inspected one bold on paper-3. Its words of two
         // sizes on one whole line of 16px (#1638), 6px under the row's edge: 1.5 of each face — 16.5px, 15px — was centred
         // at a fraction.
+        // Of a panel run across, its day, as wide as its words, and how long it is after it.
         mate: {
-            display: "grid", gridTemplateColumns: "44px 32px minmax(0, 1fr) auto", alignItems: "center", gap: "8px", height: "28px",
+            display: "grid", gridTemplateColumns: "44px 32px minmax(0, 1fr) auto", "&[data-span]": { gridTemplateColumns: "auto 64px minmax(0, 1fr) auto" }, alignItems: "center", gap: "8px", height: "28px",
             padding: "0 8px", border: 0, borderRadius: "sm", background: "transparent", textAlign: "left", cursor: "pointer",
             ...mono, fontSize: "label.lg", lineHeight: centredLine(28, 16), color: "fg",
             "& > [data-mate=time]": { color: "fg.strong" },

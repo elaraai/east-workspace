@@ -13,6 +13,8 @@
  * and its allocations as cards (`allocations.tsx`); a resource, its stock
  * through the plan day and what lands on it and is drawn from it, or, where it
  * keeps none, its day's load; a free place in a lane; else the day's counts.
+ * A booking of a panel run across has an amount for each of its bins in place
+ * of its allocations, and a lane of it what each bin of the period has.
  * Issues lists the refusals holding Save, then every issue of the board.
  *
  * It reads the board alone (`panels-board.ts`): it works out no stock and
@@ -21,7 +23,7 @@
  * @packageDocumentation
  */
 
-import { Fragment, useCallback, useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Box, Button, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowRight, faCircleCheck, faCircleExclamation, faLinkSlash, faRotateLeft, faScissors, faTriangleExclamation, faXmark } from "@fortawesome/free-solid-svg-icons";
@@ -37,10 +39,12 @@ import { NO_REFUSED_FIELDS, refusalText, type RefusedFields, type ScheduleRefusa
 import { Seg } from "../shared/schedule/segments.js";
 import { DAY, dayStart } from "../shared/schedule/window.js";
 import { drawnStatus } from "../shared/status.js";
-import { linkedQuantity } from "./actions.js";
+import { linkedQuantity, remainderOf } from "./actions.js";
 import {
-    allocationCard, bookingLine, canDivide, dayStats, lengthHelp, lengthLabel, panelIssueGroups, panelStatus, quantityBounds, resourceName, resourceStats, startHelp, startSteps, type PanelStat,
+    acrossHelp, acrossLengthHelp, acrossSteps, allocationCard, amountOver, bookingLine, canDivide, dayStats, lengthHelp, lengthLabel, mostBins, panelIssueGroups, panelStatus, quantityBounds, resourceName,
+    resourceStats, startHelp, startSteps, type PanelStat,
 } from "./allocations-model.js";
+import { amountsOf, binStarts, laneTotals, mostIn, overBins, quantityStep } from "./amounts.js";
 import { BookingAllocations, ResourceAllocations } from "./allocations.js";
 import { BinStepper, DividePopover, useInspectorStyles } from "./divide.js";
 import { Banners, CustomBooking, IssueItem, Mates, Meter, RowFields, ValueRows, lockBannerOf, refusalsOf, statusOf } from "./inspector.js";
@@ -48,9 +52,9 @@ import {
     CHECKING, bannersOf, bookOptions, bookingCode, codeOf, groupLine, kindLabel, narrowingNote, reservationStatus, wasLine, type InspectorBanner, type InspectorWords, type ResourceAt,
 } from "./inspector-model.js";
 import { binLength, binsOf } from "./lane-time.js";
-import { allocationWords, compareFloat, unavailableLine, type AllocationStyles, type Booking, type Issue, type Selection } from "./model.js";
+import { allocationWords, compareFloat, unavailableLine, type AllocationStyles, type Booking, type Issue, type ResourceRow, type Selection } from "./model.js";
 import { a, counted, lower, one, other } from "./nouns.js";
-import { dayText, quantityText, timeText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { binNoun, dayText, periodText, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { binsOfRequest, firstFree, panelDropTarget, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import { ChooserPopover } from "./table.js";
 import { countedIssues } from "./toolbar.js";
@@ -72,11 +76,12 @@ interface Part { readonly board: PanelsBoard; readonly styles: AllocationStyles 
 interface KindPart extends Part { readonly kind: KindBoard; readonly holder: HolderBoard; readonly words: InspectorWords }
 
 /** The words a kind's parts are written with. */
-function wordsOf({ value, context }: KindBoard): InspectorWords {
-    const { unit } = context;
+function wordsOf(kind: KindBoard): InspectorWords {
+    const { value, context, across, bin } = kind, { unit } = context;
     return {
         nouns: value.labels, quantity: n => quantityText(n, unit), number: n => quantityText(n, ""), lane: key => value.lanes.find(lane => sameKey(lane.key, key))?.label ?? key,
         load: (fill, row) => allocationWords().load(fill, row, unit), key: id => editedKeysOf(value.booking.kind).drawnOfText(id),
+        ...(across ? { start: (at: Date) => startText(kind, at), span: (booking: Booking) => counted(binsOf(booking, bin), binNoun(bin)) } : {}),
     };
 }
 
@@ -176,6 +181,11 @@ function DropList({ board, styles, subject, dragging }: Part & { subject: PanelG
     const quantity = subject.type === "request" ? kind.context.requests.get(subject.request)?.quantity
         : booking === undefined ? undefined : subject.type === "removed" ? booking.quantity : linkedQuantity(booking, subject.type === "link" ? subject.resource : undefined)?.quantity;
     const books = subject.type === "request" || subject.type === "removed";
+    // Across, a resource takes an amount in each of its bins: a card goes on the bin it starts in, and no fit ranks them.
+    if (kind.across) {
+        return <DropHead styles={styles} eyebrow={kind.value.labels.request.one} title={quantity === undefined ? code : `${code} · ${quantityText(quantity, kind.context.unit)}`}
+            hint={dragging ? `Drop it on the ${a(lane)}’s bin it starts in.` : `Click the bin it starts in, or drag it there: ${a(lane)} takes it from that bin on. Esc clears.`} />;
+    }
     const land = !books ? undefined : firstFree(board, kind, booking === undefined ? binsOfRequest(kind, subject.type === "request" ? subject.request : undefined) : binsOf(booking, kind.bin));
     const hint = dragging ? `Drop on ${a(holder.noun)}${books ? ` or a ${one(lane)} bin` : ""}, or on ${a(holder.noun)} here.`
         : land === undefined ? `No ${one(lane)} has room for it that day. Esc clears.`
@@ -216,7 +226,8 @@ function BookingDetails({ board, styles, kind, holder, words, id, booking }: Kin
     const { commands, context, domain } = kind, { nouns } = words, { retained } = board, args = partsOf(board, kind);
     const editable = commands.canEdit(id) && commands.bookingLocked(id) === undefined, committed = kind.held.bookings.get(id);
     const draft = committed === undefined || !domain.sameBooking(committed, booking), code = bookingCode(context, booking, nouns);
-    const trouble = [...booking.allocations.keys()].some(resource => allocationCard({ kind, holder, id, booking, resource, day: board.day }).figure.tone === "danger");
+    const trouble = kind.across ? overOf(kind, holder, booking).length > 0
+        : [...booking.allocations.keys()].some(resource => allocationCard({ kind, holder, id, booking, resource, day: board.day }).figure.tone === "danger");
     const status = panelStatus(booking, committed, domain.sameBooking, nouns, trouble), refused = refusalsOf(args, id), request = booking.request.type === "some" ? context.requests.get(booking.request.value) : undefined;
     // What its resources lack is said on its cards: a banner says the rest.
     const issues = board.issues.flatMap(({ kind: of, issue }) => sameKey(of, kind.slot) && issue.kind.type !== "short" && issue.kind.type !== "over" ? [issue] : []);
@@ -225,7 +236,7 @@ function BookingDetails({ board, styles, kind, holder, words, id, booking }: Kin
         <ScheduleInspectorHead styles={styles} kind={{ name: committed === undefined ? `New ${one(nouns.booking)}` : `${nouns.booking.one} ${words.key(id)}`, icon: "box" }}
             title={`${code} · ${words.quantity(booking.quantity)}`} when={bookingLine(kind, holder, booking)} status={statusOf(status)} pending={status.pending} home>
             {editable && <Box css={styles.headActions} data-allocation-booking-actions="">
-                {booking.allocations.size > 0 && <Button size="xs" variant="outline" disabled={retained} onClick={() => commands.unlink(id)}><FontAwesomeIcon icon={faLinkSlash} />Unlink</Button>}
+                {!kind.across && booking.allocations.size > 0 && <Button size="xs" variant="outline" disabled={retained} onClick={() => commands.unlink(id)}><FontAwesomeIcon icon={faLinkSlash} />Unlink</Button>}
                 {canDivide(kind, booking) && <DividePopover board={board} kind={kind} id={id} trigger={
                     <Button size="xs" variant="outline" disabled={retained} title={`Divide ${code} · ${words.quantity(booking.quantity)}`} data-allocation-divide-open=""><FontAwesomeIcon icon={faScissors} />Divide…</Button>} />}
                 {committed !== undefined && draft && <Button size="xs" variant="outline" disabled={retained} onClick={() => commands.revert(id)}><FontAwesomeIcon icon={faRotateLeft} />Revert</Button>}
@@ -234,7 +245,8 @@ function BookingDetails({ board, styles, kind, holder, words, id, booking }: Kin
         </ScheduleInspectorHead>
         <Banners styles={styles} banners={banners} />
         <BookingSection board={board} styles={styles} kind={kind} holder={holder} words={words} id={id} booking={booking} committed={committed} editable={editable} refused={refused.fields} breaches={refused.breaches} />
-        <BookingAllocations board={board} kind={kind} holder={holder} id={id} booking={booking} styles={styles} editable={editable} />
+        {kind.across ? <BookingAmounts board={board} styles={styles} kind={kind} holder={holder} words={words} id={id} booking={booking} committed={committed} editable={editable} />
+            : <BookingAllocations board={board} kind={kind} holder={holder} id={id} booking={booking} styles={styles} editable={editable} />}
         {request !== undefined && request.details.length > 0 && <Box css={styles.section} data-allocation-details="">
             <Box as="dl" css={styles.rows}>{request.details.map((detail, i) => <Fragment key={i}>
                 <Box as="dt" css={styles.rowLabel}>{detail.label}</Box><Box as="dd" css={styles.rowValue} data-text="">{detail.value}</Box>
@@ -244,21 +256,56 @@ function BookingDetails({ board, styles, kind, holder, words, id, booking }: Kin
     </>;
 }
 
+/** The bins of its lane a booking stands in that have more than the lane takes, from the period's first. */
+function overOf(kind: KindBoard, holder: HolderBoard, booking: Booking): readonly number[] {
+    const { bins } = holder, first = bins[0]?.from.getTime() ?? 0, from = Math.floor((booking.at.getTime() - first) / kind.bin), to = from + binsOf(booking, kind.bin);
+    return overBins(laneTotals(kind.today.plan.bookings.values(), booking.lane, bins, kind.bin), holder.byKey.get(booking.lane)?.max ?? 0).flatMap(({ bin }) => bin >= from && bin < to ? [bin] : []);
+}
+
+/**
+ * How much of a booking is in each of its bins, for a kind that holds one: a field a bin, from nothing to what the others
+ * leave of its quantity, and what is in none over them.
+ */
+function BookingAmounts({ board, styles, kind, words, id, booking, committed, editable }: KindPart & { id: string; booking: Booking; committed: Booking | undefined; editable: boolean }) {
+    const { bin, commands, context: { unit } } = kind, left = remainderOf(booking), at = booking.at.getTime();
+    // Each field is its bin's by its place from the first: the names, and their bounds, are the form's.
+    const { amounts, names, most, specs } = useMemo(() => {
+        const amounts = amountsOf(booking, bin), names = amounts.map((_, i) => `b${i}`), most = amounts.map((_, i) => mostIn(booking, bin, i)), step = quantityStep(kind.value);
+        const fields = binStarts(booking.at, names.length, bin).map((start, i) => [names[i]!, Fields.number({ label: startText(kind, start), min: 0, max: most[i]!, step, ...(unit === "" ? {} : { unit }) })] as const);
+        return { amounts, names, most, specs: Fields.specs(StructType(names.map((name): [string, typeof FloatType] => [name, FloatType])), Object.fromEntries(fields)) };
+    }, [kind, booking, bin, unit]);
+    const rowOf = (of: readonly number[]) => Object.fromEntries(of.map((amount, i) => [`b${i}`, amount]));
+    const { quantity } = booking, onChange = (path: readonly string[], next: unknown): string | undefined => {
+        const i = names.findIndex(name => sameKey(name, path[0] ?? "")), why = i < 0 ? undefined : amountOver(next as number, most[i]!, quantity, unit);
+        if (why === undefined && i >= 0) commands.setAmount(id, i, next as number);
+        return why === undefined ? undefined : `${why}.`;
+    };
+    // Against what was saved, bin by bin where it still has the same ones.
+    const was = committed !== undefined && committed.at.getTime() === at && binsOf(committed, bin) === amounts.length ? rowOf(amountsOf(committed, bin)) : undefined;
+    return <chakra.fieldset css={[styles.edits, styles.fields]} disabled={board.retained} data-allocation-amounts="">
+        <Box css={styles.sectionRow}>
+            <Box css={styles.sectionHead}>Per {one(binNoun(bin))}</Box>
+            {compareFloat(left, 0) > 0 && <Box as="span" css={styles.rowValue} data-tone="warning" data-allocation-unallocated="">{words.quantity(left)} unallocated</Box>}
+        </Box>
+        <FieldForm specs={specs} value={rowOf(amounts)} {...(was === undefined ? {} : { baseline: was })} onChange={onChange} readOnly={!editable} />
+    </chakra.fieldset>;
+}
+
 /** A booking's own section's fields: its key, printed, its lane, its start, its length in bins and its quantity. */
 const BOOKING_FIELDS = StructType({ key: StringType, lane: StringType, at: DateTimeType, bins: FloatType, quantity: FloatType });
 
 /**
- * A booking's own section (§5.10): its key, its lane, its start and, for a kind with an end, its length, a bin at a time, and
- * its quantity; then the row's own fields as the kind's form has them, or the kind's own form in place of the quantity and them.
+ * A booking's own section (§5.10): its key, its lane — a choice of a few, or, of a panel run across, whose lanes are its
+ * rows, a list — its start and, for a kind with an end, its length, a bin at a time, and its quantity; then the row's own fields as the kind's form has them, or the kind's own form in place of the quantity and them.
  */
 function BookingSection({ board, styles, kind, words, id, booking, committed, editable, refused, breaches }: KindPart & {
     id: string; booking: Booking; committed: Booking | undefined; editable: boolean; refused: RefusedFields; breaches: "warn" | "error";
 }) {
-    const { value, commands, bin, context: { unit } } = kind, { nouns } = words, { drag, refuse, retained } = board, { span } = value.booking, args = partsOf(board, kind);
+    const { value, commands, bin, across, context: { unit } } = kind, { nouns } = words, { drag, refuse, retained } = board, { span } = value.booking, args = partsOf(board, kind);
     const form = value.booking.kind.inspector.type === "some" ? value.booking.kind.inspector.value : undefined;
     const offsetOf = (key: string) => { const lane = value.lanes.find(of => sameKey(of.key, key)); return lane === undefined ? 0 : binLength(lane.offset); };
     const hours = board.payload.panels.find(({ slot }) => sameKey(slot, kind.lanes))?.hours ?? { from: 0, to: 24 }, offset = offsetOf(booking.lane);
-    const bins = binsOf(booking, bin), steps = startSteps({ booking, bin, offset, hours });
+    const bins = binsOf(booking, bin), steps = across ? acrossSteps(booking, bin, board.range) : startSteps({ booking, bin, offset, hours });
     /** Moves it as a drag of its card would: where its lane is taken, the board says by what. */
     const moveTo = (lane: string, at: Date) => {
         const verdict = drag.verdict({ type: "body", kind: kind.slot, booking: id }, { type: "lane", kind: kind.slot, lane, at });
@@ -272,27 +319,29 @@ function BookingSection({ board, styles, kind, words, id, booking, committed, ed
     const visible = kind.lanesShown.keys, lanes = value.lanes.filter(({ key }) => visible.type === "none" || visible.value.has(key) || sameKey(key, booking.lane));
     const { taken, least, most } = quantityBounds(value, booking);
     const omit: ("bins" | "quantity")[] = [...(span ? [] : ["bins" as const]), ...(form !== undefined ? ["quantity" as const] : [])], omitted = omit.join();
-    const help = editable ? startHelp(steps, bin) : undefined, long = lengthHelp(bins, bin), keyLabel = board.words.m.bookingKey(), starts = span ? "From" : `${nouns.booking.one} time`;
+    const longest = across ? mostBins(booking, bin, board.holderOf(kind.holder)?.bins.length ?? 1) : undefined, step = across ? quantityStep(value) : 1;
+    const help = !editable ? undefined : across ? acrossHelp(bin, board.period, board.day) : startHelp(steps, bin), long = longest === undefined ? lengthHelp(bins, bin) : acrossLengthHelp(longest, bin, nouns.quantity), keyLabel = board.words.m.bookingKey(), starts = span ? "From" : `${nouns.booking.one} time`;
     const specs = useMemo(() => Fields.specs(BOOKING_FIELDS, {
         key: Fields.readonly({ label: keyLabel }), lane: Fields.reference({ label: nouns.lane.one, of: "lanes" }), at: Fields.readonly({ label: starts, ...(help === undefined ? {} : { help }) }),
         bins: Fields.readonly({ label: lengthLabel(bin), help: long }),
-        quantity: Fields.number({ label: nouns.quantity, min: least, ...(most === undefined ? {} : { max: most }), step: 1, ...(unit === "" ? {} : { unit }) }),
+        quantity: Fields.number({ label: nouns.quantity, min: least, ...(most === undefined ? {} : { max: most }), step, ...(unit === "" ? {} : { unit }) }),
         // The fields left out stand for the kind and its form.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, omit), [keyLabel, nouns.lane.one, starts, help, bin, long, nouns.quantity, least, most, unit, omitted]);
+    }, omit), [keyLabel, nouns.lane.one, starts, help, bin, long, nouns.quantity, least, most, step, unit, omitted]);
     const laneNames = useMemo(() => ({ lanes: value.lanes.map(({ key, label }) => ({ key, label })) }), [value.lanes]);
     // The field an issue gone to asks for: the kind's quantity is drawn here, the row's others by the form under it.
     const asked = useFieldAsk(value.booking.kind.key, id), quantityField = value.booking.kind.schedule.quantity.type === "some" ? value.booking.kind.schedule.quantity.value : undefined;
     const focus = asked !== undefined && quantityField !== undefined && sameKey(asked, quantityField) ? "quantity" : undefined, quantityRefused = quantityField === undefined ? undefined : refused.get(quantityField);
     const issues = useMemo((): RefusedFields => quantityRefused === undefined ? NO_REFUSED_FIELDS : new Map([["quantity", quantityRefused]]), [quantityRefused]);
-    const longer = booking.at.getTime() + (bins + 1) * bin <= dayStart(booking.at).getTime() + DAY;
+    const longer = longest === undefined ? booking.at.getTime() + (bins + 1) * bin <= dayStart(booking.at).getTime() + DAY : bins < longest;
     const renderControl = (spec: FieldSpecValue): ReactNode | undefined => {
         // One that takes no edit prints its fields, with no control that looks like it would.
         if (!editable) return undefined;
         switch (spec.path[0]) {
-            case "lane": return <Seg fullWidth label={nouns.lane.one} scope="allocation" name="inspector-lane" items={lanes.map(({ key, label }) => ({ key, label }))} active={booking.lane}
+            // The lanes of a panel run across are its rows, as many as there are: the form's own list of them.
+            case "lane": return across ? undefined : <Seg fullWidth label={nouns.lane.one} scope="allocation" name="inspector-lane" items={lanes.map(({ key, label }) => ({ key, label }))} active={booking.lane}
                 onPick={lane => { if (!sameKey(lane, booking.lane)) toLane(lane); }} />;
-            case "at": return <BinStepper value={timeText(booking.at)} less="One bin earlier" more="One bin later" off={retained}
+            case "at": return <BinStepper value={startText(kind, booking.at)} less="One bin earlier" more="One bin later" off={retained}
                 onLess={steps.earlier === undefined ? undefined : () => moveTo(booking.lane, steps.earlier!)} onMore={steps.later === undefined ? undefined : () => moveTo(booking.lane, steps.later!)} />;
             case "bins": return <BinStepper value={`${bins}`} less="One fewer" more="One more" off={retained}
                 onLess={bins <= 1 ? undefined : () => { commands.resize(id, bins - 1); }} onMore={!longer ? undefined : () => { commands.resize(id, bins + 1); }} />;
@@ -300,7 +349,10 @@ function BookingSection({ board, styles, kind, words, id, booking, committed, ed
         }
     };
     const { setQuantity } = commands, { format } = board, fieldWords = useMemo((): FieldFormWords => ({ ...format, m: fieldFormMessages }), [format]);
+    const picked = useRef(toLane);
+    picked.current = toLane;
     const onChange = useCallback((path: readonly string[], next: unknown) => {
+        if (path[0] === "lane") { picked.current(next as string); return undefined; }
         if (path[0] !== "quantity" || setQuantity(id, next as number)) return undefined;
         return compareFloat(next as number, taken) < 0 ? fieldBreachText({ side: "min", bound: taken }, fieldWords) : undefined;
     }, [setQuantity, id, taken, fieldWords]);
@@ -321,7 +373,7 @@ function BookingSection({ board, styles, kind, words, id, booking, committed, ed
 /** Books a request where nothing is: the kind's requests not booked, and its bookings the drafts removed, each with why it can't go there. */
 function RequestChooser({ board, styles, kind, words, target, where }: KindPart & { target: PanelTarget; where: string }) {
     const { drag, day } = board, { nouns } = words, [open, setOpen] = useState(false), name = useId();
-    const options = bookOptions({ plan: kind.plan, held: kind.held, context: kind.context, day, shown: kind.requestsShown.keys, words });
+    const options = bookOptions({ plan: kind.plan, held: kind.held, context: kind.context, day, shown: kind.requestsShown.keys, words, booked: kind.value.booked });
     if (options.length === 0) return <Box css={styles.absent} data-allocation-book-none="">no {other(nouns.request)} to book</Box>;
     const offered = !open ? [] : options.map(({ key, grip, code, quantity, line, warn }) => {
         const of: PanelGrip = grip.kind === "request" ? { type: "request", kind: kind.slot, request: grip.request } : { type: "removed", kind: kind.slot, booking: grip.booking };
@@ -341,9 +393,9 @@ function RequestChooser({ board, styles, kind, words, target, where }: KindPart 
 
 /** A free place in a lane: what it is, and the requests to book there. */
 function SlotDetails({ lane, at, ...part }: KindPart & { lane: string; at: Date }) {
-    const { styles, kind, words } = part, { nouns } = words, where = `${words.lane(lane)} ${timeText(at)}`;
+    const { styles, kind, words } = part, { nouns } = words, when = startText(kind, at), where = `${words.lane(lane)} ${kind.across ? "from " : ""}${when}`;
     return <>
-        <ScheduleInspectorHead styles={styles} kind={{ name: nouns.lane.one, icon: "clock" }} title={`${words.lane(lane)} · ${timeText(at)}`} when={`${dayText(at)} · no ${one(nouns.request)}`} status={drawnStatus("Free", "neutral")} home />
+        <ScheduleInspectorHead styles={styles} kind={{ name: nouns.lane.one, icon: "clock" }} title={`${words.lane(lane)} · ${when}`} when={kind.across ? `no ${one(nouns.request)}` : `${dayText(at)} · no ${one(nouns.request)}`} status={drawnStatus("Free", "neutral")} home />
         <Box css={styles.section} data-allocation-book="">
             <Box css={styles.sectionHead}>Book {a(nouns.request)}</Box>
             {kind.commands.canEdit() ? <>
@@ -406,26 +458,38 @@ function ResourceDetails({ board, styles, holder, resource }: Part & { holder: H
             <ResourceAllocations board={board} holder={holder} resource={resource} flow="in" styles={styles} />
             <ResourceAllocations board={board} holder={holder} resource={resource} flow="out" styles={styles} />
         </> : at !== undefined && <>
-            <Box css={styles.section} data-allocation-fill-section="">
+            {first.across ? <LaneBins styles={styles} kind={first} holder={holder} row={row} /> : <Box css={styles.section} data-allocation-fill-section="">
                 <Box css={styles.sectionRow}>
                     <Box css={styles.sectionHead}>Today's fill</Box>
                     <Box as="span" css={styles.fill} data-tone={at.line.over ? "danger" : undefined} data-allocation-fill="">{words.load(at.load.fill, row)}</Box>
                 </Box>
                 <Meter styles={styles} at={at} tone={at.line.over ? "danger" : "brand"} />
-            </Box>
+            </Box>}
             {holder.kinds.map(kind => <Box key={kind.slot} css={styles.section} data-allocation-bookings={kind.slot}>
-                <Box css={styles.sectionHead}>{kind.value.labels.booking.other} on it today</Box>
+                <Box css={styles.sectionHead}>{kind.value.labels.booking.other} on it {kind.across && board.period !== "day" ? `in ${periodText(board.period, board.day)}` : "today"}</Box>
                 <Mates args={{ ...partsOf(board, kind), plan: kind.today.plan, held: kind.today.held }} styles={styles} words={wordsOf(kind)} resource={resource} current={undefined} />
             </Box>)}
         </>}
     </>;
 }
 
+/** What each bin of the period has of the most a lane takes: `20 of 120 t`; more than that in danger, nothing said so. */
+function LaneBins({ styles, kind, holder, row }: { styles: AllocationStyles; kind: KindBoard; holder: HolderBoard; row: ResourceRow }) {
+    const totals = laneTotals(kind.today.plan.bookings.values(), row.key, holder.bins, kind.bin), over = new Set(overBins(totals, row.max).map(({ bin }) => bin));
+    return <Box css={styles.section} data-allocation-lane-bins="">
+        <Box css={styles.sectionHead}>Per {one(binNoun(kind.bin))}</Box>
+        <Box as="dl" css={styles.rows}>{totals.map((total, i) => <Fragment key={i}>
+            <Box as="dt" css={styles.rowLabel}>{startText(kind, holder.bins[i]!.from)}</Box>
+            <Box as="dd" css={styles.rowValue} data-tone={over.has(i) ? "danger" : undefined} data-absent={compareFloat(total, 0) === 0 ? "" : undefined}>{compareFloat(total, 0) === 0 ? "nothing" : `${quantityText(total, "")} of ${quantityText(row.max, holder.unit)}`}</Box>
+        </Fragment>)}</Box>
+    </Box>;
+}
+
 // ── Nothing selected ──
 
 /** The day: the board's title and size, its counts, the narrowing's note and its hints. */
 function Summary({ board, styles }: Part) {
-    const { payload, kinds, holders, day } = board, shownOf = (keys: option<ReadonlySet<string>>, total: number) => keys.type === "none" ? total : keys.value.size;
+    const { payload, kinds, holders, day, period } = board, across = kinds.filter(kind => kind.across), shownOf = (keys: option<ReadonlySet<string>>, total: number) => keys.type === "none" ? total : keys.value.size;
     const size = payload.panels.flatMap(({ slot }) => {
         const holder = board.holderOf(slot), kind = kinds.find(({ lanes }) => sameKey(lanes, slot));
         return holder !== undefined ? [counted(holder.resources.length, holder.noun)] : kind === undefined ? [] : [counted(kind.value.lanes.length, kind.value.labels.lane)];
@@ -437,13 +501,14 @@ function Summary({ board, styles }: Part) {
         ]),
     ]);
     const hints = [
-        "Select a box, in a panel or on a rail, to see what shares its allocation.",
-        ...holders.map(({ noun, stocked }) => `Select ${a(noun)} to see ${stocked ? "its stock, and all that moves it" : "what is on it"}.`),
+        ...(across.length === kinds.length ? [] : ["Select a box, in a panel or on a rail, to see what shares its allocation."]),
+        ...(board.editable ? across.flatMap(({ value: { labels: { booking } }, bin }) => [`Drag ${a(booking)} to move it, or either end to change its ${other(binNoun(bin))}.`, `Double-click an amount to type another. Tab goes to the next ${one(binNoun(bin))}.`]) : []),
+        ...holders.map(({ noun, stocked, kinds: on }) => `Select ${a(noun)} to see ${stocked ? "its stock, and all that moves it" : on[0]!.across ? `what each ${one(binNoun(on[0]!.bin))} has on it` : "what is on it"}.`),
         "Changes wait for Save. Undo and Redo are in the toolbar.",
     ];
     return <>
-        <ScheduleInspectorHead styles={styles} kind={{ name: `Plan · ${formatDatePattern("ddd D MMM", day)}`, icon: "calendar-day" }} title={payload.settings.title} when={size.join(" · ")} home />
-        <Stats styles={styles} stats={dayStats(kinds, holders)} />
+        <ScheduleInspectorHead styles={styles} kind={{ name: `Plan · ${across.length === kinds.length && period !== "day" ? periodText(period, day) : formatDatePattern("ddd D MMM", day)}`, icon: "calendar-day" }} title={payload.settings.title} when={size.join(" · ")} home />
+        <Stats styles={styles} stats={dayStats(kinds, holders, { period, day })} />
         {note !== undefined && <Box css={styles.note} data-allocation-scope="">{note}</Box>}
         <Box as="ul" css={styles.hints} data-allocation-hints="">{hints.map(hint => <Box as="li" key={hint} css={styles.hint}>{hint}</Box>)}</Box>
     </>;

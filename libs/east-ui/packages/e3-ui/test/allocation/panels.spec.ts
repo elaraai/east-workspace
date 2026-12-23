@@ -16,7 +16,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, BlobType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, compareFor, decodeBeast2For,
-    encodeBeast2For, equalFor, none, printType, some, variant, type EastType, type ValueTypeOf,
+    encodeBeast2For, equalFor, none, printType, some, variant, type EastType, type ValueTypeOf, type ExprType,
 } from "@elaraai/east";
 import { Slice, TimeStepType } from "@elaraai/east-ui";
 import e3 from "@elaraai/e3";
@@ -28,6 +28,7 @@ import { refusingPlatform } from "../refusing-platform.js";
 import * as yard from "./allocation.examples.js";
 import { KilnBooking, yardBayRows, yardBookingRows, yardDay, yardKilns, yardRequests } from "./kiln-yard.js";
 import { readingPlatform } from "./reading-platform.js";
+import * as windows from "./delivery-windows.js";
 import * as wh from "./warehouse.js";
 
 type Payload = ValueTypeOf<typeof AllocationPayloadType>;
@@ -155,7 +156,7 @@ describe("the warehouse: bays, shelves and lines, a kind booking into each side 
     });
 
     test("a kind's own: its fit, its columns, its durations, its nouns over the board's, and the library's tab of its requests", () => {
-        assert.deepEqual(payload.kinds.map((kind) => kind.fit.name), ["warehouse_shelf_fit", "warehouse_shelf_fit"]);
+        assert.deepEqual(payload.kinds.map((kind) => kind.fit.type === "some" ? kind.fit.value.name : ""), ["warehouse_shelf_fit", "warehouse_shelf_fit"]);
         assert.deepEqual(payload.kinds.map((kind) => kind.columns.map((column) => column.key)), [["note"], []]);
         assert.ok(sameStep(payload.kinds[0]!.durations.get("D-4466")!, variant("hours", 1.5)));
         const [deliveries, runs] = payload.kinds.map((kind) => kind.labels);
@@ -171,7 +172,7 @@ describe("the warehouse: bays, shelves and lines, a kind booking into each side 
         assert.deepEqual([deliveries.size, stored(payload, 1, wh.warehouseDay, nextDay).size], [11, 12]);
         assert.ok(sameRoles(deliveries.get("3102")!.roles, {
             at: new Date("2027-05-11T09:30:00Z"), end: some(new Date("2027-05-11T11:00:00Z")), lane: "Bay 1", request: some("D-4466"), quantity: 24,
-            allocations: new SortedMap([["S-A2", 24]], byString), lands: new SortedMap<string, Date>([], byString), hold: variant("days", 1), kind: none,
+            allocations: new SortedMap([["S-A2", 24]], byString), lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], compareFor(DateTimeType)), hold: variant("days", 1), kind: none,
         }));
     });
 
@@ -559,6 +560,120 @@ describe("a board of several kinds: its slice, its fits' drafts and its optimise
         assert.throws(() => East.compile(East.function([], FuncBindingType, () => allocationOptimiseBinding(undefined, { runs: wh.WarehouseBookings }, [])), refusingPlatform),
             /`optimise` is Func\.bind of the app's e3\.function from Allocation\.Types\.OptimiseRequest to Allocation\.Types\.OptimiseResult\(D\), D the bookings' record type of each kind, by its slot — here \{ runs: /);
         assert.throws(() => Allocation.Types.OptimiseResult({ runs: wh.WarehouseBooking as never }), /OptimiseResult: `runs` is given \.Struct/);
+    });
+});
+
+// ============================================================================
+// One panel across, an amount in each bin: delivery windows
+// ============================================================================
+
+/** What the delivery windows' board is given before a test changes it. */
+interface WindowsBase { readonly props: Readonly<Record<"events" | "resources", object>>; readonly record: unknown; readonly warehouses: { read(): never }; readonly deliveries: { read(): never } }
+/** The windows' options, as the board declares them. */
+const WINDOWS = {
+    name: "Window", icon: "box", start: "start", end: "end", resource: { field: "warehouse", of: "warehouses" }, request: "delivery",
+    quantity: { field: "tonnes", unit: "t" }, amounts: { field: "comes" },
+};
+/** A warehouse's accessors. */
+const WAREHOUSES = { name: "Warehouses", icon: "warehouse", label: (w: { name: unknown }) => w.name, min: () => 0.0, max: (w: { max: unknown }) => w.max };
+
+/** The delivery windows' payload program, the props a test gives beside or in place of the board's own. */
+function windowsBoard(change: (base: WindowsBase) => object = () => ({})) {
+    return East.function([], AllocationPayloadType, ($) => {
+        const record = $.let(Record.bind(windows.deliveryWindows)), warehouses = $.let(Data.bind(windows.windowWarehouses)), deliveries = $.let(Data.bind(windows.windowDeliveries));
+        const props = {
+            panels: [{ of: "warehouses" }],
+            events: { windows: Schedule.events(record as never, WINDOWS as never) },
+            resources: { warehouses: Schedule.resources(warehouses.read() as never, WAREHOUSES as never) },
+            requests: Allocation.requests(deliveries.read() as never, {
+                label: (d: { code: unknown }) => d.code, quantity: (d: { tonnes: unknown }) => d.tonnes, duration: (d: { days: never }) => variant("days", d.days),
+            } as never),
+        };
+        return createAllocationPayload({ ...props, ...change({ props, record, warehouses: warehouses as never, deliveries: deliveries as never }) } as never);
+    });
+}
+
+describe("the delivery windows: one panel across, an amount in each bin of a booking", () => {
+    /** The windows' records, as they are read: each warehouse by its key. */
+    const reading = readingPlatform({
+        delivery_windows: new SortedMap([["3107", windows.deliveryWindowRows.get("3107")!]], byString), window_deliveries: windows.windowDeliveryRows, window_warehouses: windows.windowWarehouseRows,
+    });
+    const payloadOf = (change?: (base: WindowsBase) => object): Payload => East.compile(windowsBoard(change), reading)();
+    const refusedWindows = (change: (base: WindowsBase) => object, message: string): void => { assert.throws(() => windowsBoard(change), { message }); };
+    /** The windows' options with a test's own. */
+    const events = (options: object) => (base: WindowsBase) => ({ events: { windows: Schedule.events(base.record as never, { ...WINDOWS, ...options } as never) } });
+    const payload = payloadOf();
+    const byDate = compareFor(DateTimeType);
+    const may = (day: number) => new Date(Date.UTC(2027, 4, day));
+
+    test("the kind is on its lanes alone, drawn across in days in every period, and asks no fit", () => {
+        assert.deepEqual(shape(payload), {
+            kinds: [["windows", "warehouses", "warehouses", "requests"]], flows: [["in", true, false]],
+            holders: [["warehouses", 10, "none"]], panels: [["warehouses", "horizontal"]], period: "day", open: ["warehouses"],
+        });
+        const [kind] = payload.kinds, [panel] = payload.panels;
+        assert.deepEqual([kind!.fit.type, kind!.booking.amounts, kind!.booking.split.type], ["none", true, "none"]);
+        assert.deepEqual(panel!.every, same(variant("days", 1)));
+        assert.ok(sameStep(kind!.every, variant("days", 1)));
+    });
+
+    test("a booking's roles hold its amounts, and what they come to on its warehouse; an amount written is its row's own field", () => {
+        const { read, write } = payload.kinds[0]!.booking, rowType = windows.DeliveryWindow;
+        const encode = encodeBeast2For(rowType), decode = decodeBeast2For(rowType);
+        const bytes = encode(windows.deliveryWindowRows.get("3107")!), roles = read(bytes);
+        assert.deepEqual([...roles.amounts], [[may(10), 140], [may(11), 80], [may(12), 60]]);
+        assert.deepEqual([[...roles.allocations], roles.quantity, roles.lane], [[["Port DC", 280]], 300, "Port DC"], "280 of 300 are in its days: the rest is unallocated");
+        assert.ok(sameBytes(write(bytes, roles), bytes));
+        const amounts = new SortedMap([[may(10), 160], [may(11), 80], [may(12), 60]], byDate);
+        const written = decode(write(bytes, { ...roles, amounts, allocations: new SortedMap([["elsewhere", 1]], byString) }));
+        assert.deepEqual([[...written.comes], written.tonnes, written.warehouse], [[...amounts], 300, "Port DC"], "the allocations are worked out from the amounts, never written");
+    });
+
+    test("one with nothing in any bin is still on its warehouse: unallocated, never unlinked", () => {
+        const { read } = payload.kinds[0]!.booking;
+        const roles = read(encodeBeast2For(windows.DeliveryWindow)({ ...windows.deliveryWindowRows.get("3107")!, comes: new SortedMap<Date, number>([], byDate) }));
+        assert.deepEqual([[...roles.allocations], roles.amounts.size], [[["Port DC", 0]], 0]);
+    });
+
+    test("its bins are a day, or a step a day divides into, the same in every period", () => {
+        const every = (step: unknown) => () => ({ panels: [{ of: "warehouses", every: step }] });
+        assert.deepEqual(payloadOf(every(variant("hours", 12))).panels[0]!.every, same(variant("hours", 12)));
+        const parts = "Allocation: `panels`' \"warehouses\" draws an amount in each bin, and its bins are days or parts of one — give its `every` as a day, or as a step a day divides into: variant(\"hours\", 12)";
+        for (const step of [variant("hours", 5), variant("days", 2), variant("weeks", 1), variant("hours", 0)]) refusedWindows(every(step), parts);
+        refusedWindows(every({ week: variant("days", 1) }), "Allocation: `panels`' \"warehouses\" draws an amount in each bin, the same bins in every period — give its `every` as one step");
+    });
+
+    test("the app's own split is carried, and shares a quantity as it says; another function is refused", () => {
+        const kind = payloadOf(events({ amounts: { field: "comes", split: windows.morningsFirst } })).kinds[0]!;
+        if (kind.booking.split.type !== "some") assert.fail("the kind carries its split");
+        const bins = [0, 12, 24, 36].map((hour) => new Date(may(10).getTime() + hour * 3_600_000));
+        assert.deepEqual([...kind.booking.split.value(100, bins)].map(([, amount]) => amount), [40, 10, 30, 10].map((n, i) => i === 0 ? n + 10 : n));
+        assert.throws(() => windowsBoard(events({ amounts: { field: "comes", split: East.function([FloatType], FloatType, (_$, n) => n) } })),
+            /`amounts\.split` is an East function from a quantity and each bin's start to how much is in each — /);
+    });
+
+    test("the requests the app says are booked are carried by their keys, whatever the board reads; none where it does not say", () => {
+        const requests = (booked: unknown) => (base: WindowsBase) => ({ requests: Allocation.requests(base.deliveries.read(), {
+            label: (d: { code: unknown }) => d.code, quantity: (d: { tonnes: unknown }) => d.tonnes, booked,
+        } as never) });
+        assert.equal(payload.kinds[0]!.booked.size, 0);
+        const { booked } = payloadOf(requests((d: { tonnes: ExprType<typeof FloatType> }, key: ExprType<typeof StringType>) => East.greater(d.tonnes, 239.0).or(() => East.equal(key, "D-4521")))).kinds[0]!;
+        assert.deepEqual([...booked], ["D-4466", "D-4477", "D-4521", "D-4547"]);
+        assert.throws(() => windowsBoard(requests((d: { tonnes: ExprType<typeof FloatType> }) => d.tonnes)), /Allocation\.requests: `booked` returns a Boolean, whether a request is booked already — and this one returns \.Float/);
+    });
+
+    test("what an amount in each bin does not go with", () => {
+        assert.throws(() => windowsBoard(events({ allocations: { field: "tonnes", of: "warehouses" } })), /./);
+        assert.throws(() => windowsBoard(events({ amounts: { field: "tonnes" } })), /`amounts\.field` names a Dict of DateTime to Float field/);
+        assert.throws(() => windowsBoard(events({ start: undefined, end: undefined, at: "start" })), /`amounts` holds an amount for each bin from a booking's `start` to its `end`/);
+        refusedWindows(() => ({ panels: [{ of: "warehouses", axis: "vertical" }] }),
+            "Allocation: `panels`' \"warehouses\" draws an amount in each bin of a booking, along its row — its `axis` is \"horizontal\", its own by default");
+        refusedWindows((base) => ({ resources: { warehouses: Schedule.resources(base.warehouses.read(), { ...WAREHOUSES, stock: () => ({ at: may(1), quantity: 0.0 }) } as never) } }),
+            "Allocation: resources.warehouses gives its `stock`, and events.windows holds an amount in each bin of it, up to its `max` — leave `stock` out");
+        refusedWindows(() => ({ panels: [{ of: "warehouses", hours: { from: 6, to: 18 } }] }),
+            "Allocation: `panels`' \"warehouses\" draws an amount in each bin, and its bins are days or parts of one, whole — leave `hours` out");
+        assert.throws(() => windowsBoard(() => ({ fit: Func.bind(wh.warehouseShelfFit) })), /judges what a booking is allocated to, and events\.windows holds an amount in each bin of its own lane/);
+        assert.throws(() => windowsBoard(() => ({ panels: undefined })), /"Window": the Allocation's bookings are an instant kind/);
     });
 });
 

@@ -641,7 +641,7 @@ export function Mates({ args, styles, words, resource, current }: Shared<"plan" 
     const mates = matesOf(args.plan, args.held, resource, args.context, words);
     if (mates.length === 0) return <Box css={styles.absent}>no {other(words.nouns.booking)} today</Box>;
     return <Box css={styles.mates} data-allocation-mates="">{mates.map(mate => <chakra.button key={mate.id} type="button" css={styles.mate} title={mate.tip}
-        data-current={mate.id === current ? "" : undefined} data-allocation-mate={mate.id} onClick={() => args.inspect({ type: "booking", id: mate.id })}>
+        data-current={mate.id === current ? "" : undefined} data-span={words.span === undefined ? undefined : ""} data-allocation-mate={mate.id} onClick={() => args.inspect({ type: "booking", id: mate.id })}>
         <span data-mate="time">{mate.time}</span><span data-mate="lane">{mate.lane}</span><span data-mate="code">{mate.code}</span><span data-mate="quantity">{mate.quantity}</span>
     </chakra.button>)}</Box>;
 }
@@ -796,7 +796,7 @@ function SlotDetails({ lane, at, ...part }: Part & { lane: string; at: Date }) {
     // the day with the probe on it (rule 10).
     const unkeyed = probe !== undefined && "unkeyed" in probe ? probe.unkeyed : undefined;
     const failure = asked === undefined ? undefined : fitFailure(fit, asked.ask, asked.of);
-    const books = bookOptions({ plan, held, context, day, shown: shown.requests, words });
+    const books = bookOptions({ plan, held, context, day, shown: shown.requests, words, booked: args.value.booked });
     const where = landing(slots, plan, lane, at, undefined);
     const run = (option: BookOption) => option.grip.kind === "request" ? commands.book(option.grip.request, lane, where, undefined) : commands.restore(option.grip.booking, lane, where, undefined);
     return <>
@@ -849,7 +849,7 @@ function ReservationDetails({ id, booking, ...part }: Part & { id: string; booki
     useEffect(() => { if (ask !== undefined) asking(ask, of); }, [ask, of, asking]);
     const answer = ask === undefined ? undefined : fit.answer(ask, of);
     const failure = ask === undefined ? undefined : fitFailure(fit, ask, of);
-    const books = bookOptions({ plan, held, context, day, shown: shown.requests, words });
+    const books = bookOptions({ plan, held, context, day, shown: shown.requests, words, booked: args.value.booked });
     // A committed booking the drafts removed is checked as its own drag into the reservation is: its own question, asked once the pane has rendered.
     const target: Target = { kind: "lane", lane: booking.lane, at: booking.at, card: id };
     const { verdict } = drag;

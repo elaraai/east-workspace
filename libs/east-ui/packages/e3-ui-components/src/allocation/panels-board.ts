@@ -30,6 +30,7 @@ import type { SourceShown } from "../shared/schedule/source-tab.js";
 import { sameDay, type Period, type Range } from "../shared/schedule/window.js";
 import { isoWeekUTC, timeScale, timeStepOf, type Scale } from "../shared/time/scale.js";
 import type { AllocationCommands } from "./actions.js";
+import { amountIssues, standsIn } from "./amounts.js";
 import type { Refusal } from "./drag.js";
 import type { AllocationEditing, DraftedBookings } from "./editing.js";
 import { bookingCode } from "./inspector-model.js";
@@ -39,7 +40,7 @@ import {
     type Issue, type Panel, type ResourceRow, type SortedLoads, type StoredBooking, type TimeStep,
 } from "./model.js";
 import type { KindFit } from "./panel-fit.js";
-import { counted, other, type Noun } from "./nouns.js";
+import { a, counted, other, type Noun } from "./nouns.js";
 import type { AllocationBookingOp, AllocationGhost, PanelsOptimised } from "./optimise.js";
 import type { PanelCardGrip, PanelGrip, PanelTarget, PanelsDrag } from "./panels-drag.js";
 import type { PanelLinkRef } from "./panel-links.js";
@@ -69,10 +70,12 @@ export interface KindBoard {
     readonly flow: "in" | "out";
     /** Its panel's bin, in milliseconds. */
     readonly bin: number;
+    /** Whether its panel draws the period in view, across, an amount in each bin of a booking, rather than the plan day. */
+    readonly across: boolean;
     /** Every booking the board read, as drafted and as the record holds them. */
     readonly plan: Day;
     readonly held: Day;
-    /** The plan day's alone, by its start. */
+    /** Those its panel draws: the plan day's alone, by their start; or, across, every one in the period in view. */
     readonly today: { readonly plan: Day; readonly held: Day };
     readonly stored: ReadonlyMap<string, StoredBooking>;
     readonly drafted: DraftedBookings | undefined;
@@ -214,6 +217,25 @@ export const quantityText = (value: number, unit: string): string => signed(allo
 export const timeText = (at: Date): string => formatDatePattern("HH:mm", at);
 export const dayText = (at: Date): string => formatDatePattern("ddd DD", at);
 
+/** What a panel's own times are said by: whether it draws the period across, and its bin. */
+export type TimeOf = Pick<KindBoard, "across" | "bin">;
+
+/** When a booking of a kind starts, in words: its time of day; or, in a panel that runs across, its day, and its time where a bin is under a day. */
+export const startText = ({ across, bin }: TimeOf, at: Date): string => !across ? timeText(at) : bin < 86_400_000 ? `${dayText(at)} · ${timeText(at)}` : dayText(at);
+
+/** What a bin is called, and what a count of them is: a day, a half day, an hour, else a bin. */
+export const binNoun = (bin: number): Noun => bin === 86_400_000 ? { one: "Day", other: "Days", article: "a" } : bin === 43_200_000 ? { one: "Half day", other: "Half days", article: "a" }
+    : bin === 3_600_000 ? { one: "Hour", other: "Hours", article: "an" } : { one: "Bin", other: "Bins", article: "a" };
+
+/** What a lane takes in a bin: `max 120 t a day`. */
+export const mostText = ({ bin }: Pick<KindBoard, "bin">, max: number, unit: string): string => `max ${quantityText(max, unit)} ${a(binNoun(bin))}`;
+
+/** Where a booking stands, in words: `Mon 10 – Wed 12 · 3 days`, or, in bins under a day, `Mon 10 · 12:00 · 4 half days`. */
+export function standText(kind: TimeOf, { at, bins }: { readonly at: Date; readonly bins: number }): string {
+    const last = new Date(at.getTime() + (bins - 1) * kind.bin), long = counted(bins, binNoun(kind.bin));
+    return kind.bin < 86_400_000 || bins === 1 ? `${startText(kind, at)} · ${long}` : `${startText(kind, at)} – ${startText(kind, last)} · ${long}`;
+}
+
 /** When something is, seen from a day: its time that day, else its day. */
 export const whenText = (at: Date, day: Date): string => sameDay(at, day) ? timeText(at) : dayText(at);
 
@@ -275,6 +297,8 @@ export function periodText(period: Period, day: Date): string {
  */
 export function panelRange(board: Pick<PanelsBoard, "payload" | "window" | "kinds" | "holderOf" | "day" | "period">, slot: string): string {
     const panel = board.payload.panels.find(p => sameKey(p.slot, slot))!, table = board.window.view.layout === "table", holder = board.holderOf(slot);
+    const across = board.kinds.find(k => k.across && sameKey(k.lanes, slot));
+    if (across !== undefined && table) return `${periodText(board.period, board.day)} · ${counted(across.today.plan.bookings.size, across.value.labels.booking)}`;
     if (holder !== undefined) {
         const over = periodText(board.period, board.day);
         return table ? `${over} · ${counted(holder.resources.length, holder.noun)}` : `${over} · ${stepText(panel.every[board.period])}`;
@@ -318,6 +342,21 @@ export function stockIssues(holder: HolderBoard, period: Period): BoardIssue[] {
     });
 }
 
+/**
+ * The issues of a kind with an amount in each bin over the period in view: a booking with some of it in no bin, and a bin of a
+ * lane with more than it takes, which is flagged and never refused.
+ *
+ * @param kind - The kind
+ * @param holder - Its lanes, as what they take
+ * @returns The issues
+ */
+export function acrossIssues(kind: KindBoard, holder: Pick<HolderBoard, "resources" | "bins">): BoardIssue[] {
+    return amountIssues({ bookings: kind.today.plan.bookings, lanes: holder.resources, bins: holder.bins, bin: kind.bin, words: {
+        quantity: amount => quantityText(amount, kind.context.unit), code: booking => bookingCode(kind.context, booking, kind.value.labels),
+        lane: key => kind.value.lanes.find(lane => sameKey(lane.key, key))?.label ?? key, bin: at => startText(kind, at),
+    } }).map(issue => ({ kind: kind.slot, issue }));
+}
+
 // ── A run of the app's optimiser, as the panels draw it (#1409) ──
 
 /** What the panels read of the runs. */
@@ -343,7 +382,7 @@ export const runMark = (op: Pick<AllocationBookingOp, "op"> | undefined): RunMar
 /** An element's title, after what a run did to its booking. */
 export const runTitle = (op: AllocationBookingOp | undefined, title: string): string => op === undefined ? title : `${op.provenance} · ${title}`;
 
-/** What a run's highlight draws in the panel a kind books into, on the plan day. */
+/** What a run's highlight draws in the panel a kind books into, of the time it draws. */
 export interface PanelRun {
     /** Where the bookings the runs moved or removed stood. */
     readonly ghosts: readonly AllocationGhost[];
@@ -356,14 +395,14 @@ const NO_RUN: PanelRun = { ghosts: [], lanes: new Set() };
  * What a run's highlight draws in a kind's own panel (§5.14): the ghosts of the plan day, and the lanes it changed there. An
  * answer may change other days of the period, which the panel does not draw.
  *
- * @param board - What the runs left, whether the highlight is on, and the plan day
+ * @param board - What the runs left, whether the highlight is on, the plan day and the period in view
  * @param kind - The kind that books into the panel
  * @returns The ghosts and the lanes; none while no highlight is on
  */
-export function panelRun({ optimised, lit, day }: RunBoard & Pick<PanelsBoard, "day">, { slot, today }: Pick<KindBoard, "slot" | "today">): PanelRun {
-    const marks = optimised?.get(slot);
+export function panelRun({ optimised, lit, day, range }: RunBoard & Pick<PanelsBoard, "day" | "range">, kind: Pick<KindBoard, "slot" | "today" | "across" | "bin">): PanelRun {
+    const { slot, today } = kind, marks = optimised?.get(slot);
     if (!lit || marks === undefined) return NO_RUN;
-    const ghosts = marks.ghosts.filter(({ at }) => sameDay(at, day)), here = new Set(ghosts.map(({ lane }) => lane));
+    const ghosts = marks.ghosts.filter(({ at, booking }) => kind.across ? standsIn(booking, kind.bin, range) : sameDay(at, day)), here = new Set(ghosts.map(({ lane }) => lane));
     for (const [id, { lane }] of today.plan.bookings) if (marks.ops.has(id)) here.add(lane);
     return { ghosts, lanes: new Set([...marks.lanes].filter(lane => here.has(lane))) };
 }
@@ -448,7 +487,8 @@ function laneBoxes(board: BoxBoard, kind: KindBoard): RailBox[] {
  * @returns The boxes, and the panel's total
  */
 export function railBoxes(board: BoxBoard, slot: string): { readonly boxes: readonly RailBox[]; readonly total: number; readonly totalSays: string } {
-    const holder = board.holderOf(slot);
+    // A slot that both books and is allocated to is its bookings'.
+    const holder = board.kinds.some(k => sameKey(k.lanes, slot)) ? undefined : board.holderOf(slot);
     if (holder !== undefined) return { boxes: holderBoxes(board, holder), total: holder.resources.length, totalSays: counted(holder.resources.length, holder.noun) };
     const kind = board.kinds.find(k => sameKey(k.lanes, slot))!, total = kind.today.plan.bookings.size;
     return { boxes: laneBoxes(board, kind), total, totalSays: counted(total, kind.value.labels.booking) };
@@ -462,7 +502,8 @@ export function railBoxes(board: BoxBoard, slot: string): { readonly boxes: read
  */
 export function focusText(board: Pick<PanelsBoard, "kinds" | "holderOf" | "focus" | "day">): { readonly name: string; readonly meta: string } | undefined {
     const { focus } = board, holder = focus === undefined ? undefined : board.holderOf(focus.slot);
-    if (focus === undefined || holder === undefined) return undefined;
+    // A board of one panel, run across, has nothing beside it that the selection joins.
+    if (focus === undefined || holder === undefined || holder.kinds.every(({ across }) => across)) return undefined;
     const [first] = focus.keys, name = focus.keys.size > 1 ? `${focus.keys.size} ${other(holder.noun)}` : holder.byKey.get(first!)?.label ?? first!;
     const parts = holder.kinds.flatMap(kind => {
         const n = [...kind.today.plan.bookings.values()].filter((booking: Booking) => [...booking.allocations.keys()].some(key => focus.keys.has(key))).length;
@@ -480,7 +521,8 @@ export function focusText(board: Pick<PanelsBoard, "kinds" | "holderOf" | "focus
  * @returns A warning a pair, earliest first, naming the later booking
  */
 export function laneOverlapIssues(kind: KindBoard): BoardIssue[] {
-    if (!kind.value.booking.span) return [];
+    // Those with an amount in each bin may stand over one another: what a lane takes is an amount a bin.
+    if (!kind.value.booking.span || kind.value.booking.amounts) return [];
     const items = [...kind.today.plan.bookings].map(([id, booking]): ScheduleItemValue => ({
         kind: kind.slot, key: id, title: bookingCode(kind.context, booking, kind.value.labels), start: some(asTimeInstant(booking.at)),
         end: booking.end.type === "some" ? some(asTimeInstant(booking.end.value)) : none, resource: some({ kind: kind.lanes, key: booking.lane }),

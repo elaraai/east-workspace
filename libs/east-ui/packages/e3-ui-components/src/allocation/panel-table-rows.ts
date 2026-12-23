@@ -14,12 +14,13 @@
  * @packageDocumentation
  */
 
-import { StringType, equalFor, type option } from "@elaraai/east";
+import { StringType, equalFor, some, type option } from "@elaraai/east";
 import { remainderOf } from "./actions.js";
-import { binsOf, dayBins, endOf } from "./lane-time.js";
+import { amountsOf, laneTotals, overBins } from "./amounts.js";
+import { binsOf, dayBins, endOf, type DayBins } from "./lane-time.js";
 import { DAY, allocationWords, allocationsOf, compareDate, compareFloat, compareString, dayKey, type Booking, type Day } from "./model.js";
-import { lower } from "./nouns.js";
-import { dayText, quantityText, timeText, troubleText, type HolderBoard, type KindBoard } from "./panels-board.js";
+import { counted, lower } from "./nouns.js";
+import { binNoun, dayText, quantityText, startText, timeText, troubleText, type HolderBoard, type KindBoard } from "./panels-board.js";
 import { sameDay, type Period } from "../shared/schedule/window.js";
 import { binAt, landsOn, type StockStep, type StockView } from "./stock.js";
 import { DEFAULT_BANDS, narrowBands, tableBands, type BandStart, type TableBand, type TableRow } from "./table-rows.js";
@@ -42,7 +43,19 @@ export interface PanelRowsArgs {
     readonly plan: Iterable<readonly [string, Booking]>;
     /** The time bands' starts. */
     readonly bands: readonly BandStart[];
+    /** The bins of a panel run across, in place of its hours on the plan day: the period's, a band a day of it ({@link dayBands}), and a free run goes on from one into the next. */
+    readonly across?: DayBins | undefined;
 }
+
+/**
+ * The bands of a panel run across: a day each, whose hours are counted from the period's first.
+ *
+ * @param from - The period's first day, at UTC midnight
+ * @param to - Its end
+ * @returns The bands' starts, each named by its day
+ */
+export const dayBands = (from: Date, to: Date): BandStart[] =>
+    Array.from({ length: Math.round((to.getTime() - from.getTime()) / DAY) }, (_, i) => ({ from: i * 24, label: some(dayText(new Date(from.getTime() + i * DAY))) }));
 
 /** The bins of a lane that its bookings take, of a run of them. */
 function takenBins(bookings: readonly Booking[], from: number, bin: number, count: number): boolean[] {
@@ -59,26 +72,28 @@ function takenBins(bookings: readonly Booking[], from: number, bin: number, coun
 /**
  * The plan day's rows: one a booking, and one a run of free bins of a lane, by time, a booking before a free run of the same
  * time, then by the lanes' order. A free run is over where a booking is, where the panel's bins end, and where a band starts.
+ * Of a panel run across, the period's rows: a free run is a lane's bins with nothing in them, whatever the days it goes on into.
  *
  * @param args - The day, the panel's bins, its lanes, its bookings and the bands
  * @returns The rows
  */
-export function panelRows({ day, hours, bin, lanes, today, plan, bands }: PanelRowsArgs): TableRow[] {
-    const starts = bands.length === 0 ? DEFAULT_BANDS : bands, midnight = day.getTime();
+export function panelRows({ day, hours, bin, lanes, today, plan, bands, across }: PanelRowsArgs): TableRow[] {
+    const starts = bands.length === 0 ? DEFAULT_BANDS : bands, midnight = (across?.from ?? day).getTime(), closes = across === undefined ? midnight + DAY : midnight + across.count * bin;
     const bandOf = (at: number): number => starts.reduce((held, band, i) => compareFloat(band.from, (at - midnight) / HOUR_MS) <= 0 ? i : held, 0);
     const rows = [...today].map(([id, booking]): TableRow => ({
-        key: `booking:${id}`, lane: booking.lane, at: booking.at, slotAt: booking.at, booking: id, kind: booking.request.type === "none" ? "reserved" : "booking",
+        // One that started before the period is in its first band.
+        key: `booking:${id}`, lane: booking.lane, at: booking.at, slotAt: across !== undefined && booking.at.getTime() < midnight ? across.from : booking.at, booking: id, kind: booking.request.type === "none" ? "reserved" : "booking",
     }));
     const byLane = new Map<string, Booking[]>();
     for (const [, booking] of plan) { const there = byLane.get(booking.lane); if (there === undefined) byLane.set(booking.lane, [booking]); else there.push(booking); }
-    const { from, count } = dayBins(day, hours, bin, today.values());
+    const { from, count } = across ?? dayBins(day, hours, bin, today.values());
     for (const { key, offset } of lanes) {
         const opens = from.getTime() + offset, taken = takenBins(byLane.get(key) ?? [], opens, bin, count), startOf = (i: number) => opens + i * bin;
-        const free = (i: number) => i < count && taken[i] === false && startOf(i) < midnight + DAY;
+        const free = (i: number) => i < count && taken[i] === false && startOf(i) < closes;
         for (let i = 0; i < count;) {
             if (!free(i)) { i++; continue; }
             let end = i + 1;
-            while (free(end) && bandOf(startOf(end)) === bandOf(startOf(i))) end++;
+            while (free(end) && (across !== undefined || bandOf(startOf(end)) === bandOf(startOf(i)))) end++;
             const at = new Date(startOf(i));
             rows.push({ key: `slot:${key}|${dayKey(at)}`, lane: key, at, slotAt: at, booking: undefined, kind: "free", until: new Date(startOf(end)) });
             i = end;
@@ -116,6 +131,26 @@ export function panelBands(rows: readonly TableRow[], today: Day, day: Date, ban
  */
 export function panelBandLine(band: TableBand, unit: string, collapsed: boolean, reserved: string): string {
     return [quantityText(band.quantity, unit), ...(band.reserved > 0 ? [`${band.reserved} ${lower(reserved)}`] : []), `${band.free} free`, ...(collapsed ? ["collapsed"] : [])].join(" · ");
+}
+
+/** A row of a panel run across: how much of its booking is in each bin, how long it is, what is in no bin, and the bins of its that are over its lane's most. */
+export interface AcrossLine { readonly amounts: string; readonly length: string; readonly left: string | undefined; readonly over: readonly string[] }
+
+/**
+ * A booking's row of a panel run across.
+ *
+ * @param kind - Its kind, with the bookings in the period
+ * @param holder - Its lanes, as what they take, and the period's bins
+ * @param booking - The booking
+ * @returns Its words
+ */
+export function acrossLine(kind: Pick<KindBoard, "bin" | "today" | "across">, holder: Pick<HolderBoard, "bins" | "byKey" | "unit">, booking: Booking): AcrossLine {
+    const { bins, unit } = holder, { bin } = kind, first = bins[0]?.from.getTime() ?? 0, from = Math.floor((booking.at.getTime() - first) / bin), long = binsOf(booking, bin), left = remainderOf(booking);
+    const over = overBins(laneTotals(kind.today.plan.bookings.values(), booking.lane, bins, bin), holder.byKey.get(booking.lane)?.max ?? 0).filter(({ bin: at }) => at >= from && at < from + long);
+    return {
+        amounts: amountsOf(booking, bin).map(amount => quantityText(amount, "")).join(" · "), length: counted(long, binNoun(bin)),
+        left: compareFloat(left, 0) > 0 ? quantityText(left, unit) : undefined, over: over.map(({ bin: at, by }) => `over max by ${quantityText(by, unit)} on ${startText(kind, bins[at]!.from)}`),
+    };
 }
 
 // ── A booking's lines ──

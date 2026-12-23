@@ -17,7 +17,7 @@ import { SortedMap, SortedSet, none, some, variant } from "@elaraai/east";
 import type { ChooserOption, ChooserSection } from "@elaraai/east-ui-components/internal";
 import { requestChoices, type ChoiceWords } from "./choices.js";
 import { codeOf } from "./inspector-model.js";
-import { allocationsOf, compareString, type Fit, type FitResult } from "./model.js";
+import { allocationsOf, bookedElsewhere, compareString, type Fit, type FitResult } from "./model.js";
 import type { FitReply, Placement } from "./panel-fit.js";
 import { quantityText, type KindBoard } from "./panels-board.js";
 import { binsOfRequest, inTheWay } from "./panels-drag.js";
@@ -28,9 +28,9 @@ export interface RequestPlace { readonly lane: string; readonly at: Date; readon
 /** A request cell's question: the requests asked about, and a placement of each, in their order. */
 export interface RequestAsk { readonly resource: string; readonly requests: readonly string[]; readonly placements: readonly Placement[] }
 
-/** The requests a row may book: those that show, less those booked on another day. */
+/** The requests a row may book: those that show, less those booked on another day, or out of what the board read. */
 function offered(kind: KindBoard): SortedSet<string> {
-    const visible = kind.requestsShown.keys, elsewhere = new Set<string>();
+    const visible = kind.requestsShown.keys, elsewhere = new Set<string>(bookedElsewhere(kind.value.booked, kind.held));
     for (const [id, booking] of kind.plan.bookings) if (booking.request.type === "some" && !kind.today.plan.bookings.has(id)) elsewhere.add(booking.request.value);
     for (const booking of kind.today.plan.bookings.values()) if (booking.request.type === "some") elsewhere.delete(booking.request.value);
     return new SortedSet([...kind.context.requests.keys()].filter(key => !elsewhere.has(key) && (visible.type === "none" || visible.value.has(key))), compareString);

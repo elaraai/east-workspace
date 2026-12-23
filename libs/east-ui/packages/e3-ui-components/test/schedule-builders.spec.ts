@@ -19,10 +19,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import {
-    ArrayType, DateTimeType, East, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor,
-    fromEastTypeValue, isTypeEqual, none, printFor, some, variant, type ValueTypeOf,
-} from "@elaraai/east";
+import { ArrayType, DateTimeType, East, OptionType, SetType, SortedMap, SortedSet, StringType, StructType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, printFor, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Editing } from "@elaraai/east-ui/internal";
 import { Data, Record, Schedule } from "@elaraai/e3-ui/internal";
 import { datasetGetStatus } from "@elaraai/e3-api-client";
@@ -35,7 +32,7 @@ const h = e3Spec({ "schedule/schedule": sx });
 
 /** An instant as its author writes it: UTC, with its zone. */
 const at = (text: string): Date => new Date(text);
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 
 type RosterKind = ValueTypeOf<typeof Schedule.Types.RosterKind>;
 type AllocationKind = ValueTypeOf<typeof Schedule.Types.AllocationKind>;
@@ -54,7 +51,7 @@ const weekEqual = equalFor(sx.ScheduleWeek);
 const rosterRolesEqual = equalFor(Schedule.Types.RosterRoles);
 const allocationRolesEqual = equalFor(Schedule.Types.AllocationRoles);
 /** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
-const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString) };
+const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate) };
 const statusEqual = equalFor(Schedule.Types.PeriodStatus);
 
 /** The warehouse's duty kind, every one of the Roster's roles mapped, its hours less the unpaid break. */

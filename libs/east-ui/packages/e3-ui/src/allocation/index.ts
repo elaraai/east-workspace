@@ -35,7 +35,7 @@
  */
 
 import {
-    ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, NullType, OptionType, StringType, StructType, VariantType,
+    ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, NullType, OptionType, SetType, StringType, StructType, VariantType,
     isTypeEqual, none, printType, some, variant,
     type EastType, type ExprType, type SubtypeExprOrValue, type ValueTypeOf,
 } from "@elaraai/east";
@@ -54,7 +54,7 @@ import { recordSources } from "../utils/record-sources.js";
 import { ToolbarItemsType, toolbarItemsOf, type ToolbarItemDeclaration } from "../utils/toolbar-items.js";
 import { firstView, viewsProp, type ViewsProp } from "../utils/views.js";
 import {
-    allocationDurationsOf, allocationHoldsCheck, allocationRequests, allocationRequestsOf, allocationInitial, allocationLanesOf, allocationResourcesOf,
+    allocationBookedOf, allocationDurationsOf, allocationHoldsCheck, allocationRequests, allocationRequestsOf, allocationInitial, allocationLanesOf, allocationResourcesOf,
     allocationStocksOf, isAllocationRequests, type AllocationRequests,
 } from "./adapters.js";
 import {
@@ -224,9 +224,10 @@ const NarrowedType = OptionType(RowSourceType(ArrayType(StringType)));
  * @property source - The `requests` slot it books from, and the slice's source of them: `requests` for a declaration with no slots
  * @property requests - Every request it may book, from `Allocation.requests`' accessors
  * @property durations - How long a booking of each request takes its lane, by the request's key; empty, one bin
+ * @property booked - The requests a booking of the record has already, whenever it is: one with none in what the board reads is not offered again
  * @property initial - A new booking's own fields, by its request's key, as bytes at the booking kind's `values`: what its `create` takes; `none`, their types' defaults
  * @property narrowed - Each narrowed source's keys, paged through its part of `slice`: the lanes and the requests that show
- * @property fit - The app's fit, by its `e3.function`'s name: asked a `FitRequest`, or, where its resources keep stock, a `StockFitRequest`
+ * @property fit - The app's fit, by its `e3.function`'s name: asked a `FitRequest`, or, where its resources keep stock, a `StockFitRequest`; `none` for a kind with an amount in each bin, which the board holds to each resource's `max` a bin itself
  * @property check - The app's issues, from a `CheckContext(R)` as bytes — or, with `reference`, a `CheckContext(R, P)`, or, where its resources keep stock, a `StockCheckContext(R)`
  * @property columns - The app's booking fields as columns and inspector rows
  * @property labels - Its nouns
@@ -238,9 +239,10 @@ export const AllocationKindPartType = StructType({
     source: StringType,
     requests: ArrayType(T.AllocationRequestType),
     durations: DictType(StringType, TimeStepType),
+    booked: SetType(StringType),
     initial: FunctionType([StringType], OptionType(BlobType)),
     narrowed: StructType({ lanes: NarrowedType, requests: NarrowedType }),
-    fit: FuncBindingType,
+    fit: OptionType(FuncBindingType),
     check: OptionType(FunctionType([BlobType], ArrayType(T.AllocationIssueType))),
     columns: ArrayType(AllocationColumnType),
     labels: AllocationKindNounsType,
@@ -373,7 +375,9 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * Exactly one event kind, the bookings, an instant kind: `{ booking: Schedule.events(Record.bind(bookings), { at, resource, request,
      * quantity, allocations, hold, kind? }) }`. Its record may be keyed by any type: a String key the board makes up, an Integer
      * one it counts on, and any other the kind's `rowKey` or `newKey` makes. On a board of `panels` a booking may have a
-     * `start` and an `end` in place of `at`, and several kinds each go under a slot ({@link AllocationKindsProps}).
+     * `start` and an `end` in place of `at`, and several kinds each go under a slot ({@link AllocationKindsProps}). A kind may
+     * hold how much of a booking is in each bin it covers, `amounts: { field }` in place of `allocations`: delivery windows on
+     * warehouses, an amount a day. Its bookings are then on the one resource their lane is, drawn in one panel across.
      */
     events: Readonly<Record<string, ScheduleEventKind<EastType, R>>>;
     /**
@@ -414,9 +418,10 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * A resource, a booking or a request the answer does not name has no verdict. The board has no fit of its own, and checks
      * the handle at build, naming what it asks and answers. Where the resources keep stock the function is from
      * `Allocation.Types.StockFitRequest()` to `Allocation.Types.StockFitResult`, a verdict for each placement asked about, which
-     * `Allocation.stock.answer()` makes over what it read (`Allocation.Types.StockFitContext`).
+     * `Allocation.stock.answer()` makes over what it read (`Allocation.Types.StockFitContext`). A kind with an amount in each
+     * bin (`amounts`) takes none: the board holds it to each resource's `max` a bin.
      */
-    fit: OptimiseHandle;
+    fit?: OptimiseHandle;
     /**
      * The app's optimiser (#1409, east-workspace#1622): `Func.bind` of its `e3.function` from `Allocation.Types.OptimiseRequest` —
      * the day in view, the run's number and the rail's narrowing, no row — to `Allocation.Types.OptimiseResult(D)`, a patch of the
@@ -848,6 +853,7 @@ function panelsOnly(board: Board, places: readonly AllocationPlace[]): string | 
     if (board.labels?.stock !== undefined) return "`labels.stock`";
     if (board.labels?.kinds !== undefined) return "`labels.kinds`";
     for (const { slot, kind, allocations } of places) {
+        if (kind.amounts) return `events.${slot}'s \`amounts\``;
         if (kind.landing) return `events.${slot}'s \`allocations.lands\``;
         if (kind.flow === "out") return `events.${slot}'s \`allocations.flow\``;
         if (board.resources[allocations]?.accessors.stock !== undefined) return `resources.${allocations}'s \`stock\``;
@@ -1084,8 +1090,9 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
                 `and this one names a kind per case (${kind.takes.join(", ")})`);
         }
         const lanes = kind.takes[0]!;
-        // A board of one panel is a kind with no allocations, which `allocationPanelsOf` refuses with what is not drawn yet.
-        const allocations = kind.allocationsOf ?? (entries.length === 1 && board.panels?.length === 1 ? lanes : undefined);
+        // A booking with an amount in each bin is on the one resource its lane is. Any other board of one panel is a kind with
+        // no allocations, which `allocationPanelsOf` refuses with what is not drawn yet.
+        const allocations = kind.amounts ? lanes : kind.allocationsOf ?? (entries.length === 1 && board.panels?.length === 1 ? lanes : undefined);
         if (allocations === undefined) {
             throw new Error(`Allocation: events.${slot} allocates each booking to resources — give it \`allocations\`, a Dict of String to Float field and the resources' slot: ` +
                 "allocations: { field, of: \"<resources>\" }");
@@ -1186,11 +1193,15 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
         const stocked = resources[allocations]!.accessors.stock !== undefined;
         const source = booksFrom.get(slot)!;
         const booked = requests.slots[source]!;
-        allocationHoldsCheck(booked, resources[allocations]!);
+        allocationHoldsCheck(booked, resources[allocations]!, kind.amounts);
         const rowType = kind.rowType;
         const row = printType(rowType);
         const fit = fitOf(slot), check = checkOf(slot);
-        const binding = allocationFitBinding(fit.value, kind.keyType, edits, stocked, fit.name);
+        if (kind.amounts && fit.value !== undefined) {
+            throw new Error(`Allocation: \`${fit.name}\` judges what a booking is allocated to, and events.${slot} holds an amount in each bin of its own lane, ` +
+                "which the board holds to that resource's `max` a bin — leave it out");
+        }
+        const binding = kind.amounts ? undefined : allocationFitBinding(fit.value, kind.keyType, edits, stocked, fit.name);
         const unmatched = stocked || (check.value === undefined && checked) ? undefined
             : referenceCheckRefusal(check.value, reference, { builder: "Allocation", context: "Allocation.Types.CheckContext", row });
         if (unmatched !== undefined) throw new Error(unmatched);
@@ -1234,9 +1245,10 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
                 every, source,
                 requests: allocationRequestsOf(booked),
                 durations: allocationDurationsOf(booked),
+                booked: allocationBookedOf(booked),
                 initial,
                 narrowed: { lanes: shown(place.lanes), requests: shown(source) },
-                fit,
+                fit: fit === undefined ? none : some(fit),
                 check: check === undefined ? none : some(check),
                 columns, labels,
             })),

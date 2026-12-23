@@ -12,7 +12,10 @@ import {
     yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,
 } from "./kiln-yard.js";
 import {
-    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,
+    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,
+} from "./delivery-windows.js";
+import {
+    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,
     warehouseShelfFit, warehouseShelves,
 } from "./warehouse.js";
 
@@ -21,6 +24,8 @@ import {
 export {
     warehouseBays, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
 } from "./warehouse.js";
+// And the delivery windows' (`delivery-windows.ts`), by the day and by the half day.
+export { deliveryWindows, halfDayDeliveries, halfDayWindows, windowDeliveries, windowWarehouses, windowWeeks } from "./delivery-windows.js";
 
 // The kiln yard's own records (`Builder Interfaces Spec.md` §6.5): its bookings and the days of its plan, which the board
 // writes, each through its patch door; and what it reads — its kilns, its loads and its bays.
@@ -1333,11 +1338,11 @@ export const allocationPanels = example({
         const bays = $.let(Data.bind(warehouseBays));
         const lines = $.let(Data.bind(warehouseLines));
         const days = $.let(Record.bind(warehouseDays));
-        // What each kind may book: a later day's bookings are not read here, so what they book is left out, not offered again.
+        // What the records book, whichever day: the board reads the days it shows, and offers none of these again.
         const booked = $.let(Data.bind(warehouseDeliveries));
         const drawn = $.let(Data.bind(warehouseRuns));
-        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
-        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const ordered = $.let(booked.read().toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const pulled = $.let(drawn.read().toSet((_$, b) => b.order.unwrap("some", () => "")));
         // One function judges both kinds: it is told which it is asked about.
         const fit = $.let(Func.bind(warehouseShelfFit));
         return <Box width="100%" height="760px"><Allocation id="allocationPanels" title="Warehouse day" inspector
@@ -1368,12 +1373,12 @@ export const allocationPanels = example({
                 lines: Schedule.resources(lines.read(), { name: "Lines", icon: "industry", label: l => l.name }),
             }}
             requests={{
-                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {
+                orders: Allocation.requests(orders.read(), {
                     label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
-                    values: _o => ({ note: none }),
+                    booked: (_o, code) => ordered.has(code), values: _o => ({ note: none }),
                 }),
-                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {
-                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
+                pulls: Allocation.requests(pulls.read(), {
+                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => pulled.has(code),
                 }),
             }}
             fit={{ deliveries: fit, runs: fit }}
@@ -1384,6 +1389,66 @@ export const allocationPanels = example({
                 deliveries: { lane: "Bay", request: { one: "Delivery", other: "Deliveries" } },
                 runs: { lane: "Line", request: "Run", booking: "Run" },
             } }} />
+        </Box>;
+    }}</Reactive>),
+});
+
+export const allocationWindows = example({
+    description: "A board of one panel over delivery windows: each window takes a warehouse for one or more days of the week in view, with an amount for each day (amounts, in place of allocations). The warehouses are the rows, the days the bins. An amount is typed in its bar, or in the Inspector, and together they are never more than the delivery; what is left over is said on the bar. A window moves, or is stretched by either end, a whole day at a time: stretched, its delivery is shared over the new days, evenly in the field's steps of 10 with the rest on the first. A warehouse takes up to its max a day, and a day over it is an issue. No fit is given. Its weeks are published one at a time.",
+    keywords: ["Allocation", "panels", "amounts", "amount a day", "delivery windows", "one panel", "horizontal", "resize", "stretch", "typed amounts", "max a day", "period", "week", "Schedule.events", "Schedule.field.number", "step", "Schedule.resources", "Allocation.requests", "duration", "window", "Schedule.periods", "Publish"], inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const windows = $.let(Record.bind(deliveryWindows));
+        const deliveries = $.let(Data.bind(windowDeliveries));
+        const warehouses = $.let(Data.bind(windowWarehouses));
+        const weeks = $.let(Record.bind(windowWeeks));
+        // What the windows book, whichever week: the board reads the week it shows, and offers none of these again.
+        const booked = $.let(Data.bind(deliveryWindows));
+        const taken = $.let(booked.read().toSet((_$, w) => w.delivery.unwrap("some", () => "")));
+        return <Box width="100%" height="760px"><Allocation id="allocationWindows" title="Delivery windows" inspector
+            panels={[{ of: "warehouses", every: variant("days", 1) }]}
+            view={{ layout: "timeline", date: windowDay, period: "week" }}
+            events={{ windows: Schedule.events(windows, {
+                name: "Window", icon: "box", start: "start", end: "end",
+                resource: { field: "warehouse", of: "warehouses" }, request: "delivery",
+                quantity: { field: "tonnes", unit: "t" }, amounts: { field: "comes" },
+                fields: { tonnes: Schedule.field.number({ label: "QTY", min: 0, step: 10 }) },
+            }) }}
+            resources={{ warehouses: Schedule.resources(warehouses.read(), { name: "Warehouses", icon: "warehouse", label: w => w.name, min: _w => 0.0, max: w => w.max }) }}
+            requests={Allocation.requests(deliveries.read(), {
+                label: d => d.code, quantity: d => d.tonnes, duration: d => variant("days", d.days), meta: d => some(d.goods), due: d => some(d.due), window: d => some({ from: d.from, to: d.to }), booked: (_d, code) => taken.has(code),
+            })}
+            periods={Schedule.periods(weeks, { every: "week", status: { field: "state", draft: "draft", published: "published" } })}
+            library={[Allocation.library.requests(), Allocation.library.resources()]}
+            labels={{ lane: "Warehouse", resource: "Warehouse", request: { one: "Delivery", other: "Deliveries" }, booking: "Window", groups: { ready: "Due this week" } }} />
+        </Box>;
+    }}</Reactive>),
+});
+
+export const allocationHalfDays = example({
+    description: "Delivery windows by the half day: one setting on the panel, every variant(\"hours\", 12), and the week is 14 bins. A window moves and stretches by the half day and holds an amount for each, a warehouse's max is for a half day, and the panel scrolls sideways under its labels where its bins are narrower than 96px. Its own split (amounts.split) shares a delivery over a window's half days, twice as much in a morning as in an afternoon.",
+    keywords: ["Allocation", "panels", "amounts", "split", "half day", "bin", "every", "hours", "12 hours", "one panel", "horizontal", "resize", "stretch", "Schedule.events", "Schedule.resources", "Allocation.requests"], inputs: [],
+    fn: East.function([], UIComponentType, _$ => <Reactive>{$ => {
+        const windows = $.let(Record.bind(halfDayWindows));
+        const deliveries = $.let(Data.bind(halfDayDeliveries));
+        const warehouses = $.let(Data.bind(windowWarehouses));
+        const booked = $.let(Data.bind(halfDayWindows));
+        const taken = $.let(booked.read().toSet((_$, w) => w.delivery.unwrap("some", () => "")));
+        const split = $.const(morningsFirst);
+        return <Box width="100%" height="760px"><Allocation id="allocationHalfDays" title="Delivery windows" inspector
+            panels={[{ of: "warehouses", every: variant("hours", 12) }]}
+            view={{ layout: "timeline", date: windowDay, period: "week" }}
+            events={{ windows: Schedule.events(windows, {
+                name: "Window", icon: "box", start: "start", end: "end",
+                resource: { field: "warehouse", of: "warehouses" }, request: "delivery",
+                quantity: { field: "tonnes", unit: "t" }, amounts: { field: "comes", split },
+                fields: { tonnes: Schedule.field.number({ label: "QTY", min: 0, step: 10 }) },
+            }) }}
+            resources={{ warehouses: Schedule.resources(warehouses.read(), { name: "Warehouses", icon: "warehouse", label: w => w.name, min: _w => 0.0, max: w => w.max.divide(2.0) }) }}
+            requests={Allocation.requests(deliveries.read(), {
+                label: d => d.code, quantity: d => d.tonnes, duration: d => variant("days", d.days), meta: d => some(d.goods), due: d => some(d.due), window: d => some({ from: d.from, to: d.to }), booked: (_d, code) => taken.has(code),
+            })}
+            library={[Allocation.library.requests()]}
+            labels={{ lane: "Warehouse", resource: "Warehouse", request: { one: "Delivery", other: "Deliveries" }, booking: "Window", groups: { ready: "Due this week" } }} />
         </Box>;
     }}</Reactive>),
 });

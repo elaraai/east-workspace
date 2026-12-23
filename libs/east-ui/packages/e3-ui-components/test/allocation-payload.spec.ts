@@ -19,10 +19,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import {
-    ArrayType, East, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant,
-    type ValueTypeOf,
-} from "@elaraai/east";
+import { ArrayType, DateTimeType, East, OptionType, SortedMap, StringType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, fromEastTypeValue, isTypeEqual, none, some, variant, type ValueTypeOf } from "@elaraai/east";
 import { Slice } from "@elaraai/east-ui";
 import { Allocation } from "@elaraai/e3-ui";
 import { AllocationPayloadType, Data, Func, Record, Schedule, ScheduleAllocationRolesType, createAllocationPayload } from "@elaraai/e3-ui/internal";
@@ -36,7 +33,7 @@ const h = e3Spec({ "allocation/allocation": ax });
 const TUE = new Date("2027-05-11T00:00:00Z");
 const TUE_4 = new Date("2027-05-04T00:00:00Z");
 const WED = new Date("2027-05-12T00:00:00Z");
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 const Booking = ax.kilnBookings.type.value;
 const encodeBooking = encodeBeast2For(Booking);
 const decodeBooking = decodeBeast2For(Booking);
@@ -45,7 +42,7 @@ const rolesEqual = equalFor(ScheduleAllocationRolesType);
 const statusEqual = equalFor(Allocation.Types.Status);
 type Payload = ValueTypeOf<typeof AllocationPayloadType>;
 /** The roles the yard maps no field to: its bookings have no end, and each allocation starts as its booking does. */
-const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString) };
+const ENDLESS = { end: none, lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate) };
 
 /** The kiln yard's payload, the tag over its records as the kiln yard's example binds them. */
 const program = East.function([], AllocationPayloadType, ($) => {
@@ -108,7 +105,7 @@ describe("the Allocation's payload over the kiln yard's records", () => {
             key: "LD-2231", label: "LD-2231", meta: none, quantity: 21, hold: variant("days", 8), kind: some("MC12"), due: none, window: none, details: [],
         }));
         assert.ok(isTypeEqual(fromEastTypeValue(yard.booking.rowType), Booking), "the booking kind's rows are the yard's own");
-        assert.deepEqual([yard.booking.lanes, yard.booking.allocations, yard.booking.kinded, yard.fit.name, value.inspector], ["bays", "kilns", true, "yard_fit", true]);
+        assert.deepEqual([yard.booking.lanes, yard.booking.allocations, yard.booking.kinded, yard.fit.type === "some" ? yard.fit.value.name : undefined, value.inspector], ["bays", "kilns", true, "yard_fit", true]);
         assert.ok(equalFor(OptionType(StringType))(yard.booking.unit, some("m³")), "the quantity's unit, its role's");
     });
 

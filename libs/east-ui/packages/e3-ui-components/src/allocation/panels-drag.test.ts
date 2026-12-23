@@ -10,18 +10,18 @@
  * command it runs, or why it is refused, in the words the board says it.
  */
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking, Fit } from "./model.js";
 import { DEFAULT_NOUNS } from "./nouns.js";
 import type { Placement } from "./panel-fit.js";
-import { askedOf, binsOfRequest, firstFree, panelGripKey, panelGripOf, panelTargetKey, panelTargetOf, panelVerdict, type DragBoard, type PanelGrip, type PanelTarget } from "./panels-drag.js";
+import { askedOf, binsOfRequest, firstFree, panelGripCoord, panelGripKey, panelGripOf, panelLaneCoord, panelTargetKey, panelTargetOf, panelVerdict, type DragBoard, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import type { HolderBoard, KindBoard } from "./panels-board.js";
 
-const byString = compareFor(StringType), DAY = new Date("2027-05-11T00:00:00Z"), HALF = 30 * 60_000;
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType), DAY = new Date("2027-05-11T00:00:00Z"), HALF = 30 * 60_000;
 const at = (hour: number) => new Date(DAY.getTime() + hour * 3_600_000);
 const booking = (lane: string, from: number, to: number | undefined, request: string | undefined, quantity: number, allocations: [string, number][] = [], lands: [string, Date][] = []): Booking => ({
     lane, at: at(from), end: to === undefined ? none : some(at(to)), request: request === undefined ? none : some(request), quantity, kind: none, hold: variant("days", 1),
-    allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), row: null,
+    allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), amounts: new SortedMap<Date, number>([], byDate), row: null,
 }) as unknown as Booking;
 const noun = (one: string, article = "a") => ({ one, other: `${one}s`, article });
 const fits = (score: number, warn?: string): Fit => variant("fits", { score, why: `room for ${score}`, warn: warn === undefined ? none : some(warn) }) as Fit;
@@ -216,4 +216,64 @@ test("a locked booking goes nowhere, by any grip of its, nor takes a resource; o
     for (const grip of [body, link, land]) for (const target of [bin("2", 9), shelf("C"), { type: "bin", slot: "shelves", resource: "A", at: at(12) } as const]) expect(why(grip, target)).toEqual(["From the dock system", "Locked", "From the dock system"]);
     expect(why(resource, on("a"))[1]).toBe("Locked");
     expect(why({ ...body, booking: "nobody" }, bin("1", 7))).toEqual(["not on the board", "Not moved", "The delivery is no longer on the board."]);
+});
+
+describe("a panel that runs across, an amount in each bin", () => {
+    const D = 24, DAY_MS = D * 3_600_000;
+    let wins: KindBoard, across: DragBoard;
+    beforeEach(() => {
+        const windows: [string, Booking][] = [["a", { ...booking("1", 0, 3 * D, "r1", 12), amounts: new SortedMap([[at(0), 12]], byDate) }], ["b", booking("1", D, 2 * D, "r2", 20)]];
+        const base = kindOf("wins", "bays", { lane: noun("Bay"), booking: noun("Window") }, windows);
+        wins = { ...base, across: true, holder: "bays", bin: DAY_MS, commands: { ...base.commands, resize: vi.fn(() => true) },
+            value: { ...base.value, durations: new Map([["r2", variant("days", 2)]]), booking: { span: true, landing: false, amounts: true, split: none, kind: { schedule: { quantity: none }, fields: [] } } } } as unknown as KindBoard;
+        const resources = [{ key: "1", label: "Bay 1" }, { key: "2", label: "Bay 2" }];
+        const holder = { slot: "bays", noun: noun("Bay"), resources, byKey: new Map(resources.map(r => [r.key, r])), moves: () => [], kinds: [wins], bins: Array.from({ length: 7 }, (_, i) => ({ from: at((i - 1) * D), to: at(i * D) })) } as unknown as HolderBoard;
+        across = { day: DAY, kinds: [wins], kindOf: (slot: string) => slot === "wins" ? wins : undefined, holderOf: (slot: string) => slot === "bays" ? holder : undefined,
+            payload: { stock: { in: "Lands" }, panels: [{ slot: "bays", hours: { from: 0, to: 24 } }] } } as unknown as DragBoard;
+    });
+    const over = (grip: PanelGrip, target: PanelTarget) => panelVerdict(across, askedOf(across, grip), grip, target);
+    const day = (lane: string, days: number): PanelTarget => ({ type: "lane", kind: "wins", lane, at: at(days * D) });
+    const card: PanelGrip = { type: "body", kind: "wins", booking: "a" }, delivery: PanelGrip = { type: "request", kind: "wins", request: "r2" };
+    const end = (edge: "start" | "end"): PanelGrip => ({ type: "stretch", kind: "wins", booking: "a", lane: "1", edge });
+
+    test("no fit is asked of any of its grips: a lane is held to what it takes", () => {
+        expect([card, delivery, end("end"), { type: "resource", slot: "bays", resource: "2" } as const].map(grip => askedOf(across, grip))).toEqual([[], [], [], []]);
+    });
+    test("a card or a delivery goes in any bin, by its day, over what is there", () => {
+        const moved = over(card, day("2", 1)), booked = over(delivery, day("1", 0));
+        expect([moved.allowed, moved.caption, booked.allowed, booked.caption]).toEqual([true, "to Bay 2 Wed 12", true, "to Bay 1 Tue 11"]);
+        moved.run!(); booked.run!();
+        expect(wins.commands.move).toHaveBeenCalledWith("a", "2", at(D));
+        expect(wins.commands.book).toHaveBeenCalledWith("r2", "1", at(0), undefined);
+        // Back where it was, nothing is written.
+        expect([over(card, day("1", 0)).run!(), vi.mocked(wins.commands.move).mock.calls.length]).toEqual([false, 1]);
+    });
+    test("on a lane's whole row a delivery starts on the plan day; a lane's own card dropped on a booking takes it there", () => {
+        over(delivery, { type: "resource", slot: "bays", resource: "2" }).run!();
+        expect(wins.commands.book).toHaveBeenCalledWith("r2", "2", at(0), undefined);
+        const onto = over({ type: "resource", slot: "bays", resource: "2" }, { type: "booking", kind: "wins", booking: "a" });
+        expect(onto.caption).toBe("D-1 to Bay 2");
+        onto.run!();
+        expect(wins.commands.move).toHaveBeenCalledWith("a", "2", at(0));
+    });
+    test("an end dragged says where it would stand, and is written with its start and its bins; where it was already, nothing is", () => {
+        const longer = over(end("end"), day("1", 3)), earlier = over(end("start"), day("1", -1));
+        expect([longer.caption, earlier.caption, over(end("end"), day("1", 0)).caption]).toEqual(["Tue 11 – Fri 14 · 4 days", "Mon 10 – Thu 13 · 4 days", "Tue 11 · 1 day"]);
+        longer.run!(); earlier.run!();
+        expect(vi.mocked(wins.commands.resize).mock.calls).toEqual([["a", 4, at(0)], ["a", 4, at(-D)]]);
+        expect([over(end("end"), day("1", 2)).run!(), vi.mocked(wins.commands.resize).mock.calls.length]).toEqual([false, 2]);
+    });
+    test("an end goes along its own lane alone; one the app shares nothing over is refused in its words", () => {
+        for (const target of [day("2", 3), { type: "resource", slot: "bays", resource: "1" } as const, { type: "booking", kind: "wins", booking: "b" } as const]) expect(over(end("end"), target)).toMatchObject({ allowed: false, refusal: undefined });
+        Object.assign(wins.value.booking, { split: some(() => { throw new Error("no crew that day"); }) });
+        const refusal = over(end("end"), day("1", 3));
+        expect([refusal.allowed, refusal.caption, refusal.refusal]).toEqual([false, "can’t be shared out", { word: "Not changed", text: "The app couldn’t share it out: no crew that day." }]);
+        locked.set("a", "From the dock system");
+        expect(over(end("end"), day("1", 3)).refusal).toEqual({ word: "Locked", text: "From the dock system" });
+    });
+    test("an end's coordinate is on its lane's own row, which the drag grammar holds it to; a lane's is read back as its bin", () => {
+        const grip = end("start"), from = panelGripCoord("s", grip), lane = panelLaneCoord("s", "wins", "1", at(D)), other = panelLaneCoord("s", "wins", "2", at(D));
+        expect([panelGripOf(panelGripKey(grip)), panelGripOf(from.event), from.row === lane.row, from.row === other.row]).toEqual([grip, grip, true, false]);
+        expect([panelTargetOf(lane.row, lane.slot), panelTargetOf(lane.row, "noon")]).toEqual([day("1", 1), undefined]);
+    });
 });

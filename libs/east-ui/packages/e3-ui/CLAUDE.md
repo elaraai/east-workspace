@@ -646,6 +646,17 @@ is not drawn yet is refused in one function, `notDrawnYet`
 (`src/allocation/panels.ts`): drawing one takes its line out. The reference
 example is `allocationPanels`.
 
+A kind with `amounts` holds how much of a booking is in each bin from its
+`start` to its `end`, a `Dict` of DateTime to Float in its row, in place of
+`allocations`: it is on the resource of its own row, so its board is one panel,
+across, whose bins are a day or a step a day divides into (`every`), with no
+`fit`, no `stock` and no `hours`. `amounts.split` is the app's own East function
+from a quantity and the bins' starts to an amount in each; omitted, a quantity
+is shared evenly in its field's steps, the rest in the first. A board reads the
+bookings of the time in view, so a request booked outside it looks free: `booked`
+on `Allocation.requests` says which are. The examples are `allocationWindows`
+and `allocationHalfDays`.
+
 The week is assembled from the app's rows, never stored. The renderer reads
 the week's duties through the duty kind's `rows` — each stored duty's roles
 beside its bytes, in one pass — the week's own row through the periods' `rows`

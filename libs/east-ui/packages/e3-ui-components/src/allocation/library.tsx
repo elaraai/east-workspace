@@ -42,7 +42,7 @@ import { sameDay } from "../shared/schedule/window.js";
 import type { AllocationCommands } from "./actions.js";
 import { requestCardKey, libraryGripOf, type AllocationDrag, type LibraryGrip, type Target, type Verdict } from "./drag.js";
 import {
-    allocationWords, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type Fit, type FitResult,
+    allocationWords, bookedElsewhere, compareDate, compareFloat, compareString, allocationsOf, type AllocationStyles, type AllocationValue, type Booking, type Context, type Day, type Fit, type FitResult,
     type Load, type ResourceLine, type Selection, type TimeStep,
 } from "./model.js";
 import { a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
@@ -113,6 +113,10 @@ export interface LibraryWords {
     onto?: string | undefined;
     /** What a request takes, or its bookings do, after its meta: its hold where it is not given; `""` for nothing. */
     takes?: ((request: string, bookings: readonly Booking[]) => string) | undefined;
+    /** Where a booking is, where its lane and its time of day on a resource do not say it: `North DC from Mon 10`. */
+    place?: ((booking: Booking) => string) | undefined;
+    /** Whether a booking is in view, whose requests come first: on the plan day, where it is not given. */
+    here?: ((id: string) => boolean) | undefined;
 }
 
 /**
@@ -120,6 +124,7 @@ export interface LibraryWords {
  * `L-2 12:00 from T-4` where it draws; and its day before its time where that is not the plan day.
  */
 function whereOf(context: Context, words: LibraryWords, day: Date, booking: Booking): string {
+    if (words.place !== undefined) return words.place(booking);
     const allocations = allocationsOf(booking);
     const first = allocations[0] === undefined ? undefined : context.resources.get(allocations[0].key)?.label ?? allocations[0].key;
     return `${words.lane(booking.lane)} ${formatDatePattern(sameDay(booking.at, day) ? "HH:mm" : "ddd D HH:mm", booking.at)}${first === undefined ? " · not linked"
@@ -144,7 +149,7 @@ const subOf = (meta: AllocationValue["requests"][number]["meta"] | undefined, ta
  * @param args - The day as drafted and as the record holds it, the words, and the bookings' keys
  * @returns The cards, in order
  */
-export function requestCards(args: { context: Context; day: Date; plan: Day; held: Day | undefined; words: LibraryWords; keys: KindKeys }): RequestCard[] {
+export function requestCards(args: { context: Context; day: Date; plan: Day; held: Day | undefined; words: LibraryWords; keys: KindKeys; booked?: ReadonlySet<string> | undefined }): RequestCard[] {
     const { context, day, plan, held, words, keys } = args;
     const { lane, resource } = words.nouns;
     const onto = words.onto ?? (words.layout === "table" ? "a free row" : `${a(lane)} hour or ${a(resource)}`);
@@ -167,7 +172,7 @@ export function requestCards(args: { context: Context; day: Date; plan: Day; hel
             window === undefined ? "" : `window ${formatDatePattern("ddd", window.from)}–${formatDatePattern("ddd", new Date(window.to.getTime() - 1))}`].filter(p => p !== "");
         return parts.length === 0 ? undefined : { text: parts.join(" · ") };
     };
-    const toBook = [...context.requests.keys()].filter(key => !booked.has(key) && !removedRequests.has(key));
+    const elsewhere = bookedElsewhere(args.booked, held), toBook = [...context.requests.keys()].filter(key => !booked.has(key) && !removedRequests.has(key) && !elsewhere.has(key));
     const cards: RequestCard[] = [];
     for (const late of [true, false]) {
         for (const key of toBook.filter(k => overdue(k) === late)) {
@@ -188,7 +193,7 @@ export function requestCards(args: { context: Context; day: Date; plan: Day; hel
     const allocated = [...booked].map(([key, ids]) => {
         const rank = keys.ranks(ids);
         const bookings = ids.map(id => ({ id, booking: plan.bookings.get(id)! })).sort((x, y) => compareDate(x.booking.at, y.booking.at) || rank.get(x.id)! - rank.get(y.id)!);
-        return { key, bookings, draft: bookings.every(b => held?.bookings.has(b.id) !== true), today: bookings.some(b => sameDay(b.booking.at, day)) };
+        return { key, bookings, draft: bookings.every(b => held?.bookings.has(b.id) !== true), today: bookings.some(b => words.here?.(b.id) ?? sameDay(b.booking.at, day)) };
     }).sort((x, y) => Number(y.draft) - Number(x.draft) || Number(y.today) - Number(x.today) || (x.draft ? 0 : compareDate(x.bookings[0]!.booking.at, y.bookings[0]!.booking.at)) || compareString(x.key, y.key));
     for (const { key, bookings, draft } of allocated) {
         const request = context.requests.get(key);
@@ -435,7 +440,7 @@ export function useAllocationLibrary(args: LibraryArgs): BuilderFrameDock | unde
     }), [nouns, layout, value.lanes, board, unit]);
     const bookingKeyType = value.booking.kind.editing.keyType;
     const bookingKeys = useMemo(() => (bookingKeyType.type === "some" ? kindKeys(bookingKeyType.value) : STRING_KEYS), [bookingKeyType]);
-    const requests = useMemo(() => requestCards({ context, day, plan, held, words, keys: bookingKeys }), [context, day, plan, held, words, bookingKeys]);
+    const requests = useMemo(() => requestCards({ context, day, plan, held, words, keys: bookingKeys, booked: value.booked }), [context, day, plan, held, words, bookingKeys, value.booked]);
     const resources = useMemo(() => resourceCards({ resources: value.resources, plan, loads, lines, words }), [value.resources, plan, loads, lines, words]);
     // What each tab's source shows (A98, A99): a request's cards in every group while its source shows it, a resource's while its source does;
     // each tab's count, what it says when its source empties it, with that source's Clear filters, and its busy pane.

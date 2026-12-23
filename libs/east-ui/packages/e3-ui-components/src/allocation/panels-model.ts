@@ -21,6 +21,8 @@
  */
 
 import { StringType, equalFor } from "@elaraai/east";
+import { sameDay, type Range } from "../shared/schedule/window.js";
+import { standsIn } from "./amounts.js";
 import { compareDate, compareFloat, compareString, type Booking, type KindPart } from "./model.js";
 import { landsOn } from "./stock.js";
 
@@ -40,11 +42,27 @@ export interface KindBookings {
     readonly lanes: string;
     readonly holder: string;
     readonly flow: KindPart["booking"]["flow"]["type"];
+    /** Whether its panel draws the period in view, across, rather than the plan day. */
+    readonly across: boolean;
+    /** Its panel's bin, in milliseconds. */
+    readonly bin: number;
     /** Its bookings as drafted, by key. */
     readonly bookings: ReadonlyMap<string, Booking>;
 }
 /** Every kind's bookings, by its `events` slot. */
 export type BookingsByKind = ReadonlyMap<string, KindBookings>;
+
+/**
+ * Whether a kind's panel draws a booking: on the plan day where it draws the day, and anywhere in the period where it draws that.
+ *
+ * @param kind - How its panel draws time
+ * @param booking - The booking
+ * @param day - The plan day
+ * @param range - The period holding it
+ * @returns Whether it is drawn
+ */
+export const inView = (kind: Pick<KindBookings, "across" | "bin">, booking: Booking, day: Date, range: Range): boolean =>
+    kind.across ? standsIn(booking, kind.bin, range) : sameDay(booking.at, day);
 
 /** How a thing is joined to the selection: one link away, or through a resource in focus. */
 export type Linked = "direct" | "through";

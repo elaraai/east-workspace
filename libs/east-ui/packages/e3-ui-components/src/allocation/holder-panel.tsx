@@ -7,7 +7,12 @@
  * A panel that holds (#2094): the period across, a row a resource, its bar
  * what it has in each bin — and, open, a row under it for what was there and
  * for each move, in time order. Its bins share the panel's width down to 48px
- * each; narrower than that it scrolls sideways under its labels.
+ * each (`panel-across.tsx`).
+ *
+ * A move's bar is what its booking has there. Its amount is typed in it
+ * (`amount-field.tsx`), held to what the booking has left; where it lands, it
+ * is dragged to land later, or earlier again, a bin at a time. It has no end
+ * to drag: what lands is there until it is drawn.
  *
  * It draws a board of one day's own parts — the resource pane, its head and
  * its ruler, a resource's row and its bar — from the `allocationBuilder`
@@ -17,25 +22,27 @@
  * @packageDocumentation
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import { useCallback, useMemo, useState, type CSSProperties, type RefObject } from "react";
 import { Box, chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCaretDown, faCaretRight, faXmark } from "@fortawesome/free-solid-svg-icons";
 import { StringType, equalFor } from "@elaraai/east";
 import { takeKey, useDragEventChip, useDropCell } from "@elaraai/east-ui-components";
-import { LoadingFailedLine, VirtualRows, useRevealed } from "@elaraai/east-ui-components/internal";
-import { useScrollLeft } from "../shared/links/scroll.js";
+import { LoadingFailedLine, VirtualRows } from "@elaraai/east-ui-components/internal";
 import { MoveGhost } from "../shared/schedule/move-ghost.js";
 import { sameDay } from "../shared/schedule/window.js";
-import { NowLine, useNow } from "../shared/time/now-line.js";
-import { TimeRulerRow, createViewStart, timeRulerUnits } from "../shared/time/ruler.js";
-import { timeWords } from "../shared/time/scale.js";
+import { NowLine } from "../shared/time/now-line.js";
+import { amountRange, amountRefusal, mostOf } from "./allocations-model.js";
+import { AmountField, typedKey, useTypedInView } from "./amount-field.js";
+import { quantityStep } from "./amounts.js";
 import { BinBar } from "./bin-bar.js";
-import { allocationWords, compareDate } from "./model.js";
+import { bookingCode } from "./inspector-model.js";
+import { allocationWords, compareDate, compareFloat } from "./model.js";
 import { NarrowedEmpty } from "./narrowed.js";
 import { lower, useNouns } from "./nouns.js";
-import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
-import { barStretches, binsInView, moveStretch, type BinWindow, type HolderRow, type HolderRows } from "./panel-rows.js";
+import { AcrossHead, DayColumn, PendingBar, useAcross, type DaySpan } from "./panel-across.js";
+import type { PanelPlaces } from "./panel-places.js";
+import { barStretches, moveStretch, type BinWindow, type HolderRow, type HolderRows } from "./panel-rows.js";
 import { dayText, opOf, quantityText, resourceRun, runMark, signed, timeText, troubleText, type HolderBoard, type PanelsBoard } from "./panels-board.js";
 import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { binAt, landsOn } from "./stock.js";
@@ -56,8 +63,15 @@ export interface HolderPanelProps {
     readonly places: PanelPlaces;
 }
 
+/** The amount being typed: whose, on which resource, over which bin of the panel, and the key that opened the field. */
+interface Typing { readonly resource: string; readonly kind: string; readonly id: string; readonly bin: number; readonly seed: string | undefined }
+
 /** What every row reads of its panel. */
-interface RowScope { readonly board: PanelsBoard; readonly holder: HolderBoard; readonly drawn: BinWindow; readonly now: number | undefined; readonly drafted: ReadonlySet<string>; /** Where a fit's reason ends: 22px in from the end of the bins in view, off the plot's own end (px). */ readonly reason: number }
+interface RowScope { readonly board: PanelsBoard; readonly holder: HolderBoard; readonly drawn: BinWindow; readonly now: number | undefined; readonly drafted: ReadonlySet<string>;
+    readonly typing: Typing | undefined; readonly type: (next: Typing | undefined) => void; /** Gives a move's row the keyboard back. */ readonly home: (resource: string, id: string) => void; /** Where a fit's reason ends: 22px in from the end of the bins in view, off the plot's own end (px). */ readonly reason: number }
+
+/** A move's row, by its resource and its booking: what the tests, and the keyboard's way back, find it by. */
+const moveMark = (resource: string, id: string): string => `${resource}|${id}`;
 
 /** The resources a draft changed: a drafted booking's own, and those it left. */
 function draftedOn(holder: HolderBoard): Set<string> {
@@ -72,25 +86,7 @@ function draftedOn(holder: HolderBoard): Set<string> {
 
 /** The panel (see the module docs). */
 export function HolderPanel({ board, holder, rows, says, root, places }: HolderPanelProps) {
-    const { styles, read, day, period, range, follow, selection } = board, { bins, scale } = holder;
-    const pane = useRef<HTMLDivElement | null>(null);
-    usePanelPlace(places, holder.slot, root, pane);
-    const across = useScrollLeft(pane, true), [room, setRoom] = useState(0);
-    useLayoutEffect(() => {
-        const el = pane.current;
-        if (el === null) return undefined;
-        const measure = () => setRoom(Math.max(0, el.clientWidth - LABEL_W));
-        measure();
-        if (typeof ResizeObserver === "undefined") return undefined;
-        const observer = new ResizeObserver(measure);
-        observer.observe(el);
-        return () => observer.disconnect();
-    }, []);
-    const plot = Math.max(room, bins.length * BIN_LEAST), drawn = binsInView(bins.length, across, room, plot);
-    const [start] = useState(createViewStart);
-    const span = range.to.getTime() - range.from.getTime(), from = bins[0]?.from.getTime() ?? range.from.getTime(), to = bins[bins.length - 1]?.to.getTime() ?? range.to.getTime();
-    useEffect(() => { start.set(from + (plot > 0 ? across / plot : 0) * (to - from)); }, [start, from, to, across, plot]);
-    const clock = useNow(undefined).getTime(), now = clock >= from && clock < to ? (clock - from) / (to - from) : undefined;
+    const { styles, read, period, follow, selection } = board, { bins, scale } = holder;
     const drafted = useMemo(() => draftedOn(holder), [holder]);
 
     // What is followed into view (A12): the booking selected's own row under its resource, else the resource's.
@@ -99,75 +95,37 @@ export function HolderPanel({ board, holder, rows, says, root, places }: HolderP
         : board.focus !== undefined && sameKey(board.focus.slot, holder.slot) ? [...board.focus.keys].find(key => rows.row(key) !== undefined) : undefined;
     const row = first === undefined ? undefined : (own === undefined ? undefined : rows.move(first, own.kind, own.id)) ?? rows.row(first);
     const landing = booking === undefined || first === undefined ? undefined : landsOn(booking, first);
-    const aim = useRef({ row, bin: -1 });
-    aim.current = { row, bin: binAt(bins, landing ?? (now === undefined ? day : new Date(clock))) };
-    useLayoutEffect(() => {
-        const el = pane.current, { row: at } = aim.current;
-        if (follow.nonce === 0 || el === null || at === undefined) return;
-        const view = el.clientHeight - PANEL_HEAD, top = at * ROW_H;
-        if (top >= el.scrollTop && top + ROW_H <= el.scrollTop + view) return;
-        el.setAttribute("data-snap-suspended", "");
-        el.scrollTop = Math.max(0, Math.round((top - view / 3) / ROW_H) * ROW_H);
-        const settle = requestAnimationFrame(() => requestAnimationFrame(() => el.removeAttribute("data-snap-suspended")));
-        return () => { cancelAnimationFrame(settle); el.removeAttribute("data-snap-suspended"); };
-    }, [follow.nonce]);
-    // Across, it opens at the period's start where the landing shows whole there, else a bin before it.
-    const measured = room > 0;
-    useLayoutEffect(() => {
-        const el = pane.current, { bin } = aim.current;
-        if (el === null || !measured || bin < 0) return;
-        const wide = Math.max(el.clientWidth - LABEL_W, bins.length * BIN_LEAST) / bins.length, seen = el.clientWidth - LABEL_W;
-        if (bin * wide >= el.scrollLeft && (bin + 1) * wide <= el.scrollLeft + seen) return;
-        el.scrollLeft = (bin + 1) * wide <= seen ? 0 : Math.max(0, (bin - 1) * wide);
-        // A new period, a new selection and the first layout are the triggers.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [follow.nonce, period, range.from.getTime(), measured]);
-
-    const time = useMemo(() => timeWords(board.format.locale), [board.format.locale]);
-    const units = useMemo(() => scale === undefined ? undefined : timeRulerUnits(scale, time, period === "day" ? "day" : "week"), [scale, time, period]);
-    const nouns = useNouns(), today = scale === undefined || period === "day" ? undefined : { left: (day.getTime() - from) / (to - from), width: 86_400_000 / (to - from) };
+    const to = useMemo(() => row === undefined ? undefined : { top: row * ROW_H, height: ROW_H }, [row]);
+    const { pane, across, room, plot, drawn, now, today, start } = useAcross({ board, slot: holder.slot, bins, scale, least: BIN_LEAST, root, places, to, when: landing });
+    const [typing, type] = useState<Typing>();
+    // A field whose move has gone, or takes no edit any more, closes.
+    const typed = typing === undefined ? undefined : board.kindOf(typing.kind)?.commands;
+    const open = typing !== undefined && typed?.canEdit(typing.id) === true && typed.bookingLocked(typing.id) === undefined && rows.move(typing.resource, typing.kind, typing.id) !== undefined ? typing : undefined;
+    useTypedInView({ pane, room, plot }, bins.length, open?.bin ?? -1);
+    const home = useCallback((resource: string, id: string) => {
+        const el = [...(pane.current?.querySelectorAll<HTMLElement>("[data-allocation-item]") ?? [])].find(of => sameKey(of.dataset.allocationItem ?? "", moveMark(resource, id)));
+        el?.focus({ preventScroll: true });
+    }, [pane]);
+    const nouns = useNouns();
     const sizes = useMemo(() => rows.rows.map(() => ROW_H), [rows]);
     const getItemKey = useCallback((index: number) => {
         const at = rows.rows[index]!;
         return at.type === "resource" ? at.key : at.type === "before" ? `${at.key}\u0000before` : `${at.key}\u0000${at.step.move.kind}\u0000${at.step.move.booking}`;
     }, [rows]);
     if (rows.rows.length === 0 && holder.source.chosen === true && holder.source.clear !== undefined) return <NarrowedEmpty styles={styles} clear={holder.source.clear} />;
-    // A press on the ruler makes the day there the plan day (§5.5); a day's own ruler has one day.
-    const pickDay = (event: MouseEvent<HTMLElement>) => {
-        if (period === "day" || span <= 0) return;
-        const box = event.currentTarget.getBoundingClientRect(), at = scale?.bucketAtFrac((event.clientX - box.left) / box.width) ?? -1;
-        if (at >= 0) board.toDay(bins[at]!.from);
-    };
-    const scope: RowScope = { board, holder, drawn, now, drafted, reason: Math.max(0, plot - across - room) + 22 };
+    const scope: RowScope = { board, holder, drawn, now, drafted, typing: open, type, home, reason: Math.max(0, plot - across - room) + 22 };
     return <VirtualRows fillParent height={undefined} maxHeight={undefined} rootCss={styles.resourcePane} minWidth={`calc(${LABEL_W}px + ${bins.length * BIN_LEAST}px)`} scrollElRef={pane} headerZIndex={6}
         count={rows.rows.length} getItemKey={getItemKey} sizes={sizes} measureRows={false}
-        header={<Box css={[styles.head, styles.resourceHead]} data-allocation-resource-head="" data-allocation-panel={holder.slot}>
-            <Box data-head-caption="" css={styles.headCaption}><span>{period === "day" ? "Day" : "Week"}</span><span>{holder.noun.one ?? nouns.resource.one}</span></Box>
-            <Box css={styles.ruler} data-allocation-days={period === "day" ? undefined : ""} onClick={pickDay}>
-                {units !== undefined && <TimeRulerRow scale={units} styles={styles} band="units" owner="allocation" sticky={start} />}
-                {scale !== undefined && <TimeRulerRow scale={scale} styles={styles} band="ticks" owner="allocation" sticky={start} highlight={period === "day" ? undefined : binAt(bins, day)} />}
-            </Box>
-        </Box>}
-        overlay={says && read.state === "failed" ? <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-allocation-read-line="failed"><LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} /></Box> : undefined}
+        header={<AcrossHead board={board} slot={holder.slot} bins={bins} scale={scale} start={start} captions={[period === "day" ? "Day" : "Week", holder.noun.one ?? nouns.resource.one]} units={period === "day" ? "day" : "week"} />}
+        overlay={says && read.state === "failed" ? <Box css={styles.readLine} style={{ "--band-row": 0 } as CSSProperties} data-across="" data-allocation-read-line="failed"><LoadingFailedLine message={read.message} retry={{ onRetry: read.retry }} /></Box> : undefined}
         renderRow={index => {
             const at = rows.rows[index]!;
-            return at.type === "resource" ? <ResourceRow scope={scope} resource={at.key} today={today} /> : <MoveRow scope={scope} row={at} today={today} />;
+            return at.type === "resource" ? <ResourceRow scope={scope} resource={at.key} today={today} /> : <MoveRow scope={scope} row={at} today={today} last={index > 0 && index === rows.rows.length - 1} />;
         }} />;
 }
 
-/** The plan day's column, over a week or a month. */
-function DayColumn({ board, today }: { readonly board: PanelsBoard; readonly today: { readonly left: number; readonly width: number } | undefined }) {
-    return today === undefined ? null : <Box css={board.styles.span} style={{ left: `${today.left * 100}%`, width: `${today.width * 100}%` }} data-allocation-span="" />;
-}
-
-/** The bins of time not read yet: one bar across them, unseen until the frame's reveal says so (#1398, CL4). */
-function PendingBar({ board }: { readonly board: PanelsBoard }) {
-    const hidden = useRevealed() === false ? "" : undefined;
-    return <Box css={board.styles.bar} style={{ left: 0, width: "100%" }} data-kind="pending" data-allocation-load-pending="" data-unrevealed={hidden} aria-hidden="true" />;
-}
-
 /** A resource's row: its name and what its kind says of it, or its trouble; and what it has in each bin. */
-function ResourceRow({ scope, resource: key, today }: { readonly scope: RowScope; readonly resource: string; readonly today: { readonly left: number; readonly width: number } | undefined }) {
+function ResourceRow({ scope, resource: key, today }: { readonly scope: RowScope; readonly resource: string; readonly today: DaySpan | undefined }) {
     const { board, holder, drawn, now, drafted, reason } = scope, { styles, drag, pick, focus, selection, period } = board;
     const resource = holder.byKey.get(key)!, view = holder.stock(key), open = board.isOpen(holder.slot, key), moves = view?.steps.length ?? 0;
     const target: PanelTarget = { type: "resource", slot: holder.slot, resource: key }, { veto, options } = panelDropTarget(drag, target);
@@ -231,8 +189,9 @@ function LoadBar({ scope: { board, holder }, resource: key, over, draft, ringed,
     </>;
 }
 
-/** A row under an open resource: what was there, or one move, with its own bar. */
-function MoveRow({ scope: { board, holder, drawn, now }, row, today }: { readonly scope: RowScope; readonly row: Exclude<HolderRow, { type: "resource" }>; readonly today: { readonly left: number; readonly width: number } | undefined }) {
+/** A row under an open resource: what was there, or one move, with its own bar; `last`, the panel's last, whose field has nothing under it to say a refusal over. */
+function MoveRow({ scope, row, today, last }: { readonly scope: RowScope; readonly row: Exclude<HolderRow, { type: "resource" }>; readonly today: DaySpan | undefined; readonly last: boolean }) {
+    const { board, holder, drawn, now, typing, type } = scope;
     const { styles, period, selection, day, drag } = board, view = holder.stock(row.key)!, { stock } = board.payload;
     const move = row.type === "move" ? row.step.move : undefined, kind = move === undefined ? undefined : board.kindOf(move.kind), booking = move === undefined ? undefined : kind?.plan.bookings.get(move.booking);
     const own = move !== undefined && selection?.type === "booking" && sameKey(selection.kind, move.kind) && sameKey(selection.id, move.booking);
@@ -244,8 +203,9 @@ function MoveRow({ scope: { board, holder, drawn, now }, row, today }: { readonl
     const draft = kind !== undefined && booking !== undefined && (was === undefined || !kind.domain.sameBooking(was, booking));
     // What a run of the optimiser did to the booking (#1409), on its own row's bar, and how it came to be here on hover.
     const op = kind === undefined || move === undefined ? undefined : opOf(board, kind, move.booking);
-    // The landing of the booking selected is a grip: it moves along its row, a bin at a time.
-    const movable = own && move.flow.type === "in" && kind!.value.booking.landing && drag.enabled && kind!.commands.canEdit(move.booking) && kind!.commands.bookingLocked(move.booking) === undefined;
+    // Its amount is typed in its bar; and a landing is a grip: it moves along its row, a bin at a time.
+    const editable = move !== undefined && kind !== undefined && booking?.allocations.has(row.key) === true && kind.commands.canEdit(move.booking) && kind.commands.bookingLocked(move.booking) === undefined;
+    const movable = editable && move.flow.type === "in" && kind.value.booking.landing && drag.enabled;
     const says = move === undefined ? "" : `${move.label} · ${quantityText(move.quantity, holder.unit)}`, ghost = useMemo(() => <MoveGhost styles={styles} label={says} />, [styles, says]);
     const slot = move?.kind, id = move?.booking;
     const grip = useMemo(() => movable && slot !== undefined && id !== undefined ? { type: "land" as const, kind: slot, booking: id, resource: row.key } : undefined, [movable, slot, id, row.key]);
@@ -253,9 +213,19 @@ function MoveRow({ scope: { board, holder, drawn, now }, row, today }: { readonl
     const held: typeof handle = handle === undefined || grip === undefined ? undefined : { ...handle,
         onPointerDown: event => { drag.arm(grip); handle.onPointerDown?.(event); }, onKeyDown: event => { event.stopPropagation(); if (event.key === " ") drag.arm(grip); handle.onKeyDown?.(event); } };
     const select = move === undefined ? undefined : () => board.inspect({ type: "booking", kind: move.kind, id: move.booking });
-    return <Box css={[styles.resourceRow, styles.subRow]} data-allocation-item={move === undefined ? `${row.key}|before` : `${row.key}|${move.booking}`} data-selected={own ? "" : undefined} title={op?.provenance}
+    const open = !editable ? undefined : (bin: number, seed?: string) => { if (!own) select!(); type({ resource: row.key, kind: move.kind, id: move.booking, bin, seed }); };
+    const typed = open !== undefined && typing !== undefined && sameKey(typing.resource, row.key) && sameKey(typing.kind, move!.kind) && sameKey(typing.id, move!.booking) ? typing : undefined;
+    // The bins it may land in take it while it is selected, or being dragged.
+    const lands = grip !== undefined && (own || (drag.grip?.type === "land" && sameKey(drag.grip.kind, grip.kind) && sameKey(drag.grip.booking, grip.booking) && sameKey(drag.grip.resource, grip.resource)));
+    return <Box css={[styles.resourceRow, styles.subRow]} data-allocation-item={moveMark(row.key, move === undefined ? "before" : move.booking)} data-selected={own ? "" : undefined} title={op?.provenance}
         {...(select === undefined ? {} : { role: "button", tabIndex: 0, "aria-label": `${name}, ${when}, ${quantityText(move!.quantity, holder.unit)}`, "aria-pressed": own, onClick: select,
-            onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") { takeKey(event); select(); } } })}>
+            onKeyDown: (event: React.KeyboardEvent) => {
+                if (event.target !== event.currentTarget) return;
+                // Enter, F2 or a digit types its amount, as on a booking's own bar; Space selects it.
+                const key = open === undefined ? undefined : typedKey(event);
+                if (key !== undefined) { takeKey(event); open!(Math.max(0, binAt(holder.bins, move!.at)), key.seed); return; }
+                if (event.key === "Enter" || event.key === " ") { takeKey(event); select(); }
+            } })}>
         <Box css={[styles.resourceLabel, styles.subRowLabel]} data-last={row.last ? "" : undefined}>
             <Box css={styles.resourceText}>
                 <Box as="span" css={styles.resourceName}>{name}</Box>
@@ -264,14 +234,25 @@ function MoveRow({ scope: { board, holder, drawn, now }, row, today }: { readonl
         </Box>
         <Box css={styles.plot} data-allocation-plot="">
             <DayColumn board={board} today={today} />
-            {grip !== undefined && holder.bins.slice(drawn.from, drawn.to).map((bin, i) => <LandingBin key={bin.from.getTime()} board={board} count={holder.bins.length} index={drawn.from + i}
+            {lands && holder.bins.slice(drawn.from, drawn.to).map((bin, i) => <LandingBin key={bin.from.getTime()} board={board} count={holder.bins.length} index={drawn.from + i}
                 target={{ type: "bin", slot: holder.slot, resource: row.key, at: bin.from }} />)}
             {stretch !== undefined && <BinBar styles={styles} stretch={stretch} bins={holder.bins.length} words={figure => signed(allocationWords().quantity(figure, ""))}
-                handle={held} says={held === undefined ? undefined : `${says}, ${when} · drag to change when it ${lower(stock.in)}`}
-                marks={{ "data-allocation-landing": own ? `${row.key}|${move.booking}` : undefined, "data-draggable": held === undefined ? undefined : "", "data-draft": draft && stretch.look === "load" ? "" : undefined, "data-linked": own ? "direct" : undefined, ...runMark(op) }} />}
+                handle={held} type={open === undefined ? undefined : { open, says: `${quantityText(move!.quantity, holder.unit)} · double-click to type another` }} says={held === undefined ? undefined : `${says}, ${when} · drag to change when it ${lower(stock.in)}`}
+                marks={{ "data-allocation-landing": own || held !== undefined ? moveMark(row.key, move!.booking) : undefined, "data-draggable": held === undefined ? undefined : "", "data-draft": draft && stretch.look === "load" ? "" : undefined, "data-linked": own ? "direct" : undefined, ...runMark(op) }} />}
+            {typed !== undefined && <MoveField key={typed.bin} scope={scope} typing={typed} above={last} />}
             {now !== undefined && <NowLine styles={styles} at={now} data-allocation-now="" />}
         </Box>
     </Box>;
+}
+
+/** The field a move's amount is typed in, over a bin of its bar: from nothing, which unlinks it, to its own and what its booking has unallocated. */
+function MoveField({ scope: { board, holder, type, home }, typing: { resource, kind: slot, id, bin, seed }, above }: { readonly scope: RowScope; readonly typing: Typing; readonly above: boolean }) {
+    const kind = board.kindOf(slot)!, booking = kind.plan.bookings.get(id)!, { labels } = kind.value, now = booking.allocations.get(resource) ?? 0, step = quantityStep(kind.value), code = bookingCode(kind.context, booking, labels);
+    const close = (stays: boolean) => { type(undefined); if (stays) home(resource, id); };
+    return <AmountField board={board} over={{ from: bin, to: bin + 1, stack: 0 }} count={holder.bins.length} at={0} now={now} seed={seed} step={step} above={above}
+        name={`${code} on ${holder.byKey.get(resource)?.label ?? resource}, ${amountRange(mostOf(booking, resource), step, holder.unit)}`}
+        refuse={amount => amountRefusal({ booking, resource, amount, code, noun: labels.resource, unit: holder.unit })}
+        onWrite={(amount, move) => { if (compareFloat(amount, now) !== 0) kind.commands.setAllocation(id, resource, amount); close(move !== "leave"); }} onCancel={() => close(true)} />;
 }
 
 /** A bin a landing may be moved to, under its bar. */

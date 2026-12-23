@@ -106,7 +106,7 @@ export function world(options: WorldOptions, commands: (slot: Slot, kind: Omit<K
         const slot = part.booking.kind.key as Slot, value = kindValue(payload, i), domain = allocationDomain(part.booking.rowType);
         const plan = dayOf((options.plan[slot] ?? []).map(([id, b]) => [id, rowed(b)] as const)), held = dayOf((options.held ?? options.plan)[slot]?.map(([id, b]) => [id, rowed(b)] as const) ?? []);
         const kind = {
-            slot, value, domain, context: allocationContext(value), lanes: part.booking.lanes, holder: part.booking.allocations, flow: part.booking.flow.type, bin: binLength(part.every), plan, held,
+            slot, value, domain, context: allocationContext(value), lanes: part.booking.lanes, holder: part.booking.allocations, flow: part.booking.flow.type, bin: binLength(part.every), across: false, plan, held,
             today: { plan: today(plan), held: today(held) }, drafted: undefined, lanesShown: all, requestsShown: all, conflicted: () => false, bounded: () => false,
             stored: new Map([...held.bookings].map(([id, b]): [string, StoredBooking] => [id, { roles: rolesOf(b), bytes: encodeRoles(rolesOf(b)), row: b.row }])),
             fit: {
@@ -186,7 +186,7 @@ export function InspectorHost({ options, probe, beside }: { readonly options: In
         value: kind.value, domain: kind.domain, day, plan: kind.plan, held: kind.held, period: status, heldPeriod: status, read: kind.stored, editing, ready: true, retained: options.retained, editableAt: () => options.closed !== true,
     }, (next: Selection | undefined) => select(next === undefined ? undefined : next.type === "booking" ? { type: "booking", kind: slot, id: next.id } : next.type === "resource" ? { type: "resource", slot: "racks", key: next.key }
         : { type: "slot", kind: slot, lane: next.lane, at: new Date(next.at) }), () => {}, refuse));
-    const { payload, kinds, holder } = made, bookings = new Map(kinds.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, bookings: kind.plan.bookings }] as const));
+    const { payload, kinds, holder } = made, bookings = new Map(kinds.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: false, bin: kind.bin, bookings: kind.plan.bookings }] as const));
     const base = {
         payload, storageKey: "test", styles: {}, format, words: { ...format, m: allocationMessages }, day, period, range: periodRange(day, period, false), kinds, holders: [holder], bookings, editing, selection, select, inspect,
         kindOf: (slot: string) => kinds.find(kind => kind.slot === slot), holderOf: (slot: string) => slot === "racks" ? holder : undefined, focus: focusesOf(selection, bookings), editable: options.closed !== true, current: true,

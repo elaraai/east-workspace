@@ -13,7 +13,7 @@ import { IntegerType, NullType, SortedMap, StringType, compareFor, none, some, t
 import { STRING_KEYS, kindKeys } from "../shared/schedule/kind-keys.js";
 import { requestCards, resourceCards, type LibraryWords } from "./library.js";
 import { DEFAULT_NOUNS } from "./nouns.js";
-import { allocationDomain, allocationWords, type RequestRow, type Booking, type Context, type Day, type ResourceRow } from "./model.js";
+import { allocationDomain, allocationWords, bookedElsewhere, type RequestRow, type Booking, type Context, type Day, type ResourceRow } from "./model.js";
 
 const byString = compareFor(StringType);
 const DAY = new Date(Date.UTC(2027, 4, 11));
@@ -132,5 +132,18 @@ describe("resourceCards (A52)", () => {
         ]);
         const card = cards.find(c => c.key === "R-1")!;
         expect([card.figure, card.sub, card.tip]).toEqual(["10–20 m³", "Hall", "Click to highlight its bookings · drag R-1 onto a booking or an empty lane hour"]);
+    });
+});
+
+describe("the requests booked where the board has not read (`booked`)", () => {
+    const told = (booked: readonly string[], held: Day | undefined = HELD) => requestCards({ context: CONTEXT, day: DAY, plan: PLAN, held, words: WORDS, keys: STRING_KEYS, booked: new Set(booked) }).map(c => [c.group, c.key]);
+    test("one is not offered again; one whose booking the board read is as it reads it, on the board or taken off it", () => {
+        // E-2 is booked in another week; E-5 and E-6 here, one of E-5's bookings since removed.
+        expect([...bookedElsewhere(new Set(["E-2", "E-5", "E-6"]), HELD)]).toEqual(["E-2"]);
+        expect(told(["E-2", "E-5", "E-6"])).toEqual(told([]).filter(([, key]) => key !== "request:E-2"));
+        expect(told(["E-2", "E-5", "E-6"])).toContainEqual(["Removed from plan", "removed:c2"]);
+    });
+    test("with nothing said, or nothing read yet, there is no more than what is said", () => {
+        expect([bookedElsewhere(undefined, HELD).size, bookedElsewhere(new Set(), HELD).size, [...bookedElsewhere(new Set(["E-5"]), undefined)]]).toEqual([0, 0, ["E-5"]]);
     });
 });

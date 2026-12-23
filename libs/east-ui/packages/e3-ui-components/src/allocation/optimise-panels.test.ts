@@ -165,12 +165,12 @@ describe("what the panels read of the runs", () => {
     });
 
     test("for the highlight, a kind's own ghosts and lanes, of the plan day alone, and the racks either kind's links land on; nothing once it ends", () => {
-        const board = { optimised: all, lit: true, day }, run = panelRun(board, after.ins);
+        const board = { optimised: all, lit: true, day, range: { from: day, to: on(1) } }, run = panelRun(board, after.ins);
         expect([run.ghosts.map(({ id }) => id), [...run.lanes].sort(), [...panelRun(board, after.outs).lanes]]).toEqual([["7", "8"], ["d1", "d2"], ["g1"]]);
         expect(["t1", "t2", "t3"].map(key => resourceRun(board, after.holder, key))).toEqual([true, false, true]);
         expect([panelRun({ ...board, lit: false }, after.ins), resourceRun({ ...board, lit: false }, after.holder, "t1")]).toEqual([{ ghosts: [], lanes: new Set() }, false]);
         // Seen from Wednesday, Tuesday's changes are not that day's.
-        const wednesday: Pick<KindBoard, "slot" | "today"> = { ...after.ins, today: world({ plan: { ins: ANSWER.ins! }, day: on(1) }).ins.today }, seen = panelRun({ ...board, day: on(1) }, wednesday);
+        const wednesday: Pick<KindBoard, "slot" | "today" | "across" | "bin"> = { ...after.ins, today: world({ plan: { ins: ANSWER.ins! }, day: on(1) }).ins.today }, seen = panelRun({ ...board, day: on(1) }, wednesday);
         expect([seen.ghosts, seen.lanes.size]).toEqual([[], 0]);
     });
 

@@ -24,12 +24,11 @@ import { Fields, type FieldSpecValue } from "@elaraai/east-ui";
 import { FieldForm, SliceEditPopover } from "@elaraai/east-ui-components";
 import { Chooser } from "@elaraai/east-ui-components/internal";
 import { splitOf } from "./actions.js";
-import { canDivide, divideBounds, divideCut, divideHelp, divideRest, resourceName, resourcePlacements, resourceSections, type Moved } from "./allocations-model.js";
+import { canDivide, divideBounds, divideCut, divideEdges, divideHelp, divideRest, resourceName, resourcePlacements, resourceSections, type Moved } from "./allocations-model.js";
 import { bookingCode } from "./inspector-model.js";
-import { binsOf } from "./lane-time.js";
 import { compareFloat, type AllocationStyles, type Booking } from "./model.js";
 import { a } from "./nouns.js";
-import { quantityText, timeText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { quantityText, startText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 
 const sameKey = equalFor(StringType);
 
@@ -77,7 +76,8 @@ export function BinStepper({ value, less, more, onLess, onMore, off = false }: B
 const DIVIDE_FIELDS = StructType({ at: StringType, quantity: FloatType });
 
 /**
- * `Divide…` (§5.9): where to cut, and what goes with the part after.
+ * `Divide…` (§5.9): where to cut, and what goes with the part after. A booking with an amount in each bin is asked only where:
+ * what goes is what the bins after the cut have.
  *
  * @param props - See {@link BookingFormProps}; and what the form hangs from, its trigger where it is not given
  * @returns The popover; nothing for a booking that cannot be cut in two
@@ -92,18 +92,19 @@ export function DividePopover({ board, kind, id, trigger, hangFrom }: BookingFor
     const live = useRef({ mine, setCut });
     live.current = { mine, setCut };
     useEffect(() => () => { if (live.current.mine) live.current.setCut(undefined); }, []);
-    const { unit } = kind.context, label = kind.value.labels.quantity, bins = booking === undefined ? 1 : binsOf(booking, bin), { least, most } = divideBounds(booking?.quantity ?? 0);
-    const help = booking === undefined ? "" : divideHelp(booking, bin);
+    const { unit } = kind.context, label = kind.value.labels.quantity, { least, most } = divideBounds(booking?.quantity ?? 0), { amounts } = kind.value.booking;
+    const edges = booking === undefined ? [] : divideEdges(kind, booking), help = booking === undefined ? "" : divideHelp(kind, booking);
     const specs = useMemo(() => Fields.specs(DIVIDE_FIELDS, {
         at: Fields.readonly({ label: "Cut at", help }), quantity: Fields.number({ label, min: least, max: most, step: 1, ...(unit === "" ? {} : { unit }) }),
-    }), [help, label, least, most, unit]);
-    const at = shown?.at, quantity = shown?.quantity ?? 0;
-    const value = useMemo(() => ({ at: at === undefined ? "" : timeText(at), quantity }), [at, quantity]);
+    }, amounts ? ["quantity"] : []), [help, label, least, most, unit, amounts]);
+    const at = shown?.at, quantity = shown?.quantity ?? 0, says = at === undefined ? "" : startText(kind, at);
+    const value = useMemo(() => ({ at: says, quantity }), [says, quantity]);
     const after = at === undefined || booking === undefined ? 1 : Math.round((at.getTime() - booking.at.getTime()) / bin);
-    const cutAfter = useCallback((of: Booking, bins?: number) => { const next = divideCut(of, bin, bins); setCut({ kind: kind.slot, id, at: next.at, quantity: next.quantity }); }, [bin, setCut, kind.slot, id]);
+    const cutAfter = useCallback((of: Booking, bins?: number) => { const next = divideCut(kind, of, bins); setCut({ kind: kind.slot, id, at: next.at, quantity: next.quantity }); }, [kind, setCut, id]);
+    const before = edges.filter(k => k < after).at(-1), later = edges.find(k => k > after);
     const renderControl = useCallback((spec: FieldSpecValue) => spec.path[0] !== "at" || booking === undefined ? undefined
-        : <BinStepper value={at === undefined ? "" : timeText(at)} less="One bin earlier" more="One bin later"
-            onLess={after <= 1 ? undefined : () => cutAfter(booking, after - 1)} onMore={after >= bins - 1 ? undefined : () => cutAfter(booking, after + 1)} />, [at, after, bins, booking, cutAfter]);
+        : <BinStepper value={says} less="One bin earlier" more="One bin later"
+            onLess={before === undefined ? undefined : () => cutAfter(booking, before)} onMore={later === undefined ? undefined : () => cutAfter(booking, later)} />, [says, before, later, booking, cutAfter]);
     const onChange = useCallback((path: readonly string[], next: unknown) => { if (path[0] === "quantity" && shown !== undefined) setCut({ ...shown, quantity: next as number }); }, [shown, setCut]);
     if (booking === undefined || !canDivide(kind, booking)) return null;
     const close = () => { setMine(false); setCut(undefined); };
@@ -116,7 +117,7 @@ export function DividePopover({ board, kind, id, trigger, hangFrom }: BookingFor
         </>}>
         {shown !== undefined && <Box css={styles.split} data-allocation-divide={id}>
             <FieldForm specs={specs} value={value} onChange={onChange} renderControl={renderControl} refusesBreaches live />
-            <Box css={styles.divideRest} data-allocation-divide-rest="">{divideRest(booking, shown, unit, kind.value.labels.booking)}</Box>
+            <Box css={styles.divideRest} data-allocation-divide-rest="">{divideRest(kind, booking, shown, unit, kind.value.labels.booking)}</Box>
         </Box>}
     </SliceEditPopover>;
 }

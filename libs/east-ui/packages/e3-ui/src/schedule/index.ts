@@ -65,7 +65,7 @@ export * from "./types.js";
 export { scheduleTemplates, type ScheduleCaseTemplatesConfig, type ScheduleTemplateCases, type ScheduleTemplates, type ScheduleTemplatesConfig } from "./templates.js";
 export {
     scheduleEvents,
-    type ScheduleAtField, type ScheduleBacklog, type ScheduleCaseOf, type ScheduleDictDateTimeField, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
+    type ScheduleAtField, type ScheduleBacklog, type ScheduleAmounts, type ScheduleCaseOf, type ScheduleDictAmountField, type ScheduleDictDateTimeField, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
     type ScheduleEventsConfig, type ScheduleFloatField, type ScheduleInstantEventsConfig, type ScheduleIntegerField, type ScheduleInstantField, type ScheduleInstantTemplate,
     type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleAllocations, type ScheduleQuantity, type ScheduleRecordHandle,
     type ScheduleResourceField, type ScheduleResourceOf, type ScheduleSetStringField, type ScheduleStateField, type ScheduleStatusCasesOf,

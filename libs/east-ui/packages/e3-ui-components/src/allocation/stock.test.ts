@@ -10,16 +10,16 @@
  * moves bookings make, a figure a bin, where a bar turns, the first trouble, and which views an edit works out again.
  */
 import { describe, expect, test } from "vitest";
-import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking } from "./model.js";
 import { binAt, landsOn, movesByResource, movesOf, stockView, stockViews, type StockMove } from "./stock.js";
 
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 const at = (hour: number, day = 11) => new Date(Date.UTC(2027, 4, day, 0, hour * 60));
 const bins = (hours: number, day = 11) => Array.from({ length: 24 / hours }, (_, i) => ({ from: at(i * hours, day), to: at((i + 1) * hours, day) }));
 const booking = (from: number, allocations: [string, number][], lands: [string, Date][] = []): Booking => ({
     lane: "L", at: at(from), end: some(at(from + 1)), request: some("R"), quantity: 0, kind: none, hold: variant("days", 1),
-    allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), row: null,
+    allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), amounts: new SortedMap<Date, number>([], byDate), row: null,
 }) as unknown as Booking;
 const move = (hour: number, quantity: number, flow: "in" | "out", id: string, day = 11): StockMove =>
     ({ resource: "S", at: at(hour, day), quantity, flow: variant(flow, null), kind: flow === "in" ? "ins" : "outs", booking: id, label: id });

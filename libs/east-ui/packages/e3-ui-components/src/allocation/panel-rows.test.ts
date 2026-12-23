@@ -10,16 +10,16 @@
  * holds' rows, an open one's moves under it; and a bar's stretches over the bins that are in view.
  */
 import { describe, expect, test } from "vitest";
-import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking } from "./model.js";
-import { barStretches, binsInView, holderRows, moveStretch, panelLanes, type PanelLanesArgs } from "./panel-rows.js";
+import { acrossRows, acrossSpan, barStretches, binsInView, freeStack, holderRows, moveStretch, panelLanes, type PanelLanesArgs } from "./panel-rows.js";
 import { stockView, type StockMove } from "./stock.js";
 
-const byString = compareFor(StringType), HALF = 30 * 60_000, DAY = new Date("2027-05-11T00:00:00Z");
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType), HALF = 30 * 60_000, DAY = new Date("2027-05-11T00:00:00Z");
 const at = (hour: number) => new Date(DAY.getTime() + hour * 3_600_000);
 const booking = (lane: string, from: number, to?: number, quantity = 10, request: string | undefined = "R"): Booking => ({
     lane, at: at(from), end: to === undefined ? none : some(at(to)), request: request === undefined ? none : some(request), quantity, kind: none, hold: variant("days", 1),
-    allocations: new SortedMap<string, number>([], byString), lands: new SortedMap<string, Date>([], byString), row: null,
+    allocations: new SortedMap<string, number>([], byString), lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate), row: null,
 }) as unknown as Booking;
 const lanes = (args: Partial<PanelLanesArgs> & Pick<PanelLanesArgs, "bookings">) => panelLanes({ day: DAY, hours: { from: 6, to: 15 }, bin: HALF, span: true,
     lanes: [{ key: "L1", offset: 0 }, { key: "L2", offset: 0 }], shows: () => true, ...args });
@@ -126,5 +126,31 @@ describe("a panel that holds", () => {
         expect(binsInView(48, 480, 240, 48 * 48)).toEqual({ from: 8, to: 17 });
         expect(binsInView(48, 0, 240, 48 * 48)).toEqual({ from: 0, to: 7 });
         expect(binsInView(6, 0, 0, 0)).toEqual({ from: 0, to: 6 });
+    });
+});
+
+describe("a panel that books across", () => {
+    const D = 24, days = Array.from({ length: 7 }, (_, i) => ({ from: at(i * D), to: at((i + 1) * D) }));
+    /** A booking over whole days, by the day of the period it starts on. */
+    const span = (lane: string, from: number, long: number) => booking(lane, from * D, (from + long) * D);
+    const rows = (bookings: Record<string, Booking>, shows: (booking: Booking) => boolean = () => true) => acrossRows({ lanes: [{ key: "W1" }, { key: "W2" }], bookings: new Map(Object.entries(bookings)), bins: days, bin: D * 3_600_000, shows });
+    const said = (of: ReturnType<typeof rows>) => of.map(({ key, stacks, cards }) => [key, stacks, ...cards.map(({ id, stack, from, to }) => `${id} ${stack}: ${from}-${to}`)]);
+
+    test("a lane a row, each booking over its bins; those that overlap one under another as they start, the longer first of two that start together", () => {
+        expect(said(rows({ b: span("W1", 1, 3), a: span("W1", 0, 2), c: span("W1", 2, 1), d: span("W1", 4, 1), short: span("W2", 3, 1), long: span("W2", 3, 2) }))).toEqual([
+            ["W1", 2, "a 0: 0-2", "b 1: 1-4", "c 0: 2-3", "d 0: 4-5"], ["W2", 2, "long 0: 3-5", "short 1: 3-4"],
+        ]);
+    });
+    test("a lane with none keeps its one row; one the narrowing hides, or outside the period, is not drawn", () => {
+        expect(said(rows({ a: span("W1", 7, 1), b: span("W1", -2, 2), c: span("W2", 1, 1) }, of => of.lane === "W1"))).toEqual([["W1", 1], ["W2", 1]]);
+    });
+    test("one that starts before the period, or runs on after it, is drawn over the bins it has there, and says which of its own is first", () => {
+        const [{ cards }] = rows({ a: span("W1", -2, 4), b: span("W1", 5, 4) }) as [ReturnType<typeof rows>[number]];
+        expect(cards.map(({ id, from, to, first, bins, after }) => [id, from, to, first, bins, after])).toEqual([["a", 0, 2, 2, 4, false], ["b", 5, 7, 0, 4, true]]);
+        expect(acrossSpan(span("W1", -2, 4), days, D * 3_600_000)).toEqual({ from: -2, bins: 4 });
+    });
+    test("where a card would land: the first place with nothing over those bins, its own not counted; the last where all are taken", () => {
+        const [row] = rows({ a: span("W1", 0, 2), b: span("W1", 1, 3), c: span("W1", 5, 1) });
+        expect([freeStack(row!, 4, 5), freeStack(row!, 2, 4), freeStack(row!, 1, 2), freeStack(row!, 5, 6), freeStack(row!, 0, 2, "a")]).toEqual([0, 0, 1, 1, 0]);
     });
 });

@@ -10,16 +10,18 @@
  * And the commands of a board of panels (#2095), over the hand-made board of
  * loads that land on racks and pulls drawn from them: when an allocation
  * lands, a booking cut in two, how many bins it takes, and a revert that takes
- * off what was cut from it — each one step of the history.
+ * off what was cut from it — each one step of the history. And a kind that
+ * holds an amount in each bin (`amounts`), over the same loads by the day.
  */
 import { describe, expect, test } from "vitest";
 import { SortedMap, StringType, compareFor, decodeBeast2For, none, some, variant } from "@elaraai/east";
 import { ScheduleAllocationBookingType } from "@elaraai/e3-ui/internal";
 import type { ScheduleChange } from "../shared/schedule/editing.js";
+import { amountsFrom, amountsTotal } from "./amounts.js";
 import { allocationCommands, divideAllocations, splitOf, type AllocationCommands } from "./actions.js";
 import { booking as loadOf, landing, on, world, type Rows, type Slot } from "./allocations.test-utils.js";
 import type { AllocationEditing } from "./editing.js";
-import { NO_PERIOD, type Booking } from "./model.js";
+import { NO_PERIOD, type AllocationValue, type Booking } from "./model.js";
 
 const byString = compareFor(StringType);
 const booking = (request: string | undefined, quantity: number, allocations: [string, number][]): Booking => ({
@@ -55,7 +57,7 @@ describe("what Split… takes (A71, #1362)", () => {
 const decodeRoles = decodeBeast2For(ScheduleAllocationBookingType);
 
 /** The board's commands over a session kept in memory: its bookings as each step leaves them, the steps, and what was refused. */
-function session(held: Rows, { locked = [], open = () => true }: { readonly locked?: readonly string[]; readonly open?: (at: Date) => boolean } = {}) {
+function session(held: Rows, { locked = [], open = () => true, change = value => value }: { readonly locked?: readonly string[]; readonly open?: (at: Date) => boolean; readonly change?: (value: AllocationValue) => AllocationValue } = {}) {
     let plan = held, minted = 0;
     const steps: string[] = [], said: string[] = [];
     const schedule = {
@@ -70,7 +72,7 @@ function session(held: Rows, { locked = [], open = () => true }: { readonly lock
     };
     const commands = (slot: Slot): AllocationCommands => {
         const kind = world({ plan, held })[slot];
-        return allocationCommands({ value: kind.value, domain: kind.domain, day: on(0), plan: kind.plan, held: kind.held, period: NO_PERIOD, heldPeriod: NO_PERIOD, read: kind.stored,
+        return allocationCommands({ value: change(kind.value), domain: kind.domain, day: on(0), plan: kind.plan, held: kind.held, period: NO_PERIOD, heldPeriod: NO_PERIOD, read: kind.stored,
             editing: { schedule } as unknown as AllocationEditing, ready: true, editableAt: open }, () => undefined, () => undefined, why => { said.push(why); });
     };
     /** A booking as it stands: its lane, its hours, its quantity, its allocations, and the landings later than its start. */
@@ -79,7 +81,9 @@ function session(held: Rows, { locked = [], open = () => true }: { readonly lock
         const clock = (when: Date) => when.toISOString().slice(8, 16).replace("T", " ");
         return found === undefined ? undefined : [found.lane, clock(found.at), found.end.type === "some" ? clock(found.end.value) : "", found.quantity, [...found.allocations], [...found.lands].map(([key, when]) => [key, clock(when)])];
     };
-    return { commands, at, steps, said, keys: (slot: Slot = "ins") => (plan[slot] ?? []).map(([id]) => id) };
+    /** How much of a booking is in each bin, by its day of May. */
+    const amounts = (id: string) => [...plan.ins?.find(([key]) => key === id)?.[1].amounts ?? []].map(([when, amount]) => [when.getUTCDate(), amount]);
+    return { commands, at, amounts, steps, said, keys: (slot: Slot = "ins") => (plan[slot] ?? []).map(([id]) => id) };
 }
 /** A load of 24 over three bins from 09:30, on Rack B. */
 const LOAD = loadOf("d1", on(0, 9, 30), 90, "D-1", [["t2", 24]]);
@@ -178,5 +182,77 @@ describe("how many bins a booking takes (#2095)", () => {
         const wednesday = (at: Date) => at.getTime() < on(1).getTime(), s = session({ ins: [["a", LOAD], ["b", loadOf("d1", on(1, 9), 60, "D-3", [["t1", 9]])]] }, { open: wednesday }), c = s.commands("ins");
         expect([c.canEdit("a"), c.canEdit("b"), c.move("a", "d1", on(1, 12)), c.resize("b", 1), c.land("b", "t1", on(1, 12)), c.divide("b", on(1, 9, 30), 4)]).toEqual([true, false, false, false, false, false]);
         expect(s.steps).toEqual([]);
+    });
+});
+
+describe("a booking with an amount in each bin (`amounts`)", () => {
+    const DAY_MS = 86_400_000;
+    /** A load over whole days from one, with an amount in each: 24 unless said. */
+    const window = (lane: string, from: number, amounts: readonly number[], request = "D-1", quantity = 24): Booking => {
+        const of = { ...loadOf(lane, on(from), amounts.length * 1440, request, [], quantity), amounts: amountsFrom(on(from), amounts, DAY_MS) };
+        return { ...of, allocations: new SortedMap<string, number>([[lane, amountsTotal(of)]], byString) };
+    };
+    /** The loads by the day, D-1's three of them; `split`, the app's own way to share one out. */
+    const windows = (held: readonly (readonly [string, Booking])[], split?: (quantity: number, bins: Date[]) => ReadonlyMap<Date, number>, locked: readonly string[] = []) => session({ ins: held }, { locked, change: value => ({
+        ...value, every: variant("days", 1), durations: new SortedMap([["D-1", variant("days", 3)]], byString),
+        booking: { ...value.booking, amounts: true, split: split === undefined ? none : some(split) },
+    }) as unknown as AllocationValue });
+
+    test("one typed is its bin's alone, one step, and what they come to is what its lane has of it", () => {
+        const s = windows([["a", window("d1", 0, [8, 8, 8])]]);
+        expect([s.commands("ins").setAmount("a", 1, 2), s.amounts("a"), s.at("a")]).toEqual([true, [[11, 8], [12, 2], [13, 8]], ["d1", "11 00:00", "14 00:00", 24, [["d1", 18]], []]]);
+        // What the others leave is the most it takes; nothing in it leaves no entry in its row.
+        expect([s.commands("ins").setAmount("a", 0, 14), s.commands("ins").setAmount("a", 2, 0), s.amounts("a"), s.steps.length]).toEqual([true, true, [[11, 14], [12, 2]], 3]);
+    });
+    test("refused: more than the others leave, less than nothing, what it has already, a bin it has not, and one that is locked", () => {
+        const s = windows([["a", window("d1", 0, [8, 8, 8])]]), c = s.commands("ins");
+        expect([c.setAmount("a", 1, 9), c.setAmount("a", 1, -1), c.setAmount("a", 1, NaN), c.setAmount("a", 1, 8), c.setAmount("a", 3, 1), c.setAmount("a", -1, 1), c.setAmount("b", 0, 1)]).toEqual(Array<boolean>(7).fill(false));
+        const locked = windows([["a", window("d1", 0, [8, 8, 8])]], undefined, ["a"]);
+        expect([locked.commands("ins").setAmount("a", 1, 2), locked.said, s.steps, locked.steps]).toEqual([false, ["Locked"], [], []]);
+        // A kind with none in its bins has none to set.
+        expect(session({ ins: [["a", LOAD]] }).commands("ins").setAmount("a", 0, 1)).toBe(false);
+    });
+    test("booked, it takes its request's bins, its quantity shared over them; over another there, which is not in its way", () => {
+        const s = windows([["a", window("d1", 0, [6, 6], "D-3", 12)]]);
+        expect(s.commands("ins").book("D-1", "d1", on(1), undefined)).toBe(true);
+        expect([s.keys(), s.at("new-1"), s.amounts("new-1")]).toEqual([["a", "new-1"], ["d1", "12 00:00", "15 00:00", 24, [["d1", 24]], []], [[12, 8], [13, 8], [14, 8]]]);
+    });
+    test("moved, it keeps its bins and what is in each, on its new lane", () => {
+        const s = windows([["a", window("d1", 0, [10, 5, 1])]]);
+        expect([s.commands("ins").move("a", "d2", on(2)), s.at("a"), s.amounts("a")]).toEqual([true, ["d2", "13 00:00", "16 00:00", 24, [["d2", 16]], []], [[13, 10], [14, 5], [15, 1]]]);
+    });
+    test("stretched by either end, its quantity is shared over its bins again, one step", () => {
+        const s = windows([["a", window("d1", 0, [20, 2])]]), c = () => s.commands("ins");
+        expect([c().resize("a", 4), s.at("a")!.slice(1, 3), s.amounts("a")]).toEqual([true, ["11 00:00", "15 00:00"], [[11, 6], [12, 6], [13, 6], [14, 6]]]);
+        expect([c().resize("a", 5, on(-1)), s.at("a")!.slice(1, 3), s.amounts("a")]).toEqual([true, ["10 00:00", "15 00:00"], [[10, 8], [11, 4], [12, 4], [13, 4], [14, 4]]]);
+        expect([c().resize("a", 5), c().resize("a", 5, on(-1)), c().resize("a", 0), s.steps.length]).toEqual([false, false, false, 2]);
+    });
+    test("shared by the app's own function where the kind gives one; where that shares none, nothing is written and it says why", () => {
+        const first = windows([["a", window("d1", 0, [8, 8, 8])]], (quantity, bins) => new Map([[bins[0]!, quantity]]));
+        first.commands("ins").resize("a", 2);
+        expect([first.amounts("a"), first.commands("ins").book("D-3", "d2", on(0), undefined), first.amounts("new-1")]).toEqual([[[11, 24]], true, [[11, 12]]]);
+        const none = windows([["a", window("d1", 0, [8, 8, 8])]], () => { throw new Error("no crew that day"); }), c = none.commands("ins");
+        expect([c.resize("a", 2), c.book("D-3", "d2", on(0), undefined), none.steps, none.keys(), none.said]).toEqual([false, false, [], ["a"], Array<string>(2).fill("The app couldn’t share it out: no crew that day.")]);
+    });
+    test("its quantity changed is shared again where it was shared so, and where they come to more; amounts typed stay, the rest unallocated", () => {
+        const even = windows([["a", window("d1", 0, [8, 8, 8])]]), typed = windows([["a", window("d1", 0, [14, 8, 2])]]);
+        expect([even.commands("ins").setQuantity("a", 30), even.amounts("a")]).toEqual([true, [[11, 10], [12, 10], [13, 10]]]);
+        expect([typed.commands("ins").setQuantity("a", 30), typed.at("a")!.slice(3, 5), typed.amounts("a")]).toEqual([true, [30, [["d1", 24]]], [[11, 14], [12, 8], [13, 2]]]);
+        expect([typed.commands("ins").setQuantity("a", 9), typed.amounts("a")]).toEqual([true, [[11, 3], [12, 3], [13, 3]]]);
+    });
+    test("cut in two, each part has its own bins', the first what is in none; a revert puts them back as they were", () => {
+        const s = windows([["a", window("d1", 0, [10, 5, 4])]]);
+        // How much goes is what those bins have, whatever is asked.
+        expect([s.commands("ins").divide("a", on(1), 1), s.at("a"), s.amounts("a")]).toEqual([true, ["d1", "11 00:00", "12 00:00", 15, [["d1", 10]], []], [[11, 10]]]);
+        expect([s.at("new-1"), s.amounts("new-1")]).toEqual([["d1", "12 00:00", "14 00:00", 9, [["d1", 9]], []], [[12, 5], [13, 4]]]);
+        s.commands("ins").revert("a");
+        expect([s.keys(), s.at("a")![3], s.amounts("a"), s.steps]).toEqual([["a"], 24, [[11, 10], [12, 5], [13, 4]], ["Divide", "Revert"]]);
+        // Nothing after the cut is no part.
+        expect(windows([["a", window("d1", 0, [24, 0])]]).commands("ins").divide("a", on(1), 4)).toBe(false);
+    });
+    test("on its lane alone: it is linked to nothing else, taken off nothing, and split or landed nowhere", () => {
+        const s = windows([["a", window("d1", 0, [8, 8, 8])]]), c = s.commands("ins");
+        c.unlink("a", "d1"); c.unlink("a", undefined);
+        expect([c.link("a", "d2", undefined), c.link("a", "d2", "d1"), c.split("a", "d2", 4, "d1"), c.setAllocation("a", "d1", 4), s.steps]).toEqual([false, false, false, false, []]);
     });
 });

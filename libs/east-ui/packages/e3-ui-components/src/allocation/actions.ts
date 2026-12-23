@@ -29,6 +29,12 @@
  * in two at a bin's edge. An allocation lands as its booking starts, unless it
  * was set to land later: its row holds only a landing after the start.
  *
+ * A kind that holds an amount in each bin (`amounts.ts`) is on its lane alone:
+ * its one allocation is what its amounts come to there, worked out as each
+ * gesture is written. Any number stand over one another in a lane; they move
+ * with their amounts, and one whose bins change has its quantity shared over
+ * them again.
+ *
  * @packageDocumentation
  */
 
@@ -39,6 +45,7 @@ import { lockText, rowOrigin, sourceLock, type LockedRecord, type RowOrigin } fr
 import type { ScheduleChange } from "../shared/schedule/editing.js";
 import { fieldChange, madeFromValues, periodPublishChange } from "../shared/schedule/records.js";
 import { keyRefusedText } from "../shared/schedule/words.js";
+import { amountsFrom, amountsOf, amountsTotal, mostIn, sameAmounts, shareOut } from "./amounts.js";
 import { PERIODS, type AllocationEditing } from "./editing.js";
 import { binLength, binsIn, binsOf, endOf, laneTaken } from "./lane-time.js";
 import { allocationMessages } from "./messages.js";
@@ -202,9 +209,13 @@ export interface AllocationCommands {
      * Sets a booking's quantity (A57, A75: the inspector's quantity field): a booking
      * wholly on one resource stays wholly there; a split or partly allocated
      * booking keeps its allocations, its remainder changing, and never holds less than
-     * they take.
+     * they take. One with an amount in each bin takes any: its amounts stay, the rest
+     * unallocated, but where they were its quantity shared out, or are more than it,
+     * and it is shared over its bins again.
      */
     setQuantity(id: string, quantity: number): boolean;
+    /** Sets how much of a booking is in one of its bins, by its place from the first: from nothing to what the others leave of its quantity. */
+    setAmount(id: string, bin: number, amount: number): boolean;
     /** Takes a booking's row as the booking kind's own form wrote it: one transaction, as every gesture is (A75). */
     row(id: string, bytes: Uint8Array): boolean;
     /** Edits one of the booking row's own fields, as the inspector's form over the kind's `fields` does. */
@@ -229,11 +240,15 @@ export interface AllocationCommands {
     land(id: string, resource: string, at: Date): boolean;
     /**
      * Cuts a booking in two at a bin's edge (#2095): what is before it keeps the booking's key, and what is after is a new
-     * booking of the same request, its row a copy, its allocations in proportion ({@link divideAllocations}). One step.
+     * booking of the same request, its row a copy, its allocations in proportion ({@link divideAllocations}). One with an
+     * amount in each bin is cut with them: each part has its own bins', the first what is in none too. One step.
      */
     divide(id: string, at: Date, quantity: number): boolean;
-    /** Sets how many bins a booking takes (#2095), from its start: refused where its lane is not free for all of them. */
-    resize(id: string, bins: number): boolean;
+    /**
+     * Sets how many bins a booking takes (#2095), from its start, or from another given: refused where its lane is not free
+     * for all of them. One with an amount in each has its quantity shared over them again.
+     */
+    resize(id: string, bins: number, at?: Date): boolean;
     /**
      * Links a booking on a resource (A39): a link's allocation moves there (`from`), or a
      * connector's quantity goes there — its remainder, or, with none, its
@@ -283,6 +298,8 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     /** Whether a gesture on a booking, or on where one would go, is taken: the period holding it is open to edits (#2095). */
     const opens = (at: Date | undefined): boolean => takes && (at === undefined ? planDay : editableAt(at));
     const spans = value.booking.span, bin = spans ? binLength(value.every) : 0;
+    /** Whether a booking has an amount in each of its bins. */
+    const holds = value.booking.amounts;
     /** Says why the key just asked for, or the gesture just refused, made no row: its key's refusal, in the shared words. */
     const sayKeyRefused = (): void => {
         const refusal = schedule?.keyRefusal();
@@ -320,12 +337,15 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         if (!takes) return false;
         const next = domain.copyDay(plan);
         change(next);
+        // One with an amount in each bin is on its lane alone, with what they come to: worked out here for every gesture.
+        if (holds) for (const booking of next.bookings.values()) booking.allocations = new SortedMap<string, number>([[booking.lane, amountsTotal(booking)]], compareString);
         const changes = changesOf(next);
         if (changes.some(({ id }) => [plan.bookings.get(id), next.bookings.get(id)].some(booking => booking !== undefined && !opens(booking.at)))) return false;
         return record(changes, origin, label);
     };
-    /** Puts a booking on a lane at a time: its length as it was (#2095), and a landing no longer after its start back at the start. */
+    /** Puts a booking on a lane at a time: its length as it was (#2095), its amounts with it, and a landing no longer after its start back at the start. */
     const placeOn = (booking: Booking, lane: string, at: Date): void => {
+        if (holds) booking.amounts = amountsFrom(at, amountsOf(booking, bin), bin);
         if (booking.end.type === "some") booking.end = some(new Date(at.getTime() + booking.end.value.getTime() - booking.at.getTime()));
         booking.lane = lane; booking.at = at;
         for (const [resource, lands] of [...booking.lands]) if (compareDate(lands, at) <= 0) booking.lands.delete(resource);
@@ -339,10 +359,10 @@ export function allocationCommands(state: AllocationState, select: (next: Select
     const deallocate = (booking: Booking, resource: string): void => { booking.allocations.delete(resource); booking.lands.delete(resource); };
     /**
      * Whether a lane is free for a booking of a kind with an end over a stretch (#2095), saying who has it where it is not:
-     * `D-12 is there until 10:30`. An instant kind's bins take any number.
+     * `D-12 is there until 10:30`. An instant kind's bins take any number, and so do those of a kind with an amount in each.
      */
     const laneFree = (lane: string, from: Date, to: Date, except: readonly string[]): boolean => {
-        if (!spans) return true;
+        if (!spans || holds) return true;
         const there = laneTaken(plan.bookings, lane, from, to, bin, new Set(except));
         if (there === undefined) return true;
         const booking = plan.bookings.get(there.id)!;
@@ -378,11 +398,21 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         return some(new Date(at.getTime() + bin * (duration === undefined ? 1 : binsIn(Number(allocationWords().ms(duration)), bin))));
     };
     const noLandings = (): Roles["lands"] => new SortedMap<string, Date>([], compareString);
+    const noAmounts = (): Roles["amounts"] => new SortedMap<Date, number>([], compareDate);
+    /** A quantity shared over some bins, as a booking's row holds it; `undefined`, saying why, where the app's own function shares none. */
+    const sharedOver = (quantity: number, at: Date, bins: number): Roles["amounts"] | undefined => {
+        if (!holds) return noAmounts();
+        const shared = shareOut(value, quantity, at, bins, bin);
+        if ("why" in shared) { refused(shared.why); return undefined; }
+        return amountsFrom(at, shared.amounts, bin);
+    };
     /** A booking of a request (§6.4): its key, quantity, kind and hold, on a resource or not linked yet, its row's other fields its `values`. */
     const booking = (request: string, lane: string, at: Date, resource: string | undefined) => {
         const of = value.requests.find(a => a.key === request);
         if (of === undefined) return undefined;
-        return created({ at, end: newEnd(request, at), lane, request: some(request), quantity: of.quantity, kind: of.kind, hold: of.hold, lands: noLandings(),
+        const end = newEnd(request, at), amounts = sharedOver(of.quantity, at, binsOf({ at, end }, bin));
+        if (amounts === undefined) return undefined;
+        return created({ at, end, lane, amounts, request: some(request), quantity: of.quantity, kind: of.kind, hold: of.hold, lands: noLandings(),
             allocations: new SortedMap<string, number>(resource === undefined ? [] : [[resource, of.quantity]], compareString) }, value.initial(request), new Set());
     };
     const bookingLockReason = (id: string): string | undefined => {
@@ -456,7 +486,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         link(id, resource, from) {
             const booking = plan.bookings.get(id);
-            if (booking === undefined || heldLocked(id)) return false;
+            if (booking === undefined || holds || heldLocked(id)) return false;
             const moved = linkedQuantity(booking, from);
             if (moved === undefined || moved.from === resource) return false;
             const done = write("Link", "drop", next => {
@@ -512,7 +542,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         reserve(lane, at, resource) {
             // A reservation's row: no request, no quantity, no hold, its other fields the booking kind's `values` of it, or their defaults (B13, #1526).
-            const made = created({ at, end: newEnd(undefined, at), lane, request: none, quantity: 0, kind: none, hold: variant("days", 0), lands: noLandings(),
+            const made = created({ at, end: newEnd(undefined, at), lane, request: none, quantity: 0, kind: none, hold: variant("days", 0), lands: noLandings(), amounts: noAmounts(),
                 allocations: new SortedMap<string, number>([[resource, 0]], compareString) }, none, new Set());
             if (made === undefined || !freeFor(made.booking, lane, at, [])) return false;
             const done = write("Reserve", "drop", next => { next.bookings.set(made.id, made.booking); });
@@ -521,7 +551,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         },
         unlink(id, resource) {
             const booking = plan.bookings.get(id);
-            if (booking === undefined || heldLocked(id) || (resource === undefined ? booking.allocations.size === 0 : !booking.allocations.has(resource))) return;
+            if (booking === undefined || holds || heldLocked(id) || (resource === undefined ? booking.allocations.size === 0 : !booking.allocations.has(resource))) return;
             if (write("Unlink", "remove", next => {
                 const into = next.bookings.get(id)!;
                 if (resource === undefined) allocateWhole(into, undefined); else deallocate(into, resource);
@@ -530,6 +560,13 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         setQuantity(id, quantity) {
             const booking = plan.bookings.get(id);
             if (booking === undefined || heldLocked(id) || booking.request.type === "none" || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0 || compareFloat(quantity, booking.quantity) === 0) return false;
+            if (holds) {
+                const now = amountsOf(booking, bin), was = shareOut(value, booking.quantity, booking.at, now.length, bin);
+                // Its amounts are kept where they were typed, and there is room for them.
+                const again = ("amounts" in was && sameAmounts(was.amounts, now)) || compareFloat(quantity, amountsTotal(booking)) < 0;
+                const amounts = again ? sharedOver(quantity, booking.at, now.length) : booking.amounts;
+                return amounts !== undefined && write(`Edit ${one(value.labels.booking)}`, "typed", next => { const into = next.bookings.get(id)!; into.quantity = quantity; into.amounts = amounts; });
+            }
             const allocations = allocationsOf(booking);
             const whole = allocations.length === 1 && compareFloat(allocations[0]!.quantity, booking.quantity) === 0;
             if (!whole && compareFloat(quantity, allocations.reduce((n, p) => n + p.quantity, 0)) < 0) return false;
@@ -538,6 +575,14 @@ export function allocationCommands(state: AllocationState, select: (next: Select
                 into.quantity = quantity;
                 if (whole) into.allocations.set(allocations[0]!.key, quantity);
             });
+        },
+        setAmount(id, at, amount) {
+            const booking = plan.bookings.get(id);
+            if (booking === undefined || !holds || heldLocked(id) || !Number.isFinite(amount) || compareFloat(amount, 0) < 0) return false;
+            const amounts = amountsOf(booking, bin);
+            if (at < 0 || at >= amounts.length || compareFloat(amounts[at]!, amount) === 0 || compareFloat(amount, mostIn(booking, bin, at)) > 0) return false;
+            amounts[at] = amount;
+            return write(`Edit ${one(value.labels.booking)}`, "typed", next => { next.bookings.get(id)!.amounts = amountsFrom(booking.at, amounts, bin); });
         },
         row(id, bytes) {
             const was = plan.bookings.get(id);
@@ -553,7 +598,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         split(id, resource, quantity, from) {
             const booking = plan.bookings.get(id);
             const take = booking === undefined ? undefined : splitOf(booking, from);
-            if (booking === undefined || heldLocked(id) || take === undefined || booking.allocations.has(resource) || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0
+            if (booking === undefined || holds || heldLocked(id) || take === undefined || booking.allocations.has(resource) || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0
                 || (take.from === undefined ? compareFloat(quantity, take.held) > 0 : compareFloat(quantity, take.held) >= 0)) return false;
             const done = write("Split", "typed", next => {
                 const allocations = next.bookings.get(id)!.allocations;
@@ -566,7 +611,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
         setAllocation(id, resource, quantity) {
             const booking = plan.bookings.get(id);
             const part = booking?.allocations.get(resource);
-            if (booking === undefined || heldLocked(id) || part === undefined || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0
+            if (booking === undefined || holds || heldLocked(id) || part === undefined || !Number.isFinite(quantity) || compareFloat(quantity, 0) < 0
                 || compareFloat(quantity, part) === 0 || compareFloat(quantity, part + remainderOf(booking)) > 0) return false;
             // Nothing on it unlinks it (A71): what it held is unallocated again.
             if (compareFloat(quantity, 0) === 0) return write("Unlink", "remove", next => { deallocate(next.bookings.get(id)!, resource); });
@@ -581,14 +626,18 @@ export function allocationCommands(state: AllocationState, select: (next: Select
                 if (compareDate(at, booking.at) === 0) lands.delete(resource); else lands.set(resource, at);
             });
         },
-        divide(id, at, quantity) {
+        divide(id, at, asked) {
             const booking = plan.bookings.get(id);
+            // One with an amount in each bin is cut with them: what goes is what the bins after the cut have.
+            const before = holds && booking !== undefined ? Math.round((at.getTime() - booking.at.getTime()) / bin) : 0, each = holds && booking !== undefined ? amountsOf(booking, bin) : [];
+            const quantity = holds ? each.slice(before).reduce((sum, amount) => sum + amount, 0) : asked;
             if (booking === undefined || booking.end.type !== "some" || booking.request.type === "none" || heldLocked(id) || compareDate(at, booking.at) <= 0 || compareDate(at, booking.end.value) >= 0
                 || !Number.isFinite(quantity) || compareFloat(quantity, 0) <= 0 || compareFloat(quantity, booking.quantity) >= 0) return false;
             const { stays, goes } = divideAllocations(booking, quantity);
             // The part after the cut is a copy of the row, so every field no role maps goes with both.
             const cut = domain.copyDay(plan).bookings.get(id)!;
             cut.at = at; cut.quantity = quantity;
+            if (holds) cut.amounts = amountsFrom(at, each.slice(before), bin);
             cut.allocations = new SortedMap<string, number>(goes, compareString);
             cut.lands = new SortedMap<string, Date>([...booking.lands].filter(([resource, lands]) => goes.has(resource) && compareDate(lands, at) > 0), compareString);
             const made = schedule?.mint(bookings, "", new Set());
@@ -596,6 +645,7 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             const done = write("Divide", "typed", next => {
                 const kept = next.bookings.get(id)!;
                 kept.end = some(at); kept.quantity = booking.quantity - quantity;
+                if (holds) kept.amounts = amountsFrom(booking.at, each.slice(0, before), bin);
                 kept.allocations = new SortedMap<string, number>(stays, compareString);
                 for (const resource of [...kept.lands.keys()]) if (!stays.has(resource)) kept.lands.delete(resource);
                 next.bookings.set(made, cut);
@@ -603,12 +653,14 @@ export function allocationCommands(state: AllocationState, select: (next: Select
             if (done) select({ type: "booking", id }, true);
             return done;
         },
-        resize(id, bins) {
+        resize(id, bins, from) {
             const booking = plan.bookings.get(id);
-            if (booking === undefined || !spans || heldLocked(id) || !Number.isInteger(bins) || bins < 1 || bins === binsOf(booking, bin)) return false;
-            const end = new Date(booking.at.getTime() + bins * bin);
-            if (!laneFree(booking.lane, booking.at, end, [id])) return false;
-            return write(`Edit ${one(value.labels.booking)}`, "typed", next => { next.bookings.get(id)!.end = some(end); });
+            if (booking === undefined || !spans || heldLocked(id) || !Number.isInteger(bins) || bins < 1) return false;
+            const at = from ?? booking.at, end = new Date(at.getTime() + bins * bin);
+            if ((bins === binsOf(booking, bin) && compareDate(at, booking.at) === 0) || !laneFree(booking.lane, at, end, [id])) return false;
+            const amounts = sharedOver(booking.quantity, at, bins);
+            if (amounts === undefined) return false;
+            return write(`Edit ${one(value.labels.booking)}`, "typed", next => { const into = next.bookings.get(id)!; into.at = at; into.end = some(end); into.amounts = amounts; });
         },
         restore(id, lane, at, resource) {
             const was = held.bookings.get(id);

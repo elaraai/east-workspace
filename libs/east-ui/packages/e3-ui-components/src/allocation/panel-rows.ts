@@ -8,14 +8,17 @@
  * the lanes of a panel that books — a row a bin, a card its booking's whole
  * bins, or a batch's rows where bookings have no end — and the rows of a
  * panel that holds, an open one's moves under it, with its bar's stretches
- * over the bins. The renderer places each part by these; its sizes are the
- * `allocationBuilder` recipe's.
+ * over the bins; and the rows of a panel that books across, a lane each, its
+ * bookings over their bins and under one another where they overlap. The
+ * renderer places each part by these; its sizes are the `allocationBuilder`
+ * recipe's.
  *
  * @packageDocumentation
  */
 
 import { StringType, equalFor } from "@elaraai/east";
 import type { Range } from "../shared/schedule/window.js";
+import { packLanes } from "../shared/time/lanes.js";
 import { binsOf, dayBins } from "./lane-time.js";
 import { compareDate, compareFloat, compareString, type Booking } from "./model.js";
 import { binAt, type StockStep, type StockView } from "./stock.js";
@@ -218,3 +221,55 @@ export function binsInView(count: number, across: number, room: number, plot: nu
 
 /** The bin a moment is in, or the last one before it: where a row's time falls on a scale that may not reach it. */
 export const lastBinBefore = (bins: readonly Range[], at: Date): number => bins.reduce((last, bin, i) => compareDate(bin.from, at) <= 0 ? i : last, -1);
+
+/** A booking over the bins of a panel that runs across: which it takes of those drawn, and what of it is drawn. */
+export interface AcrossCard {
+    readonly id: string;
+    readonly booking: Booking;
+    /** Its place among the bookings it overlaps, from the top. */
+    readonly stack: number;
+    /** The panel's bins it is drawn over: the first, and the one after the last. */
+    readonly from: number;
+    readonly to: number;
+    /** Which of its own bins the first drawn is: over nothing where it starts before the period. */
+    readonly first: number;
+    /** How many bins it takes, and whether it goes on after those drawn. */
+    readonly bins: number;
+    readonly after: boolean;
+}
+
+/** A lane of a panel that runs across: its bookings, and how many stand over one another at most. */
+export interface AcrossRow { readonly key: string; readonly stacks: number; readonly cards: readonly AcrossCard[] }
+
+/** Where a booking stands over a panel's bins: its first bin, before the panel's own where it starts before them, and how many it takes. */
+export const acrossSpan = (booking: Pick<Booking, "at" | "end">, bins: readonly Range[], bin: number): { readonly from: number; readonly bins: number } =>
+    ({ from: Math.floor((booking.at.getTime() - (bins[0]?.from.getTime() ?? 0)) / bin), bins: binsOf(booking, bin) });
+
+/**
+ * The rows of a panel that books across: the lanes that show, in their order, each booking over the bins it takes, those that
+ * overlap one under another in the order they start.
+ *
+ * @param args - The lanes that show, the bookings in the period, the panel's bins and a bin's length, and whether a booking shows
+ * @returns The rows
+ */
+export function acrossRows({ lanes, bookings, bins, bin, shows }: {
+    readonly lanes: readonly { readonly key: string }[]; readonly bookings: ReadonlyMap<string, Booking>; readonly bins: readonly Range[]; readonly bin: number; readonly shows: (booking: Booking) => boolean;
+}): AcrossRow[] {
+    return lanes.map(({ key }): AcrossRow => {
+        const placed = [...bookings].flatMap(([id, booking]) => {
+            const { from, bins: takes } = acrossSpan(booking, bins, bin);
+            return !sameKey(booking.lane, key) || !shows(booking) || from >= bins.length || from + takes <= 0 ? [] : [{ id, booking, from, takes }];
+        }).sort((a, b) => a.from - b.from || b.takes - a.takes || compareString(a.id, b.id));
+        const places = packLanes(placed.map(({ from, takes }) => ({ start: from, end: from + takes })));
+        return { key, stacks: Math.max(1, ...places.map(({ lane }) => lane + 1)), cards: placed.map(({ id, booking, from, takes }, i): AcrossCard =>
+            ({ id, booking, stack: places[i]!.lane, from: Math.max(0, from), to: Math.min(bins.length, from + takes), first: Math.max(0, -from), bins: takes, after: from + takes > bins.length })) };
+    });
+}
+
+/** The first place in a row, from the top, where nothing stands over some of its bins; its last where every one is taken. */
+export function freeStack(row: AcrossRow, from: number, to: number, except?: string): number {
+    for (let stack = 0; stack < row.stacks; stack++) {
+        if (!row.cards.some(card => card.stack === stack && card.from < to && card.to > from && (except === undefined || !sameKey(card.id, except)))) return stack;
+    }
+    return row.stacks - 1;
+}

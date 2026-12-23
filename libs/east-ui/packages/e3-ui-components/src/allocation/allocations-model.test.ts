@@ -11,17 +11,19 @@
  * e3-ui works out.
  */
 import { describe, expect, test } from "vitest";
-import { none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, compareFor, none, some, variant } from "@elaraai/east";
 import type { ChooserSection } from "@elaraai/east-ui-components/internal";
 import {
-    allocationCard, amountRefusal, bookingLine, bookingPlacements, bookingSections, bookingsToMove, canDivide, dayStats, divideBounds, divideCut, divideHelp, divideRest, landingChoices, landingNeeds,
-    lengthHelp, lengthLabel, mostOf, movedOf, movesToday, panelIssueGroups, panelStatus, quantityBounds, resourcePlacements, resourceSections, resourceStats, spanText, startHelp, startSteps,
+    acrossHelp, acrossLengthHelp, acrossSteps, allocationCard, amountOver, amountRange, amountRefusal, bookingLine, bookingPlacements, bookingSections, bookingsToMove, canDivide, dayStats, divideBounds, divideCut, divideEdges, divideHelp, divideRest, landingChoices, landingNeeds,
+    lengthHelp, lengthLabel, mostBins, mostOf, movedOf, movesToday, panelIssueGroups, panelStatus, quantityBounds, resourcePlacements, resourceSections, resourceStats, spanText, startHelp, startSteps, type DivideKind,
 } from "./allocations-model.js";
 import { DAY, booking, fits, landing, on, refuses, world, type Rows, type WorldOptions } from "./allocations.test-utils.js";
 import { parseDay, type Booking, type Issue } from "./model.js";
 import type { BoardIssue, KindBoard } from "./panels-board.js";
 
 const HALF = 30 * 60_000, HOUR = 60 * 60_000;
+/** The plan day, a day in view; and a kind of half-hour bins, with no amount in each. */
+const TUESDAY = { period: "day", day: DAY } as const, HALVES = { value: { booking: { amounts: false } }, bin: HALF, across: false } as unknown as DivideKind;
 /** A board over some bookings. */
 const over = (plan: Rows, options: Omit<WorldOptions, "plan"> = {}) => world({ plan, ...options });
 /** A card of a booking of `over`'s. */
@@ -204,12 +206,12 @@ describe("a resource's bookings", () => {
     });
     test("nothing selected: each kind's bookings, the resources in use, and what is not saved", () => {
         const same = over(plan), changed = over(plan, { held: { ins: [plan.ins[0], plan.ins[1], ["gone", booking("d2", on(0, 9), 30, "D-4", [])]], outs: plan.outs } });
-        expect(dayStats(same.kinds, [same.holder])).toEqual([
+        expect(dayStats(same.kinds, [same.holder], TUESDAY)).toEqual([
             { key: "ins", label: "Loads", value: "3", sub: "41 t" }, { key: "outs", label: "Pulls", value: "1", sub: "12 t" },
             { key: "racks", label: "Racks", value: "3 of 3", sub: "in use today" }, { key: "changes", label: "Changes", value: "0", sub: "all saved" },
         ]);
         // Three added, and one removed.
-        expect(dayStats(changed.kinds, [changed.holder]).at(-1)).toEqual({ key: "changes", label: "Changes", value: "4", sub: "not saved", tone: "brand" });
+        expect(dayStats(changed.kinds, [changed.holder], TUESDAY).at(-1)).toEqual({ key: "changes", label: "Changes", value: "4", sub: "not saved", tone: "brand" });
     });
 });
 
@@ -255,21 +257,21 @@ describe("a booking's own section", () => {
 describe("Divide…", () => {
     test("cuts after just over half its bins, the part after taking its share of them", () => {
         const three = booking("d1", on(0, 9, 30), 90, "D-1", [["t1", 24]]);
-        expect(divideCut(three, HALF)).toEqual({ after: 2, at: on(0, 10, 30), quantity: 8 });
-        expect(divideCut(three, HALF, 1)).toEqual({ after: 1, at: on(0, 10), quantity: 16 });
-        expect(divideCut(booking("d1", on(0, 9), 60, "D-1", [["t1", 9]]), HALF)).toEqual({ after: 1, at: on(0, 9, 30), quantity: 5 });
-        expect(divideCut(booking("d1", on(0, 9), 150, "D-1", [], 24), HALF)).toEqual({ after: 3, at: on(0, 10, 30), quantity: 10 });
+        expect(divideCut(HALVES, three)).toEqual({ after: 2, at: on(0, 10, 30), quantity: 8 });
+        expect(divideCut(HALVES, three, 1)).toEqual({ after: 1, at: on(0, 10), quantity: 16 });
+        expect(divideCut(HALVES, booking("d1", on(0, 9), 60, "D-1", [["t1", 9]]))).toEqual({ after: 1, at: on(0, 9, 30), quantity: 5 });
+        expect(divideCut(HALVES, booking("d1", on(0, 9), 150, "D-1", [], 24))).toEqual({ after: 3, at: on(0, 10, 30), quantity: 10 });
     });
     test("never past an end, and never all of it or none", () => {
         const three = booking("d1", on(0, 9, 30), 90, "D-1", [["t1", 2]]);
-        expect([divideCut(three, HALF, 0).after, divideCut(three, HALF, 9).after]).toEqual([1, 2]);
-        expect([divideCut(three, HALF, 1).quantity, divideCut(three, HALF, 2).quantity]).toEqual([1, 1]);
+        expect([divideCut(HALVES, three, 0).after, divideCut(HALVES, three, 9).after]).toEqual([1, 2]);
+        expect([divideCut(HALVES, three, 1).quantity, divideCut(HALVES, three, 2).quantity]).toEqual([1, 1]);
         expect([divideBounds(24), divideBounds(2), divideBounds(1)]).toEqual([{ least: 1, most: 23 }, { least: 1, most: 1 }, { least: 0.5, most: 0.5 }]);
     });
     test("its help line, and what it leaves", () => {
         const two = booking("d1", on(0, 9, 30), 60, "D-1", [["t1", 24]]), four = booking("d1", on(0, 9, 30), 120, "D-1", [["t1", 24]]);
-        expect([divideHelp(two, HALF), divideHelp(four, HALF)]).toEqual(["the one bin edge inside it", "± 30 min · 10:00–11:00"]);
-        expect(divideRest(two, { at: on(0, 10), quantity: 8 }, "t", { one: "Booking", other: "Bookings", article: "a" })).toBe("Leaves 16 t · 09:30–10:00 in this booking");
+        expect([divideHelp(HALVES, two), divideHelp(HALVES, four)]).toEqual(["the one bin edge inside it", "± 30 min · 10:00–11:00"]);
+        expect(divideRest(HALVES, two, { at: on(0, 10), quantity: 8 }, "t", { one: "Booking", other: "Bookings", article: "a" })).toBe("Leaves 16 t · 09:30–10:00 in this booking");
         expect([spanText(on(0, 22), on(1)), spanText(on(0, 22), on(1, 1))]).toEqual(["22:00–24:00", "22:00–01:00"]);
     });
     test("only a booking of a kind with an end, two bins long or more, with something booked", () => {
@@ -289,4 +291,51 @@ test("the issues' groups: what a resource lacks has one, and two bookings over o
         ["unlinked", "Not linked", "warning", ["D-4"]], ["overlap", "Overlaps the next job", "warning", ["Rack B"]], ["lane", "Overlapping", "warning", ["D-3"]], ["short", "Not enough there", "danger", ["Rack A"]],
     ]);
     expect(panelIssueGroups([])).toEqual([]);
+});
+
+describe("a booking of a panel run across, an amount in each bin", () => {
+    const DAY_MS = 86_400_000, WINDOWS = { value: { booking: { amounts: true, kind: { schedule: { quantity: none }, fields: [] } } }, bin: DAY_MS, across: true } as unknown as DivideKind & Pick<KindBoard, "value" | "context">;
+    const WEEK = { from: on(-1), to: on(6) };
+    /** A window over whole days, the plan day the first unless said, with an amount in each. */
+    const window = (amounts: readonly number[], quantity = amounts.reduce((n, amount) => n + amount, 0), from = 0): Booking => ({ ...booking("t1", on(from), amounts.length * 1440, "D-1", [], quantity),
+        amounts: new SortedMap<Date, number>(amounts.map((amount, i): [Date, number] => [on(from + i), amount]), compareFor(DateTimeType)) });
+    const noun = { one: "Window", other: "Windows", article: "a" };
+
+    test("a bin's field: what it takes, and why it takes no more", () => {
+        expect([amountRange(160, 10, "t"), amountRange(12, 1, "pal")]).toEqual(["0–160 t · step 10", "0–12 pal"]);
+        expect([amountOver(120, 100, 300, "t"), amountOver(100, 100, 300, "t"), amountOver(0, 100, 300, "t"), amountOver(-1, 100, 300, "t")]).toEqual(["At most 100 t: 300 t in all", undefined, undefined, "At least 0 t"]);
+    });
+    test("its start steps a bin at a time through the period", () => {
+        expect(acrossSteps(window([1, 1]), DAY_MS, WEEK)).toEqual({ earlier: on(-1), later: on(1), first: on(-1), last: on(5) });
+        expect([acrossSteps(window([1], 1, -1), DAY_MS, WEEK).earlier, acrossSteps(window([1], 1, 5), DAY_MS, WEEK).later]).toEqual([undefined, undefined]);
+        expect([acrossHelp(DAY_MS, "week", DAY), acrossHelp(DAY_MS / 2, "week", DAY), acrossHelp(DAY_MS, "month", DAY)]).toEqual(["± 1 day · in W19", "± 12 h · in W19", "± 1 day · in May"]);
+    });
+    test("its length: as many bins as the period has, a week's at the least, or as many as it has", () => {
+        expect([mostBins(window([1]), DAY_MS, 7), mostBins(window([1]), DAY_MS, 1), mostBins(window([1]), DAY_MS / 2, 14), mostBins(window(Array<number>(9).fill(1)), DAY_MS, 7)]).toEqual([7, 7, 14, 9]);
+        expect([lengthLabel(DAY_MS), lengthLabel(DAY_MS / 2), acrossLengthHelp(7, DAY_MS, "QTY")]).toEqual(["Days", "Half days", "1–7 days · splits QTY again"]);
+    });
+    test("its quantity is held to none of its amounts: fewer are shared again", () => {
+        expect(quantityBounds(WINDOWS.value, window([60, 40], 120))).toMatchObject({ taken: 0, least: 0 });
+    });
+    test("cut where there is something on both sides, with what is there", () => {
+        const three = window([140, 80, 60], 300);
+        expect([divideCut(WINDOWS, three), divideCut(WINDOWS, three, 1)]).toEqual([{ after: 2, at: on(2), quantity: 60 }, { after: 1, at: on(1), quantity: 140 }]);
+        expect([divideEdges(WINDOWS, three), divideEdges(WINDOWS, window([50, 0, 0, 50])), divideEdges(WINDOWS, window([50, 50, 0])), divideEdges(WINDOWS, window([0, 0, 50]))]).toEqual([[1, 2], [1, 2, 3], [1], []]);
+        // Asked past the last edge with something after it, the nearest that has.
+        expect(divideCut(WINDOWS, window([50, 50, 0]), 2)).toEqual({ after: 1, at: on(1), quantity: 50 });
+        const spans = { ...WINDOWS, value: { booking: { ...WINDOWS.value.booking, span: true } } } as unknown as DivideKind;
+        expect([canDivide(spans, three), canDivide(spans, window([100, 0]))]).toEqual([true, false]);
+    });
+    test("its help line and what it leaves, by the day", () => {
+        const three = window([140, 80, 60], 300, -1);
+        expect([divideHelp(WINDOWS, three), divideHelp(WINDOWS, window([50, 50]))]).toEqual(["± 1 day · Tue 11–Wed 12", "the one place it can be cut"]);
+        expect([divideRest(WINDOWS, three, { at: on(1), quantity: 60 }, "t", noun), divideRest(WINDOWS, three, { at: on(0), quantity: 140 }, "t", noun)]).toEqual(["Leaves 240 t · Mon 10–Tue 11 in this window", "Leaves 160 t · Mon 10 in this window"]);
+    });
+    test("its line, and the period's figures: a request in two bookings counted once", () => {
+        const made = over({ ins: [["a", { ...window([8, 8]), lane: "d1" }], ["b", { ...window([8], 8, 3), lane: "d1" }]] }), across = { ...made.ins, across: true, bin: DAY_MS };
+        expect(bookingLine(across, { byKey: new Map([["d1", { label: "Dock 1" }]]) } as never, made.ins.plan.bookings.get("a")!)).toBe("Bulk · 2 days · Dock 1");
+        expect(dayStats([{ ...across, today: { plan: made.ins.plan, held: made.ins.held } }], [made.holder], { period: "week", day: DAY }).slice(0, 2)).toEqual([
+            { key: "ins", label: "Loads", value: "1", sub: "24 t" }, { key: "racks", label: "Racks", value: "0 of 3", sub: "in use in W19" },
+        ]);
+    });
 });

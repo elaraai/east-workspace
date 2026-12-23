@@ -31,7 +31,7 @@ import { sourceTab, type SourceTab } from "../shared/schedule/source-tab.js";
 import { bookingCode, codeOf } from "./inspector-model.js";
 import { LibraryPane, foundCards, libraryItem, reasonOf, requestCardExtras, type PaneAction, type ResourceCard, type ResourceFits } from "./library.js";
 import { a, one, other, type Noun } from "./nouns.js";
-import { panelRequestCards, panelResourceCards, resourceOnto, type PanelRequestCard } from "./panel-library-cards.js";
+import { panelRequestCards, panelResourceCards, requestOnto, resourceOnto, type PanelRequestCard } from "./panel-library-cards.js";
 import { quantityText, requestsRun, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { panelGripKey, panelGripOf, panelLibraryId, type PanelCardGrip, type PanelTarget } from "./panels-drag.js";
 
@@ -63,7 +63,8 @@ function findingOf(board: PanelsBoard, holder: HolderBoard): Finding | undefined
     // A booking dragged whole, or when it lands, goes to no other resource; a resource goes to a booking.
     if (subject === undefined || subject.type === "resource" || subject.type === "body" || subject.type === "land") return undefined;
     const kind = board.kindOf(subject.kind);
-    if (kind === undefined || !sameKey(kind.holder, holder.slot) || kind.fit.error !== undefined) return undefined;
+    // Across, what a resource takes is an amount in each of its bins: no fit is asked which it goes on.
+    if (kind === undefined || kind.across || !sameKey(kind.holder, holder.slot) || kind.fit.error !== undefined) return undefined;
     return { fits: pending ? undefined : { resources: fits }, picked: grip !== undefined || pick === undefined ? undefined : pickedText(board, pick) };
 }
 
@@ -102,7 +103,9 @@ function pickActionOf(board: PanelsBoard): PickAction | undefined {
         return verdict.allowed ? { note: `${says} · ${verdict.caption}`, button: { label, disabled: verdict.pending }, target }
             : { note: `Can’t: ${verdict.reason ?? verdict.caption}`, tone: "warning", button: { label, disabled: true } };
     }
-    return { note: board.window.view.layout === "table" ? `Click a free row to book ${says} there.` : `Click a free place in ${a(labels.lane)}, or a ranked ${one(labels.resource)}, to book ${says} there.` };
+    const table = board.window.view.layout === "table";
+    if (kind.across && !table) return { note: `Click ${a(labels.lane)}’s bin to book ${says} from it.` };
+    return { note: table ? `Click a free row to book ${says} there.` : `Click a free place in ${a(labels.lane)}, or a ranked ${one(labels.resource)}, to book ${says} there.` };
 }
 
 /** What every tab's pane is given. */
@@ -158,8 +161,8 @@ function RequestsPane(props: PaneProps & { readonly of: RequestsTab }) {
     }, [cards, kinds]);
     const overdue = kinds.map(kind => kind.value.labels.groups.overdue).join("\u0000");
     const groupMark = useCallback((label: string): LibraryGroupMark | undefined => overdue.split("\u0000").includes(label) ? { icon: "triangle-exclamation", label, tone: "warning" } : undefined, [overdue]);
-    const { labels } = kinds[0]!.value;
-    const hint = narrow ? `Select ${a(noun)}, then Book` : board.window.view.layout === "table" ? `Drag onto a row’s ${one(noun)} cell` : `Drag onto ${a(labels.lane)} or ${a(labels.resource)}`;
+    const { layout } = board.window.view;
+    const hint = narrow ? `Select ${a(noun)}, then Book` : layout === "table" ? `Drag onto a row’s ${one(noun)} cell` : `Drag onto ${requestOnto(kinds[0]!, layout)}`;
     // Another kind's request picked is no card of this tab's: its foot is under its own.
     const mine = pick !== undefined && pick.type !== "resource" && kinds.some(kind => sameKey(kind.slot, pick.kind));
     return <LibraryPane {...pane} noun={noun} items={items} tab={tab} extras={extras} groupMark={groupMark} search={`Find ${a(noun)}`} hint={hint} action={mine ? action : undefined} />;

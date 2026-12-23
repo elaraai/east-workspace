@@ -181,12 +181,12 @@ function BarButton({ icon, says, onClick, danger, ...rest }: { readonly icon: Ic
 }
 
 /** The bar on the card selected (§5.9): Unlink, Divide…, Revert, and back to its requests. */
-function CardBar({ board, kind, id, below, hangFrom }: { readonly board: PanelsBoard; readonly kind: KindBoard; readonly id: string; readonly below: boolean; /** Where the card is: what `Divide…` hangs under. */ readonly hangFrom: () => DOMRect | null }) {
+export function CardBar({ board, kind, id, below, hangFrom }: { readonly board: PanelsBoard; readonly kind: KindBoard; readonly id: string; readonly below: boolean; /** Where the card is: what `Divide…` hangs under. */ readonly hangFrom: () => DOMRect | null }) {
     const bar = useSlotStyles("iconBar"), { commands, value: { labels } } = kind, booking = kind.plan.bookings.get(id)!, code = bookingCode(kind.context, booking, labels);
     const was = kind.held.bookings.get(id), draft = was === undefined || !kind.domain.sameBooking(was, booking), bins = booking.end.type === "some" ? Math.ceil((booking.end.value.getTime() - booking.at.getTime()) / kind.bin) : 1;
     const divide: ReactElement = <BarButton icon={faScissors} says={`Divide ${code}…`} />;
     return <Box css={bar.root} data-below={below ? "" : undefined} role="group" aria-label={`This ${one(labels.booking)}`} data-allocation-card-bar="">
-        {booking.allocations.size > 0 && <BarButton icon={faLinkSlash} says={`Unlink ${code}`} onClick={() => commands.unlink(id)} />}
+        {booking.allocations.size > 0 && !kind.across && <BarButton icon={faLinkSlash} says={`Unlink ${code}`} onClick={() => commands.unlink(id)} />}
         {bins > 1 && booking.request.type === "some" && <DividePopover board={board} kind={kind} id={id} trigger={divide} hangFrom={hangFrom} />}
         {draft && was !== undefined && <BarButton icon={faRotateLeft} says={`Revert ${code}`} onClick={() => commands.revert(id)} />}
         <BarButton icon={faXmark} danger says={booking.request.type === "some" ? `Back to ${labels.request.other}` : `Remove the ${one(labels.reservation)}`} onClick={() => commands.remove(id)} />

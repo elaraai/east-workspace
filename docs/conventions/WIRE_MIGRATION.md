@@ -2785,8 +2785,11 @@ Each wire changed under this rule, with the kind it is.
   for each booking kind with its own requests, functions and nouns; `holders`,
   the resources allocations are on, with what each was last counted at; and
   `panels`, empty on a board without them. A booking's roles on the wire
-  (`ScheduleAllocationBookingType`) hold its `end` and its `lands` beside
-  `AllocationRoles`, which app functions build and which gains nothing. A UI
+  (`ScheduleAllocationBookingType`) hold its `end`, its `lands` and its
+  `amounts` — how much is in each bin, for a kind that says so — beside
+  `AllocationRoles`, which app functions build and which gains nothing. A kind's
+  part holds the requests the app says are `booked`, and its `fit` is an option:
+  a kind with an amount in each bin asks none. A UI
   task carries the type in its IR and in what it outputs, so packages are
   re-exported with the renamed props — each old name is refused at build by its
   new one — and the dataflow computes each UI task's output again. The app's own

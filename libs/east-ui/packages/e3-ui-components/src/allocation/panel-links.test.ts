@@ -10,7 +10,7 @@
  * its own row under an open one — and how those of one end split or join, however far a panel has scrolled.
  */
 import { describe, expect, test } from "vitest";
-import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking } from "./model.js";
 import { cardRect, layoutPanelLinks, moveRect, panelLinks, pointerLine, sameLink, type LinkedPanel, type PanelPlace } from "./panel-links.js";
 import { holderRows, panelLanes } from "./panel-rows.js";
@@ -18,11 +18,11 @@ import type { KindBoard, PanelsBoard } from "./panels-board.js";
 import { focusesOf, linkedOf, type BookingsByKind, type PanelSelection } from "./panels-model.js";
 import { movesByResource, movesOf, stockView } from "./stock.js";
 
-const byString = compareFor(StringType), DAY = new Date("2027-05-11T00:00:00Z"), HOUR = 3_600_000;
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType), DAY = new Date("2027-05-11T00:00:00Z"), HOUR = 3_600_000;
 const at = (hour: number) => new Date(DAY.getTime() + hour * HOUR);
 const booking = (lane: string, from: number, to: number, allocations: [string, number][]): Booking => ({
     lane, at: at(from), end: some(at(to)), request: some("R"), quantity: allocations.reduce((n, [, q]) => n + q, 0), kind: none, hold: variant("days", 1),
-    allocations: new SortedMap(allocations, byString), lands: new SortedMap<string, Date>([], byString), row: null,
+    allocations: new SortedMap(allocations, byString), lands: new SortedMap<string, Date>([], byString), amounts: new SortedMap<Date, number>([], byDate), row: null,
 }) as unknown as Booking;
 const INS = new SortedMap<string, Booking>([["a", booking("L1", 9, 11, [["S1", 16], ["S2", 8]])], ["b", booking("L2", 8, 9, [["S1", 10]])], ["c", booking("L2", 10, 11, [["S3", 5]])]], byString);
 const OUTS = new SortedMap<string, Booking>([["x", booking("M1", 12, 13, [["S1", 6]])], ["y", booking("M1", 7, 8, [["S1", 4]])], ["z", booking("M2", 14, 15, [["S2", 8], ["S3", 1]])]], byString);
@@ -30,7 +30,7 @@ const kind = (slot: string, lanes: string, flow: "in" | "out", bookings: SortedM
     slot, lanes, holder: "S", flow, context: { unit: "pal" }, plan: { bookings }, held: { bookings }, today: { plan: { bookings }, held: { bookings } },
 }) as unknown as KindBoard;
 const kinds = [kind("ins", "L", "in", INS), kind("outs", "M", "out", OUTS)];
-const byKind: BookingsByKind = new Map(kinds.map(k => [k.slot, { slot: k.slot, lanes: k.lanes, holder: k.holder, flow: k.flow, bookings: k.plan.bookings }] as const));
+const byKind: BookingsByKind = new Map(kinds.map(k => [k.slot, { slot: k.slot, lanes: k.lanes, holder: k.holder, flow: k.flow, across: false, bin: HOUR, bookings: k.plan.bookings }] as const));
 const board = (selection: PanelSelection | undefined) => ({
     kinds, selection, day: DAY, focus: focusesOf(selection, byKind), linked: (k: string, id: string) => linkedOf(k, id, selection, byKind), kindOf: (slot: string) => kinds.find(k => k.slot === slot),
 }) as unknown as PanelsBoard;

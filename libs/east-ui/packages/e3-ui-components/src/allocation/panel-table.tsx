@@ -45,14 +45,14 @@ import { bookingChoicesOf } from "./data.js";
 import { bookingCode, codeOf } from "./inspector-model.js";
 import { binLength } from "./lane-time.js";
 import { ledgerKey, ledgerPlace, ledgerRows, ledgerTotals, meterFill, sameMost, type LedgerRow } from "./ledger-rows.js";
-import { allocationWords, compareDate, compareFloat, type AllocationStyles, type Booking, type ResourceRow } from "./model.js";
+import { DAY, allocationWords, compareDate, compareFloat, type AllocationStyles, type Booking, type ResourceRow } from "./model.js";
 import { NarrowedEmpty, allocationNarrowed, narrowingText } from "./narrowed.js";
 import { NounsContext, a, counted, lower, one } from "./nouns.js";
 import type { AllocationBookingOp } from "./optimise.js";
 import { requestAsk, requestSections } from "./panel-table-choices.js";
-import { allocationDrafted, allocationLines, landingText, panelBandLine, panelBands, panelRows, rowLines, rowTroubles, type AllocationLine } from "./panel-table-rows.js";
+import { acrossLine, allocationDrafted, allocationLines, dayBands, landingText, panelBandLine, panelBands, panelRows, rowLines, rowTroubles, type AllocationLine } from "./panel-table-rows.js";
 import {
-    bookingFocusId, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
+    binNoun, bookingFocusId, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, startText, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
 } from "./panels-board.js";
 import { panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
 import type { StockView } from "./stock.js";
@@ -62,7 +62,9 @@ import { rowStatus, type TableBand, type TableRow } from "./table-rows.js";
 const sameKey = equalFor(StringType);
 
 /** The least its columns take, by what a panel's bookings do, or for the ledger (px): the recipe's, under 860px. */
-const LEAST = { in: 704, out: 632, holds: 648 } as const;
+const LEAST = { in: 704, out: 632, across: 690, holds: 648 } as const;
+/** Which of its looks a panel that books has: across, its bookings' bins; else what they land, or draw. */
+const lookOf = ({ across, flow }: Pick<KindBoard, "across" | "flow">): "in" | "out" | "across" => across ? "across" : flow;
 /** What each of the app's columns adds, and the scrollbar every virtual pane keeps the room of (px). */
 const APP_COLUMN = 72, SCROLLBAR = 12;
 /** A band's and a line's height, and the column heads', the recipe's: the rows are virtualised by them. */
@@ -75,8 +77,8 @@ const BAND_H = 38, LINE_H = 36;
  * @param gutter - A scrollbar's width as the browser lays one out (px)
  * @returns The width (px)
  */
-export function tableLeast(kind: Pick<KindBoard, "flow" | "value"> | undefined, gutter: number): number {
-    const columns = kind === undefined ? LEAST.holds : LEAST[kind.flow] + kind.value.columns.filter(column => column.table).length * APP_COLUMN;
+export function tableLeast(kind: Pick<KindBoard, "flow" | "value" | "across"> | undefined, gutter: number): number {
+    const columns = kind === undefined ? LEAST.holds : LEAST[lookOf(kind)] + kind.value.columns.filter(column => column.table).length * APP_COLUMN;
     return columns + Math.max(SCROLLBAR, gutter);
 }
 
@@ -101,7 +103,7 @@ interface PaneProps {
     readonly board: PanelsBoard;
     /** The panel's slot, its table's kind, and a kind whose narrowing it is under. */
     readonly slot: string;
-    readonly look: "in" | "out" | "holds";
+    readonly look: "in" | "out" | "across" | "holds";
     readonly kind: KindBoard;
     /** How many of the app's columns it has. */
     readonly shown: number;
@@ -185,22 +187,27 @@ function selects(selection: PanelsBoard["selection"], kind: KindBoard, row: Tabl
     return row.until !== undefined && sameKey(row.lane, selection.lane) && compareDate(row.at, selection.at) <= 0 && compareDate(selection.at, row.until) < 0;
 }
 
-/** The plan day's bookings of a kind, by band. */
+/** When a row starts, in its cell: a time of day; across, its day, or in bins under a day, which its band names, its time. */
+const cellTime = (kind: KindBoard, at: Date, range: PanelsBoard["range"]): string => !kind.across || (kind.bin < DAY && compareDate(at, range.from) >= 0) ? timeText(at) : dayText(at);
+
+/** The plan day's bookings of a kind, by band; or, of a panel run across, the period's, by the day they start. */
 function Bookings({ board, kind, holder }: { board: PanelsBoard; kind: KindBoard; holder: HolderBoard }) {
     const { payload, styles, day, read, follow, drag, storageKey } = board, { value, domain, context, commands, today } = kind, { labels } = value;
-    const { bands: starts } = payload.table, panel = payload.panels.find(({ slot }) => sameKey(slot, kind.lanes))!;
+    const { across, bin } = kind, { from, to } = board.range, panel = payload.panels.find(({ slot }) => sameKey(slot, kind.lanes))!, count = holder.bins.length;
+    const starts = useMemo(() => across ? dayBands(from, to) : payload.table.bands, [across, from, to, payload.table.bands]), opens = across ? from : day;
     const rows = useMemo(() => panelRows({
-        day, hours: panel.hours, bin: kind.bin, lanes: value.lanes.map(({ key, offset }) => ({ key, offset: binLength(offset) })), today: today.plan.bookings, plan: kind.plan.bookings, bands: starts,
-    }), [day, panel, kind.bin, value.lanes, today.plan, kind.plan, starts]);
+        day, hours: panel.hours, bin, lanes: value.lanes.map(({ key, offset }) => ({ key, offset: across ? 0 : binLength(offset) })), today: today.plan.bookings, plan: kind.plan.bookings, bands: starts,
+        ...(across ? { across: { from, count } } : {}),
+    }), [day, panel, bin, across, from, count, value.lanes, today.plan, kind.plan, starts]);
     const lanes = kind.lanesShown.keys, resources = holder.shown.keys, requests = kind.requestsShown.keys;
-    const bands = useMemo(() => panelBands(rows, today.plan, day, starts, { lanes, resources, requests }), [rows, today.plan, day, starts, lanes, resources, requests]);
+    const bands = useMemo(() => panelBands(rows, today.plan, opens, starts, { lanes, resources, requests }), [rows, today.plan, opens, starts, lanes, resources, requests]);
     const { collapsed, toggle, open } = useGroupCollapse(`${storageKey}.${kind.lanes}.table`);
     // A day not read yet, or whose read failed (#1398): its bands, and one placeholder row in each.
     const unread = read.state !== "held";
     const lines = useMemo((): Line[] => bands.flatMap((band): Line[] => [{ kind: "band", key: `band:${band.key}`, band }, ...(collapsed.includes(band.key) ? []
         : unread ? [{ kind: "unread" as const, key: `unread:${band.key}`, band }] : band.rows.map(row => ({ kind: "row" as const, key: row.key, band, row })))]), [bands, collapsed, unread]);
     const sizes = useMemo(() => lines.map(line => line.kind === "band" ? BAND_H : line.kind === "unread" ? LINE_H
-        : LINE_H * rowLines(line.row.booking === undefined ? undefined : today.plan.bookings.get(line.row.booking))), [lines, today.plan]);
+        : LINE_H * (across ? 1 : rowLines(line.row.booking === undefined ? undefined : today.plan.bookings.get(line.row.booking)))), [lines, today.plan, across]);
     // The app's columns, each booking's text and tone over its row, through its callbacks (§6).
     const shown = useMemo(() => value.columns.filter(column => column.table), [value.columns]);
     const readColumns = useCallback(() => {
@@ -227,11 +234,13 @@ function Bookings({ board, kind, holder }: { board: PanelsBoard; kind: KindBoard
         if (folded !== undefined) open(folded);
     }, [unread, follow.nonce, folded, open]);
     const lands = kind.flow === "in";
-    const head = <Heads styles={styles} columns={[{ text: "Time" }, { text: labels.lane.one }, { text: labels.request.one }, { text: labels.quantity, end: true }, ...shown.map(({ label }) => ({ text: label })),
-        { text: labels.resource.one }, { text: lands ? payload.stock.in : "There" }, { text: !lands ? "Leaves" : holder.stocked ? payload.stock.name : "Load" }, { text: "Status", status: true }]} />;
+    const tail = across ? [{ text: `Per ${one(binNoun(bin))}` }, { text: binNoun(bin).other }, { text: "Left over" }] : [
+        { text: labels.resource.one }, { text: lands ? payload.stock.in : "There" }, { text: !lands ? "Leaves" : holder.stocked ? payload.stock.name : "Load" }];
+    const head = <Heads styles={styles} columns={[{ text: across ? "From" : "Time" }, { text: labels.lane.one }, { text: labels.request.one }, { text: labels.quantity, end: true }, ...shown.map(({ label }) => ({ text: label })),
+        ...tail, { text: "Status", status: true }]} />;
     const unreadKinds: PlaceholderKind[] = ["date", "label", "chip", "number", ...shown.map((): PlaceholderKind => "text"), "chip", "text", "aggregate", "enum"];
     const narrowed = allocationNarrowed(value, { lanes: kind.lanesShown.chosen, resources: holder.shown.chosen, requests: kind.requestsShown.chosen });
-    return <Pane board={board} slot={kind.lanes} look={kind.flow} kind={kind} shown={shown.length} head={head} rows={lines} sizes={sizes} place={place} awaited={unread || folded !== undefined} clear={narrowed?.clear}
+    return <Pane board={board} slot={kind.lanes} look={lookOf(kind)} kind={kind} shown={shown.length} head={head} rows={lines} sizes={sizes} place={place} awaited={unread || folded !== undefined} clear={narrowed?.clear}
         renderRow={index => {
             const line = lines[index]!, { band } = line;
             if (line.kind === "band") {
@@ -246,6 +255,7 @@ function Bookings({ board, kind, holder }: { board: PanelsBoard; kind: KindBoard
             if (line.kind === "unread") return <UnreadRow styles={styles} band={band} index={index} lines={lines} read={read} shown={shown.length} kinds={unreadKinds} />;
             const booking = line.row.booking === undefined ? undefined : today.plan.bookings.get(line.row.booking);
             return line.row.booking === undefined || booking === undefined ? <FreeRow board={board} kind={kind} row={line.row} shown={shown.length} />
+                : across ? <AcrossRow board={board} kind={kind} holder={holder} row={line.row} id={line.row.booking} booking={booking} columns={cells?.get(line.row.booking)} shown={shown.length} grips={grips} />
                 : <BookingRow board={board} kind={kind} holder={holder} row={line.row} id={line.row.booking} booking={booking} columns={cells?.get(line.row.booking)} shown={shown.length} grips={grips} />;
         }} />;
 }
@@ -320,20 +330,20 @@ function RequestChooser({ board, kind, row, trigger }: RowPart & { trigger: (ope
         else if (booking?.request.type === "some" && !sameKey(key, booking.request.value)) commands.replace(row.booking, key);
     };
     return <ChooserPopover id={`${kind.slot}|${row.key}|request`} trigger={trigger(open)} open={open} onOpenChange={setOpen}
-        label={`${value.labels.request.one} · ${laneName(kind, row.lane)} ${timeText(row.at)}`} sections={sections} placeholder={`Find ${a(value.labels.request)}`} onChoose={choose} />;
+        label={`${value.labels.request.one} · ${laneName(kind, row.lane)} ${startText(kind, row.at)}`} sections={sections} placeholder={`Find ${a(value.labels.request)}`} onChoose={choose} />;
 }
 
 /** A run of a lane's free bins: a drop, a pick's click and its Chooser each book there. */
 function FreeRow({ board, kind, row, shown }: RowPart & { shown: number }) {
-    const { styles } = board, { labels } = kind.value, lane = laneName(kind, row.lane), time = timeText(row.at);
+    const { styles } = board, { labels } = kind.value, lane = laneName(kind, row.lane), time = startText(kind, row.at), long = row.until!.getTime() - row.at.getTime();
     const target: PanelTarget = { type: "lane", kind: kind.slot, lane: row.lane, at: row.at }, { say, onBook } = sayAt(board, kind, target);
-    const words = { idle: `free for ${lengthText(row.until!.getTime() - row.at.getTime())}`, choose: `Choose ${a(labels.request)} for ${lane} at ${time}, or drag one here` };
+    const words = { idle: `free for ${kind.across ? counted(Math.round(long / kind.bin), binNoun(kind.bin)) : lengthText(long)}`, choose: `Choose ${a(labels.request)} for ${lane} ${kind.across ? "from" : "at"} ${time}, or drag one here` };
     const placeholder = (isOpen: boolean, button: boolean) => <Placeholder props={{ styles }} side="request" reserved={false} open={isOpen} button={button} say={say} words={words} />;
     const editable = board.editable && kind.commands.canEdit();
     return <Box css={styles.tableRow} role="row" data-allocation-row={row.key} data-kind="free" data-selected={selects(board.selection, kind, row) ? "" : undefined}
         onClick={event => { if (onRow(event)) board.inspect({ type: "slot", kind: kind.slot, lane: row.lane, at: row.at }); }}>
-        <Box css={styles.tableTime}>{time}</Box>
-        <Box css={styles.tableLane}>{lane}</Box>
+        <Box css={styles.tableTime}>{cellTime(kind, row.at, board.range)}</Box>
+        <Box css={styles.tableLane} title={lane}>{lane}</Box>
         <DropCell board={board} target={target} side="request" refuses="resource" span>
             {!editable ? placeholder(false, false) : onBook !== undefined
                 ? <Placeholder props={{ styles }} side="request" reserved={false} open={false} button say={say} words={words} onBook={onBook} />
@@ -415,6 +425,33 @@ function BookingRow({ board, kind, holder, row, id, booking, columns, shown, gri
         <Status styles={styles} status={status} word={status === "Reserved" ? labels.reserved : status} troubles={troubles} />
         {lines.slice(1).flatMap((line, i) => cells(line, i + 1))}
         {lines.length > 0 && rest && restCells(lines.length)}
+    </Box>;
+}
+
+/** A booking of a panel run across: its request, how much is in each of its bins, how many it has, and what is in none. */
+function AcrossRow({ board, kind, holder, row, id, booking, columns, shown, grips }: RowPart & {
+    holder: HolderBoard; id: string; booking: Booking; columns: readonly { text: string; warn: boolean }[] | undefined; shown: number; grips: boolean;
+}) {
+    const { styles } = board, { commands, context, value: { labels }, domain, held } = kind, committed = held.bookings.get(id), draft = committed === undefined || !domain.sameBooking(committed, booking);
+    const line = acrossLine(kind, holder, booking), status = rowStatus(row.kind, true, line.over.length > 0, draft), reserved = booking.request.type === "none", says = commands.bookingSays(id), lane = laneName(kind, row.lane);
+    const request = booking.request.type === "some" ? context.requests.get(booking.request.value) : undefined, target: PanelTarget = { type: "booking", kind: kind.slot, booking: id };
+    const given = useBookingFocusTarget<HTMLDivElement>(bookingFocusId(kind.slot, id));
+    return <Box ref={given} css={styles.tableRow} role="row" tabIndex={-1} data-allocation-row={row.key} data-kind={row.kind} data-locked={says !== undefined ? "" : undefined} data-selected={selects(board.selection, kind, row) ? "" : undefined}
+        data-draft={draft ? "" : undefined} data-conflict={kind.conflicted(id) ? "" : undefined} data-bounds={kind.bounded(id) ? "" : undefined}
+        onClick={event => { if (onRow(event)) board.inspect({ type: "booking", kind: kind.slot, id }); }}>
+        <Box css={styles.tableTime} data-holds="">{cellTime(kind, row.at, board.range)}</Box>
+        <Box css={styles.tableLane} title={lane}>{lane}</Box>
+        {reserved ? <DropCell board={board} target={target} side="request" span><ReservedRequest board={board} kind={kind} row={row} id={id} editable={takesEdit(board, kind, id)} target={target} /></DropCell> : <>
+            <DropCell board={board} target={target} side="request">
+                <RequestChip board={board} kind={kind} row={row} id={id} booking={booking} draft={draft} grips={grips} meta={request?.meta.type === "some" ? request.meta.value : undefined} op={opOf(board, kind, id)} />
+            </DropCell>
+            <Box css={styles.tableUnits}>{quantityText(booking.quantity, context.unit)}</Box>
+            {Array.from({ length: shown }, (_, i) => <Box key={i} css={styles.tableValue} data-tone={columns?.[i]?.warn === true ? "warning" : undefined}>{columns?.[i]?.text}</Box>)}
+        </>}
+        <Box css={styles.tableLoad} data-tone={line.over.length > 0 ? "danger" : undefined} data-allocation-amounts="" title={[line.amounts, ...line.over].join(" · ")}><span>{line.amounts}</span></Box>
+        <Box css={styles.tableLoad} data-allocation-length=""><span>{line.length}</span></Box>
+        <Box css={styles.tableLoad} data-tone={line.left === undefined ? undefined : "warning"} data-allocation-rest=""><span>{line.left}</span></Box>
+        <Status styles={styles} status={status} word={status === "Reserved" ? labels.reserved : status} troubles={line.over} />
     </Box>;
 }
 

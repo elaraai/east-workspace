@@ -21,8 +21,8 @@ import { joinedWords } from "../shared/schedule/words.js";
 import { binsOf } from "./lane-time.js";
 import { requestCards, resourceCards, type LibraryWords, type RequestCard, type ResourceCard } from "./library.js";
 import { allocationWords, compareFloat, type Booking } from "./model.js";
-import { a, lower, one, other } from "./nouns.js";
-import { lengthText, quantityText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { a, counted, lower, one, other } from "./nouns.js";
+import { binNoun, lengthText, quantityText, startText, troubleText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { binsOfRequest, panelGripKey, type PanelCardGrip } from "./panels-drag.js";
 import type { StockView } from "./stock.js";
 
@@ -40,6 +40,10 @@ const wordsOf = ({ value, context, flow }: KindBoard, layout: LibraryWords["layo
     quantity: n => quantityText(n, context.unit), number: n => quantityText(n, ""),
 });
 
+/** What a request's card is dropped on: a lane's bin or a resource; a lane's own bin alone, where its panel runs across; or, in the Table, a free row. */
+export const requestOnto = ({ value: { labels }, across }: Pick<KindBoard, "value" | "across">, layout: LibraryWords["layout"]): string =>
+    layout === "table" ? "a free row" : across ? `${a(labels.lane)}’s bin` : `${a(labels.lane)} or ${a(labels.resource)}`;
+
 /**
  * A kind's requests (§5.12): overdue, ready, removed from the plan and allocated, as a board of one day groups them.
  *
@@ -49,13 +53,15 @@ const wordsOf = ({ value, context, flow }: KindBoard, layout: LibraryWords["layo
  * @returns The cards, in their groups' order; each one's key is its grip's
  */
 export function panelRequestCards(kind: KindBoard, day: Date, layout: LibraryWords["layout"]): PanelRequestCard[] {
-    const { value, context, slot, bin } = kind, { labels, booking } = value, { keyType } = booking.kind.editing;
-    // Over stock nothing is held: a booking takes its lane, and one with no end takes a moment of it.
-    const takes = value.stocks.type === "none" ? undefined : (request: string, bookings: readonly Booking[]): string => !booking.span ? ""
-        : lengthText(bin * (bookings.length === 0 ? binsOfRequest(kind, request) : bookings.reduce((n, held) => n + binsOf(held, bin), 0)));
-    const onto = layout === "table" ? "a free row" : `${a(labels.lane)} or ${a(labels.resource)}`;
+    const { value, context, slot, bin, across } = kind, { booking } = value, { keyType } = booking.kind.editing;
+    const long = (request: string, bookings: readonly Booking[]): number => bookings.length === 0 ? binsOfRequest(kind, request) : bookings.reduce((n, held) => n + binsOf(held, bin), 0);
+    // Over stock nothing is held: a booking takes its lane, and one with no end takes a moment of it. Across, it takes its bins.
+    const takes = across ? (request: string, bookings: readonly Booking[]): string => counted(long(request, bookings), binNoun(bin))
+        : value.stocks.type === "none" ? undefined : (request: string, bookings: readonly Booking[]): string => !booking.span ? "" : lengthText(bin * long(request, bookings));
+    const words = wordsOf(kind, layout, requestOnto(kind, layout));
     const cards = requestCards({
-        context, day, plan: kind.plan, held: kind.held, words: { ...wordsOf(kind, layout, onto), takes }, keys: keyType.type === "some" ? kindKeys(keyType.value) : STRING_KEYS,
+        context, day, plan: kind.plan, held: kind.held, booked: value.booked,
+        words: { ...words, takes, ...(across ? { place: (held: Booking) => `${words.lane(held.lane)} from ${startText(kind, held.at)}`, here: (id: string) => kind.today.plan.bookings.has(id) } : {}) }, keys: keyType.type === "some" ? kindKeys(keyType.value) : STRING_KEYS,
     });
     return cards.map(({ grip, ...card }): PanelRequestCard => {
         const carries: PanelCardGrip = grip !== undefined && "booking" in grip ? { type: "removed", kind: slot, booking: grip.booking } : { type: "request", kind: slot, request: card.request };

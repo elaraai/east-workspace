@@ -21,7 +21,7 @@
  */
 
 import {
-    ArrayType, BlobType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, OptionType, StringType, isSubtype, isTypeEqual, none, printType,
+    ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, OptionType, SetType, StringType, isSubtype, isTypeEqual, none, printType,
     some, variant,
     type EastType, type ExprType, type StructType, type SubtypeExprOrValue,
 } from "@elaraai/east";
@@ -70,6 +70,12 @@ export interface AllocationRequestsConfig<R extends EastType> {
     /** Read-only lines in a booking's inspector (`Settings`). */
     details?: AllocationRequestAccessor<R, ArrayType<AllocationDetailType>>;
     /**
+     * Whether a booking the record holds has it already, whenever that is (`(d, key) => taken.has(key)`). The board reads the
+     * time in view and what leads to it: one booked outside that, which it cannot see, is not offered again. Omitted, every
+     * request with no booking in what the board read is offered.
+     */
+    booked?: AllocationRequestAccessor<R, BooleanType>;
+    /**
      * A new booking's own fields: the fields of the booking kind's row that no role maps, which a booking booked from it starts
      * with (`(l) => ({ specBooked: l.spec, … })`). Omitted, each takes its type's default, as a reservation's always do.
      */
@@ -94,6 +100,8 @@ export interface AllocationRequests {
     readonly holds: boolean;
     /** How long a booking of a request takes its lane, from its row and its key; `undefined`, one bin. */
     readonly duration: ExprType<FunctionType<[EastType, StringType], TimeStepType>> | undefined;
+    /** Whether a request is booked already, from its row and its key; `undefined` where the app does not say. */
+    readonly booked: ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined;
     /** The author's `values`, reified by the tag at the booking kind's own fields; `undefined` without one. */
     readonly values: ((row: ExprType<EastType>, key: ExprType<StringType>) => unknown) | undefined;
 }
@@ -155,6 +163,7 @@ export function allocationRequests<R extends EastType>(rows: ExprType<DictType<S
     const kind = accessor("kind", optString, "an Option of a String, what a request goes with on a resource", given.kind);
     const meta = accessor("meta", optString, "an Option of a String, a request's second line", given.meta);
     const due = accessor("due", OptionType(DateTimeType), "an Option of a DateTime, when a request is due", given.due);
+    const booked = accessor("booked", BooleanType, "a Boolean, whether a request is booked already", given.booked);
     const window = accessor("window", OptionType(AllocationIntervalType), "an Option of an Allocation.Types.Interval, a request's ready window", given.window);
     const details = accessor("details", ArrayType(AllocationDetailType), "an Array of Allocation.Types.Detail, the lines a booking's inspector shows", given.details);
     // One request from its row: each accessor called once.
@@ -180,21 +189,23 @@ export function allocationRequests<R extends EastType>(rows: ExprType<DictType<S
         request: request as unknown as ExprType<FunctionType<[EastType, StringType], AllocationRequestType>>,
         holds: hold !== undefined,
         duration: duration as unknown as ExprType<FunctionType<[EastType, StringType], TimeStepType>> | undefined,
+        booked: booked as unknown as ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined,
         values: given.values,
     };
 }
 
 /**
  * Refuses requests with no `hold` where the resources they are booked onto keep no stock: such a resource holds a booking for
- * its hold, which nothing else gives.
+ * its hold, which nothing else gives. One a booking has an amount a bin on holds it for its own bins.
  *
  * @param requests - The declaration
  * @param resources - The kind of the resources its bookings' allocations are on
- * @throws {Error} When the requests give no `hold` and the resources no `stock`
+ * @param amounts - Whether its bookings hold an amount in each bin they cover
+ * @throws {Error} When the requests give no `hold`, the resources no `stock` and the bookings no amounts
  * @internal
  */
-export function allocationHoldsCheck(requests: AllocationRequests, resources: ScheduleResourceKind<EastType, EastType>): void {
-    if (requests.holds || resources.accessors.stock !== undefined) return;
+export function allocationHoldsCheck(requests: AllocationRequests, resources: ScheduleResourceKind<EastType, EastType>, amounts = false): void {
+    if (requests.holds || amounts || resources.accessors.stock !== undefined) return;
     throw new Error("Allocation.requests: `hold` is an accessor, (row, key) => …, which the board reads of every request — give it");
 }
 
@@ -240,6 +251,23 @@ export function allocationDurationsOf(requests: AllocationRequests): ExprType<Di
         const durationOf = $.const(given);
         return durationOf(row as never, key);
     }) as unknown as ExprType<DictType<StringType, TimeStepType>>;
+}
+
+/**
+ * The requests a booking of the record has already, whenever it is, read from the app's rows through the declaration's
+ * `booked`.
+ *
+ * @param requests - The declaration
+ * @returns Their keys; empty for a declaration with no `booked`
+ * @internal
+ */
+export function allocationBookedOf(requests: AllocationRequests): ExprType<SetType<StringType>> {
+    const given = requests.booked;
+    if (given === undefined) return East.value(new Set<string>(), SetType(StringType));
+    return requests.rows.filter(($, row, key) => {
+        const bookedOf = $.const(given);
+        return bookedOf(row as never, key);
+    }).keys() as unknown as ExprType<SetType<StringType>>;
 }
 
 /**

@@ -31,6 +31,7 @@ import {
 import { AllocationStockFitRequestTypeFor, AllocationStockFitResultType } from "@elaraai/e3-ui/internal";
 import { optimiseKeyOf } from "../shared/func/optimise-diff.js";
 import { useFit, useFitScope, type FitQuestions } from "../shared/func/use-fit.js";
+import { PLAIN_FUNC_BINDING } from "../shared/func/use-func-call.js";
 import { fitFailure, useAllocationFit, type AllocationFitAsked } from "./fit.js";
 import type { AllocationDomain, AllocationValue, Context, Day, Fit, FitAsk } from "./model.js";
 
@@ -107,9 +108,9 @@ function useStockFit({ value, keyType, day, plan, context, asked: { sessions, dr
     const facts = useMemo<Facts>(() => ({ day, scope, drafts, page: context }), [day, scope, drafts, context]);
     const keyOf = useMemo(() => optimiseKeyOf(keyType), [keyType]);
     const requestType = useMemo(() => AllocationStockFitRequestTypeFor({ key: keyType }), [keyType]);
-    const { kind, flow } = value.booking;
+    const { kind, flow } = value.booking, bound = value.fit.type === "some" ? value.fit.value : undefined;
     const questions = useMemo((): FitQuestions<readonly Placement[], Day, Facts, StockFitResult> => ({
-        name: value.fit.name, binding: value.fit, sessions, requestType, resultType: AllocationStockFitResultType,
+        name: bound === undefined ? null : bound.name, binding: bound ?? PLAIN_FUNC_BINDING, sessions, requestType, resultType: AllocationStockFitResultType,
         key: idOf, answers: result => result.ask,
         request: (placements, within): StockFitRequest => ({
             ask: idOf(placements), day: within.day, kind: kind.key, flow, scope: within.scope,
@@ -120,7 +121,7 @@ function useStockFit({ value, keyType, day, plan, context, asked: { sessions, dr
         // A booking whose text no key of the bookings' type prints as is asked of no fit over them.
         complete: placements => placements.length > 0 && placements.every(({ booking }) => booking === undefined || keyOf(booking) !== undefined),
         further: () => undefined,
-    }), [value.fit, sessions, requestType, kind.key, flow, keyOf]);
+    }), [bound, sessions, requestType, kind.key, flow, keyOf]);
     const { answer, ask, error, retry, settled } = useFit(questions, plan, facts);
     const reply = useCallback((placements: readonly Placement[]): FitReply => {
         if (placements.length === 0) return { state: "judged", verdicts: [], basis: "" };

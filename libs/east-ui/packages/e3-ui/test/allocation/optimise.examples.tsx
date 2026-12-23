@@ -26,7 +26,7 @@ import { Allocation, Data, Func, Record, Schedule } from "@elaraai/e3-ui";
 import { KilnBooking, YardPlan, yardDay } from "./kiln-yard.js";
 import { requests, kilnBookings, kilns, yardBays, yardBookingRoles, yardDays, yardFit } from "./allocation.examples.js";
 import {
-    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
+    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,
 } from "./warehouse.js";
 
 // The warehouse's optimiser, which its board binds: the examples' package carries what an example module exports.
@@ -276,11 +276,11 @@ export const allocationPanelsOptimise = example({
         const bays = $.let(Data.bind(warehouseBays));
         const lines = $.let(Data.bind(warehouseLines));
         const days = $.let(Record.bind(warehouseDays));
-        // What a later day already books is left out: it is not read here, and would be offered again.
+        // What the records book, whichever day: the board reads the days it shows, and offers none of these again.
         const booked = $.let(Data.bind(warehouseDeliveries));
         const drawn = $.let(Data.bind(warehouseRuns));
-        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
-        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const ordered = $.let(booked.read().toSet((_$, b) => b.order.unwrap("some", () => "")));
+        const pulled = $.let(drawn.read().toSet((_$, b) => b.order.unwrap("some", () => "")));
         const fit = $.let(Func.bind(warehouseShelfFit));
         // The app's optimiser: the eye calls it once per run, with both records' unsaved edits as drafts.
         const optimise = $.let(Func.bind(warehouseOptimise));
@@ -312,11 +312,11 @@ export const allocationPanelsOptimise = example({
                 lines: Schedule.resources(lines.read(), { name: "Lines", icon: "industry", label: l => l.name }),
             }}
             requests={{
-                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {
-                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
+                orders: Allocation.requests(orders.read(), {
+                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => ordered.has(code),
                 }),
-                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {
-                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due),
+                pulls: Allocation.requests(pulls.read(), {
+                    label: o => o.code, quantity: o => o.pallets, duration: o => variant("hours", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => pulled.has(code),
                 }),
             }}
             periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "published" } })}

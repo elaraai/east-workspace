@@ -118,7 +118,8 @@ export function ownsRow(selection: Selection, row: TableRow): boolean {
  */
 export function tableBands(rows: readonly TableRow[], plan: Day, day: Date, bands: readonly BandStart[] = DEFAULT_BANDS): TableBand[] {
     return bands.map((band, i) => {
-        const to = bands[i + 1]?.from ?? 24;
+        // The last ends with its day: a period's bands run on past the first.
+        const to = bands[i + 1]?.from ?? 24 * (Math.floor(band.from / 24) + 1);
         const key = `${hour(band.from)}–${hour(to)}`;
         return bandOf(key, band.label.type === "some" ? band.label.value : key,
             rows.filter(r => { const h = (r.slotAt.getTime() - day.getTime()) / HOUR_MS; return h >= band.from && h < to; }), plan);

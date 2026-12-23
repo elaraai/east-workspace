@@ -8,7 +8,9 @@
  * by side, each on a time axis of its own, joined by links. A panel books, with
  * the bookings placed in its lanes, or holds, with what is allocated to its
  * resources; of two neighbours, one books and the other holds, and a booking
- * kind joins the two.
+ * kind joins the two. A kind that holds how much of a booking is in each bin
+ * has one panel of its own, across: its bookings are on the resource of their
+ * row.
  *
  * Here: a panel as an app declares it and as the payload carries it, with its
  * defaults, and what the tag refuses of a board's panels — a slot missing, a
@@ -20,7 +22,7 @@
 
 import {
     Expr, FloatType, NullType, StringType, StructType, VariantType, isVariant, variant,
-    type EastType, type SubtypeExprOrValue,
+    type EastType, type SubtypeExprOrValue, type ValueTypeOf,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import type { ScheduleEventKind } from "../schedule/events.js";
@@ -40,15 +42,19 @@ export const ALLOCATION_PERIODS: readonly AllocationPeriod[] = ["day", "week", "
 export interface AllocationPanel {
     /** The `resources` slot it draws: a booking kind's lanes, or what the allocations are on. */
     of: string;
-    /** Which way its time runs: down, the plan day; or across, the period holding it. By default down where it books, across where it holds. */
+    /**
+     * Which way its time runs: down, the plan day; or across, the period holding it. By default down where it books, across
+     * where it holds, and across for a kind with an amount in each bin.
+     */
     axis?: "vertical" | "horizontal";
     /**
      * Its bin, of any size: one step, or one for each period. By default an hour for a vertical panel, and for a horizontal
      * one 4 hours in a day and a day in a week or a month. A vertical panel draws the plan day whatever the period, so it
-     * takes one step.
+     * takes one step. So does the panel of a kind with an amount in each bin, whose amounts are by these bins: a day by
+     * default, or a step a day divides into, such as 12 hours.
      */
     every?: SubtypeExprOrValue<TimeStepType> | { readonly [P in AllocationPeriod]?: SubtypeExprOrValue<TimeStepType> };
-    /** The hours of a day it draws, `0 ≤ from < to ≤ 24`; the whole day by default. */
+    /** The hours of a day it draws, `0 ≤ from < to ≤ 24`; the whole day by default, and always for a kind with an amount in each bin, whose bins are its days, or parts of them. */
     hours?: { from: number; to: number };
 }
 
@@ -94,7 +100,7 @@ export interface AllocationPlace {
     readonly kind: ScheduleEventKind<EastType, EastType>;
     /** The `resources` slot of its lanes, its `resource.of`. */
     readonly lanes: string;
-    /** The `resources` slot of the resources its allocations are on, its `allocations.of`. */
+    /** The `resources` slot of the resources its allocations are on, its `allocations.of`; its lanes' own, for a kind with an amount in each bin. */
     readonly allocations: string;
 }
 
@@ -123,7 +129,9 @@ export function allocationSlotsOf(places: readonly AllocationPlace[]): readonly 
  * @returns The arrangement, in words; `undefined` for one the board draws
  */
 function notDrawnYet(panels: readonly (readonly [string, "vertical" | "horizontal"])[], places: readonly AllocationPlace[]): string | undefined {
-    if (panels.length === 1) return `a board of one panel ("${panels[0]![0]}")`;
+    const amounts = places.find((place) => place.kind.amounts);
+    if (panels.length === 1) return places.length === 1 && amounts !== undefined ? undefined : `a board of one panel ("${panels[0]![0]}")`;
+    if (amounts !== undefined) return `a panel of a kind with \`amounts\` ("${amounts.lanes}") beside another`;
     if (panels.length > 3) return `a board of ${panels.length} panels (${quoted(panels.map(([slot]) => slot))})`;
     for (const [slot, axis] of panels) {
         const books = places.filter((place) => place.lanes === slot);
@@ -134,6 +142,33 @@ function notDrawnYet(panels: readonly (readonly [string, "vertical" | "horizonta
         if (holds && axis === "vertical") return `a vertical panel that holds ("${slot}")`;
     }
     return undefined;
+}
+
+/** A day, in the units of a step a day may be cut into. */
+const IN_A_DAY: Readonly<Record<string, number>> = { minutes: 1440, hours: 24, days: 1 };
+
+/**
+ * The bin of a kind with an amount in each: one step in every period, the amounts being by it, which a day is cut into evenly.
+ *
+ * @param panel - The panel
+ * @returns The step in each period
+ * @throws {Error} For a step a period, and for one that days are not cut into evenly
+ */
+function amountBinOf(panel: AllocationPanel): Readonly<Record<AllocationPeriod, SubtypeExprOrValue<TimeStepType>>> {
+    const given = panel.every ?? variant("days", 1.0);
+    if (!(given instanceof Expr) && !isVariant(given)) {
+        throw new Error(`Allocation: \`panels\`' "${panel.of}" draws an amount in each bin, the same bins in every period — give its \`every\` as one step`);
+    }
+    if (!(given instanceof Expr)) {
+        const step = given as ValueTypeOf<TimeStepType>, times = (IN_A_DAY[step.type] ?? 0) / step.value;
+        // One worked out as the board is drawn is taken as it is.
+        if (!((step.value as unknown) instanceof Expr) && (times < 1 || !Number.isInteger(times))) {
+            throw new Error(`Allocation: \`panels\`' "${panel.of}" draws an amount in each bin, and its bins are days or parts of one — ` +
+                "give its `every` as a day, or as a step a day divides into: variant(\"hours\", 12)");
+        }
+    }
+    const step = given as SubtypeExprOrValue<TimeStepType>;
+    return { day: step, week: step, month: step };
 }
 
 /** A panel's bin in each period, resolved. */
@@ -164,8 +199,8 @@ function binsOf(panel: AllocationPanel, axis: "vertical" | "horizontal"): Readon
  * @param resources - The board's resource kinds, by slot
  * @returns The panels as the payload carries them, left to right
  * @throws {Error} When `panels` lists other slots than the ones the events book into or have allocations on, or one twice;
- *   for an axis, an `every` or `hours` of another form; for an arrangement that is not drawn yet; and for a kind whose two
- *   panels are not beside each other
+ *   for an axis, an `every` or `hours` of another form, or of one a kind with an amount in each bin does not take; for an
+ *   arrangement that is not drawn yet; and for a kind whose two panels are not beside each other
  * @internal
  */
 export function allocationPanelsOf(panels: readonly AllocationPanel[], places: readonly AllocationPlace[], resources: Kinds) {
@@ -175,33 +210,41 @@ export function allocationPanelsOf(panels: readonly AllocationPanel[], places: r
         throw new Error("Allocation: `panels` lists each slot the events book into or have allocations on, once each — " +
             `${quoted(slots)} — and it lists ${quoted(listed)}`);
     }
+    const amounts = (slot: string) => places.some((place) => place.lanes === slot && place.kind.amounts);
     const axes = panels.map((panel): readonly [string, "vertical" | "horizontal"] => {
-        const axis = panel.axis ?? (places.some((place) => place.lanes === panel.of) ? "vertical" : "horizontal");
+        const axis = panel.axis ?? (places.some((place) => place.lanes === panel.of) && !amounts(panel.of) ? "vertical" : "horizontal");
         if (axis !== "vertical" && axis !== "horizontal") {
             throw new Error(`Allocation: \`panels\`' "${panel.of}" runs "vertical" or "horizontal" — and its \`axis\` is "${String(axis)}"`);
+        }
+        if (axis === "vertical" && amounts(panel.of)) {
+            throw new Error(`Allocation: \`panels\`' "${panel.of}" draws an amount in each bin of a booking, along its row — its \`axis\` is "horizontal", its own by default`);
         }
         return [panel.of, axis];
     });
     const undrawn = notDrawnYet(axes, places);
     if (undrawn !== undefined) throw new Error(`Allocation: ${undrawn} is not drawn yet`);
-    for (const { slot, lanes, allocations } of places) {
-        if (Math.abs(listed.indexOf(lanes) - listed.indexOf(allocations)) !== 1) {
+    for (const { slot, kind, lanes, allocations } of places) {
+        if (!kind.amounts && Math.abs(listed.indexOf(lanes) - listed.indexOf(allocations)) !== 1) {
             throw new Error(`Allocation: events.${slot} books into "${lanes}" and has its allocations on "${allocations}", and those panels are not beside each other — ` +
                 "a link joins two neighbours");
         }
     }
     return panels.map((panel, i) => {
         const axis = axes[i]![1], kind = resources[panel.of]!, { from, to } = panel.hours ?? { from: 0, to: 24 };
+        if (panel.hours !== undefined && amounts(panel.of)) {
+            throw new Error(`Allocation: \`panels\`' "${panel.of}" draws an amount in each bin, and its bins are days or parts of one, whole — leave \`hours\` out`);
+        }
         if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to > 24 || from >= to) {
             throw new Error(`Allocation: \`panels\`' "${panel.of}" draws its \`hours\` from ${from} to ${to} — hours are within a day, 0 to 24, from before to`);
         }
-        return { slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), every: binsOf(panel, axis), hours: { from, to } };
+        return { slot: panel.of, name: kind.name, icon: kind.icon, axis: variant(axis, null), every: amounts(panel.of) ? amountBinOf(panel) : binsOf(panel, axis), hours: { from, to } };
     });
 }
 
 /**
  * Refuses a resources slot whose allocations need its `stock` where it gives none: resources that keep no stock hold what is
- * on them for a day, which no landing set later, no draw and no second kind says anything of.
+ * on them for a day, which no landing set later, no draw and no second kind says anything of. Refuses one that gives it where
+ * its bookings hold an amount in each bin, which takes up to its `max` in one and keeps nothing after.
  *
  * @param slot - The `resources` slot
  * @param resources - Its kind
@@ -210,8 +253,11 @@ export function allocationPanelsOf(panels: readonly AllocationPanel[], places: r
  * @internal
  */
 export function allocationStockCheck(slot: string, resources: ScheduleResourceKind<EastType, EastType>, places: readonly AllocationPlace[]): void {
+    const on = places.filter((place) => place.allocations === slot), amounts = on.find((place) => place.kind.amounts);
+    if (amounts !== undefined && resources.accessors.stock !== undefined) {
+        throw new Error(`Allocation: resources.${slot} gives its \`stock\`, and events.${amounts.slot} holds an amount in each bin of it, up to its \`max\` — leave \`stock\` out`);
+    }
     if (resources.accessors.stock !== undefined) return;
-    const on = places.filter((place) => place.allocations === slot);
     const lands = on.find((place) => place.kind.landing), drawn = on.find((place) => place.kind.flow === "out");
     const needs = lands !== undefined ? `events.${lands.slot} lands on it later than it starts`
         : drawn !== undefined ? `events.${drawn.slot} is drawn from it`

@@ -280,7 +280,7 @@ export {
 export {
     Schedule, type ScheduleNamespace,
     type ScheduleBacklog, type ScheduleEventKind, type ScheduleEventsBase, type ScheduleEventsConfig, type ScheduleInstantEventsConfig,
-    type ScheduleInstantTemplate, type ScheduleOverlapsLiteral, type ScheduleAllocations, type SchedulePatchInput, type SchedulePatchOf,
+    type ScheduleInstantTemplate, type ScheduleOverlapsLiteral, type ScheduleAllocations, type ScheduleAmounts, type SchedulePatchInput, type SchedulePatchOf,
     type SchedulePeriods, type SchedulePeriodsConfig, type ScheduleQuantity, type ScheduleRecordHandle, type ScheduleResourceKind,
     type ScheduleResourcesConfig, type ScheduleTemplate, type ScheduleNewValues,
 } from './schedule/index.js';

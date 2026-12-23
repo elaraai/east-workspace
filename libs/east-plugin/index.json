@@ -1,7 +1,7 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1547,
+    "totalEntries": 1549,
     "totalFiles": 275,
     "packages": {
       "east": 609,
@@ -9,7 +9,7 @@
       "east-node-io": 63,
       "east-py-datascience": 79,
       "east-ui": 323,
-      "e3-ui": 353,
+      "e3-ui": 355,
       "e3": 46,
       "e3-ui-cli": 8,
       "e3-create": 6
@@ -41135,7 +41135,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41169,7 +41170,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41209,7 +41211,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41241,7 +41244,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41272,7 +41276,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41305,7 +41310,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41333,7 +41339,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41364,7 +41371,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41392,7 +41400,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41421,7 +41430,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41455,7 +41465,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41483,7 +41494,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41511,7 +41523,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41544,7 +41557,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41579,7 +41593,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41614,7 +41629,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41647,7 +41663,8 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -41694,12 +41711,97 @@
         "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
       ],
-      "source": "// A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). Its days are published one at a time. It opens on the bays; the other panels fold to rails.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const ins = $.let(Record.bind(warehouseDeliveries));\n        const outs = $.let(Record.bind(warehouseRuns));\n        const orders = $.let(Data.bind(warehouseOrders));\n        const pulls = $.let(Data.bind(warehousePulls));\n        const shelves = $.let(Data.bind(warehouseShelves));\n        const bays = $.let(Data.bind(warehouseBays));\n        const lines = $.let(Data.bind(warehouseLines));\n        const days = $.let(Record.bind(warehouseDays));\n        // What each kind may book: a later day's bookings are not read here, so what they book is left out, not offered again.\n        const booked = $.let(Data.bind(warehouseDeliveries));\n        const drawn = $.let(Data.bind(warehouseRuns));\n        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        // One function judges both kinds: it is told which it is asked about.\n        const fit = $.let(Func.bind(warehouseShelfFit));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationPanels\" title=\"Warehouse day\" inspector\n            panels={[\n                { of: \"bays\", every: variant(\"minutes\", 30), hours: { from: 6, to: 15 } },\n                { of: \"shelves\", every: { day: variant(\"hours\", 4) } },\n                { of: \"lines\", every: variant(\"hours\", 1), hours: { from: 6, to: 22 } },\n            ]}\n            view={{ layout: \"timeline\", date: warehouseDay, period: \"day\", open: [\"bays\"] }}\n            events={{\n                deliveries: Schedule.events(ins, {\n                    name: \"Delivery\", icon: \"box\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"bays\" }, request: { field: \"order\", of: \"orders\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", lands: \"lands\" },\n                }),\n                runs: Schedule.events(outs, {\n                    name: \"Run\", icon: \"play\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"lines\" }, request: { field: \"order\", of: \"pulls\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", flow: \"out\" },\n                }),\n            }}\n            resources={{\n                bays: Schedule.resources(bays.read(), { name: \"Bays\", icon: \"truck-ramp-box\", label: b => b.name }),\n                shelves: Schedule.resources(shelves.read(), {\n                    name: \"Shelves\", icon: \"boxes-stacked\", label: s => s.name, meta: s => some(s.aisle),\n                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),\n                }),\n                lines: Schedule.resources(lines.read(), { name: \"Lines\", icon: \"industry\", label: l => l.name }),\n            }}\n            requests={{\n                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due),\n                    values: _o => ({ note: none }),\n                }),\n                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due),\n                }),\n            }}\n            fit={{ deliveries: fit, runs: fit }}\n            periods={Schedule.periods(days, { every: \"day\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            columns={{ deliveries: [{ key: \"note\", label: \"Note\", text: b => b.note.unwrap(\"some\", () => \"\") }] }}\n            library={[Allocation.library.requests(\"orders\"), Allocation.library.requests(\"pulls\")]}\n            labels={{ resource: { one: \"Shelf\", other: \"Shelves\" }, kinds: {\n                deliveries: { lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" } },\n                runs: { lane: \"Line\", request: \"Run\", booking: \"Run\" },\n            } }} />\n        </Box>;\n    }}</Reactive>)"
+      "source": "// A board of linked panels over a warehouse's own records: its bays, its shelves and its lines side by side, joined by links. Deliveries are booked into bays and land on shelves, runs are booked into lines and drawn from them, each kind with its own requests, fit, columns and nouns by its slot; and each shelf shows its stock over time, worked out from what it was last counted at. A bay's panel runs down in half hours, the shelves' across in 4 hour bins, or days in a week or a month. The fit, on e3, judges a placement by what the shelf has and is left with (Allocation.stock.answer). Its days are published one at a time. It opens on the bays; the other panels fold to rails.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const ins = $.let(Record.bind(warehouseDeliveries));\n        const outs = $.let(Record.bind(warehouseRuns));\n        const orders = $.let(Data.bind(warehouseOrders));\n        const pulls = $.let(Data.bind(warehousePulls));\n        const shelves = $.let(Data.bind(warehouseShelves));\n        const bays = $.let(Data.bind(warehouseBays));\n        const lines = $.let(Data.bind(warehouseLines));\n        const days = $.let(Record.bind(warehouseDays));\n        // What the records book, whichever day: the board reads the days it shows, and offers none of these again.\n        const booked = $.let(Data.bind(warehouseDeliveries));\n        const drawn = $.let(Data.bind(warehouseRuns));\n        const ordered = $.let(booked.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const pulled = $.let(drawn.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        // One function judges both kinds: it is told which it is asked about.\n        const fit = $.let(Func.bind(warehouseShelfFit));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationPanels\" title=\"Warehouse day\" inspector\n            panels={[\n                { of: \"bays\", every: variant(\"minutes\", 30), hours: { from: 6, to: 15 } },\n                { of: \"shelves\", every: { day: variant(\"hours\", 4) } },\n                { of: \"lines\", every: variant(\"hours\", 1), hours: { from: 6, to: 22 } },\n            ]}\n            view={{ layout: \"timeline\", date: warehouseDay, period: \"day\", open: [\"bays\"] }}\n            events={{\n                deliveries: Schedule.events(ins, {\n                    name: \"Delivery\", icon: \"box\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"bays\" }, request: { field: \"order\", of: \"orders\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", lands: \"lands\" },\n                }),\n                runs: Schedule.events(outs, {\n                    name: \"Run\", icon: \"play\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"lines\" }, request: { field: \"order\", of: \"pulls\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", flow: \"out\" },\n                }),\n            }}\n            resources={{\n                bays: Schedule.resources(bays.read(), { name: \"Bays\", icon: \"truck-ramp-box\", label: b => b.name }),\n                shelves: Schedule.resources(shelves.read(), {\n                    name: \"Shelves\", icon: \"boxes-stacked\", label: s => s.name, meta: s => some(s.aisle),\n                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),\n                }),\n                lines: Schedule.resources(lines.read(), { name: \"Lines\", icon: \"industry\", label: l => l.name }),\n            }}\n            requests={{\n                orders: Allocation.requests(orders.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due),\n                    booked: (_o, code) => ordered.has(code), values: _o => ({ note: none }),\n                }),\n                pulls: Allocation.requests(pulls.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => pulled.has(code),\n                }),\n            }}\n            fit={{ deliveries: fit, runs: fit }}\n            periods={Schedule.periods(days, { every: \"day\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            columns={{ deliveries: [{ key: \"note\", label: \"Note\", text: b => b.note.unwrap(\"some\", () => \"\") }] }}\n            library={[Allocation.library.requests(\"orders\"), Allocation.library.requests(\"pulls\")]}\n            labels={{ resource: { one: \"Shelf\", other: \"Shelves\" }, kinds: {\n                deliveries: { lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" } },\n                runs: { lane: \"Line\", request: \"Run\", booking: \"Run\" },\n            } }} />\n        </Box>;\n    }}</Reactive>)"
+    },
+    {
+      "id": "e3-ui:allocation.examples.tsx:allocationWindows",
+      "skill": "e3-ui",
+      "package": "e3-ui",
+      "file": "east-ui/packages/e3-ui/test/allocation/allocation.examples.tsx",
+      "suite": "",
+      "test": "A board of one panel over delivery windows: each window takes a warehouse for one or more days of the week in view, with an amount for each day (amounts, in place of allocations). The warehouses are the rows, the days the bins. An amount is typed in its bar, or in the Inspector, and together they are never more than the delivery; what is left over is said on the bar. A window moves, or is stretched by either end, a whole day at a time: stretched, its delivery is shared over the new days, evenly in the field's steps of 10 with the rest on the first. A warehouse takes up to its max a day, and a day over it is an issue. No fit is given. Its weeks are published one at a time.",
+      "keywords": [
+        "Allocation",
+        "panels",
+        "amounts",
+        "amount a day",
+        "delivery windows",
+        "one panel",
+        "horizontal",
+        "resize",
+        "stretch",
+        "typed amounts",
+        "max a day",
+        "period",
+        "week",
+        "Schedule.events",
+        "Schedule.field.number",
+        "step",
+        "Schedule.resources",
+        "Allocation.requests",
+        "duration",
+        "window",
+        "Schedule.periods",
+        "Publish"
+      ],
+      "imports": [
+        "import { ArrayType, DateTimeType, DictType, East, FunctionType, NullType, PatchType, SetType, StringType, example, none, some, variant } from \"@elaraai/east\";",
+        "import e3 from \"@elaraai/e3\";",
+        "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
+        "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
+        "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// A board of one panel over delivery windows: each window takes a warehouse for one or more days of the week in view, with an amount for each day (amounts, in place of allocations). The warehouses are the rows, the days the bins. An amount is typed in its bar, or in the Inspector, and together they are never more than the delivery; what is left over is said on the bar. A window moves, or is stretched by either end, a whole day at a time: stretched, its delivery is shared over the new days, evenly in the field's steps of 10 with the rest on the first. A warehouse takes up to its max a day, and a day over it is an issue. No fit is given. Its weeks are published one at a time.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const windows = $.let(Record.bind(deliveryWindows));\n        const deliveries = $.let(Data.bind(windowDeliveries));\n        const warehouses = $.let(Data.bind(windowWarehouses));\n        const weeks = $.let(Record.bind(windowWeeks));\n        // What the windows book, whichever week: the board reads the week it shows, and offers none of these again.\n        const booked = $.let(Data.bind(deliveryWindows));\n        const taken = $.let(booked.read().toSet((_$, w) => w.delivery.unwrap(\"some\", () => \"\")));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationWindows\" title=\"Delivery windows\" inspector\n            panels={[{ of: \"warehouses\", every: variant(\"days\", 1) }]}\n            view={{ layout: \"timeline\", date: windowDay, period: \"week\" }}\n            events={{ windows: Schedule.events(windows, {\n                name: \"Window\", icon: \"box\", start: \"start\", end: \"end\",\n                resource: { field: \"warehouse\", of: \"warehouses\" }, request: \"delivery\",\n                quantity: { field: \"tonnes\", unit: \"t\" }, amounts: { field: \"comes\" },\n                fields: { tonnes: Schedule.field.number({ label: \"QTY\", min: 0, step: 10 }) },\n            }) }}\n            resources={{ warehouses: Schedule.resources(warehouses.read(), { name: \"Warehouses\", icon: \"warehouse\", label: w => w.name, min: _w => 0.0, max: w => w.max }) }}\n            requests={Allocation.requests(deliveries.read(), {\n                label: d => d.code, quantity: d => d.tonnes, duration: d => variant(\"days\", d.days), meta: d => some(d.goods), due: d => some(d.due), window: d => some({ from: d.from, to: d.to }), booked: (_d, code) => taken.has(code),\n            })}\n            periods={Schedule.periods(weeks, { every: \"week\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            library={[Allocation.library.requests(), Allocation.library.resources()]}\n            labels={{ lane: \"Warehouse\", resource: \"Warehouse\", request: { one: \"Delivery\", other: \"Deliveries\" }, booking: \"Window\", groups: { ready: \"Due this week\" } }} />\n        </Box>;\n    }}</Reactive>)"
+    },
+    {
+      "id": "e3-ui:allocation.examples.tsx:allocationHalfDays",
+      "skill": "e3-ui",
+      "package": "e3-ui",
+      "file": "east-ui/packages/e3-ui/test/allocation/allocation.examples.tsx",
+      "suite": "",
+      "test": "Delivery windows by the half day: one setting on the panel, every variant(\"hours\", 12), and the week is 14 bins. A window moves and stretches by the half day and holds an amount for each, a warehouse's max is for a half day, and the panel scrolls sideways under its labels where its bins are narrower than 96px. Its own split (amounts.split) shares a delivery over a window's half days, twice as much in a morning as in an afternoon.",
+      "keywords": [
+        "Allocation",
+        "panels",
+        "amounts",
+        "split",
+        "half day",
+        "bin",
+        "every",
+        "hours",
+        "12 hours",
+        "one panel",
+        "horizontal",
+        "resize",
+        "stretch",
+        "Schedule.events",
+        "Schedule.resources",
+        "Allocation.requests"
+      ],
+      "imports": [
+        "import { ArrayType, DateTimeType, DictType, East, FunctionType, NullType, PatchType, SetType, StringType, example, none, some, variant } from \"@elaraai/east\";",
+        "import e3 from \"@elaraai/e3\";",
+        "import { Box, Button, Field, HStack, Reactive, Select, Slice, State, Text, UIComponentType, VStack } from \"@elaraai/east-ui\";",
+        "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
+        "import {\n    Bay, Delivery, Kiln, KilnBooking, MinimalBooking, TimberLoad, YardDay, YardWeek, yardRequests, yardBayRows, yardBookingHistoryRows, yardBookingRows, yardDay, yardDayHistoryRows,\n    yardDayRows, yardDeliveryRows, yardKilns, yardMinimalBookingRows, yardPublishedDay, yardSplitDay, yardWeekRows,\n} from \"./kiln-yard.js\";",
+        "import {\n    deliveryWindows, halfDayDeliveries, halfDayWindows, morningsFirst, windowDay, windowDeliveries, windowWarehouses, windowWeeks,\n} from \"./delivery-windows.js\";",
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOrders, warehousePulls, warehouseRuns,\n    warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// Delivery windows by the half day: one setting on the panel, every variant(\"hours\", 12), and the week is 14 bins. A window moves and stretches by the half day and holds an amount for each, a warehouse's max is for a half day, and the panel scrolls sideways under its labels where its bins are narrower than 96px. Its own split (amounts.split) shares a delivery over a window's half days, twice as much in a morning as in an afternoon.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const windows = $.let(Record.bind(halfDayWindows));\n        const deliveries = $.let(Data.bind(halfDayDeliveries));\n        const warehouses = $.let(Data.bind(windowWarehouses));\n        const booked = $.let(Data.bind(halfDayWindows));\n        const taken = $.let(booked.read().toSet((_$, w) => w.delivery.unwrap(\"some\", () => \"\")));\n        const split = $.const(morningsFirst);\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationHalfDays\" title=\"Delivery windows\" inspector\n            panels={[{ of: \"warehouses\", every: variant(\"hours\", 12) }]}\n            view={{ layout: \"timeline\", date: windowDay, period: \"week\" }}\n            events={{ windows: Schedule.events(windows, {\n                name: \"Window\", icon: \"box\", start: \"start\", end: \"end\",\n                resource: { field: \"warehouse\", of: \"warehouses\" }, request: \"delivery\",\n                quantity: { field: \"tonnes\", unit: \"t\" }, amounts: { field: \"comes\", split },\n                fields: { tonnes: Schedule.field.number({ label: \"QTY\", min: 0, step: 10 }) },\n            }) }}\n            resources={{ warehouses: Schedule.resources(warehouses.read(), { name: \"Warehouses\", icon: \"warehouse\", label: w => w.name, min: _w => 0.0, max: w => w.max.divide(2.0) }) }}\n            requests={Allocation.requests(deliveries.read(), {\n                label: d => d.code, quantity: d => d.tonnes, duration: d => variant(\"days\", d.days), meta: d => some(d.goods), due: d => some(d.due), window: d => some({ from: d.from, to: d.to }), booked: (_d, code) => taken.has(code),\n            })}\n            library={[Allocation.library.requests()]}\n            labels={{ lane: \"Warehouse\", resource: \"Warehouse\", request: { one: \"Delivery\", other: \"Deliveries\" }, booking: \"Window\", groups: { ready: \"Due this week\" } }} />\n        </Box>;\n    }}</Reactive>)"
     },
     {
       "id": "e3-ui:fit.examples.ts:allocationDayLoads",
@@ -41961,7 +42063,7 @@
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import { KilnBooking, YardPlan, yardDay } from \"./kiln-yard.js\";",
         "import { requests, kilnBookings, kilns, yardBays, yardBookingRoles, yardDays, yardFit } from \"./allocation.examples.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
@@ -42004,12 +42106,12 @@
         "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
         "import { KilnBooking, YardPlan, yardDay } from \"./kiln-yard.js\";",
         "import { requests, kilnBookings, kilns, yardBays, yardBookingRoles, yardDays, yardFit } from \"./allocation.examples.js\";",
-        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseNextDay, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
+        "import {\n    warehouseBays, warehouseDay, warehouseDays, warehouseDeliveries, warehouseLines, warehouseOptimise, warehouseOrders, warehousePulls, warehouseRuns, warehouseShelfFit, warehouseShelves,\n} from \"./warehouse.js\";"
       ],
       "languages": [
         "tsx"
       ],
-      "source": "// The Elara eye on a board of linked panels (#2093): `optimise` is Func.bind of one e3.function over both booking kinds — Allocation.Types.OptimiseRequest in; Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings }) out, a patch of each kind's record by its slot in `events`, both records listed in `drafts`. The warehouse's books every delivery due and waiting into the bay free first, then every run due into the line free first, each on the shelf its fit's own rule ranks best (Allocation.stock.answer, Allocation.stock.rule), the runs after the deliveries so that what lands can be drawn. The answer lands as one edit over both records: each booking's mark in its own panel, one Undo for all of it, and Save a commit a record.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const ins = $.let(Record.bind(warehouseDeliveries));\n        const outs = $.let(Record.bind(warehouseRuns));\n        const orders = $.let(Data.bind(warehouseOrders));\n        const pulls = $.let(Data.bind(warehousePulls));\n        const shelves = $.let(Data.bind(warehouseShelves));\n        const bays = $.let(Data.bind(warehouseBays));\n        const lines = $.let(Data.bind(warehouseLines));\n        const days = $.let(Record.bind(warehouseDays));\n        // What a later day already books is left out: it is not read here, and would be offered again.\n        const booked = $.let(Data.bind(warehouseDeliveries));\n        const drawn = $.let(Data.bind(warehouseRuns));\n        const ordered = $.let(booked.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const pulled = $.let(drawn.read().filter((_$, b) => b.start.greaterEqual(warehouseNextDay)).toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const fit = $.let(Func.bind(warehouseShelfFit));\n        // The app's optimiser: the eye calls it once per run, with both records' unsaved edits as drafts.\n        const optimise = $.let(Func.bind(warehouseOptimise));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationPanelsOptimise\" title=\"Warehouse day\" inspector fit={{ deliveries: fit, runs: fit }} optimise={optimise}\n            panels={[\n                { of: \"bays\", every: variant(\"minutes\", 30), hours: { from: 6, to: 15 } },\n                { of: \"shelves\", every: { day: variant(\"hours\", 4) } },\n                { of: \"lines\", every: variant(\"hours\", 1), hours: { from: 6, to: 22 } },\n            ]}\n            view={{ layout: \"timeline\", date: warehouseDay, period: \"day\" }}\n            events={{\n                deliveries: Schedule.events(ins, {\n                    name: \"Delivery\", icon: \"box\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"bays\" }, request: { field: \"order\", of: \"orders\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", lands: \"lands\" },\n                }),\n                runs: Schedule.events(outs, {\n                    name: \"Run\", icon: \"play\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"lines\" }, request: { field: \"order\", of: \"pulls\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", flow: \"out\" },\n                }),\n            }}\n            resources={{\n                bays: Schedule.resources(bays.read(), { name: \"Bays\", icon: \"truck-ramp-box\", label: b => b.name }),\n                shelves: Schedule.resources(shelves.read(), {\n                    name: \"Shelves\", icon: \"boxes-stacked\", label: s => s.name, meta: s => some(s.aisle),\n                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),\n                }),\n                lines: Schedule.resources(lines.read(), { name: \"Lines\", icon: \"industry\", label: l => l.name }),\n            }}\n            requests={{\n                orders: Allocation.requests(orders.read().filter((_$, _o, code) => ordered.has(code).not()), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due),\n                }),\n                pulls: Allocation.requests(pulls.read().filter((_$, _o, code) => pulled.has(code).not()), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due),\n                }),\n            }}\n            periods={Schedule.periods(days, { every: \"day\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            library={[Allocation.library.requests(\"orders\"), Allocation.library.requests(\"pulls\")]}\n            labels={{ resource: { one: \"Shelf\", other: \"Shelves\" }, kinds: {\n                deliveries: { lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" } },\n                runs: { lane: \"Line\", request: \"Run\", booking: \"Run\" },\n            } }} />\n        </Box>;\n    }}</Reactive>)"
+      "source": "// The Elara eye on a board of linked panels (#2093): `optimise` is Func.bind of one e3.function over both booking kinds — Allocation.Types.OptimiseRequest in; Allocation.Types.OptimiseResult({ deliveries: WarehouseBookings, runs: WarehouseBookings }) out, a patch of each kind's record by its slot in `events`, both records listed in `drafts`. The warehouse's books every delivery due and waiting into the bay free first, then every run due into the line free first, each on the shelf its fit's own rule ranks best (Allocation.stock.answer, Allocation.stock.rule), the runs after the deliveries so that what lands can be drawn. The answer lands as one edit over both records: each booking's mark in its own panel, one Undo for all of it, and Save a commit a record.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const ins = $.let(Record.bind(warehouseDeliveries));\n        const outs = $.let(Record.bind(warehouseRuns));\n        const orders = $.let(Data.bind(warehouseOrders));\n        const pulls = $.let(Data.bind(warehousePulls));\n        const shelves = $.let(Data.bind(warehouseShelves));\n        const bays = $.let(Data.bind(warehouseBays));\n        const lines = $.let(Data.bind(warehouseLines));\n        const days = $.let(Record.bind(warehouseDays));\n        // What the records book, whichever day: the board reads the days it shows, and offers none of these again.\n        const booked = $.let(Data.bind(warehouseDeliveries));\n        const drawn = $.let(Data.bind(warehouseRuns));\n        const ordered = $.let(booked.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const pulled = $.let(drawn.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const fit = $.let(Func.bind(warehouseShelfFit));\n        // The app's optimiser: the eye calls it once per run, with both records' unsaved edits as drafts.\n        const optimise = $.let(Func.bind(warehouseOptimise));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationPanelsOptimise\" title=\"Warehouse day\" inspector fit={{ deliveries: fit, runs: fit }} optimise={optimise}\n            panels={[\n                { of: \"bays\", every: variant(\"minutes\", 30), hours: { from: 6, to: 15 } },\n                { of: \"shelves\", every: { day: variant(\"hours\", 4) } },\n                { of: \"lines\", every: variant(\"hours\", 1), hours: { from: 6, to: 22 } },\n            ]}\n            view={{ layout: \"timeline\", date: warehouseDay, period: \"day\" }}\n            events={{\n                deliveries: Schedule.events(ins, {\n                    name: \"Delivery\", icon: \"box\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"bays\" }, request: { field: \"order\", of: \"orders\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", lands: \"lands\" },\n                }),\n                runs: Schedule.events(outs, {\n                    name: \"Run\", icon: \"play\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"lines\" }, request: { field: \"order\", of: \"pulls\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", flow: \"out\" },\n                }),\n            }}\n            resources={{\n                bays: Schedule.resources(bays.read(), { name: \"Bays\", icon: \"truck-ramp-box\", label: b => b.name }),\n                shelves: Schedule.resources(shelves.read(), {\n                    name: \"Shelves\", icon: \"boxes-stacked\", label: s => s.name, meta: s => some(s.aisle),\n                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),\n                }),\n                lines: Schedule.resources(lines.read(), { name: \"Lines\", icon: \"industry\", label: l => l.name }),\n            }}\n            requests={{\n                orders: Allocation.requests(orders.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => ordered.has(code),\n                }),\n                pulls: Allocation.requests(pulls.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => pulled.has(code),\n                }),\n            }}\n            periods={Schedule.periods(days, { every: \"day\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            library={[Allocation.library.requests(\"orders\"), Allocation.library.requests(\"pulls\")]}\n            labels={{ resource: { one: \"Shelf\", other: \"Shelves\" }, kinds: {\n                deliveries: { lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" } },\n                runs: { lane: \"Line\", request: \"Run\", booking: \"Run\" },\n            } }} />\n        </Box>;\n    }}</Reactive>)"
     },
     {
       "id": "e3-ui:stock.examples.ts:allocationStockOpening",

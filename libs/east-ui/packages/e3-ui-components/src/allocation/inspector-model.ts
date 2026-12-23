@@ -17,7 +17,7 @@
 import type { SortedMap, option } from "@elaraai/east";
 import { formatDatePattern } from "@elaraai/east-ui-components/internal";
 import { rankOf, type Grip, type LibraryGrip } from "./drag.js";
-import { compareDate, compareFloat, compareString, allocationsOf, unavailableLine, type Booking, type Context, type Day, type Fit, type FitReading, type FitResult,
+import { bookedElsewhere, compareDate, compareFloat, compareString, allocationsOf, unavailableLine, type Booking, type Context, type Day, type Fit, type FitReading, type FitResult,
     type Issue, type Load, type ResourceLine, type ResourceRow, type Slot, type TimeStep } from "./model.js";
 import { DEFAULT_NOUNS, a, counted, lower, one, other, type Noun, type Nouns } from "./nouns.js";
 import { countedIssues, issueParts } from "./toolbar.js";
@@ -39,6 +39,9 @@ export interface InspectorWords {
     key: (id: string) => string;
     /** A resource's load, naming the limit it breaks (A19): e3-ui's. */
     load: (fill: number, resource: ResourceRow) => string;
+    /** When a booking starts, and where or how long it is, where its time of day and its lane do not say it: `Mon 10`, `3 days`. */
+    start?: ((at: Date) => string) | undefined;
+    span?: ((booking: Booking) => string) | undefined;
 }
 
 /** A head's status (A56, A60–A62): its word and tone, a draft's ring, and a draft's chip. */
@@ -253,7 +256,7 @@ export function matesOf(plan: Day, held: Day | undefined, resource: string, cont
         .map(([id, booking]) => {
             const meta = booking.request.type === "some" ? context.requests.get(booking.request.value)?.meta : undefined;
             return {
-                id, time: timeText(booking.at), lane: words.lane(booking.lane), code: bookingCode(context, booking, words.nouns),
+                id, time: (words.start ?? timeText)(booking.at), lane: words.span?.(booking) ?? words.lane(booking.lane), code: bookingCode(context, booking, words.nouns),
                 quantity: booking.request.type === "none" ? lower(words.nouns.reserved) : words.quantity(booking.allocations.get(resource)!),
                 tip: `${words.nouns.booking.one} ${held?.bookings.has(id) === true ? words.key(id) : "new"}${meta?.type === "some" ? ` · ${meta.value}` : ""}`,
             };
@@ -271,6 +274,7 @@ export function matesOf(plan: Day, held: Day | undefined, resource: string, cont
  */
 export function wasLine(committed: Booking | undefined, context: Context, words: InspectorWords): string {
     if (committed === undefined) return "new booking · not in the plan yet";
+    if (words.start !== undefined) return `was ${words.lane(committed.lane)} from ${words.start(committed.at)}${words.span === undefined ? "" : ` · ${words.span(committed)}`}`;
     const first = allocationsOf(committed)[0];
     return `was ${first === undefined ? "not linked" : nameOf(context, first.key)} · ${words.lane(committed.lane)} ${timeText(committed.at)}`;
 }
@@ -310,10 +314,10 @@ export interface BookOption {
  * them (A51): the requests still to book, overdue first, then the committed
  * bookings the drafts removed — of the requests the narrowing shows (A99).
  *
- * @param args - The day as drafted and as the record holds it, every request, the plan day, the requests shown and the words
+ * @param args - The day as drafted and as the record holds it, every request, the plan day, the requests shown, the words and the requests the app says are booked
  * @returns The bookings, in order
  */
-export function bookOptions(args: { plan: Day; held: Day | undefined; context: Context; day: Date; shown: option<ReadonlySet<string>>; words: InspectorWords }): BookOption[] {
+export function bookOptions(args: { plan: Day; held: Day | undefined; context: Context; day: Date; shown: option<ReadonlySet<string>>; words: InspectorWords; booked?: ReadonlySet<string> | undefined }): BookOption[] {
     const { plan, held, context, day, shown, words } = args;
     const shows = (key: string) => shown.type === "none" || shown.value.has(key);
     const booked = new Set<string>();
@@ -321,7 +325,7 @@ export function bookOptions(args: { plan: Day; held: Day | undefined; context: C
     const removed = [...(held?.bookings ?? [])].filter(([id, booking]) => booking.request.type === "some" && !plan.bookings.has(id));
     const removedRequests = new Set(removed.map(([, booking]) => booking.request.type === "some" ? booking.request.value : ""));
     const overdue = (key: string) => { const due = context.requests.get(key)?.due; return due?.type === "some" && compareDate(due.value, day) < 0; };
-    const toBook = [...context.requests.keys()].filter(key => !booked.has(key) && !removedRequests.has(key) && shows(key));
+    const elsewhere = bookedElsewhere(args.booked, held), toBook = [...context.requests.keys()].filter(key => !booked.has(key) && !removedRequests.has(key) && !elsewhere.has(key) && shows(key));
     const out: BookOption[] = [];
     for (const late of [true, false]) {
         for (const key of toBook.filter(k => overdue(k) === late)) {

@@ -11,22 +11,23 @@
  * resource's stock — over views the stock's own arithmetic makes.
  */
 import { describe, expect, test } from "vitest";
-import { SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some, variant } from "@elaraai/east";
 import type { Booking, Day, ResourceRow, SortedLoads } from "./model.js";
 import { lengthText } from "./panels-board.js";
 import {
-    allocationDrafted, allocationLines, binText, landingText, ofMost, panelBandLine, panelBands, panelRows, peakFrom, rowLines, rowTroubles, stockAt, type FiguresHolder, type PanelRowsArgs,
+    acrossLine, allocationDrafted, allocationLines, binText, dayBands, landingText, ofMost, panelBandLine, panelBands, panelRows, peakFrom, rowLines, rowTroubles, stockAt, type FiguresHolder, type PanelRowsArgs,
 } from "./panel-table-rows.js";
+import type { HolderBoard, KindBoard } from "./panels-board.js";
 import { stockView, type StockMove } from "./stock.js";
 import type { BandStart, TableRow } from "./table-rows.js";
 
-const byString = compareFor(StringType), HOUR = 3_600_000, HALF = HOUR / 2;
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType), HOUR = 3_600_000, HALF = HOUR / 2;
 const at = (hour: number, day = 11) => new Date(Date.UTC(2027, 4, day, 0, hour * 60));
 const day = at(0);
 /** A booking of a lane from one hour to another, of a request unless it is a reservation. */
 const booking = (lane: string, from: number, to: number | undefined, more: { quantity?: number; on?: [string, number][]; lands?: [string, Date][]; reserved?: boolean; day?: number } = {}): Booking => ({
     lane, at: at(from, more.day), end: to === undefined ? none : some(at(to, more.day)), request: more.reserved === true ? none : some("R"), quantity: more.quantity ?? 0, kind: none, hold: variant("days", 1),
-    allocations: new SortedMap(more.on ?? [], byString), lands: new SortedMap(more.lands ?? [], byString), row: null,
+    allocations: new SortedMap(more.on ?? [], byString), lands: new SortedMap(more.lands ?? [], byString), amounts: new SortedMap<Date, number>([], byDate), row: null,
 }) as unknown as Booking;
 const dayOf = (bookings: readonly (readonly [string, Booking])[]): Day => ({ status: variant("draft", null), bookings: new SortedMap(bookings.map(([id, of]): [string, Booking] => [id, of]), byString) }) as unknown as Day;
 const BANDS: readonly BandStart[] = [{ label: some("Morning"), from: 0 }, { label: some("Afternoon"), from: 12 }];
@@ -183,5 +184,37 @@ describe("when an allocation lands", () => {
         expect(landingText({ bins: BINS }, at(9.5), day, "week")).toBe("Tue 11");
         expect(landingText({ bins: BINS.slice(2) }, at(5), day, "day")).toBe("05:00");
         expect(binText({ from: at(0), to: at(4) })).toBe("00:00–04:00");
+    });
+});
+
+describe("a panel run across", () => {
+    const DAY = 24 * HOUR, from = at(0, 10), week = Array.from({ length: 7 }, (_, i) => ({ from: at(0, 10 + i), to: at(0, 11 + i) }));
+    /** A window over whole days of May, with an amount in each. */
+    const window = (lane: string, first: number, amounts: readonly number[], quantity = amounts.reduce((n, amount) => n + amount, 0)): Booking => ({
+        ...booking(lane, 0, amounts.length * 24, { day: first, quantity, on: [[lane, amounts.reduce((n, amount) => n + amount, 0)]] }),
+        end: some(at(0, first + amounts.length)), amounts: new SortedMap<Date, number>(amounts.map((amount, i): [Date, number] => [at(0, first + i), amount]), byDate),
+    }) as unknown as Booking;
+    const rows = (bookings: readonly (readonly [string, Booking])[], lanes = ["L1"]) => panelRows({
+        day, hours: { from: 0, to: 24 }, bin: DAY, lanes: lanes.map(key => ({ key, offset: 0 })), today: new Map(bookings), plan: bookings, bands: dayBands(from, at(0, 17)), across: { from, count: 7 },
+    });
+    const told = (of: readonly TableRow[]) => of.map(({ lane, at: since, until, booking: id }) => `${lane} ${since.getUTCDate()} ${id ?? `free ${(until!.getTime() - since.getTime()) / DAY}`}`);
+
+    test("a row a window, and one a run of days its lane has nothing in, whatever days that goes on into", () => {
+        expect(told(rows([["1", window("L1", 11, [20, 20])], ["2", window("L1", 12, [5])]], ["L1", "L2"]))).toEqual(["L1 10 free 1", "L2 10 free 7", "L1 11 1", "L1 12 2", "L1 13 free 4"]);
+    });
+    test("one that started before the week is in its first day, and says its own start; its days there are taken", () => {
+        const all = rows([["1", window("L1", 8, [1, 1, 1, 1])]]);
+        expect(told(all)).toEqual(["L1 8 1", "L1 12 free 5"]);
+        expect(all[0]!.slotAt).toEqual(from);
+        expect(panelBands(all, dayOf([["1", window("L1", 8, [1, 1, 1, 1])]]), from, dayBands(from, at(0, 17)), ALL).map(({ label, rows: held }) => [label, held.length])).toEqual([["Mon 10", 1], ["Wed 12", 1]]);
+    });
+    test("its bands are the period's days, by name", () => {
+        expect(dayBands(from, at(0, 13)).map(({ label, from: hour }) => [label.type === "some" ? label.value : "", hour])).toEqual([["Mon 10", 0], ["Tue 11", 24], ["Wed 12", 48]]);
+    });
+    test("its line: an amount a day, how long it is, what is in none, and its days over what the lane takes", () => {
+        const plan = [["1", window("L1", 11, [40, 0, 30], 80)], ["2", window("L1", 13, [90, 90])]] as const, kind = { across: true, bin: DAY, today: { plan: dayOf(plan) } } as unknown as KindBoard;
+        const holder = { bins: week, unit: "t", byKey: new Map([["L1", { ...resource("L1", 100) }]]) } as unknown as HolderBoard;
+        expect(acrossLine(kind, holder, plan[0][1])).toEqual({ amounts: "40 · 0 · 30", length: "3 days", left: "10 t", over: ["over max by 20 t on Thu 13"] });
+        expect(acrossLine(kind, holder, window("L2", 10, [5]))).toEqual({ amounts: "5", length: "1 day", left: undefined, over: [] });
     });
 });

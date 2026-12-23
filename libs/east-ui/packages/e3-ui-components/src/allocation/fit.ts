@@ -45,6 +45,7 @@ import { optimiseIdOf, optimiseKeyOf } from "../shared/func/optimise-diff.js";
 import type { OptimiseSlice } from "../shared/func/optimise-slice.js";
 import { recordPatchDrafts, type EntryChange } from "../shared/func/patch-draft.js";
 import { useFit, useFitScope, type FitAnswers, type FitQuestions } from "../shared/func/use-fit.js";
+import { PLAIN_FUNC_BINDING } from "../shared/func/use-func-call.js";
 import type { OptimiseSessions } from "../shared/func/use-optimise.js";
 import { compareString, type AllocationDomain, type AllocationValue, type Context, type Day, type FitAsk, type FitResult } from "./model.js";
 
@@ -194,18 +195,18 @@ export function useAllocationFit(value: AllocationValue, domain: AllocationDomai
     const wire = useMemo(() => allocationFitWire(keyType), [keyType]);
     // A derived plan's change, as a draft of the bookings' record's patch door at its own key type — for a function that lists the
     // bookings in its drafts.
-    const bookings = value.booking.kind.editing.sourceId;
+    const bookings = value.booking.kind.editing.sourceId, bound = value.fit.type === "some" ? value.fit.value : undefined;
     const patchDraft = useMemo(() => recordPatchDrafts(bookings, keyType, domain.rowType), [bookings, keyType, domain.rowType]);
     const questions = useMemo((): FitQuestions<FitAsk, Day, Facts, WireResult> => ({
-        name: value.fit.name, binding: value.fit, sessions,
+        name: bound === undefined ? null : bound.name, binding: bound ?? PLAIN_FUNC_BINDING, sessions,
         requestType: wire.requestType, resultType: wire.resultType,
         key: askKey, answers: result => askKey(wire.text(result).ask),
         // The day, the question and the scope, and no row (rule 1): the function reads the day's bookings for itself.
         request: (ask, within) => ({ day: within.day, ask: wire.keyed(ask), scope: within.scope }),
         // A question naming a booking by a text no key of the bookings' type prints as is asked of no fit over them.
         complete: ask => wire.keyed(ask) !== undefined,
-        further: (of, base) => value.fit.drafts.includes(bookings) ? patchDraft(derivedChanges(base, of, wire.key)) : undefined,
-    }), [value.fit, sessions, bookings, patchDraft, wire]);
+        further: (of, base) => bound?.drafts.includes(bookings) === true ? patchDraft(derivedChanges(base, of, wire.key)) : undefined,
+    }), [bound, sessions, bookings, patchDraft, wire]);
     const fit = useFit(questions, plan, facts);
     const { answer: answered } = fit;
     const answer = useCallback((ask: FitAsk, of?: Day) => {

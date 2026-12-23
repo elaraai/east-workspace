@@ -5,8 +5,8 @@
 
 /**
  * The drags of a board of panels (#2095), on the shared drag grammar, as a
- * board of one day's are (`drag.ts`): what is dragged — a booking's card, its
- * connector, one of its links, when an allocation lands, or a Library card —
+ * board of one day's are (`drag.ts`): what is dragged — a booking's card, an end
+ * of it, its connector, one of its links, when an allocation lands, or a Library card —
  * and onto what — a bin of a lane, a booking, a resource, a bin of a
  * resource's row — each naming its kind or its slot, so a board of several
  * kinds has one surface; and the one verdict a drop gets.
@@ -16,15 +16,20 @@
  * lane that is taken refuses in the words its command would. A picked Library
  * card is asked and answered as a drag of it is.
  *
+ * A lane of a panel that runs across is one drop cell, its bin the one under
+ * the pointer: a card keeps the bin it was picked up by under the pointer, and
+ * a card's end is dragged along its own lane alone, a whole bin at a time.
+ *
  * @packageDocumentation
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrayType, StringType, equalFor, parseFor, printFor, type option } from "@elaraai/east";
 import {
     useDragLayerOptional, useDragMessages, useDragTarget, type CellCoord, type DragEventValue, type DragPayload, type DragTargetConfig, type DropCellOptions, type DropVeto,
 } from "@elaraai/east-ui-components";
 import { linkedQuantity } from "./actions.js";
+import { shareOut, stretched } from "./amounts.js";
 import { landingNeeds, needsText } from "./allocations-model.js";
 import { DragRestStore, type Refusal, type Verdict } from "./drag.js";
 import { bookingCode, codeOf } from "./inspector-model.js";
@@ -32,7 +37,7 @@ import { binLength, binsIn, binsOf, firstFreeBin, laneTaken, type LaneBin } from
 import { allocationWords, compareDate, compareFloat, dayKey, parseDay, type Booking, type Fit } from "./model.js";
 import { a, lower, one } from "./nouns.js";
 import type { FitReply, Placement } from "./panel-fit.js";
-import { timeText, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
+import { standText, startText, timeText, whenText, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { landsOn } from "./stock.js";
 
 const sameKey = equalFor(StringType);
@@ -44,10 +49,11 @@ export type PanelCardGrip =
     | { readonly type: "request"; readonly kind: string; readonly request: string }
     | { readonly type: "removed"; readonly kind: string; readonly booking: string }
     | { readonly type: "resource"; readonly slot: string; readonly resource: string };
-/** What a drag carries: a booking's card, its connector, one of its links, when one of its allocations lands, or a Library card. */
+/** What a drag carries: a booking's card, an end of it, its connector, one of its links, when one of its allocations lands, or a Library card. */
 export type PanelGrip =
     | { readonly type: "body" | "port"; readonly kind: string; readonly booking: string }
     | { readonly type: "link" | "land"; readonly kind: string; readonly booking: string; readonly resource: string }
+    | { readonly type: "stretch"; readonly kind: string; readonly booking: string; readonly lane: string; readonly edge: "start" | "end" }
     | PanelCardGrip;
 
 /** Where a drag rests: a bin of a lane, a booking — its card, or its row in the Table — a resource's row, or a bin of it. */
@@ -59,7 +65,8 @@ export type PanelTarget =
 
 /** The parts of a grip, or of a target, as one text: what a coordinate, a card's key and a cache name it by. */
 const gripParts = (grip: PanelGrip): string[] => grip.type === "resource" ? [grip.type, grip.slot, grip.resource] : grip.type === "request" ? [grip.type, grip.kind, grip.request]
-    : grip.type === "link" || grip.type === "land" ? [grip.type, grip.kind, grip.booking, grip.resource] : [grip.type, grip.kind, grip.booking];
+    : grip.type === "link" || grip.type === "land" ? [grip.type, grip.kind, grip.booking, grip.resource]
+        : grip.type === "stretch" ? [grip.type, grip.kind, grip.booking, grip.lane, grip.edge] : [grip.type, grip.kind, grip.booking];
 const targetParts = (target: PanelTarget): string[] => target.type === "lane" ? [target.type, target.kind, target.lane, dayKey(target.at)]
     : target.type === "booking" ? [target.type, target.kind, target.booking] : target.type === "resource" ? [target.type, target.slot, target.resource]
         : [target.type, target.slot, target.resource, dayKey(target.at)];
@@ -72,23 +79,28 @@ export const panelTargetKey = (target: PanelTarget): string => printParts(target
 export function panelGripOf(text: string): PanelGrip | undefined {
     const read = parseParts(text);
     if (!read.success) return undefined;
-    const [type, of, thing, resource] = read.value;
+    const [type, of, thing, resource, edge] = read.value;
     if (of === undefined || thing === undefined) return undefined;
     switch (type) {
         case "body": case "port": case "removed": return { type, kind: of, booking: thing };
         case "link": case "land": return resource === undefined ? undefined : { type, kind: of, booking: thing, resource };
+        case "stretch": return resource === undefined || (edge !== "start" && edge !== "end") ? undefined : { type, kind: of, booking: thing, lane: resource, edge };
         case "request": return { type, kind: of, request: thing };
         case "resource": return { type, slot: of, resource: thing };
         default: return undefined;
     }
 }
 
-/** The target a text names, as {@link panelTargetKey} wrote it. */
-export function panelTargetOf(text: string): PanelTarget | undefined {
+/** The target a text names, as {@link panelTargetKey} wrote it; or a lane across, as {@link panelLaneCoord} names it, and the bin its slot does. */
+export function panelTargetOf(text: string, slot = ""): PanelTarget | undefined {
     const read = parseParts(text);
     if (!read.success) return undefined;
     const [type, of, thing, when] = read.value;
     if (of === undefined || thing === undefined) return undefined;
+    if (type === "across") {
+        const bin = parseDay(slot);
+        return bin.success ? { type: "lane", kind: of, lane: thing, at: bin.value } : undefined;
+    }
     if (type === "booking") return { type, kind: of, booking: thing };
     if (type === "resource") return { type, slot: of, resource: thing };
     const at = when === undefined ? undefined : parseDay(when);
@@ -96,8 +108,14 @@ export function panelTargetOf(text: string): PanelTarget | undefined {
     return type === "lane" ? { type, kind: of, lane: thing, at: at.value } : type === "bin" ? { type, slot: of, resource: thing, at: at.value } : undefined;
 }
 
+/** A lane that runs across, as one text: the row every bin of it has. */
+const acrossKey = (kind: string, lane: string): string => printParts(["across", kind, lane]);
+/** A lane that runs across as the drag grammar's coordinate, at one of its bins. */
+export const panelLaneCoord = (surface: string, kind: string, lane: string, at: Date): CellCoord => ({ surface, row: acrossKey(kind, lane), slot: dayKey(at) });
 /** A grip on the board as the drag grammar's coordinate: what a drag's source is given. */
-export const panelGripCoord = (surface: string, grip: PanelGrip): Required<CellCoord> => ({ surface, row: panelGripKey(grip), slot: "", event: "" });
+export const panelGripCoord = (surface: string, grip: PanelGrip): Required<CellCoord> => grip.type === "stretch"
+    // A card's end moves along its own lane: the grammar takes it there alone.
+    ? { surface, row: acrossKey(grip.kind, grip.lane), slot: "", event: panelGripKey(grip) } : { surface, row: panelGripKey(grip), slot: "", event: "" };
 /** A target as the drag grammar's coordinate: what a drop cell is given. */
 export const panelTargetCoord = (surface: string, target: PanelTarget): CellCoord => ({ surface, row: panelTargetKey(target), slot: "" });
 
@@ -118,7 +136,7 @@ export type DragBoard = Pick<PanelsBoard, "payload" | "kinds" | "kindOf" | "hold
 const nameOf = (holder: HolderBoard | undefined, resource: string): string => holder?.byKey.get(resource)?.label ?? resource;
 const laneName = (kind: KindBoard, lane: string): string => kind.value.lanes.find(l => sameKey(l.key, lane))?.label ?? lane;
 /** Where a booking is, or would go, in words: `B1 09:30`. */
-const placeText = (kind: KindBoard, lane: string, at: Date): string => `${laneName(kind, lane)} ${timeText(at)}`;
+const placeText = (kind: KindBoard, lane: string, at: Date): string => `${laneName(kind, lane)} ${startText(kind, at)}`;
 const requestKey = (request: option<string>): string | undefined => request.type === "some" ? request.value : undefined;
 
 /** A booking as the drafts, or, for one they removed, as the record holds it. */
@@ -154,9 +172,9 @@ export function firstFree(board: Pick<PanelsBoard, "payload" | "day">, kind: Kin
  * @returns What each kind's fit is asked; empty for a grip no fit judges
  */
 export function askedOf(board: DragBoard, grip: PanelGrip): Asked[] {
-    if (grip.type === "body" || grip.type === "land") return [];
+    if (grip.type === "body" || grip.type === "land" || grip.type === "stretch") return [];
     if (grip.type === "resource") {
-        return (board.holderOf(grip.slot)?.kinds ?? []).map((kind): Asked => {
+        return (board.holderOf(grip.slot)?.kinds ?? []).filter(kind => !kind.across).map((kind): Asked => {
             const rows = [...kind.today.plan.bookings].flatMap(([id, booking]) => {
                 const moved = booking.allocations.has(grip.resource) || booking.request.type === "none" ? undefined : linkedQuantity(booking, undefined);
                 return moved === undefined ? [] : [{ id, booking, moved }];
@@ -171,7 +189,8 @@ export function askedOf(board: DragBoard, grip: PanelGrip): Asked[] {
         });
     }
     const kind = board.kindOf(grip.kind), holder = kind === undefined ? undefined : board.holderOf(kind.holder);
-    if (kind === undefined || holder === undefined) return [];
+    // One that has an amount in each bin of its own lane asks no fit: the board holds the lane to what it takes.
+    if (kind === undefined || holder === undefined || kind.across) return [];
     if (grip.type === "request" || grip.type === "removed") {
         const booking = grip.type === "removed" ? kind.held.bookings.get(grip.booking) : undefined;
         const request = grip.type === "request" ? grip.request : booking === undefined ? undefined : requestKey(booking.request);
@@ -222,7 +241,9 @@ function verdictOfFit(judged: Judged, words: { readonly word: string; readonly c
  * @returns `D-12 is there until 10:30`; `undefined` where there is room
  */
 export function inTheWay(kind: KindBoard, lane: string, at: Date, bins: number, except: ReadonlySet<string>): string | undefined {
-    if (!kind.value.booking.span) return undefined;
+    const { span, amounts } = kind.value.booking;
+    // One with an amount in each bin may stand over another: what its lane takes is an amount a bin.
+    if (!span || amounts) return undefined;
     const there = laneTaken(kind.plan.bookings, lane, at, new Date(at.getTime() + bins * kind.bin), kind.bin, except);
     return there === undefined ? undefined : `${bookingCode(kind.context, kind.plan.bookings.get(there.id)!, kind.value.labels)} is there until ${timeText(there.until)}`;
 }
@@ -254,6 +275,7 @@ export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: Pa
         if (locked !== undefined) return refused(locked, "Locked", locked);
         if (booking.allocations.has(grip.resource)) return taken("already on it", () => false);
         const code = bookingCode(kind.context, booking, kind.value.labels);
+        if (kind.across) return taken(`${code} to ${name}`, () => kind.commands.move(target.booking, grip.resource, booking.at));
         return verdictOfFit(judge(asked, kind, target.booking, grip.resource), { word: "Not allocated", code, name, caption: `link ${code}` }, () => kind.commands.link(target.booking, grip.resource, undefined));
     }
     const kind = board.kindOf(grip.kind);
@@ -285,6 +307,15 @@ export function panelVerdict(board: DragBoard, asked: readonly Asked[], grip: Pa
         }
         return land(target.at);
     }
+    if (grip.type === "stretch") {
+        if (target.type !== "lane" || !sameKey(target.kind, kind.slot) || !sameKey(target.lane, booking!.lane)) return NOTHING;
+        const stand = stretched(booking!, kind.bin, grip.edge, target.at), shared = shareOut(kind.value, booking!.quantity, stand.at, stand.bins, kind.bin);
+        if ("why" in shared) return refused("can’t be shared out", "Not changed", shared.why, shared.why);
+        const same = stand.bins === binsOf(booking!, kind.bin) && compareDate(stand.at, booking!.at) === 0;
+        return taken(standText(kind, stand), same ? () => false : () => kind.commands.resize(grip.booking, stand.bins, stand.at));
+    }
+    // A lane that runs across is a resource too: dropped on it whole, a booking starts there on the plan day.
+    if (target.type === "resource" && kind.across && sameKey(target.slot, kind.lanes)) return panelVerdict(board, asked, grip, { type: "lane", kind: kind.slot, lane: target.resource, at: board.day });
     if (target.type === "bin") return panelVerdict(board, asked, grip, { type: "resource", slot: target.slot, resource: target.resource });
     const word = grip.type === "body" ? "Not moved" : grip.type === "request" || grip.type === "removed" ? "Not booked" : "Not allocated";
     if (target.type === "resource") {
@@ -342,7 +373,9 @@ export interface PanelsDrag {
     readonly grip: PanelGrip | undefined;
     readonly subject: PanelGrip | undefined;
     /** The grip under a pointer-down: the fits are asked about it before the drag needs them. */
-    readonly arm: (grip: PanelGrip) => void;
+    readonly arm: (grip: PanelGrip, bin?: number) => void;
+    /** Which bin of a card that runs across it was picked up by, from its first: the bin that stays under the pointer. */
+    readonly pickedAt: () => number;
     /** What a drop would do. */
     readonly verdict: (grip: PanelGrip, target: PanelTarget) => Verdict;
     /** The subject's fits, by resource, best first; empty until they are known, and for a subject that asks none. */
@@ -367,22 +400,46 @@ export interface PanelsDrag {
  * @returns The veto and the options a `useDropCell` takes, at {@link panelTargetCoord}
  */
 export function panelDropTarget(drag: PanelsDrag, target: PanelTarget): { veto: DropVeto; options: DropCellOptions } {
+    const { veto, options } = dropAt(drag, () => target, () => target);
+    return { veto, options: { ...options, onLeave: () => drag.rest.leave(target) } };
+}
+
+/** The veto and the options of a drop cell whose target is one place, or, along a lane across, the bin a drop names. */
+function dropAt(drag: PanelsDrag, ofEvent: (event: DragEventValue) => PanelTarget | undefined, ofCoord: (coord: CellCoord) => PanelTarget | undefined): { veto: DropVeto; options: DropCellOptions } {
     return {
-        veto: (candidate: DragEventValue) => { const grip = drag.gripOfEvent(candidate); return grip !== undefined && drag.verdict(grip, target).allowed; },
+        veto: (candidate: DragEventValue) => {
+            const grip = drag.gripOfEvent(candidate), target = ofEvent(candidate);
+            return grip !== undefined && target !== undefined && drag.verdict(grip, target).allowed;
+        },
         options: {
             accepts: (payload: DragPayload) => drag.gripOfPayload(payload) !== undefined,
-            caption: (_coord: unknown, payload: DragPayload, allowed: boolean) => {
-                const grip = drag.gripOfPayload(payload);
-                if (grip === undefined) return undefined;
+            caption: (coord: CellCoord, payload: DragPayload, allowed: boolean) => {
+                const grip = drag.gripOfPayload(payload), target = ofCoord(coord);
+                if (grip === undefined || target === undefined) return undefined;
                 drag.rest.rest(target, allowed);
                 const verdict = drag.verdict(grip, target);
                 return { text: verdict.caption, warn: verdict.warn };
             },
-            onLeave: () => drag.rest.leave(target),
-            name: () => drag.name(target),
+            onLeave: () => { const at = drag.rest.get(); if (at !== undefined) drag.rest.leave(at.target); },
+            name: (coord: CellCoord) => { const target = ofCoord(coord); return target === undefined ? "" : drag.name(target); },
         },
     };
 }
+
+/** Where a delivered drag event lands: the target its coordinate names. */
+const targetOfEvent = (event: DragEventValue): PanelTarget | undefined => {
+    const to = event.type === "move" ? event.value.to : event.type === "add" ? event.value.into : event.type === "resize" ? event.value.event : undefined;
+    return to === undefined ? undefined : panelTargetOf(to.row, to.slot);
+};
+
+/**
+ * A lane that runs across, as a drop target of the board's: one cell, its target the bin the drop's coordinate names
+ * ({@link panelLaneCoord}).
+ *
+ * @param drag - The board's drags
+ * @returns The veto and the options a `useDropCell` takes
+ */
+export const panelLaneDrop = (drag: PanelsDrag): { veto: DropVeto; options: DropCellOptions } => dropAt(drag, targetOfEvent, ({ row, slot }) => panelTargetOf(row, slot));
 
 /** What {@link usePanelsDrag} takes beside the board. */
 export interface PanelsDragArgs {
@@ -444,24 +501,23 @@ export function usePanelsDrag(board: DragBoard & Pick<PanelsBoard, "storageKey">
     });
     const lists = useMemo(() => new Set([...board.payload.kinds.map(kind => panelLibraryId(surface, kind.source)), ...[...board.payload.holders.keys()].map(slot => panelLibraryId(surface, slot))]), [board.payload, surface]);
     const gripOfPayload = useMemo(() => (payload: DragPayload): PanelGrip | undefined => payload.kind === "item" ? (lists.has(payload.from.library) ? panelGripOf(payload.from.key) : undefined)
-        : payload.kind === "event" ? panelGripOf(payload.from.row) : undefined, [lists]);
+        : panelGripOf(payload.kind === "edge" ? payload.from.event : payload.from.row), [lists]);
     const gripOfEvent = useMemo(() => (event: DragEventValue): PanelGrip | undefined => event.type === "move" ? panelGripOf(event.value.from.row)
-        : event.type === "add" && lists.has(event.value.from.library) ? panelGripOf(event.value.from.key) : undefined, [lists]);
+        : event.type === "resize" ? (event.value.event.event.type === "some" ? panelGripOf(event.value.event.event.value) : undefined) : event.type === "add" && lists.has(event.value.from.library) ? panelGripOf(event.value.from.key) : undefined, [lists]);
     const name = useMemo(() => (target: PanelTarget): string => {
         const { board: now } = live.current;
         if (target.type === "resource" || target.type === "bin") return words.cell({ row: nameOf(now.holderOf(target.slot), target.resource), slot: target.type === "bin" ? whenText(target.at, now.day) : "" });
         const kind = now.kindOf(target.kind);
         if (kind === undefined) return "";
-        if (target.type === "lane") return words.cell({ row: laneName(kind, target.lane), slot: timeText(target.at) });
+        if (target.type === "lane") return words.cell({ row: laneName(kind, target.lane), slot: startText(kind, target.at) });
         const booking = kind.plan.bookings.get(target.booking);
         return words.cell({ row: booking === undefined ? "" : bookingCode(kind.context, booking, kind.value.labels), slot: "" });
     }, [words]);
     const config = useMemo((): DragTargetConfig => {
-        const targetOf = (event: DragEventValue) => event.type === "move" ? panelTargetOf(event.value.to.row) : event.type === "add" ? panelTargetOf(event.value.into.row) : undefined;
         return {
-            id: surface, sources: [...lists], kinds: { add: true, move: true, remove: false, resize: false, trash: false },
+            id: surface, sources: [...lists], kinds: { add: true, move: true, remove: false, resize: true, trash: false },
             onDrag: (event: DragEventValue) => {
-                const of = gripOfEvent(event), target = targetOf(event);
+                const of = gripOfEvent(event), target = targetOfEvent(event);
                 if (of === undefined || target === undefined) return false;
                 const now = live.current, drop = now.verdict(of, target);
                 if (drop.pending) { deferred.current = { grip: of, target }; return true; }
@@ -470,7 +526,7 @@ export function usePanelsDrag(board: DragBoard & Pick<PanelsBoard, "storageKey">
             },
             // A drop a target's veto refused never reaches `onDrag`: why is said all the same.
             onRefuse: (event: DragEventValue) => {
-                const of = gripOfEvent(event), target = targetOf(event);
+                const of = gripOfEvent(event), target = targetOfEvent(event);
                 if (of === undefined || target === undefined) return;
                 const drop = live.current.verdict(of, target);
                 if (!drop.allowed && !drop.pending && drop.refusal !== undefined) live.current.onRefuse(drop.refusal);
@@ -480,6 +536,7 @@ export function usePanelsDrag(board: DragBoard & Pick<PanelsBoard, "storageKey">
     useDragTarget(enabled ? config : null);
     const [rest] = useState(() => new DragRestStore<PanelTarget>(panelTargetKey));
     useEffect(() => { if (grip === undefined) rest.clear(); }, [grip, rest]);
-    return { surface, enabled, grip, subject, arm: setArmed, verdict, fits, ranks, pending, gripOfPayload, gripOfEvent, rest, name };
+    const picked = useRef(0), arm = useCallback((of: PanelGrip, bin = 0) => { picked.current = bin; setArmed(of); }, []), pickedAt = useCallback(() => picked.current, []);
+    return { surface, enabled, grip, subject, arm, pickedAt, verdict, fits, ranks, pending, gripOfPayload, gripOfEvent, rest, name };
 }
 

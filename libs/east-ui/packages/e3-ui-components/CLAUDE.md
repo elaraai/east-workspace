@@ -209,6 +209,14 @@ each panel publishes of its scroll (`panel-places.ts`), so a scroll draws no
 panel again. A folded panel is the Dock's rail, its boxes what it has that
 shares the selection (`rail-boxes.tsx`). A drop, a chooser and a landing refuse
 in the same words, from the same function; an amount typed is taken and flagged.
+A kind with `amounts` is one panel of its own, across (`row-panel.tsx`, over
+`panel-across.tsx`, which the panel that holds is on too): a lane a row, a
+booking a bar over its bins with an amount in each. `KindBoard.across` says so,
+and `amounts.ts` is its arithmetic: what is in each bin, a quantity shared over
+them, an end dragged, what a lane has in each and the bins over its most. An
+amount is typed in its bar, there and in a move's under an open resource, in one
+field (`amount-field.tsx` over `shared/cell-field.tsx`); a bar and its ends are
+dragged, a whole bin at a time, over one drop cell a lane.
 A command asks the period of the booking's own day, not the plan day's. Nothing
 here knows what an app's slots hold: `test/allocation-general.spec.ts` fails on
 a word of an example's. A board without `panels` runs none of it.
@@ -2742,8 +2750,8 @@ A table position its row says takes a typed number (`edits.values`, each
 `{ position, whole }`) takes one while the canvas's session takes a gesture
 (`PlanEditContextValue.typing`). The canvas holds one input in a store outside
 React (`plan/edit/typing.ts`); a table row (`rows/TableRow.tsx`) draws it only
-while it holds it, over the cell's column (`rows/CellInput.tsx`: the Sheet's
-number field, the Plan recipe's `tableCellInput` slots), or below 480px of
+while it holds it, over the cell's column (`shared/cell-field.tsx`: the Sheet's
+number field, the `cellField` recipe, which an Allocation's bars use too), or below 480px of
 main in a popover anchored to the cell — the design system's smallest, xs 240
 wide — kept inside the builder's frame while it fits (east-ui-components'
 `frameBounds`, #1393). Its bounds are made as Zag

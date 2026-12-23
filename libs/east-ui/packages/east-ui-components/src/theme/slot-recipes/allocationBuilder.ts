@@ -74,7 +74,11 @@
  *   them (`--allocation-lane`), its hours at its end where it is mirrored (`data-mirrored`), a card as tall as its bins
  *   (`--card-bins`), ticked at each (`binTick`), and at a cut the lane shows through (`cut`, `cutAmount`). The panel that holds draws the
  *   resource pane's, a bar over its bins with a figure in each (`binValue`), the bins a landing moves to (`landingBin`), an open row's caret, stem, sub rows and their
- *   tree (`rowCaret`, `rowStem`, `subRow`, `subRowLabel`), and the plan day's column (`span`). What stands over the links is in
+ *   tree (`rowCaret`, `rowStem`, `subRow`, `subRowLabel`), and the plan day's column (`span`). A panel that books across draws the
+ *   resource pane's too: a lane's row, `acrossRow`, as tall as the bookings that overlap in it (`--row-stacks`), ruled at each bin
+ *   (`rowBins`), a bin over the lane's most washed (`overBin`); a booking over its bins, `rowCard`, with how much is in each, `rowAmounts`,
+ *   `rowAmount`, a grip at either end, `rowEdge`, where it is about to be cut, `rowCut`, what each part then says, `rowCutPart`, and, over it, the field an amount is typed in and
+ *   its bar, `rowTyping`; and the reach of a lane whose booking is being stretched, `rowReach`. What stands over the links is in
  *   `overLinks`. In the Table each panel is a table of its own, `panelTable`, its tracks by what its bookings do
  *   (`data-panel-table`: `in`, `out`, or `holds`); a ledger's sub rows, `ledgerRow`, `ledgerName`, `ledgerTree`, its
  *   `ledgerMeter`, and a cell that says when an allocation lands, `tableLands`. What shares the selection's allocation wears a
@@ -99,6 +103,7 @@ import { scheduleGroupBase, scheduleGroupSlots } from "./schedule-group.js";
 import { schedulePaneBase, schedulePaneSlots } from "./schedule-pane.js";
 import { schedulePickerBase, schedulePickerSlots } from "./schedule-picker.js";
 import { timeRulerBase } from "./time/axis.js";
+import { timeResizeEdge } from "./time/resize.js";
 
 /** A head's caption (`LANE`, `HOUR`, `WEEK`, `RESOURCE`, a week): mono 10 / 600, tracked 0.16em, uppercase, `--ink-4`. */
 const headLabel = {
@@ -131,6 +136,11 @@ const linked = {
 } as const;
 /** Where a sub row's tree stands, under its row's caret, and how far its elbow runs: on the panel that holds, and in its ledger. */
 const TREE = { left: "10px", reach: "18px" } as const, LEDGER_TREE = { left: "26px", reach: "18px" } as const;
+/** An amount that is typed over takes the pointer, but under a drag: the text cursor says so before the double click does. */
+const typedOver = {
+    "&[data-typed]": { pointerEvents: "auto", cursor: "text", "&:hover": { textDecoration: "underline dotted", textUnderlineOffset: "2px" } },
+    "[data-allocation-drag] &": { pointerEvents: "none" },
+} as const;
 /** A row that refuses the drag recedes, unless the pointer is on it (A27). */
 const receded = "[data-refused]:not([data-drop-invalid]) &";
 /**
@@ -152,12 +162,13 @@ const tableColumns = {
  */
 const tableLeast = `max(900px, calc(${TRACK.time + TRACK.lane + TRACK.request + TRACK.units + TRACK.resource + TRACK.load + TRACK.status}px + var(--allocation-columns, 0) * ${TRACK.column}px))`;
 /**
- * A panel's table's tracks (#2096), by what its bookings do — `in` where they land, `out` where they draw — or `holds` for
- * its ledger: as narrow as its words let it be, and wider from 860px of its own.
+ * A panel's table's tracks (#2096), by what its bookings do — `in` where they land, `out` where they draw, `across` where each
+ * has an amount for each of its bins — or `holds` for its ledger: as narrow as its words let it be, and wider from 860px of its own.
  */
 const PANEL_TRACKS = {
     in: { narrow: ["62px 60px minmax(144px, 1.4fr) 60px", "minmax(150px, 1fr) 104px 92px 32px", 704], wide: ["76px 72px minmax(190px, 1.4fr) 72px", "minmax(168px, 1fr) 124px 108px 124px", 856] },
     out: { narrow: ["62px 60px minmax(144px, 1.4fr) 60px", "minmax(150px, 1fr) 60px 64px 32px", 632], wide: ["76px 72px minmax(190px, 1.4fr) 72px", "minmax(168px, 1fr) 80px 80px 124px", 800] },
+    across: { narrow: ["72px 92px minmax(156px, 1.4fr) 60px", "minmax(112px, 1fr) 72px 96px 32px", 692], wide: ["84px 112px minmax(176px, 1.4fr) 64px", "minmax(116px, 1fr) 80px 104px 120px", 856] },
     holds: { narrow: ["92px 120px minmax(168px, 1fr) 56px 56px 60px", "minmax(96px, .5fr)", 648], wide: ["112px 136px minmax(200px, 1fr) 72px 72px 72px", "minmax(140px, .6fr)", 804] },
 } as const;
 /** A panel's table's own width from which its tracks and its cells' padding are the wider ones. */
@@ -189,6 +200,50 @@ const CHIP_LINE = centredLine(26, 16);
 /** A row's status word (A43): mono 10.5px 600 uppercase, tracked, ink-3 — its Status cell's and its narrow card's. */
 const statusWord = { fontSize: "label.md", fontWeight: "semibold", letterSpacing: "caps", textTransform: "uppercase", color: "fg.muted" } as const;
 
+/** A booking's card, whichever way its panel runs: its edge and its fill, by what it is and what is done with it (A13–A37). */
+const cardFace = {
+    boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
+    padding: "0 8px", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "sm",
+    background: "bg.surface", cursor: "pointer", textAlign: "left", outlineOffset: "4px",
+    "&[data-draggable]": { cursor: "grab", touchAction: "none" },
+    "&:hover": { background: "bg.canvas" },
+    "&[data-reserved]": { borderStyle: "dashed", borderColor: "fg.subtle" },
+    "&[data-draft]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+    "&[data-selected]": { borderStyle: "solid", borderColor: "fg", background: "bg.subtle" },
+    "&[data-selected][data-draft]": { borderStyle: "dashed" },
+    // Of two bins or more (#2093), its lines stay at its top, where a card of one has them.
+    "&[data-bins]": { justifyContent: "flex-start", paddingTop: "1px" },
+    // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13).
+    "&[data-dim]:not(:hover)": { borderColor: "border.subtle", background: "bg.surface" },
+    ...linked,
+    // A conflict not yet chosen, or a number outside its bounds: the warn ring at the booking's edge, over the bookings beside it.
+    ...planElementConflict,
+    // Hovered or selected, it rises over the link layer with its connector (A21).
+    "&:hover, &[data-selected], &:focus-within": { zIndex: 6 },
+    // A lit link's halo round its booking (A67): 1px of the strong ink, 4 outside it.
+    "&[data-link-lit]": { outline: "1px solid", outlineColor: "fg.strong", outlineOffset: "4px" },
+    ...planElementFocus,
+    ...ownStages,
+    // Its body dragged, the card it leaves is a dashed brand hole (A24).
+    "&[data-dragging]": { borderStyle: "dashed", borderColor: "brand.solid", background: "transparent" },
+    // A body's drop on it: its slot, or the reservation it fills (A37, A38).
+    "&[data-drag-cell][data-drop-active]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
+    "&[data-drag-cell][data-drop-invalid]": { borderColor: "status.warn", background: warnWash },
+    // Its resource's row under a connector's or a link's drag: ink-3 when the drop fits, warn when it refuses (A29) —
+    // over the focus's dimming too.
+    "&[data-drop-target=fits]": { borderColor: "fg.muted" },
+    "&[data-drop-target=refused]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
+    "&[data-dim][data-drop-target=fits]": { borderColor: "fg.muted" },
+    "&[data-dim][data-drop-target=refused]": { borderColor: "status.warn", background: warnWash },
+    // A resource card's drag: every booking that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
+    "&[data-refuses]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
+    "&[data-dim][data-refuses]": { borderColor: "status.warn", background: warnWash },
+    // Refused an edit, while its reason stands beside it (east-workspace#2079).
+    ...refusedEdit,
+    // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
+    "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
+} as const;
+
 export const allocationBuilderSlotRecipe = defineSlotRecipe({
     className: "east-allocation-builder",
     slots: [
@@ -206,6 +261,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         "heldSlot", "widestSlot", "readLine", "tableReadLine", "tableUnreadCell",
         "panels", "panelSwitch", "panel", "panelChannel", "panelChannelHead", "railBoxes", "railBox", "railBoxCode", "railBoxAmount", "railBoxWhen",
         "binValue", "landingBin", "rowCaret", "rowStem", "subRow", "subRowLabel", "binTick", "cut", "cutAmount", "overLinks",
+        "acrossRow", "rowBins", "overBin", "rowCard", "rowAmounts", "rowAmount", "rowCut", "rowCutPart", "rowEdge", "rowTyping", "rowReach",
         "panelTable", "ledgerRow", "ledgerName", "ledgerCaret", "ledgerTree", "ledgerMeter", "tableLands",
     ],
     base: {
@@ -319,46 +375,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         // A booking's card, 88 × 28 at its lane and grid row (A16).
         card: {
             position: "absolute", zIndex: 2, left: `calc(${HOURS} + 4px + var(--card-lane) * ${LANE})`, top: "calc(4px + var(--card-row) * 36px)",
-            width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", boxSizing: "border-box", display: "flex", flexDirection: "column", justifyContent: "center",
-            padding: "0 8px", borderWidth: "1px", borderStyle: "solid", borderColor: "border.strong", borderRadius: "sm",
-            background: "bg.surface", cursor: "pointer", textAlign: "left", outlineOffset: "4px",
-            "&[data-draggable]": { cursor: "grab", touchAction: "none" },
-            "&:hover": { background: "bg.canvas" },
-            "&[data-reserved]": { borderStyle: "dashed", borderColor: "fg.subtle" },
-            "&[data-draft]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
-            "&[data-selected]": { borderStyle: "solid", borderColor: "fg", background: "bg.subtle" },
-            "&[data-selected][data-draft]": { borderStyle: "dashed" },
-            // Of two bins or more (#2093), its lines stay at its top, where a card of one has them.
-            "&[data-bins]": { justifyContent: "flex-start", paddingTop: "1px" },
-            // Outside the focus: the rule border and ink-4 words, unless the pointer is on it (A13).
-            "&[data-dim]:not(:hover)": { borderColor: "border.subtle", background: "bg.surface" },
-            ...linked,
-            // A conflict not yet chosen, or a number outside its bounds: the warn ring at the booking's edge, over the bookings beside it.
-            ...planElementConflict,
-            // Hovered or selected, it rises over the link layer with its connector (A21).
-            "&:hover, &[data-selected], &:focus-within": { zIndex: 6 },
-            // A lit link's halo round its booking (A67): 1px of the strong ink, 4 outside it.
-            "&[data-link-lit]": { outline: "1px solid", outlineColor: "fg.strong", outlineOffset: "4px" },
-            ...planElementFocus,
-            ...ownStages,
-            // Its body dragged, the card it leaves is a dashed brand hole (A24).
-            "&[data-dragging]": { borderStyle: "dashed", borderColor: "brand.solid", background: "transparent" },
-            // A body's drop on it: its slot, or the reservation it fills (A37, A38).
-            "&[data-drag-cell][data-drop-active]": { borderStyle: "dashed", borderColor: "brand.solid", background: "brandTint" },
-            "&[data-drag-cell][data-drop-invalid]": { borderColor: "status.warn", background: warnWash },
-            // Its resource's row under a connector's or a link's drag: ink-3 when the drop fits, warn when it refuses (A29) —
-            // over the focus's dimming too.
-            "&[data-drop-target=fits]": { borderColor: "fg.muted" },
-            "&[data-drop-target=refused]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
-            "&[data-dim][data-drop-target=fits]": { borderColor: "fg.muted" },
-            "&[data-dim][data-drop-target=refused]": { borderColor: "status.warn", background: warnWash },
-            // A resource card's drag: every booking that refuses it in warn on the warn wash (A32); the one under the pointer as a drop's.
-            "&[data-refuses]": { borderStyle: "solid", borderColor: "status.warn", background: warnWash },
-            "&[data-dim][data-refuses]": { borderColor: "status.warn", background: warnWash },
-            // Refused an edit, while its reason stands beside it (east-workspace#2079).
-            ...refusedEdit,
-            // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
-            "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
+            width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", ...cardFace,
         },
         cardTop: { display: "flex", alignItems: "baseline", gap: "4px", minWidth: 0, lineHeight: "12px" },
         cardCode: {
@@ -503,7 +520,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "&[data-kind=load][data-over]": { borderWidth: "1px", borderStyle: "solid", borderColor: "status.neg" },
             "&[data-kind=load][data-focus]": { outline: "2px solid", outlineColor: "fg", outlineOffset: "1px" },
             ...linked,
-            // A selected booking's own bar on an open row (#2095) takes the pointer: it is a grip, and its actions stand on it.
+            // A move's own bar on an open row (#2095) takes the pointer where it is a grip, or its booking's actions stand on it.
             "&[data-allocation-landing]": { pointerEvents: "auto", overflow: "visible", "&[data-draggable]": { cursor: "grab", touchAction: "none" } },
             // Moved, it lets the pointer through to the bins it may land in, which are under it, until the drop is done.
             "[data-allocation-drag=land] &&": { pointerEvents: "none" },
@@ -855,6 +872,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             borderLeftWidth: "1px", borderColor: "border.subtle", background: "bg.surface", pointerEvents: "none",
             "& button": { pointerEvents: "auto" },
             "[data-allocation-drag] &, [data-allocation-pick] &": { visibility: "hidden" },
+            // In a panel that runs across it starts where the plot does, and is as wide as its words: the bins go on beside it.
+            "&[data-across]": { left: LABELS, width: "auto" },
         },
         // A Table row's line, said once across its columns (CL11).
         tableReadLine: { gridColumn: "1 / -1", display: "flex", alignItems: "center", minWidth: 0, padding: "0 20px", overflow: "hidden" },
@@ -897,6 +916,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         binValue: {
             flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", fontVariantNumeric: "tabular-nums",
             "&:not(:first-of-type)": { boxShadow: "inset 1px 0 0 color-mix(in srgb, currentColor 30%, transparent)" },
+            ...typedOver,
         },
         // A bin a landing may be moved to (#2095), under its bar: the brand's tint where a drop there is taken, warn where it is not.
         landingBin: {
@@ -910,7 +930,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         },
         // An open row's tree, the shared one: its stem under the caret, down through its sub rows on the well, the last one's to its middle.
         rowStem: subRowStem(TREE.left),
-        subRow: { background: SUB_ROW_WELL, "&:hover": { background: SUB_ROW_WELL_HOVER } },
+        // One whose amount is being typed stands over the rows beside it, as what the field refuses is said under it.
+        subRow: { background: SUB_ROW_WELL, "&:hover": { background: SUB_ROW_WELL_HOVER }, "&:has([data-cell-field])": { zIndex: 4 } },
         subRowLabel: { paddingLeft: "34px", paddingRight: "8px", ...subRowBranch(TREE.left, TREE.reach), "&[data-last]": SUB_ROW_LAST },
         // ── The panel that books ── a card's bins, a 6px tick at each on both its edges.
         binTick: {
@@ -928,6 +949,69 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             position: "absolute", right: "8px", top: "calc(var(--cut-bin) * 36px + 2px)", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", lineHeight: "12px",
             fontVariantNumeric: "tabular-nums", color: "fg.strong", whiteSpace: "nowrap", pointerEvents: "none",
         },
+        // ── The panel that books across ── a lane's row, as tall as the bookings that overlap in it. Its label is what is pressed; its
+        // plot is ruled at each bin. A row whose card has its bar, or a field, over it stands over the rows beside it.
+        acrossRow: {
+            height: "calc(var(--row-stacks, 1) * 36px)", cursor: "default", "&:hover": { background: "bg.surface" }, "&[data-selected]:hover": { background: "bg.subtle" },
+            "&:has([data-cell-field]), &:has([data-allocation-selected-bar])": { zIndex: 4 },
+            "&[data-stretched]": { zIndex: 5 },
+            // Every lane takes a drop, so none is outlined to say so: the one under the pointer is washed, and what would land is drawn on its bins.
+            "& > [data-allocation-plot]": { ...ownStages, "&[data-drag-cell][data-drop-active]": { background: "bg.canvas" }, "&[data-drag-cell][data-drop-invalid]": { background: warnWash },
+                // With a card picked, a press on a bin books it there.
+                "[data-allocation-pick] &": { cursor: "pointer" } },
+            "& > [role=button]": { cursor: "pointer", alignItems: "flex-start", paddingTop: "4px", "&:hover": { background: "bg.canvas" }, ...planElementFocus, outlineOffset: "-2px" },
+        },
+        rowBins: {
+            position: "absolute", inset: 0, pointerEvents: "none", backgroundImage: "linear-gradient(to right, {colors.border.subtle} 1px, transparent 1px)", backgroundSize: "calc(100% / var(--row-bins)) 100%",
+        },
+        // A bin with more in it than its lane takes: flagged where it is, whatever stands there.
+        overBin: { position: "absolute", top: 0, bottom: 0, background: "color-mix(in srgb, {colors.status.neg} 10%, transparent)", boxShadow: "inset 0 -2px 0 {colors.status.neg}" },
+        // A booking over its bins, 4px in from its first's edge and its last's, 28px tall in its own 36px. One that goes on past the period
+        // runs to the panel's edge, open there. During a drag it lets the pointer through to the lane under it, but for a lane's own card's.
+        rowCard: {
+            position: "absolute", zIndex: 2, left: "calc(var(--card-from) * 100% + 4px)", top: "calc(4px + var(--card-stack) * 36px)", width: "calc(var(--card-wide) * 100% - 8px)", height: "28px",
+            ...cardFace, justifyContent: "flex-start", paddingTop: "1px", outlineOffset: "1px",
+            "&[data-before]": { left: "calc(var(--card-from) * 100% - 1px)", width: "calc(var(--card-wide) * 100% - 3px)", borderInlineStartStyle: "dotted", borderStartStartRadius: 0, borderEndStartRadius: 0 },
+            "&[data-after]": { width: "calc(var(--card-wide) * 100% - 4px)", borderInlineEndStyle: "dotted", borderStartEndRadius: 0, borderEndEndRadius: 0 },
+            "&[data-before][data-after]": { width: "100%" },
+            "[data-allocation-drag]:not([data-allocation-drag=resource]) &": { pointerEvents: "none" },
+            // Stretched, it is drawn where it would be; it is still there to come back to.
+            "&[data-stretching]": { opacity: 0 },
+            "&[data-allocation-landing-card]": { zIndex: 7, pointerEvents: "none" },
+            "&[data-allocation-ghost]": { zIndex: 1, pointerEvents: "none" },
+        },
+        // How much is in each of its bins, centred on the bin itself: over the card and the 4px and the edge either side of it.
+        rowAmounts: {
+            position: "absolute", left: "-5px", right: "-5px", bottom: 0, height: "14px", display: "flex", pointerEvents: "none",
+            "[data-before] > &": { left: "0" }, "[data-after] > &": { right: "0" },
+        },
+        rowAmount: {
+            position: "relative", flex: "1 1 0", minWidth: 0, textAlign: "center", fontFamily: "mono", fontSize: "label.md", fontWeight: "medium", lineHeight: "13px", fontVariantNumeric: "tabular-nums", color: "fg.strong",
+            // A tick at the bin's edge, in the card's lower half.
+            "&:not(:first-of-type)::before": { content: "''", position: "absolute", left: 0, bottom: 0, width: "1px", height: "8px", background: "border.strong" },
+            "[data-draft] > * > &": { color: "brandPressed", "&:not(:first-of-type)::before": { background: "brand.solid" } },
+            "&[data-empty]": { color: "fg.subtle" },
+            "&[data-over]": { color: "fg.danger", fontWeight: "semibold" },
+            ...typedOver,
+        },
+        // Where it is about to be cut: its lane shows through, between two dashed brand edges, as an upright card's does.
+        rowCut: {
+            position: "absolute", top: "-1px", bottom: "-1px", left: "calc(-5px + (100% + 10px) * var(--cut-bin) / var(--card-bins) - 5px)", width: "10px", boxSizing: "border-box", background: "bg.surface", pointerEvents: "none",
+            borderLeftWidth: "1px", borderRightWidth: "1px", borderStyle: "dashed", borderColor: "brand.solid",
+        },
+        // What a part of it says while it is about to be cut: its code and its own total, over its own bins.
+        rowCutPart: {
+            position: "absolute", top: "1px", left: "calc(-5px + (100% + 10px) * var(--part-from) / var(--card-bins))", width: "calc((100% + 10px) * var(--part-bins) / var(--card-bins))", boxSizing: "border-box", padding: "0 13px",
+            display: "flex", alignItems: "baseline", gap: "4px", lineHeight: "12px", pointerEvents: "none",
+        },
+        rowEdge: { ...timeResizeEdge("x", "data-edge"), padding: 0, background: "transparent", color: "fg.muted", touchAction: "none", "[data-allocation-drag] &": { pointerEvents: "none" } },
+        // Over a card, the selected one's height above the rest included, as wide as its bins: the field an amount of it is typed in, and its bar.
+        rowTyping: {
+            position: "absolute", zIndex: 7, left: "calc(var(--card-from) * 100%)", top: "calc(4px + var(--card-stack) * 36px)", width: "calc(var(--card-wide) * 100%)", height: "28px", pointerEvents: "none",
+            "& > *": { pointerEvents: "auto" },
+        },
+        // While a booking's end is dragged its lane takes the pointer wherever it strays.
+        rowReach: { position: "absolute", left: 0, right: 0, top: "-200vh", bottom: "-200vh" },
         // What stands over the links: the selected card's bar, and a selected bar's.
         overLinks: { position: "absolute", inset: 0, zIndex: 8, pointerEvents: "none", "& > *": { position: "absolute" }, "& > * > *": { pointerEvents: "auto" } },
         // ── The Table of a board of panels (#2096) ── each open panel a table with its own scroll, its tracks its own width's.
@@ -936,6 +1020,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             "& > [data-panel-table]": {
                 "&[data-panel-table=in]": { ...panelTracks(PANEL_TRACKS.in.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.in.wide) },
                 "&[data-panel-table=out]": { ...panelTracks(PANEL_TRACKS.out.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.out.wide) },
+                "&[data-panel-table=across]": { ...panelTracks(PANEL_TRACKS.across.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.across.wide) },
                 "&[data-panel-table=holds]": { ...panelTracks(PANEL_TRACKS.holds.narrow), [PANEL_WIDE]: panelTracks(PANEL_TRACKS.holds.wide) },
             },
         },

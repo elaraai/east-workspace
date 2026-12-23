@@ -27,7 +27,7 @@ const each = (words: readonly string[]): string[] => [...new Set(words)];
  *
  * An entry the board cannot show is left out: what lands where no kind lands anything, what is drawn where none draws,
  * what is unsaved on a board that takes no edit. Where the resources keep no stock their bars are the day's load and their
- * other jobs, in a board of one day's words.
+ * other jobs, in a board of one day's words. A board of one panel, run across, has its bookings alone.
  *
  * @param board - The board's payload, kinds and slots that hold
  * @param layout - The layout
@@ -38,9 +38,13 @@ export function panelsLegend({ payload, kinds, holders }: Pick<PanelsBoard, "pay
     const edited = (...items: LegendItem[]) => settings.readOnly ? [] : items;
     const unsaved: LegendItem = { kind: "draft", label: "Unsaved" };
     if (layout === "table") {
-        return [{ kind: "booking", label: `${payload.labels.booking.one} or ${one(payload.labels.resource)}` }, ...edited(unsaved), { kind: "empty", label: "Free · unallocated" }];
+        // Across, a row has no resource's cell: how much is in each of its bins is written in it.
+        const across = kinds.every(kind => kind.across), { booking, resource } = payload.labels;
+        return [{ kind: "booking", label: across ? booking.one : `${booking.one} or ${one(resource)}` }, ...edited(unsaved), { kind: "empty", label: across ? "Free" : "Free · unallocated" }];
     }
     const [first, ...rest] = each(labels.map(({ booking }) => booking.one));
+    // Across, a booking says all of itself: no other panel has a load of its, nor a link to it.
+    if (kinds.every(({ across }) => across)) return [{ kind: "booking", label: [first!, ...rest.map(lower)].join(" · ") }, ...edited(unsaved)];
     const landing = kinds.filter(({ flow }) => flow === "in"), draws = kinds.some(({ flow }) => flow === "out");
     const stocked = holders.some(holder => holder.stocked), loaded = holders.some(holder => !holder.stocked);
     const jobs = loaded ? legends(kinds[0]!.value.labels).timeline.filter(({ kind }) => kind === "load" || ((kind === "prior" || kind === "next") && holders.some(({ resources }) => resources.some(r => r.jobs.length > 0)))) : [];

@@ -17,7 +17,9 @@
  *  - N4 a card, a link and a landing dragged with the mouse: what a drop would
  *    do is said under the pointer, a refused one changes nothing, a taken one
  *    is one step, and Undo takes it back.
- *  - N5 below 480px of main, one panel at a time behind a strip that names them
+ *  - N5 an open shelf's own rows: a move's amount typed in its bar, held to what
+ *    its delivery has left, and its landing dragged with nothing selected first.
+ *  - N6 below 480px of main, one panel at a time behind a strip that names them
  *    all, its lanes filling it.
  *
  * Every measurement is taken from the laid-out page.
@@ -238,8 +240,40 @@ test.describe("the Allocation's linked panels @desktop", () => {
         expect(await stock()).toContain(before);
     });
 
+    test("N5: under an open shelf a move's amount is typed in its bar, up to what its delivery has left, and its landing is dragged without selecting it first", async ({ page }) => {
+        const entry = await board(page, 1680), shelf = "S-A3", load = "3111";
+        await openAll(page, entry, ["shelves"]);
+        await entry.locator(`[data-allocation-caret="${shelf}"]`).click();
+        await settled(page);
+        const own = entry.locator(`[data-allocation-item="${shelf}|${load}"]`), figures = () => own.locator("[data-allocation-bin]").allInnerTexts(), field = entry.locator("[data-cell-field]");
+        expect(await figures()).toEqual(["6", "6", "6"]);
+        const first = (await own.locator("[data-allocation-bin]").first().boundingBox())!;
+        await pickUp(page, entry, own.locator("[data-allocation-landing]"), "land");
+        await moveTo(page, first.x + first.width * 1.5, first.y + first.height / 2);
+        await expect(page.getByText("lands 16:00").first()).toBeVisible();
+        await page.mouse.up();
+        await settled(page);
+        expect(await figures()).toEqual(["6", "6"]);
+        await undo(entry).click();
+        await own.locator("[data-allocation-bin]").last().dblclick();
+        await expect(field.getByRole("spinbutton")).toHaveAccessibleName("D-4503 on S-A3, 0–6 pal");
+        await page.keyboard.type("50");
+        await page.keyboard.press("Enter");
+        await expect(field.getByRole("alert")).toHaveText("At most 6 pal, all of D-4503.");
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type("4");
+        await page.keyboard.press("Enter");
+        await settled(page);
+        expect(await figures()).toEqual(["4", "4", "4"]);
+        await expect(own).toBeFocused();
+        await expect(card(entry, load)).toContainText("2 pal");
+        await undo(entry).click();
+        await expect(undo(entry)).toBeDisabled();
+        expect(await figures()).toEqual(["6", "6", "6"]);
+    });
+
     for (const theme of LAYOUT_THEMES) {
-        test(`N5: below 480px of main, one panel at a time behind a strip of them all, its lanes filling it (${theme})`, async ({ page }) => {
+        test(`N6: below 480px of main, one panel at a time behind a strip of them all, its lanes filling it (${theme})`, async ({ page }) => {
             const entry = await board(page, 1440, theme);
             await size(page, entry, 460);
             const strip = entry.getByRole("radiogroup", { name: "Panels" });

@@ -494,7 +494,7 @@ function AllocationFrame({ payload, value, storageKey: key, window, reads, range
         if (kept !== undefined) return kept;
         // A probe the app's `values` fail to make draws none, as the Reserve it stands for makes none.
         const bytes = madeFromValues("Allocation", `a probe ${one(reservation)}`, () => value.booking.create({ at, end: value.booking.span ? some(new Date(at.getTime() + binLength(value.every))) : none, lane, request: none, quantity: 0, kind: none,
-            hold: variant("days", 0), allocations: new SortedMap<string, number>([], compareString), lands: new SortedMap<string, Date>([], compareString) }, none));
+            hold: variant("days", 0), allocations: new SortedMap<string, number>([], compareString), lands: new SortedMap<string, Date>([], compareString), amounts: new SortedMap<Date, number>([], compareDate) }, none));
         if (id === undefined && bytes !== undefined && kind.rowKey.type === "some") {
             try {
                 id = kind.rowKey.value(bytes);

@@ -37,7 +37,7 @@ describeEast("Allocation — inline bound examples", test => {
         allocationPublished: ex.allocationPublished, allocationWeekly: ex.allocationWeekly, allocationNoPublish: ex.allocationNoPublish, allocationSplit: ex.allocationSplit,
         allocationWindowed: ex.allocationWindowed, allocationMobile: ex.allocationMobile, allocationCustomBooking: ex.allocationCustomBooking,
         allocationFitRule: ex.allocationFitRule, allocationConflicts: ex.allocationConflicts, allocationDeliveries: ex.allocationDeliveries,
-        allocationNoSearchRecords: ex.allocationNoSearchRecords, allocationPanels: ex.allocationPanels,
+        allocationNoSearchRecords: ex.allocationNoSearchRecords, allocationPanels: ex.allocationPanels, allocationWindows: ex.allocationWindows, allocationHalfDays: ex.allocationHalfDays,
     });
 }, { platformFns: TestImpl });
 

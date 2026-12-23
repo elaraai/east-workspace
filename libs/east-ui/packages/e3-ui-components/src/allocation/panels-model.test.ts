@@ -10,17 +10,17 @@
  * directly or through a resource, where the stock could have moved.
  */
 import { describe, expect, test } from "vitest";
-import { SortedMap, StringType, compareFor, none, some } from "@elaraai/east";
+import { DateTimeType, SortedMap, StringType, compareFor, none, some } from "@elaraai/east";
 import type { Booking } from "./model.js";
 import { focusesOf, linkedOf, onFocus, selectedBooking, selectionPanel, type BookingsByKind, type KindBookings, type PanelSelection } from "./panels-model.js";
 
-const byString = compareFor(StringType);
+const byString = compareFor(StringType), byDate = compareFor(DateTimeType);
 const at = (hour: number, day = 11) => new Date(Date.UTC(2027, 4, day, hour));
 const booking = (from: number, allocations: [string, number][] = [], lands: [string, Date][] = [], day = 11): Booking => ({
-    lane: "L", at: at(from, day), end: none, request: some("R"), quantity: 10, allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString),
+    lane: "L", at: at(from, day), end: none, request: some("R"), quantity: 10, allocations: new SortedMap(allocations, byString), lands: new SortedMap(lands, byString), amounts: new SortedMap<Date, number>([], byDate),
 }) as unknown as Booking;
 const kind = (slot: string, lanes: string, holder: string, flow: "in" | "out", bookings: Record<string, Booking>): [string, KindBookings] =>
-    [slot, { slot, lanes, holder, flow, bookings: new Map(Object.entries(bookings)) }];
+    [slot, { slot, lanes, holder, flow, across: false, bin: 3_600_000, bookings: new Map(Object.entries(bookings)) }];
 
 const kinds: BookingsByKind = new Map([
     kind("ins", "docks", "racks", "in", { a: booking(9, [["T1", 4], ["T2", 6]]), b: booking(10, [["T1", 3]]), late: booking(8, [["T3", 5]], [["T3", at(12)]]), loose: booking(11) }),

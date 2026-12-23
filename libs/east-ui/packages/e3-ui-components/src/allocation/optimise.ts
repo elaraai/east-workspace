@@ -492,7 +492,7 @@ export function lockAllocationCommands(commands: AllocationCommands): Allocation
     return {
         ...commands, available: false, canEdit: () => false,
         remove: nothing, revert: nothing, unlink: nothing, unbook: nothing, publish: nothing,
-        setQuantity: refused, row: refused, field: refused, split: refused, setAllocation: refused, land: refused, divide: refused, resize: refused,
+        setQuantity: refused, setAmount: refused, row: refused, field: refused, split: refused, setAllocation: refused, land: refused, divide: refused, resize: refused,
         move: refused, link: refused, fill: refused,
         book: refused, replace: refused, fillWith: refused, reserve: refused, restore: refused, restoreInto: refused,
     };

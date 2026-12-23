@@ -29,7 +29,7 @@
  * written at that value's date, so it replaces it — or none, written at its
  * start, while the canvas takes typing: every bucket in the window then draws
  * a cell. Enter, F2, a double click or a digit opens the canvas's one input
- * over the cell ({@link PlanCellInput}); below 480px of main a tap opens it, in
+ * over the cell ({@link CellField}); below 480px of main a tap opens it, in
  * a popover anchored to the cell. At a coarser zoom each cell is a summary of
  * the values beneath it and takes none: its tooltip says to zoom to the
  * finest, and a double click, Enter or a tap on it zooms there, about its
@@ -57,7 +57,7 @@ import { usePlanRowConflicts } from "./element-draft.js";
 import { usePlanEdit } from "../edit/store.js";
 import { readTyped, resolutionOfValues, typedText, typesAt, usePlanTypingFocus, usePlanTypingOpen, zoomApart } from "../edit/typing.js";
 import type { TimeResolution } from "../../shared/time/calendar-math.js";
-import { PlanCellInput, type PlanCellInputMove } from "./CellInput.js";
+import { CellField, type CellFieldMove } from "../../shared/cell-field.js";
 import { cellName, lockedTipFor, tablePartsText } from "../a11y.js";
 import type { PlanRowId } from "../model.js";
 import { usePlanWords } from "../words.js";
@@ -65,6 +65,8 @@ import { usePlanPlotWidth } from "../root/plot-width.js";
 import { maxOf } from "../reductions.js";
 
 type Styles = Record<string, Record<string, unknown>>;
+/** What marks the field typed into as the canvas's. */
+const TYPING = { "data-plan-typing": "" };
 type TableCellValue = ValueTypeOf<typeof Plan.Types.TableCell>;
 type TableSeriesValue = ValueTypeOf<typeof Plan.Types.TableSeries>;
 type TypedPositionValue = ValueTypeOf<typeof Plan.Types.TypedPosition>;
@@ -259,7 +261,7 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
         // The cell it is open on: where focus goes back to, and where a move across the rows starts — the input itself
         // may be in a popover, outside the rows.
         const cellOf = () => cellEls.current.get(open.cell);
-        const onWrite = (value: number | undefined, move: PlanCellInputMove) => {
+        const onWrite = (value: number | undefined, move: CellFieldMove) => {
             const unchanged = value === undefined ? current === undefined : current !== undefined && sameNumber(value, current);
             if (!unchanged) {
                 // Over the one value the bucket held, at its date, so the number replaces it.
@@ -287,7 +289,7 @@ export function TableRowCells({ rowKey, rowId, series, split, format, styles, ct
             back?.focus({ preventScroll: true });
         };
         const field = (
-            <PlanCellInput key={`${open.cell}|${position}`} styles={styles}
+            <CellField key={`${open.cell}|${position}`} marks={TYPING} words={{ locale: words.locale, notNumber: words.m.typedNotNumber(), notWhole: words.m.typedNotWhole() }}
                 x0={typing.popover ? undefined : b.x0} x1={typing.popover ? undefined : b.x1} popover={typing.popover}
                 text={typedText(current, partFormat, words)} seed={open.seed} whole={openTypeable.whole}
                 name={words.m.typedName({ bucket: scale.bucketText(b) })}

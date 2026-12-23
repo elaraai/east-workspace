@@ -17,7 +17,7 @@
 
 import { useState, type ReactNode } from "react";
 import { ChakraProvider } from "@chakra-ui/react";
-import { NullType, SortedMap, StringType, none, some, toEastTypeValue, variant } from "@elaraai/east";
+import { DateTimeType, NullType, SortedMap, StringType, compareFor, none, some, toEastTypeValue, variant } from "@elaraai/east";
 import { system, useFormatters } from "@elaraai/east-ui-components";
 import { vi } from "vitest";
 import { periodRange, type Period } from "../shared/schedule/window.js";
@@ -44,7 +44,7 @@ const day = (bookings: readonly (readonly [string, Booking])[]): Day => ({ statu
 export function booking(lane: string, at: Date, minutes: number | undefined, request: string | undefined, allocations: readonly (readonly [string, number])[], quantity = allocations.reduce((n, [, q]) => n + q, 0)): Booking {
     return {
         lane, at, end: minutes === undefined ? none : some(new Date(at.getTime() + minutes * 60_000)), request: request === undefined ? none : some(request), quantity, kind: none,
-        hold: variant("days", 1), allocations: map(allocations), lands: map<Date>([]), row: null,
+        hold: variant("days", 1), allocations: map(allocations), lands: map<Date>([]), amounts: new SortedMap<Date, number>([], compareFor(DateTimeType)), row: null,
     } as unknown as Booking;
 }
 
@@ -162,7 +162,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
         shown: racks.shown, source: racks.source, scale: undefined, bins: [], stocked: stocks !== undefined, stock: () => undefined, today: (key: string) => seen?.get(key)?.view, moves: () => [],
         loads: stocks === undefined ? kinds[0]!.domain.loads(planDay, kinds[0]!.today.plan, kinds[0]!.context) : undefined,
     }] as unknown as HolderBoard[];
-    const bookings = new Map(kinds.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, bookings: kind.plan.bookings }] as const));
+    const bookings = new Map(kinds.map(kind => [kind.slot, { slot: kind.slot, lanes: kind.lanes, holder: kind.holder, flow: kind.flow, across: false, bin: kind.bin, bookings: kind.plan.bookings }] as const));
     const change = (make: (was: PanelsBoardView) => PanelsBoardView) => setView(make);
     const choose = (next: PanelSelection | undefined) => { select(next); setPick(undefined); }, fits = options.fits ?? NOTHING_FITS;
     return {
