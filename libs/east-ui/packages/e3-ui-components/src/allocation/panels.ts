@@ -17,7 +17,8 @@
  * from it, and that is what is kept; a dock opened beside the board, or a
  * narrower window, folds panels only while it lasts, and never the one opened
  * last. A room for one panel at a time shows the one opened last, and a press
- * there shows another without folding what was open. Each layout keeps its own.
+ * there shows another without folding what was open; its lanes, narrower there,
+ * share the room before they scroll. Each layout keeps its own.
  *
  * Pure: no React, no DOM.
  *
@@ -32,6 +33,8 @@ export type PanelLayout = "timeline" | "table";
 export const PANEL_RAIL = 48;
 /** The hour column, a lane at its least and at its most beside the panel that holds, and the labels and four bins (px). */
 export const HOURS_W = 48, LANE_LEAST = 96, LANE_MOST = 120, ROWS_LEAST = 152 + 4 * 48;
+/** A lane at its least where one panel shows at a time (px): a card's code whole in it, and its resource. */
+export const LANE_NARROW = 72;
 
 const laneWidth = (lanes: number, lane: number, gutter: number) => HOURS_W + lanes * lane + gutter;
 
@@ -62,12 +65,22 @@ export function panelSide(panels: readonly PanelRoom[], open: readonly string[],
     return before ? "end" : after || index === 0 ? "start" : "end";
 }
 
-/** Each open lane panel's lane width: with the panel that holds folded, every lane shares the room; beside it, 96 to 120 px once it has its least. */
-export function laneWidths(panels: readonly PanelRoom[], open: readonly string[], room: number, gutter: number): ReadonlyMap<string, number> {
+/**
+ * Each open lane panel's lane width: with the panel that holds folded, every lane shares the room; beside it, 96 to 120 px once
+ * it has its least.
+ *
+ * @param panels - The panels laid out
+ * @param open - The open ones
+ * @param room - The main area's width (px)
+ * @param gutter - What a panel's width holds beside what it draws (px)
+ * @param least - The least a lane that shares the room is; past it, the panel scrolls across
+ * @returns The width of a lane, by its panel
+ */
+export function laneWidths(panels: readonly PanelRoom[], open: readonly string[], room: number, gutter: number, least: number = LANE_LEAST): ReadonlyMap<string, number> {
     const shown = panels.filter(p => open.includes(p.id)), lanePanels = shown.filter(p => p.lanes !== undefined);
     const beside = shown.some(p => p.lanes === undefined), total = lanePanels.reduce((n, p) => n + p.lanes!, 0);
     const spare = room - panelsLeast(panels, open, "timeline", gutter);
-    const lane = beside ? Math.max(LANE_LEAST, Math.min(LANE_MOST, LANE_LEAST + Math.floor(spare / Math.max(1, total)))) : LANE_LEAST + Math.max(0, spare) / Math.max(1, total);
+    const lane = beside ? Math.max(LANE_LEAST, Math.min(LANE_MOST, LANE_LEAST + Math.floor(spare / Math.max(1, total)))) : Math.max(least, LANE_LEAST + spare / Math.max(1, total));
     return new Map(lanePanels.map(p => [p.id, lane]));
 }
 

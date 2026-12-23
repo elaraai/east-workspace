@@ -29,6 +29,21 @@ const panelTab = (frame: Locator, name: string) => strip(frame).getByRole("radio
 /** The panels drawn, by their slots. */
 const drawn = (frame: Locator) => frame.locator("[data-allocation-panel-box]").evaluateAll(boxes => boxes.map(box => box.getAttribute("data-allocation-panel-box")));
 
+/** What of the lanes a phone's width cuts: a code, a quantity neither whole nor gone, a resource; and a lane out of the pane. */
+const cutCards = (frame: Locator) => frame.locator("[data-allocation-lanes]").evaluate((pane) => {
+    const out: string[] = [], p = pane.getBoundingClientRect();
+    for (const lane of pane.querySelectorAll("[data-allocation-lane]")) if (lane.getBoundingClientRect().right > p.right + 0.5) out.push(`${lane.getAttribute("data-allocation-lane")} is out of view`);
+    for (const card of pane.querySelectorAll("[data-allocation-card]")) {
+        const code = card.querySelector("[data-allocation-code]")!, line = code.parentElement!.getBoundingClientRect(), quantity = code.nextElementSibling;
+        if (code.scrollWidth > code.clientWidth) out.push(`${code.textContent} is cut`);
+        if (quantity !== null) {
+            const q = quantity.getBoundingClientRect(), gone = q.top >= line.bottom - 0.5, whole = q.right <= line.right + 0.5 && q.bottom <= line.bottom + 0.5;
+            if (!gone && !whole) out.push(`${code.textContent}'s ${quantity.textContent} is cut`);
+        }
+    }
+    return out;
+});
+
 /** What of the narrow board leaves main: the strip, whose names are whole, and the panel under it, as wide as main. */
 const faults = (frame: Locator) => frame.locator("[data-allocation-main]").evaluate((main) => {
     const m = main.getBoundingClientRect(), out: string[] = [];
@@ -57,6 +72,8 @@ for (const theme of LAYOUT_THEMES) {
                 await expect(panelTab(frame, name), `${width}px`).toHaveAttribute("aria-checked", "true");
                 expect(await drawn(frame), `${width}px`).toEqual([slot]);
                 expect(await faults(frame), `${width}px ${name}`).toEqual([]);
+                // Its three bays all in view, and every card's code whole in them.
+                if (name === "Bays") expect(await cutCards(frame), `${width}px ${name}`).toEqual([]);
                 await expect(frame.locator("[data-allocation-main]").locator(DRAG), `${width}px ${name}`).toHaveCount(0);
                 await expect(frame.locator("[data-allocation-links] [data-plan-link]"), `${width}px ${name}`).toHaveCount(0);
             }

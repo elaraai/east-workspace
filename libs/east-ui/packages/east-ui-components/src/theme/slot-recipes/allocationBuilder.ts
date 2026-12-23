@@ -353,10 +353,17 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         card: {
             position: "absolute", zIndex: 2, left: `calc(${HOURS} + 4px + var(--card-lane) * ${LANE})`, top: "calc(4px + var(--card-row) * 36px)",
             width: `calc(${LANE} - 8px)`, height: "calc(var(--card-bins, 1) * 36px - 8px)", ...cardFace,
+            // Its words 8px in, down to 4 on a phone's narrowest lanes, where a mark stands beside its resource.
+            paddingInline: `clamp(4px, calc(${LANE} - 78px), 8px)`,
         },
-        cardTop: { display: "flex", alignItems: "baseline", gap: "4px", minWidth: 0, lineHeight: "12px" },
+        // On a lane, its code whole, and its quantity after it whole or not there: short of room for both, the quantity wraps
+        // under the line's 12px, a row's gap clear of it.
+        cardTop: {
+            display: "flex", alignItems: "baseline", gap: "4px", minWidth: 0, lineHeight: "12px",
+            "[data-allocation-lanes] &": { flexWrap: "wrap", height: "12px", overflow: "hidden" },
+        },
         cardCode: {
-            flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+            flex: 1, "[data-allocation-lanes] &": { flex: "1 0 auto", maxWidth: "100%" }, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             fontFamily: "mono", fontSize: "label.md", fontWeight: "semibold", color: "fg",
             "[data-reserved] &": { color: "fg.muted" },
             "[data-draft] &": { color: "brandPressed" },

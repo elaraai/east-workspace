@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "vitest";
 import {
-    HOURS_W, LANE_LEAST, LANE_MOST, PANEL_RAIL, ROWS_LEAST, fitPanels, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, shownPanels, togglePanel,
+    HOURS_W, LANE_LEAST, LANE_MOST, LANE_NARROW, PANEL_RAIL, ROWS_LEAST, fitPanels, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, shownPanels, togglePanel,
     type PanelLayout, type PanelRoom, type PanelsRoom, type PanelsView,
 } from "./panels.js";
 
@@ -65,6 +65,12 @@ describe("every set of open panels, at every width, in both layouts", () => {
             // Folded ones beside it take their rails off its lanes.
             const beside = HOURS_W + panel.lanes! * laneWidths(THREE, [panel.id], room, GUTTER).get(panel.id)! + GUTTER;
             if (lanesOf(panel.lanes!) + 2 * PANEL_RAIL <= room) expect(beside).toBeCloseTo(room - 2 * PANEL_RAIL, 6);
+        }
+    });
+    test("where one shows at a time, its lanes share a room too narrow for them at 96px, down to 72 each; under that they scroll", () => {
+        for (const lanes of [1, 2, 3, 5]) for (let room = 200; room < 480; room += 7) {
+            const width = laneWidths([{ id: "west", lanes, table: 716 }], ["west"], room, GUTTER, LANE_NARROW).get("west")!, share = (room - HOURS_W - GUTTER) / lanes;
+            expect(width).toBeCloseTo(Math.max(LANE_NARROW, share), 6);
         }
     });
 });

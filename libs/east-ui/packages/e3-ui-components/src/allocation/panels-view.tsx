@@ -28,7 +28,7 @@ import { PanelTable, tableLeast } from "./panel-table.js";
 import { RowPanel } from "./row-panel.js";
 import { panelRange, panelRun, railBoxes, type HolderBoard, type KindBoard, type PanelsBoard } from "./panels-board.js";
 import { PanelsOver, useSlide } from "./panels-over.js";
-import { LANE_LEAST, PANEL_RAIL, laneWidths, panelSide, type PanelsRoom } from "./panels.js";
+import { LANE_LEAST, LANE_NARROW, PANEL_RAIL, laneWidths, panelSide, type PanelsRoom } from "./panels.js";
 import { RailBoxes } from "./rail-boxes.js";
 import { LABEL_W } from "./timeline-layout.js";
 
@@ -121,7 +121,7 @@ export function PanelsView({ board, room, open, toggle }: PanelsViewProps) {
     }), [payload.panels, kinds, holders, day, range, isOpen, optimised, lit]);
     // Too narrow for two, one panel shows at a time, a strip over it to switch them: it has all the room, and no folded one draws a rail beside it.
     const { narrow } = board;
-    const across = Number.isFinite(room.room) ? room.room : UNMEASURED, widths = laneWidths(narrow ? room.panels.filter(({ id }) => open.includes(id)) : room.panels, open, across, room.gutter);
+    const across = Number.isFinite(room.room) ? room.room : UNMEASURED, widths = laneWidths(narrow ? room.panels.filter(({ id }) => open.includes(id)) : room.panels, open, across, room.gutter, narrow ? LANE_NARROW : LANE_LEAST);
     useSlide(root, open);
     useRestMarks(root, board);
     // While a resource is dragged, whether a free bin would hold it (A32).
