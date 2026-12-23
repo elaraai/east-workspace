@@ -1383,7 +1383,7 @@ export const allocationPanels = example({
             }}
             fit={{ deliveries: fit, runs: fit }}
             periods={Schedule.periods(days, { every: "day", status: { field: "state", draft: "draft", published: "published" } })}
-            columns={{ deliveries: [{ key: "note", label: "Note", text: b => b.note.unwrap("some", () => "") }] }}
+            columns={{ deliveries: [{ key: "note", label: "Note", table: false, text: b => b.note.unwrap("some", () => "") }] }}
             library={[Allocation.library.requests("orders"), Allocation.library.requests("pulls")]}
             labels={{ resource: { one: "Shelf", other: "Shelves" }, kinds: {
                 deliveries: { lane: "Bay", request: { one: "Delivery", other: "Deliveries" } },

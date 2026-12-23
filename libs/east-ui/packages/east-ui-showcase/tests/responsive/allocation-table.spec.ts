@@ -207,6 +207,8 @@ for (const theme of LAYOUT_THEMES) {
                     return out;
                 }))]);
                 expect(faults, `${name} at ${width}px`).toEqual([]);
+                // The warehouse's columns fit their panel from 1440px, both panes open: every row's status is in view.
+                if (name === "allocationPanels") expect(await entry.locator("[data-allocation-table] [data-virtual-rows]").first().evaluate(pane => pane.scrollWidth - pane.clientWidth), `${width}px`).toBeLessThanOrEqual(0);
             }
         }
     });
