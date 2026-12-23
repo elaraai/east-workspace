@@ -38,7 +38,13 @@
  * (`standBack`, #1680's review): the labels of the elements under them, each
  * with the room its element pads it with, as the host's model lays them out,
  * cut out of every link's casing and ink — so a run-out, a turn or a lane
- * passing a bar never hides its label. The captions are not cut.
+ * passing a bar never hides its label. The captions are not cut. And TRUNKS
+ * (`trunks`, #2092): the stretches links that split or join run together on
+ * (`trunks.ts`), drawn once, under the links, each of which then draws its own
+ * line past them alone (`own`) and is hit on its whole one; a lit or a selected
+ * link is drawn with the stretches it runs on. A caption beside its riser
+ * (`beside`) stands on no knockout until its link is selected. A host whose
+ * links cross a panel's labels clips them to several windows (`clip`).
  *
  * Its measures are the links' look's (`look.ts`), which the Schematic's
  * Canvas2D painter (`canvas.ts`, #1403) draws with too.
@@ -58,6 +64,7 @@ import { chakra } from "@chakra-ui/react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import { RIBBON_SLOT_W, type RibbonEdgeSlot, type RibbonEnd, type RibbonPath } from "./geometry.js";
+import type { Trunk } from "./trunks.js";
 import {
     LINK_CASING as CASING, LINK_HALO_OUT as HALO_OUT, LINK_HALO_R as HALO_R, LINK_HIT_REACH as HIT_REACH, LINK_KNOCKOUT_H as KNOCKOUT_H,
     LINK_KNOCKOUT_PAD as KNOCKOUT_PAD, LINK_KNOCKOUT_RISE as KNOCKOUT_RISE,
@@ -79,6 +86,19 @@ export interface LinkRibbon extends RibbonPath {
     label: string | undefined;
     /** Its tone, which the host's recipe draws (`data-tone`): a draft's. */
     tone?: string | undefined;
+    /** Its own line, past the stretches it shares (`trunks`): what it draws, its `stroke` its whole line, which it is hit on. Empty, it draws its heads alone; left out, it draws its `stroke`. */
+    own?: string | undefined;
+    /** Which side of its riser its caption stands on, off its line: on no knockout until it is selected, its × past it on that side. */
+    beside?: "left" | "right" | undefined;
+}
+
+/** A stretch links run together on, its members the links' ids in the layer. */
+export type LinkTrunk = Trunk;
+
+/** A window the links are drawn in, across the layer (px). */
+export interface LinkClip {
+    left: number;
+    width: number;
 }
 
 /** A line the layer draws beside the links: its path, and its head. */
@@ -125,13 +145,15 @@ const NO_PICK: readonly number[] = [];
 export interface LinksLayerProps {
     /** The routed links, in drawing order. */
     ribbons: readonly LinkRibbon[];
+    /** The stretches links that split or join run together on (`trunks.ts`), drawn under the links. A stretch every one of whose links has one tone has it. */
+    trunks?: readonly LinkTrunk[] | undefined;
     /** The slots ends past a window edge land in. */
     edgeSlots?: readonly RibbonEdgeSlot[] | undefined;
     /** The layer's width and height, in its box's px. */
     width: number | undefined;
     height: number;
-    /** The bounds nothing of a link crosses: the clip. */
-    clip: { left: number; width: number };
+    /** The bounds nothing of a link crosses: the clip — or several, left to right, with what lies between them never drawn on: a panel's labels. */
+    clip: LinkClip | readonly LinkClip[];
     /** What the hit area of a link carries beyond its geometry: its attributes and its click. */
     hit: (ribbon: LinkRibbon) => SVGProps<SVGPathElement>;
     /**
@@ -187,12 +209,36 @@ function EndHalo({ end, side }: { end: RibbonEnd; side: "from" | "to" }) {
     );
 }
 
+/** The line a link draws: its own, past the stretches it shares, or its whole one. */
+const inkOf = (r: LinkRibbon): string => r.own ?? r.stroke;
+
+/** The stretches' casings: the paper either side of each, and round the head links that join enter by. */
+function TrunkCasing({ trunk }: { trunk: LinkTrunk }) {
+    return (
+        <>
+            <path data-plan-casing="band" d={trunk.stroke} strokeWidth={trunk.width + 2 * CASING} />
+            {trunk.head !== undefined && <path data-plan-casing="head" d={trunk.head} />}
+        </>
+    );
+}
+
+/** A stretch's ink, and the head links that join enter by. */
+function TrunkInk({ trunk }: { trunk: LinkTrunk }) {
+    return (
+        <>
+            <path data-plan-ribbon-band d={trunk.stroke} strokeWidth={trunk.width} />
+            {trunk.head !== undefined && <path data-plan-ribbon-head d={trunk.head} />}
+        </>
+    );
+}
+
 /** A link's casing — the paper either side of its band and round its heads; it carries the link's tone, for a host that
  *  outlines one, and the mask that cuts what the links stand back from, when there is one. */
 function Casing({ r, mask }: { r: LinkRibbon; mask?: string | undefined }) {
+    const ink = inkOf(r);
     return (
         <g data-plan-ribbon-casing={r.id} data-tone={r.tone} mask={mask}>
-            <path data-plan-casing="band" d={r.stroke} strokeWidth={r.width + 2 * CASING} />
+            {ink !== "" && <path data-plan-casing="band" d={ink} strokeWidth={r.width + 2 * CASING} />}
             <path data-plan-casing="head" d={r.head} />
             {r.tail !== "" && <path data-plan-casing="head" d={r.tail} />}
         </g>
@@ -203,7 +249,8 @@ function Casing({ r, mask }: { r: LinkRibbon; mask?: string | undefined }) {
  * Size each caption's knockout to its text, 4 either side of it, and keep the
  * two inside the bounds: a caption the layout centred near an edge moves in
  * (`data-x` holds where the layout centred it). A selected caption's × sits
- * just past its knockout, outside the clip.
+ * just past its knockout, outside the clip — on the side its riser is not,
+ * for one that stands beside it, which has no knockout until it is selected.
  */
 function fitKnockouts(svg: SVGSVGElement | null, left: number, right: number): void {
     if (svg === null) return;
@@ -218,7 +265,7 @@ function fitKnockouts(svg: SVGSVGElement | null, left: number, right: number): v
         knockout.setAttribute("width", String(2 * half));
         const id = text.parentElement?.getAttribute("data-plan-ribbon-label");
         const unlink = id === null || id === undefined ? null : svg.querySelector(`[data-plan-ribbon-unlink="${id}"]`);
-        if (unlink !== null) unlink.setAttribute("x", String(x + half + UNLINK_GAP));
+        if (unlink !== null) unlink.setAttribute("x", String(unlink.hasAttribute("data-before") ? x - half - UNLINK_GAP - UNLINK_SIZE : x + half + UNLINK_GAP));
     }
 }
 
@@ -229,7 +276,7 @@ function fitKnockouts(svg: SVGSVGElement | null, left: number, right: number): v
  * @returns The SVG, or nothing when there is nothing to draw
  */
 export function LinksLayer({
-    ribbons, edgeSlots = [], width, height, clip, hit, selected, onUnlink, unlinkLabel, preview, guides = [], caption, grip: Grip, lights = true, onLit, halo = true,
+    ribbons, trunks = [], edgeSlots = [], width, height, clip, hit, selected, onUnlink, unlinkLabel, preview, guides = [], caption, grip: Grip, lights = true, onLit, halo = true,
     standBack,
 }: LinksLayerProps): ReactNode {
     // The selected links: each drawn selected; one alone carries its ×.
@@ -254,9 +301,11 @@ export function LinksLayer({
     // bounds: measured after every render, and again once the fonts have come in.
     const svgRef = useRef<SVGSVGElement | null>(null);
     const edges = useRef({ left: 0, right: 0 });
+    const windows: readonly LinkClip[] = "left" in clip ? [clip] : clip;
     useLayoutEffect(() => {
-        edges.current = { left: clip.left, right: clip.left + clip.width };
-        fitKnockouts(svgRef.current, clip.left, clip.left + clip.width);
+        const last = windows[windows.length - 1];
+        edges.current = { left: windows[0]?.left ?? 0, right: last === undefined ? 0 : last.left + last.width };
+        fitKnockouts(svgRef.current, edges.current.left, edges.current.right);
     });
     useEffect(() => {
         const fonts = typeof document !== "undefined" ? document.fonts : undefined;
@@ -273,9 +322,17 @@ export function LinksLayer({
     // Each link's casing and ink stand back from the boxes the host gives.
     const cut = standBack !== undefined ? `url(#${maskId})` : undefined;
     if (ribbons.length === 0 && edgeSlots.length === 0 && preview?.line === undefined && guides.length === 0) return null;
-    // The lit link last: its casing and ink over every other link's.
-    const ordered = lit === null ? ribbons
-        : [...ribbons.filter((r) => r.id !== lit), ...ribbons.filter((r) => r.id === lit)];
+    // The lit link last: its casing and ink over every other link's. Where links share stretches, a selected one is over
+    // the others too, since it draws the stretches it runs on again.
+    const over = (r: LinkRibbon) => (r.id === lit ? 2 : trunks.length > 0 && picked.includes(r.id) ? 1 : 0);
+    const ordered = [0, 1, 2].flatMap((rank) => ribbons.filter((r) => over(r) === rank));
+    /** The stretches a link runs on. */
+    const trunksUnder = (r: LinkRibbon) => trunks.filter((t) => t.members.includes(r.id));
+    /** A stretch's tone: its links', where every one of them has the same. */
+    const toneOf = (t: LinkTrunk) => {
+        const tones = new Set(ribbons.filter((r) => t.members.includes(r.id)).map((r) => r.tone));
+        return tones.size === 1 ? [...tones][0] : undefined;
+    };
     /** A link's hit area — the stroke and 5 either side — a grip's handle on it. */
     const hitArea = (r: LinkRibbon, handle: LinkGripHandle) => (
         <path data-link={r.id} aria-label={r.label} {...hit(r)} {...handle}
@@ -294,7 +351,7 @@ export function LinksLayer({
                     onPointerLeave: () => unlight(r.id),
                 })}>
                 {title !== undefined && <title>{title}</title>}
-                <rect data-plan-ribbon-knockout x={r.lx} y={r.ly - KNOCKOUT_RISE} width={0} height={KNOCKOUT_H} />
+                {(r.beside === undefined || picked.includes(r.id)) && <rect data-plan-ribbon-knockout x={r.lx} y={r.ly - KNOCKOUT_RISE} width={0} height={KNOCKOUT_H} />}
                 <text data-plan-ribbon-caption data-x={r.lx} x={r.lx} y={r.ly} textAnchor={r.anchor}>{r.label}</text>
             </g>
         );
@@ -303,7 +360,7 @@ export function LinksLayer({
         <svg ref={svgRef} width={width} height={height}>
             <defs>
                 <clipPath id={clipId}>
-                    <rect x={clip.left} y={0} width={Math.max(0, clip.width)} height={height} />
+                    {windows.map((w, i) => <rect key={i} x={w.left} y={0} width={Math.max(0, w.width)} height={height} />)}
                 </clipPath>
                 {/* What the links stand back from: the layer kept, each box cut. A mask's white and black are its
                     luminance — kept and cut — never a colour of the theme's. */}
@@ -329,14 +386,21 @@ export function LinksLayer({
                 {/* Every link's casing, under every link's ink — the lit link's
                     comes with it, over the rest — each standing back from the
                     boxes it is given. */}
+                {trunks.map((t, i) => <g key={`trunk-casing-${i}`} data-plan-trunk-casing="" data-tone={toneOf(t)} mask={cut}><TrunkCasing trunk={t} /></g>)}
                 {ordered.map((r) => (r.id === lit ? null : <Casing key={`casing-${r.id}`} r={r} mask={cut} />))}
+                {/* The stretches links run together on, under each link's own line. */}
+                {trunks.map((t, i) => <g key={`trunk-${i}`} data-plan-link-trunk="" data-tone={toneOf(t)} mask={cut}><TrunkInk trunk={t} /></g>)}
                 {ordered.map((r) => {
                     const isLit = lit === r.id;
+                    // A lit or a selected link is drawn with the stretches it runs on, as far as it does.
+                    const shared = isLit || picked.includes(r.id) ? trunksUnder(r) : [];
                     return (
                         <g key={r.id} data-plan-link={r.id} data-plan-route={r.route} data-lit={isLit ? "" : undefined} data-tone={r.tone}
                             data-selected={picked.includes(r.id) ? "" : undefined} data-was={preview?.was === r.id ? "" : undefined} mask={cut}>
+                            {isLit && shared.map((t, i) => <TrunkCasing key={`casing-${i}`} trunk={t} />)}
                             {isLit && <Casing r={r} />}
-                            <path data-plan-ribbon-band d={r.stroke} strokeWidth={r.width} />
+                            {shared.map((t, i) => <TrunkInk key={i} trunk={t} />)}
+                            {inkOf(r) !== "" && <path data-plan-ribbon-band d={inkOf(r)} strokeWidth={r.width} />}
                             <path data-plan-ribbon-head d={r.head} data-plan-stub={r.to.off} />
                             {r.tail !== "" && <path data-plan-ribbon-head d={r.tail} data-plan-stub={r.from.off} />}
                             {isLit && halo && (
@@ -377,7 +441,7 @@ export function LinksLayer({
             {/* The selected caption's × in its own target, just past its knockout: a control, not a link, so the
                 bounds' clip does not cut it where its caption sits by an edge. */}
             {ribbons.map((r) => (lone === r.id && r.label !== undefined && onUnlink !== undefined ? (
-                <foreignObject key={`unlink-${r.id}`} data-plan-ribbon-unlink={r.id} x={r.lx} y={r.ly - KNOCKOUT_RISE - (UNLINK_SIZE - KNOCKOUT_H) / 2}
+                <foreignObject key={`unlink-${r.id}`} data-plan-ribbon-unlink={r.id} data-before={r.beside === "left" ? "" : undefined} x={r.lx} y={r.ly - KNOCKOUT_RISE - (UNLINK_SIZE - KNOCKOUT_H) / 2}
                     width={UNLINK_SIZE} height={UNLINK_SIZE}>
                     <chakra.button type="button" aria-label={unlinkLabel?.(r) ?? "Unlink"} title={unlinkLabel?.(r) ?? "Unlink"}
                         onPointerDown={(event) => event.stopPropagation()}

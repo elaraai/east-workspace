@@ -138,7 +138,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
         "selectionBar", "selectionIcon", "selectionName", "selectionMeta", "selectionEmpty", "selectionHint", "selectionStacked", "pageHead",
         "chip", "saved", "readout", "divider",
         "viewport", "canvas", "bands", "rows",
-        "tile", "frame", "handle", "tileBadge", "tileBar", "tileAction", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "stackLine",
+        "tile", "frame", "handle", "tileBadge", "insertBefore", "insertAfter", "rule", "badge", "edgeBefore", "edgeAfter", "stackLine",
         "endZone", "endZoneBox", "endZoneRest", "endZoneDragging", "endZoneTarget", "ghost",
     ],
     base: {
@@ -471,33 +471,7 @@ export const snapGridSlotRecipe = defineSlotRecipe({
             textOverflow: "ellipsis",
             pointerEvents: "none",
         },
-        // Its toolbar at the other end of that edge: Edit, Duplicate and Remove.
-        tileBar: {
-            position: "absolute",
-            bottom: "calc(100% + 8px)",
-            right: "-4px",
-            zIndex: 3,
-            display: "flex",
-            gap: "{spacing.1}",
-        },
-        tileAction: {
-            width: "22px",
-            height: "22px",
-            display: "grid",
-            placeItems: "center",
-            padding: "0",
-            borderWidth: "1px",
-            borderStyle: "solid",
-            borderColor: "border.strong",
-            borderRadius: "sm",
-            bg: "bg.surface",
-            color: "fg.muted",
-            // An even mark in the even 20px inside its edge.
-            fontSize: "10px",
-            cursor: "pointer",
-            _hover: { bg: "bg.subtle", color: "fg" },
-            "&[data-danger]": { _hover: { color: "fg.danger" } },
-        },
+        // Its toolbar at the other end of that edge — Edit, Duplicate and Remove — is the shared `iconBar` recipe's.
         insertBefore: {
             ...INDICATOR,
             top: "0",

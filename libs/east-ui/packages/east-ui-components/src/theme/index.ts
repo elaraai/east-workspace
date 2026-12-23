@@ -112,6 +112,7 @@ import { carouselSlotRecipe } from "./slot-recipes/carousel.js";
 import { collapsibleSlotRecipe } from "./slot-recipes/collapsible.js";
 import { expandableSlotRecipe } from "./slot-recipes/expandable.js";
 import { dockSlotRecipe } from "./slot-recipes/dock.js";
+import { iconBarSlotRecipe } from "./slot-recipes/iconBar.js";
 import { pinnedBandSlotRecipe } from "./slot-recipes/pinnedBand.js";
 import { wordsLineSlotRecipe } from "./slot-recipes/wordsLine.js";
 import { snapGridSlotRecipe } from "./slot-recipes/snapGrid.js";
@@ -278,6 +279,7 @@ const config = defineConfig({
             collapsible:     collapsibleSlotRecipe,
             expandable:      expandableSlotRecipe,
             dock:            dockSlotRecipe,
+            iconBar:         iconBarSlotRecipe,
             pinnedBand:      pinnedBandSlotRecipe,
             wordsLine:       wordsLineSlotRecipe,
             snapGrid:        snapGridSlotRecipe,

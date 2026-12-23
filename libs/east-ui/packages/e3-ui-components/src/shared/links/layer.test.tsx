@@ -15,7 +15,8 @@ import { render, cleanup, fireEvent } from "@testing-library/react";
 import { ChakraProvider, useSlotRecipe, Box } from "@chakra-ui/react";
 import { system } from "@elaraai/east-ui-components";
 import { LinksLayer, type LinkGripProps, type LinkRibbon } from "./layer.js";
-import { routeRibbon, type RibbonEnd } from "./geometry.js";
+import { RIBBON_RISER, routeRibbon, type RibbonEnd } from "./geometry.js";
+import { routeTrunks } from "./route.js";
 
 type Styles = Record<string, Record<string, unknown>>;
 
@@ -211,6 +212,62 @@ describe("the shared links layer", () => {
         const { container } = mount({ ribbons: [{ ...LINKS[0]!, tone: "draft" }, LINKS[1]!] });
         expect(container.querySelector("[data-plan-link='0']")!.getAttribute("data-tone")).toBe("draft");
         expect(container.querySelector("[data-plan-link='1']")!.hasAttribute("data-tone")).toBe(false);
+    });
+
+    describe("links that split (#2092)", () => {
+        // One card, two rows: a level run, and an arm of the riser each way.
+        const split = (tones: readonly (string | undefined)[] = [undefined, undefined]) => {
+            const routed = routeTrunks([row(108), row(4)].map((to, i) => ({ from: card(56), to, fromAt: "card", toAt: `row${i}`, weight: 2, label: `${i + 1}0` })),
+                { left: 0, right: 440 }, { riser: 440 - RIBBON_RISER, weigh: (members) => 2 * members.length });
+            return { ribbons: routed.links.map((l, id): LinkRibbon => ({ ...l, id, tone: tones[id] })), trunks: routed.trunks };
+        };
+        const bands = (el: Element | null) => [...el!.querySelectorAll(":scope > [data-plan-ribbon-band]")].map((p) => p.getAttribute("d"));
+
+        test("draws each shared stretch once, under the links; a link draws its own line past them, and is hit on its whole one", () => {
+            const { ribbons, trunks } = split();
+            const { container } = mount({ ribbons, trunks });
+            const drawn = [...container.querySelectorAll("[data-plan-link-trunk]")];
+            expect(drawn.map((g) => bands(g))).toEqual(trunks.map((s) => [s.stroke]));
+            expect(container.querySelectorAll("[data-plan-trunk-casing]")).toHaveLength(trunks.length);
+            const first = container.querySelector("[data-plan-link='0']")!;
+            expect(bands(first)).toEqual([ribbons[0]!.own]);
+            expect(first.querySelector("[data-link]")!.getAttribute("d")).toBe(ribbons[0]!.stroke);
+            expect(drawn.every((g) => (g.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)).toBe(true);
+        });
+
+        test("a lit link, or a selected one, is drawn with the stretches it runs on, and no other's; lit, it is last", () => {
+            const { ribbons, trunks } = split();
+            const { container } = mount({ ribbons, trunks, selected: 0 });
+            const mine = (id: number) => trunks.filter((s) => s.members.includes(id)).map((s) => s.stroke);
+            expect(mine(0)).toHaveLength(2);
+            expect(bands(container.querySelector("[data-plan-link='0']"))).toEqual([...mine(0), ribbons[0]!.own]);
+            expect(bands(container.querySelector("[data-plan-link='1']"))).toEqual([ribbons[1]!.own]);
+            fireEvent.pointerEnter(container.querySelector("[data-link='1']")!);
+            expect(bands(container.querySelector("[data-plan-link='1']"))).toEqual([...mine(1), ribbons[1]!.own]);
+            expect([...container.querySelectorAll("[data-plan-link]")].map((g) => g.getAttribute("data-plan-link"))).toEqual(["0", "1"]);
+        });
+
+        test("a stretch has a tone only where every link on it has that one", () => {
+            const { ribbons, trunks } = split(["draft", undefined]);
+            const { container } = mount({ ribbons, trunks });
+            expect([...container.querySelectorAll("[data-plan-link-trunk]")].map((g) => g.getAttribute("data-tone")))
+                .toEqual(trunks.map((s) => (s.members.length === 1 && s.members[0] === 0 ? "draft" : null)));
+        });
+
+        test("a caption beside its riser has no knockout until its link is selected, and its × is past it on the riser's far side", () => {
+            const { ribbons, trunks } = split();
+            expect(ribbons.map((r) => r.beside)).toEqual(["left", "left"]);
+            const { container } = mount({ ribbons, trunks, selected: 0, onUnlink: vi.fn() });
+            expect(container.querySelector("[data-plan-ribbon-label='1'] [data-plan-ribbon-knockout]")).toBeNull();
+            const knockout = container.querySelector("[data-plan-ribbon-label='0'] [data-plan-ribbon-knockout]")!;
+            const unlink = container.querySelector("[data-plan-ribbon-unlink]")!;
+            expect(Number(unlink.getAttribute("x")) + Number(unlink.getAttribute("width"))).toBeLessThan(Number(knockout.getAttribute("x")));
+        });
+
+        test("clipped to several windows, nothing is drawn between them", () => {
+            const { container } = mount({ clip: [{ left: 0, width: 440 }, { left: 592, width: 48 }] });
+            expect([...container.querySelectorAll("defs > :first-child > rect")].map((r) => [r.getAttribute("x"), r.getAttribute("width")])).toEqual([["0", "440"], ["592", "48"]]);
+        });
     });
 
     test("Plan's recipe merges the shared look, with the selected caption's outline and the preview's brand line", () => {

@@ -18,6 +18,10 @@
  * 3. **Captions.** Each caption kept inside the bounds and stepped clear of
  *    an earlier one (`captions.ts`).
  *
+ * A host whose links split and join lays its family out with
+ * {@link routeTrunks} instead (#2092): no ports, one line where links share an
+ * end (`trunks.ts`).
+ *
  * The render layer draws what this returns: the SVG layer (`layer.tsx`) the
  * Plan's and the Allocation's links draw on. Pure: no React, no DOM.
  *
@@ -26,7 +30,9 @@
 
 import { placeCaptions } from "./captions.js";
 import { routeRibbon, type RibbonBounds, type RibbonEnd, type RibbonPath, type RibbonRouteOptions } from "./geometry.js";
+import { LINK_HEAD_LEN } from "./look.js";
 import { linkPorts, portSize, type LinkPort } from "./ports.js";
+import { trunkGroups, trunksOf, type Trunk, type TrunkLink } from "./trunks.js";
 
 /** One link as its host hands it over: its ends as they draw, the elements they meet, its weight and its caption. */
 export interface LinkToRoute {
@@ -49,6 +55,10 @@ export interface RoutedLink extends RibbonPath {
     readonly from: RibbonEnd;
     readonly to: RibbonEnd;
     readonly label: string | undefined;
+    /** Which side of its riser its caption stands on, off its line: it takes no knockout. Left out, it is on its line. */
+    readonly beside?: "left" | "right" | undefined;
+    /** Its own line, past the stretches it shares: what it draws at rest. Its `stroke` is its whole line, which it is hit on. Left out, the two are one. */
+    readonly own?: string | undefined;
 }
 
 /** The centre line of an end. */
@@ -85,4 +95,51 @@ export function routeLinks(links: readonly LinkToRoute[], bounds: RibbonBounds):
     });
     placeCaptions(out, bounds.left, bounds.right);
     return out;
+}
+
+/** What a host whose links split and join gives: its channel, and how it weighs links together. */
+export interface TrunkOptions {
+    /** Where a lone link's riser stands in the channel, across the page. */
+    readonly riser: number;
+    /** The weight of several links drawn as one. */
+    readonly weigh: (members: readonly number[]) => number;
+}
+
+/** The clear between a riser and a caption beside it (px). */
+const CAPTION_BESIDE = 5;
+/** What a caption's letter advances (px): mono 10. */
+const CAPTION_CHAR = 6;
+
+/**
+ * Lays a family out with its shared ends as one line that splits or joins: the
+ * groups and their risers (`trunks.ts`), each link's own route on them, the stretches they share, and each caption. A lone
+ * link's caption is where it always is. A link of a group has its caption beside the riser at its own turn, on the side
+ * nothing runs: outside a split, inside a join.
+ *
+ * @param links - The links, in drawing order
+ * @param bounds - The edges nothing of a link crosses
+ * @param options - The channel, and how links weigh together
+ * @returns Each link routed, in the order given, and the shared stretches, drawn under them
+ */
+export function routeTrunks(links: readonly LinkToRoute[], bounds: RibbonBounds, options: TrunkOptions): { links: RoutedLink[]; trunks: Trunk[] } {
+    const ends: TrunkLink[] = links.map(l => ({ fromAt: l.fromAt, toAt: l.toAt, y1: centreOf(l.from), y2: centreOf(l.to) }));
+    const groups = trunkGroups(ends, options.riser), out: RoutedLink[] = [], trunks: Trunk[] = [];
+    for (const group of groups) {
+        const shared = group.shared !== "none";
+        for (const i of group.members) {
+            const link = links[i]!, route = routeRibbon(link.from, link.to, link.weight, bounds, { ...link.plan, riser: group.riser });
+            const { y1, y2 } = ends[i]!, exit = group.shared === "exit", half = ((link.label?.length ?? 0) * CAPTION_CHAR) / 2;
+            const beside = (side: "left" | "right") => ({ beside: side, lx: group.riser + (side === "left" ? -1 : 1) * (route.width / 2 + CAPTION_BESIDE + half) });
+            const at = !shared ? {} : route.route === "feed" ? { ...beside("right"), ly: y2 - route.width / 2 - CAPTION_BESIDE }
+                : link.to.off !== undefined ? { ...beside("left"), ly: y2 + (link.to.off === "below" ? -14 : 20) }
+                : { ...beside(exit ? "left" : "right"), ly: (exit ? y2 : y1) + 3 };
+            out[i] = { ...route, ...at, from: link.from, to: link.to, label: link.label };
+        }
+        const lines = trunksOf(group, ends, i => ({ from: links[i]!.from.rightX, to: links[i]!.to.leftX - LINK_HEAD_LEN }), options.weigh);
+        trunks.push(...lines.trunks);
+        // Out of view, a link has no line of its own past the riser: its head stands on it.
+        for (const [i, own] of lines.own) out[i] = { ...out[i]!, own: links[i]!.from.off !== undefined || links[i]!.to.off !== undefined ? "" : own };
+    }
+    placeCaptions(out.filter(l => l.beside === undefined), bounds.left, bounds.right);
+    return { links: out, trunks };
 }

@@ -142,6 +142,11 @@ export interface DockPaneProps {
     active?: boolean | undefined;
     /** A line on the rail under its label. */
     detail?: string | undefined;
+    /**
+     * What the pane lists on its rail, under its label (#2092): it takes the rest of the rail, and scrolls with no
+     * scrollbar. A press on a control of its own is the control's; anywhere else on it expands the pane, as the rail does.
+     */
+    railBody?: ReactNode;
     /** Keep the body mounted while collapsed; `true` by default. */
     keepMounted?: boolean | undefined;
     /** Mount the body only once first expanded. */
@@ -185,8 +190,8 @@ export interface DockPaneProps {
  * its room or its tabs change or fonts arrive ({@link fitTabs}); meanwhile the
  * `+n` menu keeps its fold, so a measure never closes it (#1235). Collapsed,
  * the rail holds the expand control on its bar — atop a sidebar's rail, at the
- * end of a tray's — and the icon tile, the badge, any mark, the label and the
- * detail; while the pane is active the tile and the badge are the brand's. A
+ * end of a tray's — and the icon tile, the badge, any mark, the label, the
+ * detail and what its host lists there (`railBody`); while the pane is active the tile and the badge are the brand's. A
  * press on the open row's own room — anywhere but a tab or the `+n` menu —
  * collapses the pane, as a press anywhere on the rail expands it: a first
  * click alone, never the second of a double-click, which would undo the
@@ -563,6 +568,7 @@ export function DockPane(props: DockPaneProps) {
                 </ChakraBox>}
                 {label !== undefined && <ChakraBox as="span" css={styles.railLabel}>{label}</ChakraBox>}
                 {detail !== undefined && <ChakraBox as="span" css={styles.railDetail} data-dock-detail="">{detail}</ChakraBox>}
+                {props.railBody !== undefined && <ChakraBox css={styles.railBody} data-dock-rail-body="">{props.railBody}</ChakraBox>}
             </ChakraBox>
         );
         // The whole rail expands the pane: its bar around the control, and what it shows.

@@ -122,6 +122,8 @@ export interface RibbonRouteOptions {
     readonly lane?: number | undefined;
     /** Where a one-row link's caption, or an S's, is centred down the page: its track's centre, or the band its riser crosses. */
     readonly caption?: number | undefined;
+    /** Where a forward link's riser stands across the page: its group's track in the channel (`trunks.ts`). Left out, before its destination's start. */
+    readonly riser?: number | undefined;
 }
 
 /**
@@ -256,8 +258,8 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
     const neckX = x2 - headLen;
     // Corners must complete left of the approach — the head never sits
     // directly on a turn.
-    const approachX = neckX - runOut;
-    const forward = approachX - x1 >= runOut + MIN_S_GAP;
+    const approachX = options.riser !== undefined ? options.riser + CORNER_R : neckX - runOut;
+    const forward = options.riser !== undefined || approachX - x1 >= runOut + MIN_S_GAP;
     const arrival = arrow(neckX, y2, x2, y2, halfH);
     // ── The plot's edges ──
     // A drop lands in from the destination's start by the head's half width
@@ -327,9 +329,9 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
 
     if (forward) {
         // ── The metro-S (causal, destination starts after the source ends) ──
-        const rad = Math.min(CORNER_R, (approachX - x1 - runOut) / 2, Math.abs(dy) / 2);
+        const rad = Math.min(CORNER_R, options.riser !== undefined ? CORNER_R : (approachX - x1 - runOut) / 2, Math.abs(dy) / 2);
         const sgn = dy > 0 ? 1 : -1;
-        const xs = approachX - 2 * rad;
+        const xs = options.riser !== undefined ? options.riser - rad : approachX - 2 * rad;
         const sweep1 = sgn === 1 ? 1 : 0;
         return {
             route: "s",
@@ -337,7 +339,7 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
                 + ` L ${f(xs)} ${f(ySrc)}`
                 + ` A ${f(rad)} ${f(rad)} 0 0 ${sweep1} ${f(xs + rad)} ${f(ySrc + sgn * rad)}`
                 + (Math.abs(dy) - 2 * rad > 0.5 ? ` L ${f(xs + rad)} ${f(y2 - sgn * rad)}` : "")
-                + ` A ${f(rad)} ${f(rad)} 0 0 ${1 - sweep1} ${f(approachX)} ${f(y2)}`
+                + ` A ${f(rad)} ${f(rad)} 0 0 ${1 - sweep1} ${f(xs + 2 * rad)} ${f(y2)}`
                 + ` L ${f(neckX)} ${f(y2)}`,
             head, tail: "", width,
             // The caption on the riser: at mid-height, or where it crosses the band planned for it.
