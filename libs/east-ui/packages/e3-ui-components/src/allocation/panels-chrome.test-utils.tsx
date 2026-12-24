@@ -30,6 +30,7 @@ import type { HolderBoard, KindBoard, PanelsBoard, SlotShown } from "./panels-bo
 import type { PanelGrip } from "./panels-drag.js";
 import { focusesOf, type PanelSelection } from "./panels-model.js";
 import { movesByResource, movesOf, stockViews } from "./stock.js";
+import { RunPlaces } from "./run-landing.js";
 import { stepDay, type PanelsBoardView } from "./window.js";
 
 /** The plan day, Tue 11 May 2027, and an instant some days from it. */
@@ -137,7 +138,7 @@ const NOTHING_FITS: ReadonlyMap<string, Fit> = new Map();
 function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: TestBoard): PanelsBoard {
     const format = useFormatters();
     const [view, setView] = useState<PanelsBoardView>({ layout: options.layout ?? "timeline", date: DAY.getTime(), period: options.period ?? "day", panels: { timeline: [], table: [], last: "" } });
-    const [selection, select] = useState<PanelSelection>(), [pick, setPick] = useState<PanelsBoard["pick"]>();
+    const [selection, select] = useState<PanelSelection>(), [pick, setPick] = useState<PanelsBoard["pick"]>(), [runPlaces] = useState(() => new RunPlaces());
     const planDay = new Date(view.date), plan = options.plan ?? PLAN, editable = options.editable ?? true;
     const visible = (slot: string) => options.shows?.[slot] === undefined ? none : some(new Set(options.shows[slot]));
     const slotShown = (slot: string, named: Noun): SlotShown => {
@@ -175,7 +176,7 @@ function useTestBoard(payload: AllocationPayload, options: BoardOptions, made: T
             surface: "test", enabled: editable, grip: options.grip, subject: options.grip ?? pick, arm: made.arm, askAt: () => {}, basis: "", fits, ranks: [...fits.keys()], pending: options.pending ?? false,
             verdict: options.verdict ?? (() => ({ allowed: true, caption: "to there", warn: false, refusal: undefined, pending: false, run: () => true })),
         },
-        drop: made.drop,
+        drop: made.drop, runPlaces,
     } as unknown as PanelsBoard;
 }
 

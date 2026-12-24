@@ -62,8 +62,11 @@ const eye = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("[data-optimi
 const toolbar = (c: HTMLElement) => within(slot(c, "toolbar"));
 const history = (c: HTMLElement, name: string) => toolbar(c).getByRole("button", { name });
 const added = (c: HTMLElement) => c.querySelectorAll<HTMLElement>('[data-allocation-card][data-op="add"]');
-/** Waits for a run's answer to land — e3 runs the optimiser's function for it, which takes its time. */
-const landed = (c: HTMLElement, n: number) => waitFor(() => expect(added(c)).toHaveLength(n), { timeout: 10_000 });
+/**
+ * Waits for a run's answer to land — e3 runs the optimiser's function for it, which takes its time — and for its highlight,
+ * which starts once each panel is at its changes (`run-landing.ts`).
+ */
+const landed = (c: HTMLElement, n: number) => waitFor(() => { expect(added(c)).toHaveLength(n); expect(lit(c)).toBe(true); }, { timeout: 10_000 });
 /** Waits for a banner of a kind — the answer's, once e3 has given it. */
 const said = (c: HTMLElement, kind: string) => waitFor(() => expect(banner(c, kind)).not.toBeNull(), { timeout: 10_000 });
 const banner = (c: HTMLElement, kind: string) => c.querySelector<HTMLElement>(`[data-optimise-banner="${kind}"]`);
@@ -265,6 +268,7 @@ describe("the eye in the Allocation", () => {
         await width(400);
         await press(eye(container));
         await waitFor(() => expect(container.querySelectorAll('[data-allocation-row] [data-allocation-chip][data-op="add"]').length).toBeGreaterThan(0), { timeout: 10_000 });
+        await waitFor(() => expect(lit(container)).toBe(true));
         const card = container.querySelector<HTMLElement>('[data-allocation-row] [data-allocation-chip][data-op="add"]')!;
         expect([card.getAttribute("title")!.startsWith("Added by Elara · run #1"), card.getAttribute("data-fill"), lit(container)]).toEqual([true, "own", true]);
         expect(container.querySelector("[data-allocation-band-count][data-opn]")).not.toBeNull();
