@@ -981,10 +981,9 @@ export interface KeyQueryRange {
  * @returns The range; `null` where no key matches, as {@link findKeyInline}
  *   finds none: a literal that does not read at its type, or a form the key's
  *   type does not take
- * @throws {Error} When the query's leading parts are exact and East writes no
- *   value after the last of them that it reads back — a DateTime at the last
- *   instant it writes, or a part of a type with no next value to write — naming
- *   the part, since a range of them is searched instead
+ * @throws {Error} When the query's leading parts are exact and the last of them
+ *   is of a type with no next value to write, as a Vector is — naming the part,
+ *   since a range of them is searched instead
  */
 export function keyQueryRange(keyType: EastTypeValue, query: DatasetKeyQuery): KeyQueryRange | null {
     const leaves = keyLeaves(keyType);
@@ -1197,7 +1196,7 @@ const compareString = compareFor(StringType);
 const equalString = equalFor(StringType);
 const MAX_INTEGER = (1n << 63n) - 1n;
 const MIN_INTEGER = -(1n << 63n);
-/** The last millisecond a JavaScript Date holds. */
+/** The last millisecond a DateTime holds, and as far before 1970 its first. */
 const LAST_INSTANT = 8.64e15;
 
 /** Whether each literal reads at its leading leaf's type. */
@@ -1291,8 +1290,8 @@ function casesInOrder(type: EastTypeValue): { name: string; type: EastTypeValue 
  * NUL after it), DateTime (one millisecond), Blob (a zero byte after it), an
  * Array (its element type's least value after it), a Struct (its last part
  * that has one raised, the parts after it at their least) and a Variant (its
- * value's next, else its next case at that case's least). A Set, a Dict and
- * the types no key holds have none written here.
+ * value's next, else its next case at that case's least). A Vector, a Matrix
+ * and the types no key holds have none written here.
  */
 function valueAfter(type: EastTypeValue, value: unknown): ValueAfter {
     switch (type.type) {
@@ -1365,10 +1364,7 @@ function floatAfter(x: number): ValueAfter {
     return { value: view.getFloat64(0) };
 }
 
-/**
- * The least value of a type in East's order, where a literal writes one; a
- * DateTime's, the first instant a Date holds, is before what East writes.
- */
+/** The least value of a type in East's order; `undefined` for a type with none written here, as a Vector. */
 function leastValue(type: EastTypeValue): { readonly value: unknown } | undefined {
     switch (type.type) {
         case "Null": return { value: null };
@@ -1376,6 +1372,7 @@ function leastValue(type: EastTypeValue): { readonly value: unknown } | undefine
         case "Integer": return { value: MIN_INTEGER };
         case "Float": return { value: -Infinity };
         case "String": return { value: "" };
+        case "DateTime": return { value: new Date(-LAST_INSTANT) };
         case "Blob": return { value: new Uint8Array(0) };
         case "Array": return { value: [] };
         case "Struct": {

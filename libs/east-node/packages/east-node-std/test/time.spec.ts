@@ -150,6 +150,22 @@ describeEast("Time platform functions", (test) => {
         $(Assert.equal(Time.getTimezoneOffset(summer, "Asia/Tokyo"), 540n));
     });
 
+    test("getTimezoneOffset is cut to the whole minute where a zone was not kept to one", $ => {
+        // New York went by the sun, 4:56:02 behind, and Monrovia 0:44:30 behind until 1972
+        $(Assert.equal(Time.getTimezoneOffset(new Date("1880-01-01T00:00:00Z"), "America/New_York"), -296n));
+        $(Assert.equal(Time.getTimezoneOffset(new Date("1971-06-01T00:00:00Z"), "Africa/Monrovia"), -44n));
+        $(Assert.equal(Time.getTimezoneOffset(new Date("1880-01-01T00:00:00Z"), "Australia/Sydney"), 604n));
+    });
+
+    test("getTimezoneOffset is right where the day, the month or the year is another there", $ => {
+        const midnight = $.let(new Date("2024-01-01T00:00:00Z"));
+        $(Assert.equal(Time.getTimezoneOffset(midnight, "America/New_York"), -300n));
+        $(Assert.equal(Time.getTimezoneOffset(midnight, "Pacific/Pago_Pago"), -660n));
+        const noon = $.let(new Date("2023-12-31T12:00:00Z"));
+        $(Assert.equal(Time.getTimezoneOffset(noon, "Pacific/Kiritimati"), 840n));
+        $(Assert.equal(Time.getTimezoneOffset(noon, "Pacific/Pago_Pago"), -660n));
+    });
+
     test("getTimezoneOffset takes a zone's name in letters of any case, and its older names", $ => {
         const date = $.let(new Date("2025-07-15T00:00:00Z"));
         $(Assert.equal(Time.getTimezoneOffset(date, "australia/sydney"), 600n));

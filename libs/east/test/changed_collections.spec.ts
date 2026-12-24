@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, DictType, IntegerType, NullType, SetType, none, some } from "../src/index.js";
+import { East, ArrayType, DictType, FloatType, IntegerType, NullType, SetType, none, some } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 
 // What a program reads of a large collection right after it changed it, and
@@ -125,6 +125,51 @@ await describe("Changed collections", (test) => {
             const held = $.let(new Set(upTo(N)), SetType(IntegerType));
             $.for(held, ($, k) => { $(held.insert(k.add(5000n))); });
         })(), /Cannot modify Set during iteration/));
+    });
+
+    test("a loop that updates a Dict filled out of its order", $ => {
+        // Filled so, its entries stand where they came, and a change could move some past the loop
+        const n = 5000;
+        const dict = $.let(new Map(), DictType(IntegerType, IntegerType));
+        $.for(East.Array.range(0n, BigInt(n)), ($, i) => { $(dict.insert(i.multiply(7919n).remainder(BigInt(n)), i)); });
+        const seen = $.let([], ArrayType(IntegerType));
+        $.for(dict, ($, _v, k) => {
+            $(seen.pushLast(k));
+            $(dict.update(k, k.negate()));
+            $(dict.update(k.multiply(31n).remainder(BigInt(n)), 7n));
+        });
+        $(assert.equal(seen, upTo(n)));
+        $(assert.equal(dict.size(), BigInt(n)));
+        // And by a key that is no number, which is equal to itself here
+        const byFloat = $.let(new Map([[NaN, 0n], ...mixed(N).map(k => [Number(k), k] as [number, bigint])]), DictType(FloatType, IntegerType));
+        const steps = $.let(0n);
+        $.for(byFloat, $ => {
+            $.assign(steps, steps.add(1n));
+            $(byFloat.update(NaN, steps));
+        });
+        $(assert.equal(steps, BigInt(N + 1)));
+        $(assert.equal(byFloat.get(NaN), BigInt(N + 1)));
+        $(assert.equal(byFloat.size(), BigInt(N + 1)));
+    });
+
+    test("a long Array put into another, whole", $ => {
+        // More than one call can take for its arguments
+        const n = 200_000n;
+        const long = $.let(East.Array.range(0n, n));
+        const array = $.let([-2n, -1n], ArrayType(IntegerType));
+        $(array.append(long));
+        $(assert.equal(array.size(), n + 2n));
+        $(assert.equal(array.get(1n), -1n));
+        $(assert.equal(array.get(n + 1n), n - 1n));
+        $(array.prepend(long));
+        $(assert.equal(array.size(), 2n * n + 2n));
+        $(assert.equal(array.get(0n), 0n));
+        $(assert.equal(array.get(n), -2n));
+        $(assert.equal(array.isSorted(), false));
+        const twice = $.let(new Set([0n, n]), SetType(IntegerType));
+        $(assert.equal(twice.flattenToArray(($, k) => East.Array.range(k, k.add(n))), East.Array.range(0n, 2n * n)));
+        const wide = $.let([long], ArrayType(ArrayType(IntegerType)));
+        $(assert.equal(East.Matrix.fromArray(wide).cols(), n));
     });
 
     test("an Array as a queue, a stack and both", $ => {

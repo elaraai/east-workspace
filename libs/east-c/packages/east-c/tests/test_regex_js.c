@@ -191,6 +191,10 @@ static void test_characters(void)
     gives("(?i:a)B(?-i:c)", "", "ABc Abc", "x", "x Abc");
     gives("(?<n>a)|(?<n>b)", "", "ab", "<$<n>>", "<a><b>");
     gives("a", "y", "aaba", "x", "xxba");
+    /* What is repeated no times asks nothing of the text, and catches nothing */
+    gives("(?:x|(?=2)y){0}", "", "a", "-", "-a-");
+    gives("(x|((?=2))y){0}a\\1\\2", "", "ba", "[$1|$2]", "b[|]");
+    gives("(?<n>a|(?=2)b){0}\\k<n>c", "", "c", "[$<n>]", "[]");
     /* Counts past what PCRE2 takes */
     gives("^a{0,70000}$", "", "aaa", "x", "x");
     gives("^a{70000,}$", "", "aaa", "x", "aaa");

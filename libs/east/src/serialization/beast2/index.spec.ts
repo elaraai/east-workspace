@@ -695,6 +695,36 @@ describe("Beast2 v2 — Decoder reuse", () => {
   });
 });
 
+describe("Beast2 — a String and a DateTime are what was written", () => {
+  for (const version of [4, 5] as const) {
+    test(`v${version}: a DateTime past the last there is is refused`, () => {
+      // East makes none, so one is written as a runtime that did would write it
+      class Stored extends Date {
+        readonly ms: bigint;
+        constructor(ms: bigint) { super(0); this.ms = ms; }
+        override valueOf(): number { return this.ms as unknown as number; }
+      }
+      const rows = ArrayType(StructType({ at: DateTimeType }));
+      const decode = decodeBeast2For(rows);
+      const blob = (ms: bigint) => encodeBeast2For(rows, { version })([{ at: new Stored(ms) }]);
+      for (const ms of [8_640_000_000_000_000n, -8_640_000_000_000_000n]) {
+        assert.equal(decode(blob(ms))[0]!.at.getTime(), Number(ms));
+      }
+      for (const ms of [8_640_000_000_000_001n, -8_640_000_000_000_001n, 2n ** 63n - 1n, -(2n ** 63n)]) {
+        assert.throws(() => decode(blob(ms)), new RegExp(`DateTime out of range: ${ms} ms since 1970`));
+      }
+    });
+
+    test(`v${version}: half a character is written as U+FFFD, and U+FEFF is kept`, () => {
+      const encode = encodeBeast2For(StringType, { version });
+      const decode = decodeBeast2For(StringType);
+      for (const text of ["\ud83d", "a\ude00b", "\ude00\ud83d", "\ufeffa", "a\ufeff", "\u{1F600}"]) {
+        assert.equal(decode(encode(text)), text.replace(/[\ud800-\udfff]/gu, "\ufffd"));
+      }
+    });
+  }
+});
+
 describe("Beast2 — a typed decode checks the header's type", () => {
   const containers = [
     { label: "v4", options: { version: 4 } as const },

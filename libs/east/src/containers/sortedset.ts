@@ -7,6 +7,7 @@ import { defaultKeyCompare } from "../string_order.js";
 import { deleteKey } from "./delete_key.js";
 import { builtinIterator } from "./iterators.js";
 import { copyRange, type KeyTest } from "./range.js";
+import { setKey } from "./set_key.js";
 
 // Deal with CJS default import. Node's ESM interop hands back the whole
 // `module.exports`, so the class is under `.default`; Vite/vitest (and other
@@ -38,6 +39,9 @@ type BTree<K, T> = sorted_btree.default<K, T>;
  */
 export class SortedSet<K> implements Set<K> {
     private btree: BTree<K, undefined>;
+    /** Whether a loop over the set has started, which may be under way still. A
+     *  private name, for a frozen set is looped over too. */
+    #walked = false;
 
     /**
      * Creates a new SortedSet.
@@ -69,12 +73,16 @@ export class SortedSet<K> implements Set<K> {
      * @param value - The value to add
      * @returns This set for chaining
      * @throws {TypeError} When the set is frozen
+     *
+     * @remarks
+     * Adding a value the set holds moves no element, so a loop over the set may do it.
      */
     add(value: K): this {
         if (Object.isFrozen(this)) {
             throw new TypeError("Cannot modify frozen SortedSet");
         }
-        this.btree.set(value, undefined);
+        if (this.#walked) setKey(this.btree, value, undefined);
+        else this.btree.set(value, undefined);
         return this;
     }
 
@@ -124,6 +132,7 @@ export class SortedSet<K> implements Set<K> {
      * The callback receives the value twice (for ES6 Set compatibility) and the set itself.
      */
     forEach(callbackfn: (value: K, value2: K, set: Set<K>) => void, thisArg?: any): void {
+        this.#walked = true;
         for (const key of this.btree.keys()) {
             callbackfn.call(thisArg, key, key, this);
         }
@@ -291,6 +300,7 @@ export class SortedSet<K> implements Set<K> {
      * This enables efficient range queries over sorted data.
      */
     keys(firstKey?: K | undefined): SetIterator<K> {
+        this.#walked = true;
         return builtinIterator(this.btree.keys(firstKey)) as SetIterator<K>;
     }
 
@@ -304,6 +314,7 @@ export class SortedSet<K> implements Set<K> {
      * Identical to {@link keys} for sets (values and keys are the same).
      */
     values(firstKey?: K | undefined): SetIterator<K> {
+        this.#walked = true;
         return builtinIterator(this.btree.keys(firstKey)) as SetIterator<K>;
     }
 
@@ -318,6 +329,7 @@ export class SortedSet<K> implements Set<K> {
      * If `firstKey` is provided, iteration starts from that key.
      */
     entries(firstKey?: K | undefined): SetIterator<[K, K]> {
+        this.#walked = true;
         const gen = (function* (btree: BTree<K, undefined>) {
             for (const key of btree.keys(firstKey)) {
                 yield [key, key] as [K, K];
@@ -364,6 +376,7 @@ export class SortedSet<K> implements Set<K> {
      * Makes {@link SortedSet} iterable with `for...of` loops.
      */
     [Symbol.iterator](): SetIterator<K> {
+        this.#walked = true;
         return builtinIterator(this.btree.keys()) as SetIterator<K>;
     }
 

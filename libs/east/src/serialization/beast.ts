@@ -9,11 +9,14 @@ import {
   readInt64Twiddled,
   readFloat64Twiddled,
   readStringUtf8Null,
+  storedDateTime,
 } from "./binary-utils.js";
+import { SortedMap } from "../containers/sortedmap.js";
+import { SortedSet } from "../containers/sortedset.js";
 import { isVariant, variant } from "../containers/variant.js";
 import { EastTypeValueType, toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import { printFor } from "./east.js";
-import { equalFor } from "../comparison.js";
+import { compareFor, equalFor } from "../comparison.js";
 import { compareStrings } from "../string_order.js";
 
 const printTypeValue = printFor(EastTypeValueType) as (type: EastTypeValue) => string;
@@ -148,6 +151,9 @@ export function encodeTypeToBeastBuffer(type: EastTypeValue, writer: BufferWrite
 }
 
 export function decodeTypeBeast(buffer: Uint8Array, offset: number): [EastTypeValue, number] {
+  if (offset >= buffer.length) {
+    throw new Error(`Buffer underflow reading type byte at offset ${offset}`);
+  }
   const typeByte = buffer[offset]!;
   offset += 1;
 
@@ -365,7 +371,7 @@ export function decodeBeastValueFor(type: EastTypeValue | EastType): (buffer: Ui
     return (buffer: Uint8Array, offset: number) => {
       const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
       const [unixTime, newOffset] = readInt64Twiddled(view, offset);
-      return [new Date(Number(unixTime)), newOffset];
+      return [storedDateTime(unixTime), newOffset];
     };
   } else if (type.type === "Blob") {
     return (buffer: Uint8Array, offset: number) => {
@@ -406,8 +412,9 @@ export function decodeBeastValueFor(type: EastTypeValue | EastType): (buffer: Ui
     };
   } else if (type.type === "Set") {
     const keyDecoder = decodeBeastValueFor(type.value);
+    const compare = compareFor(_normalizeBeastType(type.value));
     return (buffer: Uint8Array, offset: number) => {
-      const result = new Set<any>();
+      const result = new SortedSet<any>(undefined, compare);
       while (true) {
         if (offset >= buffer.length) {
           throw new Error(`Buffer underflow reading set continuation byte at offset ${offset}`);
@@ -428,8 +435,9 @@ export function decodeBeastValueFor(type: EastTypeValue | EastType): (buffer: Ui
   } else if (type.type === "Dict") {
     const keyDecoder = decodeBeastValueFor(type.value.key);
     const valueDecoder = decodeBeastValueFor(type.value.value);
+    const compare = compareFor(_normalizeBeastType(type.value.key));
     return (buffer: Uint8Array, offset: number) => {
-      const result = new Map<any, any>();
+      const result = new SortedMap<any, any>(undefined, compare);
       while (true) {
         if (offset >= buffer.length) {
           throw new Error(`Buffer underflow reading dict continuation byte at offset ${offset}`);

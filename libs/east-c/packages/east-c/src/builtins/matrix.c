@@ -472,35 +472,27 @@ static EastValue *matrix_map_rows_impl(EastValue **args, size_t n)
         row_vecs[r] = result_vec;
         if (r == 0) result_cols = result_vec->data.vector.len;
     }
+    for (size_t r = 1; r < rows; r++) {
+        size_t len = row_vecs[r]->data.vector.len;
+        if (len != result_cols) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Jagged rows: row 0 has %zu columns but row %zu has %zu",
+                     result_cols, r, len);
+            east_builtin_error(msg);
+            goto out;
+        }
+    }
 
     EastType *ret = rows > 0 ? row_vecs[0]->data.vector.elem_type : et;
-    /* Zeroed: as TypeScript's typed array, a row shorter than the first
-     * leaves the rest of its place zero. */
     result = east_matrix_new(ret, rows, result_cols);
     if (!result) {
         east_shape_too_large("Matrix");
         goto out;
     }
     size_t res = elem_size(ret);
-    size_t total = rows * result_cols; /* fits: the matrix was made */
-    for (size_t r = 0; r < rows; r++) {
-        /* TypeScript writes each row with TypedArray.set at r * width: a
-         * row is copied at its own length, never past it, and one that would
-         * run past the end of the matrix fails as set does. A longer row
-         * that fits runs into the next row's place, which the next row then
-         * writes over, as it does there. */
-        size_t len = row_vecs[r]->data.vector.len;
-        size_t at = r * result_cols;
-        if (len > total - at) {
-            east_builtin_error("offset is out of bounds");
-            east_value_release(result);
-            result = NULL;
-            goto out;
-        }
-        if (len > 0)
-            memcpy((char *)result->data.matrix.data + at * res, row_vecs[r]->data.vector.data,
-                   len * res);
-    }
+    for (size_t r = 0; result_cols > 0 && r < rows; r++)
+        memcpy((char *)result->data.matrix.data + r * result_cols * res,
+               row_vecs[r]->data.vector.data, result_cols * res);
 out:
     for (size_t j = 0; j < done; j++)
         east_value_release(row_vecs[j]);

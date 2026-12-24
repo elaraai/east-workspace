@@ -7,6 +7,7 @@ import { defaultKeyCompare } from "../string_order.js";
 import { deleteKey } from "./delete_key.js";
 import { builtinIterator } from "./iterators.js";
 import { copyRange, type KeyTest } from "./range.js";
+import { setKey } from "./set_key.js";
 
 // Deal with CJS default import. Node's ESM interop hands back the whole
 // `module.exports`, so the class is under `.default`; Vite/vitest (and other
@@ -37,6 +38,9 @@ type BTree<K, T> = sorted_btree.default<K, T>;
  */
 export class SortedMap<K, T> implements Map<K, T> {
     private btree: BTree<K, T>;
+    /** Whether a loop over the map has started, which may be under way still. A
+     *  private name, for a frozen map is looped over too. */
+    #walked = false;
 
     /**
      * Creates a new SortedMap.
@@ -79,12 +83,16 @@ export class SortedMap<K, T> implements Map<K, T> {
      * @param value - The value to associate with the key
      * @returns This map for chaining
      * @throws {TypeError} When the map is frozen
+     *
+     * @remarks
+     * Replacing the value of a key moves no entry, so a loop over the map may do it.
      */
     set(key: K, value: T): this {
         if (Object.isFrozen(this)) {
             throw new TypeError("Cannot modify frozen SortedMap");
         }
-        this.btree.set(key, value);
+        if (this.#walked) setKey(this.btree, key, value);
+        else this.btree.set(key, value);
         return this;
     }
 
@@ -175,6 +183,7 @@ export class SortedMap<K, T> implements Map<K, T> {
      * The callback receives the value, key, and map (in that order for ES6 Map compatibility).
      */
     forEach(callbackfn: (value: T, key: K, set: Map<K, T>) => void, thisArg?: any): void {
+        this.#walked = true;
         for (const [key, value] of this.btree.entries()) {
             callbackfn.call(thisArg, value, key, this);
         }
@@ -215,6 +224,7 @@ export class SortedMap<K, T> implements Map<K, T> {
      * This enables efficient range queries over sorted data.
      */
     keys(firstKey?: K | undefined): MapIterator<K> {
+        this.#walked = true;
         return builtinIterator(this.btree.keys(firstKey)) as MapIterator<K>;
     }
 
@@ -228,6 +238,7 @@ export class SortedMap<K, T> implements Map<K, T> {
      * Values are returned in the order of their sorted keys, not sorted by value.
      */
     values(firstKey?: K | undefined): MapIterator<T> {
+        this.#walked = true;
         return builtinIterator(this.btree.values(firstKey)) as MapIterator<T>;
     }
 
@@ -241,6 +252,7 @@ export class SortedMap<K, T> implements Map<K, T> {
      * If `firstKey` is provided, iteration starts from that key.
      */
     entries(firstKey?: K | undefined): MapIterator<[K, T]> {
+        this.#walked = true;
         const gen = (function* (btree: BTree<K, T>): IterableIterator<[K, T]> {
             for (const [key, value] of btree.entries(firstKey)) {
                 yield [key, value];
@@ -286,6 +298,7 @@ export class SortedMap<K, T> implements Map<K, T> {
      * Makes {@link SortedMap} iterable with `for...of` loops.
      */
     [Symbol.iterator](): MapIterator<[K, T]> {
+        this.#walked = true;
         return builtinIterator(this.btree.entries()) as MapIterator<[K, T]>;
     }
 

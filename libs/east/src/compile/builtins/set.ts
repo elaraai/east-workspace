@@ -305,7 +305,7 @@ export const set_builtins = {
     try {
       for (const k of s) {
         const subarray = call_function(loc_id, source_map,fn, k);
-        ret.push(...subarray);
+        for (const v of subarray) ret.push(v); // not spread, which a long one is past the stack for
       }
       return ret;
     } finally {

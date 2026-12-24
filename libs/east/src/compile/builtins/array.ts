@@ -161,7 +161,9 @@ export const array_builtins = {
     if ((iterationLocks.get(array) || 0) > 0) {
       throw new EastError("Cannot modify Array during iteration", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     }
-    array.push(...other);
+    // One at a time: spread, as the arguments of one call, a long one is past
+    // what the stack holds. The length is read once, for `other` may be `array`.
+    for (let i = 0, n = other.length; i < n; i++) array.push(other[i]);
     return null;
   },
   ArrayPrepend: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue) => (array: any[], other: any[]) => {
@@ -171,7 +173,10 @@ export const array_builtins = {
     if ((iterationLocks.get(array) || 0) > 0) {
       throw new EastError("Cannot modify Array during iteration", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
     }
-    array.unshift(...other);
+    const held = array.slice();
+    const n = other.length;
+    for (let i = 0; i < n; i++) array[i] = other[i];
+    for (let i = 0; i < held.length; i++) array[n + i] = held[i];
     return null;
   },
   ArrayMergeAll: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], _T: EastTypeValue, _T2: EastTypeValue) => (array: any[], other: any[], merger: (v1: any, v2: any, key: bigint) => any) => {

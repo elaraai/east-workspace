@@ -16,11 +16,11 @@
 import type RNG from "../rng.js";
 
 export default (random: RNG, p: number) => {
-    if (p < 0 || p >= 1) {
-        throw new Error(`Expected p to be in [0, 1), got ${p}`);
+    if (!(p >= 0 && p <= 1)) {
+        throw new Error(`Expected p to be in [0, 1], got ${p}`);
     }
 
     return () => {
-        return Math.floor(random.next() + p);
+        return random.next() + p >= 1 ? 1 : 0;
     };
 };

@@ -9,6 +9,7 @@
  */
 
 import type RNG from "../rng.js";
+import { fdlibmLog } from "../fdlibm-log.js";
 
 const logFactorialTable = [
     0.0, 0.0, 0.69314718055994529, 1.791759469228055, 3.1780538303479458,
@@ -81,19 +82,19 @@ export default (random: RNG, lambda: number) => {
 
                 if (k >= 10) {
                     const t =
-                        (k + 0.5) * Math.log(lambda / k) -
+                        (k + 0.5) * fdlibmLog(lambda / k) -
                         lambda -
                         logSqrt2PI +
                         k -
                         (1 / 12.0 - (1 / 360.0 - 1 / (1260.0 * k * k)) / (k * k)) / k;
 
-                    if (Math.log(v * smu) <= t) {
+                    if (fdlibmLog(v * smu) <= t) {
                         return k;
                     }
                 } else if (k >= 0) {
                     const f = logFactorial(k) ?? 0;
 
-                    if (Math.log(v) <= k * Math.log(lambda) - lambda - f) {
+                    if (fdlibmLog(v) <= k * fdlibmLog(lambda) - lambda - f) {
                         return k;
                     }
                 }

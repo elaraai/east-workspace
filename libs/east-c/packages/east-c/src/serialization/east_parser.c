@@ -17,13 +17,13 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "../ascii_char.h"
 #include "../js_space.h"
 #include "east_text.h"
 #include "hex_digit.h"
 #include "nesting.h"
 #include "value_kind.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -289,7 +289,7 @@ static size_t scan_reference_path(const char *text, size_t len, size_t pos)
             if (pos < len && text[pos] == '`') {
                 pos = skip_quoted(text, len, pos);
             } else {
-                while (pos < len && (isalnum((unsigned char)text[pos]) || text[pos] == '_'))
+                while (pos < len && ascii_word(text[pos]))
                     pos++;
             }
         } else if (c == '[') {
@@ -314,21 +314,36 @@ static size_t scan_reference_path(const char *text, size_t len, size_t pos)
     return pos > len ? len : pos;
 }
 
+/* The digits of the year at the start of a DateTime, after its sign when it
+ * has one: six when a sign is before six, and otherwise four. */
+static size_t year_digits(const char *s, size_t n)
+{
+    if (n < 7 || (s[0] != '+' && s[0] != '-')) return 4;
+    for (size_t i = 1; i < 7; i++)
+        if (!ascii_digit(s[i])) return 4;
+    return 6;
+}
+
 /* The length of the DateTime at the start of `s` (`n` bytes) as TypeScript's
- * parser matches one, /^-?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/,
- * or 0 when it holds none. */
+ * parser matches one, or 0 when it holds none:
+ * /^(?:[+-]\d{6}|-?\d{4})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?/ */
 static size_t datetime_match(const char *s, size_t n)
 {
-    static const char shape[] = "dddd-dd-ddTdd:dd:dd";
+    const char *shape = "dddddd-dd-ddTdd:dd:dd";
     size_t i = 0;
-    if (i < n && s[i] == '-') i++;
+    if (year_digits(s, n) == 6) {
+        i = 1;
+    } else {
+        shape += 2;
+        if (i < n && s[i] == '-') i++;
+    }
     for (size_t k = 0; shape[k]; k++, i++) {
         if (i >= n) return 0;
-        if (shape[k] == 'd' ? !isdigit((unsigned char)s[i]) : s[i] != shape[k]) return 0;
+        if (shape[k] == 'd' ? !ascii_digit(s[i]) : s[i] != shape[k]) return 0;
     }
-    if (i + 1 < n && s[i] == '.' && isdigit((unsigned char)s[i + 1])) {
+    if (i + 1 < n && s[i] == '.' && ascii_digit(s[i + 1])) {
         i++;
-        for (size_t k = 0; k < 3 && i < n && isdigit((unsigned char)s[i]); k++)
+        for (size_t k = 0; k < 3 && i < n && ascii_digit(s[i]); k++)
             i++;
     }
     return i;
@@ -424,10 +439,10 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         else if (c == '.') {
             ADV2();
             char next = CUR2();
-            if (isalpha((unsigned char)next) || next == '_') {
+            if (ascii_word_start(next)) {
                 TBuf buf;
                 tb_init(&buf, &result.failed);
-                while (pos < len && (isalnum((unsigned char)CUR2()) || CUR2() == '_')) {
+                while (pos < len && ascii_word(CUR2())) {
                     tb_put(&buf, CUR2(), &result.failed);
                     ADV2();
                 }
@@ -523,7 +538,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             ADV2();
             TBuf buf;
             tb_init(&buf, &result.failed);
-            while (pos < len && isxdigit((unsigned char)CUR2())) {
+            while (pos < len && east_hex_digit(CUR2()) >= 0) {
                 tb_put(&buf, CUR2(), &result.failed);
                 ADV2();
             }
@@ -539,9 +554,8 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         /* Number or datetime. A leading '+' is a number start only when a
          * digit follows: the reference integer grammar accepts "+5" (the
          * float grammar rejects it - see the typed float branches). */
-        else if (isdigit((unsigned char)c) ||
-                 (c == '-' && (isdigit((unsigned char)PEEK2(1)) || PEEK2(1) == 'I')) ||
-                 (c == '+' && isdigit((unsigned char)PEEK2(1)))) {
+        else if (ascii_digit(c) || (c == '-' && (ascii_digit(PEEK2(1)) || PEEK2(1) == 'I')) ||
+                 (c == '+' && ascii_digit(PEEK2(1)))) {
             /* Check -Infinity */
             if (c == '-' && pos + 9 <= len && memcmp(text + pos + 1, "Infinity", 8) == 0) {
                 for (int i = 0; i < 9; i++)
@@ -579,7 +593,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                             ADV2();
                         } else
                             break;
-                    } else if (isdigit((unsigned char)cc) || cc == '+' || cc == '-' || cc == '.' ||
+                    } else if (ascii_digit(cc) || cc == '+' || cc == '-' || cc == '.' ||
                                cc == 'T' || cc == 'Z' || cc == 'e' || cc == 'E') {
                         if (cc == 'T')
                             has_t = true;
@@ -602,7 +616,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                  * immediately followed by # */
                 bool levels = buf.len > 0;
                 for (size_t k = 0; k < buf.len && levels; k++)
-                    levels = isdigit((unsigned char)buf.data[k]);
+                    levels = ascii_digit(buf.data[k]);
                 if (pos < len && text[pos] == '#' && levels) {
                     /* The # and the path after it, which ends where
                      * scan_reference_path says */
@@ -644,7 +658,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                     bool is_float = false, num_digits = false, exp_error = false;
                     size_t exp_err_at = 0;
                     if (k < blen && (b[k] == '-' || b[k] == '+')) k++;
-                    while (k < blen && isdigit((unsigned char)b[k])) {
+                    while (k < blen && ascii_digit(b[k])) {
                         num_digits = true;
                         k++;
                     }
@@ -652,16 +666,16 @@ static TokenArr2 tokenize2(const char *text, size_t len)
                         if (k < blen && b[k] == '.') {
                             is_float = true;
                             k++;
-                            while (k < blen && isdigit((unsigned char)b[k]))
+                            while (k < blen && ascii_digit(b[k]))
                                 k++;
                         }
                         if (k < blen && (b[k] == 'e' || b[k] == 'E')) {
                             size_t j = k + 1;
                             if (j < blen && (b[j] == '+' || b[j] == '-')) j++;
-                            if (j < blen && isdigit((unsigned char)b[j])) {
+                            if (j < blen && ascii_digit(b[j])) {
                                 is_float = true;
                                 k = j;
-                                while (k < blen && isdigit((unsigned char)b[k]))
+                                while (k < blen && ascii_digit(b[k]))
                                     k++;
                             } else {
                                 /* Committed exponent with no digits: a
@@ -713,7 +727,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
         }
 
         /* Identifier/keyword */
-        else if (isalpha((unsigned char)c) || c == '_' || c == '`') {
+        else if (ascii_word_start(c) || c == '`') {
             if (c == '`') {
                 Token2 t = scan_quoted_identifier(text, len, &pos, &line, &col, sl, sc,
                                                   TOK_IDENTIFIER, &result.failed);
@@ -721,7 +735,7 @@ static TokenArr2 tokenize2(const char *text, size_t len)
             } else {
                 TBuf buf;
                 tb_init(&buf, &result.failed);
-                while (pos < len && (isalnum((unsigned char)CUR2()) || CUR2() == '_')) {
+                while (pos < len && ascii_word(CUR2())) {
                     tb_put(&buf, CUR2(), &result.failed);
                     ADV2();
                 }
@@ -1527,16 +1541,22 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
     case EAST_TYPE_DATETIME: {
         /* What TypeScript's pattern matches, read field by field at fixed
          * widths, and checked as a JavaScript Date checks one: a year of
-         * four digits and no sign, month 1-12, day 1-31 (a day past the
-         * month's end rolls on into the next), 24:00:00.000 as the next
-         * day's start, minutes and seconds 0-59. A year no wider than four
+         * four digits and no sign, or of a sign and six that is not -000000,
+         * month 1-12, day 1-31 (a day past the month's end rolls on into the
+         * next), 24:00:00.000 as the next day's start, minutes and seconds
+         * 0-59, and an instant a DateTime holds. A year no wider than six
          * digits keeps every sum below in range. */
         if (tok->type == TOK_DATETIME_LIT && tok->text &&
             datetime_match(tok->text, tok->text_len) == tok->text_len) {
             const char *s = tok->text;
+            size_t width = year_digits(s, tok->text_len);
             bool negative = s[0] == '-';
-            if (negative) s++;
-            int year = dec_digits(s, 4), month = dec_digits(s + 5, 2), day = dec_digits(s + 8, 2);
+            if (negative || s[0] == '+') s++;
+            int year = dec_digits(s, width);
+            bool no_year = negative && (width == 4 || year == 0);
+            if (negative) year = -year;
+            s += width - 4; /* from here on, as after a year of four digits */
+            int month = dec_digits(s + 5, 2), day = dec_digits(s + 8, 2);
             int hour = dec_digits(s + 11, 2), min = dec_digits(s + 14, 2),
                 sec = dec_digits(s + 17, 2), ms = 0;
             if (s[19] == '.') {
@@ -1544,12 +1564,9 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
                 size_t n = strlen(s + 20);
                 ms = dec_digits(s + 20, n) * (n == 1 ? 100 : n == 2 ? 10 : 1);
             }
-            if (negative || month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 ||
-                min > 59 || sec > 59 || (hour == 24 && (min != 0 || sec != 0 || ms != 0))) {
-                pe_setf(err, tok->line, tok->column, "invalid DateTime value, got \"%s\"",
-                        tok->text);
-                return NULL;
-            }
+            if (no_year || month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 ||
+                min > 59 || sec > 59 || (hour == 24 && (min != 0 || sec != 0 || ms != 0)))
+                goto invalid_datetime;
             int64_t y = year, m_adj = month;
             if (m_adj <= 2) {
                 y--;
@@ -1563,9 +1580,15 @@ static EastValue *parse_val_err(Parser *p, EastType *type, ParseErr *err)
             int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
             int64_t days = era * 146097 + doe - 719468;
             int64_t epoch_secs = days * 86400 + (int64_t)hour * 3600 + (int64_t)min * 60 + sec;
+            int64_t epoch_ms = epoch_secs * 1000 + ms;
+            if (epoch_ms < -EAST_DATETIME_MAX_MS || epoch_ms > EAST_DATETIME_MAX_MS)
+                goto invalid_datetime;
             ts2_adv(ts);
-            EastValue *v = east_datetime(epoch_secs * 1000 + ms);
+            EastValue *v = east_datetime(epoch_ms);
             return v ? v : parse_oom(err, tok);
+        invalid_datetime:
+            pe_setf(err, tok->line, tok->column, "invalid DateTime value, got \"%s\"", tok->text);
+            return NULL;
         }
         pe_setf(err, tok->line, tok->column, "expected DateTime in format YYYY-MM-DDTHH:MM:SS.sss");
         return NULL;
