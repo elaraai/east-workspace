@@ -14,11 +14,11 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "../ascii_char.h"
 #include "east_text.h"
 #include "nesting.h"
 #include "value_kind.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,9 +121,9 @@ static char *pbuf_finish(PBuf *sb, bool ok)
 static bool needs_escaping(const char *id)
 {
     if (!id || !id[0]) return true;
-    if (!isalpha((unsigned char)id[0]) && id[0] != '_') return true;
+    if (!ascii_word_start(id[0])) return true;
     for (size_t i = 1; id[i]; i++) {
-        if (!isalnum((unsigned char)id[i]) && id[i] != '_') return true;
+        if (!ascii_word(id[i])) return true;
     }
     return false;
 }

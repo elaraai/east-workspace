@@ -36,10 +36,14 @@
  *   - a value nested too deeply to print is said to be so;
  *   - a float's point is '.', whatever LC_NUMERIC the host process has set:
  *     under a comma locale 1.5 reads as 1.5 and prints as "1.5" (skipped where
- *     the host has no such locale).
+ *     the host has no such locale);
+ *   - a word is ASCII letters, digits and `_`, whatever LC_CTYPE the host
+ *     process has set: under a one-byte locale the first byte of a wide space
+ *     ends a word, and a name past ASCII is quoted (skipped alike).
  */
 #include <east/east.h>
 
+#include <ctype.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -915,6 +919,71 @@ static void test_float_locale(void)
     setlocale(LC_NUMERIC, "C");
 }
 
+/* A word of East text is ASCII letters, digits and `_`, as TypeScript's
+ * pattern has it, whatever LC_CTYPE the host has set - python sets its
+ * user's for a whole process, on Windows a code page of one byte a
+ * character. The C library's isalnum asks that locale: there the first byte
+ * of a no-break space is the letter A with a circumflex, so `null` before one
+ * was once a longer word, and refused; and both bytes of a u with an acute
+ * accent are letters, so a field of that name was once printed bare, which
+ * no other runtime reads. */
+static void test_word_locale(void)
+{
+    const char *locales[] = {".1252", "en_US.ISO-8859-1", "en_US.ISO8859-1", "de_DE.ISO-8859-1",
+                             "de_DE.ISO8859-1"};
+    const char *chosen = NULL;
+    for (size_t i = 0; i < sizeof locales / sizeof *locales && !chosen; i++) {
+        if (setlocale(LC_CTYPE, locales[i]) && isalpha(0xC2) && isalnum(0xBA)) chosen = locales[i];
+    }
+    if (!chosen) {
+        setlocale(LC_CTYPE, "C");
+        printf("east text gate: no one-byte locale on this host, the word case is skipped\n");
+        return;
+    }
+
+    /* Every space whose first byte such a locale has for a letter */
+    const char *nulls[] = {"null\xC2\xA0", "null\xE1\x9A\x80", "null\xE2\x80\xA8",
+                           "null\xE3\x80\x80", "null\xEF\xBB\xBF"};
+    for (size_t i = 0; i < sizeof nulls / sizeof *nulls; i++) {
+        EastValue *v = parses(nulls[i], &east_null_type);
+        if (v) east_value_release(v);
+    }
+    const char *names[2] = {"a", "b"};
+    const char *cases[2] = {"no", "yes"};
+    EastType *case_types[2] = {&east_null_type, &east_integer_type};
+    EastType *vt = east_variant_type(cases, case_types, 2);
+    EastType *types[2] = {&east_boolean_type, vt};
+    EastType *st = east_struct_type(names, types, 2);
+    EastValue *spaced = parses("(a\xC2\xA0=true\xC2\xA0, b=.no\xC2\xA0)", st);
+    if (spaced) east_value_release(spaced);
+
+    /* A name past ASCII is quoted, as a field, a case and in a path, and is
+     * none unquoted */
+    const char *accented[1] = {"men\xC3\xBA"};
+    EastType *one[1] = {&east_integer_type};
+    EastValue *n = east_integer(1);
+    EastType *field = east_struct_type(accented, one, 1);
+    EastValue *sv = east_struct_new(accented, &n, 1, field);
+    const char field_text[] = "(`men\xC3\xBA`=1)";
+    round_trips(sv, field, field_text, sizeof field_text - 1, "a field named past ASCII");
+    refuses("(men\xC3\xBA=1)", field, "unknown field 'men'");
+    refuses("(`men\xC3\xBA`=x)", field, "expected integer, got 'x' at .`men\xC3\xBA`");
+    EastType *tag = east_variant_type(accented, one, 1);
+    EastValue *vv = east_variant_new(accented[0], n, tag);
+    const char case_text[] = ".`men\xC3\xBA` 1";
+    round_trips(vv, tag, case_text, sizeof case_text - 1, "a case named past ASCII");
+    refuses(".men\xC3\xBA 1", tag, "unknown variant case .men");
+
+    east_value_release(vv);
+    east_value_release(sv);
+    east_value_release(n);
+    east_type_release(tag);
+    east_type_release(field);
+    east_type_release(st);
+    east_type_release(vt);
+    setlocale(LC_CTYPE, "C");
+}
+
 int main(void)
 {
     test_refusals();
@@ -934,6 +1003,7 @@ int main(void)
     test_paged();
     test_type_text();
     test_float_locale();
+    test_word_locale();
     east_type_registry_clear();
 
     if (failures > 0) {
