@@ -6,7 +6,7 @@ Copyright (c) 2025 Elara AI Pty Ltd
 
 **Licensor:** Elara AI Pty Ltd
 
-**Licensed Work:** east-c-datascience (native data-science platform package for east-c)
+**Licensed Work:** east-c-llm (native language-model platform package for east-c)
 
 **Change Date:** Four years from the date of each release
 
@@ -40,10 +40,12 @@ Individual packages within this repository may have different licensing terms. S
 
 ### Third-Party Open-Source Components
 
-This package ships and dynamically links the following third-party native libraries:
+This package ships and dynamically links the following third-party native libraries, whose licences are staged under `lib/THIRD_PARTY_LICENSES/`:
 
-- **NOMAD 4** (`libnomad.so`, Polytechnique Montreal — GERAD): licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**. `libnomad.so` is built and distributed as a separate dynamically linked shared library so users may modify and relink it under LGPL-3.0 §4. The corresponding source archive is checked into the repository at `libs/east-c/packages/east-c-datascience/third_party/nomad-4.5.1.tar.gz`, and the full LGPL-3.0 license text is staged under `lib/THIRD_PARTY_LICENSES/NOMAD-LGPL-3.0.txt`.
-- **Google OR-Tools** (Apache-2.0), **XGBoost** (Apache-2.0), **LightGBM** (MIT), **LBFGSpp** (MIT), **Eigen3** (MPL-2.0), **Boost.Math** (BSL-1.0), and optional **libtorch** (BSD-3-Clause, fetched separately at install time).
+- **llama.cpp** and **ggml** (`libllama`, `libllama-common`, `libggml*`): MIT.
+- **cpp-httplib** and **nlohmann/json**, which `libllama-common` carries: MIT.
+
+It also ships the compiler's OpenMP runtime, **libgomp** (GPL-3.0 with the GCC Runtime Library Exception), as an unmodified shared library.
 
 ## Commercial Licensing
 

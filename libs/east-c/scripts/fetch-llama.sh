@@ -19,7 +19,8 @@ VARIANT="${EAST_LLAMA_VARIANT:-cpu}"
 PREFIX="${1:-$HERE/../build-deps/llama.cpp}"
 
 STAMP="$PREFIX/.east-llama-$TAG-$VARIANT"
-EXPECTED_STAMP="$TAG $VARIANT $SHA256"
+# "licences": a build from before they were kept is made again
+EXPECTED_STAMP="$TAG $VARIANT $SHA256 licences"
 
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$EXPECTED_STAMP" ]; then
     echo "fetch-llama: llama.cpp $TAG ($VARIANT) already at $PREFIX"
@@ -117,8 +118,12 @@ cp "$SRC_DIR/common/json-schema.h" "$PREFIX/include/llama-common/"
 cp "$SRC_DIR/common/json.h" "$PREFIX/include/llama-common/"
 cp "$SRC_DIR/common/common.h" "$PREFIX/include/llama-common/"
 cp -r "$SRC_DIR/vendor/nlohmann/"* "$PREFIX/include/nlohmann/"
-# Its licence goes wherever its libraries do (scripts/stage-llm.sh)
-cp "$SRC_DIR/LICENSE" "$PREFIX/LICENSE"
+# Its licence, and those of what libllama-common carries, go wherever the
+# libraries do (scripts/stage-llm.sh)
+mkdir -p "$PREFIX/licenses"
+cp "$SRC_DIR/LICENSE" "$PREFIX/licenses/llama.cpp-MIT.txt"
+cp "$SRC_DIR/vendor/cpp-httplib/LICENSE" "$PREFIX/licenses/cpp-httplib-MIT.txt"
+cp "$SRC_DIR/licenses/LICENSE-jsonhpp" "$PREFIX/licenses/nlohmann-json-MIT.txt"
 # Stage dynamic ggml backend plugins (libggml-cpu* / libggml-cuda*) and libllama-common into lib/
 staged_backends=0
 for search_dir in "$TMP/build/bin" "$TMP/build/ggml" "$TMP/build/common"; do

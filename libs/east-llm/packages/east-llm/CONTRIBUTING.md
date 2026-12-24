@@ -1,4 +1,4 @@
-# Contributing to east-py-datascience
+# Contributing to east-llm
 
 Thank you for your interest in contributing! We welcome contributions from the community.
 

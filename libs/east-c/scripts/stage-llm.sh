@@ -8,7 +8,8 @@
 #              ($ORIGIN), llama.cpp's libraries and every library they load
 #              beside it under the name they load it by (its soname), the
 #              backends llama.cpp opens itself (libggml-cpu and, in a CUDA
-#              build, libggml-cuda), and llama.cpp's licence.
+#              build, libggml-cuda), and the licences of llama.cpp and of what
+#              its libraries carry.
 #
 # scripts/check-glibc-floor.mjs over <stage-dir>/lib then holds every library
 # to the floor.
@@ -43,6 +44,6 @@ done
 [ "$backends" -gt 0 ] || { echo "stage-llm: no ggml backend in $LLAMA/lib" >&2; exit 1; }
 
 mkdir -p "$LIB/THIRD_PARTY_LICENSES"
-cp "$LLAMA/LICENSE" "$LIB/THIRD_PARTY_LICENSES/llama.cpp-MIT.txt"
+cp "$LLAMA"/licenses/*.txt "$LIB/THIRD_PARTY_LICENSES/"
 
 echo "stage-llm: $(ls "$LIB" | wc -l) entries, $(du -sh "$LIB" | cut -f1), at $LIB"

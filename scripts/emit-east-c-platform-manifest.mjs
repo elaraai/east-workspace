@@ -109,7 +109,7 @@ const manifests = {
   os: [spec.os],
   cpu: [spec.cpu],
   // lib/ holds libeast-c-llm, llama.cpp's libraries and every library they
-  // load, and llama.cpp's licence (scripts/stage-llm.sh). A model is never here.
+  // load, and the third-party licences (scripts/stage-llm.sh). A model is never here.
   files: ['lib', 'README.md', 'LICENSE.md'],
   },
 };

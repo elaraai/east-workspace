@@ -102,7 +102,7 @@ codex plugin add east-codex-plugin@elaraai-codex
 
 ## License
 
-Multiple licenses — see the root [`LICENSE.md`](LICENSE.md) for the summary and precedence, and each lib's `LICENSE.md` for full terms. In short: user-facing surfaces (`east`, `east-node`, `east-ui`, the e3 SDK) are dual **AGPL-3.0 / Commercial**; runtime and server components (`east-c`, `east-py`, the e3 server stack) are **BSL 1.1**. Commercial licensing: support@elara.ai.
+Multiple licenses — see the root [`LICENSE.md`](LICENSE.md) for the summary and precedence, and each lib's `LICENSE.md` for full terms. In short: user-facing surfaces (`east`, `east-node`, `east-llm`, `east-ui`, the e3 SDK) are dual **AGPL-3.0 / Commercial**; runtime and server components (`east-c`, `east-py`, the e3 server stack) are **BSL 1.1**. Commercial licensing: support@elara.ai.
 
 ## Contributing
 
@@ -131,6 +131,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CLA.md](CLA.md). Contributors sign t
   - [east-py-io](https://pypi.org/project/east-py-io/): SQLite, PostgreSQL, MySQL, MongoDB, Redis, S3, FTP, SFTP, XLSX, XML, compression
   - [east-py-cli](https://pypi.org/project/east-py-cli/): CLI for running East IR programs in Python
   - [east-py-datascience](https://pypi.org/project/east-py-datascience/) (PyPI) + [@elaraai/east-py-datascience](https://www.npmjs.com/package/@elaraai/east-py-datascience) (npm): Optimization (MADS, Optuna, Scipy, GoogleOR), ML (XGBoost, LightGBM, GP, Sklearn, neural networks as data run by torch or east-c), Bayesian inference (PyMC), causal inference (DoWhy, EconML, ALE)
+
+- **[East LLM](https://github.com/elaraai/east-workspace/tree/main/libs/east-llm)**: Language models from East programs, on your own hardware: typed answers, scoring and LoRA fine-tuning.
+  - [@elaraai/east-llm](https://www.npmjs.com/package/@elaraai/east-llm): The East types and `LLM.*` functions
+  - [elaraai-east-py-llm](https://pypi.org/project/elaraai-east-py-llm/): Inference and fine-tuning on PyTorch
+  - [@elaraai/east-c-llm](https://www.npmjs.com/package/@elaraai/east-c-llm): Inference on llama.cpp
 
 - **[East UI](https://github.com/elaraai/east-workspace/tree/main/libs/east-ui)**: Typed UI component definitions and React renderer, plus VS Code preview.
   - [@elaraai/east-ui](https://www.npmjs.com/package/@elaraai/east-ui): 50+ typed UI components for layouts, forms, charts, tables, overlays

@@ -51,7 +51,7 @@ const llm = `# @elaraai/east-c-llm-${target}
 
 > east-c-llm's libraries for \`${target}\` (version ${version}): language models on llama.cpp, for the east-c runner.
 
-This package holds \`lib/\`: \`libeast-c-llm\`, which the \`east-c\` binary opens for \`-p east-c-llm\`, llama.cpp's libraries, every library they load, and llama.cpp's licence. It is published as an **optional dependency** of [\`@elaraai/east-c-llm\`](https://www.npmjs.com/package/@elaraai/east-c-llm), gated on the host's \`os\` / \`cpu\`. Install that package beside [\`@elaraai/east-c-cli\`](https://www.npmjs.com/package/@elaraai/east-c-cli) instead, and the \`east-c\` launcher points the binary here.
+This package holds \`lib/\`: \`libeast-c-llm\`, which the \`east-c\` binary opens for \`-p east-c-llm\`, llama.cpp's libraries, every library they load, and the third-party licences. It is published as an **optional dependency** of [\`@elaraai/east-c-llm\`](https://www.npmjs.com/package/@elaraai/east-c-llm), gated on the host's \`os\` / \`cpu\`. Install that package beside [\`@elaraai/east-c-cli\`](https://www.npmjs.com/package/@elaraai/east-c-cli) instead, and the \`east-c\` launcher points the binary here.
 
 ## Source
 
@@ -59,7 +59,7 @@ Native source: [\`libs/east-c/packages/east-c-llm\`](https://github.com/elaraai/
 
 ## License
 
-[Business Source License 1.1](LICENSE.md). Production use by for-profit entities requires a commercial license — contact support@elara.ai. llama.cpp is MIT (\`lib/THIRD_PARTY_LICENSES\`).
+[Business Source License 1.1](LICENSE.md). Production use by for-profit entities requires a commercial license — contact support@elara.ai. The third-party libraries it ships are named there, and their licences are in \`lib/THIRD_PARTY_LICENSES\`.
 
 ---
 
