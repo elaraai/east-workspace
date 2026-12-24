@@ -26,8 +26,8 @@
  *   them in a larger record. The manifests, which grow with a record, are
  *   measured beside them.
  * - **Bounded memory:** no runner on east-c holds more than
- *   {@link RUNNER_PEAK_MB} MiB, whatever a Save changes, and the largest Saves
- *   are made by `e3 mutate` under a heap of {@link E3_HEAP_MB} MiB.
+ *   {@link RUNNER_PEAK_MB} MiB of a Save or a load at the sizes run here, and the
+ *   largest Saves are made by `e3 mutate` under a heap of {@link E3_HEAP_MB} MiB.
  * - **Times** are printed by size, by Save and by way. None is asserted.
  *
  * And one composite record at each size is loaded: from a source of each kind,
@@ -78,12 +78,16 @@ const NOTE = Number(process.env.E3_RECORD_SCALE_NOTE ?? 16);
 assert.ok(Number.isInteger(NOTE) && NOTE >= 0, `E3_RECORD_SCALE_NOTE is a whole number, not ${process.env.E3_RECORD_SCALE_NOTE}`);
 /** e3's own heap for the Saves `e3 mutate` makes, in MiB. */
 const E3_HEAP_MB = 256;
-/** The most a runner on east-c may hold of a Save or a load, in MiB: what a
- *  program writes sorts in runs, and every collection is read and written a
- *  segment at a time, so it does not follow how many rows there are. A merge
- *  reads at most 32 runs together, and it is level from there: every row
- *  replaced took 94 MiB in a record of 10,000 rows, 138 in one of 200,000 and
- *  143 in one of 400,000. */
+/** The most a runner on east-c may hold of a Save or a load, in MiB. It holds no
+ *  row it is done with: what a program writes sorts in runs, and every collection
+ *  is read and written a segment at a time. Two things grow with a Save until
+ *  each is full: a merge holds a decoded segment of each run it reads, 32 at
+ *  most, and each summary and each totals folds in a table of 65,536 keys at
+ *  most. Every row replaced took 94 MiB in a record of 10,000 rows, 138 in one of
+ *  200,000, 143 in one of 400,000 and 189 in one of 1,000,000, whose tables are
+ *  not full. With them full, in a record of eight times the presses, it took 216
+ *  MiB at 300,000 rows and 230 at 600,000: more than this, which holds the sizes
+ *  the nightly job sets. */
 const RUNNER_PEAK_MB = 192;
 
 // =============================================================================
