@@ -4,7 +4,7 @@
  * @vitest-environment jsdom
  *
  * The board's nouns (#1338) over the kiln yard in its own words —
- * `labels={{ lane: "Bay", arrival: { one: "Delivery", other: "Deliveries" },
+ * `labels={{ lane: "Bay", request: { one: "Delivery", other: "Deliveries" },
  * resource: "Kiln", quantity: "Vol" }}` — in every place the board writes
  * one: the Table's heads, its placeholders, chips and Chooser, the Timeline's
  * heads and tooltips, the drag captions, the banners, the narrowing's summary
@@ -39,21 +39,19 @@ describe("the board's nouns (#1338)", () => {
         expect([...c.querySelector("[data-allocation-table-head]")!.children].map(e => e.textContent))
             .toEqual(["Time", "Bay", "Delivery", "Vol", "Spec", "Kiln", "Load", "Status"]);
         const free = row(c, FREE);
-        expect(free.querySelector("[data-allocation-placeholder=arrival] [data-say=idle]")!.textContent).toBe("no delivery");
-        expect(free.querySelector("[data-allocation-placeholder=resource] [data-say=idle]")!.textContent).toBe("no kiln");
-        expect(free.querySelector<HTMLElement>("[data-allocation-placeholder=arrival]")!.title).toBe("Choose a delivery, or drag one here from Deliveries");
-        expect(free.querySelector<HTMLElement>("[data-allocation-placeholder=resource]")!.title).toBe("Choose a kiln, or drag one here from Kilns");
-        const bin = row(c, "bin:3101");
-        expect(within(bin).getByRole("button", { name: "Replace LD-2201 with another delivery" })).toBeTruthy();
-        expect(within(bin).getByRole("button", { name: "Remove LD-2201 from the plan · it moves to Deliveries" })).toBeTruthy();
-        expect(within(bin).getByRole("button", { name: "Change the kiln" })).toBeTruthy();
+        expect(free.querySelector("[data-allocation-placeholder=request] [data-say=idle]")!.textContent).toBe("free for 2 h");
+        expect(free.querySelector<HTMLElement>("[data-allocation-placeholder=request]")!.title).toBe("Choose a delivery for B-1 at 00:15, or drag one here");
+        const booking = row(c, "booking:3101");
+        expect(within(booking).getByRole("button", { name: "Replace LD-2201 with another delivery" })).toBeTruthy();
+        expect(within(booking).getByRole("button", { name: "Remove LD-2201 from the plan · it moves to Deliveries" })).toBeTruthy();
+        expect(within(booking).getByRole("button", { name: "Change the kiln" })).toBeTruthy();
         // The Chooser on a resource cell: its heading and its search.
-        await press(within(bin).getByRole("button", { name: "Change the kiln" }));
+        await press(within(booking).getByRole("button", { name: "Change the kiln" }));
         const chooser = document.querySelector<HTMLElement>("[data-allocation-choices]")!;
         expect(chooser.querySelector("input")!.getAttribute("placeholder")).toBe("Find a kiln");
-        expect(within(document.body).getByText("Kiln · B-3 01:55")).toBeTruthy();
-        expect(slot(c, "footer").querySelector("[data-allocation-legend=bin]")!.textContent).toBe("Delivery or kiln");
-        // The narrowing's summary, in the yard's nouns: each source a narrowing hides rows of (#1358) — the day's bins, then the bays
+        expect(within(document.body).getByText(/^Kiln · /)).toBeTruthy();
+        expect(slot(c, "footer").querySelector("[data-allocation-legend=booking]")!.textContent).toBe("Booking or kiln");
+        // The narrowing's summary, in the yard's nouns: each source a narrowing hides rows of (#1358) — the day's bookings, then the bays
         // and the kilns.
         for (const [source, field, value] of [["bays", "area", "North"], ["kilns", "group", "Hall A"]] as const) {
             const at = `ex.allocationLabels.${source}`;
@@ -62,14 +60,14 @@ describe("the board's nouns (#1338)", () => {
                 where: new Map([[field, variant("values", [printFor(StringType)(value)])]]) })); });
             await settle();
         }
-        await waitFor(() => expect(slot(c, "toolbar").querySelector("[data-record-slices-summary]")?.textContent).toBe("26 of 33 bin events·2 of 3 bays·10 of 33 kilns"));
+        await waitFor(() => expect(slot(c, "toolbar").querySelector("[data-record-slices-summary]")?.textContent).toBe("26 of 33 bookings·2 of 3 bays·10 of 33 kilns"));
     });
 
     test("the Timeline's heads and tooltips, and a refused drag's caption", async () => {
         const { c } = await open();
         await press(toolbar(c).getByRole("radio", { name: "Timeline" }));
-        expect([...c.querySelectorAll("[data-head-caption]")].map(cap => cap.textContent)).toEqual(["BayHour", "WeekKiln"]);
-        expect(c.querySelector<HTMLElement>('[data-allocation-lane="B-1"] > span:last-child')!.title).toBe("Bins booked in this bay today · m³");
+        expect([...c.querySelectorAll("[data-head-caption]")].map(cap => cap.textContent)).toEqual(["BayTime", "WeekKiln"]);
+        expect(c.querySelector<HTMLElement>('[data-allocation-lane="B-1"] > span:last-child')!.title).toBe("7 bookings in this bay on Tue, May 11, 2027");
         const card = c.querySelector<HTMLElement>('[data-allocation-card="3101"]')!;
         expect(card.title).toBe("LD-2201 · BRK · R1 · spec MC14 · 35 m³ · B-3 01:55 on K-209 · drag to another bay hour to move it");
         expect(card.querySelector("[data-allocation-connector]")!.getAttribute("aria-label"))
@@ -105,7 +103,7 @@ describe("the board's nouns (#1338)", () => {
         const { c } = await open();
         for (let i = 0; i < 3; i++) await press(c.querySelector<HTMLElement>("[data-allocation-band][aria-expanded=true]")!);
         expect([...c.querySelectorAll("[data-allocation-band]")].map(b => b.textContent)).toEqual([
-            "Night207 bins · 13 free · 208 m³ · collapsed", "Day shift4013 bins · 27 free · 208 m³ · collapsed", "Evening206 bins · 14 free · 140 m³ · collapsed",
+            "Night7208 m³ · 5 free · collapsed", "Day shift13208 m³ · 7 free · collapsed", "Evening6140 m³ · 5 free · collapsed",
         ]);
     });
 

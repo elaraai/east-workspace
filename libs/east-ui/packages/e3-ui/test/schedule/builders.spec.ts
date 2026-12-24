@@ -21,7 +21,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
     ArrayType, BlobType, DateTimeType, DictType, East, FloatType, IntegerType, NullType, OptionType, SetType, SortedMap, SortedSet, StringType, StructType,
-    VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isTypeEqual, none, printType, some, variant, type ExprType,
+    VariantType, compareFor, decodeBeast2For, encodeBeast2For, equalFor, isTypeEqual, none, printType, some, variant, type EastType, type ExprType,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import { CalendarPayloadType, Plan, PlanPayloadType, Record, Schedule, ScheduleTemplateType, createCalendarPayload, templateValues } from "@elaraai/e3-ui/internal";
@@ -32,12 +32,12 @@ import * as sx from "./schedule.examples.js";
 const at = (text: string): Date => new Date(text);
 
 const byString = compareFor(StringType);
-const BinType = sx.ScheduleBin;
+const BookingType = sx.ScheduleBooking;
 const PlainDutyType = sx.SchedulePlainDuty;
 const RotaWeekType = sx.ScheduleWeek;
 const dutiesRecord = sx.scheduleDuties;
 const plainDutiesRecord = sx.schedulePlainDuties;
-const binsRecord = sx.scheduleBins;
+const bookingsRecord = sx.scheduleBookings;
 const weeksRecord = sx.scheduleWeeks;
 
 // ============================================================================
@@ -54,15 +54,23 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
             if (build === "allocation") kind.buildAllocation("duty");
         });
     }
-    function bins(options: object): void {
+    /** Declare a booking kind over `options` inside a bound block, built for the Allocation: over resources that keep stock when `stocked`. */
+    function bookings(options: object, record: unknown = bookingsRecord, stocked = false): void {
         East.function([], NullType, ($) => {
-            const bound = $.let(Record.bind(binsRecord, ["patch"]));
+            const def = record as typeof bookingsRecord;
+            const bound = $.let(Record.bind(def, ["patch"]));
             Schedule.events(bound as never, {
-                name: "Bin", icon: "i", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load", quantity: { field: "m3" },
-                parts: { field: "kilns", of: "kilns" }, hold: "dryFor", ...options,
-            } as never).buildAllocation("bin");
+                name: "Booking", icon: "i", at: "at", resource: { field: "bay", of: "bays" }, request: "load", quantity: { field: "m3" },
+                allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", ...options,
+            } as never).buildAllocation("booking", undefined, stocked);
         });
     }
+    /** Bookings that run from a start to an end, some of each landing later: a record of their own, its times as given. */
+    const spans = (name: string, time: EastType) => e3.record(name, DictType(StringType, StructType({
+        bay: StringType, start: time, end: time, load: OptionType(StringType), m3: FloatType,
+        kilns: DictType(StringType, FloatType), later: DictType(StringType, DateTimeType), dryFor: TimeStepType, note: StringType,
+    })), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+    const span = { at: undefined, start: "start", end: "end" };
 
     test("a Roster role naming a field of another type", () => {
         assert.throws(() => duties({ shift: "unpaidBreak", group: "team" }), /`shift` names a String field — "unpaidBreak" holds \.Float/);
@@ -79,11 +87,34 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
     });
 
     test("an Allocation role naming a field of another type", () => {
-        assert.throws(() => bins({ arrival: "bay" }), /`arrival` names an Option of a String field — "bay" holds \.String/);
-        assert.throws(() => bins({ parts: { field: "m3", of: "kilns" } }), /`parts\.field` names a Dict of String to Float field — "m3" holds \.Float/);
-        assert.throws(() => bins({ parts: { field: "kilns", of: "" } }), /`parts\.of` names the resource slot its keys are of/);
-        assert.throws(() => bins({ hold: "m3" }), /`hold` names a TimeStep field — "m3" holds \.Float/);
-        assert.throws(() => bins({ kind: "bay" }), /`kind` names an Option of a String field — "bay" holds \.String/);
+        assert.throws(() => bookings({ request: "bay" }), /`request` names an Option of a String field — "bay" holds \.String/);
+        assert.throws(() => bookings({ allocations: { field: "m3", of: "kilns" } }), /`allocations\.field` names a Dict of String to Float field — "m3" holds \.Float/);
+        assert.throws(() => bookings({ allocations: { field: "kilns", of: "" } }), /`allocations\.of` names the resource slot its keys are of/);
+        assert.throws(() => bookings({ hold: "m3" }), /`hold` names a TimeStep field — "m3" holds \.Float/);
+        assert.throws(() => bookings({ kind: "bay" }), /`kind` names an Option of a String field — "bay" holds \.String/);
+    });
+
+    test("a booking's `request` beside the `requests` slot it is of, its landings and which way its allocations go: each held to its form", () => {
+        const spanned = spans("builders_spec_spans", DateTimeType);
+        const lands = (field: string) => ({ ...span, allocations: { field: "kilns", of: "kilns", lands: field } });
+        assert.doesNotThrow(() => bookings({ request: { field: "load", of: "loads" } }));
+        assert.throws(() => bookings({ request: { field: "bay", of: "loads" } }), /`request\.field` names an Option of a String field — "bay" holds \.String/);
+        assert.throws(() => bookings({ request: { field: "load" } }), /`request\.of` names the `requests` slot its requests are of — request: \{ field, of \}/);
+        assert.doesNotThrow(() => bookings(lands("later"), spanned));
+        assert.throws(() => bookings(lands("kilns"), spanned), /`allocations\.lands` names a Dict of String to DateTime field — "kilns" holds \.Dict/);
+        assert.throws(() => bookings(lands("nope"), spanned), /`allocations\.lands` names "nope", a field the row does not have/);
+        assert.doesNotThrow(() => bookings({ allocations: { field: "kilns", of: "kilns", flow: "out" } }));
+        assert.throws(() => bookings({ allocations: { field: "kilns", of: "kilns", flow: "both" } }),
+            /`allocations\.flow` is "in", an allocation landing on its resource, or "out", one drawn from it — and it is "both"/);
+    });
+
+    test("the Allocation's options under their old names, `arrival` and `parts`, each naming what replaces it", () => {
+        assert.throws(() => bookings({ request: undefined, arrival: "load" }), {
+            message: "Schedule.events: \"Booking\": `arrival` is `request` now — the field naming the request a booking books, a key of the Allocation's `requests`",
+        });
+        assert.throws(() => bookings({ allocations: undefined, parts: { field: "kilns", of: "kilns" } }), {
+            message: "Schedule.events: \"Booking\": `parts` is `allocations` now — allocations: { field, of }, a booking's quantity on each resource and the slot of those resources",
+        });
     });
 
     test("an hours accessor returning another type than a Float", () => {
@@ -97,14 +128,14 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
     });
 
     test("roles of both the Roster and the Allocation on one kind", () => {
-        assert.throws(() => duties({ shift: "shift", group: "team", arrival: "task" }, "none"),
-            /holds roles of both the Roster \(shift, group\) and the Allocation \(arrival\)/);
+        assert.throws(() => duties({ shift: "shift", group: "team", request: "task" }, "none"),
+            /holds roles of both the Roster \(shift, group\) and the Allocation \(request\)/);
     });
 
     test("two of a builder's roles naming one field", () => {
         assert.throws(() => duties({ shift: "shift", group: "shift", resource: { field: "who", of: { staff: "people", agency: "agencies" } } }),
             /`shift` and `group` both name "shift" — the Roster writes each of its roles into a field of its own/);
-        assert.throws(() => bins({ kind: "load" }), /`arrival` and `kind` both name "load" — the Allocation writes each of its roles into a field of its own/);
+        assert.throws(() => bookings({ kind: "load" }), /`request` and `kind` both name "load" — the Allocation writes each of its roles into a field of its own/);
     });
 
     test("the Roster refuses a kind with no shift or group, an instant kind, and Option times", () => {
@@ -126,32 +157,53 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
         assert.throws(() => duties({ shift: "shift", group: "team" }), /the Roster rosters each duty to a person or an agency, its `resource` — give it/);
     });
 
-    test("the Allocation refuses a span kind, a missing role, and a lane that is no String key", () => {
-        assert.throws(() => duties({}, "allocation"), /the Allocation's bins are an instant kind: give `at` in place of `start` and `end`/);
-        assert.throws(() => bins({ arrival: undefined }), /the Allocation books a bin's `arrival` — give it/);
-        assert.throws(() => bins({ parts: undefined }), /the Allocation allocates a bin's `parts` — give it/);
-        assert.throws(() => bins({ hold: undefined }), /the Allocation holds a bin for its `hold` — give it/);
-        assert.throws(() => bins({ quantity: undefined }), /the Allocation reads a bin's `quantity` — give it/);
-        assert.throws(() => bins({ resource: undefined }), /the Allocation books a bin into a lane, its `resource` — give it/);
-        const VariantLaneType = StructType({ ...BinType.fields, bay: VariantType({ bay: StringType, dock: StringType }) });
-        const variantLane = e3.record("builders_spec_bins_variant_lane", DictType(StringType, VariantLaneType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
-        const OptionLaneType = StructType({ ...BinType.fields, bay: OptionType(StringType) });
-        const optionLane = e3.record("builders_spec_bins_option_lane", DictType(StringType, OptionLaneType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
-        const binsOver = (record: unknown, of: unknown) => East.function([], NullType, ($) => {
-            const def = record as typeof binsRecord;
-            const bound = $.let(Record.bind(def, ["patch"]));
-            Schedule.events(bound as never, {
-                name: "Bin", icon: "i", at: "at", resource: { field: "bay", of }, arrival: "load", quantity: { field: "m3" },
-                parts: { field: "kilns", of: "kilns" }, hold: "dryFor",
-            } as never).buildAllocation("bin");
+    test("the Allocation takes a kind with a start and an end — a board with no `panels` refuses one itself (`allocation.spec.ts`) — and refuses Option times, and `values` given the Roster's duty", () => {
+        const spanned = spans("builders_spec_spans_built", DateTimeType);
+        assert.doesNotThrow(() => bookings(span, spanned));
+        assert.throws(() => bookings(span, spans("builders_spec_spans_optional", OptionType(DateTimeType))), /a booking has its times — `start` and `end` are DateTime fields, not Options/);
+        assert.throws(() => bookings({ ...span, values: () => ({ note: "", later: new Map() }) }, spanned),
+            /`values` on a kind with `start` and `end` gives the Roster's new duty its own fields — leave it out/);
+        // What an allocation lands at is one of its roles: a field of its own, which no form shows.
+        assert.throws(() => bookings({ ...span, allocations: { field: "kilns", of: "kilns", lands: "later" }, kind: "later" }, spanned), /`kind` names an Option of a String field — "later" holds \.Dict/);
+        East.function([], NullType, ($) => {
+            const bound = $.let(Record.bind(spanned as unknown as typeof bookingsRecord, ["patch"]));
+            const kind = (allocations: object) => Schedule.events(bound as never, {
+                name: "Booking", icon: "i", ...span, resource: { field: "bay", of: "bays" }, request: "load", quantity: { field: "m3" }, allocations, hold: "dryFor",
+            } as never);
+            const landing = kind({ field: "kilns", of: "kilns", lands: "later" }), plain = kind({ field: "kilns", of: "kilns" });
+            assert.ok(isTypeEqual(landing.allocationValues, StructType({ note: StringType })), "the landings are no field of the app's own");
+            assert.ok(isTypeEqual(plain.allocationValues, StructType({ later: DictType(StringType, DateTimeType), note: StringType })));
+            assert.deepEqual([landing.landing, landing.flow, landing.requestsOf], [true, "in", undefined]);
+            assert.equal(plain.landing, false);
         });
-        assert.throws(() => binsOver(variantLane, { bay: "bays", dock: "docks" }),
-            /the Allocation books each bin into one lane — `resource` names a String field, a key of the lanes' kind, and "bay" holds \.Variant/);
-        assert.throws(() => binsOver(optionLane, "bays"),
-            /the Allocation books each bin into one lane — `resource` names a String field, a key of the lanes' kind, and "bay" holds an Option of \.String/);
     });
 
-    test("ruling 10 — the Roster's duties and the Allocation's bins take a record keyed by any type: a String or an Integer key the builder makes, any other the app's `rowKey` or `newKey` does, and without either the page is refused, saying which to give", () => {
+    test("the Allocation refuses a missing role, a `hold` left out where the resources keep no stock among them, and a lane that is no String key", () => {
+        assert.doesNotThrow(() => bookings({ hold: undefined }, bookingsRecord, true), "resources that keep stock hold a booking for no time");
+        assert.throws(() => bookings({ request: undefined }), /the Allocation books a booking's `request` — give it/);
+        assert.throws(() => bookings({ allocations: undefined }), /the Allocation allocates a booking's `allocations` — give it, or `amounts`, how much of it is in each bin/);
+        assert.throws(() => bookings({ hold: undefined }), /the Allocation holds a booking for its `hold` — give it/);
+        assert.throws(() => bookings({ quantity: undefined }), /the Allocation reads a booking's `quantity` — give it/);
+        assert.throws(() => bookings({ resource: undefined }), /the Allocation books a booking into a lane, its `resource` — give it/);
+        const VariantLaneType = StructType({ ...BookingType.fields, bay: VariantType({ bay: StringType, dock: StringType }) });
+        const variantLane = e3.record("builders_spec_bookings_variant_lane", DictType(StringType, VariantLaneType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+        const OptionLaneType = StructType({ ...BookingType.fields, bay: OptionType(StringType) });
+        const optionLane = e3.record("builders_spec_bookings_option_lane", DictType(StringType, OptionLaneType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+        const bookingsOver = (record: unknown, of: unknown) => East.function([], NullType, ($) => {
+            const def = record as typeof bookingsRecord;
+            const bound = $.let(Record.bind(def, ["patch"]));
+            Schedule.events(bound as never, {
+                name: "Booking", icon: "i", at: "at", resource: { field: "bay", of }, request: "load", quantity: { field: "m3" },
+                allocations: { field: "kilns", of: "kilns" }, hold: "dryFor",
+            } as never).buildAllocation("booking");
+        });
+        assert.throws(() => bookingsOver(variantLane, { bay: "bays", dock: "docks" }),
+            /the Allocation books each booking into one lane — `resource` names a String field, a key of the lanes' kind, and "bay" holds \.Variant/);
+        assert.throws(() => bookingsOver(optionLane, "bays"),
+            /the Allocation books each booking into one lane — `resource` names a String field, a key of the lanes' kind, and "bay" holds an Option of \.String/);
+    });
+
+    test("ruling 10 — the Roster's duties and the Allocation's bookings take a record keyed by any type: a String or an Integer key the builder makes, any other the app's `rowKey` or `newKey` does, and without either the page is refused, saying which to give", () => {
         const roster = (record: unknown, options: object = {}) => East.function([], NullType, ($) => {
             const bound = $.let(Record.bind(record as typeof plainDutiesRecord, ["patch"]));
             Schedule.events(bound as never, {
@@ -159,33 +211,33 @@ describe("Schedule.events — the builders' roles refused at build (B2)", () => 
             } as never).buildRoster("duty");
         });
         const allocation = (record: unknown, options: object = {}) => East.function([], NullType, ($) => {
-            const bound = $.let(Record.bind(record as typeof binsRecord, ["patch"]));
+            const bound = $.let(Record.bind(record as typeof bookingsRecord, ["patch"]));
             Schedule.events(bound as never, {
-                name: "Bin", icon: "i", at: "at", resource: { field: "bay", of: "bays" }, arrival: "load", quantity: { field: "m3" },
-                parts: { field: "kilns", of: "kilns" }, hold: "dryFor", ...options,
-            } as never).buildAllocation("bin");
+                name: "Booking", icon: "i", at: "at", resource: { field: "bay", of: "bays" }, request: "load", quantity: { field: "m3" },
+                allocations: { field: "kilns", of: "kilns" }, hold: "dryFor", ...options,
+            } as never).buildAllocation("booking");
         });
         // Keyed by number: the builder counts a new row's key on, one past the largest.
         const numberedDuties = e3.record("builders_spec_numbered", DictType(IntegerType, PlainDutyType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
-        const numberedBins = e3.record("builders_spec_bins_numbered", DictType(IntegerType, BinType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+        const numberedBookings = e3.record("builders_spec_bookings_numbered", DictType(IntegerType, BookingType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
         assert.doesNotThrow(() => roster(numberedDuties), "duties keyed by Integer");
-        assert.doesNotThrow(() => allocation(numberedBins), "bins keyed by Integer");
+        assert.doesNotThrow(() => allocation(numberedBookings), "bookings keyed by Integer");
         // The app's `hours` hears each duty's key at the record's key type: a number, never its text.
         assert.doesNotThrow(() => roster(numberedDuties, { hours: (_duty: unknown, key: ExprType<IntegerType>) => key.toFloat() }), "an `hours` of the duty's number");
         // Keyed by a date, which no builder makes: the app's rule makes one, or the page is refused, naming both.
         const datedDuties = e3.record("builders_spec_dated", DictType(DateTimeType, PlainDutyType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
-        const datedBins = e3.record("builders_spec_bins_dated", DictType(DateTimeType, BinType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
+        const datedBookings = e3.record("builders_spec_bookings_dated", DictType(DateTimeType, BookingType), { initial: new Map(), mutations: (mutation) => ({ patch: mutation.patch() }) });
         assert.throws(() => roster(datedDuties), {
             message: "Schedule.events: \"Duty\": the duties are keyed by .DateTime, and the Roster makes one with no key typed — give `rowKey`, building one's key from its row, " +
                 "or `newKey`, making one from the keys taken, or key them by String or Integer",
         });
-        assert.throws(() => allocation(datedBins), {
-            message: "Schedule.events: \"Bin\": the bins are keyed by .DateTime, and the Allocation makes one with no key typed — give `rowKey`, building one's key from its row, " +
+        assert.throws(() => allocation(datedBookings), {
+            message: "Schedule.events: \"Booking\": the bookings are keyed by .DateTime, and the Allocation makes one with no key typed — give `rowKey`, building one's key from its row, " +
                 "or `newKey`, making one from the keys taken, or key them by String or Integer",
         });
         assert.doesNotThrow(() => roster(datedDuties, { rowKey: (duty: { start: unknown }) => duty.start }), "a duty keyed by its start, as its `rowKey` builds it");
-        assert.doesNotThrow(() => allocation(datedBins, { newKey: East.function([SetType(DateTimeType)], DateTimeType, (_$, _taken) => at("2027-05-11T00:00:00Z")) }),
-            "a bin keyed by the app's own rule");
+        assert.doesNotThrow(() => allocation(datedBookings, { newKey: East.function([SetType(DateTimeType)], DateTimeType, (_$, _taken) => at("2027-05-11T00:00:00Z")) }),
+            "a booking keyed by the app's own rule");
     });
 
     test("a Calendar and a Plan refuse, as the page is built, a kind whose templates make events under a key neither they nor the app make — and any over a composite record with two sources of its own; one that only moves a plain record's events takes it keyed by any type (east-workspace#2063)", () => {
@@ -320,17 +372,23 @@ describe("Schedule.periods — refused at build", () => {
 /** Never run: each line below must fail to compile, or the build fails on the unused directive. */
 export function builderTypeChecks(): void {
     const duties = Record.bind(dutiesRecord, ["patch"]);
-    const bins = Record.bind(binsRecord, ["patch"]);
+    const bookings = Record.bind(bookingsRecord, ["patch"]);
     // @ts-expect-error — `shift` is a String field, and "unpaidBreak" is a Float one
     Schedule.events(duties, { name: "Duty", icon: "i", start: "start", end: "end", shift: "unpaidBreak" });
     // @ts-expect-error — `activity` is an Option of a String field, and "note" is a String one
     Schedule.events(duties, { name: "Duty", icon: "i", start: "start", end: "end", activity: "note" });
     // @ts-expect-error — `hold` is a TimeStep field, and "m3" is a Float one
-    Schedule.events(bins, { name: "Bin", icon: "i", at: "at", hold: "m3" });
-    // @ts-expect-error — `parts.field` is a Dict of String to Float field, and "m3" is a Float one
-    Schedule.events(bins, { name: "Bin", icon: "i", at: "at", parts: { field: "m3", of: "kilns" } });
-    // @ts-expect-error — `arrival` is an Option of a String field, and "bay" is a String one
-    Schedule.events(bins, { name: "Bin", icon: "i", at: "at", arrival: "bay" });
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", hold: "m3" });
+    // @ts-expect-error — `allocations.field` is a Dict of String to Float field, and "m3" is a Float one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "m3", of: "kilns" } });
+    // @ts-expect-error — `request` is an Option of a String field, and "bay" is a String one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", request: "bay" });
+    // @ts-expect-error — `request.field` is an Option of a String field, and "bay" is a String one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", request: { field: "bay", of: "loads" } });
+    // @ts-expect-error — `allocations.lands` is a Dict of String to DateTime field, and "kilns" is a Dict of String to Float one
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "kilns", of: "kilns", lands: "kilns" } });
+    // @ts-expect-error — `allocations.flow` is "in" or "out"
+    Schedule.events(bookings, { name: "Booking", icon: "i", at: "at", allocations: { field: "kilns", of: "kilns", flow: "both" } });
     // A `title` naming a field compiles whatever it holds: it may name a field only a copy of each event holds (#1725),
     // which the row's type cannot say. The build refuses one of another type (`schedule.spec.ts`).
     // @ts-expect-error — a `title` function returns a String, and this one a Float

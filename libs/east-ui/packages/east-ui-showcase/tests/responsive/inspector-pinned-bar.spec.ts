@@ -8,7 +8,7 @@
  * body while the view's head has scrolled wholly out of it — the head's eyebrow and its title on one 36px line, on the
  * paper the view is on, across the body, both whole where both fit — and shows none while any of the head is in view. Read on one example of each
  * builder, a test an area: the print works' Plan (a job, then several), the operations Calendar (an event), the
- * warehouse's Roster (a duty), the kiln yard's Allocation (a bin), the bakery's Flowchart (a step, then several) and the
+ * warehouse's Roster (a duty), the kiln yard's Allocation (a booking), the bakery's Flowchart (a step, then several) and the
  * data centre's Schematic (a rack).
  *
  * Each body is scrolled as a viewer scrolls it: to within the head, where there is no bar; to the first whole pixel past
@@ -215,18 +215,15 @@ test.describe("A view's head's compact bar (8 Dec 2026)", { tag: "@desktop" }, (
         await pinsItsBar(page, frame, pane, says as [string, string]);
     });
 
-    test("the kiln yard's Allocation: a bin's bar says which bin and its load", async ({ page }) => {
+    test("the kiln yard's Allocation: a booking's bar says which booking and its load", async ({ page }) => {
         const { frame, pane } = await openBuilder(page, "e3/allocation/allocation/allocationKilnYard");
         const card = frame.locator('[data-allocation-timeline] [data-allocation-card="3113"]');
         await card.scrollIntoViewIfNeeded();
         await card.click();
         await settled(page);
         await expect(pane.locator("[data-allocation-inspector='details'] [data-inspector-title]")).toBeVisible();
-        // A bin's Details ask the fit for its other gaps as it is selected, and list them once it answers — the page's
-        // settle waits on no fit — so the body is measured as it then stands: 3113's two, K-103 and K-601.
-        await expect(pane.locator("[data-allocation-alternatives] [data-allocation-alternative]")).toHaveCount(2);
-        expect(await headSays(pane, ...SCHEDULE_HEAD)).toEqual(["Bin 3113", "LD-2210 · 32 m³"]);
-        await pinsItsBar(page, frame, pane, ["Bin 3113", "LD-2210 · 32 m³"]);
+        expect(await headSays(pane, ...SCHEDULE_HEAD)).toEqual(["Booking 3113", "LD-2210 · 32 m³"]);
+        await pinsItsBar(page, frame, pane, ["Booking 3113", "LD-2210 · 32 m³"]);
     });
 
     test("the bakery's Flowchart: a step's bar says its key and its name; several's, how many", async ({ page }) => {

@@ -101,12 +101,12 @@ export interface PickLanding<T> {
     /** Whether the builder draws the row now, under the narrowing the pick left and in the period it went to, read: it lands then. */
     readonly drawn: (target: T) => boolean;
     /**
-     * What the builder does as it lands, beside the keyboard: the Allocation selects its bin then, its day read, and the
+     * What the builder does as it lands, beside the keyboard: the Allocation selects its booking then, its day read, and the
      * Schematic its item, the narrowing it was context under gone; none where it selected the row as it went.
      */
     readonly selects?: ((target: T) => void) | undefined;
     /**
-     * Brings the keyboard to the row, drawn: where its ring is — a person's name, an event's block, a bin's card; none
+     * Brings the keyboard to the row, drawn: where its ring is — a person's name, an event's block, a booking's card; none
      * where the builder hands its view no keyboard (the Schematic's Find).
      */
     readonly focus?: ((target: T) => void) | undefined;
@@ -116,7 +116,7 @@ export interface PickLanding<T> {
 export interface HiddenPickOptions<T> {
     /** Says why the choices hiding a row could not be cleared, where the builder says a gesture's error: the clear's own words, else `uncleared`. */
     readonly onError: (words: string, reason: unknown) => void;
-    /** What it says where a clear threw no words of its own: `The filters hiding the bin could not be cleared`. */
+    /** What it says where a clear threw no words of its own: `The filters hiding the booking could not be cleared`. */
     readonly uncleared: string;
     /** How a pick lands; none where the builder lands its rows itself — the Sheet's lens's jump, the Schematic's canvas. */
     readonly landing?: PickLanding<T> | undefined;

@@ -6,13 +6,13 @@
  * The board in its frame (#1325, #1372): the toolbar's items, the day's
  * status and its banners, the day stepping and the picker's marks, Publish,
  * the footer's legend, the loading cover and the days either side read ahead
- * (#1398) — over the kiln yard's own records: its bins, and its days, whose
+ * (#1398) — over the kiln yard's own records: its bookings, and its days, whose
  * row says a day's status. A day not read yet draws at once with its
  * placeholders, under no cover; a day whose read failed says so once; and a
- * started day with no bins says so once, after its read (#1398). The day is the
+ * started day with no bookings says so once, after its read (#1398). The day is the
  * page's own (#1398): another page keeping a view moves neither it nor the
  * window it writes into its source, and a reload opens on the view kept last.
- * A bin selected after another's Details were scrolled down shows from the
+ * A booking selected after another's Details were scrolled down shows from the
  * inspector's start (#1680's review).
  */
 import { describe, expect, test } from "vitest";
@@ -29,11 +29,11 @@ import { compareDate, type Issue } from "./model.js";
 import { act, allocationHarness, settle, slot, THU, TUE, TUE_4, WED, width } from "./harness.test-utils.js";
 
 const h = allocationHarness();
-/** The bins and the days the windowed board reads a day at a time, as the request log names their datasets. */
-const BINS = `records.${ex.kilnBinHistory.name}`, DAYS = `records.${ex.yardDayHistory.name}`;
-/** A read of the bins or of the days — a page, a key search, a read of runs or of rows by key (#1351). */
+/** The bookings and the days the windowed board reads a day at a time, as the request log names their datasets. */
+const BOOKINGS = `records.${ex.kilnBookingHistory.name}`, DAYS = `records.${ex.yardDayHistory.name}`;
+/** A read of the bookings or of the days — a page, a key search, a read of runs or of rows by key (#1351). */
 const READS = new Set(["page", "find", "runs", "rows"]);
-const dayRead = (request: E3Request) => READS.has(request.kind) && (request.dataset === BINS || request.dataset === DAYS);
+const dayRead = (request: E3Request) => READS.has(request.kind) && (request.dataset === BOOKINGS || request.dataset === DAYS);
 const day = printFor(DateTimeType);
 async function press(node: Element) { await act(async () => { fireEvent.click(node); }); await settle(); }
 async function key(c: HTMLElement, k: string) { await act(async () => { fireEvent.keyDown(slot(c, "main"), { key: k }); }); await settle(); }
@@ -97,7 +97,7 @@ describe("the board's frame", () => {
         expect(history().filter(r => r.kind === "page").map(r => r.query.get("limit"))).toEqual(["35"]);
     });
 
-    test("A3 — a day with no row and no bins is Not started, under the banner `Day not started`", async () => {
+    test("A3 — a day with no row and no bookings is Not started, under the banner `Day not started`", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
         expect(container.textContent).not.toContain("Day not started");
         await key(container, "]"); await key(container, "]");
@@ -106,14 +106,14 @@ describe("the board's frame", () => {
         expect(container.textContent).toContain("Day not started");
     });
 
-    test("A4 — Publish writes the day's row issued, its bins as they were; a published day is read-only under its banner", async () => {
+    test("A4 — Publish writes the day's row issued, its bookings as they were; a published day is read-only under its banner", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
-        const bins = await h.read(ex.kilnBins);
+        const bookings = await h.read(ex.kilnBookings);
         await press(toolbar(container).getByRole("button", { name: "Publish" }));
         // No draft to save: the day's row alone, issued, one patch of the days.
         expect(h.requests("mutate").map(r => r.record)).toEqual([ex.yardDays.name]);
         expect((await h.read(ex.yardDays)).get(TUE)!.state.type).toBe("issued");
-        expect(equalFor(ex.kilnBins.type)(await h.read(ex.kilnBins), bins)).toBe(true);
+        expect(equalFor(ex.kilnBookings.type)(await h.read(ex.kilnBookings), bookings)).toBe(true);
         expect(status(container)).toBe("Published");
         expect(container.textContent).toContain("Published day");
         expect(container.textContent).toContain("Read-only view of the published plan.");
@@ -126,11 +126,11 @@ describe("the board's frame", () => {
     test("A4 — Publish publishes the day it was pressed on: a day stepped to while its Save is on its way is left as it was (#1584)", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
         const wednesday = (await h.read(ex.yardDays)).get(WED)?.state.type;
-        // A bin back to its arrivals, for the Save to write.
+        // A booking back to its requests, for the Save to write.
         await press(container.querySelector('[data-allocation-card="3113"]')!);
         await key(container, "Delete");
-        // The bins' Save held on its way to e3, and the day stepped on meanwhile.
-        const held = h.e3.hold((request) => request.kind === "mutate" && request.record === ex.kilnBins.name);
+        // The bookings' Save held on its way to e3, and the day stepped on meanwhile.
+        const held = h.e3.hold((request) => request.kind === "mutate" && request.record === ex.kilnBookings.name);
         await act(async () => { fireEvent.click(toolbar(container).getByRole("button", { name: "Publish" })); });
         await settle();
         await key(container, "]");
@@ -157,9 +157,9 @@ describe("the board's frame", () => {
     test("A79 — the footer is the layout's legend only", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
         const items = () => [...slot(container, "footer").querySelectorAll("[data-allocation-legend]")].map(i => i.textContent);
-        expect(items()).toEqual(["Bin", "Unsaved", "Today's load", "Prior job", "Next job", "Overlap", "Link", "Unsaved link"]);
+        expect(items()).toEqual(["Booking", "Unsaved", "Today's load", "Prior job", "Next job", "Overlap", "Link", "Unsaved link"]);
         await press(toolbar(container).getByRole("radio", { name: "Table" }));
-        expect(items()).toEqual(["Arrival or resource", "Unsaved", "Empty · drop here", "Reserved", "Free"]);
+        expect(items()).toEqual(["Booking or resource", "Unsaved", "Free · unallocated"]);
     });
 
     test("A80 — the frame is covered until the active day resolves, a day at a time through the window", async () => {
@@ -173,7 +173,7 @@ describe("the board's frame", () => {
 
     test("#1398, CL6, CL7 — once its day has landed, the board reads the days either side ahead: a step to the next shows it at once with every read held, and asks for the day after it; a step back drops that read, each of its requests aborted on its way to e3", async () => {
         const { container } = await h.mount(ex.allocationWindowed);
-        // From now on every read of the bins and the days is held on its way to e3.
+        // From now on every read of the bookings and the days is held on its way to e3.
         const held = h.e3.hold(dayRead);
         const before = h.requests().length;
         await key(container, "]");
@@ -197,7 +197,7 @@ describe("the board's frame", () => {
     });
 
     test("#1398, CL1 — the cold load is covered at the board's own row pitch, the status, the issues and Publish holding their slots under it", async () => {
-        // Every read of the bins and the days held on its way to e3: the day the windowed board opens on is unresolved.
+        // Every read of the bookings and the days held on its way to e3: the day the windowed board opens on is unresolved.
         const held = h.e3.hold(dayRead);
         const { container } = await h.mount(ex.allocationWindowed);
         const cover = container.querySelector<HTMLElement>("[data-builder-loading]");
@@ -213,7 +213,7 @@ describe("the board's frame", () => {
         expect(status(container)).toBe("Draft");
     });
 
-    test("#1398, CL5 — a step to a day not read yet never covers the frame: the toolbar stays live, its status a placeholder — never `Not started` — and Publish in its slot; the day's lanes, hours and resources draw at once, a placeholder where each lane's figures and each today's load go, each lane hour washed, no bin; its read lands in place", async () => {
+    test("#1398, CL5 — a step to a day not read yet never covers the frame: the toolbar stays live, its status a placeholder — never `Not started` — and Publish in its slot; the day's lanes, hours and resources draw at once, a placeholder where each lane's figures and each today's load go, each lane hour washed, no booking; its read lands in place", async () => {
         const { container } = await h.mount(ex.allocationWindowed);
         const main = () => slot(container, "main");
         const bar = () => slot(container, "toolbar");
@@ -231,27 +231,28 @@ describe("the board's frame", () => {
         expect(within(bar()).getByRole("button", { name: "Publish" }).hasAttribute("disabled")).toBe(true);
         // The history keeps its slot as the day read last had it: the toolbar never shifts as the day lands.
         expect(within(bar()).getByRole("button", { name: editingMessages.apply() })).toBeTruthy();
-        // The day's lanes, hours and resources at once, unread: no bin, no figure, no false empty.
+        // The day's lanes, hours and resources at once, unread: no booking, no figure, no false empty.
         expect(main().querySelector("[data-allocation-grid]")!.getAttribute("data-allocation-unread")).toBe("pending");
         expect([main().querySelectorAll("[data-allocation-lane]").length, main().querySelectorAll("[data-allocation-band]").length,
             main().querySelectorAll("[data-allocation-resource]").length].every(n => n > 0)).toBe(true);
         expect(main().querySelector("[data-allocation-card], [data-allocation-load], [data-allocation-read-line]")).toBeNull();
-        expect(container.textContent).not.toMatch(/Not started|Day not started|\d bins? ·|No bins on|No rows match/);
+        expect(container.textContent).not.toMatch(/Not started|Day not started|\d bookings? ·|\d · \d+ m³|No bookings on|No rows match/);
         // Past the reveal's delay the placeholders fill: each lane hour washed, each lane's figures and each today's load a placeholder.
         await waitFor(() => expect(main().querySelector("[data-allocation-cell] [data-loading-wash]")).not.toBeNull());
         expect(main().querySelector("[data-allocation-lane] [data-shape]")).not.toBeNull();
-        expect(main().querySelector("[data-allocation-resource] [data-allocation-load-pending]")).not.toBeNull();
+        // A load's is where it starts: the plan day's column, fourth of the thirteen days the kilns' panel reaches.
+        const pending = main().querySelector<HTMLElement>("[data-allocation-resource] [data-allocation-load-pending]")!;
+        expect([Number.parseFloat(pending.style.left) / 100, Number.parseFloat(pending.style.width) / 100].map(at => Math.round(at * 13 * 100) / 100)).toEqual([3, 1]);
         // The Table: its bands at once, a placeholder row in each, no row of a slot it has not read.
         await press(within(bar()).getByRole("radio", { name: "Table" }));
         expect(main().querySelector("[data-allocation-unread-row] [data-shape]")).not.toBeNull();
         expect(main().querySelector("[data-allocation-row]")).toBeNull();
         expect(main().textContent).not.toMatch(/Free|Not linked|Committed/);
-        // On a phone, the Table's cards and the Timeline's: placeholders where their contents go.
+        // On a phone, one panel at a time, the same: its lanes and hours unread.
         await width(390);
-        expect(main().querySelector("[data-allocation-row-card][data-allocation-unread] [data-shape]")).not.toBeNull();
         await press(within(bar()).getByRole("radio", { name: "Timeline" }));
-        expect(main().querySelector("[data-allocation-resource-card][data-allocation-unread] [data-shape]")).not.toBeNull();
-        expect(main().textContent).not.toContain("no bins today");
+        expect(main().querySelectorAll("[data-allocation-panel]")).toHaveLength(1);
+        expect(main().querySelector("[data-allocation-grid]")!.getAttribute("data-allocation-unread")).toBe("pending");
         await width(900);
         // Released, the day lands in place, and its status with it.
         await act(async () => { held.release(); });
@@ -264,7 +265,7 @@ describe("the board's frame", () => {
     test("#1398, CL11 — a day whose read fails once the board has shown keeps its lanes, hours and resources and says so once, across the lane cells of the first row in view, with Retry, and on the footer's line — never `Allocation unavailable`; Retry, the fault gone, lands the day", async () => {
         const { container } = await h.mount(ex.allocationWindowed);
         const main = () => slot(container, "main");
-        // Every read of the bins and the days fails as e3 fails, for a reason a retry can fix.
+        // Every read of the bookings and the days fails as e3 fails, for a reason a retry can fix.
         const stop = h.e3.fail(dayRead, { status: 500, type: "internal", message: "the store is down" });
         await key(container, "]"); await key(container, "]");
         const said = () => [...main().querySelectorAll<HTMLElement>("[data-allocation-read-line]")];
@@ -272,6 +273,12 @@ describe("the board's frame", () => {
         expect(said()[0]!.getAttribute("data-allocation-read-line")).toBe("failed");
         expect(said()[0]!.textContent).toMatch(/^Couldn't read .+Retry$/);
         expect(said()[0]!.style.getPropertyValue("--band-row")).toBe("0");
+        // Scrolled, it is over the first row whole in view, its Retry with it.
+        const pane = main().querySelector<HTMLElement>("[data-allocation-lanes]")!;
+        for (const [top, row] of [[180, "5"], [200, "6"], [0, "0"]] as const) {
+            await act(async () => { pane.scrollTop = top; fireEvent.scroll(pane); });
+            expect(said()[0]!.style.getPropertyValue("--band-row")).toBe(row);
+        }
         expect(container.textContent).not.toContain("Allocation unavailable");
         // Its lanes, hours and resources stay; its lane heads' figures, its lane hours and today's loads blank.
         expect([main().querySelectorAll("[data-allocation-band]").length, main().querySelectorAll("[data-allocation-resource]").length].every(n => n > 0)).toBe(true);
@@ -289,16 +296,16 @@ describe("the board's frame", () => {
         expect(main().querySelector("[data-allocation-grid]")!.hasAttribute("data-allocation-unread")).toBe(false);
     });
 
-    test("#1398, CL13 — a started day with no bins says so once its read lands, across the lane cells of the first row in view, with how to book one: never `Day not started`, nor the narrowing's empty state; its issues' slot held, empty", async () => {
-        // Another session takes every bin of Tue 11 off the yard: the day keeps its row, a draft.
-        const bins = await h.read(ex.kilnBins);
-        for (const [id, bin] of [...bins]) if (compareDate(bin.at, TUE) >= 0 && compareDate(bin.at, WED) < 0) bins.delete(id);
-        await h.patch(ex.kilnBins, bins);
+    test("#1398, CL13 — a started day with no bookings says so once its read lands, across the lane cells of the first row in view, with how to book one: never `Day not started`, nor the narrowing's empty state; its issues' slot held, empty", async () => {
+        // Another session takes every booking of Tue 11 off the yard: the day keeps its row, a draft.
+        const bookings = await h.read(ex.kilnBookings);
+        for (const [id, booking] of [...bookings]) if (compareDate(booking.at, TUE) >= 0 && compareDate(booking.at, WED) < 0) bookings.delete(id);
+        await h.patch(ex.kilnBookings, bookings);
         const { container } = await h.mount(ex.allocationKilnYard);
         const said = [...container.querySelectorAll<HTMLElement>("[data-allocation-read-line]")];
         expect(said.map(line => line.getAttribute("data-allocation-read-line"))).toEqual(["empty"]);
-        expect(said[0]!.querySelector("[data-loading-empty-message]")!.textContent).toMatch(/^No bins on \S/);
-        expect(said[0]!.querySelector("[data-loading-empty-hint]")!.textContent).toBe("· Drag an arrival onto a lane hour");
+        expect(said[0]!.querySelector("[data-loading-empty-message]")!.textContent).toMatch(/^No bookings on \S/);
+        expect(said[0]!.querySelector("[data-loading-empty-hint]")!.textContent).toBe("· Drag a request onto a lane hour");
         expect(status(container)).toBe("Draft");
         expect(container.textContent).not.toContain("Day not started");
         expect(container.querySelector("[data-allocation-narrowed-empty]")).toBeNull();
@@ -308,7 +315,7 @@ describe("the board's frame", () => {
 
     test("A81 — the issues chip's words: its count of warnings and dangers, its breakdown and `show them`", () => {
         const issue = (kind: "overlap" | "over" | "under", tone: "warning" | "danger" | "neutral") => ({
-            kind: variant(kind, null), tone: variant(tone, null), title: "", detail: "", bin: none, resource: none, flag: none, fix: none,
+            kind: variant(kind, null), tone: variant(tone, null), title: "", detail: "", booking: none, resource: none, flag: none, fix: none,
         }) as Issue;
         const custom = { ...issue("over", "neutral"), kind: variant("custom", "Spec mismatch") } as Issue;
         expect(issueSummary([issue("overlap", "warning"), issue("overlap", "warning"), issue("over", "danger"), custom])).toEqual({
@@ -332,39 +339,39 @@ describe("the board takes and keeps the keyboard (as the Calendar's does, retest
         await user.keyboard("[["); await settle();
         expect(shownDay(container)).toBe(TUE.getTime());
     });
-    test("Delete on the bin the keyboard is on returns it to its arrivals, the keyboard staying on the board, so Ctrl+Z there puts it back", async () => {
+    test("Delete on the booking the keyboard is on returns it to its requests, the keyboard staying on the board, so Ctrl+Z there puts it back", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
-        const bin = () => container.querySelector<HTMLElement>('[data-allocation-card="3113"]');
-        await press(bin()!);
-        await act(async () => { bin()!.focus(); });
-        expect(document.activeElement).toBe(bin());
-        await act(async () => { fireEvent.keyDown(bin()!, { key: "Delete" }); }); await settle();
-        expect(bin()).toBeNull();
+        const booking = () => container.querySelector<HTMLElement>('[data-allocation-card="3113"]');
+        await press(booking()!);
+        await act(async () => { booking()!.focus(); });
+        expect(document.activeElement).toBe(booking());
+        await act(async () => { fireEvent.keyDown(booking()!, { key: "Delete" }); }); await settle();
+        expect(booking()).toBeNull();
         // On the board, never the page's body: the keys go on to the Allocation.
         expect(document.activeElement).toBe(board(container));
         await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true }); }); await settle();
-        expect(bin()).not.toBeNull();
+        expect(booking()).not.toBeNull();
     });
-    test("an Undo or a Redo leaves the keyboard where it stands, so the next key reaches the history too: a bin's Delete, then Ctrl+Z, Ctrl+Shift+Z, ⌘Z and Ctrl+Y, each pressed where the focus is", async () => {
+    test("an Undo or a Redo leaves the keyboard where it stands, so the next key reaches the history too: a booking's Delete, then Ctrl+Z, Ctrl+Shift+Z, ⌘Z and Ctrl+Y, each pressed where the focus is", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
-        const bin = () => container.querySelector<HTMLElement>('[data-allocation-card="3113"]');
-        await press(bin()!);
-        await act(async () => { bin()!.focus(); });
-        await act(async () => { fireEvent.keyDown(bin()!, { key: "Delete" }); }); await settle();
-        expect([bin(), document.activeElement]).toEqual([null, board(container)]);
+        const booking = () => container.querySelector<HTMLElement>('[data-allocation-card="3113"]');
+        await press(booking()!);
+        await act(async () => { booking()!.focus(); });
+        await act(async () => { fireEvent.keyDown(booking()!, { key: "Delete" }); }); await settle();
+        expect([booking(), document.activeElement]).toEqual([null, board(container)]);
         const presses: [string, { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean }, boolean][] = [
             ["z", { ctrlKey: true }, true], ["Z", { ctrlKey: true, shiftKey: true }, false], ["z", { metaKey: true }, true], ["y", { ctrlKey: true }, false],
         ];
         for (const [k, held, booked] of presses) {
             // A key goes where the focus is, as a keyboard's does: to the page itself once nothing holds it.
             await act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: k, ...held }); }); await settle();
-            expect([bin() !== null, document.activeElement === board(container)], `${k} ${JSON.stringify(held)}`).toEqual([booked, true]);
+            expect([booking() !== null, document.activeElement === board(container)], `${k} ${JSON.stringify(held)}`).toEqual([booked, true]);
         }
     });
 });
 
 describe("the inspector's Details (#1680's review)", () => {
-    test("a bin selected after another bin's Details were scrolled down shows from the pane's start, its heading in view", async () => {
+    test("a booking selected after another booking's Details were scrolled down shows from the pane's start, its heading in view", async () => {
         const { container } = await h.mount(ex.allocationKilnYard);
         await press(container.querySelector<HTMLElement>('[data-allocation-card="3101"]')!);
         const body = () => slot(container, "end").querySelector<HTMLElement>("[data-dock-body]")!;
@@ -381,8 +388,8 @@ function keptView(): { key: string; view: { layout: string; date: number } } {
 }
 const printState = printFor(RecordSliceStateType);
 const decodeState = decodeBeast2For(RecordSliceStateType);
-/** The bins' source as the page's store holds it: the window the board writes into it, beside its narrowing. */
-const binSource = () => printState(decodeState(getStore().read("ex.allocationKilnYard.bin")!));
+/** The bookings' source as the page's store holds it: the window the board writes into it, beside its narrowing. */
+const bookingSource = () => printState(decodeState(getStore().read("ex.allocationKilnYard.booking")!));
 /** A day, in ms. */
 const DAY_MS = 86_400_000;
 /** How many reads the board has asked of e3: of a record or a dataset, whole, by its pages, its keys or its runs. */
@@ -391,9 +398,9 @@ const readsAsked = () => h.requests().filter(request => READS.has(request.kind) 
 describe("the day is the page's own (#1398)", () => {
     test("another page keeping a view — a second tab on the same board — moves neither this page's day nor the window it writes into its source, and reads nothing for it; a reload opens on the view kept last", async () => {
         const { container, unmount } = await h.mount(ex.allocationKilnYard);
-        // A step keeps the view for a reload: the day after, its window written into the bins' source.
+        // A step keeps the view for a reload: the day after, its window written into the bookings' source.
         await key(container, "]");
-        const before = { day: shownDay(container), source: binSource() };
+        const before = { day: shownDay(container), source: bookingSource() };
         const { key: kept, view } = keptView();
         expect(view.date).toBe(before.day);
         // Another page keeps a view three days on, and this page hears it as a browser tells it.
@@ -405,7 +412,7 @@ describe("the day is the page's own (#1398)", () => {
             window.dispatchEvent(new StorageEvent("storage", { key: kept, oldValue: was, newValue: theirs, storageArea: localStorage }));
         });
         await settle();
-        expect({ day: shownDay(container), source: binSource() }).toEqual(before);
+        expect({ day: shownDay(container), source: bookingSource() }).toEqual(before);
         expect(readsAsked(), "nothing read for it").toBe(reads);
         expect(localStorage.getItem(kept), "nothing written back over it").toBe(theirs);
         // A reload — a page of its own — opens on the view kept last.

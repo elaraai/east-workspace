@@ -23,6 +23,7 @@
  *
  * @packageDocumentation
  */
+import { visibleSpan } from "../shared/time/visible.js";
 import { DAY, dayStart, type CalendarRange, type CalendarView } from "./model.js";
 
 /** The width of the sticky resource column every row starts with, px. */
@@ -93,10 +94,7 @@ export function timelineDayWidth(range: CalendarRange, period: CalendarView["per
  * @returns The span shown
  */
 export function timelineVisible(range: CalendarRange, left: number, width: number, dayWidth: number): CalendarRange {
-    const msPerPixel = DAY / dayWidth;
-    const from = new Date(range.from.getTime() + left * msPerPixel);
-    const to = new Date(from.getTime() + Math.max(1, width - TIMELINE_GUTTER) * msPerPixel);
-    return { from, to, days: [] };
+    return { ...visibleSpan(range.from, left, width, TIMELINE_GUTTER, DAY / dayWidth), days: [] };
 }
 
 /**

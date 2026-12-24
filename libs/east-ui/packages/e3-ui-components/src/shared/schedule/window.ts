@@ -3,8 +3,8 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 /**
- * Shared UTC boundaries — a day's start, a week's, and whether two instants fall on one day — and the one test of a place
- * in time against a window.
+ * Shared UTC boundaries — a day's start, a week's, the period a date is in, and whether two instants fall on one day —
+ * and the one test of a place in time against a window.
  */
 import { DateTimeType, compareFor, isVariant, type option } from "@elaraai/east";
 import { asTimeInstant, compareScheduleInstant, type ScheduleInstantValue } from "./instant.js";
@@ -23,6 +23,30 @@ export function weekStart(date: Date, sunday: boolean): Date {
     const day = dayStart(date);
     const offset = (day.getUTCDay() + (sunday ? 0 : 6)) % 7;
     return new Date(day.getTime() - offset * DAY);
+}
+
+/** A period a schedule shows: a day, a week or a calendar month. */
+export type Period = "day" | "week" | "month";
+
+/** A span of time, `[from, to)`. */
+export interface Range { readonly from: Date; readonly to: Date }
+
+/**
+ * The period holding a date: its day, its week from the week's first day, or its calendar month — what a Calendar's view
+ * and an Allocation's panel that holds draw.
+ *
+ * @param date - The date
+ * @param period - The period
+ * @param sunday - Whether a week starts on a Sunday; else on a Monday
+ * @returns The period, `[from, to)`
+ */
+export function periodRange(date: Date | number, period: Period, sunday: boolean): Range {
+    const day = dayStart(date);
+    if (period === "month") {
+        return { from: new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), 1)), to: new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 1)) };
+    }
+    const from = period === "week" ? weekStart(day, sunday) : day;
+    return { from, to: new Date(from.getTime() + (period === "week" ? 7 : 1) * DAY) };
 }
 
 const compareDate = compareFor(DateTimeType);

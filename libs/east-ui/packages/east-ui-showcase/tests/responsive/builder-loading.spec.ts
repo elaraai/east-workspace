@@ -12,8 +12,9 @@ type Probe = { active: boolean; paints: Paint[] };
 
 /**
  * Each builder by its example: what its main's content is, whether that
- * content turns to cards below 480px of main and what they are — the
- * Roster's, the Calendar's and the Allocation's do; the Schematic's canvas
+ * content has a narrow layout below 480px of main and what tells it — the
+ * Roster's and the Calendar's cards, the strip over the Allocation's one
+ * panel (#2097); the Schematic's canvas
  * (#1387, SC32) is one canvas at every width — whether its footer stays live
  * under the cover, its loading line carrying the wait (#1398): the Roster's,
  * the Calendar's, the Allocation's and the Schematic's do — and the pitch its
@@ -23,7 +24,7 @@ type Probe = { active: boolean; paints: Paint[] };
 const BUILDERS: readonly { scope: string; name: string; main: string; narrows: boolean; cards: string; liveFooter: boolean; pitch?: number }[] = [
     { scope: "roster", name: "rosterWarehouse", main: "[data-roster-main]", narrows: true, cards: "[data-roster-agenda]", liveFooter: true },
     { scope: "calendar", name: "calendarOperations", main: "[data-calendar-main]", narrows: true, cards: "[data-calendar-agenda]", liveFooter: true, pitch: 48 },
-    { scope: "allocation", name: "allocationKilnYard", main: "[data-allocation-main]", narrows: true, cards: "[data-allocation-cards]", liveFooter: true, pitch: 36 },
+    { scope: "allocation", name: "allocationKilnYard", main: "[data-allocation-main]", narrows: true, cards: "[data-allocation-seg='panel']", liveFooter: true, pitch: 36 },
     { scope: "schematic", name: "schematicDataCentre", main: "[data-schematic-canvas]", narrows: false, cards: "[data-schematic-agenda]", liveFooter: true },
 ];
 

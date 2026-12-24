@@ -5,86 +5,104 @@
 
 /**
  * The Allocation's adapters (#1371, `Builder Interfaces Spec.md` §6.1, §6.4):
- * what the board books from, the app's keyed rows read as arrivals through
+ * what the board books from, the app's keyed rows read as requests through
  * accessors, `(row, key) => …`, each reified once into one East function and
  * called per row, as `Schedule.resources` reifies its own; and the board's
  * lanes and resources, built from their `Schedule.resources` kinds' accessors
- * the same way. The board writes none of them: it writes the app's bins
+ * the same way — with what each resource was last counted at, for resources
+ * that keep stock. The board writes none of them: it writes the app's bookings
  * (`Schedule.events`) and its days (`Schedule.periods`).
  *
- * An arrival's `values` gives a bin booked from it the fields no role maps
- * (B13). Those are the bin kind's, which only the tag holds, so `values` is
- * reified there, at the bin kind's own fields (`allocationInitial`).
+ * A request's `values` gives a booking booked from it the fields no role maps
+ * (B13). Those are the booking kind's, which only the tag holds, so `values` is
+ * reified there, at the booking kind's own fields (`allocationInitial`).
  *
  * @packageDocumentation
  */
 
 import {
-    ArrayType, BlobType, DateTimeType, East, Expr, FloatType, FunctionType, OptionType, StringType, isSubtype, isTypeEqual, none, printType,
+    ArrayType, BlobType, BooleanType, DateTimeType, DictType, East, Expr, FloatType, FunctionType, OptionType, SetType, StringType, isSubtype, isTypeEqual, none, printType,
     some, variant,
-    type DictType, type EastType, type ExprType, type StructType, type SubtypeExprOrValue,
+    type EastType, type ExprType, type StructType, type SubtypeExprOrValue,
 } from "@elaraai/east";
 import { TimeStepType } from "@elaraai/east-ui";
 import { scheduleAccessor } from "../schedule/accessor.js";
 import type { ScheduleResourceKind } from "../schedule/resources.js";
-import { AllocationArrivalType, AllocationDetailType, AllocationIntervalType, AllocationLaneType, AllocationResourceType } from "./types.js";
+import { AllocationRequestType, AllocationDetailType, AllocationIntervalType, AllocationLaneType, AllocationResourceType, AllocationStockType } from "./types.js";
 
-/** Brands an arrivals declaration, so the tag knows one from any other value. @internal */
-export const ALLOCATION_ARRIVALS: unique symbol = Symbol("Allocation.arrivals");
+/** Brands a requests declaration, so the tag knows one from any other value. @internal */
+export const ALLOCATION_REQUESTS: unique symbol = Symbol("Allocation.requests");
 
 /**
- * One of an arrival's accessors: what it reads from the app's row and its key.
+ * One of a request's accessors: what it reads from the app's row and its key.
  *
  * @typeParam R - The app's row type
  * @typeParam T - What it returns
  */
-export type AllocationArrivalAccessor<R extends EastType, T extends EastType> = (row: ExprType<R>, key: ExprType<StringType>) => SubtypeExprOrValue<T>;
+export type AllocationRequestAccessor<R extends EastType, T extends EastType> = (row: ExprType<R>, key: ExprType<StringType>) => SubtypeExprOrValue<T>;
 
 /**
- * Accessors reading an app's rows as arrivals, what the board books from
+ * Accessors reading an app's rows as requests, what the board books from
  * (§6.4).
  *
  * @typeParam R - The app's row type
  */
-export interface AllocationArrivalsConfig<R extends EastType> {
+export interface AllocationRequestsConfig<R extends EastType> {
     /** Its code on cards, chips, captions and lists (`LD-2231`). */
-    label: AllocationArrivalAccessor<R, StringType>;
-    /** Its quantity, booked whole unless split: a bin booked from it takes it as its own. */
-    quantity: AllocationArrivalAccessor<R, FloatType>;
-    /** How long a resource holds a bin of it (`variant("days", 8)`): a bin booked from it keeps it. */
-    hold: AllocationArrivalAccessor<R, TimeStepType>;
-    /** What it goes with: a resource holding the same kind ranks it higher in `Allocation.fit`, and a bin booked from it keeps it. Omitted, none. */
-    kind?: AllocationArrivalAccessor<R, OptionType<StringType>>;
-    /** Its card's second line and the Table chip's tail (`BRK · R2 · spec MC12`). */
-    meta?: AllocationArrivalAccessor<R, OptionType<StringType>>;
-    /** When it is due: overdue before the plan day. */
-    due?: AllocationArrivalAccessor<R, OptionType<DateTimeType>>;
-    /** Its ready window, `[from, to)`. */
-    window?: AllocationArrivalAccessor<R, OptionType<AllocationIntervalType>>;
-    /** Read-only lines in a bin's inspector (`Settings`). */
-    details?: AllocationArrivalAccessor<R, ArrayType<AllocationDetailType>>;
+    label: AllocationRequestAccessor<R, StringType>;
+    /** Its quantity, booked whole unless split: a booking booked from it takes it as its own. */
+    quantity: AllocationRequestAccessor<R, FloatType>;
     /**
-     * A booked bin's own fields: the fields of the bin kind's row that no role maps, which a bin booked from it starts
+     * How long a resource holds a booking of it (`variant("days", 8)`): a booking booked from it keeps it. Needed where the
+     * resources keep no `stock`; one that keeps it has what lands until it is drawn.
+     */
+    hold?: AllocationRequestAccessor<R, TimeStepType>;
+    /** How long a booking of it takes its lane (`variant("hours", 2)`), for a booking kind with a `start` and an `end`. Omitted, one bin. */
+    duration?: AllocationRequestAccessor<R, TimeStepType>;
+    /** What it goes with: a resource holding the same kind ranks it higher in `Allocation.fit`, and a booking booked from it keeps it. Omitted, none. */
+    kind?: AllocationRequestAccessor<R, OptionType<StringType>>;
+    /** Its card's second line and the Table chip's tail (`BRK · R2 · spec MC12`). */
+    meta?: AllocationRequestAccessor<R, OptionType<StringType>>;
+    /** When it is due: overdue before the plan day. */
+    due?: AllocationRequestAccessor<R, OptionType<DateTimeType>>;
+    /** Its ready window, `[from, to)`. */
+    window?: AllocationRequestAccessor<R, OptionType<AllocationIntervalType>>;
+    /** Read-only lines in a booking's inspector (`Settings`). */
+    details?: AllocationRequestAccessor<R, ArrayType<AllocationDetailType>>;
+    /**
+     * Whether a booking the record holds has it already, whenever that is (`(d, key) => taken.has(key)`). The board reads the
+     * time in view and what leads to it: one booked outside that, which it cannot see, is not offered again. Omitted, every
+     * request with no booking in what the board read is offered.
+     */
+    booked?: AllocationRequestAccessor<R, BooleanType>;
+    /**
+     * A new booking's own fields: the fields of the booking kind's row that no role maps, which a booking booked from it starts
      * with (`(l) => ({ specBooked: l.spec, … })`). Omitted, each takes its type's default, as a reservation's always do.
      */
     values?: (row: ExprType<R>, key: ExprType<StringType>) => unknown;
 }
 
 /**
- * An arrivals declaration: the app's rows and their accessors, each reified
- * once (`Allocation.arrivals`), and the `values` the tag reifies at the bin
+ * A requests declaration: the app's rows and their accessors, each reified
+ * once (`Allocation.requests`), and the `values` the tag reifies at the booking
  * kind's own fields.
  */
-export interface AllocationArrivals {
+export interface AllocationRequests {
     /** The brand. */
-    readonly [ALLOCATION_ARRIVALS]: true;
-    /** Every arrival's row, by key. Erased, so arrivals of any rows are one declaration. */
+    readonly [ALLOCATION_REQUESTS]: true;
+    /** Every request's row, by key. Erased, so requests of any rows are one declaration. */
     readonly rows: ExprType<DictType<StringType, EastType>>;
     /** The rows' type. */
     readonly rowType: EastType;
-    /** One arrival from its row and its key: its accessors, each reified once and called once. */
-    readonly arrival: ExprType<FunctionType<[EastType, StringType], AllocationArrivalType>>;
-    /** The author's `values`, reified by the tag at the bin kind's own fields; `undefined` without one. */
+    /** One request from its row and its key: its accessors, each reified once and called once. */
+    readonly request: ExprType<FunctionType<[EastType, StringType], AllocationRequestType>>;
+    /** Whether it gives each request's `hold`: the tag requires it where the resources keep no stock. */
+    readonly holds: boolean;
+    /** How long a booking of a request takes its lane, from its row and its key; `undefined`, one bin. */
+    readonly duration: ExprType<FunctionType<[EastType, StringType], TimeStepType>> | undefined;
+    /** Whether a request is booked already, from its row and its key; `undefined` where the app does not say. */
+    readonly booked: ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined;
+    /** The author's `values`, reified by the tag at the booking kind's own fields; `undefined` without one. */
     readonly values: ((row: ExprType<EastType>, key: ExprType<StringType>) => unknown) | undefined;
 }
 
@@ -92,19 +110,20 @@ export interface AllocationArrivals {
 type Call = <T extends EastType>(fn: ExprType<FunctionType<[EastType, EastType], T>> | undefined, otherwise: SubtypeExprOrValue<T>) => SubtypeExprOrValue<T>;
 
 /**
- * Declares what the board books from: the arrivals, read from the app's keyed
+ * Declares what the board books from: the requests, read from the app's keyed
  * rows (§6.4).
  *
  * @typeParam R - The app's row type
- * @param rows - Every arrival's row, by key — usually a record's `read()`: fits, checks and the library read every one
- * @param config - The accessors; `values`, a booked bin's own fields
- * @returns The declaration `<Allocation arrivals>` takes
+ * @param rows - Every request's row, by key — usually a record's `read()`: fits, checks and the library read every one
+ * @param config - The accessors; `values`, a new booking's own fields
+ * @returns The declaration `<Allocation requests>` takes
  * @throws {Error} When the rows are not a Dict keyed by String, or an accessor returns another type than it takes, naming what it returns
  *
  * @remarks
- * Booking an arrival writes the bin's roles — `arrival` its key, `quantity`,
- * `kind` and `hold` from these accessors, `parts` empty, `at` and `resource`
- * where it is booked — and `values`' struct into the row's other fields.
+ * Booking a request writes the booking's roles — `request` its key, `quantity`,
+ * `kind` and `hold` from these accessors, `allocations` empty, `at` and `resource`
+ * where it is booked, and its end `duration` after — and `values`' struct into the
+ * row's other fields.
  *
  * @example
  * ```tsx
@@ -116,36 +135,39 @@ type Call = <T extends EastType>(fn: ExprType<FunctionType<[EastType, EastType],
  * const loads = e3.record("loads", DictType(StringType, Load), { initial: new Map() });
  *
  * // Inside the board's Reactive body: every load the day may book.
- * const arrivals = Allocation.arrivals(Data.bind(loads).read(), { label: (l) => l.code, quantity: (l) => l.m3, hold: (l) => variant("days", l.dryingDays) });
+ * const requests = Allocation.requests(Data.bind(loads).read(), { label: (l) => l.code, quantity: (l) => l.m3, hold: (l) => variant("days", l.dryingDays) });
  * ```
  */
-export function allocationArrivals<R extends EastType>(rows: ExprType<DictType<StringType, R>>, config: AllocationArrivalsConfig<R>): AllocationArrivals {
-    const where = "Allocation.arrivals";
+export function allocationRequests<R extends EastType>(rows: ExprType<DictType<StringType, R>>, config: AllocationRequestsConfig<R>): AllocationRequests {
+    const where = "Allocation.requests";
     const type = rows instanceof Expr ? Expr.type(rows as unknown as Expr) as EastType : undefined;
     if (type === undefined || type.type !== "Dict" || !isTypeEqual(type.key as EastType, StringType)) {
-        throw new Error(`${where}: arrivals are a Dict keyed by String — a record's read() — and these are ${type === undefined ? "no East value" : printType(type)}`);
+        throw new Error(`${where}: requests are a Dict keyed by String — a record's read() — and these are ${type === undefined ? "no East value" : printType(type)}`);
     }
     const rowType = type.value as EastType;
-    const given = config as unknown as AllocationArrivalsConfig<EastType>;
-    for (const prop of ["label", "quantity", "hold"] as const) {
-        if (typeof given[prop] !== "function") throw new Error(`${where}: \`${prop}\` is an accessor, (row, key) => …, which the board reads of every arrival — give it`);
+    const given = config as unknown as AllocationRequestsConfig<EastType>;
+    // `hold` is needed where the resources keep no stock, which the tag knows (`allocationHoldsCheck`).
+    for (const prop of ["label", "quantity"] as const) {
+        if (typeof given[prop] !== "function") throw new Error(`${where}: \`${prop}\` is an accessor, (row, key) => …, which the board reads of every request — give it`);
     }
     // Each accessor, one East function, called per row (`shared/reify.ts`' rule), held to the type it returns.
-    const accessor = <T extends EastType>(prop: string, out: T, what: string, fn: AllocationArrivalAccessor<EastType, NoInfer<T>> | undefined) =>
+    const accessor = <T extends EastType>(prop: string, out: T, what: string, fn: AllocationRequestAccessor<EastType, NoInfer<T>> | undefined) =>
         fn === undefined ? undefined
             : scheduleAccessor(rowType, StringType, out, fn as (row: ExprType<EastType>, key: ExprType<EastType>) => SubtypeExprOrValue<T>,
                 (returns) => `${where}: \`${prop}\` returns ${what} — and this one returns ${returns}`);
     const optString = OptionType(StringType);
-    const label = accessor("label", StringType, "a String, an arrival's code", given.label)!;
-    const quantity = accessor("quantity", FloatType, "a Float, an arrival's quantity", given.quantity)!;
-    const hold = accessor("hold", TimeStepType, "a TimeStep, how long a resource holds a bin of it", given.hold)!;
-    const kind = accessor("kind", optString, "an Option of a String, what an arrival goes with on a resource", given.kind);
-    const meta = accessor("meta", optString, "an Option of a String, an arrival's second line", given.meta);
-    const due = accessor("due", OptionType(DateTimeType), "an Option of a DateTime, when an arrival is due", given.due);
-    const window = accessor("window", OptionType(AllocationIntervalType), "an Option of an Allocation.Types.Interval, an arrival's ready window", given.window);
-    const details = accessor("details", ArrayType(AllocationDetailType), "an Array of Allocation.Types.Detail, the lines a bin's inspector shows", given.details);
-    // One arrival from its row: each accessor called once.
-    const arrival = East.function([rowType, StringType], AllocationArrivalType, ($, row, key) => {
+    const label = accessor("label", StringType, "a String, a request's code", given.label)!;
+    const quantity = accessor("quantity", FloatType, "a Float, a request's quantity", given.quantity)!;
+    const hold = accessor("hold", TimeStepType, "a TimeStep, how long a resource holds a booking of it", given.hold);
+    const duration = accessor("duration", TimeStepType, "a TimeStep, how long a booking of it takes its lane", given.duration);
+    const kind = accessor("kind", optString, "an Option of a String, what a request goes with on a resource", given.kind);
+    const meta = accessor("meta", optString, "an Option of a String, a request's second line", given.meta);
+    const due = accessor("due", OptionType(DateTimeType), "an Option of a DateTime, when a request is due", given.due);
+    const booked = accessor("booked", BooleanType, "a Boolean, whether a request is booked already", given.booked);
+    const window = accessor("window", OptionType(AllocationIntervalType), "an Option of an Allocation.Types.Interval, a request's ready window", given.window);
+    const details = accessor("details", ArrayType(AllocationDetailType), "an Array of Allocation.Types.Detail, the lines a booking's inspector shows", given.details);
+    // One request from its row: each accessor called once.
+    const request = East.function([rowType, StringType], AllocationRequestType, ($, row, key) => {
         const call: Call = (fn, otherwise) => {
             if (fn === undefined) return otherwise;
             const bound = $.const(fn);
@@ -153,76 +175,127 @@ export function allocationArrivals<R extends EastType>(rows: ExprType<DictType<S
         };
         const labelOf = $.const(label);
         const quantityOf = $.const(quantity);
-        const holdOf = $.const(hold);
         return {
             key, label: labelOf(row as never, key as never), meta: call(meta, East.value(none, optString)),
-            quantity: quantityOf(row as never, key as never), hold: holdOf(row as never, key as never), kind: call(kind, East.value(none, optString)),
+            quantity: quantityOf(row as never, key as never), hold: call(hold, East.value(variant("days", 1.0), TimeStepType)), kind: call(kind, East.value(none, optString)),
             due: call(due, East.value(none, OptionType(DateTimeType))), window: call(window, East.value(none, OptionType(AllocationIntervalType))),
             details: call(details, East.value([], ArrayType(AllocationDetailType))),
         };
     });
     return {
-        [ALLOCATION_ARRIVALS]: true,
+        [ALLOCATION_REQUESTS]: true,
         rows: rows as unknown as ExprType<DictType<StringType, EastType>>,
         rowType,
-        arrival: arrival as unknown as ExprType<FunctionType<[EastType, StringType], AllocationArrivalType>>,
+        request: request as unknown as ExprType<FunctionType<[EastType, StringType], AllocationRequestType>>,
+        holds: hold !== undefined,
+        duration: duration as unknown as ExprType<FunctionType<[EastType, StringType], TimeStepType>> | undefined,
+        booked: booked as unknown as ExprType<FunctionType<[EastType, StringType], BooleanType>> | undefined,
         values: given.values,
     };
 }
 
 /**
- * Whether a value is an arrivals declaration (`Allocation.arrivals`).
+ * Refuses requests with no `hold` where the resources they are booked onto keep no stock: such a resource holds a booking for
+ * its hold, which nothing else gives. One a booking has an amount a bin on holds it for its own bins.
  *
- * @param value - What an app passed as `arrivals`
+ * @param requests - The declaration
+ * @param resources - The kind of the resources its bookings' allocations are on
+ * @param amounts - Whether its bookings hold an amount in each bin they cover
+ * @throws {Error} When the requests give no `hold`, the resources no `stock` and the bookings no amounts
+ * @internal
+ */
+export function allocationHoldsCheck(requests: AllocationRequests, resources: ScheduleResourceKind<EastType, EastType>, amounts = false): void {
+    if (requests.holds || amounts || resources.accessors.stock !== undefined) return;
+    throw new Error("Allocation.requests: `hold` is an accessor, (row, key) => …, which the board reads of every request — give it");
+}
+
+/**
+ * Whether a value is a requests declaration (`Allocation.requests`).
+ *
+ * @param value - What an app passed as `requests`
  * @returns Whether it is one
  * @internal
  */
-export function isAllocationArrivals(value: unknown): value is AllocationArrivals {
-    return typeof value === "object" && value !== null && !(value instanceof Expr) && (value as { [ALLOCATION_ARRIVALS]?: unknown })[ALLOCATION_ARRIVALS] === true;
+export function isAllocationRequests(value: unknown): value is AllocationRequests {
+    return typeof value === "object" && value !== null && !(value instanceof Expr) && (value as { [ALLOCATION_REQUESTS]?: unknown })[ALLOCATION_REQUESTS] === true;
 }
 
 /**
- * Every arrival, read from the app's rows through the declaration's
+ * Every request, read from the app's rows through the declaration's
  * accessors, each called once per row, in the rows' key order.
  *
- * @param arrivals - The declaration
- * @returns Every arrival
+ * @param requests - The declaration
+ * @returns Every request
  * @internal
  */
-export function allocationArrivalsOf(arrivals: AllocationArrivals): ExprType<ArrayType<AllocationArrivalType>> {
-    const make = arrivals.arrival;
-    return arrivals.rows.toArray(($, row, key) => {
-        const arrivalOf = $.const(make);
-        return arrivalOf(row as never, key);
-    }) as unknown as ExprType<ArrayType<AllocationArrivalType>>;
+export function allocationRequestsOf(requests: AllocationRequests): ExprType<ArrayType<AllocationRequestType>> {
+    const make = requests.request;
+    return requests.rows.toArray(($, row, key) => {
+        const requestOf = $.const(make);
+        return requestOf(row as never, key);
+    }) as unknown as ExprType<ArrayType<AllocationRequestType>>;
 }
 
 /**
- * The fields a bin booked from an arrival starts with, by the arrival's key:
- * its `values`, as bytes at the bin kind's own fields (B13) — what the bin
- * kind's `create` takes beside the bin's roles.
+ * How long a booking of each request takes its lane, by the request's key, read from the app's rows through the
+ * declaration's `duration`.
  *
- * @param arrivals - The declaration
- * @param values - The bin kind's own fields, the ones no role maps (`allocationValues`)
- * @returns An East function from an arrival's key to its starting fields as bytes at `values`; `none` for a key the arrivals do not hold, and for every key without `values`, so each field takes its type's default
- * @throws {Error} When `values` returns another struct than `values`: a field missing, one the bin kind's own fields lack, or one of another type, naming both
+ * @param requests - The declaration
+ * @returns Every request's; empty for a declaration with no `duration`, whose bookings take one bin
  * @internal
  */
-export function allocationInitial(arrivals: AllocationArrivals, values: StructType): ExprType<FunctionType<[StringType], OptionType<BlobType>>> {
-    const given = arrivals.values;
+export function allocationDurationsOf(requests: AllocationRequests): ExprType<DictType<StringType, TimeStepType>> {
+    const given = requests.duration;
+    if (given === undefined) return East.value(new Map(), DictType(StringType, TimeStepType));
+    return requests.rows.map(($, row, key) => {
+        const durationOf = $.const(given);
+        return durationOf(row as never, key);
+    }) as unknown as ExprType<DictType<StringType, TimeStepType>>;
+}
+
+/**
+ * The requests a booking of the record has already, whenever it is, read from the app's rows through the declaration's
+ * `booked`.
+ *
+ * @param requests - The declaration
+ * @returns Their keys; empty for a declaration with no `booked`
+ * @internal
+ */
+export function allocationBookedOf(requests: AllocationRequests): ExprType<SetType<StringType>> {
+    const given = requests.booked;
+    if (given === undefined) return East.value(new Set<string>(), SetType(StringType));
+    return requests.rows.filter(($, row, key) => {
+        const bookedOf = $.const(given);
+        return bookedOf(row as never, key);
+    }).keys() as unknown as ExprType<SetType<StringType>>;
+}
+
+/**
+ * The fields a booking booked from a request starts with, by the request's key:
+ * its `values`, as bytes at the booking kind's own fields (B13) — what the booking
+ * kind's `create` takes beside the booking's roles.
+ *
+ * @param requests - The declaration
+ * @param values - The booking kind's own fields, the ones no role maps (`allocationValues`)
+ * @returns An East function from a request's key to its starting fields as bytes at `values`; `none` for a key the requests do not hold, and for every key without `values`, so each field takes its type's default
+ * @throws {Error} When `values` returns another struct than `values`: a field missing, one the booking kind's own fields lack, or one of another type, naming both
+ * @internal
+ */
+export function allocationInitial(requests: AllocationRequests, values: StructType): ExprType<FunctionType<[StringType], OptionType<BlobType>>> {
+    const given = requests.values;
     if (given === undefined) {
         return East.function([StringType], OptionType(BlobType), (_$, _key) => East.value(none, OptionType(BlobType)));
     }
     // What `values` returns, as East infers it from its own body: an object literal missing a field, or holding one the
     // struct lacks, is a struct of another shape, refused naming both rather than read as East would convert it.
-    const inferred = (Expr.type(East.function([arrivals.rowType, StringType], undefined, (_$, row, key) =>
+    const inferred = (Expr.type(East.function([requests.rowType, StringType], undefined, (_$, row, key) =>
         given(row, key) as ExprType<EastType>) as unknown as Expr) as FunctionType).output as EastType;
     if (!isSubtype(inferred, values)) {
-        throw new Error(`Allocation.arrivals: \`values\` returns a booked bin's own fields, the bin kind's fields no role maps — ${printType(values)} — ` +
+        throw new Error(`Allocation.requests: \`values\` returns a new booking's own fields, the booking kind's fields no role maps — ${printType(values)} — ` +
             `and this one returns ${printType(inferred)}`);
     }
-    const start = East.function([arrivals.rowType, StringType], values, (_$, row, key) => given(row, key) as SubtypeExprOrValue<EastType>);
-    const rows = arrivals.rows;
+    const start = East.function([requests.rowType, StringType], values, (_$, row, key) => given(row, key) as SubtypeExprOrValue<EastType>);
+    const rows = requests.rows;
     return East.function([StringType], OptionType(BlobType), ($, key) => {
         const all = $.const(rows);
         const startOf = $.const(start);
@@ -236,7 +309,7 @@ export function allocationInitial(arrivals: AllocationArrivals, values: StructTy
 
 /**
  * The lanes, built from the lanes' resource kind's accessors, each called
- * once per row, in key order (§6.2): each takes a bin each `every`, at its
+ * once per row, in key order (§6.2): each takes a booking each `every`, at its
  * `offset` past the slot's start — on the slot itself without one.
  *
  * @param kind - The lanes' resource kind, read whole and keyed by String
@@ -307,4 +380,23 @@ export function allocationResourcesOf(kind: ScheduleResourceKind<EastType, EastT
         const make = $.const(resource);
         return make(row as never, key as never);
     }) as unknown as ExprType<ArrayType<AllocationResourceType>>;
+}
+
+/**
+ * What each resource was last counted at, and when, read from the app's rows through the resources' kind's `stock`.
+ *
+ * @param kind - The resources' kind, read whole and keyed by String, with `stock`
+ * @returns Every resource's count, by its key
+ * @throws {Error} For a kind read a window at a time, or with no `stock`, which the tag asks of neither
+ * @internal
+ */
+export function allocationStocksOf(kind: ScheduleResourceKind<EastType, EastType>): ExprType<DictType<StringType, AllocationStockType>> {
+    const { stock } = kind.accessors;
+    if (kind.source === undefined || stock === undefined) {
+        throw new Error("Allocation: a resources' kind that keeps stock is read whole and gives what each was last counted at — Schedule.resources(rows, { …, stock })");
+    }
+    return kind.source.map(($, row, key) => {
+        const stockOf = $.const(stock);
+        return stockOf(row as never, key as never);
+    }) as unknown as ExprType<DictType<StringType, AllocationStockType>>;
 }

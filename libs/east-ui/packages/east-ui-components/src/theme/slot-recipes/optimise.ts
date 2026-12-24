@@ -48,7 +48,9 @@
  *     `data-op="add|chg|del|from"`, `data-fill="own|cell"`, `data-opn` on a
  *     total — and the run's state on main itself: `data-optimise-landing`
  *     while the result lands (each entry's flare, 1400ms from its cascade
- *     delay, `--optimise-delay`), `data-optimise-lit` for the highlight (the
+ *     delay, `--optimise-delay`, or the one its builder stages it at),
+ *     `data-optimise-coming` before a landing a builder stages, which that
+ *     builder's own recipe draws, `data-optimise-lit` for the highlight (the
  *     steady glow, the ghosts), the dirty fill as long as the entries carry
  *     an operation. At the highlight's end the glow fades over 600ms and the
  *     ghosts go. Under reduced motion nothing cascades: the steady highlight
@@ -103,13 +105,12 @@ const LANDING = {
     "&[data-optimise-landing] [data-op=add][data-fill=cell], &[data-optimise-landing] [data-op=chg][data-fill=cell]": { animationName: "optimise-land-cell" },
     "&[data-optimise-landing] [data-fill=cell] [data-op-value]": { animation: "optimise-value-in 160ms linear var(--optimise-delay, 0ms) both" },
     "&[data-optimise-landing] [data-op=del], &[data-optimise-landing] [data-op=from]": { animationName: "optimise-ghost-out", animationFillMode: "forwards" },
-    // A total the result changed flashes the wash once, after the cascade.
+    // A total the result changed flashes the wash once, after the cascade, on its own fill before and after.
     "&[data-optimise-landing] [data-opn]": {
         animationName: "optimise-flash",
         animationDuration: "1400ms",
         animationTimingFunction: "{easings.out}",
         animationDelay: "var(--optimise-delay, 0ms)",
-        animationFillMode: "both",
     },
     // The highlight: the steady glow on every add and change, and the ghosts, for 8s (R16).
     "&[data-optimise-lit] [data-op=add], &[data-optimise-lit] [data-op=chg]": { boxShadow: STEADY },

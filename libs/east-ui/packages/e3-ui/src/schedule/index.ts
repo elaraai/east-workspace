@@ -54,7 +54,7 @@ import { schedulePeriods } from "./periods.js";
 import { SCHEDULE_DEF, scheduleResources, type ScheduleResourceKind } from "./resources.js";
 import {
     PlanEventItemType, PlanEventKindType, PlanEventReadType, PlanEventRolesType,
-    ScheduleAllocationEntryType, ScheduleAllocationKindType, ScheduleAllocationRolesType, ScheduleAxisType, ScheduleCandidateType, ScheduleClockType,
+    ScheduleAllocationBookingEntryType, ScheduleAllocationBookingKindType, ScheduleAllocationRolesType, ScheduleAxisType, ScheduleCandidateType, ScheduleClockType,
     ScheduleDraftsType, ScheduleDurationType, ScheduleEventRefType, ScheduleFitType, ScheduleGestureType, ScheduleInstantType, ScheduleItemType, ScheduleKindType,
     ScheduleNewPeriodType, ScheduleOverlapsType, SchedulePeriodStatusType, SchedulePeriodsKindType, ScheduleReadyEntryType, ScheduleResourceRefType, ScheduleResourceRowType,
     ScheduleRefusalType, ScheduleResourcesType, ScheduleRosterEntryType, ScheduleRosterKindType, ScheduleRosterRolesType, ScheduleStatusCasesFor,
@@ -65,9 +65,9 @@ export * from "./types.js";
 export { scheduleTemplates, type ScheduleCaseTemplatesConfig, type ScheduleTemplateCases, type ScheduleTemplates, type ScheduleTemplatesConfig } from "./templates.js";
 export {
     scheduleEvents,
-    type ScheduleAtField, type ScheduleBacklog, type ScheduleCaseOf, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
+    type ScheduleAtField, type ScheduleBacklog, type ScheduleAmounts, type ScheduleCaseOf, type ScheduleDictAmountField, type ScheduleDictDateTimeField, type ScheduleDictFloatField, type ScheduleEventKind, type ScheduleEventsBase,
     type ScheduleEventsConfig, type ScheduleFloatField, type ScheduleInstantEventsConfig, type ScheduleIntegerField, type ScheduleInstantField, type ScheduleInstantTemplate,
-    type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleParts, type ScheduleQuantity, type ScheduleRecordHandle,
+    type ScheduleOptionStringField, type ScheduleOverlapsLiteral, type ScheduleAllocations, type ScheduleQuantity, type ScheduleRecordHandle,
     type ScheduleResourceField, type ScheduleResourceOf, type ScheduleSetStringField, type ScheduleStateField, type ScheduleStatusCasesOf,
     type ScheduleStatusConfig, type ScheduleStatusField, type ScheduleStringField, type ScheduleTemplate, type ScheduleTimeStepField,
     type ScheduleValuesOf,
@@ -234,7 +234,7 @@ export interface ScheduleNamespace {
          */
         RosterRoles: typeof ScheduleRosterRolesType;
         /**
-         * A bin's roles, as the Allocation reads them from the app's row (#1367): what an app's function makes of the bins it
+         * A booking's roles, as the Allocation reads them from the app's row (#1367): what an app's function makes of the bookings it
          * reads, for `Allocation.Types.FitContext` (east-workspace#1624).
          */
         AllocationRoles: typeof ScheduleAllocationRolesType;
@@ -315,10 +315,10 @@ export interface ScheduleInternalNamespace extends Omit<ScheduleNamespace, "Type
         RosterEntry: typeof ScheduleRosterEntryType;
         /** One event kind as the Roster takes it. */
         RosterKind: typeof ScheduleRosterKindType;
-        /** One stored bin: its roles and its row. */
-        AllocationEntry: typeof ScheduleAllocationEntryType;
+        /** One stored booking: its roles, its end and its landings among them, and its row. */
+        AllocationEntry: typeof ScheduleAllocationBookingEntryType;
         /** One event kind as the Allocation takes it. */
-        AllocationKind: typeof ScheduleAllocationKindType;
+        AllocationKind: typeof ScheduleAllocationBookingKindType;
         /** A period's status, as a builder reads it from the app's status field (#1367). */
         PeriodStatus: typeof SchedulePeriodStatusType;
         /** What a builder publishes, closed. */
@@ -352,8 +352,8 @@ export const ScheduleInternal: ScheduleInternalNamespace = {
         PlanRoles: PlanEventRolesType,
         RosterEntry: ScheduleRosterEntryType,
         RosterKind: ScheduleRosterKindType,
-        AllocationEntry: ScheduleAllocationEntryType,
-        AllocationKind: ScheduleAllocationKindType,
+        AllocationEntry: ScheduleAllocationBookingEntryType,
+        AllocationKind: ScheduleAllocationBookingKindType,
         PeriodStatus: SchedulePeriodStatusType,
         PeriodsKind: SchedulePeriodsKindType,
     },

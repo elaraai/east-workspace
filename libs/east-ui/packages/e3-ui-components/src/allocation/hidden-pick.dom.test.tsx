@@ -3,16 +3,16 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  * @vitest-environment jsdom
  *
- * The hidden pick over the kiln yard's bins (#1398) on e3 itself: a bin Search
+ * The hidden pick over the kiln yard's bookings (#1398) on e3 itself: a booking Search
  * Records finds that the rail's narrowing hides on the board — its lane, its
- * resource or its arrival narrowed out — is named by the choices that hide
+ * resource or its request narrowed out — is named by the choices that hide
  * it, each as the rail words it, asked of e3 through the record of each source
- * that hides it: one request a choice for the rows the bins the box lists
+ * that hides it: one request a choice for the rows the bookings the box lists
  * stand on, and none again at the same revision and narrowing; and `hidden by
  * the filters` until e3 has said. A pick of it clears just those choices —
  * every choice of a source that hides it while e3 has not said — the rail's
- * other choices kept, and goes to the bin on its day, selected once the
- * narrowing they leave draws it. On the Timeline, whose lanes draw a bin
+ * other choices kept, and goes to the booking on its day, selected once the
+ * narrowing they leave draws it. On the Timeline, whose lanes draw a booking
  * whatever its resources' narrowing, no choice of the kilns hides one.
  */
 import { expect, test } from "vitest";
@@ -45,7 +45,7 @@ async function open(example: Example) {
     return { c: r.container, store };
 }
 /** A source's narrowing written as the rail writes it, under the slot the slice names it by. */
-async function narrow(store: UIStore, example: string, source: "bays" | "kilns" | "arrivals", where: Where) {
+async function narrow(store: UIStore, example: string, source: "bays" | "kilns" | "requests", where: Where) {
     const key = `ex.${example}.${source}`;
     await act(async () => { store.write(key, encodeState({ ...decodeState(store.read(key)!), preset: none, where })); });
     await settle();
@@ -80,7 +80,7 @@ const withinOf = (request: E3Request) => batchBodyOf(request);
 /** The row an entry key names: its record key. */
 const rowOf = (entry: string) => /k="([^"]+)"\)$/.exec(entry)![1];
 
-/** Tue 4 May's bins, as the box lists a query of `300`: 3001 and 3004 stand in B-1, 3002 in B-2, 3003 in B-3 — the south yard's one bay. */
+/** Tue 4 May's bookings, as the box lists a query of `300`: 3001 and 3004 stand in B-1, 3002 in B-2, 3003 in B-3 — the south yard's one bay. */
 const LINE = {
     3001: "3001 · LD-2201 · B-1 06:15 · Tue, May 4, 2027",
     3002: "3002 · LD-2205 · B-2 06:35 · Tue, May 4, 2027",
@@ -89,14 +89,14 @@ const LINE = {
 } as const;
 const BY_SOUTH = "hidden by Area: South — picking it clears that filter";
 
-test("Search Records names the choice that hides a bin as the rail words it — its lane's, Area: South — asked of e3 through the bays' index: one request for the lanes the listed bins stand on, and none again", async () => {
+test("Search Records names the choice that hides a booking as the rail words it — its lane's, Area: South — asked of e3 through the bays' index: one request for the lanes the listed bookings stand on, and none again", async () => {
     const { c, store } = await open(ex.allocationTable);
     await narrow(store, "allocationTable", "bays", chosen("area", "South"));
     const before = h.requests("within", BAYS).length;
     await typeIntoSearch(c, "300");
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · ${BY_SOUTH}`, `${LINE[3002]} · ${BY_SOUTH}`, LINE[3003], `${LINE[3004]} · ${BY_SOUTH}`]), { timeout: 10_000 });
     await settle();
-    // Area alone, through the bays' index by area: one request, asking of B-1 and B-2 — the lanes the hidden bins stand on.
+    // Area alone, through the bays' index by area: one request, asking of B-1 and B-2 — the lanes the hidden bookings stand on.
     const reads = h.requests("within", BAYS).slice(before).map(withinOf);
     expect(reads.map(read => read.index)).toEqual(["yard_bays_by_area"]);
     expect((reads[0]!.keys ?? []).map(rowOf).sort()).toEqual(["B-1", "B-2"]);
@@ -108,51 +108,51 @@ test("Search Records names the choice that hides a bin as the rail words it — 
     expect(h.requests("within", BAYS).length).toBe(before + 1);
 });
 
-test("a bin hidden by its resource is named by the kilns' choice, and by its arrival by the arrivals'; hidden by several sources, by each one's, in the rail's order", async () => {
+test("a booking hidden by its resource is named by the kilns' choice, and by its request by the requests'; hidden by several sources, by each one's, in the rail's order", async () => {
     const { c, store } = await open(ex.allocationTable);
     // 3001's kiln is K-209, in Hall B; its load LD-2201 is spec MC14.
     await narrow(store, "allocationTable", "kilns", chosen("group", "Compact"));
     await typeIntoSearch(c, "3001");
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · hidden by Kiln group: Compact — picking it clears that filter`]), { timeout: 10_000 });
     await narrow(store, "allocationTable", "kilns", new Map());
-    await narrow(store, "allocationTable", "arrivals", chosen("spec", "MC12"));
+    await narrow(store, "allocationTable", "requests", chosen("spec", "MC12"));
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · hidden by Spec: MC12 — picking it clears that filter`]), { timeout: 10_000 });
     await narrow(store, "allocationTable", "bays", chosen("area", "South"));
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · hidden by Area: South; Spec: MC12 — picking it clears those filters`]), { timeout: 10_000 });
 });
 
-test("a pick of a bin the narrowing hides clears just the choice that hides it, the rail's others kept, and goes to the bin on its day — drawn in the Table at its time, and selected", async () => {
+test("a pick of a booking the narrowing hides clears just the choice that hides it, the rail's others kept, and goes to the booking on its day — drawn in the Table at its time, and selected", async () => {
     const { c, store } = await open(ex.allocationTable);
     // The south yard's bays, and the loads of spec MC14: 3001 stands in B-1, its load spec MC14.
     await narrow(store, "allocationTable", "bays", chosen("area", "South"));
-    await narrow(store, "allocationTable", "arrivals", chosen("spec", "MC14"));
+    await narrow(store, "allocationTable", "requests", chosen("spec", "MC14"));
     await typeIntoSearch(c, "3001");
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · ${BY_SOUTH}`]), { timeout: 10_000 });
     await enter(c);
-    await waitFor(() => expect(tableRow(c, "bin:3001")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
+    await waitFor(() => expect(tableRow(c, "booking:3001")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
     expect(whereOf(store, "allocationTable", "bays").size).toBe(0);
-    expect(whereEqual(whereOf(store, "allocationTable", "arrivals"), chosen("spec", "MC14"))).toBe(true);
-    expect(tableRow(c, "bin:3001")!.textContent).toContain("06:15");
+    expect(whereEqual(whereOf(store, "allocationTable", "requests"), chosen("spec", "MC14"))).toBe(true);
+    expect(tableRow(c, "booking:3001")!.textContent).toContain("06:15");
 });
 
-test("until e3 has said which choices hide a bin, its line says the filters do, and a pick of it clears every choice of the source that hides it — the others kept", async () => {
+test("until e3 has said which choices hide a booking, its line says the filters do, and a pick of it clears every choice of the source that hides it — the others kept", async () => {
     const { c, store } = await open(ex.allocationTable);
     await narrow(store, "allocationTable", "bays", chosen("area", "South"));
-    await narrow(store, "allocationTable", "arrivals", chosen("spec", "MC14"));
+    await narrow(store, "allocationTable", "requests", chosen("spec", "MC14"));
     // Which of the bays' choices hide B-1, held on the wire.
     const asking = h.e3.hold(request => request.kind === "within" && request.dataset === BAYS);
     await typeIntoSearch(c, "3001");
     await waitFor(() => expect(asking.held).toBeGreaterThan(0), { timeout: 10_000 });
     await waitFor(() => expect(lines(c)).toEqual([`${LINE[3001]} · hidden by the filters`]), { timeout: 10_000 });
     await enter(c);
-    await waitFor(() => expect(tableRow(c, "bin:3001")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
+    await waitFor(() => expect(tableRow(c, "booking:3001")?.hasAttribute("data-selected")).toBe(true), { timeout: 10_000 });
     expect(whereOf(store, "allocationTable", "bays").size).toBe(0);
-    expect(whereEqual(whereOf(store, "allocationTable", "arrivals"), chosen("spec", "MC14"))).toBe(true);
+    expect(whereEqual(whereOf(store, "allocationTable", "requests"), chosen("spec", "MC14"))).toBe(true);
     await act(async () => { asking.release(); });
     await settle();
 });
 
-test("on the Timeline, whose lanes draw a bin whatever its resources' narrowing, a choice of the kilns hides no bin: its line names none, and a pick selects it where it is", async () => {
+test("on the Timeline, whose lanes draw a booking whatever its resources' narrowing, a choice of the kilns hides no booking: its line names none, and a pick selects it where it is", async () => {
     const { c, store } = await open(ex.allocationKilnYard);
     // 3101 stands in B-3 on Tue 11 May, the day shown; its kiln K-209 is in Hall B.
     await narrow(store, "allocationKilnYard", "kilns", chosen("group", "Compact"));

@@ -302,7 +302,8 @@ const linkFigures = (root: Element, want: { weights: readonly number[]; slots: n
     }
     // Every casing under every link's ink — the layer's children, in the plot's clip.
     const kids = [...svgEl.querySelector("[data-plan-clip]")!.children];
-    const lastCasing = kids.map((k) => k.hasAttribute("data-plan-ribbon-casing")).lastIndexOf(true);
+    const lastCasing = kids.map((k) => k.hasAttribute("data-plan-casings")).lastIndexOf(true);
+    if (lastCasing < 0) out.push("no casings");
     const firstInk = kids.findIndex((k) => k.hasAttribute("data-plan-link"));
     if (lastCasing > firstInk) out.push("a casing is drawn over a link's ink");
     // The captions, each on its knockout.

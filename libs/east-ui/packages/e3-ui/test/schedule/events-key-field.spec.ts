@@ -112,7 +112,7 @@ describe("an event kind told its record's key field", () => {
         };
         const Stage = VariantType({ open: NullType, done: NullType });
         const stages = { open: { label: "Open", tone: variant("neutral", null), ring: true }, done: { label: "Done", tone: variant("success", null), ring: false } };
-        // Every role that names a field, but a bin's `parts`: its field is a Dict, which no record is keyed by.
+        // Every role that names a field, but a booking's `allocations`: its field is a Dict, which no record is keyed by.
         const roles: readonly (readonly [role: string, keyType: EastType, options: object])[] = [
             ["title", StringType, { title: "k" }],
             ["start", DateTimeType, { start: "k" }],
@@ -128,7 +128,7 @@ describe("an event kind told its record's key field", () => {
             ["group", StringType, { group: "k" }],
             ["position", StringType, { position: "k" }],
             ["activity", OptionType(StringType), { activity: "k" }],
-            ["arrival", OptionType(StringType), { arrival: "k" }],
+            ["request", OptionType(StringType), { request: "k" }],
             ["hold", TimeStepType, { hold: "k" }],
             ["kind", OptionType(StringType), { kind: "k" }],
         ];

@@ -17,7 +17,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { Assert, TestImpl, describeEast } from "@elaraai/east-node-std";
 import { deriveManifest } from "@elaraai/e3-ui/internal";
-import { allocationSources, sourcedBins } from "../../allocation/allocation-sources.examples.js";
+import { allocationSources, sourcedBookings } from "../../allocation/allocation-sources.examples.js";
 import { calendarSources } from "../../calendar/calendar-sources.examples.js";
 import { flowchartSources, sourcedStates } from "../../flowchart/flowchart-sources.examples.js";
 import { planSources } from "../../plan/plan-sources.examples.js";
@@ -37,7 +37,7 @@ describe("the examples of loaded rows naming their source", () => {
     const each = { recordBindSources, recordSources, calendarSources, planSources, sheetSources, rosterSources, allocationSources, flowchartSources, schematicSources };
     const over: Record<keyof typeof each, { readonly name: string }> = {
         recordBindSources: sourcedJobs, recordSources: sourcedJobs, calendarSources: sourcedJobs, planSources: sourcedJobs,
-        sheetSources: sourcedOrders, rosterSources: sourcedDuties, allocationSources: sourcedBins, flowchartSources: sourcedStates, schematicSources: sourcedRacks,
+        sheetSources: sourcedOrders, rosterSources: sourcedDuties, allocationSources: sourcedBookings, flowchartSources: sourcedStates, schematicSources: sourcedRacks,
     };
     for (const [name, example] of Object.entries(each) as [keyof typeof each, (typeof each)[keyof typeof each]][]) {
         test(`${name} declares the composite record it reads and saves to`, () => {

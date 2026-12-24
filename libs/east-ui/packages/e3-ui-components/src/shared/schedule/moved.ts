@@ -5,7 +5,7 @@
 
 /**
  * A record's rows as a builder keeps them itself — the Roster's stored duties,
- * the Allocation's stored bins — filed by the keys the drafts stand them under
+ * the Allocation's stored bookings — filed by the keys the drafts stand them under
  * (east-workspace#1709): a row an edit moved under the key its fields build is
  * the row it was, edited, never one removed under the key it had and one added
  * under its new one.

@@ -7,50 +7,26 @@ import { Box } from "@chakra-ui/react";
 import { OptimiseLegendItem } from "@elaraai/east-ui-components";
 import { FooterMore, LoadingLine, footerCut, useFooterFit, useRevealed, useSlotStyles, type LoadingLineValue } from "@elaraai/east-ui-components/internal";
 import type { AllocationStyles } from "./model.js";
-import { one, useNouns, type Nouns } from "./nouns.js";
 
-/**
- * Each layout's legend, as the mock's footer lists it (§8): a link is `Link`, its width unexplained (ruled 17 Oct), and
- * the Table's chip the board's nouns' (#1338).
- *
- * @param nouns - The board's nouns
- * @returns Each layout's items
- */
-export const legends = (nouns: Nouns) => ({
-    timeline: [
-        { kind: "bin", label: nouns.bin.one }, { kind: "draft", label: "Unsaved" }, { kind: "load", label: "Today's load" },
-        { kind: "prior", label: nouns.priorJob }, { kind: "next", label: nouns.nextJob }, { kind: "overlap", label: "Overlap" },
-        { kind: "link", label: "Link" }, { kind: "draftLink", label: "Unsaved link" },
-    ],
-    table: [
-        { kind: "bin", label: `${nouns.arrival.one} or ${one(nouns.resource)}` }, { kind: "draft", label: "Unsaved" }, { kind: "empty", label: "Empty · drop here" },
-        { kind: "reserved", label: nouns.reserved }, { kind: "free", label: "Free" },
-    ],
-});
+/** One item of a legend: its swatch, by its kind (`legendSwatch`), and its words. */
+export interface LegendItem { readonly kind: string; readonly label: string }
 
-/**
- * The shared footer rail (`builderFooter`, east-workspace#1748) with the
- * layout's legend (A79) — no counts, hints or
- * status — and at its trailing end the shared loading line (#1398, CL3): the
- * day being read — `Loading Tue, May 11, 2027` — or why it could not be, with
- * Retry. The rail never wraps and never cuts a word: the legend stays whole
- * and in place, ending at a whole item, then "…", only where it cannot fit.
- * The line shows on the frame's one reveal clock (CL4, its `LoadingReveal`),
- * which the day's placeholders keep too — or says what a run of the app's
- * optimiser does (#1409), at once. During a run's highlight the legend ends
- * with `Elara change`.
- */
-export function AllocationFooter({ styles, layout, line, optimise }: {
+/** Props of {@link LegendFooter}. */
+export interface LegendFooterProps {
     styles: AllocationStyles; layout: "timeline" | "table";
+    /** The layout's legend. */
+    items: readonly LegendItem[];
     /** What the day's read says: the day being read, or why it could not be; `undefined` while it has landed. */
     line: LoadingLineValue | undefined;
     /** A run of the app's optimiser (#1409): what its line says while the call is out or just stopped, and whether its highlight is on. */
     optimise?: { readonly line: LoadingLineValue | undefined; readonly legend: boolean } | undefined;
-}) {
+}
+
+/** The footer rail (A79): the builders' shared one, over the legend of what the board shows (`panels-footer.tsx`), and the one loading line. */
+export function LegendFooter({ styles, layout, items, line, optimise }: LegendFooterProps) {
     const ref = useRef<HTMLDivElement>(null);
     const fit = useFooterFit(ref);
     const shown = useRevealed() === true;
-    const items = legends(useNouns())[layout];
     const elara = optimise?.legend === true;
     const runLine = optimise?.line;
     const units = items.length + (elara ? 1 : 0);

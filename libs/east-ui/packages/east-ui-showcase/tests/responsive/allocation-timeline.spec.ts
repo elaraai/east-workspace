@@ -7,9 +7,8 @@
  * anatomy, measured in the page (`Allocation Spec.md` §8); the
  * board at every width with nothing overflowing; the scrolls that follow a
  * selection (A12); and what a drag draws (#1328, A24–A31), as the mock draws
- * LD-2201's; a link's drag — its `was` line, the new line to the pointer and
- * the drag's families (A69, A65) — and an arrival's lines into its best fits
- * (A30), at the widths that drag.
+ * LD-2201's; and a link's drag — its `was` line, the new line to the pointer
+ * and the cards of the resource under it (A69, A65) — at the widths that drag.
  */
 import { expect, type Locator, type Page } from "playwright/test";
 import { test } from "./kept-page";
@@ -29,7 +28,7 @@ const mix = (page: Page, a: string, pct: number, b: string) => page.evaluate(([a
     return value;
 }, [a, pct, b] as const);
 /** Picks an element up with the mouse, past the 5px a drag waits for, and waits for the board to draw the drag. */
-async function pickUp(page: Page, el: Locator, timeline: Locator, kind: "body" | "port" | "link" | "arrival", at?: { x: number; y: number }) {
+async function pickUp(page: Page, el: Locator, timeline: Locator, kind: "body" | "port" | "link" | "request", at?: { x: number; y: number }) {
     const box = (await el.boundingBox())!;
     const from = at ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     await page.mouse.move(from.x, from.y);
@@ -60,7 +59,7 @@ async function moveTo(page: Page, [x, y]: readonly number[]) {
     await page.mouse.move(x!, y!);
     await settled(page);
 }
-/** Each link the board's links layer draws: its bin and resource, its tone, and its band's and head's ink. */
+/** Each link the board's links layer draws: its booking and resource, its tone, and its band's and head's ink. */
 const linksDrawn = (layer: Locator) => layer.evaluate(el => [...el.querySelectorAll("[data-plan-link]")].map(g => {
     const band = getComputedStyle(g.querySelector("[data-plan-ribbon-band]")!), head = getComputedStyle(g.querySelector("[data-plan-ribbon-head]")!);
     return { link: g.querySelector("[data-link]")!.getAttribute("data-allocation-link"), tone: g.getAttribute("data-tone"), stroke: band.stroke, width: band.strokeWidth, head: head.fill };
@@ -96,7 +95,8 @@ for (const theme of LAYOUT_THEMES) {
         const timeline = entry.locator("[data-allocation-timeline]").first();
         const geometry = await timeline.evaluate((root) => {
             const r = (el: Element | null) => { const b = el!.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; };
-            const heads = [...root.querySelectorAll(":scope [data-allocation-lanes] > * > :first-child, [data-allocation-channel] > :first-child, [data-allocation-resource-head]")].map(el => r(el).h);
+            const heads = [...root.querySelectorAll(":scope [data-allocation-lanes] > * > :first-child, [data-allocation-resource-head]")].map(el => r(el).h);
+            const channel = r(root.querySelector("[data-allocation-channel]")), over = r(root.querySelector("[data-allocation-channel]")!.children[1]!);
             const grid = r(root.querySelector("[data-allocation-grid]"));
             const card = r(root.querySelector('[data-allocation-card="3101"]'));
             const caption = root.querySelector("[data-allocation-lanes] [data-head-caption]")!;
@@ -107,19 +107,21 @@ for (const theme of LAYOUT_THEMES) {
             const units = root.querySelector("[data-time-ruler=units]")!, ticks = root.querySelector("[data-time-ruler=ticks]")!;
             const badge = root.querySelector("[data-time-ruler=ticks] > [data-now] > [data-tick-label]")!;
             return {
-                heads, laneCaption: r(caption).w, lanes, channel: r(root.querySelector("[data-allocation-channel]")).w,
+                heads, laneCaption: r(caption).w, lanes, channel: channel.w, over: [over.h, Math.round(over.y - r(root.querySelector("[data-allocation-resource-head]")).y)],
                 card: { w: card.w, h: card.h, left: card.x - grid.x, top: card.y - grid.y },
                 rowH: r(row).h, label: { w: r(label).w, left: labelStyle.paddingLeft, right: labelStyle.paddingRight },
                 bar: { top: r(load).y - r(row).y, h: r(load).h, radius: getComputedStyle(load).borderTopLeftRadius },
                 ruler: { units: r(units).h, ticks: r(ticks).h, badge: r(badge).h },
             };
         });
-        expect(geometry.heads).toEqual([48, 48, 48]);
+        // The channel's own head level with its neighbours', under the panels' row.
+        expect(geometry.heads).toEqual([48, 48]);
+        expect(geometry.over).toEqual([48, 0]);
         expect(geometry.laneCaption).toBe(48);
-        expect(geometry.lanes).toEqual([96, 96, 96]);
+        expect(geometry.lanes).toEqual([120, 120, 120]);
         expect(geometry.channel).toBe(48);
-        // LD-2201 is B-3's 01:55 bin: 88 × 28 at 52 + 96 × 2, the hour of 01's top + 4.
-        expect(geometry.card).toEqual({ w: 88, h: 28, left: 244, top: 40 });
+        // LD-2201 is B-3's 01:55 booking: 112 × 28 at 52 + 120 × 2, the hour of 01's top + 4.
+        expect(geometry.card).toEqual({ w: 112, h: 28, left: 292, top: 40 });
         expect(geometry.rowH).toBe(36);
         expect(geometry.label).toEqual({ w: 152, left: "20px", right: "12px" });
         expect(geometry.bar).toEqual({ top: 8, h: 20, radius: "4px" });
@@ -153,7 +155,7 @@ for (const theme of LAYOUT_THEMES) {
             .toEqual({ w: 22, h: 22, right: 11, top: 3 });
     });
 
-    test(`Timeline fits 1440/1024/768/390/360 and a 294px parent; below 480px of main, its cards (${theme}) @desktop`, async ({ page }) => {
+    test(`Timeline fits 1440/1024/768/390/360 and a 294px parent; below 480px of main, one panel behind the strip that names them all (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1080 });
         const entry = await open(page, "allocationKilnYard", theme);
         for (const width of [1440, 1024, 768, 390, 360, 294]) {
@@ -164,11 +166,11 @@ for (const theme of LAYOUT_THEMES) {
                 const main = frame.querySelector("[data-allocation-main]")!.getBoundingClientRect();
                 if (frame.scrollWidth - frame.clientWidth > 1) faults.push("frame overflows");
                 const timeline = frame.querySelector("[data-allocation-timeline]");
-                // The Timeline is main's from 480px of main; below it, the narrow layout's cards (A78, #1333).
-                const cards = frame.querySelector('[data-allocation-cards="timeline"]');
-                if (main.width < 480 && (timeline !== null || cards === null)) faults.push("below 480px of main, main is not the Timeline's cards");
-                if (main.width >= 480 && (timeline === null || cards !== null)) faults.push("from 480px of main, main is not the Timeline");
-                if (timeline !== null && main.width >= 480) {
+                // Below 480px of main one panel shows at a time (#2097), the strip over it.
+                const strip = frame.querySelector('[data-allocation-seg="panel"]');
+                if (timeline === null) faults.push("main holds no Timeline");
+                if ((main.width < 480) !== (strip !== null)) faults.push("the strip of panels is not main's under 480px alone");
+                if (timeline !== null) {
                     const t = timeline.getBoundingClientRect();
                     if (t.right > box.right + 1 || t.left < box.left - 1) faults.push("timeline leaves the frame");
                     for (const pane of timeline.children) if (pane.getBoundingClientRect().right > t.right + 1) faults.push(`a pane leaves the timeline`);
@@ -181,7 +183,7 @@ for (const theme of LAYOUT_THEMES) {
         }
     });
 
-    test(`A18–A21 — what scrolls under a pane's sticky parts passes under them: the today line under the resource column scrolled right and under the head scrolled down, at 1440/1024/768, and a selected card under the lane pane's head (${theme}) @desktop`, async ({ page }) => {
+    test(`A18–A21 — what scrolls under a pane's sticky parts passes under them: the plan day's band under the resource column scrolled right and under the head scrolled down, at 1440/1024/768, and a selected card under the lane pane's head (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         const timeline = entry.locator("[data-allocation-timeline]").first();
@@ -189,12 +191,14 @@ for (const theme of LAYOUT_THEMES) {
         for (const width of [1440, 1024, 768]) {
             await size(page, entry, width);
             await timeline.evaluate(el => el.scrollIntoView({ block: "center" })); await settled(page);
+            // Where there is no room for the kilns beside the bays, they are folded to their rail (#2093).
+            if (await timeline.locator("[data-virtual-rows]").count() === 0) continue;
             const at = await timeline.evaluate(async (root) => {
                 const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 const pane = root.querySelector<HTMLElement>("[data-virtual-rows]")!;
-                // What paints on top of a point is what the pointer would hit there: each today line takes the pointer for the probe.
+                // What paints on top of a point is what the pointer would hit there: each row's band takes the pointer for the probe.
                 const topAt = async (x: number, y: number) => {
-                    const lines = [...pane.querySelectorAll<HTMLElement>("[data-allocation-now]")];
+                    const lines = [...pane.querySelectorAll<HTMLElement>("[data-allocation-span]")];
                     for (const line of lines) line.style.pointerEvents = "auto";
                     const top = document.elementFromPoint(x, y);
                     for (const line of lines) line.style.pointerEvents = "";
@@ -205,24 +209,22 @@ for (const theme of LAYOUT_THEMES) {
                 pane.setAttribute("data-snap-suspended", "");
                 pane.scrollTop = 0; pane.scrollLeft = 0; await frames();
                 const row = pane.querySelector<HTMLElement>("[data-allocation-resource]")!, label = row.firstElementChild!;
-                const line = () => row.querySelector<HTMLElement>("[data-allocation-now]")!.getBoundingClientRect();
-                // Scrolled right until the today line sits under the resource column's middle, where the pane scrolls that far.
-                const want = line().left - (label.getBoundingClientRect().left + label.getBoundingClientRect().width / 2);
-                const reached = want > 0 && want <= pane.scrollWidth - pane.clientWidth;
+                const line = () => row.querySelector<HTMLElement>("[data-allocation-span]")!.getBoundingClientRect();
+                // Scrolled right as far as it goes: some of the band under the resource column, where the pane scrolls that far.
+                pane.scrollLeft = pane.scrollWidth; await frames();
+                const l = label.getBoundingClientRect(), b = line(), end = Math.min(b.right, l.right), reached = b.left < l.right - 2;
                 if (reached) {
-                    pane.scrollLeft = want; await frames();
-                    const l = label.getBoundingClientRect(), b = line();
-                    const top = await topAt(b.left + b.width / 2, l.top + l.height / 2);
-                    if (top === null || !label.contains(top)) faults.push(`over the resource column: ${top === null ? "nothing" : top.closest("[data-allocation-now]") !== null ? "the today line" : top.tagName}`);
+                    const top = await topAt((b.left + end) / 2, l.top + l.height / 2);
+                    if (top === null || !label.contains(top)) faults.push(`over the resource column: ${top === null ? "nothing" : top.closest("[data-allocation-span]") !== null ? "the plan day's band" : top.tagName}`);
                 }
-                // Scrolled back and down two rows, under the head: the head, its ruler and its today mark, over every row's today line.
+                // Scrolled back and down two rows, under the head: the head, its ruler and its today mark, over every row's band.
                 pane.scrollLeft = 0; pane.scrollTop = 72; await frames();
                 const head = pane.querySelector("[data-allocation-resource-head]")!, h = head.getBoundingClientRect();
-                const under = [...pane.querySelectorAll<HTMLElement>("[data-allocation-now]")].map(el => el.getBoundingClientRect()).find(r => r.top < h.bottom && r.bottom > h.top);
-                if (under === undefined) faults.push("no row's today line runs under the head");
+                const under = [...pane.querySelectorAll<HTMLElement>("[data-allocation-span]")].map(el => el.getBoundingClientRect()).find(r => r.top < h.bottom && r.bottom > h.top);
+                if (under === undefined) faults.push("no row's band runs under the head");
                 else {
                     const top = await topAt(under.left + under.width / 2, h.bottom - 6);
-                    if (top === null || !head.contains(top)) faults.push(`over the head: ${top === null ? "nothing" : top.closest("[data-allocation-now]") !== null ? "a row's today line" : top.tagName}`);
+                    if (top === null || !head.contains(top)) faults.push(`over the head: ${top === null ? "nothing" : top.closest("[data-allocation-span]") !== null ? "a row's band" : top.tagName}`);
                 }
                 pane.scrollTop = 0; await frames();
                 pane.removeAttribute("data-snap-suspended");
@@ -231,7 +233,7 @@ for (const theme of LAYOUT_THEMES) {
             if (at.reached) reached++;
             expect(at.faults, `${width}px`).toEqual([]);
         }
-        // The case is met: at some width the resource pane scrolls the today line under its column.
+        // The case is met: at some width the resource pane scrolls the band under its column.
         expect(reached).toBeGreaterThan(0);
         // A selected card rises over the links with its connector (A21): LD-2201, scrolled under the lane pane's head, stays under it.
         await size(page, entry, 1440);
@@ -256,26 +258,23 @@ for (const theme of LAYOUT_THEMES) {
         expect(lanes).toEqual({ selected: true, fault: null });
     });
 
-    test(`A12 — selecting follows the selection: a bin scrolls its lane hour into view and levels its resource row with it (${theme}) @desktop`, async ({ page }) => {
+    test(`A12 — selecting follows the selection: a booking brings its resource's row into view, snapped to rows or at their end, its card left where it is (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         await size(page, entry, 1440);
         const timeline = entry.locator("[data-allocation-timeline]").first();
-        // A bin's resource row levels with its card, snapped to rows: LD-2216 (B-3 17:56) on K-205, LD-2213 (B-3 16:55) on K-303.
+        // LD-2216 (B-3 17:56) on K-205, in view as it is; LD-2213 (B-3 16:55) on K-303, below it.
         for (const [id, resource] of [["3119", "K-205"], ["3116", "K-303"]] as const) {
             const card = timeline.locator(`[data-allocation-card="${id}"]`);
-            await card.scrollIntoViewIfNeeded();
+            await card.scrollIntoViewIfNeeded(); await settled(page);
+            const stood = await timeline.locator("[data-allocation-lanes]").evaluate(el => el.scrollTop);
             await card.click(); await settled(page);
-            const level = await timeline.evaluate((root, [id, resource]) => {
+            const at = await timeline.evaluate((root, [id, resource]) => {
                 const lane = root.querySelector<HTMLElement>("[data-allocation-lanes]")!, rows = root.querySelector<HTMLElement>("[data-virtual-rows]")!;
-                const card = root.querySelector(`[data-allocation-card="${id}"]`)!.getBoundingClientRect();
-                const row = root.querySelector(`[data-allocation-resource="${resource}"]`)!.getBoundingClientRect();
-                const view = lane.getBoundingClientRect();
-                return { inView: card.top >= view.top + 48 && card.bottom <= view.bottom, apart: Math.abs((card.top + card.height / 2) - (row.top + row.height / 2)), snapped: rows.scrollTop % 36 };
+                const inView = (el: Element, pane: Element) => { const b = el.getBoundingClientRect(), p = pane.getBoundingClientRect(); return b.top >= p.top + 48 - 0.5 && b.bottom <= p.bottom + 0.5; };
+                return { card: inView(root.querySelector(`[data-allocation-card="${id}"]`)!, lane), row: inView(root.querySelector(`[data-allocation-resource="${resource}"]`)!, rows), snapped: rows.scrollTop % 36 === 0 || rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 1, stands: lane.scrollTop };
             }, [id, resource]);
-            expect(level.inView, id).toBe(true);
-            expect(level.apart, id).toBeLessThanOrEqual(18);
-            expect(level.snapped, id).toBe(0);
+            expect(at, id).toEqual({ card: true, row: true, snapped: true, stands: stood });
         }
         // A resource below the view scrolls its row into view.
         const k602 = timeline.locator('[data-allocation-resource="K-602"]');
@@ -285,23 +284,52 @@ for (const theme of LAYOUT_THEMES) {
         expect(await k602.evaluate(el => { const b = el.getBoundingClientRect(), p = el.closest("[data-virtual-rows]")!.getBoundingClientRect(); return b.top >= p.top + 48 && b.bottom <= p.bottom; })).toBe(true);
     });
 
+    test(`the hour at the top of the bays stays there on the day before and the day after, and back (${theme}) @desktop`, async ({ page }) => {
+        await page.setViewportSize({ width: 2160, height: 1200 });
+        const entry = await open(page, "allocationKilnYard", theme);
+        // Low enough for every day to scroll past that hour: a day that fits its pane has no room to hold one.
+        await entry.locator("[data-allocation-frame]").first().locator("xpath=..").evaluate((el) => { (el as HTMLElement).style.height = "760px"; });
+        await size(page, entry, 1440);
+        const pane = entry.locator("[data-allocation-lanes]").first();
+        /** The hours named at the pane's top, under its head, and how many rows the day draws. */
+        const topHour = () => pane.evaluate((el) => {
+            const under = el.getBoundingClientRect().top + 48;
+            const band = [...el.querySelectorAll("[data-allocation-band]")].find(b => b.getBoundingClientRect().bottom > under + 1)!;
+            return band.textContent;
+        });
+        const rows = () => pane.evaluate(el => el.scrollHeight);
+        await pane.evaluate((el) => { const band = [...el.querySelectorAll<HTMLElement>("[data-allocation-band]")].find(b => b.textContent === "05:00")!; el.scrollTop = band.offsetTop; });
+        await settled(page);
+        expect(await topHour()).toBe("05:00");
+        const seen = [await rows()];
+        for (const step of ["Previous day", "Next day", "Next day", "Previous day"]) {
+            await entry.locator('[data-frame-slot="toolbar"]').getByRole("button", { name: step }).click(); await settled(page);
+            expect(await topHour(), step).toBe("05:00");
+            seen.push(await rows());
+        }
+        // The days differ in height: the hour was held, not the scroll.
+        expect(new Set(seen).size).toBeGreaterThan(1);
+    });
+
     test(`A65–A68 — the focus's links: Plan's look, its routes through the channel, lit, selected and unlinked (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         await size(page, entry, 1440);
         const timeline = entry.locator("[data-allocation-timeline]").first();
         await expect(timeline.locator("[data-allocation-links]")).toHaveCount(0);
-        // K-202 holds LD-2219 (B-3 20:55, 22 m³) and LD-2221 (B-2 23:35, 17 m³). Selecting LD-2219 brings its card and its row level.
+        // K-202 holds LD-2219 (B-3 20:55, 22 m³) and LD-2221 (B-2 23:35, 17 m³). Selecting LD-2219 draws its own link; K-202, both.
         const row = timeline.locator('[data-allocation-resource="K-202"]');
         const ld2219 = timeline.locator('[data-allocation-card="3123"]');
         await ld2219.scrollIntoViewIfNeeded();
         await ld2219.click(); await settled(page);
         const layer = timeline.locator("[data-allocation-links]");
+        await expect(layer.locator("[data-plan-link]")).toHaveCount(1);
+        await row.click(); await settled(page);
         await expect(layer.locator("[data-plan-link]")).toHaveCount(2);
+        await ld2219.scrollIntoViewIfNeeded(); await ld2219.click(); await settled(page);
         const routeOf = () => timeline.evaluate((root) => {
             const box = root.getBoundingClientRect(), layerBox = root.querySelector("[data-allocation-links]")!.getBoundingClientRect();
             const card = root.querySelector('[data-allocation-card="3123"]')!.getBoundingClientRect();
-            const channel = root.querySelector("[data-allocation-channel]")!.getBoundingClientRect();
             const hit = root.querySelector('[data-allocation-link="3123|K-202"]')!;
             const link = hit.closest("[data-plan-link]")!;
             const start = hit.getAttribute("d")!.match(/^M ([\d.]+) ([\d.]+)/)!;
@@ -309,7 +337,7 @@ for (const theme of LAYOUT_THEMES) {
             return { route: link.getAttribute("data-plan-route"), stub: link.querySelector("[data-plan-stub]")?.getAttribute("data-plan-stub") ?? null,
                 startX: Math.round(Number(start[1]) + layerBox.left - box.left), cardRight: Math.round(card.right - box.left),
                 startY: Math.round(Number(start[2]) + layerBox.top), cardMiddle: Math.round(card.top + card.height / 2),
-                tip: Math.round(Math.max(...tips) + layerBox.left), channelRight: Math.round(channel.right) };
+                tip: Math.round(Math.max(...tips) + layerBox.left), row: Math.round(root.querySelector('[data-allocation-resource="K-202"]')!.getBoundingClientRect().left) };
         });
         const level = await routeOf();
         // Both ends in view: an S through the channel (a straight feed when the two lie level).
@@ -317,7 +345,7 @@ for (const theme of LAYOUT_THEMES) {
         // It leaves the card's right edge at its middle, and its head meets the row's leading edge.
         expect(level.startX).toBe(level.cardRight);
         expect(Math.abs(level.startY - level.cardMiddle)).toBeLessThanOrEqual(1);
-        expect(level.tip).toBe(level.channelRight);
+        expect(level.tip).toBe(level.row);
         // The card scrolled out of the lane grid's view below: the link enters up from the view's edge, in Plan's stub.
         await timeline.locator("[data-allocation-lanes]").evaluate(el => { el.scrollTop = 0; }); await settled(page);
         const off = await routeOf();
@@ -367,10 +395,10 @@ for (const theme of LAYOUT_THEMES) {
         expect(await k102.locator("span").first().evaluate(el => getComputedStyle(el).color)).toBe(await token(page, "fg-subtle"));
         const load = await k102.locator("[data-allocation-load]").evaluate(el => { const s = getComputedStyle(el); return [s.backgroundColor, s.borderTopColor, s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor]; });
         expect(load).toEqual([await token(page, "bg-subtle"), await token(page, "border-strong"), "solid", "1px", "2px", await token(page, "status-warn")]);
-        // Its run's label: mono 10 / 600 in warn-text on the paper, ringed in warn, 20 tall, 22px in from the plot's right; its count and range in ink-3 500.
+        // Its run's label: mono 10 / 600 in warn-text on the paper, ringed in warn, 20 tall, 22px in from the right of what the plot shows; its count and range in ink-3 500.
         const run = timeline.locator("[data-run][data-from='0']");
-        expect(await run.evaluate(el => { const s = getComputedStyle(el), b = el.getBoundingClientRect(), row = el.closest("[data-virtual-rows]")!.querySelector('[data-allocation-resource="K-101"]')!.getBoundingClientRect();
-            return [s.fontSize, s.fontWeight, /mono/i.test(s.fontFamily), s.color, s.backgroundColor, s.borderTopColor, b.height, Math.round(row.right - b.right)]; }))
+        expect(await run.evaluate(el => { const s = getComputedStyle(el), b = el.getBoundingClientRect(), pane = el.closest("[data-virtual-rows]")!;
+            return [s.fontSize, s.fontWeight, /mono/i.test(s.fontFamily), s.color, s.backgroundColor, s.borderTopColor, b.height, Math.round(pane.getBoundingClientRect().left + pane.clientLeft + pane.clientWidth - b.right)]; }))
             .toEqual(["10px", "600", true, await token(page, "fg-warning"), await token(page, "bg-surface"), await token(page, "status-warn"), 20, 22]);
         expect(await run.locator("span").last().evaluate(el => [getComputedStyle(el).fontWeight, getComputedStyle(el).color])).toEqual(["500", await token(page, "fg-muted")]);
         // A31: the #1 lies below the view — one marker at the pane's edge, dashed in the brand on the paper, 28 tall, mono 10.5 / 600.
@@ -379,7 +407,7 @@ for (const theme of LAYOUT_THEMES) {
         expect(await marker.evaluate(el => { const s = getComputedStyle(el), b = el.getBoundingClientRect(), pane = el.closest("[data-virtual-rows]")!.getBoundingClientRect();
             return [s.borderTopStyle, s.borderTopColor, s.borderTopLeftRadius, s.backgroundColor, s.color, s.fontSize, s.fontWeight, b.height, Math.round(pane.bottom - b.bottom), Math.round(b.left - pane.left)]; }))
             .toEqual(["dashed", await token(page, "brand-solid"), "6px", await token(page, "bg-surface"), await token(page, "brand-pressed"), "10.5px", "600", 28, 12, 164]);
-        // A29: the row under the pointer refuses — warn 6% on the paper, its reason `✕ over max by 34 m³` in warn-text, its bin outlined warn, its run's label aside.
+        // A29: the row under the pointer refuses — warn 6% on the paper, its reason `✕ over max by 34 m³` in warn-text, its booking outlined warn, its run's label aside.
         await bring(page, k101);
         await expect(k101).toHaveAttribute("data-drop-invalid", "");
         expect(await k101.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(await mix(page, "status-warn", 6, "bg-surface"));
@@ -437,11 +465,11 @@ for (const theme of LAYOUT_THEMES) {
         await expect(timeline.locator("[data-allocation-placeholder]").first()).toBeHidden();
     });
 
-    test(`A69, A65 — a link's drag wherever main takes drags: its caption a grip, its link the 1.5 ink-4 was line on its casing, the brand-d 3 new line over the cards to the pointer, the target's family ink-2 where it fits and warn where it refuses, no link taking the pointer; narrower, no grip — at 1440/768 and in a 294px parent (${theme}) @desktop`, async ({ page }) => {
+    test(`A69, A65 — a link's drag wherever main takes drags: its caption a grip, its link the 1.5 ink-4 was line on its casing, the brand-d 3 new line over the cards to the pointer, the cards of the resource under it ink-3 where it fits and warn where it refuses, no link taking the pointer; narrower, no grip — at 1440/768 and in a 294px parent (${theme}) @desktop`, async ({ page }) => {
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
         const frame = entry.locator("[data-allocation-frame]").first();
-        const ink = { muted: await token(page, "fg-muted"), strong: await token(page, "fg-strong"), subtle: await token(page, "fg-subtle"), warn: await token(page, "status-warn"),
+        const ink = { muted: await token(page, "fg-muted"), subtle: await token(page, "fg-subtle"), warn: await token(page, "status-warn"),
             brand: await token(page, "brand-solid"), paper: await token(page, "bg-surface") };
         for (const width of [1440, 768, 294]) {
             await size(page, entry, width);
@@ -452,7 +480,12 @@ for (const theme of LAYOUT_THEMES) {
                 expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px page`).toBeLessThanOrEqual(0);
                 continue;
             }
-            // LD-2208, 1 m³ on K-304 at B-1 09:15, selected: K-304's family drawn, its row level with the card (A12).
+            // Where the two panels have no room beside each other the kilns fold to their rail (#2093): no link is drawn, and none picked up.
+            if (await frame.locator("[data-allocation-channel]").count() === 0) {
+                await expect(timeline.locator("[data-allocation-links] [data-plan-link]"), `${width}px`).toHaveCount(0);
+                continue;
+            }
+            // LD-2208, 1 m³ on K-304 at B-1 09:15, selected: its link drawn.
             const card = timeline.locator('[data-allocation-card="3110"]');
             await card.scrollIntoViewIfNeeded(); await card.click(); await settled(page);
             await timeline.evaluate(el => el.scrollIntoView({ block: "center" })); await settled(page);
@@ -469,14 +502,13 @@ for (const theme of LAYOUT_THEMES) {
             }
             await caption.hover(); await settled(page);
             await pickUp(page, caption, timeline, "link");
-            // Over K-302, which takes LD-2208's part: LD-2217's link into it ink-2.
+            // Over K-302, which takes LD-2208's allocation: LD-2217's card, on it, outlined in ink-3; LD-2208's link alone drawn, its was line:
+            // 1.5 in ink-4, its head too, its casing at the weight it had.
             const pointer = await rowPoint(timeline.locator('[data-allocation-resource="K-302"]'));
             await moveTo(page, pointer);
-            const drawn = await linksDrawn(layer);
-            expect(drawn.filter(l => l.link === "3120|K-302").map(l => [l.tone, l.stroke, l.head]), `${width}px fits`).toEqual([["fits", ink.strong, ink.strong]]);
-            // K-304's own family plain; LD-2208's link the was line: 1.5 in ink-4, its head too, its casing at the weight it had.
-            expect(drawn.filter(l => l.link!.endsWith("|K-304") && l.link !== "3110|K-304").map(l => [l.tone, l.stroke, l.head]), `${width}px plain`)
-                .toEqual([[null, ink.muted, ink.muted], [null, ink.muted, ink.muted], [null, ink.muted, ink.muted], [null, ink.muted, ink.muted]]);
+            const edge = (id: string) => timeline.locator(`[data-allocation-card="${id}"]`).evaluate(el => [el.getAttribute("data-drop-target"), getComputedStyle(el).borderTopColor]);
+            expect(await edge("3120"), `${width}px fits`).toEqual(["fits", ink.muted]);
+            expect((await linksDrawn(layer)).map(l => l.link), `${width}px links`).toEqual(["3110|K-304"]);
             const was = await layer.evaluate(el => {
                 const g = el.querySelector("[data-plan-link][data-was]")!, casing = el.querySelector(`[data-plan-ribbon-casing="${g.getAttribute("data-plan-link")}"] [data-plan-casing=band]`)!;
                 const band = g.querySelector("[data-plan-ribbon-band]")!;
@@ -499,13 +531,12 @@ for (const theme of LAYOUT_THEMES) {
             // Nothing of a link takes the pointer during a drag, its line or its caption; the captions stay, in ink-3.
             expect(await layer.evaluate(el => [...new Set([...el.querySelectorAll("[data-link], [data-plan-ribbon-label]")].map(n => getComputedStyle(n).pointerEvents))]), `${width}px pointer`).toEqual(["none"]);
             expect(await layer.evaluate(el => [...new Set([...el.querySelectorAll("[data-plan-ribbon-caption]")].map(n => getComputedStyle(n).fill))]), `${width}px captions`).toEqual([ink.muted]);
-            // The ghost says the part it carries, set 12 right of and 8 below the pointer.
+            // The ghost says the allocation it carries, set 12 right of and 8 below the pointer.
             expect(await ghostAt(page, pointer), `${width}px ghost`).toEqual({ text: "LD-2208 · 1 m³", beside: true });
-            // Over K-301, which refuses it: LD-2214's link warn.
+            // Over K-301, which refuses it: LD-2214's card warn, LD-2217's as it was.
             await moveTo(page, await rowPoint(timeline.locator('[data-allocation-resource="K-301"]')));
-            const refused = await linksDrawn(layer);
-            expect(refused.filter(l => l.link === "3117|K-301").map(l => [l.tone, l.stroke, l.head]), `${width}px refused`).toEqual([["refused", ink.warn, ink.warn]]);
-            expect(refused.some(l => l.link === "3120|K-302"), `${width}px target gone`).toBe(false);
+            expect(await edge("3117"), `${width}px refused`).toEqual(["refused", ink.warn]);
+            expect((await edge("3120"))[0], `${width}px target gone`).toBeNull();
             await page.keyboard.press("Escape"); await page.mouse.up(); await settled(page);
             await expect(timeline.locator("[data-allocation-link-lines], [data-allocation-links] [data-was]")).toHaveCount(0);
         }
@@ -520,6 +551,11 @@ for (const theme of LAYOUT_THEMES) {
         const gap = () => timeline.evaluate(el => window.innerWidth - el.getBoundingClientRect().right);
         let width = 800;
         await size(page, entry, width);
+        // Its side panes shut, main has room for the bays and the kilns.
+        for (const pane of ["Library", "Inspector"]) {
+            const collapse = frame.getByRole("button", { name: `Collapse ${pane}`, exact: true });
+            if (await collapse.count() > 0) { await collapse.click(); await settled(page); }
+        }
         for (let step = 0; step < 8 && Math.abs(await gap() - 160) > 2; step++) { width = Math.round(width + await gap() - 160); await size(page, entry, width); }
         expect([Math.abs(await gap() - 160) <= 2, await frame.locator("[data-allocation-main]").evaluate(el => el.hasAttribute("data-allocation-narrow"))]).toEqual([true, false]);
         const card = timeline.locator('[data-allocation-card="3110"]');
@@ -538,51 +574,5 @@ for (const theme of LAYOUT_THEMES) {
         expect(await ghostAt(page, pointer)).toEqual({ text: "LD-2208 · 1 m³", beside: true });
         expect(await page.locator("[data-drag-ghost] [data-move-ghost]").evaluate(el => el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
         await page.keyboard.press("Escape"); await page.mouse.up(); await settled(page);
-    });
-
-    test(`A30 — an arrival dragged over the lane grid wherever main takes drags: a brand 1.5 line from the pointer into each of its three best fits' rows, over the Library too; over the rows, none; narrower, none — at 1440/768 and in a 294px parent (${theme}) @desktop`, async ({ page }) => {
-        await page.setViewportSize({ width: 2160, height: 1200 });
-        const entry = await open(page, "allocationKilnYard", theme);
-        const frame = entry.locator("[data-allocation-frame]").first();
-        const brand = await token(page, "brand-mark");
-        for (const width of [1440, 768, 294]) {
-            await size(page, entry, width);
-            const timeline = frame.locator("[data-allocation-timeline]");
-            if (await frame.locator("[data-allocation-main]").evaluate(el => el.hasAttribute("data-allocation-narrow"))) {
-                await expect(frame.locator("[data-allocation-link-lines]"), `${width}px`).toHaveCount(0);
-                expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px page`).toBeLessThanOrEqual(0);
-                continue;
-            }
-            const arrival = frame.locator('[data-allocation-library="arrivals"] [data-library-item="arrival:LD-2236"]');
-            if (!(await arrival.isVisible())) { await frame.getByRole("button", { name: "Expand Library", exact: true }).click(); await settled(page); }
-            await timeline.evaluate(el => el.scrollIntoView({ block: "center" })); await settled(page);
-            await arrival.scrollIntoViewIfNeeded(); await arrival.hover();
-            await pickUp(page, arrival, timeline, "arrival");
-            // Still over the Library, left of the board: three lines out of the drag point, cut at the board's edge.
-            const lines = timeline.locator("[data-allocation-link-lines] [data-plan-link-guide]");
-            await expect(lines, `${width}px over the Library`).toHaveCount(3);
-            // Over a lane hour: each line out of the pointer, 1.5 in the brand, its head at the row's leading edge or Plan's stub toward a row out of view.
-            const cell = timeline.locator(`[data-allocation-cell="B-1|${Date.UTC(2027, 4, 11, 4, 15)}"]`);
-            await bring(page, cell, { x: 0.5 });
-            const pointer = await cell.evaluate(el => { const b = el.getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; });
-            const guides = await timeline.evaluate((root) => {
-                const origin = root.querySelector("[data-allocation-link-lines]")!.getBoundingClientRect();
-                const at = (el: Element) => [...el.getAttribute("d")!.matchAll(/(?:M|L) (-?[\d.]+) (-?[\d.]+)/g)].map(m => [Math.round(Number(m[1]) + origin.left), Math.round(Number(m[2]) + origin.top)]);
-                const edge = Math.round(root.querySelector("[data-allocation-channel]")!.getBoundingClientRect().right);
-                return [...root.querySelectorAll("[data-allocation-link-lines] [data-plan-link-guide]")].map(g => {
-                    const band = g.querySelector("[data-plan-ribbon-band]")!, head = g.querySelector("[data-plan-ribbon-head]")!, s = getComputedStyle(band);
-                    // A row in view: the head's tip on the rows' leading edge; out of view, Plan's stub on the riser, 27 short of it.
-                    const tip = at(head).reduce((a, b) => b[0]! > a[0]! ? b : a);
-                    return { stroke: s.stroke, width: s.strokeWidth, fill: s.fill, head: getComputedStyle(head).fill, start: at(band)[0], end: tip[0] === edge || tip[0] === edge - 23 };
-                });
-            });
-            expect(guides, `${width}px lines`).toEqual([0, 1, 2].map(() => ({ stroke: brand, width: "1.5px", fill: "none", head: brand, start: pointer, end: true })));
-            expect(await timeline.locator("[data-allocation-link-lines]").evaluate(el => getComputedStyle(el).zIndex)).toBe("5");
-            // Over the rows: none.
-            await moveTo(page, await rowPoint(timeline.locator('[data-allocation-resource="K-106"]')));
-            await expect(lines, `${width}px over the rows`).toHaveCount(0);
-            await page.keyboard.press("Escape"); await page.mouse.up(); await settled(page);
-            await expect(timeline.locator("[data-allocation-link-lines]")).toHaveCount(0);
-        }
     });
 }

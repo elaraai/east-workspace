@@ -37,6 +37,8 @@
  */
 
 import { utcDay, utcHour, utcMonday, utcMonth, utcYear, type TimeInterval } from "d3-time";
+import type { ValueTypeOf } from "@elaraai/east";
+import type { TimeStepType } from "@elaraai/east-ui";
 import { formatters, type Formatters } from "@elaraai/east-ui-components";
 import { dateTimeSlot, formatDatePattern } from "@elaraai/east-ui-components/internal";
 
@@ -642,12 +644,65 @@ export function bucketScale<I, K extends string>(dom: ScaleDomain<I, K>, periods
     };
 }
 
+/** A step in whole units, coarser or finer than a resolution: 30 minutes, 4 hours, 1 week. */
+export interface ScaleStep {
+    /** The unit it counts. */
+    readonly unit: "minute" | "hour" | "day" | "week" | "month";
+    /** How many of it, at least 1. */
+    readonly count: number;
+    /** An instant a bucket starts at: every other starts whole steps from it. */
+    readonly from: Date;
+}
+
+const STEP_MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 7 * 86_400_000 } as const;
+
+/** The units a length of the clock reads as, the coarsest first. */
+const CLOCK_UNITS = ["week", "day", "hour", "minute"] as const;
+
+/**
+ * A `TimeStepType` value as the scale's step: `minutes 30`, `hours 4`, `days 0.5` — 12 hours — `months 1`. A length of the
+ * clock is the coarsest unit it is a whole number of, and at least a minute.
+ *
+ * @param step - The step
+ * @param from - An instant a bucket starts at
+ * @returns The scale's step
+ */
+export function timeStepOf(step: ValueTypeOf<TimeStepType>, from: Date): ScaleStep {
+    if (step.type === "months") return { unit: "month", count: Math.max(1, Math.round(step.value)), from };
+    const each = { minutes: STEP_MS.minute, hours: STEP_MS.hour, days: STEP_MS.day, weeks: STEP_MS.week }[step.type];
+    const minutes = Math.max(1, Math.round(step.value * each / STEP_MS.minute)), ms = minutes * STEP_MS.minute;
+    const unit = CLOCK_UNITS.find((u) => ms % STEP_MS[u] === 0)!;
+    return { unit, count: ms / STEP_MS[unit], from };
+}
+
+/** How a step floors and moves: by the clock, or by the calendar for months. Its resolution is what its ruler and its words read as. */
+function stepPeriod({ unit, count, from }: ScaleStep): { key: string; resolution: TimeResolution; floor: (n: number) => number; offset: (n: number, k: number) => number } {
+    const anchor = from.getTime();
+    if (unit === "month") {
+        const month = (n: number) => { const d = new Date(n); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+        const at = (m: number) => Date.UTC(Math.floor(m / 12), ((m % 12) + 12) % 12, 1);
+        const first = month(anchor);
+        return {
+            key: `step:month:${count}:${((first % count) + count) % count}`, resolution: "month",
+            floor: (n) => at(first + Math.floor((month(n) - first) / count) * count), offset: (n, k) => at(month(n) + k * count),
+        };
+    }
+    const ms = STEP_MS[unit] * count;
+    return {
+        key: `step:${ms}:${((anchor % ms) + ms) % ms}`,
+        resolution: ms < STEP_MS.day ? "hour" : unit === "week" && count === 1 ? "week" : "day",
+        floor: (n) => anchor + Math.floor((n - anchor) / ms) * ms, offset: (n, k) => n + k * ms,
+    };
+}
+
 /** What a time scale is built from. */
 export interface TimeScaleSpec {
     /** The window the scale covers; it widens outward to whole periods. */
     window: TimeWindow;
     /** The period the window is cut into. */
     resolution: TimeResolution;
+    /** A step to cut it into in place of the resolution: a discrete axis's bin. A bucket is then the step, and a move goes by it. */
+    step?: ScaleStep | undefined;
     /** The instant the now line marks, when inside the window. */
     now?: Date | undefined;
     /** A date-token pattern for the ruler's labels (East's date tokens), the author's own; the locale's ruler vocabulary otherwise. */
@@ -671,19 +726,20 @@ export interface TimeScaleSpec {
  * @returns The domain
  */
 export function timeDomain<I>(spec: TimeScaleSpec, wrap: (d: Date) => I, toMs: (t: I) => number): ScaleDomain<I, "time"> {
-    const res = spec.resolution;
+    const step = spec.step === undefined ? undefined : stepPeriod(spec.step);
+    const res = step?.resolution ?? spec.resolution;
     const interval = resolutionInterval(res);
     const format = spec.format;
     const w = spec.words ?? TIME_WORDS;
     return {
         kind: "time",
-        periodKey: `time:${res}`,
+        periodKey: step?.key ?? `time:${res}`,
         minN: spec.window.min.getTime(),
         maxN: spec.window.max.getTime(),
-        floor: (n) => interval.floor(new Date(n)).getTime(),
-        offset: (n, k) => interval.offset(new Date(n), k).getTime(),
-        shift: (n, k, fine) => (fine ? n + k * FINE_MS[res] : shiftCalendar(new Date(n), res, k).getTime()),
-        fineUnit: FINE_MS[res],
+        floor: step?.floor ?? ((n) => interval.floor(new Date(n)).getTime()),
+        offset: step?.offset ?? ((n, k) => interval.offset(new Date(n), k).getTime()),
+        shift: (n, k, fine) => (step !== undefined ? step.offset(n, k) : fine ? n + k * FINE_MS[res] : shiftCalendar(new Date(n), res, k).getTime()),
+        fineUnit: step === undefined ? FINE_MS[res] : undefined,
         toN: toMs,
         fromN: (n) => wrap(new Date(n)),
         slot: (t) => dateTimeSlot.encode(new Date(toMs(t))),

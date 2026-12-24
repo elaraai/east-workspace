@@ -15,6 +15,7 @@ import { editingMessages } from "@elaraai/east-ui-components";
 import { pointAt } from "@elaraai/east-ui-components/testing";
 import * as ex from "@elaraai/e3-ui/examples/allocation/allocation";
 import { act, settle, slot, type AllocationHarness } from "./harness.test-utils.js";
+import { panelGripKey } from "./panels-drag.js";
 
 /** The yard fit's answer, as the harness records it. */
 export type FitResult = ValueTypeOf<typeof AllocationFitResultType>;
@@ -24,13 +25,18 @@ export const details = (c: HTMLElement) => pane(c).querySelector<HTMLElement>('[
 export const issuesTab = (c: HTMLElement) => pane(c).querySelector<HTMLElement>('[data-allocation-inspector="issues"]')!;
 export const tabs = (c: HTMLElement) => within(pane(c)).getAllByRole("tab");
 export const activeTab = (c: HTMLElement) => tabs(c).find(t => t.getAttribute("aria-selected") === "true")?.textContent;
-/** A bin's card, by its key: a key East prints with quotes in it, a struct's or a variant's, quoted as CSS reads it. */
+/** A booking's card, by its key: a key East prints with quotes in it, a struct's or a variant's, quoted as CSS reads it. */
 export const card = (c: HTMLElement, id: string) => c.querySelector<HTMLElement>(`[data-allocation-card=${JSON.stringify(id)}]`)!;
 export const connector = (c: HTMLElement, id: string) => card(c, id).querySelector<HTMLElement>("[data-allocation-connector]")!;
 export const row = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-resource="${key}"]`)!;
-/** A row of the Table, by its key — a bin's holding the bin's own, quoted as `card` quotes it. */
+/** A row of the Table, by its key — a booking's holding the booking's own, quoted as `card` quotes it. */
 export const tableRow = (c: HTMLElement, key: string) => c.querySelector<HTMLElement>(`[data-allocation-row=${JSON.stringify(key)}]`)!;
-export const libraryCard = (c: HTMLElement, key: string) => slot(c, "start").querySelector<HTMLElement>(`[data-library-item="${key}"]`)!;
+export const libraryCard = (c: HTMLElement, key: string) => slot(c, "start").querySelector<HTMLElement>(`[data-library-item=${JSON.stringify(key)}]`)!;
+/** A resource's card in the Library, and a request's, by its key. */
+export const resourceCard = (c: HTMLElement, key: string) => libraryCard(c, panelGripKey({ type: "resource", slot: "kilns", resource: key }));
+export const requestCard = (c: HTMLElement, key: string) => libraryCard(c, panelGripKey({ type: "request", kind: "booking", request: key }));
+/** The Chooser open over the board: a cell's, a field's. */
+export const chooser = () => document.querySelector<HTMLElement>("[data-allocation-choices] [data-chooser]")!;
 export const toolbar = (c: HTMLElement) => within(slot(c, "toolbar"));
 export const undo = (c: HTMLElement) => toolbar(c).getByRole("button", { name: editingMessages.undo() });
 export const save = (c: HTMLElement) => toolbar(c).getByRole("button", { name: editingMessages.apply() });
@@ -44,7 +50,7 @@ export const headOf = (c: HTMLElement) => {
         chip: text(d.querySelector("[data-inspector-marks] [data-state]")),
     };
 };
-export const actions = (c: HTMLElement) => [...details(c).querySelectorAll("[data-allocation-bin-actions] button")].map(b => b.textContent);
+export const actions = (c: HTMLElement) => [...details(c).querySelectorAll("[data-allocation-booking-actions] button")].map(b => b.textContent);
 export const banners = (c: HTMLElement) => [...details(c).querySelectorAll<HTMLElement>("[data-allocation-banner]")].map(b => [b.getAttribute("data-allocation-banner"), b.querySelector("[role]")!.textContent]);
 /** A dl's rows: each its label and its value, and its value's tone. */
 export const rowsOf = (dl: Element | null) => {
@@ -54,7 +60,7 @@ export const rowsOf = (dl: Element | null) => {
     return out;
 };
 export const mates = (c: HTMLElement) => [...details(c).querySelectorAll<HTMLElement>("[data-allocation-mate]")].map(m => [...m.children].map(s => s.textContent).concat(m.hasAttribute("data-current") ? ["current"] : []));
-/** The Key field among a bin's facts: its label, the key it prints, whether it is read only, and whether it is tinted as a draft. */
+/** The Key field among a booking's facts: its label, the key it prints, whether it is read only, and whether it is tinted as a draft. */
 export const keyField = (root: HTMLElement) => {
     const field = root.querySelector<HTMLElement>('[data-field="key"]')!;
     const valueEl = field.querySelector("[data-field-value]");
@@ -73,6 +79,8 @@ export async function revealRow(c: HTMLElement, key: string) {
     for (let top = 0; c.querySelector(`[data-allocation-row=${JSON.stringify(key)}]`) === null && top <= 120 * 36; top += 10 * 36) { await act(async () => { el.scrollTop = top; fireEvent.scroll(el); }); await settle(); }
     return tableRow(c, key);
 }
+/** The Table's first free row: B-1's 00:15. */
+export async function freeRow(c: HTMLElement) { await settle(); return c.querySelector<HTMLElement>('[data-allocation-row][data-kind="free"], [data-allocation-row^="slot:"], [data-allocation-row^="free:"]')!; }
 /** Scrolls the resource pane until a row far down it is mounted. */
 export async function reveal(c: HTMLElement, key: string) {
     const el = c.querySelector<HTMLElement>("[data-allocation-timeline] [data-virtual-rows]")!;
@@ -89,7 +97,7 @@ export async function hover(from: Element, into: Element) {
 export async function over(into: Element, x = 14) { await act(async () => { pointAt(into); fireEvent.pointerMove(document, { pointerId: 1, pointerType: "mouse", clientX: x, clientY: 12 }); }); await settle(); }
 export async function release() { await act(async () => { fireEvent.pointerUp(document, { pointerId: 1, pointerType: "mouse", clientX: 14, clientY: 12 }); }); await settle(); }
 export async function cancel() { await act(async () => { fireEvent.keyDown(document, { key: "Escape", code: "Escape" }); }); await settle(); }
-export const placing = (bin: string) => (ask: FitResult["ask"]) => ask.type === "place" && ask.value.subject.type === "bin" && ask.value.subject.value === bin;
+export const placing = (booking: string) => (ask: FitResult["ask"]) => ask.type === "place" && ask.value.subject.type === "booking" && ask.value.subject.value === booking;
 /** An answer's best fits, the current resource excepted. */
 export const bestOf = (a: FitResult, current?: string) => [...a.resources].flatMap(([k, f]) => f.type === "fits" && k !== current ? [{ k, score: f.value.score }] : [])
     .sort((x, y) => byScore(y.score, x.score)).slice(0, 3).map(f => f.k);

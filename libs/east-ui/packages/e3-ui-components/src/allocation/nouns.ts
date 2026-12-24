@@ -4,8 +4,8 @@
  */
 
 /**
- * The board's nouns (#1338, D12): the app's words for a lane, what it books (an
- * arrival), a resource and the quantity, resolved by the tag, and how running text writes them —
+ * The board's nouns (#1338, D12): the app's words for a lane, what it books (a
+ * request), a resource and the quantity, resolved by the tag, and how running text writes them —
  * in lower case, unless written in capitals (`SKU` stays `SKU`).
  *
  * @packageDocumentation
@@ -34,17 +34,17 @@ export function lower(word: string): string {
 export const one = (noun: Noun): string => lower(noun.one);
 /** The plural in running text: `kilns`. */
 export const other = (noun: Noun): string => lower(noun.other);
-/** The singular after its article: `a kiln`, `an arrival`. */
+/** The singular after its article: `a kiln`, `a request`. */
 export const a = (noun: Noun): string => `${noun.article} ${lower(noun.one)}`;
 
-/** A count in a noun: `1 bin`, `3 bins`. */
+/** A count in a noun: `1 booking`, `3 bookings`. */
 export const counted = (n: number, noun: Noun): string => `${n} ${n === 1 ? one(noun) : other(noun)}`;
 
 /** The nouns with no labels given, as the tag resolves them. */
 export const DEFAULT_NOUNS: Nouns = {
-    lane: { one: "Lane", other: "Lanes", article: "a" }, arrival: { one: "Arrival", other: "Arrivals", article: "an" },
+    lane: { one: "Lane", other: "Lanes", article: "a" }, request: { one: "Request", other: "Requests", article: "a" },
     resource: { one: "Resource", other: "Resources", article: "a" }, quantity: "QTY",
-    bin: { one: "Bin", other: "Bins", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
+    booking: { one: "Booking", other: "Bookings", article: "a" }, reservation: { one: "Reservation", other: "Reservations", article: "a" }, reserved: "Reserved",
     priorJob: "Prior job", nextJob: "Next job", hold: "Hold",
     groups: { overdue: "Overdue", ready: "Ready around now", removed: "Removed from plan", allocated: "Allocated", free: "Free today", loading: "Loading today", busy: "Busy today" },
 };

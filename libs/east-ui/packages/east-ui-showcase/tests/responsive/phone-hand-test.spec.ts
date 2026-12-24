@@ -59,7 +59,7 @@ test.describe("A phone's hand test", () => {
         expect(await scroller.evaluate((el) => el.scrollTop)).toBe(before);
     });
 
-    test("a card's actions and heads are 44px by their boxes; the Library's search and menus too, its search counting the people alone", async ({ page }) => {
+    test("the strip that switches an Allocation's panels is 44px by its boxes; the Library's search and menus too, its search counting the people alone", async ({ page }) => {
         const frame = await open(page, "e3/allocation/allocation/allocationMobile");
         expect(await shortButtons(frame.locator("[data-frame-slot='main']"))).toEqual([]);
         const roster = await open(page, "e3/roster/roster/rosterMobile");
@@ -75,8 +75,13 @@ test.describe("A phone's hand test", () => {
 
     test("a draft's count shows its number in the room the history row leaves, the noun going whole — and gives way whole to the row's six squares where the row holds them and no more", async ({ page }) => {
         const frame = await open(page, "e3/allocation/allocation/allocationMobile");
-        const unlink = frame.locator("[data-frame-slot='main']").getByRole("button", { name: "Unlink", exact: true }).first();
-        await unlink.tap();
+        // A booking's Details unlink it from its kiln: one draft.
+        await frame.locator("[data-allocation-card='3113']").tap();
+        await frame.locator("[data-pane-tab='end']").tap();
+        await settled(page);
+        await frame.locator("[data-frame-slot='end']").getByRole("button", { name: "Unlink", exact: true }).tap();
+        await page.keyboard.press("Escape");
+        await settled(page);
         const row = frame.locator("[data-frame-slot='sessionRow']");
         const count = row.locator("[data-changes]");
         await expect(count).toHaveText("1 change");

@@ -9,7 +9,7 @@
  * checks every builder runs of them (`shared/toolbar-items.test-utils.ts`),
  * over a board that saves and publishes and over one that does neither —
  *
- * - the kiln yard's board under its rail (`allocationToolbarItems`), its bins
+ * - the kiln yard's board under its rail (`allocationToolbarItems`), its bookings
  *   saved through their record and its days published: its row holds the
  *   rail, the layouts, the day's steps, the day's status, the issues, Search
  *   Records, the history and the board's own Publish, so the app's button

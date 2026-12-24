@@ -57,7 +57,7 @@ describe("notOnPageText — a line's words for a row that stands on one its page
     test("the row itself is not on this page; what it stands on is named as the builder names it, one or several", () => {
         expect(notOnPageText([])).toBe("not on this page");
         expect(notOnPageText(["crew"])).toBe("its crew is not on this page");
-        expect(notOnPageText(["lane", "arrival"])).toBe("its lane and arrival are not on this page");
+        expect(notOnPageText(["lane", "request"])).toBe("its lane and request are not on this page");
     });
 
     test("after the choices that hide it too, which a pick still clears", () => {

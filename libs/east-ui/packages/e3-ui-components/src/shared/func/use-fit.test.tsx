@@ -36,22 +36,22 @@ import type { FuncCallBinding, FuncCallDraft } from "./use-func-call.js";
 import type { OptimiseRefused, OptimiseSessions } from "./use-optimise.js";
 
 const h = e3Harness({ "allocation/allocation": ex });
-/** The yard's fit's question and answer, its bins keyed by String. */
+/** The yard's fit's question and answer, its bookings keyed by String. */
 const RequestType = Allocation.Types.FitRequest(), ResultType = Allocation.Types.FitResult(), AskType = Allocation.Types.FitAsk();
 const calls = fitCalls(h, { request: RequestType, result: ResultType });
-/** The yard's fit, by its `e3.function` name, and the record it lists in `drafts`: the yard's bins. */
-const NAME = ex.yardFit.name, BINS = ex.kilnBins.name;
-const BINDING: FuncCallBinding = { drafts: [BINS], reads: [BINS, ex.kilns.name, ex.arrivals.name] };
+/** The yard's fit, by its `e3.function` name, and the record it lists in `drafts`: the yard's bookings. */
+const NAME = ex.yardFit.name, BOOKINGS = ex.kilnBookings.name;
+const BINDING: FuncCallBinding = { drafts: [BOOKINGS], reads: [BOOKINGS, ex.kilns.name, ex.requests.name] };
 type Ask = ValueTypeOf<typeof AskType>;
 type Result = ValueTypeOf<typeof ResultType>;
 type Fit = FitAnswers<Ask, object, Result>;
 const byString = compareFor(StringType);
 const askKey = printFor(AskType);
 const DAY = new Date("2027-05-11T00:00:00Z");
-const place = (code: string, quantity: number): Ask => variant("place", { subject: variant("arrival", code), quantity });
+const place = (code: string, quantity: number): Ask => variant("place", { subject: variant("request", code), quantity });
 const LD_2231 = place("LD-2231", 21), LD_2236 = place("LD-2236", 11);
-const patchOf = diffFor(ex.kilnBins.type);
-const encodePatch = encodeBeast2For(PatchType(ex.kilnBins.type));
+const patchOf = diffFor(ex.kilnBookings.type);
+const encodePatch = encodeBeast2For(PatchType(ex.kilnBookings.type));
 
 /** The builder's sessions, as a test says them: no draft to hand over, standing on what the page read, nothing to choose. */
 interface Sessions {
@@ -110,22 +110,22 @@ function mount(sessions: Sessions = sessionsOf(), given: Given = { plan: {}, con
 }
 
 /**
- * A page's unsaved edit of a bin's time, as its session hands it over — a call of the bins' patch door, made over the
- * bins as the page read them.
+ * A page's unsaved edit of a booking's time, as its session hands it over — a call of the bookings' patch door, made over the
+ * bookings as the page read them.
  */
 async function draft(id = "3101"): Promise<FuncCallDraft> {
-    const read = await h.read(ex.kilnBins);
+    const read = await h.read(ex.kilnBookings);
     const mine = new SortedMap([...read], byString);
     mine.set(id, { ...read.get(id)!, at: new Date(read.get(id)!.at.getTime() + 60_000) });
-    return { record: BINS, mutation: "patch", args: [encodePatch(patchOf(read, mine) as never)] };
+    return { record: BOOKINGS, mutation: "patch", args: [encodePatch(patchOf(read, mine) as never)] };
 }
-/** The same edit, and another page's save of the same bin's time after it: the draft no longer fits the record, and e3 refuses every call that passes it. */
+/** The same edit, and another page's save of the same booking's time after it: the draft no longer fits the record, and e3 refuses every call that passes it. */
 async function staleDraft(): Promise<FuncCallDraft> {
     const mine = await draft();
-    const read = await h.read(ex.kilnBins);
+    const read = await h.read(ex.kilnBookings);
     const theirs = new SortedMap([...read], byString);
     theirs.set("3101", { ...read.get("3101")!, at: new Date(read.get("3101")!.at.getTime() + 120_000) });
-    await h.patch(ex.kilnBins, theirs);
+    await h.patch(ex.kilnBookings, theirs);
     return mine;
 }
 
@@ -138,15 +138,29 @@ describe("useFit", () => {
         await answered(LD_2231);
         await ask(LD_2236);
         await answered(LD_2236);
-        expect([calls.requests(NAME).map((request) => request.ask), calls.drafts(NAME)]).toEqual([[LD_2231, LD_2236], [[{ record: BINS, mutation: "patch" }], [{ record: BINS, mutation: "patch" }]]]);
+        expect([calls.requests(NAME).map((request) => request.ask), calls.drafts(NAME)]).toEqual([[LD_2231, LD_2236], [[{ record: BOOKINGS, mutation: "patch" }], [{ record: BOOKINGS, mutation: "patch" }]]]);
         // Two questions in the one context: the sessions handed their drafts over once.
-        expect(sessions.asked).toEqual([[BINS]]);
+        expect(sessions.asked).toEqual([[BOOKINGS]]);
         // A new context — the drafts moved, or what the page reads — is new answers, of drafts made again.
         const moved = { plan: {}, context: {} };
         await again(moved);
         await ask(LD_2231);
         await answered(LD_2231);
-        expect([calls.calls(NAME), sessions.asked]).toEqual([3, [[BINS], [BINS]]]);
+        expect([calls.calls(NAME), sessions.asked]).toEqual([3, [[BOOKINGS], [BOOKINGS]]]);
+    });
+
+    test("what is handed on from a fit is drawn again as an answer lands: `settled` counts it, where `answer` stays the same function; asking, and a question already answered, count nothing", async () => {
+        const { ask, answered, fit } = mount();
+        const { answer } = fit();
+        expect(fit().settled).toBe(0);
+        await ask(LD_2231);
+        await answered(LD_2231);
+        expect([fit().settled, Object.is(fit().answer, answer)]).toEqual([1, true]);
+        await ask(LD_2231);
+        expect(fit().settled).toBe(1);
+        await ask(LD_2236);
+        await answered(LD_2236);
+        expect(fit().settled).toBe(2);
     });
 
     test("a function that lists no drafts is called with its request alone, and its sessions are not asked", async () => {
@@ -178,23 +192,25 @@ describe("useFit", () => {
     });
 
     test("rule 10 — a derived plan's change its record refuses fails that question alone, in the record's words: the fit has not failed, the plan as it stands is still asked about, and the question goes again only of a plan derived anew", async () => {
-        // The yard's locked bins: their door refuses every change, naming why — the message its program raises.
-        const LOCKED = ex.yardLockedFit.name, LOCKED_BINS = ex.kilnLockedBins.name;
-        const WORDS = "the yard's bins are locked for the day";
-        const read = await h.read(ex.kilnLockedBins);
+        // The yard's locked bookings: their door refuses every change, naming why — the message its program raises.
+        const LOCKED = ex.yardLockedFit.name, LOCKED_BOOKINGS = ex.kilnLockedBookings.name;
+        const WORDS = "the yard's bookings are locked for the day";
+        const read = await h.read(ex.kilnLockedBookings);
         const moved = new SortedMap([...read], byString);
         moved.set("3101", { ...read.get("3101")!, at: new Date(read.get("3101")!.at.getTime() + 60_000) });
-        const more: FuncCallDraft = { record: LOCKED_BINS, mutation: "patch", args: [encodePatch(patchOf(read, moved) as never)] };
+        const more: FuncCallDraft = { record: LOCKED_BOOKINGS, mutation: "patch", args: [encodePatch(patchOf(read, moved) as never)] };
         const derived = {};
         const { ask, answered, fit } = mount(sessionsOf(), {
-            plan: {}, context: {}, name: LOCKED, binding: { drafts: [LOCKED_BINS], reads: [LOCKED_BINS, ex.kilns.name, ex.arrivals.name] }, further: () => more,
+            plan: {}, context: {}, name: LOCKED, binding: { drafts: [LOCKED_BOOKINGS], reads: [LOCKED_BOOKINGS, ex.kilns.name, ex.requests.name] }, further: () => more,
         });
         await ask(LD_2231, derived);
         await waitFor(() => expect(fit().refused(LD_2231, derived)).toBe(WORDS), { timeout: 10_000 });
         expect([fit().error, fit().pending, fit().answer(LD_2231, derived)]).toEqual([undefined, false, undefined]);
-        // A question of the plan as it stands carries no change of the bins, and is answered.
+        expect(fit().settled).toBe(1);
+        // A question of the plan as it stands carries no change of the bookings, and is answered.
         await ask(LD_2236);
         await answered(LD_2236);
+        expect(fit().settled).toBe(2);
         expect([calls.outcomes(LOCKED), fit().error, fit().refused(LD_2236)]).toEqual([["failed", "success"], undefined, undefined]);
         // Asked again of the same derived plan, it stays failed and goes nowhere: the record would refuse it as it stands.
         await ask(LD_2231, derived);
@@ -279,7 +295,7 @@ describe("useFit", () => {
             const { ask, answered, fit } = mount(sessions);
             await ask(LD_2231);
             await answered(LD_2231);
-            expect([calls.outcomes(NAME), calls.drafts(NAME).map((drafts) => drafts.length), sessions.asked]).toEqual([["conflict", "success"], [1, 0], [[BINS], [BINS]]]);
+            expect([calls.outcomes(NAME), calls.drafts(NAME).map((drafts) => drafts.length), sessions.asked]).toEqual([["conflict", "success"], [1, 0], [[BOOKINGS], [BOOKINGS]]]);
             expect(fit().error).toBeUndefined();
         });
 
