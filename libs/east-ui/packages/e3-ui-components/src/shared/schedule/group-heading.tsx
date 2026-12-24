@@ -11,14 +11,25 @@ import { usePersistedState } from "@elaraai/east-ui-components";
 import { keptRead } from "@elaraai/east-ui-components/internal";
 
 /**
- * A group's fold follows its surface through layouts, resizes and remounts. Its `toggle` is the same function while the
- * fold's store is, so a row that draws a band draws again only as its fold changes (#1398, CL9).
+ * The keys a viewer opened or folded, kept under a name of the surface's: a band's fold, an open lane, a folded heading.
+ * It follows the surface through layouts, resizes and remounts. Its functions are the same while the store is, so a row
+ * that draws one draws again only as its own changes (#1398, CL9).
+ *
+ * @param surface - The builder's surface, which its keys are kept under
+ * @param name - What the keys are of
+ * @returns The keys, what puts one in or takes it out, and what takes one out where it is in
  */
+export function useKeptKeys(surface: string, name: string): { keys: readonly string[]; toggle: (key: string) => void; drop: (key: string) => void } {
+    const { state: keys, setState } = usePersistedState<string[]>(`${surface}.${name}`, [], keptRead.array(keptRead.string));
+    const toggle = useCallback((key: string) => setState(current => current.includes(key) ? current.filter(kept => kept !== key) : [...current, key]), [setState]);
+    const drop = useCallback((key: string) => setState(current => current.includes(key) ? current.filter(kept => kept !== key) : current), [setState]);
+    return { keys, toggle, drop };
+}
+
+/** A builder's groups' folds: the folded ones' keys, and what folds one or opens it. */
 export function useGroupCollapse(surface: string) {
-    const { state: collapsed, setState: setCollapsed } = usePersistedState<string[]>(`${surface}.collapsed-groups`, [], keptRead.array(keptRead.string));
-    const toggle = useCallback((group: string) => setCollapsed(current => current.includes(group) ? current.filter(key => key !== group) : [...current, group]), [setCollapsed]);
-    // A group opened to show a row of it, as a Go to shows one: an open group stays as it is.
-    const open = useCallback((group: string) => setCollapsed(current => current.includes(group) ? current.filter(key => key !== group) : current), [setCollapsed]);
+    // `open` opens a group to show a row of it, as a Go to shows one: an open group stays as it is.
+    const { keys: collapsed, toggle, drop: open } = useKeptKeys(surface, "collapsed-groups");
     return { collapsed, toggle, open };
 }
 

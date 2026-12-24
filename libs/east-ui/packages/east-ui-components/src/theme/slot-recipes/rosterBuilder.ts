@@ -116,7 +116,7 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         "peopleRow", "peopleName", "nameLine", "personName", "agencyBadge", "hoursCell", "hoursText", "meter", "meterFill", "dayCell", "tile", "tileLabel", "tileMeta", "tileWarn", "tileMore",
         "assign", "assignMenuHead", "assignItem", "swatch", "monthRow", "monthHead", "monthGutter", "weekHead", "weekNumber", "weekRange", "dayTicks", "dayTick", "monthCell",
         "markStrip", "mark", "patternStrip", "patternMark",
-        "demandRow", "demandName", "demandFigure", "laneName", "laneToggle", "laneSwatch", "laneLabel", "laneHours", "laneWeek", "laneCell", "laneLine", "laneFigure", "laneDiff",
+        "demandRow", "demandName", "demandLabel", "demandFigure", "laneName", "laneToggle", "laneSwatch", "laneLabel", "laneHours", "laneWeek", "laneCell", "laneLine", "laneFigure", "laneDiff",
         "laneBar", "laneTick", "laneNoTarget", "laneMark", "skillTag", "skillName", "skillBar", "assignRow", "assignLabel", "demandCards", "demandCardsHead", "demandShift"],
     base: {
         ...moveGhostBase,
@@ -372,12 +372,18 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         // ── The People layout's work requirement (#1568, `People Work Requirements` 2a) ──────────────────────────────
         // Its eyebrow under a band (A2): the heading in the name cell, then each day's hours rostered against needed, no
         // valence, 28px on the canvas paper; by month (A2.2) on the month's columns, a figure a week. Its lanes and skill
-        // rows are People rows (`peopleRow`), by month the month's (`monthRow`), at the density's pitch.
+        // rows are People rows (`peopleRow`), by month the month's (`monthRow`), at the density's pitch. Folded, it is the one
+        // row its lanes sum to (east-workspace#2113), at that pitch on the same paper, its cells a lane's.
         demandRow: { display: "grid", gridTemplateColumns: "232px repeat(7, minmax(0, 1fr))", height: "28px", background: "bg.canvas", borderBottomWidth: "1px", borderColor: "border.subtle",
-            "&[data-period=month]": { gridTemplateColumns: "168px repeat(var(--roster-weeks, 5), minmax(0, 1fr))" } },
-        demandName: { position: "sticky", left: 0, zIndex: 3, display: "flex", alignItems: "center", minWidth: 0, padding: "0 12px 0 20px", background: "bg.canvas",
-            borderRightWidth: "1px", borderColor: "border.subtle", textStyle: "mono.xs", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase", color: "fg.subtle",
-            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+            "&[data-period=month]": { gridTemplateColumns: "168px repeat(var(--roster-weeks, 5), minmax(0, 1fr))" },
+            // Its days by month sum every shift, so a figure often runs to three digits: one that would touch its cup's edge is
+            // not shown, as one wider than the cup is not.
+            "&[data-folded]": { height: "36px", "&[data-density=compact]": { height: "32px" }, "& [data-roster-demand-mark]": { paddingInline: "2px" } } },
+        // Its heading is the fold's button, its chevron and its word over a lane's: the word alone cut where a name is long.
+        demandName: { position: "sticky", left: 0, zIndex: 3, display: "flex", alignItems: "center", gap: "8px", minWidth: 0, padding: "0 12px 0 20px", background: "bg.canvas",
+            borderRightWidth: "1px", borderColor: "border.subtle", color: "fg.subtle", whiteSpace: "nowrap", overflow: "hidden", textAlign: "left",
+            "[data-period=month] > &": { paddingRight: "8px" } },
+        demandLabel: { textStyle: "mono.xs", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
         // By month a week's hours take the richest form every week's column holds whole (the header's fit rule, R3:
         // `data-demand-form` on the eyebrow's row); the other forms are laid out unseen, out of the flow and clipped by
         // the cell, so the fit measures each whole. The stacked form sets the hours needed under the hours rostered: two
@@ -458,13 +464,13 @@ export const rosterBuilderSlotRecipe = defineSlotRecipe({
         assignRow: { display: "flex", alignItems: "center", height: "28px", background: "bg.canvas", borderBottomWidth: "1px", borderColor: "border.subtle" },
         assignLabel: { position: "sticky", left: 0, padding: "0 20px", textStyle: "mono.xs", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase", color: "fg.subtle",
             whiteSpace: "nowrap" },
-        // On a phone (#1568), before a band's people's cards: the eyebrow — its heading, the week's hours rostered of needed
-        // at its end — over a card a day, 8px apart as a day's cards are in the Shifts layout's.
+        // On a phone (#1568), before a band's people's cards: the eyebrow — its heading, the fold's button, the week's hours rostered of needed
+        // at its end, and folded the difference they state — over a card a day, 8px apart as a day's cards are in the Shifts layout's.
         demandCards: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0, paddingBottom: "8px" },
-        demandCardsHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", minWidth: 0, height: "28px", padding: "0 12px", background: "bg.canvas",
-            borderBottomWidth: "1px", borderColor: "border.subtle", textStyle: "mono.xs", fontWeight: "semibold", letterSpacing: "label", textTransform: "uppercase", color: "fg.subtle",
-            whiteSpace: "nowrap", "& > [data-roster-demand-heading]": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
-            "& > [data-roster-demand-total]": { flexShrink: 0, fontWeight: "medium", letterSpacing: "normal", textTransform: "none", color: "fg.muted", fontVariantNumeric: "tabular-nums" } },
+        demandCardsHead: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, width: "100%", height: "28px", padding: "0 12px", background: "bg.canvas", textAlign: "left",
+            borderBottomWidth: "1px", borderColor: "border.subtle", textStyle: "mono.xs", color: "fg.subtle", whiteSpace: "nowrap", ...coarseHitArea({ position: true, axis: "block" }),
+            "& > [data-roster-demand-total]": { marginLeft: "auto", flexShrink: 0, fontWeight: "medium", color: "fg.muted", fontVariantNumeric: "tabular-nums" },
+            "& > [data-roster-demand-difference]": { flexShrink: 0 } },
         // A lane's day on a day card: the shift's swatch and label, its figures at the end and its bar under them across the
         // line; one button that selects its slot, ringed while selected, out to the card's padding, a finger's height on touch.
         demandShift: { display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", alignItems: "center", columnGap: "8px", rowGap: "6px", minWidth: 0,

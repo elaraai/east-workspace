@@ -361,7 +361,8 @@ export interface RosterProps<R extends EastType = EastType, P extends EastType =
     /**
      * Shows the targets against what is rostered (on by default): the Shifts layout's requirement rows, and the People
      * layout's work requirement — a lane a shift with a target, each day's hours rostered against those needed, opening to
-     * its skills, under each group's band, or once over every group without bands (#1568).
+     * its skills, under each group's band, or once over every group without bands (#1568). The viewer folds the work
+     * requirement to one row by its heading, each day its hours summed and what its slots are short; the fold is kept (#2113).
      */
     requirements?: SubtypeExprOrValue<BooleanType>;
     /** Disables edits; published weeks are always read-only. */
