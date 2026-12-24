@@ -64,6 +64,7 @@ import {
     ALLOCATION_PERIODS, AllocationPanelType, allocationOpenOf, allocationPanelsFor, allocationPanelsOf, allocationSlotsOf, allocationStockCheck,
     type AllocationPanel, type AllocationPeriod, type AllocationPlace,
 } from "./panels.js";
+import { AllocationOptimiseDecisionRequestType, AllocationOptimiseRunType, allocationOptimiseRuns, type AllocationOptimiseDecision } from "./optimise-runs.js";
 import { overBytes } from "./over-bytes.js";
 import { allocationCourse, allocationFigures, allocationOpening, allocationStockAnswer, allocationStockReadings, allocationStockRule } from "./stock.js";
 import * as T from "./types.js";
@@ -276,7 +277,7 @@ export type AllocationHolderType = typeof AllocationHolderType;
  * @property holders - The resources allocations are on, by their `resources` slot: each slot some kind's allocations are on
  * @property panels - The panels, left to right: a kind's lanes, then the resources its allocations are on, kind by kind, unless the app says
  * @property periods - The app's days: their status, and Publish; `none`, no status chip and no Publish
- * @property optimise - The app's optimiser, by its `e3.function`'s name: what the Elara eye calls over the day in view, its result one edit of the session; `none`, no eye (#1409)
+ * @property optimise - The app's optimiser, a run for each decision it takes, each by its `e3.function`'s name: what the Elara eye and its menu call over the day in view, each result one edit of the session; none, no eye (#1409)
  * @property reference - The reference record the app's check reads (#1551): its rows in a window, through the slice's `reference` source, as bytes beside their type; `none` without one
  * @property rules - The built-in rules
  * @property toolbarItems - The app's own items in its toolbar (east-workspace#1844), in the order given; none, the board's own alone
@@ -294,7 +295,7 @@ export const AllocationPayloadType = StructType({
     holders: DictType(StringType, AllocationHolderType),
     panels: ArrayType(AllocationPanelType),
     periods: OptionType(SchedulePeriodsKindType),
-    optimise: OptionType(FuncBindingType),
+    optimise: ArrayType(AllocationOptimiseRunType),
     reference: OptionType(ScheduleReferenceType),
     rules: T.AllocationRulesType,
     toolbarItems: ToolbarItemsType,
@@ -433,8 +434,13 @@ export interface AllocationProps<R extends EastType = EastType, P extends EastTy
      * where it publishes them — and reads them with the board's unsaved edits laid over them. The Elara eye in the toolbar calls
      * it once per run; its answer lands in the session as one edit, which one Undo reverts and Save commits with everything
      * else. Omitted, no eye. The board checks the handle at build, naming what it asks and answers.
+     *
+     * Or a run for each decision, by a name of its own — `{ day: { run: planDay, label: "Whole day" }, kilns: { run: chooseKilns,
+     * changes: { booking: "allocations" } } }` — the eye starts the one that may change everything, and its menu lists them all.
+     * Each has a function of its own, or several share one from `Allocation.Types.OptimiseDecisionRequest`, which is told the name
+     * of the run picked. An answer that changes what its run does not decide is refused whole.
      */
-    optimise?: OptimiseHandle;
+    optimise?: OptimiseHandle | Readonly<Record<string, AllocationOptimiseDecision>>;
     /**
      * Items of the app's own in the toolbar (east-workspace#1844), each declared with `Toolbar.button`,
      * `Toolbar.segment` or `Toolbar.component` under a key of its own: the option every builder takes. A start item
@@ -562,7 +568,7 @@ export type AllocationRowOf<K> = K extends ScheduleEventKind<EastType, infer R e
  *
  * @typeParam E - The booking kinds, by slot
  */
-export interface AllocationKindsProps<E extends AllocationKinds> extends Omit<AllocationProps<EastType, never>, "events" | "requests" | "fit" | "check" | "columns"> {
+export interface AllocationKindsProps<E extends AllocationKinds> extends Omit<AllocationProps<EastType, never>, "events" | "requests" | "fit" | "check" | "columns" | "optimise"> {
     /** The booking kinds, each under its slot, its `request` naming the `requests` slot it books from: `request: { field, of }`. */
     events: E;
     /** Each kind's requests, under the slot its `request.of` names: every one the time shown may book, as `requests` of one kind are. */
@@ -572,6 +578,12 @@ export interface AllocationKindsProps<E extends AllocationKinds> extends Omit<Al
      * kind it is asked about. A fit may read every kind's record, and lists in its `drafts` each it reads.
      */
     fit: { readonly [S in keyof E]: OptimiseHandle };
+    /**
+     * The app's optimiser: one function over every kind, or a run for each decision, by a name of its own, each saying by the
+     * kinds' slots what it may change: `{ day: { run: planDay, label: "Whole day" }, bays: { run: bookBays, changes: { deliveries:
+     * "booking" } }, shelves: { run: chooseShelves, changes: { deliveries: "allocations" } } }`. Several may share one function.
+     */
+    optimise?: OptimiseHandle | Readonly<Record<string, AllocationOptimiseDecision<keyof E & string>>>;
     /** Each kind's own issues, by its slot. */
     check?: {
         readonly [S in keyof E]?: SubtypeExprOrValue<FunctionType<[T.AllocationCheckContextType<AllocationRowOf<E[S]>>], ArrayType<T.AllocationIssueType>>>
@@ -765,22 +777,29 @@ export function allocationEdits(
  * @param optimise - What the app passed as `optimise`
  * @param bookings - The bookings' record type, `DictType(K, R)`; or each kind's by its slot, for a board of several
  * @param edits - The records the board edits, each by its name in the deployed package ({@link allocationEdits})
+ * @param name - The prop, as a refusal names it: `optimise`, or `optimise.<run>.run` for one of several
+ * @param told - Whether the function is told which decision was picked: asked an `Allocation.Types.OptimiseDecisionRequest`
  * @returns The binding's descriptor, which names the function; evaluated, it fails where the function reads a record the
  *   board edits and does not list it in `drafts`
  * @throws {Error} When it is not a `Func.bind` handle, or its function asks or answers another type, naming it
  * @internal
  */
 export function allocationOptimiseBinding(
-    optimise: unknown, bookings: DictType<EastType, EastType> | ScheduleOptimiseRecords, edits: readonly ExprType<StringType>[],
+    optimise: unknown, bookings: DictType<EastType, EastType> | ScheduleOptimiseRecords, edits: readonly ExprType<StringType>[], name: string = "optimise", told: boolean = false,
 ): ExprType<typeof FuncBindingType> {
     const one = typeof bookings.type === "string" ? bookings as DictType<EastType, EastType> : undefined;
     const several = bookings as ScheduleOptimiseRecords;
     const given = one !== undefined ? printType(one) : `{ ${Object.keys(several).sort().map((slot) => `${slot}: ${printType(several[slot]!)}`).join(", ")} }`;
+    const request = `Allocation.Types.${told ? "OptimiseDecisionRequest" : "OptimiseRequest"}`;
     return optimiseBinding(optimise, {
-        builder: "Allocation", request: T.AllocationOptimiseRequestType,
+        builder: "Allocation", request: told ? AllocationOptimiseDecisionRequestType : T.AllocationOptimiseRequestType,
+        ...(name === "optimise" ? {} : { prop: {
+            name, asked: `the day in view, the run's number and the page's narrowing${told ? ", and the decision picked" : ""}`,
+            answers: "a patch of each record the Allocation edits", unseen: "plan around",
+        } }),
         result: one !== undefined ? T.AllocationOptimiseResultTypeFor(one) : T.AllocationOptimiseResultTypeFor(several),
-        signature: `from Allocation.Types.OptimiseRequest to Allocation.Types.OptimiseResult(D), D the bookings' record type${one !== undefined ? "" : " of each kind, by its slot"} — here ${given}`,
-        names: { request: "Allocation.Types.OptimiseRequest", result: `Allocation.Types.OptimiseResult(${given})` },
+        signature: `from ${request} to Allocation.Types.OptimiseResult(D), D the bookings' record type${one !== undefined ? "" : " of each kind, by its slot"} — here ${given}`,
+        names: { request, result: `Allocation.Types.OptimiseResult(${given})` },
         edits,
     });
 }
@@ -972,7 +991,7 @@ export function createAllocationPayload<E extends AllocationKinds>(props: Alloca
  *   `fit` that is not `Func.bind` of a function from `FitRequest()` to `FitResult()` over the bookings' key type — or, where the resources keep
  *   stock, from `StockFitRequest()` to `StockFitResult` — naming what it
  *   asks and answers (east-workspace#1624, #1709); an `optimise` that is not `Func.bind` of a function from `OptimiseRequest` to `OptimiseResult(D)` over the bookings'
- *   record, naming what it asks and answers (#1409, east-workspace#1622); `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
+ *   record, naming what it asks and answers (#1409, east-workspace#1622), or runs by name of which one holds no function, or changes nothing or what is no booking kind's; `toolbarItems` that is no list of declared items, or that holds an item with an empty key or two with one key (east-workspace#1844); a `views` that lists nothing, names no layout, or leaves out `view.layout`; a `check` of another type; a library tab or a column key listed twice; a label that is empty; the Table's
  *   bands not starting at 0 and rising within the day; a bookings', lanes' or resources' slot named `reference`, and a `check` that
  *   does not go with the slice's reference record (#1551) — a `reference` source and no check, a check over a reference the
  *   slice holds none of, one over the bookings alone beside one, or one over another reference row type; and as `Schedule`'s checks, the booking kind's build
@@ -1160,8 +1179,8 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
             labels: allocationKindLabels(board.labels, slot, labels),
         };
     });
-    const optimise = board.optimise === undefined ? undefined : allocationOptimiseBinding(board.optimise,
-        places.length === 1 ? DictType(places[0]!.kind.keyType, places[0]!.kind.rowType) : scheduleOptimiseRecords(places.map((place) => [place.slot, place.kind])), edits);
+    const optimise = allocationOptimiseRuns(board.optimise, places.map(({ slot, kind }) => ({ slot, amounts: kind.amounts })), (run, name, told) => allocationOptimiseBinding(run,
+        places.length === 1 ? DictType(places[0]!.kind.keyType, places[0]!.kind.rowType) : scheduleOptimiseRecords(places.map((place) => [place.slot, place.kind])), edits, name, told));
     const library = libraryTabs(board.library, requests);
     const opened = panels.map((panel) => panel.slot);
     const open = allocationOpenOf(board.view?.open, opened);
@@ -1200,7 +1219,7 @@ function allocationPayloadOf(props: object): ExprType<typeof AllocationPayloadTy
             }])),
             panels,
             periods: periods === undefined ? none : some(periods.build()),
-            optimise: optimise === undefined ? none : some(optimise),
+            optimise,
             reference: reference === undefined ? none : some(scheduleReference(bound.parts[SCHEDULE_REFERENCE]!, reference, "Allocation")),
             rules: { under: board.rules?.under ?? true },
             toolbarItems: appItems,
@@ -1385,6 +1404,8 @@ export interface AllocationNamespace {
         CheckContext: typeof T.AllocationCheckContextTypeFor; SlotStatus: typeof T.AllocationSlotStatusType; Slot: typeof T.AllocationSlotType;
         Layout: typeof T.AllocationLayoutType;
         OptimiseRequest: typeof T.AllocationOptimiseRequestType; OptimiseResult: typeof T.AllocationOptimiseResultTypeFor;
+        /** An `OptimiseRequest`, and the `decision` picked: what a function that serves several of the board's `optimise` runs is asked. */
+        OptimiseDecisionRequest: typeof AllocationOptimiseDecisionRequestType;
         /** A reservation, a booking's roles but its request: what the booking kind's `values` gives its own fields from (#1526). */
         NewBooking: typeof ScheduleAllocationNewBookingType;
         /** What a resource was last counted at, and when: what a resource kind's `stock` returns. */
@@ -1464,6 +1485,7 @@ export const Allocation: AllocationNamespace = Object.assign(
             IssueKind: T.AllocationIssueKindType, Issue: T.AllocationIssueType, CheckContext: T.AllocationCheckContextTypeFor,
             SlotStatus: T.AllocationSlotStatusType, Slot: T.AllocationSlotType, Layout: T.AllocationLayoutType,
             OptimiseRequest: T.AllocationOptimiseRequestType, OptimiseResult: T.AllocationOptimiseResultTypeFor,
+            OptimiseDecisionRequest: AllocationOptimiseDecisionRequestType,
             NewBooking: ScheduleAllocationNewBookingType,
             Stock: T.AllocationStockType, Flow: T.AllocationFlowType, Period: T.AllocationPeriodType, StockMove: T.AllocationMoveType,
             StockStep: T.AllocationStepType, StockCourse: T.AllocationCourseType, StockCandidate: T.AllocationStockCandidateTypeFor,

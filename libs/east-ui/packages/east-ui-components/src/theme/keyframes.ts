@@ -160,6 +160,10 @@ export const keyframes = defineKeyframes({
         "25%":  { boxShadow: "0 0 12px 2px var(--chakra-colors-elara-glow)" },
         "100%": { boxShadow: "0 0 0 0 transparent" },
     },
+    "optimise-aim": {
+        "0%, 100%": { boxShadow: "0 0 0 1px var(--chakra-colors-elara-edge), 0 0 8px 1px var(--chakra-colors-elara-soft)" },
+        "50%":      { boxShadow: "0 0 0 1px var(--chakra-colors-elara), 0 0 18px 4px var(--chakra-colors-elara-glow)" },
+    },
     "optimise-blink": {
         "0%, 100%": { transform: "scaleY(1)" },
         "45%":      { transform: "scaleY(0.12)" },

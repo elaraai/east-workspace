@@ -215,9 +215,9 @@ export const warehouseBays = e3.record("warehouse_bays", DictType(StringType, Wa
 export const warehouseLines = e3.record("warehouse_lines", DictType(StringType, WarehouseLane), { initial: new Map(LINES.map((name) => [name, { name }])) });
 
 /** Bookings as stock moving. */
-const Moves = ArrayType(Allocation.Types.StockMove);
+export const Moves = ArrayType(Allocation.Types.StockMove);
 /** Which of the board's kinds bookings are of: their slot, and whether they land on a shelf or are drawn from it. */
-const Kind = StructType({ slot: StringType, flow: Allocation.Types.Flow });
+export const Kind = StructType({ slot: StringType, flow: Allocation.Types.Flow });
 /** What lands: the deliveries. */
 export const LANDS: ValueTypeOf<typeof Kind> = { slot: "deliveries", flow: variant("in", null) };
 /** What is drawn: the runs. */
@@ -273,7 +273,7 @@ const Booked = StructType({ bookings: WarehouseBookings, moves: Moves });
  * Books the orders waiting for one kind's lanes: each, in order, into the lane free first between the hours it is open, and
  * on the shelf the fit's own rule ranks best at that time. One no lane has time for, or no shelf fits, waits on.
  */
-const warehouseBook = East.function(
+export const warehouseBook = East.function(
     [Kind, Allocation.Types.OptimiseRequest, WarehouseBookings, DictType(StringType, WarehouseOrder), DictType(StringType, WarehouseLane), FloatType, FloatType, Allocation.Types.StockFitContext], Booked,
     ($, kind, request, held, orders, lanes, opens, closes, context) => {
         const day = $.const(request.day);

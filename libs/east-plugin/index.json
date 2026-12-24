@@ -1,15 +1,15 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1549,
-    "totalFiles": 275,
+    "totalEntries": 1550,
+    "totalFiles": 276,
     "packages": {
       "east": 609,
       "east-node-std": 60,
       "east-node-io": 63,
       "east-py-datascience": 79,
       "east-ui": 323,
-      "e3-ui": 355,
+      "e3-ui": 356,
       "e3": 46,
       "e3-ui-cli": 8,
       "e3-create": 6
@@ -41810,6 +41810,41 @@
         "tsx"
       ],
       "source": "// Delivery windows by the half day: one setting on the panel, every variant(\"hours\", 12), and the week is 14 bins. A window moves and stretches by the half day and holds an amount for each, a warehouse's max is for a half day, and the panel scrolls sideways under its labels where its bins are narrower than 96px. Its own split (amounts.split) shares a delivery over a window's half days, twice as much in a morning as in an afternoon.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const windows = $.let(Record.bind(halfDayWindows));\n        const deliveries = $.let(Data.bind(halfDayDeliveries));\n        const warehouses = $.let(Data.bind(windowWarehouses));\n        const booked = $.let(Data.bind(halfDayWindows));\n        const taken = $.let(booked.read().toSet((_$, w) => w.delivery.unwrap(\"some\", () => \"\")));\n        const split = $.const(morningsFirst);\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationHalfDays\" title=\"Delivery windows\" inspector\n            panels={[{ of: \"warehouses\", every: variant(\"hours\", 12) }]}\n            view={{ layout: \"timeline\", date: windowDay, period: \"week\" }}\n            events={{ windows: Schedule.events(windows, {\n                name: \"Window\", icon: \"box\", start: \"start\", end: \"end\",\n                resource: { field: \"warehouse\", of: \"warehouses\" }, request: \"delivery\",\n                quantity: { field: \"tonnes\", unit: \"t\" }, amounts: { field: \"comes\", split },\n                fields: { tonnes: Schedule.field.number({ label: \"QTY\", min: 0, step: 10 }) },\n            }) }}\n            resources={{ warehouses: Schedule.resources(warehouses.read(), { name: \"Warehouses\", icon: \"warehouse\", label: w => w.name, min: _w => 0.0, max: w => w.max.divide(2.0) }) }}\n            requests={Allocation.requests(deliveries.read(), {\n                label: d => d.code, quantity: d => d.tonnes, duration: d => variant(\"days\", d.days), meta: d => some(d.goods), due: d => some(d.due), window: d => some({ from: d.from, to: d.to }), booked: (_d, code) => taken.has(code),\n            })}\n            library={[Allocation.library.requests()]}\n            labels={{ lane: \"Warehouse\", resource: \"Warehouse\", request: { one: \"Delivery\", other: \"Deliveries\" }, booking: \"Window\", groups: { ready: \"Due this week\" } }} />\n        </Box>;\n    }}</Reactive>)"
+    },
+    {
+      "id": "e3-ui:decisions.examples.tsx:allocationPanelsDecisions",
+      "skill": "e3-ui",
+      "package": "e3-ui",
+      "file": "east-ui/packages/e3-ui/test/allocation/decisions.examples.tsx",
+      "suite": "",
+      "test": "The Elara eye over several decisions: `optimise` is a run by name for each — its e3.function, what it may change, and its words — so a planner optimises the whole day from the eye, or the bays, the lines or the shelves between them alone from the menu beside it. `changes` says by booking kind whether a run decides its bookings' lanes and times or their allocations; the menu names each by the panels it changes, and marks their heads. One function may take several decisions: from Allocation.Types.OptimiseDecisionRequest it is told which was picked.",
+      "keywords": [
+        "Allocation",
+        "panels",
+        "optimise",
+        "Elara",
+        "decisions",
+        "changes",
+        "booking",
+        "allocations",
+        "menu",
+        "OptimiseDecisionRequest",
+        "OptimiseRequest",
+        "OptimiseResult",
+        "Func.bind",
+        "e3.function"
+      ],
+      "imports": [
+        "import { East, example, some, variant } from \"@elaraai/east\";",
+        "import { Box, Reactive, UIComponentType } from \"@elaraai/east-ui\";",
+        "import { Allocation, Data, Func, Record, Schedule } from \"@elaraai/e3-ui\";",
+        "import {\n    warehouseAisles, warehouseBayLoad, warehouseBays, warehouseDay, warehouseDays, warehouseLineLoad, warehouseLines, warehouseShelves, warehouseStockByAisle,\n} from \"./warehouse.js\";",
+        "import { bookBays, bookLines, chooseOpenShelves, openDeliveries, openOrders, openPulls, openRuns, openShelfFit, planDay } from \"./warehouse-decisions.js\";"
+      ],
+      "languages": [
+        "tsx"
+      ],
+      "source": "// The Elara eye over several decisions: `optimise` is a run by name for each — its e3.function, what it may change, and its words — so a planner optimises the whole day from the eye, or the bays, the lines or the shelves between them alone from the menu beside it. `changes` says by booking kind whether a run decides its bookings' lanes and times or their allocations; the menu names each by the panels it changes, and marks their heads. One function may take several decisions: from Allocation.Types.OptimiseDecisionRequest it is told which was picked.\n// inputs: []\nEast.function([], UIComponentType, _$ => <Reactive>{$ => {\n        const ins = $.let(Record.bind(openDeliveries));\n        const outs = $.let(Record.bind(openRuns));\n        const orders = $.let(Data.bind(openOrders));\n        const pulls = $.let(Data.bind(openPulls));\n        const shelves = $.let(Data.bind(warehouseShelves));\n        const bays = $.let(Data.bind(warehouseBays));\n        const lines = $.let(Data.bind(warehouseLines));\n        const days = $.let(Record.bind(warehouseDays));\n        // What the records book, whichever day: the board reads the days it shows, and offers none of these again.\n        const booked = $.let(Data.bind(openDeliveries));\n        const drawn = $.let(Data.bind(openRuns));\n        const ordered = $.let(booked.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const pulled = $.let(drawn.read().toSet((_$, b) => b.order.unwrap(\"some\", () => \"\")));\n        const fit = $.let(Func.bind(openShelfFit));\n        // The app's optimiser, a run for each decision: the eye starts the whole day, and its menu each one alone. One function\n        // chooses the shelves of either kind, told which was picked.\n        const day = $.let(Func.bind(planDay));\n        const intoBays = $.let(Func.bind(bookBays));\n        const shelve = $.let(Func.bind(chooseOpenShelves));\n        const intoLines = $.let(Func.bind(bookLines));\n        return <Box width=\"100%\" height=\"760px\"><Allocation id=\"allocationPanelsDecisions\" title=\"Warehouse day\" inspector fit={{ deliveries: fit, runs: fit }}\n            optimise={{\n                day: { run: day, label: \"Whole day\" },\n                bays: { run: intoBays, changes: { deliveries: \"booking\" } },\n                shelves: { run: shelve, changes: { deliveries: \"allocations\" } },\n                pulls: { run: shelve, changes: { runs: \"allocations\" } },\n                lines: { run: intoLines, changes: { runs: \"booking\" } },\n            }}\n            panels={[\n                { of: \"bays\", every: variant(\"minutes\", 30), hours: { from: 6, to: 15 }, summary: { title: \"Load\", of: warehouseBayLoad, stages: warehouseAisles, legend: \"By aisle\" } },\n                { of: \"shelves\", every: { day: variant(\"hours\", 4) }, summary: { title: \"Stock by aisle\", of: warehouseStockByAisle, stages: warehouseAisles, legend: \"By aisle\" } },\n                { of: \"lines\", every: variant(\"hours\", 1), hours: { from: 6, to: 22 }, summary: { title: \"Load\", of: warehouseLineLoad, stages: warehouseAisles, legend: \"By aisle\" } },\n            ]}\n            view={{ layout: \"timeline\", date: warehouseDay, period: \"day\" }}\n            events={{\n                deliveries: Schedule.events(ins, {\n                    name: \"Delivery\", icon: \"box\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"bays\" }, request: { field: \"order\", of: \"orders\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", lands: \"lands\" },\n                }),\n                runs: Schedule.events(outs, {\n                    name: \"Run\", icon: \"play\", start: \"start\", end: \"end\",\n                    resource: { field: \"lane\", of: \"lines\" }, request: { field: \"order\", of: \"pulls\" },\n                    quantity: { field: \"pallets\", unit: \"pal\" }, allocations: { field: \"shelves\", of: \"shelves\", flow: \"out\" },\n                }),\n            }}\n            resources={{\n                bays: Schedule.resources(bays.read(), { name: \"Bays\", icon: \"truck-ramp-box\", label: b => b.name }),\n                shelves: Schedule.resources(shelves.read(), {\n                    name: \"Shelves\", icon: \"boxes-stacked\", label: s => s.name, meta: s => some(s.aisle),\n                    min: _s => 0.0, max: s => s.max, stock: s => ({ at: s.countedAt, quantity: s.counted }),\n                }),\n                lines: Schedule.resources(lines.read(), { name: \"Lines\", icon: \"industry\", label: l => l.name }),\n            }}\n            requests={{\n                orders: Allocation.requests(orders.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => ordered.has(code),\n                }),\n                pulls: Allocation.requests(pulls.read(), {\n                    label: o => o.code, quantity: o => o.pallets, duration: o => variant(\"hours\", o.hours), meta: o => some(o.goods), due: o => some(o.due), booked: (_o, code) => pulled.has(code),\n                }),\n            }}\n            periods={Schedule.periods(days, { every: \"day\", status: { field: \"state\", draft: \"draft\", published: \"published\" } })}\n            library={[Allocation.library.requests(\"orders\"), Allocation.library.requests(\"pulls\")]}\n            labels={{ resource: { one: \"Shelf\", other: \"Shelves\" }, kinds: {\n                deliveries: { lane: \"Bay\", request: { one: \"Delivery\", other: \"Deliveries\" } },\n                runs: { lane: \"Line\", request: \"Run\", booking: \"Run\" },\n            } }} />\n        </Box>;\n    }}</Reactive>)"
     },
     {
       "id": "e3-ui:fit.examples.ts:allocationDayLoads",

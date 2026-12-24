@@ -27,11 +27,19 @@
  * buttons; on a narrower one it stays in the first row and folds there as
  * above (ruled 3 Nov 2026).
  *
+ * Where the app's optimiser takes one decision at a time as well as them all,
+ * the item is the eye beside its menu ({@link OptimiseMenuButton}), one box in
+ * the same place and the same folds.
+ *
  * @packageDocumentation
  */
 
 import { FLOOR_RANK, type ToolbarItem } from "../toolbar/index.js";
 import { OptimiseButton, type OptimiseButtonProps } from "./button.js";
+import { OptimiseMenuButton, type OptimiseMenuButtonProps } from "./menu-button.js";
+
+/** The runs an eye with a menu lists, and what the menu does. */
+export type OptimiseToolbarMenu = Pick<OptimiseMenuButtonProps, "choices" | "onPick" | "onAim">;
 
 /**
  * The rank of the eye's step into its builder's View: a rung of the row's
@@ -57,18 +65,20 @@ export const EYE_SECOND_ROW_FROM = 312;
  * eye's entry gives it its step into the View ({@link OPTIMISE_RANK}).
  *
  * @param props - The button's props ({@link OptimiseButtonProps})
+ * @param menu - The runs its menu lists, where the app's optimiser takes several decisions
  * @returns The item, keyed `optimise`, on the end side
  */
-export function optimiseToolbarItem(props: OptimiseButtonProps): ToolbarItem {
+export function optimiseToolbarItem(props: OptimiseButtonProps, menu?: OptimiseToolbarMenu): ToolbarItem {
+    const eye = (size: OptimiseButtonProps["size"]) => menu === undefined ? <OptimiseButton {...props} size={size} /> : <OptimiseMenuButton {...props} {...menu} size={size} />;
     return {
         key: "optimise",
         side: "end",
-        forms: [<OptimiseButton {...props} />],
+        forms: [eye(props.size)],
         // In a phone's frame the eye goes with the history into the toolbar's second row, before Issues (Mobile Builder
         // Frame Spec R4): it never leaves the toolbar.
-        secondRow: <OptimiseButton {...props} size="row" />,
+        secondRow: eye("row"),
         secondRowFrom: EYE_SECOND_ROW_FROM,
-        // Its one form's width moves with its size alone.
-        version: props.size ?? "md",
+        // Its one form's width moves with its size, and with its menu's chevron.
+        version: `${props.size ?? "md"}${menu === undefined ? "" : "+"}`,
     };
 }

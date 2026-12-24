@@ -567,7 +567,7 @@ export function DockPane(props: DockPaneProps) {
         const rail = (
             <ChakraBox key="rail" css={styles.rail} title={label} data-active={active ? "" : undefined}>
                 {icon !== undefined && (
-                    <ChakraBox as="span" css={styles.iconTile}>
+                    <ChakraBox as="span" css={styles.iconTile} data-dock-rail-icon="">
                         <FontAwesomeIcon icon={icon as IconName} />
                     </ChakraBox>
                 )}
@@ -580,7 +580,7 @@ export function DockPane(props: DockPaneProps) {
                 {mark !== undefined && <ChakraBox as="span" css={styles.railMark} role="img" aria-label={mark.label} title={mark.label} data-tone={mark.tone} data-dock-mark="">
                     <FontAwesomeIcon icon={mark.icon as IconName} />
                 </ChakraBox>}
-                {label !== undefined && <ChakraBox as="span" css={styles.railLabel}>{label}</ChakraBox>}
+                {label !== undefined && <ChakraBox as="span" css={styles.railLabel} data-dock-rail-label="">{label}</ChakraBox>}
                 {detail !== undefined && <ChakraBox as="span" css={styles.railDetail} data-dock-detail="">{detail}</ChakraBox>}
                 {props.railBody !== undefined && <ChakraBox css={styles.railBody} data-dock-rail-body="">{props.railBody}</ChakraBox>}
             </ChakraBox>

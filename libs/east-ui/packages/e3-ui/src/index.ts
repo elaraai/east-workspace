@@ -381,3 +381,4 @@ export {
 export type { AllocationPanel, AllocationPeriod } from "./allocation/panels.js";
 export type { AllocationPanelSummaryConfig, AllocationSummaryFunction } from "./allocation/summary.js";
 export type { AllocationRequests, AllocationRequestsConfig } from "./allocation/adapters.js";
+export type { AllocationOptimiseDecision } from "./allocation/optimise-runs.js";

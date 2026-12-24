@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "vitest";
 import {
-    HOURS_W, LANE_LEAST, LANE_MOST, LANE_NARROW, PANEL_RAIL, ROWS_LEAST, fitPanels, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, shownPanels, togglePanel,
+    HOURS_W, LANE_LEAST, LANE_MOST, LANE_NARROW, PANEL_RAIL, ROWS_LEAST, fitPanels, laneWidths, openPanel, panelSide, panelsAcross, panelsLeast, showPanels, shownPanels, togglePanel,
     type PanelLayout, type PanelRoom, type PanelsRoom, type PanelsView,
 } from "./panels.js";
 
@@ -146,5 +146,33 @@ describe("what the viewer opened", () => {
     test("a panel the board no longer has is dropped, and with none left the first is open", () => {
         expect(shownPanels({ timeline: ["gone", "rows"], table: [], last: "gone" }, at(wide))).toEqual(["rows"]);
         expect(shownPanels({ timeline: ["gone"], table: [], last: "gone" }, at(wide))).toEqual(["west"]);
+    });
+});
+
+describe("the panels something is about to change, shown before it does", () => {
+    const at = (room: number, layout: PanelLayout = "timeline", panels = THREE): PanelsRoom => ({ panels, layout, room, gutter: GUTTER, selected: NONE, single: false });
+    /** A view with these open, whichever the layout. */
+    const having = (open: readonly string[]): PanelsView => ({ timeline: open, table: open, last: open[0]! });
+
+    test("whatever is open, and however much room there is, what was asked for shows wherever it fits by itself, and what was open beside it stays where there is room for both", () => {
+        for (const layout of LAYOUTS) for (const panels of [TWO, THREE]) for (const open of sets(panels)) for (const ids of sets(panels)) for (const room of WIDTHS) {
+            const where = at(room, layout, panels), now = showPanels(having(open), ids, where), shown = shownPanels(now, where), said = `${layout} ${open.join()} → ${ids.join()} in ${room}`;
+            if (panelsLeast(panels, ids, layout, GUTTER) <= room) for (const id of ids) expect(shown, said).toContain(id);
+            if (panelsLeast(panels, [...new Set([...open, ...ids])], layout, GUTTER) <= room) for (const id of open) expect(shown, said).toContain(id);
+            expect(shown.length, said).toBeGreaterThan(0);
+        }
+    });
+
+    test("showing already, or none of the board's, the view is the one it was; the other layout's is kept", () => {
+        const view = having(["west", "rows"]);
+        expect(showPanels(view, ["rows"], at(3000))).toBe(view);
+        expect(showPanels(view, ["gone"], at(3000))).toBe(view);
+        expect(showPanels(view, ["east"], at(3000)).table).toBe(view.table);
+    });
+
+    test("one panel, or a pair, folds what was open rather than give way to it; the whole board opens what fits beside what is open", () => {
+        const pair = panelsLeast(THREE, ["rows", "east"], "timeline", GUTTER);
+        expect(shownPanels(showPanels(having(["west"]), ["rows", "east"], at(pair)), at(pair))).toEqual(["rows", "east"]);
+        expect(shownPanels(showPanels(having(["west"]), ["west", "rows", "east"], at(pair)), at(pair))).toContain("west");
     });
 });

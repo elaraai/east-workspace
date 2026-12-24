@@ -90,6 +90,7 @@ import { defineSlotRecipe } from "@chakra-ui/react";
 import { fontAwesomeSize } from "../icon-size.js";
 import { centredLine, oneLineBox } from "../one-line-box.js";
 import { CONFLICT_RING } from "../conflict-ring.js";
+import { ELARA_RING } from "../elara-ring.js";
 import { INSPECTOR_STATUS } from "./inspector.js";
 import { heldToolbarSlot, retainedColumn, retainedRow, widestToolbarSlot } from "./loading.js";
 import { linkRibbons, linkSelectedInk } from "./links/ribbons.js";
@@ -230,6 +231,25 @@ const cardFace = {
     ...refusedEdit,
     // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
     "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
+} as const;
+
+/** The mark a panel's head wears while a run is about it: the Elara ring and its halo; pulsing while the run is out. */
+const AIM_MARK = { boxShadow: ELARA_RING, transitionProperty: "box-shadow, color", transitionDuration: "{durations.fast}", transitionTimingFunction: "{easings.out}" } as const;
+const AIM_PULSE = { animation: "optimise-aim calc({durations.slow} * 4) {easings.inOut} infinite", _motionReduce: { animation: "none" } } as const;
+/** What the mark is drawn round: an open panel's head row, or a folded one's rail. */
+const AIM_HEAD = ":is([data-dock-row], [data-collapsed])";
+/**
+ * The panels a run of the optimiser is about, said on their own heads while the eye's menu is on it and while it is out: an open
+ * one's head row, a folded one's rail, each ringed whole, so the menu open over a part of it never hides it, its name in the
+ * Elara ink. Never on what a panel holds: an item that glows is one a run changed.
+ */
+const AIMED = {
+    [`&[data-optimise-aim] ${AIM_HEAD}`]: {
+        position: "relative",
+        "&::after": { content: '""', position: "absolute", inset: "4px", borderRadius: "md", pointerEvents: "none", ...AIM_MARK },
+    },
+    "&[data-optimise-aim] :is([role=tab], [role=tab] [data-tab-count], [data-dock-rail-icon], [data-dock-rail-label])": { color: "elara.ink" },
+    [`&[data-optimise-aim=running] ${AIM_HEAD}::after`]: AIM_PULSE,
 } as const;
 
 /**
@@ -445,6 +465,9 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             borderBottomWidth: "1px", borderColor: "border.subtle",
             "& > span:first-of-type": headUpper,
             "& > span:last-of-type": { ...headLower, justifyContent: "center", color: "fg.subtle", "& svg": fontAwesomeSize("10px") },
+            // A run about the links between the two panels beside it.
+            "[data-optimise-aim] > &": { "& svg": { color: "elara.ink", borderRadius: "sm", padding: "3px", boxSizing: "content-box", ...AIM_MARK } },
+            "[data-optimise-aim=running] > &": { "& svg": AIM_PULSE },
         },
         resourcePane: {
             position: "relative", flex: 1, minWidth: 0, height: "100%", overflow: "auto", overscrollBehavior: "contain", scrollSnapType: "y mandatory", scrollPaddingTop: PINNED,
@@ -846,7 +869,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         panels: { position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden", isolation: "isolate", background: "bg.surface",
             "&[data-narrow]": { flexDirection: "column" } },
         // Its row's range is words where a tab's count is a number: they keep their own case.
-        panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" }, ...RUN_LANDS },
+        panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" }, ...RUN_LANDS, ...AIMED },
         // Under 480px one panel shows at a time (#2097), the strip that switches them over it: under a finger its names are 44px
         // tall by their boxes, the one way from a panel to the next.
         panelSwitch: { flex: "none", padding: "8px", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface", _coarse: { "& [role=radio]": { minHeight: "44px" } } },
