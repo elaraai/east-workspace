@@ -29,7 +29,7 @@ const panelOf = (slot: string) => ({ ...payload.panels.find(panel => panel.slot 
 const INS = rows({ a: booking("d1", on(0, 9), 60, "D-1", [["t1", 10], ["t2", 5]]), b: booking("d2", on(0, 11), 60, "D-2", [["t2", 7]]), c: booking("d1", on(1, 9), 60, "D-3", [["t1", 4]]) });
 const TODAY = rows({ a: INS.get("a")!, b: INS.get("b")! });
 /** A booking kind, as a board has it. */
-function kindOf(over: Partial<KindBoard> & { readonly shown?: readonly string[]; readonly plan?: SortedMap<string, Booking>; readonly day?: SortedMap<string, Booking> } = {}): KindBoard {
+function kindOf(over: Omit<Partial<KindBoard>, "plan"> & { readonly shown?: readonly string[]; readonly plan?: SortedMap<string, Booking>; readonly day?: SortedMap<string, Booking> } = {}): KindBoard {
     const value = kindValue(payload, 0), { shown, plan = INS, day = TODAY, ...rest } = over;
     return {
         slot: "ins", value, domain: allocationDomain(value.booking.rowType), context: allocationContext(value), lanes: "docks", holder: "racks", across: false, bin: HOUR / 2,

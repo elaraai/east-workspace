@@ -102,7 +102,7 @@ describe("the panels' summaries over the board's own records", () => {
             const fit = $.let(Func.bind(ex.warehouseShelfFit));
             const Context = Allocation.Types.SummaryContext({ deliveries: ex.warehouseDeliveries.type.value });
             return Allocation({
-                id: "failingSummary", view: { layout: "timeline", date: TUE, open: ["bays", "shelves"] }, fit,
+                id: "failingSummary", view: { layout: "timeline", date: TUE, open: ["bays", "shelves"] }, fit: { deliveries: fit },
                 panels: [
                     { of: "bays", every: variant("minutes", 30), hours: { from: 6, to: 15 }, summary: { title: "Load", of: East.function([Context], Allocation.Types.Summary, (_$2, { columns, resources }) => ({
                         columns: columns.map((_$3) => East.value({ values: new Map(), max: some(resources.get("no such shelf").max), label: none, tone: none }, Allocation.Types.SummaryBar)), note: none,
