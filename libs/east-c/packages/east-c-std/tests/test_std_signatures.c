@@ -5,8 +5,8 @@
  * Node platform declares for it, so the compile checks each call of it — the
  * number and types of its arguments and its output — once, before the program
  * runs. A function registered without one fails here. The only exceptions are
- * the generics whose output is their type parameter, which the registry can
- * hold no signature for; they are listed by name, so a new one fails too.
+ * the generics, which are called with a type parameter and which the registry
+ * can hold no signature for; they are listed by name, so a new one fails too.
  *
  * Then the check itself: calls with too few arguments, or arguments of
  * another type, are refused at compile; and the generics, whose calls the
@@ -97,8 +97,10 @@ static const struct {
 };
 #define NUM_CONCRETE (sizeof CONCRETE / sizeof CONCRETE[0])
 
-/* The generics whose output is their type parameter T. */
-static const char *const GENERIC[] = {"fs_open_beast", "json_next", "json_value", "csv_next"};
+/* The generics: called with a type parameter T, which all but json_schema give
+ * back a value of. */
+static const char *const GENERIC[] = {"fs_open_beast",   "json_next",   "json_value",
+                                      "json_value_text", "json_schema", "csv_next"};
 #define NUM_GENERIC (sizeof GENERIC / sizeof GENERIC[0])
 
 typedef struct {
@@ -249,7 +251,8 @@ static void test_generics_check_their_arguments(void)
     static const struct {
         const char *name;
         size_t num_args;
-    } generics[] = {{"fs_open_beast", 1}, {"json_next", 1}, {"json_value", 2}, {"csv_next", 1}};
+    } generics[] = {{"fs_open_beast", 1},   {"json_next", 1},   {"json_value", 2},
+                    {"json_value_text", 2}, {"json_schema", 1}, {"csv_next", 1}};
     EastType *row = east_array_type(&east_integer_type);
     for (size_t g = 0; g < sizeof generics / sizeof generics[0]; g++) {
         const char *name = generics[g].name;

@@ -29,6 +29,7 @@ import { toEastTypeValue, type EastTypeValue } from "../type_of_type.js";
 import type { EastType, ValueTypeOf } from "../types.js";
 import type { Beast2ElementOf } from "./beast2/v5/stream.js";
 import { jsonFlatOptionPayload, jsonParseDateTime } from "./json.js";
+import { findWithinType } from "./json_form.js";
 import { EAST_JSON_PATTERNS } from "./json_schema.js";
 
 /**
@@ -174,57 +175,25 @@ function asTypeValue(type: EastType | EastTypeValue): EastTypeValue {
  * JSON form. Throws `TypeError` synchronously if `Never`, `Function`, or
  * `AsyncFunction` appears anywhere in the type graph.
  */
-function assertJsonForm(type: EastTypeValue, fn: string, visited: Set<bigint> = new Set()): void {
-  switch (type.type) {
-    case "Never":
-      throw new TypeError(`${fn}: Never has no JSON form`);
-    case "Function":
-    case "AsyncFunction":
-      throw new TypeError(`${fn}: ${type.type} has no JSON form`);
-    case "Null":
-    case "Boolean":
-    case "Integer":
-    case "Float":
-    case "String":
-    case "DateTime":
-    case "Blob":
-      return;
-    case "Array":
-    case "Set":
-    case "Ref":
-      assertJsonForm(type.value as EastTypeValue, fn, visited);
-      return;
-    case "Vector":
-    case "Matrix": {
-      const elem = type.value as EastTypeValue;
-      if (elem.type !== "Float" && elem.type !== "Integer" && elem.type !== "Boolean") {
-        throw new TypeError(`${fn}: a ${type.type} element must be Float, Integer or Boolean`);
-      }
-      return;
+function assertJsonForm(type: EastTypeValue, fn: string): void {
+  const found = findWithinType(type, node => {
+    switch (node.type) {
+      case "Never":
+      case "Function":
+      case "AsyncFunction":
+        return true;
+      case "Vector":
+      case "Matrix":
+        return node.value.type !== "Float" && node.value.type !== "Integer" && node.value.type !== "Boolean";
+      default:
+        return false;
     }
-    case "Dict": {
-      const d = type.value as { key: EastTypeValue; value: EastTypeValue };
-      assertJsonForm(d.key, fn, visited);
-      assertJsonForm(d.value, fn, visited);
-      return;
-    }
-    case "Struct":
-    case "Variant": {
-      const fields = type.value as { name: string; type: EastTypeValue }[];
-      for (const f of fields) assertJsonForm(f.type, fn, visited);
-      return;
-    }
-    case "Recursive": {
-      const rec = type.value as { type: "wrapper" | "ref"; value: any };
-      if (rec.type === "wrapper") {
-        const w = rec.value as { id: bigint; inner: EastTypeValue };
-        if (visited.has(w.id)) return;
-        visited.add(w.id);
-        assertJsonForm(w.inner, fn, visited);
-      }
-      return;
-    }
+  });
+  if (found === undefined) return;
+  if (found.type === "Vector" || found.type === "Matrix") {
+    throw new TypeError(`${fn}: a ${found.type} element must be Float, Integer or Boolean`);
   }
+  throw new TypeError(`${fn}: ${found.type} has no JSON form`);
 }
 
 /**
@@ -364,6 +333,8 @@ type Frame =
 class JsonStreamCore {
   private buf: Uint8Array = new Uint8Array(0);
   private pos = 0;
+  /** Where `buf` starts in the document, in bytes. */
+  private base = 0;
   private eof = false;
 
   /** RFC 6901 path stack for error pointers. */
@@ -401,6 +372,8 @@ class JsonStreamCore {
   private strPendingRun = false;
   private strEscape: 0 | 1 | 2 = 0;
   private strHex = "";
+  /** Whether an escape named half of a character, which no String holds alone. */
+  private strHalves = false;
   private strDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
   /** Resumable number scanner state. */
@@ -443,6 +416,7 @@ class JsonStreamCore {
     }
     if (chunk.length === 0) return;
     const rem = this.buf.length - this.pos;
+    this.base += this.pos;
     if (rem === 0) {
       this.buf = chunk;
       this.pos = 0;
@@ -637,6 +611,7 @@ class JsonStreamCore {
       this.strPendingRun = false;
       this.strEscape = 0;
       this.strHex = "";
+      this.strHalves = false;
     }
     for (;;) {
       if (this.strEscape === 1) {
@@ -671,7 +646,9 @@ class JsonStreamCore {
           this.fail(`invalid \\u escape "\\u${this.strHex}"`);
         }
         if (!this.strSkip) {
-          this.strParts.push(String.fromCharCode(parseInt(this.strHex, 16)));
+          const codeUnit = parseInt(this.strHex, 16);
+          this.strParts.push(String.fromCharCode(codeUnit));
+          if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) this.strHalves = true;
         }
         this.strEscape = 0;
         this.strHex = "";
@@ -716,7 +693,8 @@ class JsonStreamCore {
       }
       this.advance(1);
       if (b === QUOTE) {
-        const out = this.strSkip ? "" : (this.strParts.length === 1 ? this.strParts[0]! : this.strParts.join(""));
+        let out = this.strSkip ? "" : (this.strParts.length === 1 ? this.strParts[0]! : this.strParts.join(""));
+        if (this.strHalves) out = out.replace(/[\ud800-\udfff]/gu, "\ufffd"); // each left without its other
         this.strActive = false;
         this.strParts = [];
         return out;
@@ -955,7 +933,12 @@ class JsonStreamCore {
       if (sp === NEED_MORE) return NEED_MORE;
       const b = this.peekByte();
       if (b === NEED_MORE) return NEED_MORE;
-      if (b !== EOF) return this.failWithDescribe("expected end of document, got ");
+      if (b !== EOF) {
+        const at = this.base + this.pos;
+        const desc = this.describe();
+        if (desc === NEED_MORE) return NEED_MORE;
+        this.fail(`expected end of document, got ${desc} at byte ${at}`);
+      }
       this.op = "none";
       return undefined;
     }
@@ -2392,7 +2375,8 @@ export class JsonReader {
 
   /**
    * Skips trailing JSON whitespace and throws {@link JsonReadError} if any
-   * non-whitespace token remains in the stream.
+   * non-whitespace token remains in the stream, naming it and the byte it
+   * starts at, counted from 0.
    *
    * @throws {JsonReadError} When trailing tokens appear after the root JSON value or the reader is closed
    */
@@ -2580,7 +2564,8 @@ export class AsyncJsonReader {
 
   /**
    * Skips trailing JSON whitespace and throws {@link JsonReadError} if any
-   * non-whitespace token remains in the stream.
+   * non-whitespace token remains in the stream, naming it and the byte it
+   * starts at, counted from 0.
    *
    * @throws {JsonReadError} When trailing tokens appear after the root JSON value or the reader is closed
    */

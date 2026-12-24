@@ -131,4 +131,4 @@ seeds and a fixed set of inputs made from them
 - `packages/east-c/tests/` — unit tests and compliance runner.
 - `packages/east-c-std/` — platform functions.
 - `packages/east-c-datascience/` — the data-science platform functions (C++); `src/value_util.h` is how C++ reads East values and builds results in the declared type.
-- `packages/east-c/include/east/location.h` — `EastLocation`, on its own so `eval_result.h` (what a platform function answers) names no IR header; the headers a platform package reaches (`types.h`, `values.h`, `eval_result.h`, `platform.h`, `hashmap.h`) carry `extern "C"` guards for C++ consumers.
+- `packages/east-c/include/east/location.h` — `EastLocation`, on its own so `eval_result.h` (what a platform function answers) names no IR header; the headers a platform package reaches (`types.h`, `values.h`, `json.h`, `eval_result.h`, `platform.h`, `hashmap.h`) carry `extern "C"` guards for C++ consumers.

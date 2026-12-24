@@ -18,6 +18,28 @@ export function allocateTypedArray(elementType: EastTypeValue, length: number): 
   throw new Error(`Unsupported vector element type: ${elementType.type}`);
 }
 
+/** Allocates a TypedArray of a length the program gives: one that is negative,
+ *  or more than can be had, is an error the program can catch. */
+export function allocateLength(elementType: EastTypeValue, length: number, loc_id: bigint, source_map: SourceMap | null): Float64Array | BigInt64Array | Uint8ClampedArray {
+  try {
+    return allocateTypedArray(elementType, length);
+  } catch (e: unknown) {
+    if (!(e instanceof RangeError)) throw e;
+    throw new EastError(e.message, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+  }
+}
+
+/** Allocates the elements of a Matrix of a shape the program gives, as
+ *  {@link allocateLength} does those of a Vector. Two negative sides, or one
+ *  beside a side of 0, multiply to a length that could be had: refused alike. */
+export function allocateShape(elementType: EastTypeValue, rows: bigint, cols: bigint, loc_id: bigint, source_map: SourceMap | null): Float64Array | BigInt64Array | Uint8ClampedArray {
+  const length = Number(rows) * Number(cols);
+  if (rows < 0n || cols < 0n) {
+    throw new EastError(`Invalid typed array length: ${length}`, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+  }
+  return allocateLength(elementType, length, loc_id, source_map);
+}
+
 /** Wraps to East's 64-bit Integer semantics */
 export function wrapI64(x: bigint): bigint {
   return BigInt.asIntN(64, x);

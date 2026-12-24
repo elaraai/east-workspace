@@ -59,6 +59,17 @@ await describe("JSON grammar", (test) => {
         }
     });
 
+    test("half of a character reads as U+FFFD", $ => {
+        for (const [text, value] of [
+            ["\\ud83d", "\ufffd"], ["\\ude00", "\ufffd"], ["a\\ud83db", "a\ufffdb"], ["\\ude00\\ud83d", "\ufffd\ufffd"],
+            ["\\ud83d\\ud83d\\ude00", "\ufffd\u{1F600}"], ["\\ud83d\\ude00", "\u{1F600}"], ["\\uD83D\\uDE00\\uDE00", "\u{1F600}\ufffd"],
+        ] as [string, string][]) {
+            $(assert.equal(East.value(`"${text}"`).parseJson(StringType), value));
+            $(assert.equal(East.value(`["${text}"]`).parseJson(ArrayType(StringType)), [value]));
+            $(assert.equal(East.value(`"${text}"`).parseJson(StringType).encodeUtf8(), new TextEncoder().encode(value)));
+        }
+    });
+
     test("what is passed over is held to the same grammar", $ => {
         // A Variant takes other fields beside its type and value, and passes
         // over them.

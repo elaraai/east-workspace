@@ -1773,5 +1773,26 @@ await describe("East", (test) => {
         // printType names a recursive type by its type id in the process, for
         // error messages; a type value names it by its id in every runtime.
         $(assert.equal(East.print(eastTypeType), printFor(EastTypeType)(toEastTypeValue(EastTypeType))));
-    })
+    });
+
+    test("$.const function embedding remaps variables inside struct fields and variant cases named 'type'", $ => {
+        const FieldLike = StructType({ name: StringType, type: IntegerType });
+        const TaggedLike = VariantType({ other: StringType, type: IntegerType });
+        const buildStruct = East.function([StringType, IntegerType], FieldLike, (_$, name, ty) =>
+            East.value({ name, type: ty }, FieldLike),
+        );
+        const matchVariant = East.function([TaggedLike], IntegerType, (_$, v) =>
+            v.match({
+                other: () => East.value(0n),
+                type: (_$, n) => n.add(1n),
+            }),
+        );
+        const _build = $.const(buildStruct);
+        const _match = $.const(matchVariant);
+        const built = $.let(_build("x", 41n));
+        $(assert.equal(built.name, "x"));
+        $(assert.equal(built.type, 41n));
+        $(assert.equal(_match(East.value(variant("type", 41n), TaggedLike)), 42n));
+        $(assert.equal(_match(East.value(variant("other", "a"), TaggedLike)), 0n));
+    });
 });

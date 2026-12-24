@@ -267,7 +267,8 @@ export function manualLoadTests(setup: BackendSetup): void {
 
       const second = l.worker(l.storage, LEASE_PASSED_MS);
       assert.equal((await l.ended(second, job)).state.type, 'lost');
-      void second.close();
+      // Closed, or its queue's loop may still take the next load
+      await second.close();
       resume();
       // The stalled worker runs the next load once it is done with this one
       assert.equal((await l.ended(first, await l.send(ws, 2n))).state.type, 'committed');
@@ -462,8 +463,11 @@ export function manualLoadTests(setup: BackendSetup): void {
       const ends = new Set<string>();
       for (let writes = 0, stopped = true; stopped; writes++) {
         const ws = await l.workspace();
+        const before = l.worker(l.storage);
+        assert.equal((await l.ended(before, await l.send(ws, 5n))).state.type, 'committed');
+        // Closed, or its queue's loop may still take the next load
+        await before.close();
         const second = l.worker(l.storage, LEASE_PASSED_MS);
-        assert.equal((await l.ended(second, await l.send(ws, 5n))).state.type, 'committed');
         const job = await l.send(ws, 0n);
         const first = l.worker(stopsAfter(l.storage, writes));
         const left = await first.execute(l.repo, ws, 'orders', 'erp', job.id, { waitMs: 450 });

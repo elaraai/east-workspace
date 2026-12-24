@@ -15,6 +15,7 @@
 #include "std_internal.h"
 #include <east/eval_result.h>
 #include <east/hashmap.h>
+#include <east/platform.h>
 #include <east/serialization.h>
 #include <east/types.h>
 #include <east/values.h>
@@ -329,6 +330,29 @@ static EvalResult json_next(EastValue **args, size_t num_args, EastType **input_
     return eval_ok(value);
 }
 
+/* The one value `bytes` hold at `pointer`, read as `type`. A whole document
+ * ("") holds nothing after its value; past a value inside one, nothing is
+ * examined. The bytes stay the caller's. */
+static EvalResult json_read_one(const char *fn, const JsonBytes *bytes, const EastValue *pointer,
+                                EastType *type)
+{
+    char *err = NULL;
+    EastJsonReader *reader = json_reader(bytes, pointer, false, &err);
+    EastValue *value = reader ? east_json_reader_read(reader, type, &err) : NULL;
+    if (value && pointer->data.string.len == 0 && !east_json_reader_expect_end(reader, &err)) {
+        east_value_release(value);
+        value = NULL;
+    }
+    east_json_reader_free(reader);
+    if (!value) {
+        EvalResult r = json_error(fn, err ? err : "cannot read the value");
+        free(err);
+        return r;
+    }
+    free(err);
+    return eval_ok(value);
+}
+
 static EvalResult json_value(EastValue **args, size_t num_args, EastType **input_types,
                              size_t num_input_types, EastType *output_type)
 {
@@ -344,22 +368,52 @@ static EvalResult json_value(EastValue **args, size_t num_args, EastType **input
     const char *detail = NULL;
     if (!json_map_file(path, &bytes, &detail))
         return json_error("json_value", detail ? detail : "cannot open the document");
+    EvalResult result = json_read_one("json_value", &bytes, args[1], output_type);
+    json_bytes_release(&bytes);
+    return result;
+}
+
+static EvalResult json_value_text(EastValue **args, size_t num_args, EastType **input_types,
+                                  size_t num_input_types, EastType *output_type)
+{
+    (void)input_types;
+    (void)num_input_types;
+    if (!east_std_strings(args, num_args, 2))
+        return json_error("json_value_text",
+                          "takes two arguments, a document and a pointer (Strings)");
+    if (!output_type) return json_error("json_value_text", "the value's type is unknown");
+
+    /* Read before the call returns, so the bytes are borrowed, not copied. */
+    JsonBytes bytes = {
+        .data = args[0]->data.string.data, .len = args[0]->data.string.len, .mapped = false};
+    return json_read_one("json_value_text", &bytes, args[1], output_type);
+}
+
+static EvalResult json_schema(EastValue **args, size_t num_args, EastType **input_types,
+                              size_t num_input_types, EastType *output_type)
+{
+    (void)input_types;
+    (void)num_input_types;
+    (void)output_type;
+    if (!east_std_strings(args, num_args, 1))
+        return json_error("json_schema", "takes one argument, a draft's name (a String)");
+    const char *draft = east_std_c_text(args[0]);
+    if (!draft) return json_error("json_schema", "the draft holds a NUL");
+    size_t num_params = 0;
+    EastType **params = east_platform_current_type_params(&num_params);
+    if (!params || num_params < 1 || !params[0])
+        return json_error("json_schema", "the type to describe is unknown");
 
     char *err = NULL;
-    EastJsonReader *reader = json_reader(&bytes, args[1], false, &err);
-    EastValue *value = NULL;
-    if (reader) {
-        value = east_json_reader_read(reader, output_type, &err);
-        east_json_reader_free(reader);
-    }
-    json_bytes_release(&bytes);
-    if (!value) {
-        EvalResult r = json_error("json_value", err ? err : "cannot read the value");
+    char *schema = east_json_schema_for(params[0], draft, &err);
+    if (!schema) {
+        EvalResult r = json_error("json_schema", err ? err : "cannot emit JSON Schema");
         free(err);
         return r;
     }
-    free(err);
-    return eval_ok(value);
+    EastValue *text = east_string(schema);
+    free(schema);
+    return east_std_ok(text);
 }
 
 static EvalResult json_close(EastValue **args, size_t num_args, EastType **input_types,
@@ -375,8 +429,8 @@ static EvalResult json_close(EastValue **args, size_t num_args, EastType **input
     return eval_ok(east_null());
 }
 
-/* Both generics read their resolved output type from the call, as
- * fs_open_beast does, so one implementation serves every T. */
+/* Each generic reads its resolved types from the call, as fs_open_beast does,
+ * so one implementation serves every T. */
 static PlatformFn json_next_factory(EastType **type_params, size_t num_type_params)
 {
     (void)type_params;
@@ -391,6 +445,20 @@ static PlatformFn json_value_factory(EastType **type_params, size_t num_type_par
     return json_value;
 }
 
+static PlatformFn json_value_text_factory(EastType **type_params, size_t num_type_params)
+{
+    (void)type_params;
+    (void)num_type_params;
+    return json_value_text;
+}
+
+static PlatformFn json_schema_factory(EastType **type_params, size_t num_type_params)
+{
+    (void)type_params;
+    (void)num_type_params;
+    return json_schema;
+}
+
 void east_std_register_json(PlatformRegistry *reg)
 {
     EastType *handle[] = {&east_string_type};
@@ -400,9 +468,11 @@ void east_std_register_json(PlatformRegistry *reg)
                  &east_string_type);
     east_std_add(reg, "json_more", json_more, false, handle, 1, &east_boolean_type);
     east_std_add(reg, "json_close", json_close, false, handle, 1, &east_null_type);
-    /* Generic over T, their output: the registry holds no signature for a
+    /* Generic over T: the registry holds no signature for a
      * generic, so the compile check cannot see their calls, and each checks
      * its own arguments (east_std_strings). */
     platform_registry_add_generic(reg, "json_next", json_next_factory, false);
     platform_registry_add_generic(reg, "json_value", json_value_factory, false);
+    platform_registry_add_generic(reg, "json_value_text", json_value_text_factory, false);
+    platform_registry_add_generic(reg, "json_schema", json_schema_factory, false);
 }

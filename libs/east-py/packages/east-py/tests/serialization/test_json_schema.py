@@ -18,7 +18,11 @@ import re
 
 import pytest
 
-from east.serialization.json_schema import EAST_JSON_PATTERNS, json_schema_for
+from east.serialization.json_schema import (
+    EAST_JSON_PATTERNS,
+    json_schema_for,
+    json_schema_text,
+)
 from east.types.types import (
     ArrayType,
     AsyncFunctionType,
@@ -316,5 +320,10 @@ def test_refuses_types_with_no_json_form(typ, message):
 
 
 def test_refuses_a_release_it_does_not_emit():
-    with pytest.raises(ValueError, match="does not emit"):
-        json_schema_for(StringType, draft="draft-04")
+    with pytest.raises(ValueError, match='unsupported draft "draft-04"'):
+        json_schema_for(StringType, draft="draft-04")  # type: ignore[arg-type]
+
+
+def test_empty_draft_defaults_to_2020_12_and_schema_text_matches_dict():
+    text = json_schema_text(StringType, draft="")
+    assert text == json.dumps(json_schema_for(StringType), separators=(",", ":"))

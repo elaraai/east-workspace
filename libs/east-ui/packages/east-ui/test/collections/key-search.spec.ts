@@ -18,7 +18,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    BlobType, BooleanType, DateTimeType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType,
+    BlobType, BooleanType, DateTimeType, FloatType, IntegerType, NullType, OptionType, StringType, StructType, VariantType, VectorType,
     compareFor, equalFor, none, parseFor, printFor, some, toEastTypeValue, variant,
     type EastType,
 } from "@elaraai/east";
@@ -67,8 +67,8 @@ function holds(type: EastType, keys: readonly unknown[], query: DatasetKeyQuery)
     assert.deepEqual(seekRange(type, keys, range), expected, `${label} as ${JSON.stringify({ from: range.from, to: range.to })}`);
 }
 
-/** Each key type, its probes (two in three of them keys), and keys no literal writes. */
-const CASES: { name: string; type: EastType; probes: unknown[]; unwritten?: unknown[] }[] = [
+/** Each key type, and its probes (two in three of them keys). */
+const CASES: { name: string; type: EastType; probes: unknown[] }[] = [
     {
         name: "a String, by code point: the surrogates' block, the last code point, NUL",
         type: StringType,
@@ -82,11 +82,11 @@ const CASES: { name: string; type: EastType; probes: unknown[]; unwritten?: unkn
         probes: [-Infinity, -Number.MAX_VALUE, -1.5, -5e-324, -0, 0, 5e-324, 1.5, Number.MAX_VALUE, Infinity, NaN],
     },
     {
-        name: "a DateTime, the last instant East writes among them",
+        name: "a DateTime, its first and last instants and the years past 9999 among them",
         type: DateTimeType,
-        probes: [instant("0000-01-01T00:00:00.000"), instant("2024-02-29T12:00:00.000"), instant("2024-02-29T12:00:00.001"),
-            instant("9999-12-31T23:59:59.998"), instant("9999-12-31T23:59:59.999")],
-        unwritten: [new Date(Date.UTC(10000, 0, 1))],
+        probes: [instant("-271821-04-20T00:00:00.000"), instant("0000-01-01T00:00:00.000"), instant("2024-02-29T12:00:00.000"),
+            instant("2024-02-29T12:00:00.001"), instant("9999-12-31T23:59:59.999"), instant("+010000-01-01T00:00:00.000"),
+            instant("+275760-09-13T00:00:00.000")],
     },
     { name: "a Boolean", type: BooleanType, probes: [false, true] },
     {
@@ -118,13 +118,20 @@ const CASES: { name: string; type: EastType; probes: unknown[]; unwritten?: unkn
         probes: [{ name: "a", tag: new Uint8Array([]) }, { name: "a", tag: new Uint8Array([0]) }, { name: "a", tag: new Uint8Array([0, 0]) },
             { name: "a", tag: new Uint8Array([1]) }, { name: "b", tag: new Uint8Array([255]) }],
     },
+    {
+        name: "a Struct with an Option of a DateTime, whose next case starts at the first instant",
+        type: StructType({ site: StringType, due: OptionType(DateTimeType) }),
+        probes: [{ site: "a", due: none }, { site: "a", due: some(instant("-271821-04-20T00:00:00.000")) },
+            { site: "a", due: some(instant("2024-02-29T12:00:00.000")) }, { site: "a", due: some(instant("+275760-09-13T00:00:00.000")) },
+            { site: "a\u0000", due: none }, { site: "b", due: none }],
+    },
 ];
 
 describe("keyQueryRange", () => {
-    for (const { name, type, probes, unwritten } of CASES) {
+    for (const { name, type, probes } of CASES) {
         test(`finds what findKeyInline finds, for every query of ${name}`, () => {
             const compare = compareFor(toEastTypeValue(type));
-            const keys = [...probes.filter((_, i) => i % 3 !== 1), ...(unwritten ?? [])].sort(compare);
+            const keys = probes.filter((_, i) => i % 3 !== 1).sort(compare);
             const queries = queriesOf(type, probes);
             assert.ok(queries.length > probes.length * 3, "the queries span every form");
             for (const query of queries) holds(type, keys, query);
@@ -187,30 +194,33 @@ describe("keyQueryRange", () => {
         assert.deepEqual(end(BooleanType, "false"), ["true"]);
         assert.equal(end(BooleanType, "true"), undefined);
         assert.deepEqual(end(DateTimeType, "2024-02-29T23:59:59.999"), ["2024-03-01T00:00:00.000"]);
+        assert.deepEqual(end(DateTimeType, "9999-12-31T23:59:59.999"), ["+010000-01-01T00:00:00.000"]);
+        assert.equal(end(DateTimeType, "+275760-09-13T00:00:00.000"), undefined, "no DateTime is past the last");
         const Slot = StructType({ site: StringType, slot: OptionType(IntegerType) });
         assert.deepEqual(end(Slot, "(site=\"a\", slot=.none)"), [printString("a"), printFor(OptionType(IntegerType))(some(MIN))]);
         assert.deepEqual(end(Slot, `(site="a", slot=.some ${printInteger(MAX)})`), [printString("a\u0000")]);
     });
 
     test("finds a whole key East writes nothing after as the first key at or past it", () => {
-        const last = instant("9999-12-31T23:59:59.999");
-        const range = keyQueryRange(toEastTypeValue(DateTimeType), { key: "9999-12-31T23:59:59.999" });
-        assert.deepEqual(range?.from, ["9999-12-31T23:59:59.999"]);
+        // A Vector has no next value to write, and no least.
+        const Weights = VectorType(FloatType);
+        const range = keyQueryRange(toEastTypeValue(Weights), { key: "vec[1.0, 2.0]" });
+        assert.deepEqual(range?.from, ["vec[1.0, 2.0]"]);
         assert.equal(range?.to, undefined);
-        assert.equal(equalFor(DateTimeType)(range?.exact as Date, last), true);
-        const Kind = VariantType({ a: NullType, b: DateTimeType });
+        assert.equal(equalFor(Weights)(range?.exact as Float64Array, new Float64Array([1, 2])), true);
+        const Kind = VariantType({ a: NullType, b: Weights });
         const variantRange = keyQueryRange(toEastTypeValue(StructType({ kind: Kind, n: IntegerType })), { key: `(kind=.a, n=${printInteger(MAX)})` });
-        assert.equal(variantRange?.to, undefined, "the case after .a starts at a DateTime no literal writes");
+        assert.equal(variantRange?.to, undefined, "the case after .a starts at a Vector no literal writes");
         assert.equal(equalFor(StructType({ kind: Kind, n: IntegerType }))(variantRange?.exact as never, { kind: variant("a", null), n: MAX }), true);
     });
 
     test("refuses leading fields East writes nothing after, naming the part", () => {
-        const Timed = toEastTypeValue(StructType({ n: IntegerType, when: DateTimeType, id: StringType }));
-        assert.throws(() => keyQueryRange(Timed, { fields: ["1", "9999-12-31T23:59:59.999"] }), /'when' \(DateTime\).*from\.\.to/);
-        const Kind = toEastTypeValue(StructType({ kind: VariantType({ a: NullType, b: DateTimeType }), id: StringType }));
+        const Weighed = toEastTypeValue(StructType({ n: IntegerType, weights: VectorType(FloatType), id: StringType }));
+        assert.throws(() => keyQueryRange(Weighed, { fields: ["1", "vec[1.0]"] }), /'weights' \(Vector\).*from\.\.to/);
+        const Kind = toEastTypeValue(StructType({ kind: VariantType({ a: NullType, b: VectorType(FloatType) }), id: StringType }));
         assert.throws(() => keyQueryRange(Kind, { fields: [".a"] }), /'kind' \(Variant\)/);
         // A range of them is searched as written.
-        assert.deepEqual(keyQueryRange(Timed, { from: ["1", "9999-12-31T23:59:59.999"] }), { from: ["1", "9999-12-31T23:59:59.999"], to: undefined });
+        assert.deepEqual(keyQueryRange(Weighed, { from: ["1", "vec[1.0]"] }), { from: ["1", "vec[1.0]"], to: undefined });
     });
 
     test("is no range where no key matches, as findKeyInline finds none", () => {
@@ -352,7 +362,7 @@ describe("Variant keys (composite records): parseKeyInput, expandKeyQueries, fin
         assert.equal(badOpt.kind, "hint");
     });
 
-    test("supports bare quoted strings, single-String-case Variant fields+prefix, Struct Option<String> inline, and guidance on unbounded trailing DateTime", () => {
+    test("supports bare quoted strings, single-String-case Variant fields+prefix, Struct Option<String> inline, a trailing DateTime, and guidance on a part with no next value", () => {
         // Bare quoted string unquotes and fans out across String cases.
         const quotedBare = parseKeyInput(compositeType, '"ORD-001"');
         assert.equal(quotedBare.kind, "query");
@@ -377,11 +387,25 @@ describe("Variant keys (composite records): parseKeyInput, expandKeyQueries, fin
         holds(OptStruct, optStructKeys, { fields: ["1"], prefix: "A" });
         assert.deepEqual(findKeyInline(toEastTypeValue(OptStruct), optStructKeys, { fields: ["1"], prefix: "A" }), { found: true, row: 1, count: 2 });
 
-        // Variant Struct case whose leading field ends at the last East DateTime throws guidance rather than returning null.
-        const TimedVariant = toEastTypeValue(VariantType({
-            a: StructType({ when: DateTimeType, id: StringType }),
-        }));
-        assert.throws(() => keyQueryRange(TimedVariant, { fields: [printString("a"), "9999-12-31T23:59:59.999"] }), /from\.\.to/);
+        // A case whose payload holds a DateTime starts at the first instant, and ends where the next case does.
+        const TimedVariant = VariantType({ a: StructType({ id: StringType, when: DateTimeType }), b: DateTimeType });
+        const instants = [instant("-271821-04-20T00:00:00.000"), instant("2024-02-29T12:00:00.000"), instant("+275760-09-13T00:00:00.000")];
+        const timedKeys = [
+            ...["J-1", "J-2"].flatMap((id) => instants.map((when) => variant("a", { id, when }))),
+            ...instants.map((when) => variant("b", when)),
+        ].sort(compareFor(TimedVariant));
+        for (const query of [
+            { fields: [printString("a")] }, { fields: [printString("b")] }, { fields: [printString("a"), printString("J-1")] },
+            { fields: [printString("a")], prefix: "J-" }, { fields: [printString("a")], prefix: "J-2" },
+            { fields: [printString("a"), printString("J-2"), "+275760-09-13T00:00:00.000"] },
+        ] satisfies DatasetKeyQuery[]) {
+            assert.ok(findKeyInline(toEastTypeValue(TimedVariant), timedKeys, query).count > 0, JSON.stringify(query));
+            holds(TimedVariant, timedKeys, query);
+        }
+
+        // A case whose leading field has no next value to write is refused with guidance, never answered as no match.
+        const WeighedVariant = toEastTypeValue(VariantType({ a: StructType({ weights: VectorType(FloatType), id: StringType }) }));
+        assert.throws(() => keyQueryRange(WeighedVariant, { fields: [printString("a"), "vec[1.0]"] }), /from\.\.to/);
     });
 });
 

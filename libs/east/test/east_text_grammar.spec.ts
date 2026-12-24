@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { East, ArrayType, BlobType, DictType, FloatType, IntegerType, NullType, StringType, StructType, VariantType, VectorType, variant } from "../src/index.js";
+import { East, ArrayType, BlobType, BooleanType, DateTimeType, DictType, FloatType, IntegerType, NullType, StringType, StructType, VariantType, VectorType, variant } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 
 // What `parse` takes to be East text, on every runtime: which characters may
@@ -23,6 +23,15 @@ await describe("East text grammar", (test) => {
             East.value(`(${all}a${all}=${all}{${all}"k"${all}:${all}1${all}}${all},${all}b${all}=${all}.yes${all}2${all})`).parse(row),
             { a: new Map([["k", 1n]]), b: variant("yes", 2n) },
         ));
+        // After a word too, and after a case with nothing to hold.
+        const words = StructType({ a: NullType, b: BooleanType, c: ArrayType(VariantType({ no: NullType, yes: IntegerType })) });
+        for (const s of [...spaces, all]) {
+            $(assert.equal(East.value(`null${s}`).parse(NullType), null));
+            $(assert.equal(
+                East.value(`(a=null${s},b=true${s},c=[.no${s},.no null${s}]${s})`).parse(words),
+                { a: null, b: true, c: [variant("no", null), variant("no", null)] },
+            ));
+        }
         // In a string each stands for itself.
         $(assert.equal(East.value(`"${all}"`).parse(StringType), all));
         for (const other of ["\0", "\u0008", "\u001f", "\u0085", "\u180e", "\u200b", "\u2060"]) {
@@ -57,6 +66,33 @@ await describe("East text grammar", (test) => {
         $(assert.throws(East.value("vec [1]").parse(VectorType(FloatType))));
         $(assert.equal(East.value("007").parse(IntegerType), 7n));
         $(assert.throws(East.value("9223372036854775808").parse(IntegerType)));
+    });
+
+    test("a year is four digits, or a sign and six", $ => {
+        for (const [ms, text] of [
+            [-62135596800000n, "0001-01-01T00:00:00.000"], [253402300799999n, "9999-12-31T23:59:59.999"],
+        ] as [bigint, string][]) {
+            $(assert.equal(East.print(East.DateTime.fromEpochMilliseconds(ms)), text));
+            $(assert.equal(East.value(text).parse(DateTimeType).toEpochMilliseconds(), ms));
+        }
+        $(assert.equal(East.print(East.value("+002024-02-29T23:59:59.5").parse(DateTimeType)), "2024-02-29T23:59:59.500"));
+        for (const text of [
+            "-000000-01-01T00:00:00.000", "+275760-09-13T00:00:00.001", "-271821-04-19T23:59:59.999", "-2024-01-01T00:00:00.000",
+            "+2024-01-01T00:00:00.000", "002024-01-01T00:00:00.000", "+0002024-01-01T00:00:00.000", "10000-01-01T00:00:00.000",
+        ]) {
+            $(assert.throws(East.value(text).parse(DateTimeType)));
+        }
+    });
+
+    test("a year outside 0 to 9999 prints with its sign and six digits, and reads back", $ => {
+        for (const [ms, text] of [
+            [-62167219200000n, "0000-01-01T00:00:00.000"], [-62167219200001n, "-000001-12-31T23:59:59.999"],
+            [253402300800000n, "+010000-01-01T00:00:00.000"], [8640000000000000n, "+275760-09-13T00:00:00.000"],
+            [-8640000000000000n, "-271821-04-20T00:00:00.000"],
+        ] as [bigint, string][]) {
+            $(assert.equal(East.print(East.DateTime.fromEpochMilliseconds(ms)), text));
+            $(assert.equal(East.value(text).parse(DateTimeType).toEpochMilliseconds(), ms));
+        }
     });
 
     test("a failure is placed by the characters before it", $ => {

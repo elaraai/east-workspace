@@ -48,7 +48,7 @@ import { ref } from "../../../containers/ref.js";
 import { SortedSet } from "../../../containers/sortedset.js";
 import { SortedMap } from "../../../containers/sortedmap.js";
 import { matrix } from "../../../containers/matrix.js";
-import { BufferWriter, BufferReader } from "../../binary-utils.js";
+import { BufferWriter, BufferReader, storedDateTime } from "../../binary-utils.js";
 import { compareFor } from "../../../comparison.js";
 import { EAST_IR_SYMBOL, EAST_CAPTURES_SYMBOL, EAST_SOURCE_MAP_SYMBOL, type RuntimeContext } from "../../../compile.js";
 import { InternalError } from "../../../error.js";
@@ -720,7 +720,7 @@ export function buildV5Decoder(type: EastTypeValue, typeCtx: Map<bigint, V5Decod
 
     case "DateTime":
       return (reader, ctx) => {
-        const date = new Date(Number(reader.readZigzag()));
+        const date = storedDateTime(reader.readZigzag());
         if (ctx.frozen) Object.freeze(date);
         return date;
       };

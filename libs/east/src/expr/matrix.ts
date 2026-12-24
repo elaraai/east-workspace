@@ -213,6 +213,7 @@ export class MatrixExpr<T extends any> extends Expr<MatrixType<T>> {
    *
    * @param fn - Function taking (row_vector, row_index) and returning a new row vector
    * @returns A new MatrixExpr with the mapped row vectors
+   * @throws East runtime error if the rows returned are not all of one length
    */
   mapRows<T2>(fn: Expr<FunctionType<[VectorType<T>, IntegerType], VectorType<T2>>>): MatrixExpr<T2>;
   mapRows<F extends (($: BlockBuilder<NeverType>, row: VectorExpr<T>, idx: ExprType<IntegerType>) => VectorExpr<any>)>(fn: F): MatrixExpr<ReturnType<F> extends VectorExpr<infer U> ? U : never>;

@@ -19,6 +19,7 @@ lands on the heap.
 """
 
 from libc.stdint cimport uint8_t
+from libc.stdlib cimport free
 
 from east cimport _eastc
 from east._eastc_bridge cimport py_type_to_c, c_value_to_py, take_message
@@ -51,16 +52,37 @@ class JsonReadError(Exception):
         self.pointer = pointer
 
 
-cdef _raise_from(char* error_msg, str fallback):
-    """Turn east-c's `error_out` into JsonReadError, freeing it."""
+cdef _raise_from(char* error_msg, const char* pointer_c, str fallback):
+    """Turn east-c's `error_out`, freed here, and the pointer beside it, which
+    stays its owner's, into JsonReadError."""
     msg = take_message(error_msg, fallback)
-    # east-c writes "<pointer>: <message>" when it has a pointer, so the
-    # pointer is recovered rather than tracked a second time in python.
-    pointer = ""
-    if msg.startswith("/"):
-        head, _, _ = msg.partition(": ")
-        pointer = head
+    pointer = pointer_c.decode("utf-8", "replace") if pointer_c != NULL else ""
     raise JsonReadError(msg, pointer)
+
+
+def json_integer_pattern() -> str:
+    """Return east-c's canonical bounded i64 lexical regex."""
+    cdef const char* pat = _eastc.east_json_integer_pattern()
+    return pat.decode("ascii")
+
+
+def json_schema_text(object py_type, str draft="2020-12") -> str:
+    """Emit the compact East JSON Schema for ``py_type`` via east-c."""
+    _ensure_eastc_runtime()
+    cdef _eastc.EastType* c_type = py_type_to_c(py_type)
+    cdef bytes draft_bytes = draft.encode("utf-8")
+    cdef char* error_msg = NULL
+    cdef char* out = _eastc.east_json_schema_for(c_type, <const char*>draft_bytes, &error_msg)
+    _eastc.east_type_release(c_type)
+    if out == NULL:
+        msg = take_message(error_msg, "cannot emit JSON Schema")
+        if msg.startswith("unsupported draft"):
+            raise ValueError(msg)
+        raise TypeError(msg)
+    try:
+        return out.decode("utf-8")
+    finally:
+        free(out)
 
 
 cdef class JsonReader:
@@ -96,12 +118,16 @@ cdef class JsonReader:
             data = <const uint8_t*>b""
 
         cdef bytes ptr_bytes = pointer.encode("utf-8")
+        cdef char* error_ptr = NULL
         cdef char* error_msg = NULL
-        self._reader = _eastc.east_json_reader_open(
-            <const char*>data, length, <const char*>ptr_bytes, enter, &error_msg)
+        self._reader = _eastc.east_json_reader_open_ex(
+            <const char*>data, length, <const char*>ptr_bytes, enter, &error_ptr, &error_msg)
         if self._reader == NULL:
             self._release_buffers()
-            _raise_from(error_msg, "cannot read the document")
+            try:
+                _raise_from(error_msg, error_ptr, "cannot read the document")
+            finally:
+                free(error_ptr)
         return self
 
     cdef _release_buffers(self):
@@ -165,7 +191,11 @@ cdef class JsonReader:
             self._reader, c_type, &error_msg)
         if c_val == NULL:
             _eastc.east_type_release(c_type)
-            _raise_from(error_msg, "the element does not satisfy the type")
+            _raise_from(
+                error_msg,
+                _eastc.east_json_reader_error_pointer(self._reader),
+                "the element does not satisfy the type",
+            )
         try:
             return c_value_to_py(c_val, c_type)
         finally:
@@ -182,12 +212,29 @@ cdef class JsonReader:
             self._reader, c_type, &error_msg)
         if c_val == NULL:
             _eastc.east_type_release(c_type)
-            _raise_from(error_msg, "the value does not satisfy the type")
+            _raise_from(
+                error_msg,
+                _eastc.east_json_reader_error_pointer(self._reader),
+                "the value does not satisfy the type",
+            )
         try:
             return c_value_to_py(c_val, c_type)
         finally:
             _eastc.east_value_release(c_val)
             _eastc.east_type_release(c_type)
+
+    def expect_end(self):
+        """Refuse anything but white space after what has been read, naming it
+        and the byte it starts at, counted from 0."""
+        if self._reader == NULL:
+            raise JsonReadError("the reader is closed")
+        cdef char* error_msg = NULL
+        if not _eastc.east_json_reader_expect_end(self._reader, &error_msg):
+            _raise_from(
+                error_msg,
+                _eastc.east_json_reader_error_pointer(self._reader),
+                "expected end of document",
+            )
 
     def close(self):
         """Close the reader and release the file it holds."""
@@ -206,4 +253,4 @@ cdef class JsonReader:
             self._reader = NULL
 
 
-__all__ = ["JsonReadError", "JsonReader"]
+__all__ = ["JsonReadError", "JsonReader", "json_integer_pattern", "json_schema_text"]

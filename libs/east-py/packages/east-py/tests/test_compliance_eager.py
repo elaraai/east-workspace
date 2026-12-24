@@ -39,7 +39,20 @@ from tests.test_compliance import SUITE_SUBDIRECTORIES, TEST_IR_DIR, get_test_ir
 # its query and translation evaluated as any builtin's arguments are.
 FUNNEL_ONLY = frozenset({"ArrayGetKeys", "DateTimeParseFormat", "DateTimePrintFormat", "Query"})
 
-KNOWN_DIFFS: dict[str, tuple[str, frozenset[str]]] = {}
+# The eager surface holds a DateTime as python's datetime, whose years are 1 to
+# 9999: an instant outside them is refused with python's OverflowError, where
+# a compiled function computes with it.
+_PYTHON_YEARS = "python's datetime holds the years 1 to 9999"
+
+KNOWN_DIFFS: dict[str, tuple[str, frozenset[str]]] = {
+    "DateTime": (_PYTHON_YEARS, frozenset({
+        "a DateTime moves from one end of its range to the other, to the millisecond",
+        "year 0 is a leap year, and the year before it is -1",
+    })),
+    "East_text_grammar": (_PYTHON_YEARS, frozenset({
+        "a year outside 0 to 9999 prints with its sign and six digits, and reads back",
+    })),
+}
 
 # Arms whose OUTCOME is platform-divergent, excluded from BOTH ratchet
 # directions. Emptied by the id-based recursive-type rework (#475/#18): the

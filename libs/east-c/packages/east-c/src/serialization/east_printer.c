@@ -14,11 +14,11 @@
 #include "east/serialization.h"
 #include "east/types.h"
 #include "east/values.h"
+#include "../ascii_char.h"
 #include "east_text.h"
 #include "nesting.h"
 #include "value_kind.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,9 +121,9 @@ static char *pbuf_finish(PBuf *sb, bool ok)
 static bool needs_escaping(const char *id)
 {
     if (!id || !id[0]) return true;
-    if (!isalpha((unsigned char)id[0]) && id[0] != '_') return true;
+    if (!ascii_word_start(id[0])) return true;
     for (size_t i = 1; id[i]; i++) {
-        if (!isalnum((unsigned char)id[i]) && id[i] != '_') return true;
+        if (!ascii_word(id[i])) return true;
     }
     return false;
 }
@@ -550,8 +550,9 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
     }
 
     case EAST_TYPE_DATETIME: {
-        /* ISO 8601 with milliseconds, no timezone suffix
-         * (matches JavaScript toISOString().substring(0,23)) */
+        /* ISO 8601 with milliseconds, no timezone suffix: JavaScript's
+         * toISOString() but for its `Z`, so a year past 9999, or before 0, is
+         * a sign and six digits */
         int64_t millis = value->data.datetime;
         int64_t secs = millis / 1000;
         int64_t ms = millis % 1000;
@@ -584,9 +585,11 @@ static bool print_val(PBuf *sb, EastValue *value, EastType *type, PrintContext *
         int64_t m = mp + (mp < 10 ? 3 : -9);
         y += (m <= 2) ? 1 : 0;
 
-        char datebuf[32];
-        snprintf(datebuf, sizeof(datebuf), "%04d-%02d-%02dT%02d:%02d:%02d.%03d", (int)y, (int)m,
-                 (int)d, hour, min, sec, (int)ms);
+        char datebuf[64];
+        int at = snprintf(datebuf, sizeof(datebuf), y >= 0 && y <= 9999 ? "%04lld" : "%+07lld",
+                          (long long)y);
+        snprintf(datebuf + at, sizeof(datebuf) - (size_t)at, "-%02d-%02dT%02d:%02d:%02d.%03d",
+                 (int)m, (int)d, hour, min, sec, (int)ms);
         pbuf_append_str(sb, datebuf);
         break;
     }

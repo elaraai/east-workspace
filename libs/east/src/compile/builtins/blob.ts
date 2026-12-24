@@ -31,8 +31,9 @@ export const blob_builtins = {
     };
   },
   BlobDecodeUtf16: (loc_id: bigint, source_map: SourceMap | null) => {
-    const decoder_be = new TextDecoder('utf-16be', { fatal: true });
-    const decoder_le = new TextDecoder('utf-16le', { fatal: true });
+    // The mark that says the order is taken off here; one after it is text
+    const decoder_be = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true });
+    const decoder_le = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true });
     return (data: Uint8Array) => {
       try {
         if (data.length >= 2) {

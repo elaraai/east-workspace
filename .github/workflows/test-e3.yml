@@ -396,7 +396,8 @@ jobs:
       - name: Run e3-core's tests
         if: startsWith(matrix.shard, 'core-') || matrix.core
         working-directory: libs/e3
-        timeout-minutes: 25
+        # A macOS runner takes 19 to 23 minutes, and a slow one a fifth longer.
+        timeout-minutes: 35
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
         run: |

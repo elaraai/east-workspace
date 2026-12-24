@@ -37,7 +37,10 @@ const draws = (seed, make) => {
     return Array.from({ length: N }, () => draw());
 };
 const uniform42 = draws(42n, (rng) => uniformDist(rng, 0, 1));
-const range12345 = draws(12345n, (rng) => uniformIntDist(rng, 1n, 1000000n)).map((x) => BigInt(x));
+const range12345 = draws(12345n, (rng) => uniformIntDist(rng, 1n, 1000000n));
+// The whole of Integer, and a span of more digits than a Number holds
+const range37 = draws(37n, (rng) => uniformIntDist(rng, -(2n ** 63n), 2n ** 63n - 1n));
+const range41 = draws(41n, (rng) => uniformIntDist(rng, 2n ** 60n, 2n ** 60n + 2n ** 55n));
 const normal7 = draws(7n, (rng) => normalDist(rng, 0, 1));
 const logNormal11 = draws(11n, (rng) => logNormalDist(rng, 0.5, 0.25));
 
@@ -64,6 +67,12 @@ export const uniform42: number[] = [${floats(uniform42)}];
 
 /** random_range(1, 1000000) × ${N} after random_seed(12345). */
 export const range12345: bigint[] = [${integers(range12345)}];
+
+/** random_range(-(2^63), 2^63 - 1) × ${N} after random_seed(37). */
+export const range37: bigint[] = [${integers(range37)}];
+
+/** random_range(2^60, 2^60 + 2^55) × ${N} after random_seed(41). */
+export const range41: bigint[] = [${integers(range41)}];
 
 /** random_normal() × ${N} after random_seed(7). */
 export const normal7: number[] = [${floats(normal7)}];
