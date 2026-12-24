@@ -502,9 +502,9 @@ static void test_shortest_doubles(void)
         if (isfinite(any)) check_shortest(any);
         /* A subnormal of every width; a decimal of a few digits, as data
          * has; a whole number. */
-        uint64_t small = (bits & 0xfffffffffffffu) >> (i % 52);
+        uint64_t low = (bits & 0xfffffffffffffu) >> (i % 52);
         double subnormal;
-        memcpy(&subnormal, &small, sizeof subnormal);
+        memcpy(&subnormal, &low, sizeof subnormal);
         check_shortest(subnormal);
         check_shortest((double)(bits % 10000000) / 1000.0);
         check_shortest((double)(bits >> (i % 64)));

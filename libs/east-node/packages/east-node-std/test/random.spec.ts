@@ -289,13 +289,17 @@ describeEast("Random platform functions", (test) => {
         $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
     });
 
-    test("a seeded stream of exponentials is the same on every runtime", $ => {
+    test("a seeded stream of exponentials is the same on every runtime, to the host's logarithm", $ => {
+        // Node takes this logarithm from Math.log, which V8's arm64 build rounds the other way
+        // by one unit in the last place for a draw in a hundred
         $(Random.seed(13n));
         const xs = $.let(East.value([], ArrayType(FloatType)));
         $.for(East.Array.range(0n, 1000n), ($) => {
             $(xs.pushLast(Random.exponential(1.5)));
         });
-        $(Assert.equal(xs, ref.exponential13));
+        const want = $.let(East.Vector.fromArray(ref.exponential13));
+        const got = $.let(East.Vector.fromArray(xs));
+        $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
     });
 
     test("a seeded stream of Bernoulli trials is the same on every runtime", $ => {

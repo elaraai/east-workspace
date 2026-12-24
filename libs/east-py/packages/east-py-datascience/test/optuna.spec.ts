@@ -521,8 +521,7 @@ describeEast("Optuna platform functions", (test) => {
 
         // Error: objective closure throw propagates
         const boom = East.function([ArrayType(NamedParamType)], FloatType, ($, _p) => {
-            $(Assert.fail("optuna_obj_boom"));
-            return $.return(0.0);
+            $.error("optuna_obj_boom");
         });
         $(Assert.throws(Optuna.optimize(space, boom, {
             direction: none,

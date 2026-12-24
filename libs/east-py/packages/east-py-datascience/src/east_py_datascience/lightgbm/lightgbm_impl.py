@@ -172,7 +172,8 @@ def lightgbm_train_classifier(
 
     Raises:
         NotImplementedError: the ``lightgbm`` extra is not installed.
-        RuntimeError: shape mismatch or training failure.
+        RuntimeError: shape mismatch, fewer than two classes in ``y``, or
+            training failure.
     """
     _check_lightgbm_support()
     import lightgbm as lgb
@@ -188,6 +189,13 @@ def lightgbm_train_classifier(
 
     n_features = X_np.shape[1]
     n_classes = len(np.unique(y_np))
+    # A model of one class trains, and then gives that class a probability of
+    # nearly none: refused, as on east-c.
+    if n_classes < 2:
+        raise RuntimeError(
+            f"lightgbm_train_classifier: Training failed with X shape {X_np.shape} "
+            "- classification requires at least 2 classes"
+        )
 
     random_state = config["random_state"].unwrap_or(None)
     if random_state is not None:

@@ -361,8 +361,7 @@ describeEast("MADS platform functions", (test) => {
 
     test("optimize propagates errors raised by objective closure", $ => {
         const boom = East.function([VectorType(FloatType)], FloatType, ($, _x) => {
-            $(Assert.fail("mads_boom_error"));
-            return $.return(0.0);
+            $.error("mads_boom_error");
         });
         const x0 = $.let(new Float64Array([0.5]));
         const bounds = $.let({
@@ -469,8 +468,7 @@ describeEast("MADS platform functions", (test) => {
 
         // Constraint closure throw propagates
         const boomCon = East.function([VectorType(FloatType)], FloatType, ($, _x) => {
-            $(Assert.fail("mads_con_boom"));
-            return $.return(0.0);
+            $.error("mads_con_boom");
         });
         $(Assert.throws(MADS.optimize(
             obj,

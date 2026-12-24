@@ -4,6 +4,7 @@
 #include "east/builtins.h"
 #include "east/values.h"
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 /* --- static implementations --- */
@@ -33,11 +34,33 @@ static EastValue *float_divide(EastValue **args, size_t n)
 }
 
 /* JavaScript's `%`, which is C's fmod: exact, where a - trunc(a / b) * b is
- * rounded twice, with the dividend's sign, and `a` itself by an infinity. */
+ * rounded twice, with the dividend's sign, and `a` itself by an infinity.
+ *
+ * Worked out in whole numbers here, not asked of libm: a binary that calls
+ * fmod, and is built where glibc is 2.38 or later, loads on no system with an
+ * older one, the released images' among them (scripts/check-glibc-floor.mjs). */
+static double exact_remainder(double a, double b)
+{
+    if (isnan(a) || isnan(b) || isinf(a) || b == 0.0) return NAN;
+    if (fabs(a) < fabs(b)) return a;
+    /* |a| = left * 2^(a_exp - 53) and |b| = by * 2^(b_exp - 53), both whole
+     * and below 2^53, so eleven more bits of |a| fit beside a remainder. */
+    int a_exp, b_exp;
+    uint64_t left = (uint64_t)ldexp(frexp(fabs(a), &a_exp), 53);
+    uint64_t by = (uint64_t)ldexp(frexp(fabs(b), &b_exp), 53);
+    left %= by;
+    for (int bits = a_exp - b_exp; bits > 0 && left != 0;) {
+        int step = bits < 11 ? bits : 11;
+        left = (left << step) % by;
+        bits -= step;
+    }
+    return copysign(ldexp((double)left, b_exp - 53), a);
+}
+
 static EastValue *float_remainder(EastValue **args, size_t n)
 {
     (void)n;
-    return east_float(fmod(args[0]->data.float64, args[1]->data.float64));
+    return east_float(exact_remainder(args[0]->data.float64, args[1]->data.float64));
 }
 
 /* JavaScript's `**`. C's pow answers 1 for 1 to the power of anything, NaN

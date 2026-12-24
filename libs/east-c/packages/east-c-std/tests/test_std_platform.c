@@ -33,6 +33,7 @@
 #include <east/compat.h>
 #include <east/type_of_type.h>
 #include <east/arena.h>
+#include <east/checked.h>
 #include <east_std/east_std.h>
 
 #include "../src/http_message.h"
@@ -845,7 +846,7 @@ static void test_tzif_reader(void)
         m += put_u32(ruled + m, 3600);
         memcpy(ruled + m, "\0\0ABC", 6);
         m += 6;
-        m += (size_t)snprintf((char *)ruled + m, sizeof ruled - m, "\n%s\n", rules[i].rule);
+        east_buf_appendf((char *)ruled, sizeof ruled, &m, "\n%s\n", rules[i].rule);
         snprintf(path, sizeof path, "%s/Ruled", dir);
         CHECK(write_bytes(path, (const char *)ruled, m), "write failed");
         minutes = 99999;

@@ -149,11 +149,10 @@ static void test_refusals(void)
     refuses(deep, "", "the groups are nested too deeply");
     size_t n = 0;
     for (int i = 0; i < 40; i++)
-        n += (size_t)snprintf(deep + n, sizeof deep - n, "(?:");
-    deep[n++] = 'a';
-    deep[n++] = '*';
+        east_buf_appendf(deep, sizeof deep, &n, "(?:");
+    east_buf_appendf(deep, sizeof deep, &n, "a*");
     for (int i = 0; i < 40; i++)
-        n += (size_t)snprintf(deep + n, sizeof deep - n, ")+");
+        east_buf_appendf(deep, sizeof deep, &n, ")+");
     refuses(deep, "", "the pattern is too large");
 
     /* A character quoted in a refusal is whole */

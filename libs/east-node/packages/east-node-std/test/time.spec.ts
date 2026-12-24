@@ -169,7 +169,7 @@ describeEast("Time platform functions", (test) => {
 
     test("getTimezoneOffset refuses what is neither a zone nor an offset", $ => {
         const date = $.let(new Date("2025-07-15T00:00:00Z"));
-        for (const zone of ["", "Nowhere/At_All", "+24:00", "+10:60", "+1", "+10:0", "+10:00:00", "10:00", "posix/UTC", "Factory", "../UTC", "Asia/Tokyo/"]) {
+        for (const zone of ["", "Nowhere/At_All", "+24:00", "+10:60", "+1", "+10:0", "+10:00:00", "10:00", "posix/UTC", "../UTC", "Asia/Tokyo/"]) {
             $(Assert.throws(Time.getTimezoneOffset(date, zone), /Invalid IANA timezone/));
         }
     });

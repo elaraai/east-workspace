@@ -233,8 +233,8 @@ def xgboost_train_classifier(
 
     Raises:
         NotImplementedError: the ``xgboost`` extra is not installed.
-        RuntimeError: shape mismatch, invalid categorical indices, or training
-            failure.
+        RuntimeError: shape mismatch, invalid categorical indices, fewer than
+            two classes in ``y``, or training failure.
     """
     _check_xgboost_support()
     import xgboost as xgb
@@ -270,6 +270,14 @@ def xgboost_train_classifier(
     X_train, cat_indices, enable_categorical = prepare_categorical(
         X_np, cat_indices, "xgboost_train_classifier", categorical_n=cat_n_list
     )
+
+    # A model of one class trains, and then gives probabilities of two: refused,
+    # as on east-c.
+    if n_classes < 2:
+        raise RuntimeError(
+            f"xgboost_train_classifier: Training failed with X shape {X_np.shape} "
+            "- y holds fewer than two classes"
+        )
 
     try:
         random_state = config["random_state"].unwrap_or(None)
