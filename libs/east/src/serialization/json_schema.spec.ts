@@ -437,6 +437,15 @@ describe("jsonSchemaFor", () => {
                 () => jsonSchemaFor(StructType({ f: FunctionType([], IntegerType) })),
                 /cannot describe Function/);
         });
+
+        test("refuses an unsupported draft and defaults empty draft to 2020-12", () => {
+            assert.throws(
+                () => jsonSchemaFor(StringType, { draft: "draft-04" as JsonSchemaDraft }),
+                /unsupported draft "draft-04"/);
+            assert.equal(
+                jsonSchemaFor(StringType, { draft: "" as JsonSchemaDraft })["$schema"],
+                "https://json-schema.org/draft/2020-12/schema");
+        });
     });
 
     test("matches the cross-language corpus digest", () => {

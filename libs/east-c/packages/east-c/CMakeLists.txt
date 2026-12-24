@@ -48,6 +48,7 @@ set(EAST_C_SOURCES
     src/builtins/key_range.c
     src/builtins/tree.c
     src/serialization/json.c
+    src/serialization/json_schema.c
     src/serialization/beast.c
     src/serialization/beast2/tags.c
     src/serialization/beast2/type_table.c
@@ -922,6 +923,12 @@ set_tests_properties(error_text PROPERTIES TIMEOUT 60)
 add_executable(test_json_decode_error tests/test_json_decode_error.c)
 target_link_libraries(test_json_decode_error east-c)
 add_test(NAME json_decode_error COMMAND test_json_decode_error)
+
+# JSON Schema emission gate: holds east_json_schema_for to the exact 84-case
+# cross-language SHA-256 digest shared with TypeScript and Python.
+add_executable(test_json_schema tests/test_json_schema.c)
+target_link_libraries(test_json_schema east-c)
+add_test(NAME json_schema COMMAND test_json_schema)
 
 # Profiler bridge-note gate (#1357): a host running a platform function in its
 # own runtime reports what a call spent on the bridge (converting arguments and

@@ -137,7 +137,7 @@ export const ANY_CEILINGS = {
     "src/serialization/east.spec.ts": 5,
     "src/serialization/east.ts": 78,
     "src/serialization/json_reader.spec.ts": 5,
-    "src/serialization/json_reader.ts": 5,
+    "src/serialization/json_reader.ts": 4,
     "src/serialization/json_schema.spec.ts": 5,
     "src/serialization/json_schema_to_type.spec.ts": 5,
     "src/serialization/json_schema.ts": 2,

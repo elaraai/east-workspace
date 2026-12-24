@@ -178,13 +178,29 @@ function remapAstLocations(node: any, from: SourceMap, to: SourceMap, seen: Map<
   // input node always maps to the same output node.
   const cached = seen.get(node);
   if (cached !== undefined) return cached;
+  const isAstNode = typeof node.ast_type === "string";
   const isValueNode = node.ast_type === "Value";
   const out: any = {};
   seen.set(node, out);
   for (const [key, item] of Object.entries(node)) {
-    // `type`/`type_parameters` hold EastTypes (identity- and
-    // symbol-stamped — never copy) and a Value node's `value` is data
-    if (key === "type" || key === "type_parameters" || (isValueNode && key === "value")) {
+    if (isAstNode && ((node.ast_type === "Struct" && key === "fields") || (node.ast_type === "Match" && key === "cases"))) {
+      // User-keyed record (struct field names / variant case names): remap every entry
+      // regardless of key name (e.g. a field or variant case literally named "type").
+      const rec = item as Record<string, unknown>;
+      const cachedRec = seen.get(rec);
+      if (cachedRec !== undefined) {
+        out[key] = cachedRec;
+      } else {
+        const mapped: Record<string, unknown> = {};
+        seen.set(rec, mapped);
+        for (const [entryKey, entryVal] of Object.entries(rec)) {
+          mapped[entryKey] = remapAstLocations(entryVal, from, to, seen);
+        }
+        out[key] = mapped;
+      }
+    } else if (isAstNode && (key === "type" || key === "type_parameters" || (isValueNode && key === "value"))) {
+      // `type`/`type_parameters` hold EastTypes (identity- and
+      // symbol-stamped — never copy) and a Value node's `value` is data
       out[key] = item;
     } else if (key === "loc_id" && typeof item === "bigint") {
       out[key] = to.intern_stack([...from.resolve(item)]);

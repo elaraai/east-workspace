@@ -78,16 +78,31 @@ function boundedDigitPattern(max: string): string {
   return alts.join("|");
 }
 
-/** The exact accepted form of East JSON's `Integer` encoding. */
-function integerPattern(): string {
-  return `^(?:0|(?:${boundedDigitPattern(I64_MAX)})|-(?:${boundedDigitPattern(I64_MIN_ABS)}))$`;
-}
+/** The exact accepted form of East JSON's `Integer` encoding, built once. */
+const INTEGER_PATTERN =
+  `^(?:0|(?:${boundedDigitPattern(I64_MAX)})|-(?:${boundedDigitPattern(I64_MIN_ABS)}))$`;
 
 /** The canonical text `Blob` encodes to — `0x` and an even count of lowercase hex. */
 const BLOB_PATTERN = "^0x(?:[0-9a-f]{2})*$";
 
 /** The non-finite floats JSON cannot hold, as the encoder spells them. Sorted for determinism. */
 const FLOAT_SPECIALS = ["-0.0", "-Infinity", "Infinity", "NaN"];
+
+/**
+ * Normalizes and validates a JSON Schema release name.
+ *
+ * Empty or omitted defaults to `"2020-12"`; any other unsupported string throws
+ * the canonical error shared across TypeScript, C, and Python.
+ */
+function normalizeJsonSchemaDraft(draft?: string): JsonSchemaDraft {
+  const resolved = draft === undefined || draft === "" ? "2020-12" : draft;
+  if (resolved === "2020-12" || resolved === "draft-07" || resolved === "openapi-3.0") {
+    return resolved;
+  }
+  throw new Error(
+    `unsupported draft "${draft}"; expected "2020-12", "draft-07", or "openapi-3.0"`,
+  );
+}
 
 /**
  * The exact lexical forms East JSON's scalar encodings take.
@@ -104,7 +119,7 @@ const FLOAT_SPECIALS = ["-0.0", "-Infinity", "Infinity", "NaN"];
  */
 export const EAST_JSON_PATTERNS = {
   /** Decimal i64, no leading zeros, no sign on zero. */
-  get integer(): string { return integerPattern(); },
+  integer: INTEGER_PATTERN,
   /** `0x` followed by an even count of lowercase hex digits. */
   blob: BLOB_PATTERN,
   /** The non-finite floats, as strings, in the order the schema lists them. */
@@ -170,7 +185,7 @@ function defsKeyword(draft: JsonSchemaDraft): string {
  * ```
  */
 export function jsonSchemaFor(type: EastType | EastTypeValue, options: JsonSchemaOptions = {}): JsonSchema {
-  const draft = options.draft ?? "2020-12";
+  const draft = normalizeJsonSchemaDraft(options.draft);
   const typeValue = isVariant(type) ? (type as EastTypeValue) : toEastTypeValue(type as EastType);
 
   const ctx: DefsContext = { draft, defs: {}, names: new Map(), inners: new Map() };
@@ -209,7 +224,7 @@ function schemaOf(t: EastTypeValue, ctx: DefsContext): JsonSchema {
     case "Integer":
       // A JSON number cannot round-trip the upper half of i64, so East JSON
       // encodes Integer as a decimal string and the pattern pins the range.
-      return { type: "string", pattern: integerPattern(), "x-east-type": "Integer" };
+      return { type: "string", pattern: INTEGER_PATTERN, "x-east-type": "Integer" };
 
     case "Float":
       return {

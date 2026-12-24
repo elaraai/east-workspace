@@ -4,12 +4,11 @@
  */
 import {
     East, StringType, NullType, BooleanType,
-    type EastType, type SubtypeExprOrValue, type ExprType,
-    printType,
-    JsonReader, JsonReadError,
+    type EastType, type SubtypeExprOrValue, type ExprType, type JsonSchemaDraft,
+    JsonReader, JsonReadError, jsonSchemaFor,
 } from "@elaraai/east";
-import type { PlatformFunction } from "@elaraai/east/internal";
-import { EastError, thrownMessage } from "@elaraai/east/internal";
+import type { EastTypeValue, PlatformFunction } from "@elaraai/east/internal";
+import { assertJsonDescribable, assertJsonReadable, EastError, thrownMessage } from "@elaraai/east/internal";
 import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
@@ -66,6 +65,30 @@ function openJsonFile(path: string, openFn: (chunks: Iterable<Uint8Array>) => Js
             // Preserve the primary error already being unwound.
         }
         throw err;
+    }
+}
+
+/**
+ * Reads the one value a reader was opened in front of, and closes the reader.
+ * A whole document (`""`) holds nothing after its value; past a value inside
+ * one, nothing is examined.
+ */
+function readOne(reader: JsonReader, type: EastTypeValue, pointer: string): unknown {
+    let unwinding = false;
+    try {
+        const value = reader.readValue(type);
+        if (pointer === "") reader.expectEnd();
+        return value;
+    } catch (err) {
+        unwinding = true;
+        throw err;
+    } finally {
+        try {
+            reader.close();
+        } catch (err) {
+            // The primary error, when one is already being unwound, stands.
+            if (!unwinding) throw err;
+        }
     }
 }
 
@@ -180,7 +203,8 @@ export const json_next = East.genericPlatform("json_next", ["T"], [StringType], 
  * @returns The decoded value
  *
  * @throws {EastError} When the file cannot be read, the pointer does not
- * resolve, or the value does not satisfy `T`
+ * resolve, the value does not satisfy `T`, or the pointer is `""` and
+ * something other than whitespace follows the value
  *
  * @remarks
  * For the small parts of a document whose large parts are streamed — an
@@ -188,6 +212,29 @@ export const json_next = East.genericPlatform("json_next", ["T"], [StringType], 
  * pointer is skipped rather than constructed.
  */
 export const json_value = East.genericPlatform("json_value", ["T"], [StringType, StringType], "T");
+
+/**
+ * Reads one whole value from an in-memory JSON string, without iterating.
+ *
+ * @param text - The document
+ * @param pointer - RFC 6901 pointer to the value, `""` for the whole document
+ * @returns The decoded value
+ *
+ * @throws {EastError} When the pointer does not resolve, the value does not
+ * satisfy `T` under East JSON's strict contract, or the pointer is `""` and
+ * something other than whitespace follows the value
+ */
+export const json_value_text = East.genericPlatform("json_value_text", ["T"], [StringType, StringType], "T");
+
+/**
+ * Emits the canonical East JSON Schema for `T` as a compact JSON string.
+ *
+ * @param draft - Schema release: `"2020-12"`, `"draft-07"`, or `"openapi-3.0"`
+ * @returns Compact JSON Schema document identical across Node, C, and Python
+ *
+ * @throws {EastError} When `draft` is unsupported or `T` has no JSON form
+ */
+export const json_schema = East.genericPlatform("json_schema", ["T"], [StringType], StringType);
 
 /**
  * Closes a reader and releases its file descriptor.
@@ -216,30 +263,23 @@ const JsonImpl: PlatformFunction[] = [
     json_next.implement((T) => (handle: unknown) =>
         wrap("json_next", () => get(handle as string, "json_next").next(T))),
 
+    // A pointer to a scalar cannot be "entered", so both read from a reader
+    // that stops in front of the value the pointer names.
     json_value.implement((T) => (path: unknown, pointer: unknown) =>
         wrap("json_value", () => {
-            // A pointer to a scalar cannot be "entered", so the value is read
-            // from a reader opened on the parent and positioned by the last
-            // segment — openValue does that in one step.
-            const reader = openJsonFile(path as string, (chunks) => JsonReader.openValue(chunks, pointer as string));
-            let unwinding = false;
-            try {
-                return reader.readValue(T);
-            } catch (err) {
-                unwinding = true;
-                throw err;
-            } finally {
-                if (unwinding) {
-                    try {
-                        reader.close();
-                    } catch {
-                        // Preserve the primary error already being unwound.
-                    }
-                } else {
-                    reader.close();
-                }
-            }
+            const at = pointer as string;
+            return readOne(openJsonFile(path as string, (chunks) => JsonReader.openValue(chunks, at)), T, at);
         })),
+
+    json_value_text.implement((T) => (text: unknown, pointer: unknown) =>
+        wrap("json_value_text", () => {
+            const at = pointer as string;
+            return readOne(JsonReader.openValueText(text as string, at), T, at);
+        })),
+
+    json_schema.implement((T) => (draft: unknown) =>
+        wrap("json_schema", () =>
+            JSON.stringify(jsonSchemaFor(T, { draft: draft as JsonSchemaDraft })))),
 
     json_close.implement((handle: string) => {
         const reader = readers.get(handle);
@@ -253,13 +293,6 @@ const JsonImpl: PlatformFunction[] = [
         return null;
     }),
 ];
-
-/** The element type a container's rows decode as must have a JSON form. */
-function checkRowType(type: EastType, fn: string): void {
-    if (type.type === "Function" || type.type === "AsyncFunction" || type.type === "Never") {
-        throw new Error(`${fn} cannot read ${printType(type)} — it has no JSON form`);
-    }
-}
 
 /**
  * Reading JSON documents that do not fit in memory.
@@ -325,7 +358,7 @@ export const Json = {
      * RFC 6901 pointer of the offending node
      */
     next<T extends EastType>(type: T, handle: SubtypeExprOrValue<StringType>): ExprType<T> {
-        checkRowType(type, "Json.next");
+        assertJsonReadable(type, "Json.next");
         return json_next([type], handle) as ExprType<T>;
     },
 
@@ -338,15 +371,55 @@ export const Json = {
      * @param pointer - RFC 6901 pointer to the value
      * @returns The decoded value
      * @throws {Error} When `type` has no JSON form (at build time)
-     * @throws {EastError} When the value does not satisfy `type`
+     * @throws {EastError} When the value does not satisfy `type`, or the pointer
+     * is `""` and something other than whitespace follows the value
      */
     value<T extends EastType>(
         type: T,
         path: SubtypeExprOrValue<StringType>,
         pointer: SubtypeExprOrValue<StringType>,
     ): ExprType<T> {
-        checkRowType(type, "Json.value");
+        assertJsonReadable(type, "Json.value");
         return json_value([type], path, pointer) as ExprType<T>;
+    },
+
+    /**
+     * Reads one whole value from an in-memory JSON string without iterating.
+     *
+     * @typeParam T - The value's East type
+     * @param type - The type to decode the value as
+     * @param text - The JSON document string
+     * @param pointer - RFC 6901 pointer to the value, `""` for the whole document
+     * @returns The decoded value
+     * @throws {Error} When `type` has no JSON form (at build time)
+     * @throws {EastError} When the value does not satisfy `type`, or the pointer
+     * is `""` and something other than whitespace follows the value
+     */
+    valueText<T extends EastType>(
+        type: T,
+        text: SubtypeExprOrValue<StringType>,
+        pointer: SubtypeExprOrValue<StringType>,
+    ): ExprType<T> {
+        assertJsonReadable(type, "Json.valueText");
+        return json_value_text([type], text, pointer) as ExprType<T>;
+    },
+
+    /**
+     * Emits the canonical East JSON Schema for `type` as a compact JSON string.
+     *
+     * @typeParam T - The East type to describe
+     * @param type - The type to emit a schema for
+     * @param draft - Schema release (`"2020-12"`, `"draft-07"`, or `"openapi-3.0"`)
+     * @returns Compact JSON Schema document identical across Node, C, and Python
+     * @throws {Error} When `type` has no JSON form (at build time)
+     * @throws {EastError} When `draft` is unsupported
+     */
+    schema<T extends EastType>(
+        type: T,
+        draft: SubtypeExprOrValue<StringType>,
+    ): ExprType<StringType> {
+        assertJsonDescribable(type, "Json.schema");
+        return json_schema([type], draft) as ExprType<StringType>;
     },
 
     /**
