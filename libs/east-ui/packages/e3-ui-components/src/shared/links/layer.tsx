@@ -41,7 +41,12 @@
  * (`trunks`, #2092): the stretches links that split or join run together on
  * (`trunks.ts`), drawn once, under the links, each of which then draws its own
  * line past them alone (`own`) and is hit on its whole one; a lit or a selected
- * link is drawn with the stretches it runs on. A caption beside its riser
+ * link is drawn with the stretches it runs on. A joined line (`line`) is drawn
+ * WHOLE — its casing, then its ink — over the lines before it, so a line that
+ * crosses another passes over it, and only its own links open into each other:
+ * with every casing under every ink, two outlined links that merely cross lost
+ * their outlines where they met, and read as joined. A family with no lines is
+ * one, every casing under every ink. A caption beside its riser
  * (`beside`) stands on no knockout until its link is selected. A host whose
  * links cross a panel's labels clips them to several windows (`clip`).
  *
@@ -89,6 +94,8 @@ export interface LinkRibbon extends RibbonPath {
     own?: string | undefined;
     /** Which side of its riser its caption stands on, off its line: on no knockout until it is selected, its × past it on that side. */
     beside?: "left" | "right" | undefined;
+    /** The joined line it is part of (`trunks.ts`), drawn whole; left out, every link that gives none is one. */
+    line?: number | undefined;
 }
 
 /** A stretch links run together on, its members the links' ids in the layer. */
@@ -319,17 +326,17 @@ export function LinksLayer({
     // Each link's casing and ink stand back from the boxes the host gives.
     const cut = standBack !== undefined ? `url(#${maskId})` : undefined;
     if (ribbons.length === 0 && edgeSlots.length === 0 && preview?.line === undefined) return null;
-    // The lit link last: its casing and ink over every other link's. Where links share stretches, a selected one is over
-    // the others too, since it draws the stretches it runs on again.
-    const over = (r: LinkRibbon) => (r.id === lit ? 2 : trunks.length > 0 && picked.includes(r.id) ? 1 : 0);
-    const ordered = [0, 1, 2].flatMap((rank) => ribbons.filter((r) => over(r) === rank));
+    // The lit link last: its casing and ink over every other link's. Where links are joined lines, a selected one is over
+    // the others too: what it shares with them is drawn as its own.
+    const over = (r: LinkRibbon) => (r.id === lit ? 2 : r.line !== undefined && picked.includes(r.id) ? 1 : 0);
+    // Each joined line in the order given, then what is drawn over them all: a selected link, then the lit one.
+    const lines = [...new Set([...trunks.map((t) => t.line), ...ribbons.filter((r) => over(r) === 0).map((r) => r.line)])];
     /** The stretches a link runs on. */
     const trunksUnder = (r: LinkRibbon) => trunks.filter((t) => t.members.includes(r.id));
+    /** The one tone several links have; `undefined` where they differ. */
+    const only = (tones: readonly (string | undefined)[]) => (new Set(tones).size === 1 ? tones[0] : undefined);
     /** A stretch's tone: its links', where every one of them has the same. */
-    const toneOf = (t: LinkTrunk) => {
-        const tones = new Set(ribbons.filter((r) => t.members.includes(r.id)).map((r) => r.tone));
-        return tones.size === 1 ? [...tones][0] : undefined;
-    };
+    const toneOf = (t: LinkTrunk) => only(ribbons.filter((r) => t.members.includes(r.id)).map((r) => r.tone));
     /** A link's hit area — the stroke and 5 either side — a grip's handle on it. */
     const hitArea = (r: LinkRibbon, handle: LinkGripHandle) => (
         <path data-link={r.id} aria-label={r.label} {...hit(r)} {...handle}
@@ -353,6 +360,45 @@ export function LinksLayer({
             </g>
         );
     };
+    /** A link: its ink — a lit or a selected one with the stretches it runs on, as far as it does — and what takes the pointer. */
+    const inked = (r: LinkRibbon) => {
+        const isLit = lit === r.id;
+        const shared = isLit || picked.includes(r.id) ? trunksUnder(r) : [];
+        return (
+            <g key={r.id} data-plan-link={r.id} data-plan-route={r.route} data-lit={isLit ? "" : undefined} data-tone={r.tone}
+                data-selected={picked.includes(r.id) ? "" : undefined} data-was={preview?.was === r.id ? "" : undefined} mask={cut}>
+                {shared.map((t, i) => <TrunkCasing key={`casing-${i}`} trunk={t} />)}
+                {isLit && <Casing r={r} />}
+                {shared.map((t, i) => <TrunkInk key={i} trunk={t} />)}
+                {inkOf(r) !== "" && <path data-plan-ribbon-band d={inkOf(r)} strokeWidth={r.width} />}
+                <path data-plan-ribbon-head d={r.head} data-plan-stub={r.to.off} />
+                {r.tail !== "" && <path data-plan-ribbon-head d={r.tail} data-plan-stub={r.from.off} />}
+                {isLit && halo && (
+                    <>
+                        <EndHalo end={r.from} side="from" />
+                        <EndHalo end={r.to} side="to" />
+                    </>
+                )}
+                {/* The hit area — the stroke and 5 either side of it.
+                    Its caption is its label; the host names its ref, and its grip holds it. */}
+                {Grip === undefined ? hitArea(r, {}) : <Grip ribbon={r} part="line" render={(handle) => hitArea(r, handle)} />}
+            </g>
+        );
+    };
+    /**
+     * Links and stretches drawn as one: every casing, then the stretches' ink, then the links'. The casings are one group, which has
+     * the links' tone where they have one, so a host's glow is round the line and not round each of its pieces. The lit link's comes with it.
+     */
+    const drawn = (key: string, links: readonly LinkRibbon[], stretches: readonly LinkTrunk[]): ReactNode[] => links.length === 0 && stretches.length === 0 ? [] : [
+        ...(stretches.length === 0 && links.every((r) => r.id === lit) ? [] : [
+            <g key={`casings-${key}`} data-plan-casings="" data-tone={only(links.map((r) => r.tone))}>
+                {stretches.map((t, i) => <g key={`trunk-${i}`} data-plan-trunk-casing="" data-tone={toneOf(t)} mask={cut}><TrunkCasing trunk={t} /></g>)}
+                {links.map((r) => <Casing key={r.id} r={r} mask={cut} />)}
+            </g>,
+        ]),
+        ...stretches.map((t) => <g key={`trunk-${trunks.indexOf(t)}`} data-plan-link-trunk="" data-tone={toneOf(t)} mask={cut}><TrunkInk trunk={t} /></g>),
+        ...links.map(inked),
+    ];
     return (
         <svg ref={svgRef} width={width} height={height}>
             <defs>
@@ -380,38 +426,17 @@ export function LinksLayer({
                             d={`M ${s.x} ${s.y} H ${inner} V ${s.y + s.h} H ${s.x}`} />
                     );
                 })}
-                {/* Every link's casing, under every link's ink — the lit link's
-                    comes with it, over the rest — each standing back from the
-                    boxes it is given. */}
-                {trunks.map((t, i) => <g key={`trunk-casing-${i}`} data-plan-trunk-casing="" data-tone={toneOf(t)} mask={cut}><TrunkCasing trunk={t} /></g>)}
-                {ordered.map((r) => (r.id === lit ? null : <Casing key={`casing-${r.id}`} r={r} mask={cut} />))}
-                {/* The stretches links run together on, under each link's own line. */}
-                {trunks.map((t, i) => <g key={`trunk-${i}`} data-plan-link-trunk="" data-tone={toneOf(t)} mask={cut}><TrunkInk trunk={t} /></g>)}
-                {ordered.map((r) => {
-                    const isLit = lit === r.id;
-                    // A lit or a selected link is drawn with the stretches it runs on, as far as it does.
-                    const shared = isLit || picked.includes(r.id) ? trunksUnder(r) : [];
-                    return (
-                        <g key={r.id} data-plan-link={r.id} data-plan-route={r.route} data-lit={isLit ? "" : undefined} data-tone={r.tone}
-                            data-selected={picked.includes(r.id) ? "" : undefined} data-was={preview?.was === r.id ? "" : undefined} mask={cut}>
-                            {isLit && shared.map((t, i) => <TrunkCasing key={`casing-${i}`} trunk={t} />)}
-                            {isLit && <Casing r={r} />}
-                            {shared.map((t, i) => <TrunkInk key={i} trunk={t} />)}
-                            {inkOf(r) !== "" && <path data-plan-ribbon-band d={inkOf(r)} strokeWidth={r.width} />}
-                            <path data-plan-ribbon-head d={r.head} data-plan-stub={r.to.off} />
-                            {r.tail !== "" && <path data-plan-ribbon-head d={r.tail} data-plan-stub={r.from.off} />}
-                            {isLit && halo && (
-                                <>
-                                    <EndHalo end={r.from} side="from" />
-                                    <EndHalo end={r.to} side="to" />
-                                </>
-                            )}
-                            {/* The hit area — the stroke and 5 either side of it.
-                                Its caption is its label; the host names its ref, and its grip holds it. */}
-                            {Grip === undefined ? hitArea(r, {}) : <Grip ribbon={r} part="line" render={(handle) => hitArea(r, handle)} />}
-                        </g>
-                    );
-                })}
+                {/* A joined line at a time, whole: its casing, the stretches its
+                    links run together on, then each link's own line; then the
+                    selected links', and the lit one, over the rest — each
+                    standing back from the boxes it is given. One list of
+                    siblings, so a link that comes to the top is moved there,
+                    never drawn afresh under the pointer that holds it. */}
+                {[
+                    ...lines.flatMap((line) => drawn(`line-${line}`, ribbons.filter((r) => over(r) === 0 && r.line === line), trunks.filter((t) => t.line === line))),
+                    ...drawn("selected", ribbons.filter((r) => over(r) === 1), []),
+                    ...drawn("lit", ribbons.filter((r) => over(r) === 2), []),
+                ]}
                 {/* The captions, over every link: each on its paper knockout,
                     sized to its text once drawn; the selected one carries its ×. */}
                 {ribbons.map((r) => {

@@ -124,6 +124,8 @@ export interface RibbonRouteOptions {
     readonly caption?: number | undefined;
     /** Where a forward link's riser stands across the page: its group's track in the channel (`trunks.ts`). Left out, before its destination's start. */
     readonly riser?: number | undefined;
+    /** The most its two corners may be on that riser, out of the source's run and into the destination's: what the channel leaves either side of it. Left out, the full corner. */
+    readonly corners?: { readonly exit: number; readonly entry: number } | undefined;
 }
 
 /**
@@ -279,7 +281,7 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
     const edges = { bounds, dropX, liftX };
 
     if (from.off !== undefined || to.off !== undefined) {
-        return routeOutOfView(from, to, { width, halfH, headLen, runOut, ySrc, y2, x1, neckX, approachX, forward, arrival, edges });
+        return routeOutOfView(from, to, { width, halfH, headLen, runOut, ySrc, y2, x1, neckX, approachX, forward, arrival, edges, riser: options.riser, corners: options.corners });
     }
 
     // One row by the two elements' centre lines: two ports on one row stand apart, and the link is still one row's.
@@ -330,20 +332,21 @@ export function routeRibbon(from: RibbonEnd, to: RibbonEnd, weight: number, boun
     if (forward) {
         // ── The metro-S (causal, destination starts after the source ends) ──
         const rad = Math.min(CORNER_R, options.riser !== undefined ? CORNER_R : (approachX - x1 - runOut) / 2, Math.abs(dy) / 2);
+        const r1 = Math.min(rad, options.corners?.exit ?? rad), r2 = Math.min(rad, options.corners?.entry ?? rad);
         const sgn = dy > 0 ? 1 : -1;
-        const xs = options.riser !== undefined ? options.riser - rad : approachX - 2 * rad;
+        const xV = options.riser ?? approachX - rad;
         const sweep1 = sgn === 1 ? 1 : 0;
         return {
             route: "s",
             stroke: `M ${f(x1)} ${f(ySrc)}`
-                + ` L ${f(xs)} ${f(ySrc)}`
-                + ` A ${f(rad)} ${f(rad)} 0 0 ${sweep1} ${f(xs + rad)} ${f(ySrc + sgn * rad)}`
-                + (Math.abs(dy) - 2 * rad > 0.5 ? ` L ${f(xs + rad)} ${f(y2 - sgn * rad)}` : "")
-                + ` A ${f(rad)} ${f(rad)} 0 0 ${1 - sweep1} ${f(xs + 2 * rad)} ${f(y2)}`
+                + ` L ${f(xV - r1)} ${f(ySrc)}`
+                + ` A ${f(r1)} ${f(r1)} 0 0 ${sweep1} ${f(xV)} ${f(ySrc + sgn * r1)}`
+                + (Math.abs(dy) - r1 - r2 > 0.5 ? ` L ${f(xV)} ${f(y2 - sgn * r2)}` : "")
+                + ` A ${f(r2)} ${f(r2)} 0 0 ${1 - sweep1} ${f(xV + r2)} ${f(y2)}`
                 + ` L ${f(neckX)} ${f(y2)}`,
             head, tail: "", width,
             // The caption on the riser: at mid-height, or where it crosses the band planned for it.
-            lx: xs + rad, ly: plannedCaption ?? (ySrc + y2) / 2 + CAPTION_DROP, anchor: "middle",
+            lx: xV, ly: plannedCaption ?? (ySrc + y2) / 2 + CAPTION_DROP, anchor: "middle",
         };
     }
 
@@ -472,11 +475,14 @@ interface RouteMeasures {
     arrival: string;
     /** The plot's edges, and where a drop lands and a lift leaves. */
     edges: { bounds: RibbonBounds; dropX: number; liftX: number };
+    /** The riser its host stands it on, and the corners it leaves ({@link RibbonRouteOptions}). */
+    riser: number | undefined;
+    corners: RibbonRouteOptions["corners"];
 }
 
 /** The out-of-view cases — see the module doc. */
 function routeOutOfView(from: RibbonEnd, to: RibbonEnd, m: RouteMeasures): RibbonPath {
-    const { width, halfH, headLen, runOut, ySrc, y2, x1, neckX, approachX, forward, arrival, edges } = m;
+    const { width, halfH, headLen, runOut, ySrc, y2, x1, neckX, approachX, forward, arrival, edges, riser, corners } = m;
     const { bounds, dropX, liftX } = edges;
     // A vertical with a head on it keeps the head inside the plot.
     const inside = (x: number) => Math.max(bounds.left + halfH + EDGE_CLEAR, Math.min(bounds.right - halfH - EDGE_CLEAR, x));
@@ -514,9 +520,10 @@ function routeOutOfView(from: RibbonEnd, to: RibbonEnd, m: RouteMeasures): Ribbo
         const drop = Math.abs(edge - ySrc);
         // A forward turn must still leave the source its full run-out (the
         // metro-S's own clamp); every turn fits the drop before the stub.
-        const room = forward ? (approachX - x1 - runOut) / 2 : CORNER_R;
+        // On its host's riser, what the channel leaves it.
+        const room = riser !== undefined ? corners?.exit ?? CORNER_R : forward ? (approachX - x1 - runOut) / 2 : CORNER_R;
         const rad = Math.min(CORNER_R, room, Math.max(0, (drop - headLen) / 2));
-        const xV = forward ? approachX - rad : exitTurnX(x1, runOut, approachX) + rad;
+        const xV = riser ?? (forward ? approachX - rad : exitTurnX(x1, runOut, approachX) + rad);
         if (xV + halfH + EDGE_CLEAR > bounds.right) {
             // No room to turn before the plot's end: lift straight off the
             // source's edge at its end, out of view. The head is a whole head
@@ -561,8 +568,8 @@ function routeOutOfView(from: RibbonEnd, to: RibbonEnd, m: RouteMeasures): Ribbo
     const sgnIn = -outward(from);
     const edge = edgeOf(from);
     const drop = Math.abs(y2 - edge);
-    const rad = Math.min(CORNER_R, Math.max(0, (drop - headLen) / 2));
-    const xV = approachX - rad;
+    const rad = Math.min(CORNER_R, corners?.entry ?? CORNER_R, Math.max(0, (drop - headLen) / 2));
+    const xV = riser ?? approachX - rad;
     if (xV - halfH - EDGE_CLEAR < bounds.left) {
         // No room to turn after the plot's start: come straight down (or up)
         // onto the destination's edge at its start.

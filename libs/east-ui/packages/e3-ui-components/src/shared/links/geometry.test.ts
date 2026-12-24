@@ -162,6 +162,15 @@ describe("routeRibbon — Plan links.html's case table (#818, #1258)", () => {
         });
     });
 
+    test("on the riser its host stands it on, a link stays on it however little room its corners have: in view, or out of it at either end", () => {
+        const on = { riser: 200, corners: { exit: 5, entry: 6 } }, from = bar(16, 110, R0), to = bar(224, 300, R2);
+        expect(samePath(routeRibbon(from, to, W, undefined, on).stroke, "M110 16L195 16A5 5 0 0 1 200 21L200 75A6 6 0 0 0 206 81L216 81")).toBe(true);
+        // A drop too short for a full corner before the stub, below the view and above it: the riser stands where it does.
+        const near = bar(16, 110, 80);
+        for (const [a, b] of [[near, below(224, 300)], [from, below(224, 300)]] as const) expect(routeRibbon(a, b, W, undefined, on).head.startsWith("M 196.0 88.0 L 200.0 96.0")).toBe(true);
+        expect(routeRibbon(above(16, 110), bar(224, 300, 18), W, undefined, on).tail.startsWith("M 196.0 8.0 L 200.0 0.0")).toBe(true);
+    });
+
     test("12 · the tightest forward gap, out of view: 34 after the end, the least an S takes; the corner shrinks to 2 so the exit keeps its full run-out of 11", () => {
         expectFigure(routeRibbon(bar(16, 110, R0), below(144, 220), W), {
             route: "stub",

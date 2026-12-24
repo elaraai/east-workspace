@@ -561,10 +561,11 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
             // The links a run of the optimiser added or changed, for the highlight (#1409): outlined, never filled — the casing in the
             // Elara edge, the band and the heads the Elara wash, a soft glow round them, the caption in the Elara ink — so a result's
             // many links stay readable; hovered, the Elara colour itself. They fade in as the result lands.
-            // The stretch links share between two panels (#2094) is drawn as they are.
+            // The stretch links share between two panels (#2094) is drawn as they are. The glow is round a line's casings together,
+            // under its ink, so no piece of it glows over another where it splits; a lit link has its own.
             "& :is([data-plan-ribbon-casing], [data-plan-trunk-casing])[data-tone=elara] [data-plan-casing=band]": { stroke: "elara.edge" },
             "& :is([data-plan-ribbon-casing], [data-plan-trunk-casing])[data-tone=elara] [data-plan-casing=head]": { fill: "elara.edge", stroke: "elara.edge" },
-            "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara]": { filter: "drop-shadow(0 0 3px {colors.elara.soft})" },
+            "& :is([data-plan-casings], [data-plan-link][data-lit])[data-tone=elara]": { filter: "drop-shadow(0 0 3px {colors.elara.soft})" },
             "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara] [data-plan-ribbon-band]": { stroke: "elara.wash" },
             "& :is([data-plan-link], [data-plan-link-trunk])[data-tone=elara] [data-plan-ribbon-head]": { fill: "elara.wash" },
             "& [data-plan-link][data-tone=elara][data-lit] [data-plan-ribbon-band]": { stroke: "elara" },

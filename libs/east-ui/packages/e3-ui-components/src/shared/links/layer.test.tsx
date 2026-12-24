@@ -214,7 +214,7 @@ describe("the shared links layer", () => {
         // One card, two rows: a level run, and an arm of the riser each way.
         const split = (tones: readonly (string | undefined)[] = [undefined, undefined]) => {
             const routed = routeTrunks([row(108), row(4)].map((to, i) => ({ from: card(56), to, fromAt: "card", toAt: `row${i}`, weight: 2, label: `${i + 1}0` })),
-                { left: 0, right: 440 }, { riser: 440 - RIBBON_RISER, weigh: (members) => 2 * members.length });
+                { left: 0, right: 440 }, { riser: 440 - RIBBON_RISER, left: 392, right: 432, weigh: (members) => 2 * members.length });
             return { ribbons: routed.links.map((l, id): LinkRibbon => ({ ...l, id, tone: tones[id] })), trunks: routed.trunks };
         };
         const bands = (el: Element | null) => [...el!.querySelectorAll(":scope > [data-plan-ribbon-band]")].map((p) => p.getAttribute("d"));
@@ -258,6 +258,41 @@ describe("the shared links layer", () => {
             const knockout = container.querySelector("[data-plan-ribbon-label='0'] [data-plan-ribbon-knockout]")!;
             const unlink = container.querySelector("[data-plan-ribbon-unlink]")!;
             expect(Number(unlink.getAttribute("x")) + Number(unlink.getAttribute("width"))).toBeLessThan(Number(knockout.getAttribute("x")));
+        });
+
+        test("a joined line is drawn whole, over the lines before it: one that crosses another passes over it, and does not open into it", () => {
+            // Two cards, each to two rows: two joined lines, whose risers cross each other's runs.
+            const routed = routeTrunks([[4, 108], [4, 180], [40, 4], [40, 144]].map(([from, to]) => ({ from: card(from!), to: row(to!), fromAt: `card${from}`, toAt: `row${to}`, weight: 2, label: undefined })),
+                { left: 0, right: 440 }, { riser: 440 - RIBBON_RISER, left: 392, right: 432, weigh: () => 2 });
+            const ribbons = routed.links.map((l, id): LinkRibbon => ({ ...l, id })), view = mount({ ribbons, trunks: routed.trunks });
+            const drawn = () => [...view.container.querySelectorAll("[data-plan-ribbon-casing], [data-plan-trunk-casing], [data-plan-link-trunk], [data-plan-link]")].map((g) => {
+                const id = g.getAttribute("data-plan-link") ?? g.getAttribute("data-plan-ribbon-casing");
+                const at = g.querySelector("path")!.getAttribute("d"), line = id === null ? routed.trunks.find((t) => t.stroke === at)!.line : ribbons[Number(id)]!.line;
+                return `${line}${g.closest("[data-plan-casings]") !== null ? " casing" : " ink"}`;
+            });
+            const runs = (of: readonly string[]) => of.filter((x, i) => x !== of[i - 1]);
+            expect(runs(drawn())).toEqual(["0 casing", "0 ink", "1 casing", "1 ink"]);
+            // Under the pointer a link of the lower line comes to the top, moved there: the pointer holds the same element.
+            const held = view.container.querySelector("[data-link='0']")!;
+            fireEvent.pointerEnter(held);
+            expect([...view.container.querySelectorAll("[data-plan-link]")].at(-1)!.getAttribute("data-plan-link")).toBe("0");
+            expect(view.container.querySelector("[data-link='0']")).toBe(held);
+        });
+
+        test("a line's casings are one group, which has their tone where they have one: a host's glow is round the line, not round each piece of it", () => {
+            const toned = (tones: readonly (string | undefined)[]) => { const { ribbons, trunks } = split(tones); return mount({ ribbons, trunks }).container.querySelector("[data-plan-casings]")!; };
+            const all = toned(["elara", "elara"]);
+            expect([all.getAttribute("data-tone"), all.querySelectorAll("[data-plan-ribbon-casing], [data-plan-trunk-casing]").length]).toEqual(["elara", 5]);
+            cleanup();
+            expect(toned(["elara", undefined]).hasAttribute("data-tone")).toBe(false);
+        });
+
+        test("on a bus an element the selected link is over the other lines, though it shares no stretch of any: its ink is whole", () => {
+            const routed = routeTrunks([[4, 108], [40, 180], [76, 144]].map(([from, to]) => ({ from: card(from!), to: row(to!), fromAt: `card${from}`, toAt: `row${to}`, weight: 2, label: undefined, bus: true })),
+                { left: 0, right: 440 }, { riser: 440 - RIBBON_RISER, left: 392, right: 432, weigh: () => 2 });
+            const { container } = mount({ ribbons: routed.links.map((l, id): LinkRibbon => ({ ...l, id })), trunks: routed.trunks, selected: 0 });
+            expect([...container.querySelectorAll("[data-plan-link]")].map((g) => g.getAttribute("data-plan-link"))).toEqual(["1", "2", "0"]);
+            expect(bands(container.querySelector("[data-plan-link='0']"))).toEqual([routed.links[0]!.stroke]);
         });
 
         test("clipped to several windows, nothing is drawn between them", () => {

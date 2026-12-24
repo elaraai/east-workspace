@@ -22,6 +22,7 @@
 import { StringType, equalFor } from "@elaraai/east";
 import { ribbonWeight } from "../shared/links/captions.js";
 import { RIBBON_CORNER, RIBBON_RISER, rounded, type RibbonEnd } from "../shared/links/geometry.js";
+import { LINK_HEAD_LEN } from "../shared/links/look.js";
 import type { LinkClip, LinkLine, LinkRibbon, LinkTrunk } from "../shared/links/layer.js";
 import { routeTrunks, type LinkToRoute } from "../shared/links/route.js";
 import { sameDay, type Range } from "../shared/schedule/window.js";
@@ -129,6 +130,8 @@ export function moveRect(panel: Extract<LinkedPanel, { type: "holds" }>, link: P
     return { left: from, top: row * ROW_H - place.top, width: flow === "in" ? place.left + LABEL_W + plot - place.across - from : wide, height: ROW_H };
 }
 
+/** What an optimiser's link weighs (px), whatever it carries: a run's links are a bus a booking, outlined, which splits whole only between lines of one weight; its amount is on its caption. */
+const RUN_WEIGHT = 2;
 /** The least room a head takes past a panel's labels: with less, a link ends at the row's own edge (px). */
 const HEAD_ROOM = 12;
 
@@ -185,6 +188,8 @@ export interface PanelLinksArgs {
  */
 export function layoutPanelLinks(links: readonly PanelLink[], panels: readonly (LinkedPanel | undefined)[], { board, selected, lit, words }: PanelLinksArgs): PanelLinksLayout {
     const ribbons: (LinkRibbon & { link: PanelLink })[] = [], trunks: LinkTrunk[] = [], clip: LinkClip[] = [];
+    // The joined lines of every channel before this one: each is drawn whole.
+    let lines = 0;
     for (let i = 0; i + 1 < panels.length; i++) {
         const a = panels[i], b = panels[i + 1];
         if (a === undefined || b === undefined) continue;
@@ -224,16 +229,18 @@ export function layoutPanelLinks(links: readonly PanelLink[], panels: readonly (
             if (!says && ((into && b.type === "holds") || (turning.size > 1 && (shares(k) || Math.abs(mid(from) - mid(to)) >= 0.5)))) return undefined;
             return words(link.quantity, shares(k) ? "" : unit);
         };
-        const routed = routeTrunks(kept.map((k): LinkToRoute => ({ from: k.from, to: k.to, fromAt: k.ends.from, toAt: k.ends.to,
-            weight: ribbonWeight(k.link.quantity, largest) + (k.link.id === selected ? 1 : 0), label: label(k) })), { left, right },
-        { riser: b.place.edge - RIBBON_RISER, weigh: members => ribbonWeight(members.reduce((n, m) => n + (kept[m]!.link.quantity ?? 0), 0), largest) });
+        const weigh = (of: readonly PanelLink[], more = 0) => of.every(link => link.run === true) ? RUN_WEIGHT : ribbonWeight(of.length === 1 ? of[0]!.quantity : of.reduce((n, link) => n + (link.quantity ?? 0), 0), largest) + more;
+        const line = lines, routed = routeTrunks(kept.map((k): LinkToRoute => ({ from: k.from, to: k.to, fromAt: k.ends.from, toAt: k.ends.to,
+            weight: weigh([k.link], k.link.id === selected ? 1 : 0), label: label(k), bus: k.link.run === true })), { left, right },
+        { riser: b.place.edge - RIBBON_RISER, left: a.place.left + a.place.width, right: b.place.edge - LINK_HEAD_LEN, weigh: members => weigh(members.map(m => kept[m]!.link)) });
         routed.links.forEach((r, n) => {
             const { link } = kept[n]!;
             // A level link's caption stands over it, in the channel.
             const level = r.route === "feed" && r.beside === undefined ? { lx: (a.place.left + a.place.width + b.place.edge) / 2, ly: mid(r.to) - r.width / 2 - 4 } : {};
-            ribbons.push({ ...r, ...level, id: link.id, link, tone: link.run === true ? "elara" : link.draft ? "draft" : undefined });
+            ribbons.push({ ...r, ...level, id: link.id, link, line: line + (r.line ?? 0), tone: link.run === true ? "elara" : link.draft ? "draft" : undefined });
         });
-        trunks.push(...routed.trunks.map(trunk => ({ ...trunk, members: trunk.members.map(m => kept[m]!.link.id) })));
+        trunks.push(...routed.trunks.map(trunk => ({ ...trunk, line: line + trunk.line, members: trunk.members.map(m => kept[m]!.link.id) })));
+        lines += kept.length;
     }
     return { ribbons, trunks, clip, width: clip.reduce((most, window) => Math.max(most, window.left + window.width), 0) };
 }

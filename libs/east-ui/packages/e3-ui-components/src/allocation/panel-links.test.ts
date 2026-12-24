@@ -81,6 +81,9 @@ describe("which links the selection draws", () => {
         expect(panelLinks(of(undefined, { ...ran, lit: false }))).toEqual([]);
         const panels = [undefined, holds(48), { ...lanes("M", "outs", 848, true), lanes: panelLanes({ day: DAY, hours: { from: 6, to: 18 }, bin: HOUR, span: true, lanes: [{ key: "M1", offset: 0 }], bookings: both[1]!.plan.bookings, shows: () => true }) } as LinkedPanel];
         expect(layoutPanelLinks(panelLinks(of(undefined)), panels, { board: of(undefined), selected: undefined, lit: undefined, words }).ribbons.map(({ tone, label }) => [tone, label])).toEqual([["elara", "6 pal"]]);
+        // A run's links are a bus a booking: what leaves it is one line that splits, of one weight whatever each part carries, so that outlined it splits whole.
+        const more = { ...ran, optimised: new Map([["outs", { links: new Map([["a", new Set(["S1", "S3"])]]) }]]) }, laid = layoutPanelLinks(panelLinks(of(undefined, more)), panels, { board: of(undefined, more), selected: undefined, lit: undefined, words });
+        expect([laid.ribbons.map(({ width }) => width), laid.trunks.every(({ width }) => width === 2)]).toEqual([[2, 2], true]);
         // With no run under review a link says nothing of one.
         expect(panelLinks(board(A)).every(link => !Object.hasOwn(link, "run"))).toBe(true);
     });
@@ -137,6 +140,9 @@ describe("where they run", () => {
         const { ribbons } = lay(A, [lanes("L", "ins", 0, false), holds(288), lanes("M", "outs", 1088, true)]), on = ribbons.find(r => r.link.kind === "outs" && r.link.booking === "x")!;
         expect([on.from.rightX, on.to.leftX]).toEqual([288 + 752, 1088 + 4]);
         expect(ribbons).toHaveLength(4);
+        // Each channel's joined lines are its own: none is drawn as part of another channel's.
+        const lines = (k: string) => new Set(ribbons.filter(r => r.link.kind === k).map(r => r.line));
+        expect([...lines("ins")].some(line => lines("outs").has(line))).toBe(false);
     });
     test("an end scrolled out of view meets the edge it is past; a link with both past one edge is not drawn", () => {
         const { ribbons } = lay(A, [lanes("L", "ins", 0, false), holds(288, [], { top: 40, height: 100 }), undefined]);

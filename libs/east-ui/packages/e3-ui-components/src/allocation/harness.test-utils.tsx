@@ -221,7 +221,7 @@ export function smallestYard(): Example {
  * 420 wide, a channel of 48, and the resources' from 468, 700 wide, each with 1116px of rows under its head.
  */
 export function stubLinkGeometry() {
-    const lanes = (el: Element) => el.hasAttribute("data-allocation-lanes"), pane = (el: Element) => el.hasAttribute("data-allocation-panel");
+    const lanes = (el: Element) => el.hasAttribute("data-allocation-lanes"), pane = (el: Element) => el.hasAttribute("data-allocation-panel") || (el.hasAttribute("data-virtual-rows") && el.closest("[data-allocation-panel-box]") !== null);
     vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) { return pane(this) && !lanes(this) ? 468 : 0; });
     vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) { return !pane(this) ? 0 : lanes(this) ? 420 : 700; });
     vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) { return pane(this) ? 1164 : 0; });
