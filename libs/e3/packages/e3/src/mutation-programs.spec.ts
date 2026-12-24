@@ -684,6 +684,51 @@ describe('an index declared by its fields, and a write that leaves some of them 
   });
 });
 
+describe('a write that moves more of a summary\'s totals than a program sums at once (#2100)', () => {
+  const ShiftRow = StructType({ press: StringType, start: DateTimeType, end: DateTimeType });
+  const ShiftsType = DictType(StringType, ShiftRow);
+  const PressesType = ArrayType(StringType);
+  const rec = record('shifts', ShiftsType, {
+    initial: new Map(),
+    indexes: (index) => ({ press_months: index.summary({ key: 'press', from: 'start', to: 'end', tile: 'month' }) }),
+    mutations: (mutation) => ({
+      // A shift of eight months on each press named, in the order they are named
+      add: mutation.edit(East.function([ShiftsType, PressesType, editTypeOf(ShiftsType)], NullType, ($, _state, presses, edit) => {
+        const start = $.const(new Date('2026-01-15T00:00:00.000Z'), DateTimeType);
+        const end = $.const(new Date('2026-08-15T00:00:00.000Z'), DateTimeType);
+        $.for(presses, ($, press, n) => { $(edit.set(East.str`s${n.add(100_000n)}`, { press, start, end })); });
+      })),
+    }),
+  });
+  /** The most totals a program sums at once, the months a shift covers, and a quarter more presses than fill the table between them. */
+  const [HELD, MONTHS, PRESSES] = [16_384, 8, 2_560];
+  const add = compiledProgram(buildMutationProgram(rec, rec.mutations.add));
+
+  /** How many times a write of so many shifts on each press gives a total, each total coming to that many shifts. */
+  function given(shifts: number): number {
+    const sums = new SortedMap<unknown, bigint>(undefined, compareFor(toEastTypeValue(mutationDeltaType(deltaTargets(rec.type, Object.values(rec.indexes))).key)));
+    let times = 0;
+    const presses = Array.from({ length: PRESSES * shifts }, (_, n) => `p${Math.floor(n / shifts)}`);
+    add(new SortedMap([], compareFor(StringType)), presses, (key: unknown, op: unknown) => {
+      if (partOf(key).type !== 'press_months') return null;
+      times++;
+      sums.set(key, (sums.get(key) ?? 0n) + (partOf(partOf(op).value).value as { count: bigint }).count);
+      return null;
+    });
+    assert.equal(sums.size, PRESSES * MONTHS);
+    assert.ok([...sums.values()].every((count) => count === BigInt(shifts)), 'each total is every shift of its press');
+    return times;
+  }
+
+  it('gives what each row moves as it comes, once a full table has made fewer than four moves one, and a table\'s worth at a time where it has made four', () => {
+    // The table is full at the first shift of the press after those that hold as many totals as it does
+    const summed = 3 * HELD + MONTHS;
+    assert.equal(given(3), HELD + MONTHS + (PRESSES * MONTHS * 3 - summed));
+    // The same program, run again, knows nothing of that write: each total once, but for those of the shift that filled the table
+    assert.equal(given(4), PRESSES * MONTHS + MONTHS);
+  });
+});
+
 describe('a series and a summary index inside the delta (#1433)', () => {
   const JobRow = StructType({ press: StringType, start: DateTimeType, end: DateTimeType });
   const JobsType = DictType(StringType, JobRow);

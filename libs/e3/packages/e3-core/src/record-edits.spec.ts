@@ -10,16 +10,17 @@
  * not show. A row is stored as it was when the body set it, whatever the body
  * does to the value after. A row that holds one list in two places has the index
  * entry a rebuild gives it, byte for byte. And a write that moves as many of a
- * summary's totals as a program sums at once, one more, and more that come to
- * nothing between its rows, leaves the totals a rebuild sums.
+ * summary's totals as a program sums at once, one more, more that come to
+ * nothing between its rows, and more that many rows move, leaves the totals a
+ * rebuild sums.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import {
-  ArrayType, DateTimeType, DictType, East, FunctionType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, compareFor,
-  encodeBeast2For, equalFor, printFor, some, variant,
+  ArrayType, DateTimeType, DictType, East, FunctionType, IntegerType, NullType, OptionType, SortedMap, StringType, StructType, VariantType,
+  compareFor, encodeBeast2For, equalFor, printFor, some, variant,
   type ValueTypeOf,
 } from '@elaraai/east';
 import e3 from '@elaraai/e3';
@@ -39,6 +40,14 @@ import { workspaceCreate } from './workspaces.js';
 /** A site's marks, planned and done: two lists, which a body may give one list for. */
 const SheetType = StructType({ site: StringType, planned: ArrayType(IntegerType), done: ArrayType(IntegerType) });
 const SheetsType = DictType(StringType, SheetType);
+/** The key of a sheet a load gives: its source, and its key there. */
+const GivenKeyType = VariantType({ erp: StringType, snap: StringType });
+
+/** A delivered sheet's row: one with nothing done has its plan as what was done, which is one list in two places. */
+const doneAsPlanned = East.function([SheetType], SheetType, ($, sheet) => {
+  const planned = $.const(sheet.planned);
+  return { site: sheet.site, planned, done: sheet.done.size().equal(0n).ifElse(() => planned, () => sheet.done) };
+});
 
 /** A press's shift, which a summary totals a month at a time. */
 const ShiftType = StructType({ press: StringType, start: OptionType(DateTimeType), end: OptionType(DateTimeType) });
@@ -46,22 +55,23 @@ const ShiftType = StructType({ press: StringType, start: OptionType(DateTimeType
 /** The most totals a program sums at once (`@elaraai/e3`'s `record-programs.ts`). */
 const TOTALS_HELD = 16_384;
 /** How many months a shift of these covers, so how many totals it moves. */
-const MONTHS = 8;
+const MONTHS = 32;
 /** As many shifts as move that many totals between them, each on a press of its own. */
 const SHIFTS = TOTALS_HELD / MONTHS;
 
-/** What a write of shifts is told: how many, under which letters they are set, and under which they are taken away. */
-const AskType = StructType({ count: IntegerType, set: ArrayType(StringType), drop: ArrayType(StringType) });
+/** What a write of shifts is told: how many, how many of them each press has, under which letters they are set, and under which they are taken away. */
+const AskType = StructType({ count: IntegerType, each: IntegerType, set: ArrayType(StringType), drop: ArrayType(StringType) });
 
-/** Sets and takes away shifts as it is told: the nth of a letter on the nth press, for eight months, and any past {@link SHIFTS} for a day of the first. */
+/** Sets and takes away shifts as it is told, of each letter: the first press's, the second's and so on, for {@link MONTHS}, and those of any press past the first {@link SHIFTS} for a day of the first. */
 const writeShifts = East.function(
   [AskType, FunctionType([StringType, ShiftType], NullType), FunctionType([StringType], NullType)], NullType,
   ($, ask, put, take) => {
     const start = $.const(new Date('2026-01-15T00:00:00.000Z'), DateTimeType);
-    const months = $.const(new Date('2026-08-15T00:00:00.000Z'), DateTimeType);
+    const months = $.const(new Date('2028-08-15T00:00:00.000Z'), DateTimeType);
     $.for(East.Array.range(0n, ask.count), ($, n) => {
-      const end = $.const(n.less(BigInt(SHIFTS)).ifElse(() => months, () => start.addDays(1n)));
-      const shift = $.const({ press: East.str`p${n}`, start: some(start), end: some(end) }, ShiftType);
+      const press = $.const(n.divide(ask.each));
+      const end = $.const(press.less(BigInt(SHIFTS)).ifElse(() => months, () => start.addDays(1n)));
+      const shift = $.const({ press: East.str`p${press}`, start: some(start), end: some(end) }, ShiftType);
       $.for(ask.set, ($, letter) => { $(put(East.str`${letter}${n}`, shift)); });
       $.for(ask.drop, ($, letter) => { $(take(East.str`${letter}${n}`)); });
     });
@@ -85,6 +95,21 @@ function recordsOf({ runner }: StockRunner) {
       }), runner),
     }),
   });
+  const given = e3.recordComposite('given', SheetType, {
+    sources: (source) => ({
+      erp: source.load(StringType, SheetsType, ($, sheets, _current, emit) => {
+        const asPlanned = $.const(doneAsPlanned);
+        $.for(sheets, ($, sheet, id) => { $(emit.set(id, asPlanned(sheet))); });
+      }, runner),
+      snap: source.loadDiff(StringType, SheetsType, ($, sheets, emit) => {
+        const asPlanned = $.const(doneAsPlanned);
+        $.for(sheets, ($, sheet, id) => { $(emit(id, asPlanned(sheet))); });
+      }, runner),
+    }),
+    indexes: (index) => ({
+      by_site: index.on(['site'], { value: East.function([GivenKeyType, SheetType], SheetType, (_$, _key, row) => row), ...runner }),
+    }),
+  });
   const shifts = e3.recordComposite('shifts', ShiftType, {
     sources: (source) => ({
       // Told by one value, which says nothing of how much it changes: made by its changes, however many
@@ -106,7 +131,7 @@ function recordsOf({ runner }: StockRunner) {
       }), runner),
     }),
   });
-  return e3.package('edits', '1.0.0', sheets, shifts);
+  return e3.package('edits', '1.0.0', sheets, given, shifts);
 }
 
 const { runtimes } = stockRunners();
@@ -154,8 +179,26 @@ for (const runtime of runtimes) {
       await assertRebuilt('sheets', 'the index holds the rows');
     });
 
+    for (const source of ['erp', 'snap']) {
+      it(`files a row that a load comes to give one list for two as a rebuild does: a source.${source === 'erp' ? 'load' : 'loadDiff'}`, async () => {
+        const sheets: [string, ValueTypeOf<typeof SheetType>][] = [
+          ['two lists', { site: 'x', planned: [1n, 2n], done: [1n, 3n] }],
+          ['one, in both places', { site: 'y', planned: [1n, 5n], done: [] }],
+          ['two again, which hold the same', { site: 'z', planned: [1n, 5n], done: [1n, 5n] }],
+        ];
+        for (const [what, sheet] of sheets) {
+          const delivery = new SortedMap([['held', sheet]], compareFor(StringType));
+          const outcome = await recordLoad(storage, runner, repo, WS, 'given', source, await datasetWrite(storage, repo, delivery, SheetsType), { actor: 'test:edits' });
+          assert.ok(outcome.kind === 'committed', `${what}: ${JSON.stringify(outcome)}`);
+          const [last] = await recordHistory(storage, repo, WS, 'given');
+          assert.equal(last?.commit.delta.type, 'some', `${what}: it was made by its changes`);
+          await assertRebuilt('given', what);
+        }
+      });
+    }
+
     for (const [source, by] of [['own', 'an edit'], ['erp', 'a load']] as const) {
-      it(`sums what ${by} moves of as many totals as it holds at once, of one more, and of more that come to nothing`, async () => {
+      it(`sums what ${by} moves of as many totals as it holds at once, of one more, and of more that come to nothing or that many rows move`, async () => {
         /** Writes shifts as told, and gives the state it leaves. */
         const write = async (what: string, ask: ValueTypeOf<typeof AskType>): Promise<RecordStateRefs> => {
           const outcome = source === 'own'
@@ -164,7 +207,6 @@ for (const runtime of runtimes) {
           assert.ok(outcome.kind === 'committed', `${what}: ${JSON.stringify(outcome)}`);
           const [last] = await recordHistory(storage, repo, WS, 'shifts');
           assert.equal(last?.commit.delta.type, 'some', `${what}: it was made by its changes`);
-          await assertRebuilt('shifts', what);
           return readRecordState(storage, repo, outcome.stateHash);
         };
         /** The totals held of the source's shifts: their manifest, and how many they are. */
@@ -173,14 +215,20 @@ for (const runtime of runtimes) {
           return { manifest, count: manifestElementCount(decodeCollectionManifest(await storage.objects.read(repo, manifest))) };
         };
 
-        const most = await totalsOf(await write('as many as it holds', { count: BigInt(SHIFTS), set: ['a'], drop: [] }));
+        const most = await totalsOf(await write('as many as it holds', { count: BigInt(SHIFTS), each: 1n, set: ['a'], drop: [] }));
         assert.equal(most.count, TOTALS_HELD);
         // The same totals again, by other shifts, and the one of a press of its own
-        const more = await totalsOf(await write('one more', { count: BigInt(SHIFTS + 1), set: ['b'], drop: [] }));
+        const more = await totalsOf(await write('one more', { count: BigInt(SHIFTS + 1), each: 1n, set: ['b'], drop: [] }));
         assert.equal(more.count, TOTALS_HELD + 1);
         // Every one of them: taken away with `b`, which comes first, and given back with `c`
-        const none = await totalsOf(await write('all of them, by nothing', { count: BigInt(SHIFTS + 1), set: ['c'], drop: ['b'] }));
+        const none = await totalsOf(await write('all of them, by nothing', { count: BigInt(SHIFTS + 1), each: 1n, set: ['c'], drop: ['b'] }));
         assert.deepEqual(none, more, 'the totals held are the ones that were');
+        // Six shifts move each, which makes a full table worth beginning again: the rest are summed in the next
+        const [shifts, past] = [6, 64];
+        const shared = await totalsOf(await write('more than it holds, six times each', { count: BigInt(shifts * (SHIFTS + past)), each: BigInt(shifts), set: ['d'], drop: [] }));
+        assert.equal(shared.count, TOTALS_HELD + past);
+        // A total one of them left wrong is wrong still
+        await assertRebuilt('shifts', 'every total is what a rebuild sums');
       });
     }
   });
