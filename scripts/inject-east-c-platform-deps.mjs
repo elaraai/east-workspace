@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Adds the per-platform packages as `optionalDependencies` to a meta package's
 // package.json, pinned to the given version: the 5 @elaraai/east-c-cli-<target>
-// packages to the launcher, or the linux-x64 @elaraai/east-c-datascience-<target>
-// package to @elaraai/east-c-datascience (--package datascience). Run by
+// packages to the launcher, or the linux-x64 package of a platform package to
+// it: @elaraai/east-c-datascience-<target> to @elaraai/east-c-datascience
+// (--package datascience), @elaraai/east-c-llm-<target> to @elaraai/east-c-llm
+// (--package llm). Run by
 // release.yml's publish-c-npm step and by scripts/bootstrap-east-c-npm.mjs
 // immediately before `pnpm publish`.
 //
@@ -16,7 +18,7 @@
 // Usage:
 //   node scripts/inject-east-c-platform-deps.mjs \
 //       --version <semver> \
-//       [--package cli|datascience] \
+//       [--package cli|datascience|llm] \
 //       [--file libs/east-c/packages/east-c-cli/package.json]
 
 import fs from 'node:fs';
@@ -34,6 +36,11 @@ export const PACKAGES = {
     name: (t) => `@elaraai/east-c-datascience-${t}`,
     file: 'libs/east-c/packages/east-c-datascience/package.json',
   },
+  llm: {
+    targets: ['linux-x64'],
+    name: (t) => `@elaraai/east-c-llm-${t}`,
+    file: 'libs/east-c/packages/east-c-llm/package.json',
+  },
 };
 
 function parseArgs(argv) {
@@ -46,7 +53,7 @@ function parseArgs(argv) {
     else { console.error(`Unknown arg: ${a}`); process.exit(2); }
   }
   if (!out.version) { console.error('Missing --version'); process.exit(2); }
-  if (!PACKAGES[out.package]) { console.error(`Unknown --package ${out.package} (cli | datascience)`); process.exit(2); }
+  if (!PACKAGES[out.package]) { console.error(`Unknown --package ${out.package} (${Object.keys(PACKAGES).join(' | ')})`); process.exit(2); }
   if (!out.file) {
     const here = path.dirname(fileURLToPath(import.meta.url));
     out.file = path.resolve(here, '..', PACKAGES[out.package].file);

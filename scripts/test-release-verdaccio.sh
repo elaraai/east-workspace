@@ -19,7 +19,7 @@
 #   SKIP_DEPS_BUILD=1, SKIP_EAST_UI_BUILD=1, SKIP_EAST_C_BUILD=1
 #                  reuse one group's build: east-ui's dependencies (east,
 #                  east-node, east-web, e3, east-py-datascience's TypeScript,
-#                  east-diagnostics), east-ui's packages, or east-c — what the
+#                  east-llm, east-diagnostics), east-ui's packages, or east-c — what the
 #                  release workflow restored from its cache for that group
 #
 # Cleans up verdaccio + tmp dirs on exit (success or failure); safe to re-run.
@@ -90,6 +90,7 @@ if [[ "${SKIP_BUILD:-}" != "1" ]]; then
     make -C libs/east-web build
     make -C libs/e3 build
     pnpm --filter @elaraai/east-py-datascience run build
+    pnpm --filter @elaraai/east-llm run build
     make -C libs/east-diagnostics build
   else
     log "SKIP_DEPS_BUILD=1 — reusing east-ui's dependencies' dist/"

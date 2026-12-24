@@ -1,18 +1,18 @@
 /*
- * CLI package gate: east-c-datascience is a library the binary opens at run
- * time (src/package_loader.c), not part of the binary.
+ * CLI package gate: east-c-datascience and east-c-llm are libraries the binary
+ * opens at run time (src/package_loader.c), not part of the binary.
  *
  * A copy of the binary in a directory of its own, with EAST_C_PACKAGE_PATH
- * naming an empty directory, has no package: `version -p east-c-datascience`
- * reports it as not installed with how to install it (exit 0 — a report), and
- * `run <file> -p east-c-datascience` refuses with the same before reading the
- * file (exit 1). With the package built — its library passed as the third
- * argument — the build tree's binary opens it beside itself: `version` names
- * the package, its version, OR-Tools, XGBoost, the libtorch state and where it
- * was found; and the copied binary opens it from the directory
- * EAST_C_PACKAGE_PATH names.
+ * naming an empty directory, has no package: `version -p <package>` reports
+ * it as not installed with how to install it (exit 0 — a report), and
+ * `run <file> -p <package>` refuses with the same before reading the file
+ * (exit 1). A name no package has is refused with the names there are. With a
+ * package built — its library passed as an argument, known by its file's name —
+ * the build tree's binary opens it beside itself: `version` names the package,
+ * its version, the libraries it runs on and where it was found; and the copied
+ * binary opens it from the directory EAST_C_PACKAGE_PATH names.
  *
- * usage: test_cli_packages <east-c-binary> <scratch-dir> [<datascience-library>]
+ * usage: test_cli_packages <east-c-binary> <scratch-dir> [<package-library>...]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,7 +96,7 @@ static int copy_file(const char *from, const char *to)
 /* Runs one CLI invocation with stdout and stderr captured; the exit code. */
 static int run_cli(const char *cmdline, const char *out_path, const char *err_path)
 {
-    char full[8192];
+    char full[32768];
 #ifdef _WIN32
     snprintf(full, sizeof full, "\"%s > \"%s\" 2> \"%s\"\"", cmdline, out_path, err_path);
 #else
@@ -124,16 +124,112 @@ static const char *dir_of(const char *path, char *buf, size_t cap)
     return buf;
 }
 
+/* A package, the option that builds it, and what `version` says it runs on. */
+typedef struct {
+    const char *name;
+    const char *build_option;
+    const char *runs_on[5];
+} Package;
+
+static const Package PACKAGES[] = {
+    {"east-c-datascience",
+     "EAST_C_DATASCIENCE",
+     {"platform functions; OR-Tools 9.", "XGBoost 3.", "LightGBM 4.", "NOMAD 4.", "libtorch"}},
+    {"east-c-llm", "EAST_C_LLM", {"(6 platform functions; llama.cpp b", "CPU"}},
+};
+
+/* Unsets EAST_C_PACKAGE_PATH, so the places it stands in for are searched. */
+static void unset_package_path(void)
+{
+#ifdef _WIN32
+    _putenv("EAST_C_PACKAGE_PATH=");
+#else
+    unsetenv("EAST_C_PACKAGE_PATH");
+#endif
+}
+
+/* The package missing: reported by `version`, refused by `run`. */
+static void check_missing(const Package *p, const char *copy, const char *scratch,
+                          const char *empty_dir, const char *out_path, const char *err_path)
+{
+    char cmd[16384], want[256];
+
+    /* 1. No package where the copy looks: version reports it, exit 0. */
+    setenv_kv("EAST_C_PACKAGE_PATH", empty_dir);
+    snprintf(cmd, sizeof cmd, "\"%s\" version -p %s", copy, p->name);
+    int rc = run_cli(cmd, out_path, err_path);
+    char *out = read_file(out_path);
+    const char *said = out ? out : "(none)";
+    CHECK(rc == 0, "version with %s missing exited %d", p->name, rc);
+    snprintf(want, sizeof want, "%s: %s is not installed", p->name, p->name);
+    CHECK(strstr(said, want), "version did not report %s as not installed:\n%s", p->name, said);
+    char npm[256], make[256];
+    snprintf(npm, sizeof npm, "npm install @elaraai/%s", p->name);
+    snprintf(make, sizeof make, "make build %s=ON", p->build_option);
+    CHECK(strstr(said, npm) || strstr(said, make), "the report does not say how to install %s:\n%s",
+          p->name, said);
+    CHECK(strstr(said, "EAST_C_PACKAGE_PATH"), "the report does not name EAST_C_PACKAGE_PATH:\n%s",
+          said);
+    CHECK(strstr(said, empty_dir), "the report does not list the directory searched:\n%s", said);
+    free(out);
+
+    /* 2. run refuses before reading anything, exit 1, the same reason. */
+    snprintf(cmd, sizeof cmd, "\"%s\" run \"%s/nothing.json\" -p %s", copy, scratch, p->name);
+    rc = run_cli(cmd, out_path, err_path);
+    char *err = read_file(err_path);
+    said = err ? err : "(none)";
+    CHECK(rc == 1, "run with %s missing exited %d", p->name, rc);
+    snprintf(want, sizeof want, "Error: %s is not installed", p->name);
+    CHECK(strstr(said, want), "run did not refuse naming %s:\n%s", p->name, said);
+    CHECK(!strstr(said, "nothing.json"), "run read the file before the packages:\n%s", said);
+    free(err);
+}
+
+/* The package built, its library at `library`: opened from both places. */
+static void check_opens(const Package *p, const char *library, const char *binary, const char *copy,
+                        const char *out_path, const char *err_path)
+{
+    char cmd[16384], want[256], lib_dir[4096];
+    dir_of(library, lib_dir, sizeof lib_dir);
+
+    /* 3. The build tree's binary opens the library beside it. */
+    unset_package_path();
+    snprintf(cmd, sizeof cmd, "\"%s\" version -p %s", binary, p->name);
+    int rc = run_cli(cmd, out_path, err_path);
+    char *out = read_file(out_path);
+    char *err = read_file(err_path);
+    const char *said = out ? out : "(none)";
+    CHECK(rc == 0, "version with %s built exited %d:\n%s", p->name, rc, err ? err : "");
+    snprintf(want, sizeof want, "%s " EAST_RUNTIME_VERSION " (", p->name);
+    CHECK(strstr(said, want), "version did not name %s at the runtime's version:\n%s", p->name,
+          said);
+    for (size_t i = 0; i < sizeof p->runs_on / sizeof p->runs_on[0] && p->runs_on[i]; i++)
+        CHECK(strstr(said, p->runs_on[i]), "version did not say \"%s\":\n%s", p->runs_on[i], said);
+    CHECK(strstr(said, lib_dir), "version did not say where %s was found:\n%s", p->name, said);
+    free(out);
+    free(err);
+
+    /* 4. The copy opens it from the directory EAST_C_PACKAGE_PATH names. */
+    setenv_kv("EAST_C_PACKAGE_PATH", lib_dir);
+    snprintf(cmd, sizeof cmd, "\"%s\" version -p %s", copy, p->name);
+    rc = run_cli(cmd, out_path, err_path);
+    out = read_file(out_path);
+    said = out ? out : "(none)";
+    CHECK(rc == 0, "version through EAST_C_PACKAGE_PATH exited %d", rc);
+    CHECK(strstr(said, p->runs_on[0]), "the copy did not open %s through EAST_C_PACKAGE_PATH:\n%s",
+          p->name, said);
+    free(out);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 3 || argc > 4) {
-        fprintf(stderr, "usage: %s <east-c-binary> <scratch-dir> [<datascience-library>]\n",
+    if (argc < 3) {
+        fprintf(stderr, "usage: %s <east-c-binary> <scratch-dir> [<package-library>...]\n",
                 argv[0]);
         return 2;
     }
     const char *binary = argv[1];
     const char *scratch = argv[2];
-    const char *library = argc == 4 ? argv[3] : NULL;
 
     char bin_dir[4096], empty_dir[4096], copy[8192], out_path[4096], err_path[4096];
     snprintf(bin_dir, sizeof bin_dir, "%s/bin", scratch);
@@ -153,84 +249,34 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    char cmd[16384];
-    char *out, *err;
-    int rc;
-
-    /* 1. No package where the copy looks: version reports it, exit 0. */
-    setenv_kv("EAST_C_PACKAGE_PATH", empty_dir);
-    snprintf(cmd, sizeof cmd, "\"%s\" version -p east-c-datascience", copy);
-    rc = run_cli(cmd, out_path, err_path);
-    out = read_file(out_path);
-    CHECK(rc == 0, "version with the package missing exited %d", rc);
-    CHECK(out && strstr(out, "east-c-datascience: east-c-datascience is not installed"),
-          "version did not report the package as not installed:\n%s", out ? out : "(none)");
-    CHECK(out && (strstr(out, "npm install @elaraai/east-c-datascience") ||
-                  strstr(out, "make build EAST_C_DATASCIENCE=ON")),
-          "the report does not say how to install it:\n%s", out ? out : "(none)");
-    CHECK(out && strstr(out, "EAST_C_PACKAGE_PATH"),
-          "the report does not name EAST_C_PACKAGE_PATH:\n%s", out ? out : "(none)");
-    CHECK(out && strstr(out, empty_dir), "the report does not list the directory searched:\n%s",
-          out ? out : "(none)");
-    free(out);
-
-    /* 2. run refuses before reading anything, exit 1, the same reason. */
-    snprintf(cmd, sizeof cmd, "\"%s\" run \"%s/nothing.json\" -p east-c-datascience", copy,
-             scratch);
-    rc = run_cli(cmd, out_path, err_path);
-    err = read_file(err_path);
-    CHECK(rc == 1, "run with the package missing exited %d", rc);
-    CHECK(err && strstr(err, "Error: east-c-datascience is not installed"),
-          "run did not refuse naming the missing package:\n%s", err ? err : "(none)");
-    CHECK(err && !strstr(err, "nothing.json"), "run read the file before the packages:\n%s",
-          err ? err : "(none)");
-    free(err);
-
-    if (!library) {
-        printf("cli_packages: %d failure(s) (no east-c-datascience build: its opening untested)\n",
-               failures);
-        return failures ? 1 : 0;
+    for (size_t i = 0; i < sizeof PACKAGES / sizeof PACKAGES[0]; i++) {
+        const Package *p = &PACKAGES[i];
+        check_missing(p, copy, scratch, empty_dir, out_path, err_path);
+        const char *library = NULL;
+        for (int a = 3; a < argc; a++) {
+            const char *file = strrchr(argv[a], '/');
+            if (strstr(file ? file : argv[a], p->name)) library = argv[a];
+        }
+        if (library)
+            check_opens(p, library, binary, copy, out_path, err_path);
+        else
+            printf("cli_packages: no %s build: its opening untested\n", p->name);
     }
 
-    /* 3. The build tree's binary opens the library beside it. */
-#ifdef _WIN32
-    _putenv("EAST_C_PACKAGE_PATH=");
-#else
-    unsetenv("EAST_C_PACKAGE_PATH");
-#endif
-    snprintf(cmd, sizeof cmd, "\"%s\" version -p east-c-datascience", binary);
-    rc = run_cli(cmd, out_path, err_path);
-    out = read_file(out_path);
-    err = read_file(err_path);
-    CHECK(rc == 0, "version with the package built exited %d:\n%s", rc, err ? err : "");
-    CHECK(out && strstr(out, "east-c-datascience " EAST_RUNTIME_VERSION " ("),
-          "version did not name the package at the runtime's version:\n%s", out ? out : "(none)");
-    CHECK(out && strstr(out, "platform functions; OR-Tools 9."),
-          "version did not name OR-Tools:\n%s", out ? out : "(none)");
-    CHECK(out && strstr(out, "XGBoost 3."), "version did not name XGBoost:\n%s",
-          out ? out : "(none)");
-    CHECK(out && strstr(out, "LightGBM 4."), "version did not name LightGBM:\n%s",
-          out ? out : "(none)");
-    CHECK(out && strstr(out, "NOMAD 4."), "version did not name NOMAD:\n%s", out ? out : "(none)");
-    CHECK(out && strstr(out, "libtorch"), "version did not report the libtorch state:\n%s",
-          out ? out : "(none)");
-    char lib_dir[4096];
-    dir_of(library, lib_dir, sizeof lib_dir);
-    CHECK(out && strstr(out, lib_dir), "version did not say where the package was found:\n%s",
-          out ? out : "(none)");
-    free(out);
+    /* A name no package has: refused, with the names there are. */
+    char cmd[16384];
+    snprintf(cmd, sizeof cmd, "\"%s\" run \"%s/nothing.json\" -p east-c-nothing", copy, scratch);
+    int rc = run_cli(cmd, out_path, err_path);
+    char *err = read_file(err_path);
+    const char *said = err ? err : "(none)";
+    CHECK(rc == 1, "run with an unknown package exited %d", rc);
+    CHECK(strstr(said, "Unknown platform package: east-c-nothing"), "it was not refused:\n%s",
+          said);
+    CHECK(strstr(said, "east-c-std"), "the refusal does not name east-c-std:\n%s", said);
+    for (size_t i = 0; i < sizeof PACKAGES / sizeof PACKAGES[0]; i++)
+        CHECK(strstr(said, PACKAGES[i].name), "the refusal does not name %s:\n%s", PACKAGES[i].name,
+              said);
     free(err);
-
-    /* 4. The copy opens it from the directory EAST_C_PACKAGE_PATH names. */
-    setenv_kv("EAST_C_PACKAGE_PATH", lib_dir);
-    snprintf(cmd, sizeof cmd, "\"%s\" version -p east-c-datascience", copy);
-    rc = run_cli(cmd, out_path, err_path);
-    out = read_file(out_path);
-    CHECK(rc == 0, "version through EAST_C_PACKAGE_PATH exited %d", rc);
-    CHECK(out && strstr(out, "platform functions; OR-Tools"),
-          "the copy did not open the package through EAST_C_PACKAGE_PATH:\n%s",
-          out ? out : "(none)");
-    free(out);
 
     printf("cli_packages: %d failure(s)\n", failures);
     return failures ? 1 : 0;

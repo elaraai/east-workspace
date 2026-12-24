@@ -38,8 +38,6 @@ void register_mads(PlatformRegistry *reg);
 void register_optuna(PlatformRegistry *reg);
 void register_nn(PlatformRegistry *reg);
 const std::string &nn_state();
-void register_llm(PlatformRegistry *reg);
-const std::string &llm_state();
 } // namespace east_ds
 
 extern "C" void east_datascience_register_google_or(PlatformRegistry *reg)
@@ -96,11 +94,6 @@ extern "C" void east_datascience_register_nn(PlatformRegistry *reg)
     east_ds::register_nn(reg);
 }
 
-extern "C" void east_datascience_register_llm(PlatformRegistry *reg)
-{
-    east_ds::register_llm(reg);
-}
-
 extern "C" void east_datascience_register_all(PlatformRegistry *reg)
 {
     east_datascience_register_google_or(reg);
@@ -113,7 +106,6 @@ extern "C" void east_datascience_register_all(PlatformRegistry *reg)
     east_datascience_register_mads(reg);
     east_datascience_register_optuna(reg);
     east_datascience_register_nn(reg);
-    east_datascience_register_llm(reg);
 }
 
 extern "C" const char *east_datascience_version(void)
@@ -121,32 +113,12 @@ extern "C" const char *east_datascience_version(void)
     return EAST_DATASCIENCE_VERSION;
 }
 
-extern "C" const char *east_datascience_ortools_version(void)
+extern "C" const char *east_datascience_libraries(void)
 {
-    return EAST_DATASCIENCE_ORTOOLS_VERSION;
-}
-
-extern "C" const char *east_datascience_xgboost_version(void)
-{
-    return EAST_DATASCIENCE_XGBOOST_VERSION;
-}
-
-extern "C" const char *east_datascience_lightgbm_version(void)
-{
-    return EAST_DATASCIENCE_LIGHTGBM_VERSION;
-}
-
-extern "C" const char *east_datascience_nomad_version(void)
-{
-    return EAST_DATASCIENCE_NOMAD_VERSION;
-}
-
-extern "C" const char *east_datascience_nn_state(void)
-{
-    return east_ds::nn_state().c_str();
-}
-
-extern "C" const char *east_datascience_llm_state(void)
-{
-    return east_ds::llm_state().c_str();
+    static const std::string LIBRARIES = "OR-Tools " EAST_DATASCIENCE_ORTOOLS_VERSION
+                                         ", XGBoost " EAST_DATASCIENCE_XGBOOST_VERSION
+                                         ", LightGBM " EAST_DATASCIENCE_LIGHTGBM_VERSION
+                                         ", NOMAD " EAST_DATASCIENCE_NOMAD_VERSION "; " +
+                                         east_ds::nn_state();
+    return LIBRARIES.c_str();
 }

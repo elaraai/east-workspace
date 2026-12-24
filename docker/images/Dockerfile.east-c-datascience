@@ -3,6 +3,8 @@
 # Sklearn, PyMC, MADS (NOMAD 4), Optuna TPE, and neural-network platform
 # functions, as the npm package the runner opens at run time
 # (@elaraai/east-c-datascience), with the pinned libtorch fetched beside it.
+# Beside it east-c-llm, language models on llama.cpp (@elaraai/east-c-llm); a
+# model is never in the image.
 #
 # Built FROM the east-c image as ONE added layer, so registries (ghcr, ECR)
 # dedup the shared base — pulling this image only adds the datascience delta
@@ -45,9 +47,9 @@ ARG EAST_C_VERSION=latest
 USER root
 RUN set -e; \
     if [ "$EAST_C_VERSION" = "latest" ]; then \
-      npm install -g @elaraai/east-c-datascience; \
+      npm install -g @elaraai/east-c-datascience @elaraai/east-c-llm; \
     else \
-      npm install -g "@elaraai/east-c-datascience@${EAST_C_VERSION}"; \
+      npm install -g "@elaraai/east-c-datascience@${EAST_C_VERSION}" "@elaraai/east-c-llm@${EAST_C_VERSION}"; \
     fi; \
     LIB="$(find "$(npm root -g)" -name libeast-c-datascience.so -path '*@elaraai/east-c-datascience-*' 2>/dev/null | head -1)"; \
     if [ -z "$LIB" ]; then echo "east-c-datascience libraries not found after installing @elaraai/east-c-datascience@${EAST_C_VERSION}" >&2; exit 1; fi; \
@@ -57,6 +59,12 @@ RUN set -e; \
     east-c version -p east-c-datascience | tee /tmp/east-c-version.txt; \
     grep -q 'platform functions; OR-Tools' /tmp/east-c-version.txt; \
     grep -q 'libtorch 2' /tmp/east-c-version.txt; \
+    rm /tmp/east-c-version.txt; \
+    LLM="$(find "$(npm root -g)" -name libeast-c-llm.so -path '*@elaraai/east-c-llm-*' 2>/dev/null | head -1)"; \
+    if [ -z "$LLM" ]; then echo "east-c-llm libraries not found after installing @elaraai/east-c-llm@${EAST_C_VERSION}" >&2; exit 1; fi; \
+    ln -sfn "$(dirname "$(dirname "$LLM")")" /usr/local/lib/east-c/east-c-llm; \
+    east-c version -p east-c-llm | tee /tmp/east-c-version.txt; \
+    grep -q 'platform functions; llama.cpp' /tmp/east-c-version.txt; \
     rm /tmp/east-c-version.txt; \
     npm cache clean --force
 USER node

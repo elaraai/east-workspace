@@ -305,6 +305,7 @@ test-export:
 	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east test-export)
 	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-node test-export)
 	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-py test-export)
+	@$(call last_line,EAST_QUIET=1 $(MAKE) --no-print-directory -C $(CURDIR)/libs/east-llm test-export)
 
 # ── Full Test Run ────────────────────────────────────────────────────
 
@@ -365,6 +366,7 @@ clean:
 	rm -rf libs/east-web/packages/*/dist
 	rm -rf libs/e3/packages/*/dist libs/e3/test/*/dist
 	rm -rf libs/east-ui/packages/*/dist
+	rm -rf libs/east-llm/packages/*/dist
 	rm -rf libs/east-c/build
 	cd libs/east-py && make clean
 	rm -rf node_modules/.cache

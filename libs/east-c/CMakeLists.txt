@@ -180,7 +180,11 @@ endif()
 # (scripts/fetch-libtorch.sh) and builds XGBoost from its checked-in release
 # archive. The CLI itself is built the same with or without it.
 option(EAST_C_DATASCIENCE "Build east-c-datascience (the OR-Tools, XGBoost and neural-network platform functions, as loadable libraries)" OFF)
-if(EAST_C_DATASCIENCE)
+# east-c-llm: @elaraai/east-llm's inference functions on this runtime, a C++
+# package built on request in the same way, for `-p east-c-llm`. It links a
+# prebuilt llama.cpp (scripts/fetch-llama.sh) and needs none of the above.
+option(EAST_C_LLM "Build east-c-llm (the language-model platform functions on llama.cpp, as a loadable library)" OFF)
+if(EAST_C_DATASCIENCE OR EAST_C_LLM)
     enable_language(CXX)
 endif()
 
@@ -190,6 +194,9 @@ add_subdirectory(packages/east-c)
 add_subdirectory(packages/east-c-std)
 if(EAST_C_DATASCIENCE)
     add_subdirectory(packages/east-c-datascience)
+endif()
+if(EAST_C_LLM)
+    add_subdirectory(packages/east-c-llm)
 endif()
 add_subdirectory(packages/east-c-cli)
 

@@ -24,6 +24,7 @@ export EAST_NODE_IO_IR ?= $(REPO_ROOT)/tmp/east-node-io
 # east-py-datascience's suites (`make -C libs/east-py test-export`)
 export EAST_DATASCIENCE_IR_DIR ?= $(REPO_ROOT)/tmp/east-py-datascience
 # east-ui's suites (`make -C libs/east-ui test-export`)
+export EAST_LLM_IR_DIR ?= $(REPO_ROOT)/tmp/east-llm
 export EAST_UI_TEST_IR ?= $(REPO_ROOT)/tmp/east-ui-tests
 # e3-ui-showcase's suites (`make -C libs/east-ui/packages/e3-ui-showcase test`)
 export E3_UI_SHOWCASE_TEST_IR ?= $(REPO_ROOT)/tmp/e3-ui-showcase-tests

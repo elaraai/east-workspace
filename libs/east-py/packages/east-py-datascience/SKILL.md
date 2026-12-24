@@ -1,6 +1,6 @@
 ---
 name: east-py-datascience
-description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations, with Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, NeuralNet, and LLM inference also running natively on east-c-datascience). Use when an East program needs (1) optimization: MADS (derivative-free, NOMAD 4), Optuna (Bayesian TPE), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP with exact duals, graphs); (2) machine learning: XGBoost, LightGBM, Gaussian processes, and neural networks as data with NeuralNet (trained/run by torch or east-c libtorch); (3) local LLM inference & LoRA fine-tuning via LLM (GGUF inference, schema-guided typed decoding, log-prob scoring on llama.cpp and PyTorch; generic typed SFT and GRPO with in-process East reward closures on PyTorch, exporting portable E3LLM001 LoRA blobs); (4) Bayesian and hierarchical models with PyMC (PyMC on east-py, native NUTS/HMC on east-c); (5) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (6) Sklearn preprocessing, metrics, GMM clustering, regressor chains and splits; (7) calling the east_py_datascience functions from python or an East.function body."
+description: "Data science and machine learning platform functions for the East language (TypeScript types plus directly callable Python implementations, with Google OR-Tools, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, and NeuralNet also running natively on east-c-datascience). Use when an East program needs (1) optimization: MADS (derivative-free, NOMAD 4), Optuna (Bayesian TPE), Scipy, Google OR-Tools (constraint programming, vehicle routing, LP/MIP with exact duals, graphs); (2) machine learning: XGBoost, LightGBM, Gaussian processes, and neural networks as data with NeuralNet (trained/run by torch or east-c libtorch); (3) Bayesian and hierarchical models with PyMC (PyMC on east-py, native NUTS/HMC on east-c); (4) causal inference with DoWhy, EconML DML and ALE, or one declarative experiment with Causal.experiment (naive vs adjusted effect, overlap, robustness, an honesty verdict); (5) Sklearn preprocessing, metrics, GMM clustering, regressor chains and splits; (6) calling the east_py_datascience functions from python or an East.function body."
 ---
 
 # East Data Science
@@ -10,12 +10,11 @@ ML models, Bayesian and causal inference, and preprocessing. This is the
 platform's **Reason** layer — a model earns its place by improving a decision
 (a forecast or optimisation that feeds a `decision`), so wire its outputs
 toward one. All functions run on the python runtime, and Google OR-Tools,
-XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, NeuralNet, and
-LLM inference run natively on the C runtime too (`east-c-datascience`, the same
-names, types, portable model blobs and results; neural networks on libtorch and
-LLM inference on llama.cpp): an e3 task uses an `east-c` runner for those 11
-families or an `east-py` runner for all families including LLM fine-tuning
-(`LLM.sft`, `LLM.grpo`, `LLM.exportGgufLora`) and Causal (see Related skills).
+XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS, Optuna, and NeuralNet run
+natively on the C runtime too (`east-c-datascience`, the same names, types,
+portable model blobs and results; the networks on libtorch, training included):
+an e3 task uses an `east-c` runner for those 10 families or an `east-py` runner
+for all families including Causal (see Related skills).
 
 ## Before writing code — search the example index
 
@@ -111,25 +110,6 @@ Task → What do you need?
     │     .run(net, weights, batch, outputs, config) (f32/bf16) · .importTorch(blob, names) / .exportTorch(weights, names),
     │     each on the python runtime or on east-c (libtorch), CPU or CUDA — prepared form cached by weights identity;
     │     every random draw is a function of the seed, the node and the row's key
-    ├─ LLM (local GGUF inference, schema-guided typed decoding, and PyTorch LoRA fine-tuning; portable E3LLM001
-    │   GGUF LoRA blobs; chat protocols atem, chatml, llama3, raw; relative gguf_path resolved via EAST_LLM_MODEL_DIR
-    │   with optional SHA-256 verification; types under LLM.Types.*)
-    │   ├─ Inference (llama.cpp on east-c and PyTorch on east-py):
-    │   │   ├─ Inspect → .info(model) (architecture, param_count, context_length, vocab_size, active_backends)
-    │   │   ├─ Generate → .generate(model, adapter, messages, config) · .generateBatch(model, adapter, batches, config)
-    │   │   ├─ Typed structured output → .generateTyped(T, model, adapter, messages, config) ·
-    │   │   │   .generateBatchTyped(T, model, adapter, batches, config) (constrains output via Json.schema(T) and decodes
-    │   │   │   strictly into Option<T> with RFC 6901 parse_error / parse_pointer; ATEM reasoning_effort Option separates
-    │   │   │   private to=self reasoning from to=user JSON via lazy grammar activation)
-    │   │   └─ Teacher-forced scoring → .scoreLogprobs(model, adapter, messages, config) → Array<Float>
-    │   └─ Fine-tuning (python-only, `east-py-datascience[llm]`; emits portable E3LLM001 blobs):
-    │       ├─ Supervised LoRA → .sft(T, model, initAdapter, train, eval, config) (targets are arbitrary JSON-form East T
-    │       │   values; reasoning is Option<{ effort, text }>; supports rsLoRA, assistant_only_loss, gradient checkpointing,
-    │       │   per-example weights)
-    │       ├─ RLVR / GRPO → .grpo(T, C, model, initAdapter, prompts, rewardFn, config) (generic over output type T and
-    │       │   verifier context C; decodes each rollout strictly into LLM.Types.TypedCandidateType(T) and invokes compiled
-    │       │   East rewardFn(id, candidate, context) -> Float in-process)
-    │       └─ Re-pack / re-scale adapter → .exportGgufLora(adapter, defaultScale)
     ├─ GP (Gaussian process regression; on the python and the C runtimes; portable E3GPR001 blob) → .train() · .predict(), .predictStd()
     ├─ Sklearn (on the python and the C runtimes; portable E3SCL001 / E3ENC001 / E3GMM001 / E3CHN001 blobs)
     │   ├─ Splitting → .split() (N-way, stratify, overlap, multi_overlap) · overlap filtering → .overlap()
@@ -327,18 +307,13 @@ Rules:
   `Platform` nodes; `East.compile(fn, platform=east_py_datascience.platform)`
   runs it (the list the e3 python runner registers).
 - **The generic ones take the type argument first in a body**, as TypeScript
-  reads: `causal_experiment(RowType, rows, config)`,
-  `llm_generate_typed(AnswerType, model, adapter, messages, config)`,
-  `llm_finetune_sft(AnswerType, model, init_adapter, train, eval_, config)`,
-  `llm_finetune_grpo(AnswerType, CtxType, model, init_adapter, prompts, reward_fn, config)`.
-  From python, `causal_experiment(rows, config)` reads the values directly, while
-  the LLM generic factories take `(None, T)` / `(None, T, C)` first (e.g.
-  `llm_generate_typed(None, AnswerType)(model, adapter, messages, config)`).
+  reads: `causal_experiment(RowType, rows, config)`.
+  From python they take the values alone (`causal_experiment(rows, config)`):
+  they read the values, not the type.
 - Optional dependencies gate at call time: a function raises
-  `NotImplementedError` naming the missing extra (`east-py-datascience[causal]`,
-  `east-py-datascience[llm]`).
+  `NotImplementedError` naming the missing extra (`east-py-datascience[causal]`).
 - **Ask for torch through the extras**
-  (`elaraai-east-py-datascience[torch]` or `elaraai-east-py-datascience[llm]`), and list no `torch` of the
+  (`elaraai-east-py-datascience[torch]`), and list no `torch` of the
   project's own: the extras pin the torch the release was tested with, which
   its rack tier image holds, so a task on a rack is not sent torch. That holds
   for torch from PyPI: a pin with no local label is met by a PyTorch index's
@@ -353,14 +328,13 @@ For the East-value API (eager methods, `coerce_to`, `to_numpy` / `to_torch`,
 
 - **e3** — required to run these: wrap each call in an `e3.task` with an
   `east-c` runner (`{ runner: { runtime: 'east-c', platforms: ['east-c-std',
-  'east-c-datascience'] } }`, via `@elaraai/east-c-datascience`) for the 11
+  'east-c-datascience'] } }`, via `@elaraai/east-c-datascience`) for the 10
   native families (GoogleOr, XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC, MADS,
-  Optuna, NeuralNet on libtorch, and LLM inference on llama.cpp — 100/105
-  platform functions), or a python
+  Optuna, and NeuralNet on libtorch — 94/96 platform functions), or a python
   runner (`{ runner: { runtime: 'east-py', platforms: ['east-py-datascience'] } }`)
-  for all families including LLM fine-tuning and Causal. A task moves between runners by changing
-  its runner and nothing else; portable model blobs (including `E3LLM001` GGUF
-  LoRA adapters) interchange cleanly between both. Nothing runs on the Node runtime.
+  for all families including Causal. A task moves between runners by changing
+  its runner and nothing else; portable model blobs interchange cleanly between
+  both. Nothing runs on the Node runtime.
 - **east** — the language for objective functions, configs and results.
 - **east-py** — the python runtime: East values as plain python data, eager
   methods, and the `@East.platform_function` on-ramp the direct calls live in.

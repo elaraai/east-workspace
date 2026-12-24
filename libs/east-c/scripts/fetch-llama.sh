@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fetch and build the pinned llama.cpp release east-c-datascience's LLM family
-# (`libeast-c-llm.so`) links against, into build-deps/llama.cpp (gitignored),
+# Fetch and build the pinned llama.cpp release east-c-llm (`libeast-c-llm.so`)
+# links against, into build-deps/llama.cpp (gitignored),
 # verified by SHA-256. CMake never downloads (`scripts/check-native-sources.mjs`);
 # this script is the one place that fetches the upstream release archive.
 #
@@ -72,6 +72,8 @@ fi
 CMAKE_ARGS=(
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_PREFIX="$PREFIX"
+    # One place on every system: AlmaLinux's own default is lib64
+    -DCMAKE_INSTALL_LIBDIR=lib
     -DBUILD_SHARED_LIBS=ON
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     -DGGML_BACKEND_DL=ON
@@ -115,6 +117,8 @@ cp "$SRC_DIR/common/json-schema.h" "$PREFIX/include/llama-common/"
 cp "$SRC_DIR/common/json.h" "$PREFIX/include/llama-common/"
 cp "$SRC_DIR/common/common.h" "$PREFIX/include/llama-common/"
 cp -r "$SRC_DIR/vendor/nlohmann/"* "$PREFIX/include/nlohmann/"
+# Its licence goes wherever its libraries do (scripts/stage-llm.sh)
+cp "$SRC_DIR/LICENSE" "$PREFIX/LICENSE"
 # Stage dynamic ggml backend plugins (libggml-cpu* / libggml-cuda*) and libllama-common into lib/
 staged_backends=0
 for search_dir in "$TMP/build/bin" "$TMP/build/ggml" "$TMP/build/common"; do

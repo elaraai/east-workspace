@@ -72,30 +72,15 @@ EAST_DS_API void east_datascience_register_optuna(PlatformRegistry *reg);
  * without libtorch, and an nn_* call without it fails naming the fetch. */
 EAST_DS_API void east_datascience_register_nn(PlatformRegistry *reg);
 
-/* Large Language Model (LLM) inference, schema-guided typed decoding, and
- * portable E3LLM001 LoRA adapter loading (llama.cpp). Registered always; the
- * companion shared library (libeast-c-llm) is opened lazily on first call. */
-EAST_DS_API void east_datascience_register_llm(PlatformRegistry *reg);
-
 /* Every family. */
 EAST_DS_API void east_datascience_register_all(PlatformRegistry *reg);
 
 /* The east-c version this library was built with: the runner refuses another. */
 EAST_DS_API const char *east_datascience_version(void);
 
-/* The library versions this build links, for `east-c version`. */
-EAST_DS_API const char *east_datascience_ortools_version(void);
-EAST_DS_API const char *east_datascience_xgboost_version(void);
-EAST_DS_API const char *east_datascience_lightgbm_version(void);
-EAST_DS_API const char *east_datascience_nomad_version(void);
-
-/* The neural-network family's state, for `east-c version`: the libtorch it
- * runs on, or why nn_* calls fail. */
-EAST_DS_API const char *east_datascience_nn_state(void);
-
-/* The LLM family's state, for `east-c version`: active llama.cpp/ggml backends
- * or why llm_* calls fail. */
-EAST_DS_API const char *east_datascience_llm_state(void);
+/* The libraries this build links, by version, and the libtorch its neural
+ * networks run on or why nn_* calls fail, for `east-c version`. */
+EAST_DS_API const char *east_datascience_libraries(void);
 
 #ifdef __cplusplus
 }

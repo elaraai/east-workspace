@@ -91,7 +91,7 @@ test('file reads and grep/glob preserve the shared example-search guidance', () 
 
 test('every shared skill is materialized and Codex-adapted', () => {
   const names = readdirSync(resolve(root, '../east-plugin/skills'));
-  assert.equal(names.length, 16);
+  assert.equal(names.length, 17);
   for (const name of names) {
     const file = join(plugin, 'skills', name, 'SKILL.md');
     assert.ok(!lstatSync(file).isSymbolicLink());
@@ -157,7 +157,7 @@ test('installed copy runs MCP search, fetch and both real LSP launchers without 
     assert.match(JSON.stringify(latest), /Use East division/);
     const status = await client.callTool({ name: 'east_status', arguments: { directory: dir } });
     assert.ok(!status.isError);
-    assert.match(JSON.stringify(status), /16:/);
+    assert.match(JSON.stringify(status), /17:/);
     assert.doesNotMatch(JSON.stringify(status), /missing \d+:|Plugin.*check errored/);
   } finally { await client.close(); rmSync(dir, { recursive: true, force: true }); }
 });

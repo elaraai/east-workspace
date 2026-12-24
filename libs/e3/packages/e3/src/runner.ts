@@ -26,7 +26,8 @@ import type { RunnerValue } from '@elaraai/e3-types';
 export type EastPyPlatform =
   | 'east-py-std'
   | 'east-py-io'
-  | 'east-py-datascience';
+  | 'east-py-datascience'
+  | 'east-py-llm';
 
 /** Stock platforms shipped by `@elaraai/east-node-cli` runner. */
 export type EastNodePlatform =
@@ -37,11 +38,13 @@ export type EastNodePlatform =
  *  is in the binary; `east-c-datascience` — east-py-datascience's families on
  *  the C runtime (OR-Tools, XGBoost, the neural networks on libtorch) — is the
  *  package `@elaraai/east-c-datascience`, installed beside the runner, which
- *  the binary opens when a program names it (the `east-c-datascience` Docker
- *  tier carries both). */
+ *  the binary opens when a program names it. `east-c-llm`, language models on
+ *  llama.cpp, is the package `@elaraai/east-c-llm`, opened in the same way.
+ *  The `east-c-datascience` Docker tier carries them all. */
 export type EastCPlatform =
   | 'east-c-std'
-  | 'east-c-datascience';
+  | 'east-c-datascience'
+  | 'east-c-llm';
 
 /**
  * A platform argument: a stock literal, or an explicit user-defined name.
@@ -158,6 +161,7 @@ export const STOCK_PLATFORM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
   [STANDARD_PLATFORM_BY_RUNNER.east_py, STANDARD_PLATFORM_BY_RUNNER.east_node, STANDARD_PLATFORM_BY_RUNNER.east_c],
   ['east-py-io', '@elaraai/east-node-io'],
   ['east-py-datascience', 'east-c-datascience'],
+  ['east-py-llm', 'east-c-llm'],
 ];
 
 /**
@@ -166,13 +170,16 @@ export const STOCK_PLATFORM_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
  * east-py-datascience's 10 native families (`google_or_*`, `xgboost_*`,
  * `lightgbm_*`, `gp_*`, `scipy_*`, `sklearn_*`, `pymc_*`, `mads_*`,
  * `optuna_*`, `nn_*` — the compliance suites it replays), leaving only
- * `causal_*` Python-only. A package not listed implements its whole family.
+ * `causal_*` Python-only, and `east-c-llm` runs a language model and scores
+ * with one, leaving fine-tuning (`llm_finetune_*`, `llm_export_gguf_lora`)
+ * Python-only. A package not listed implements its whole family.
  * {@link runnerProvides} consults it when given the function's name, so a
  * task on an east-c runner importing a function that calls a Causal
  * platform function is refused at export, not at run time.
  */
 export const STOCK_PLATFORM_SUBSETS: Readonly<Record<string, RegExp>> = {
   'east-c-datascience': /^(google_or|xgboost|lightgbm|gp|scipy|sklearn|pymc|mads|optuna|nn)_/,
+  'east-c-llm': /^llm_(info|generate|score)(_|$)/,
 };
 
 /**
@@ -190,13 +197,14 @@ export function stockImplements(pkg: string, name: string): boolean {
 
 /**
  * Lists the stock platform packages each runtime's published images carry
- * (`east-py-datascience` and `east-c-datascience` on their own tiers).
+ * (`east-py-datascience` and `east-c-datascience` on their own tiers, which
+ * carry `east-py-llm` and `east-c-llm` too).
  * Rack routing uses these names to refuse project-specific platform packages.
  */
 export const STOCK_PLATFORMS_BY_RUNNER = {
   east_node: ['@elaraai/east-node-std', '@elaraai/east-node-io'],
-  east_py: ['east-py-std', 'east-py-io', 'east-py-datascience'],
-  east_c: ['east-c-std', 'east-c-datascience'],
+  east_py: ['east-py-std', 'east-py-io', 'east-py-datascience', 'east-py-llm'],
+  east_c: ['east-c-std', 'east-c-datascience', 'east-c-llm'],
 } as const;
 
 /**

@@ -2,7 +2,8 @@
   "libraries": {
     "@elaraai/east-node-std": "east-node/packages/east-node-std/dist/src/index.js",
     "@elaraai/east-node-io": "east-node/packages/east-node-io/dist/src/index.js",
-    "@elaraai/east-py-datascience": "east-py/packages/east-py-datascience/dist/src/index.js"
+    "@elaraai/east-py-datascience": "east-py/packages/east-py-datascience/dist/src/index.js",
+    "@elaraai/east-llm": "east-llm/packages/east-llm/dist/src/index.js"
   },
   "sources": [
     {
@@ -36,6 +37,14 @@
       "pattern": "**/*.examples.ts",
       "ir": true,
       "dist": "east-py/packages/east-py-datascience/dist"
+    },
+    {
+      "package": "east-llm",
+      "skill": "east-llm",
+      "testDir": "east-llm/packages/east-llm",
+      "pattern": "**/*.examples.ts",
+      "ir": true,
+      "dist": "east-llm/packages/east-llm/dist"
     },
     {
       "package": "east-ui",

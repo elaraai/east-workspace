@@ -17,12 +17,14 @@ PACKAGES = [
     "packages/east-py-io/east_py_io",
     "packages/east-py-cli/east_py_cli",
     "packages/east-py-datascience/src/east_py_datascience",
+    "packages/east-py-llm/src/east_py_llm",
     "packages/east-py/tests",
     "packages/east-py-std/tests",
     "packages/east-py-io/tests",
     "packages/east-py-cli/tests",
     "packages/east-py-datascience/tests",
     "packages/east-py-datascience/bench",
+    "packages/east-py-llm/tests",
     "scripts",
 ]
 

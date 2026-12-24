@@ -2,17 +2,17 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Licensed under the Business Source License 1.1. See LICENSE.md for details.
  */
-/* Opens east-c-datascience's shared library — see package_loader.h.
+/* Opens a platform package's shared library — see package_loader.h.
  *
  * Where it is looked for, in order:
  *   1. EAST_C_PACKAGE_PATH: directories (PATH-style) holding the library;
  *      when set, nothing else is searched. The npm launcher sets it to the
- *      installed @elaraai/east-c-datascience-<target> package's lib/.
+ *      lib/ of each installed @elaraai/<package>-<target>.
  *   2. Beside the binary, the npm per-platform package of the same name:
- *      <bin dir>/../east-c-datascience-<target>/lib/ (a flat node_modules).
- *   3. The system directory, /usr/local/lib/east-c/east-c-datascience/lib/
+ *      <bin dir>/../<package>-<target>/lib/ (a flat node_modules).
+ *   3. The system directory, /usr/local/lib/east-c/<package>/lib/
  *      (what the Docker tier links the installed package to).
- *   4. The build tree: <bin dir>/../east-c-datascience/.
+ *   4. The build tree: <bin dir>/../<package>/.
  */
 #include "package_loader.h"
 
@@ -71,6 +71,14 @@
 #define LIB_SUFFIX ".so"
 #define PATH_LIST_SEP ':'
 #endif
+
+/* The packages, in the order the messages list them. */
+static const EastPackageInfo PACKAGES[] = {
+    {"east-c-datascience", "datascience", "OR-Tools, XGBoost and the neural networks",
+     "east_datascience", "EAST_C_DATASCIENCE"},
+    {"east-c-llm", "llm", "language models on llama.cpp", "east_llm", "EAST_C_LLM"},
+};
+#define NUM_PACKAGES (sizeof PACKAGES / sizeof PACKAGES[0])
 
 #define MAX_CANDIDATES 16
 #define PATH_CAP 4096
@@ -210,20 +218,42 @@ static void close_library(void *lib)
 #endif
 }
 
-const EastDatasciencePackage *east_package_datascience(char *err, size_t err_len)
+const EastPackageInfo *east_packages_known(size_t *count)
 {
-    static EastDatasciencePackage pkg;
-    static char pkg_path[PATH_CAP];
-    static char saved_err[8192];
-    static int state = 0; /* 0 untried, 1 open, -1 failed */
-    if (state == 1) return &pkg;
-    if (state == -1) {
-        snprintf(err, err_len, "%s", saved_err);
-        return NULL;
-    }
-    state = -1;
+    *count = NUM_PACKAGES;
+    return PACKAGES;
+}
 
-    const char *package = "east-c-datascience";
+const EastPackageInfo *east_package_named(const char *name)
+{
+    for (size_t i = 0; i < NUM_PACKAGES; i++) {
+        if (strcmp(name, PACKAGES[i].name) == 0 || strcmp(name, PACKAGES[i].shorthand) == 0) {
+            return &PACKAGES[i];
+        }
+    }
+    return NULL;
+}
+
+/* One of a package's entry points; NULL when the library lacks it. */
+static void *entry_point(void *lib, const EastPackageInfo *info, const char *name)
+{
+    char symbol[128];
+    snprintf(symbol, sizeof symbol, "%s_%s", info->prefix, name);
+    return library_symbol(lib, symbol);
+}
+
+/* What a package's opening came to, kept for the life of the process. */
+typedef struct {
+    EastPackage pkg;
+    char path[PATH_CAP];
+    char err[8192];
+    int state; /* 0 untried, 1 open, -1 failed */
+} Opened;
+
+/* Opens the library; on failure the reason is in `o->err`. */
+static bool open_package(const EastPackageInfo *info, Opened *o)
+{
+    const char *package = info->name;
     Candidates c;
     candidates_for(package, &c);
     const char *found = NULL;
@@ -233,98 +263,84 @@ const EastDatasciencePackage *east_package_datascience(char *err, size_t err_len
             break;
         }
     }
-#ifndef _WIN32
-    /* The path as the loader and the messages name it: no `..` from the
-     * binary's directory, no symlink. */
-    char real[PATH_MAX];
-    if (found && realpath(found, real)) {
-        snprintf(pkg_path, sizeof pkg_path, "%s", real);
-        found = pkg_path;
-    }
-#endif
     if (!found) {
         char searched[2048];
         east_package_search_paths(package, searched, sizeof searched);
         if (strcmp(EAST_C_TARGET, "linux-x64") == 0) {
-            snprintf(saved_err, sizeof saved_err,
-                     "east-c-datascience is not installed. It is the npm package "
-                     "@elaraai/east-c-datascience, added beside @elaraai/east-c-cli (npm install "
-                     "@elaraai/east-c-datascience); or set EAST_C_PACKAGE_PATH to the directory "
-                     "holding %s%s%s.%s Looked in:\n%s",
-                     LIB_PREFIX, package, LIB_SUFFIX,
+            snprintf(o->err, sizeof o->err,
+                     "%s is not installed. It is the npm package @elaraai/%s, added beside "
+                     "@elaraai/east-c-cli (npm install @elaraai/%s); or set EAST_C_PACKAGE_PATH to "
+                     "the directory holding %s%s%s.%s Looked in:\n%s",
+                     package, package, package, LIB_PREFIX, package, LIB_SUFFIX,
                      c.from_env ? " EAST_C_PACKAGE_PATH is set, so only it was searched." : "",
                      searched);
         } else {
-            snprintf(saved_err, sizeof saved_err,
-                     "east-c-datascience is not installed: it is published for linux-x64 only. "
-                     "On " EAST_C_TARGET
-                     ", build it (libs/east-c: make build EAST_C_DATASCIENCE=ON) and "
-                     "set EAST_C_PACKAGE_PATH to the directory holding %s%s%s. Looked in:\n%s",
-                     LIB_PREFIX, package, LIB_SUFFIX, searched);
+            snprintf(
+                o->err, sizeof o->err,
+                "%s is not installed: it is published for linux-x64 only. On " EAST_C_TARGET
+                ", build it (libs/east-c: make build %s=ON) and set EAST_C_PACKAGE_PATH to the "
+                "directory holding %s%s%s. Looked in:\n%s",
+                package, info->build_option, LIB_PREFIX, package, LIB_SUFFIX, searched);
         }
-        snprintf(err, err_len, "%s", saved_err);
-        return NULL;
+        return false;
     }
 
+    /* The path as the loader and the messages name it: no `..` from the
+     * binary's directory, no symlink. */
+    snprintf(o->path, sizeof o->path, "%s", found);
+#ifndef _WIN32
+    char real[PATH_MAX];
+    if (realpath(found, real)) snprintf(o->path, sizeof o->path, "%s", real);
+#endif
+
     char reason[1024];
-    void *lib = open_library(found, reason, sizeof reason);
+    void *lib = open_library(o->path, reason, sizeof reason);
     if (!lib) {
-        snprintf(saved_err, sizeof saved_err,
-                 "east-c-datascience at %s did not load: %s. Its libraries (OR-Tools, XGBoost) "
-                 "sit beside it in the installed package; a missing one means an incomplete "
-                 "install, and a missing GLIBC or GLIBCXX version a system older than the "
-                 "package's floor.",
-                 found, reason);
-        snprintf(err, err_len, "%s", saved_err);
-        return NULL;
+        snprintf(o->err, sizeof o->err,
+                 "%s at %s did not load: %s. Its libraries sit beside it in the installed package; "
+                 "a missing one means an incomplete install, and a missing GLIBC or GLIBCXX "
+                 "version a system older than the package's floor.",
+                 package, o->path, reason);
+        return false;
     }
 
     /* dlsym answers an object pointer; through uintptr_t is the conversion C
      * allows. */
-    void (*register_all)(PlatformRegistry *) = (void (*)(PlatformRegistry *))(
-        uintptr_t)library_symbol(lib, "east_datascience_register_all");
+    void (*register_all)(PlatformRegistry *) =
+        (void (*)(PlatformRegistry *))(uintptr_t)entry_point(lib, info, "register_all");
     const char *(*version)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_version");
-    const char *(*ortools)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_ortools_version");
-    const char *(*xgboost)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_xgboost_version");
-    const char *(*lightgbm)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_lightgbm_version");
-    const char *(*nomad)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_nomad_version");
-    const char *(*nn_state)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_nn_state");
-    const char *(*llm_state)(void) =
-        (const char *(*)(void))(uintptr_t)library_symbol(lib, "east_datascience_llm_state");
-    if (!register_all || !version || !ortools || !xgboost || !lightgbm || !nomad || !nn_state) {
-        snprintf(saved_err, sizeof saved_err,
-                 "%s is not an east-c-datascience library: it lacks the package's entry points",
-                 found);
-        snprintf(err, err_len, "%s", saved_err);
+        (const char *(*)(void))(uintptr_t)entry_point(lib, info, "version");
+    const char *(*libraries)(void) =
+        (const char *(*)(void))(uintptr_t)entry_point(lib, info, "libraries");
+    if (!register_all || !version || !libraries) {
+        snprintf(o->err, sizeof o->err,
+                 "%s is not an %s library: it lacks the package's entry points", o->path, package);
         close_library(lib);
-        return NULL;
+        return false;
     }
     if (strcmp(version(), EAST_RUNTIME_VERSION) != 0) {
-        snprintf(saved_err, sizeof saved_err,
-                 "east-c-datascience %s at %s does not match east-c %s: install the same version "
-                 "of @elaraai/east-c-datascience and @elaraai/east-c-cli",
-                 version(), found, EAST_RUNTIME_VERSION);
-        snprintf(err, err_len, "%s", saved_err);
+        snprintf(o->err, sizeof o->err,
+                 "%s %s at %s does not match east-c %s: install the same version of @elaraai/%s "
+                 "and @elaraai/east-c-cli",
+                 package, version(), o->path, EAST_RUNTIME_VERSION, package);
         close_library(lib);
-        return NULL;
+        return false;
     }
 
-    if (found != pkg_path) snprintf(pkg_path, sizeof pkg_path, "%s", found);
-    pkg.register_all = register_all;
-    pkg.version = version;
-    pkg.ortools_version = ortools;
-    pkg.xgboost_version = xgboost;
-    pkg.lightgbm_version = lightgbm;
-    pkg.nomad_version = nomad;
-    pkg.nn_state = nn_state;
-    pkg.llm_state = llm_state;
-    pkg.path = pkg_path;
-    state = 1;
-    return &pkg;
+    o->pkg.info = info;
+    o->pkg.register_all = register_all;
+    o->pkg.version = version;
+    o->pkg.libraries = libraries;
+    o->pkg.path = o->path;
+    return true;
+}
+
+const EastPackage *east_package_open(const EastPackageInfo *info, char *err, size_t err_len)
+{
+    static Opened opened[NUM_PACKAGES];
+    Opened *o = &opened[info - PACKAGES];
+    if (o->state == 0) o->state = open_package(info, o) ? 1 : -1;
+    if (o->state == 1) return &o->pkg;
+    snprintf(err, err_len, "%s", o->err);
+    return NULL;
 }

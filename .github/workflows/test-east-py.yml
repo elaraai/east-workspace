@@ -8,6 +8,7 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-c/**"
+      - "libs/east-llm/**"
       - "libs/east-plugin/index.json"
       - "docker/services/**"
       - ".github/workflows/test-east-py.yml"
@@ -20,6 +21,7 @@ on:
       - "libs/east/**"
       - "libs/east-node/**"
       - "libs/east-c/**"
+      - "libs/east-llm/**"
       - "libs/east-plugin/index.json"
       - "docker/services/**"
       - ".github/workflows/test-east-py.yml"
@@ -53,12 +55,13 @@ jobs:
       # here, through make (the root paths.mk puts each corpus under the
       # workspace's tmp/), and share via artifacts so the win/mac legs don't
       # re-run it.
-      - name: Export IR (east + east-node-std + east-py-datascience)
+      - name: Export IR (east + east-node-std + east-py-datascience + east-llm)
         run: |
           make -C libs/east test-export
           make -C libs/east export-examples
           make -C libs/east-node test-export-std
           make -C libs/east-py test-export
+          make -C libs/east-llm test-export
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ir-east
@@ -80,6 +83,11 @@ jobs:
         with:
           name: ir-datascience
           path: tmp/east-py-datascience/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ir-llm
+          path: tmp/east-llm/
           if-no-files-found: error
 
   # The pytest sweep runs in two parts, a job each, every test in one of them:
@@ -521,8 +529,6 @@ jobs:
 
       - name: Run east-py-datascience compliance
         working-directory: libs/east-py
-        env:
-          EAST_LLM_MODEL_DIR: ${{ github.workspace }}/libs/east-py/packages/east-py-datascience/test/fixtures
         run: uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir "$GITHUB_WORKSPACE/ir-datascience" -p east_py_datascience
 
       # Every pytest spec of the package, the model-blob specs among them.
@@ -537,3 +543,72 @@ jobs:
             echo "=== $f ==="
             uv run --package elaraai-east-py-datascience pytest "$f" -v --no-cov
           done
+
+  # The language models: @elaraai/east-llm's shared suites and the package's
+  # own tests, over the tiny model beside the suites. What needs an east-c
+  # build runs in Test east-c-llm (test-east-c.yml), and is skipped here.
+  test-east-py-llm:
+    name: Test east-py-llm (${{ matrix.os }})
+    needs: export-ir
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_PYTHON: "3.12"
+      CMAKE_GENERATOR: Ninja
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # setup-uv 7.6 and later fetch uv from Astral's mirror, not GitHub's
+      # releases, whose downloads time out; its cache stays off, as before.
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Install C build dependencies (Linux)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake build-essential libcurl4-openssl-dev
+
+      - name: Install C build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake || true
+
+      - name: Download the language models' IR
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ir-llm
+          path: ir-llm
+
+      - name: Build east-py-llm (+ its extras)
+        working-directory: libs/east-py
+        run: |
+          uv venv
+          uv pip install scikit-build-core cython numpy setuptools ninja
+          uv sync --package elaraai-east-py-llm --all-extras --no-build-isolation \
+            --reinstall-package elaraai-east-py --refresh-package elaraai-east-py
+
+      - name: Run east-py-llm compliance
+        working-directory: libs/east-py
+        env:
+          EAST_LLM_MODEL_DIR: ${{ github.workspace }}/libs/east-llm/packages/east-llm/test/fixtures
+        run: uv run --no-sync --package elaraai-east-py-llm python packages/east-py/tests/test_compliance.py --ir-dir "$GITHUB_WORKSPACE/ir-llm" -p east_py_llm
+
+      - name: Run east-py-llm unit tests (pytest)
+        working-directory: libs/east-py/packages/east-py-llm
+        run: uv run --no-sync --package elaraai-east-py-llm pytest tests -v --no-cov

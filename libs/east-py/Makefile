@@ -7,7 +7,7 @@
 
 # The checkout's paths: the exported corpora the compliance runs and the
 # conformance suites read (EAST_TEST_IR_DIR, EAST_EXAMPLES_IR_DIR,
-# EAST_NODE_STD_IR, EAST_NODE_IO_IR, EAST_DATASCIENCE_IR_DIR), and the
+# EAST_NODE_STD_IR, EAST_NODE_IO_IR, EAST_DATASCIENCE_IR_DIR, EAST_LLM_IR_DIR), and the
 # checkout's east-node CLI the three-way sweep runs (EAST_NODE_CLI)
 include ../../paths.mk
 
@@ -17,7 +17,7 @@ include ../../paths.mk
 # pip 'ninja' package). Needs an MSVC environment on Windows (a Developer prompt).
 export CMAKE_GENERATOR := Ninja
 
-.PHONY: install install-cli test test-east-py test-east-py-std test-east-py-io test-east-py-datascience \
+.PHONY: install install-cli test test-east-py test-east-py-std test-east-py-io test-east-py-datascience test-east-py-llm \
         test-east-py-cli test-conformance \
         reinstall-east-py reinstall-east-py-std reinstall-east-py-io build-deps \
         test-export lint lint-ruff lint-east lint-headers lint-headers-fix format typecheck check \
@@ -74,7 +74,8 @@ install-cli:
 		--with-editable ./packages/east-py \
 		--with-editable ./packages/east-py-std \
 		--with-editable ./packages/east-py-io \
-		--with-editable "./packages/east-py-datascience[all]"
+		--with-editable "./packages/east-py-datascience[all]" \
+		--with-editable "./packages/east-py-llm[all]"
 
 # ── Test IR Export ────────────────────────────────────────────────────
 
@@ -127,8 +128,17 @@ MODEL_BLOB_SPECS = tests/test_saved_globals.py tests/test_model_blob_loader.py \
 	tests/test_torch_state_dict.py tests/test_portable_blob_readers.py
 test-east-py-datascience:
 	@cd packages/east-py-datascience && pnpm run test:export
-	EAST_LLM_MODEL_DIR=$(CURDIR)/packages/east-py-datascience/test/fixtures uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
+	uv run --package elaraai-east-py-datascience python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_DATASCIENCE_IR_DIR) -p east_py_datascience $(QUIET_FLAG)
 	cd packages/east-py-datascience && uv run pytest $(MODEL_BLOB_SPECS) -q --no-cov
+
+## The language models: @elaraai/east-llm's shared suites, exported afresh,
+## then this package's own tests. A model is a file in EAST_LLM_MODEL_DIR, here
+## the tiny one the suites are written for.
+EAST_LLM_FIXTURES = $(REPO_ROOT)/libs/east-llm/packages/east-llm/test/fixtures
+test-east-py-llm:
+	@$(MAKE) --no-print-directory -C ../east-llm test-export
+	EAST_LLM_MODEL_DIR=$(EAST_LLM_FIXTURES) uv run --package elaraai-east-py-llm --all-extras python packages/east-py/tests/test_compliance.py --ir-dir $(EAST_LLM_IR_DIR) -p east_py_llm $(QUIET_FLAG)
+	cd packages/east-py-llm && uv run pytest tests -q --no-cov
 
 ## Run all tests
 test:
@@ -139,6 +149,7 @@ test:
 	$(MAKE) test-east-py-std || exit_code=1; \
 	$(MAKE) test-east-py-io || exit_code=1; \
 	$(MAKE) test-east-py-datascience || exit_code=1; \
+	$(MAKE) test-east-py-llm || exit_code=1; \
 	exit $$exit_code
 
 # ── Code Quality ─────────────────────────────────────────────────────
@@ -187,6 +198,7 @@ typecheck:
 	cd packages/east-py-io && uv run mypy east_py_io
 	cd packages/east-py-cli && uv run mypy east_py_cli
 	cd packages/east-py-datascience && uv run mypy src/east_py_datascience
+	cd packages/east-py-llm && uv run mypy src/east_py_llm
 
 ## Run all quality checks
 check: lint test
@@ -201,6 +213,7 @@ build:
 	uv build --package elaraai-east-py-cli
 	cd packages/east-py-datascience && pnpm run build
 	uv build --package elaraai-east-py-datascience
+	uv build --package elaraai-east-py-llm
 
 # ── Native wheel packaging (release-parity, local) ────────────────────
 
@@ -262,6 +275,7 @@ help:
 	@echo "  test-east-py-std  - Run east-py-std tests"
 	@echo "  test-east-py-io   - Run east-py-io tests"
 	@echo "  test-east-py-datascience - Run east-py-datascience tests"
+	@echo "  test-east-py-llm  - Run east-py-llm tests (exports @elaraai/east-llm's suites first)"
 	@echo "  test-export       - Export test IR from TypeScript packages"
 	@echo ""
 	@echo "  lint              - Run linter (license headers, ruff, the East rules, mypy, then the TypeScript)"

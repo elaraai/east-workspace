@@ -1262,8 +1262,6 @@ ModelBlobType = VariantType(
                 ]
             ),
         ),
-        # LLM LoRA Adapter (pinned against LlmModelBlobType in test_llm_types_beast2_parity)
-        ("llm_lora", BlobType),
     ]
 )
 """Unified model blob covering all serializable model types across modules."""

@@ -1,6 +1,7 @@
 # East Python Datascience Runtime (BUSL-1.1 + AGPL-3.0)
 # east-py + std + io PLUS the stock datascience platform (torch, ortools,
-# xgboost, lightgbm, scipy, sklearn, pymc, optuna, mads, causal).
+# xgboost, lightgbm, scipy, sklearn, pymc, optuna, mads, causal), and
+# east-py-llm, language models on the same torch. A model is never in the image.
 #
 # Built FROM the slim east-py image as ONE added layer, so registries (ghcr,
 # ECR) dedup the shared base — pulling this image only adds the datascience
@@ -29,7 +30,7 @@ ARG BASE_IMAGE=ghcr.io/elaraai/east-py:${EAST_PY_VERSION}
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/elaraai/east-workspace"
-LABEL org.opencontainers.image.description="East Python Datascience Runtime: east-py, east-py-std, east-py-io, east-py-cli and east-py-datascience on Python 3.12"
+LABEL org.opencontainers.image.description="East Python Datascience Runtime: east-py, east-py-std, east-py-io, east-py-cli, east-py-datascience and east-py-llm on Python 3.12"
 LABEL org.opencontainers.image.licenses="BUSL-1.1 AND AGPL-3.0-or-later"
 
 # Re-declare after FROM (args before FROM are not in the build stage scope).

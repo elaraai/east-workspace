@@ -55,6 +55,7 @@ The pieces above, with links to the code — one row per lib, packages inside:
 | [`east-node`](libs/east-node) | Node.js runtime — [`std`](libs/east-node/packages/east-node-std), [`io`](libs/east-node/packages/east-node-io), [`cli`](libs/east-node/packages/east-node-cli) |
 | [`east-c`](libs/east-c) | Native C runtime — `std`, `cli` |
 | [`east-py`](libs/east-py) | Python runtime — [`std`](libs/east-py/packages/east-py-std), [`io`](libs/east-py/packages/east-py-io), [`cli`](libs/east-py/packages/east-py-cli), [`data-science`](libs/east-py/packages/east-py-datascience) |
+| [`east-llm`](libs/east-llm) | Language models from East — typed answers, scoring and fine-tuning, on [llama.cpp](libs/east-c/packages/east-c-llm) and [PyTorch](libs/east-py/packages/east-py-llm) |
 | [`e3`](libs/e3) | Durable execution engine — [`cli`](libs/e3/packages/e3-cli), [`api-server`](libs/e3/packages/e3-api-server), [`api-client`](libs/e3/packages/e3-api-client) |
 | [`east-ui`](libs/east-ui) | Typed UI — [`east-ui`](libs/east-ui/packages/east-ui), [`e3-ui`](libs/east-ui/packages/e3-ui) |
 | [`create`](libs/create) | Project scaffolding — `npm create @elaraai/east`, `npm create @elaraai/e3` |

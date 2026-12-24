@@ -256,6 +256,17 @@ describe('export_ links East.importFunction references (#628)', () => {
     assert.ok(!runnerProvides(cDatascience, 'east-py-datascience', 'causal_design_validation'));
     assert.ok(runnerProvides({ runtime: 'east-py', platforms: ['east-py-datascience'] }, 'east-py-datascience', 'causal_experiment'));
     assert.ok(runnerProvides(cDatascience, 'east-py-std', 'fs_open_beast'));
+    // the language models are a family of their own: east-c runs one, python also fine-tunes it
+    const cLlm: Runner = { runtime: 'east-c', platforms: ['east-c-llm'] };
+    for (const name of ['llm_info', 'llm_generate', 'llm_generate_typed', 'llm_generate_batch', 'llm_generate_batch_typed', 'llm_score_logprobs']) {
+      assert.ok(runnerProvides(cLlm, 'east-py-llm', name), name);
+    }
+    for (const name of ['llm_finetune_sft', 'llm_finetune_grpo', 'llm_export_gguf_lora']) {
+      assert.ok(!runnerProvides(cLlm, 'east-py-llm', name), name);
+      assert.ok(runnerProvides({ runtime: 'east-py', platforms: ['east-py-llm'] }, 'east-py-llm', name), name);
+    }
+    assert.ok(!runnerProvides(cDatascience, 'east-py-llm', 'llm_generate'));
+    assert.ok(!runnerProvides(cLlm, 'east-py-datascience', 'xgboost_predict'));
   });
 });
 

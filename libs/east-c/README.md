@@ -78,6 +78,7 @@ Data that east-c's codecs read (Beast2, JSON, CSV and East text) is validated as
 | `packages/east-c` | Core runtime — types, values, IR, compiler, builtins, serialization |
 | `packages/east-c-std` | Standard platform functions — console, fs, path, crypto, time, random, fetch, test |
 | `packages/east-c-datascience` | east-py-datascience's platform functions on this runtime — Google OR-Tools (CP-SAT, routing, LP/MIP with exact duals, graph algorithms), XGBoost, LightGBM, GP, Scipy, Sklearn, PyMC (native NUTS/HMC), MADS (NOMAD 4, LGPL-3.0 shared library), Optuna (native Parzen-window TPE), and the neural networks stated as data on libtorch — as libraries the runner opens at run time, published as `@elaraai/east-c-datascience` beside the runner (built with `-DEAST_C_DATASCIENCE=ON`); see its README |
+| `packages/east-c-llm` | `@elaraai/east-llm`'s inference functions on llama.cpp, a library the runner opens in the same way, published as `@elaraai/east-c-llm` (built with `-DEAST_C_LLM=ON`); see its README |
 | `packages/east-c-cli` | Command-line interface for running East IR programs |
 
 ## Claude Code plugin

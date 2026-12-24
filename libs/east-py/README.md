@@ -18,6 +18,7 @@
 | [east-py-std](packages/east-py-std/) | Standard platform functions - console, crypto, fetch, fs, path, random, time |
 | [east-py-io](packages/east-py-io/) | I/O platform functions - S3, databases, file formats, compression |
 | [east-py-datascience](packages/east-py-datascience/) | Data science & ML - optimization, gradient boosting, neural networks, explainability |
+| [east-py-llm](packages/east-py-llm/) | Language models - typed answers, scoring, LoRA fine-tuning (types: [`@elaraai/east-llm`](../east-llm)) |
 | [east-py-cli](packages/east-py-cli/) | CLI for running East IR programs |
 
 ### TypeScript Type Definitions
@@ -112,6 +113,7 @@ This project uses multiple licenses:
 | `east-py-std` | BSL 1.1 |
 | `east-py-io` | BSL 1.1 |
 | `east-py-datascience` (Python) | BSL 1.1 |
+| `east-py-llm` | BSL 1.1 |
 | `east-py-datascience` (TypeScript) | Dual AGPL-3.0 / Commercial |
 | `east-py-cli` | BSL 1.1 |
 

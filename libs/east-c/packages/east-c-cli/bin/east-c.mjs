@@ -19,7 +19,7 @@
  */
 
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -53,22 +53,25 @@ try {
     process.exit(1);
 }
 
-// The data-science package (@elaraai/east-c-datascience, installed beside
-// this one) is a library the binary opens for `-p east-c-datascience`. Point
-// the binary at it — from here, then from the project, a layout that keeps it
-// out of this package's reach (pnpm's can) — unless the caller already has.
-// Absent, the binary says so when a program names the package.
+// The platform packages (@elaraai/east-c-datascience and @elaraai/east-c-llm,
+// installed beside this one) are libraries the binary opens for `-p <package>`.
+// Point the binary at each one installed — from here, then from the project, a
+// layout that keeps it out of this package's reach (pnpm's can) — unless the
+// caller already has. Absent, the binary says so when a program names it.
 const env = { ...process.env };
 if (!env.EAST_C_PACKAGE_PATH) {
-    const dsPkg = `@elaraai/east-c-datascience-${key}`;
-    for (const from of [import.meta.url, pathToFileURL(join(process.cwd(), 'package.json')).href]) {
-        try {
-            env.EAST_C_PACKAGE_PATH = join(dirname(createRequire(from).resolve(`${dsPkg}/package.json`)), 'lib');
-            break;
-        } catch {
-            /* not installed from here */
+    const dirs = [];
+    for (const name of ['east-c-datascience', 'east-c-llm']) {
+        for (const from of [import.meta.url, pathToFileURL(join(process.cwd(), 'package.json')).href]) {
+            try {
+                dirs.push(join(dirname(createRequire(from).resolve(`@elaraai/${name}-${key}/package.json`)), 'lib'));
+                break;
+            } catch {
+                /* not installed from here */
+            }
         }
     }
+    if (dirs.length > 0) env.EAST_C_PACKAGE_PATH = dirs.join(delimiter);
 }
 
 const result = spawnSync(binPath, process.argv.slice(2), { stdio: 'inherit', env });

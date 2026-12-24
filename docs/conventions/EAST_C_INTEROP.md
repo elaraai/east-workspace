@@ -2,7 +2,7 @@
 
 **Applies to:** any C or C++ that reads, builds, compares, prints or parses
 East values: east-c's core, `east-c-std`, `east-c-cli`, `east-c-datascience`,
-their tests, and a platform package of your own.
+`east-c-llm`, their tests, and a platform package of your own.
 
 An East value in C is a struct whose layout is public: `EastValue` and its
 fields are in `east/values.h`, and code reads a scalar or walks an array
@@ -183,14 +183,14 @@ assert(btree_set(tree, &item) == NULL);     /* in a Release build: no call, no c
 
 Four things hold east-c's sources, each catching what the others cannot see.
 `make build` and `make lint` in `libs/east-c` run them, the root's `make lint`
-runs the lint, and CI runs the same (`Test east-c`, `Test east-c-datascience`
-and `Lint east-c`). A finding is fixed, never exempted: there is no comment
+runs the lint, and CI runs the same (`Test east-c`, `Test east-c-datascience`,
+`Test east-c-llm` and `Lint east-c`). A finding is fixed, never exempted: there is no comment
 that silences an East rule, and no `NOLINT` for clang-tidy. A rule that flags
 correct code gets more precise, with a test for the case.
 
 | What | Where | Holds |
 |---|---|---|
-| **The compiler** | `make build`: `-Wall -Wextra -Wpedantic` and `EAST_C_WERROR`, on for `make build` and CI | A warning in east-c's own sources fails the build, under GCC (Linux, both architectures) and Clang (macOS), `east-c-datascience`'s C++ included. Third-party sources keep their own warnings |
+| **The compiler** | `make build`: `-Wall -Wextra -Wpedantic` and `EAST_C_WERROR`, on for `make build` and CI | A warning in east-c's own sources fails the build, under GCC (Linux, both architectures) and Clang (macOS), `east-c-datascience`'s and `east-c-llm`'s C++ included. Third-party sources keep their own warnings |
 | **East's rules for C** | `make lint-sources`: `scripts/check-c-sources.mjs`, the rules in `scripts/lib/c-sources.mjs` | §1 to §6, in every `.c`, `.cc`, `.cpp` and header under `libs/east-c/packages` (below) |
 | **clang-tidy** | `make lint-tidy`: the checks `libs/east-c/.clang-tidy` names, each an error | Bugs a compiler lets through: a `sizeof` of the wrong thing, swapped arguments, a `memset` with its arguments reversed, a loop that cannot end, a widening cast after the overflow. The C sources, each as the build compiles it |
 | **The gates under ASan** | `make leak-check` (CI: `Leak check east-c`), `make fuzz` | What only running finds: an out-of-bounds read or write, a leak, a use after free |
@@ -243,5 +243,5 @@ name says by itself:
   loses `p` when it fails: clang-tidy has a check for each
   (`bugprone-unchecked-string-to-number-conversion`,
   `bugprone-suspicious-realloc-usage`) and the sources do not hold them yet;
-- MSVC's warnings, and clang-tidy over `east-c-datascience`'s C++, which is
-  compiled only where its libraries are fetched.
+- MSVC's warnings, and clang-tidy over `east-c-datascience`'s and
+  `east-c-llm`'s C++, which is compiled only where their libraries are fetched.

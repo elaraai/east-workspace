@@ -18,7 +18,6 @@ import { lockedVersions, lockedWheels } from './uv-lock.mjs';
 export const C_DATASCIENCE_PINS = {
   lock: 'libs/east-py/uv.lock',
   libtorchPins: 'libs/east-c/scripts/libtorch-pins.json',
-  llamaPins: 'libs/east-c/scripts/llama-pins.json',
   cmakeLists: 'libs/east-c/packages/east-c-datascience/CMakeLists.txt',
   thirdPartyDir: 'libs/east-c/packages/east-c-datascience/third_party',
   thirdPartyReadme: 'libs/east-c/packages/east-c-datascience/third_party/README.md',
@@ -197,7 +196,6 @@ export function expectedNativePins(lockText, lockLabel = C_DATASCIENCE_PINS.lock
 export function cDatasciencePinErrors({
   lockText,
   libtorchPinsText,
-  llamaPinsText = null,
   cmakeText,
   fetchOrtoolsText,
   xgboostArchiveSha256,
@@ -318,27 +316,6 @@ export function cDatasciencePinErrors({
     errors.push(`${paths.fetchOrtools}: missing or malformed SHA256`);
   }
 
-  // ── 6. llama.cpp (llama-pins.json) ───────────────────────────────────
-  if (llamaPinsText !== null && llamaPinsText !== undefined) {
-    let llama = null;
-    try {
-      llama = JSON.parse(llamaPinsText);
-    } catch (error) {
-      errors.push(`${paths.llamaPins}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
-    }
-    if (llama && typeof llama === 'object') {
-      if (typeof llama.tag !== 'string' || !llama.tag.trim()) {
-        errors.push(`${paths.llamaPins}: missing or empty 'tag'`);
-      }
-      if (typeof llama.url !== 'string' || !llama.url.includes('{tag}')) {
-        errors.push(`${paths.llamaPins}: 'url' must be a URL template containing '{tag}'`);
-      }
-      if (typeof llama.sha256 !== 'string' || !SHA256_RE.test(llama.sha256)) {
-        errors.push(`${paths.llamaPins}: missing or malformed SHA-256`);
-      }
-    }
-  }
-
   return errors;
 }
 
@@ -367,7 +344,6 @@ export function cDatasciencePinErrorsFromDisk(repoRoot, paths = C_DATASCIENCE_PI
   const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
   const lockText = read(paths.lock);
   const libtorchPinsText = read(paths.libtorchPins);
-  const llamaPinsText = paths.llamaPins ? read(paths.llamaPins) : null;
   const cmakeText = read(paths.cmakeLists);
   const fetchOrtoolsText = read(paths.fetchOrtools);
   const xgb = readCmakeXgboostPin(cmakeText);
@@ -386,7 +362,6 @@ export function cDatasciencePinErrorsFromDisk(repoRoot, paths = C_DATASCIENCE_PI
   const errors = cDatasciencePinErrors({
     lockText,
     libtorchPinsText,
-    llamaPinsText,
     cmakeText,
     fetchOrtoolsText,
     xgboostArchiveSha256,

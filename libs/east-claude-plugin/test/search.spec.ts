@@ -37,7 +37,7 @@ test("a program example is stored as IR with both printings, its signature, inpu
 });
 
 test("every program example in the corpus has both printings; every JSX example neither", () => {
-  const programs = ["east", "east-node-std", "east-node-io", "east-py-datascience"];
+  const programs = ["east", "east-node-std", "east-node-io", "east-py-datascience", "east-llm"];
   let counted = 0;
   for (const e of RAW.values()) {
     if (programs.includes(e.package)) {
