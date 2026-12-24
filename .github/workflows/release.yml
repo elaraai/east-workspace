@@ -943,7 +943,7 @@ jobs:
         working-directory: libs/east-c
         run: |
           mkdir -p build && cd build
-          cmake .. -DCMAKE_BUILD_TYPE=Release -DEAST_C_LLM=ON
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DEAST_C_LLM=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build . -j$(nproc)
       - name: Stage the libraries
         run: libs/east-c/scripts/stage-llm.sh libs/east-c/build stage-llm
@@ -952,6 +952,7 @@ jobs:
       - name: hardening
         run: >-
           node scripts/check-hardening.mjs
+          --compile-commands libs/east-c/build/compile_commands.json
           stage-llm/lib/libeast-c-llm.so
           libs/east-c/build/packages/east-c-cli/east-c
       - name: Stage per-platform npm package
