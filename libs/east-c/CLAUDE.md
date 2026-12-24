@@ -74,6 +74,9 @@ no corpus: `test_unit_patch_memory` holds its memory as its collection and its
 operations grow, and `fuzz_patch_replay --self-test` replays the fuzz target's
 seeds and a fixed set of inputs made from them
 (`packages/east-c/fuzz/fuzz_patch.c`; `make fuzz` runs it coverage-guided).
+`test_dict_collect` holds `East.Dict.collect` past what it keeps in memory: its
+files read by this user alone, none left once the Dict goes or its making fails,
+and its memory flat as its entries grow.
 
 ## Architecture
 

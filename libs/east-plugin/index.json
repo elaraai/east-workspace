@@ -1,10 +1,10 @@
 {
   "version": 2,
   "stats": {
-    "totalEntries": 1538,
+    "totalEntries": 1539,
     "totalFiles": 274,
     "packages": {
-      "east": 609,
+      "east": 610,
       "east-node-std": 60,
       "east-node-io": 63,
       "east-py-datascience": 79,
@@ -7688,6 +7688,50 @@
         "IntegerAdd",
         "Print",
         "StringConcat"
+      ]
+    },
+    {
+      "id": "east:dict.examples.ts:dictCollect",
+      "skill": "east",
+      "package": "east",
+      "file": "east/test/dict.examples.ts",
+      "suite": "Basic Operations",
+      "test": "Collect a dict from entries emitted in any order, equal keys folded: how many orders each customer has. On east-c a large one is sorted on disk, so it is never held in memory",
+      "keywords": [
+        "dict",
+        "DictType",
+        "collect",
+        "emit",
+        "build",
+        "sort",
+        "spill",
+        "larger than memory",
+        "group",
+        "count",
+        "stream"
+      ],
+      "imports": [
+        "import { East, DictType, IntegerType, StringType, BooleanType, FloatType, SetType, ArrayType, StructType, OptionType, RecursiveType, example, some, none } from \"@elaraai/east\";"
+      ],
+      "languages": [
+        "typescript",
+        "python"
+      ],
+      "ir": "{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"Array\",\"value\":{\"type\":\"String\",\"value\":null}}],\"output\":{\"type\":\"Dict\",\"value\":{\"key\":{\"type\":\"String\",\"value\":null},\"value\":{\"type\":\"Integer\",\"value\":null}}}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"String\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"customers\",\"mutable\":false,\"captured\":true}}],\"body\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Dict\",\"value\":{\"key\":{\"type\":\"String\",\"value\":null},\"value\":{\"type\":\"Integer\",\"value\":null}}},\"loc_id\":\"0\",\"builtin\":\"DictCollect\",\"type_parameters\":[{\"type\":\"String\",\"value\":null},{\"type\":\"Integer\",\"value\":null}],\"arguments\":[{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"String\",\"value\":null},{\"type\":\"Integer\",\"value\":null}],\"output\":{\"type\":\"Null\",\"value\":null}}}],\"output\":{\"type\":\"Null\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"String\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"customers\",\"mutable\":false,\"captured\":true}}],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"6#type/Function/inputs/0/Function/inputs\"},\"output\":{\"type\":\"Null\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"emit\",\"mutable\":false,\"captured\":false}}],\"body\":{\"type\":\"ForArray\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"array\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Array\",\"value\":{\"type\":\"String\",\"value\":null}},\"loc_id\":\"0\",\"name\":\"customers\",\"mutable\":false,\"captured\":true}},\"label\":{\"name\":\"_0\",\"loc_id\":\"0\"},\"key\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"_3\",\"mutable\":false,\"captured\":false}},\"value\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"customer\",\"mutable\":false,\"captured\":false}},\"body\":{\"type\":\"Call\",\"value\":{\"type\":{\"type\":\"Null\",\"value\":null},\"loc_id\":\"0\",\"function\":{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":{\"$ref\":\"9#type/Function/inputs/0/Function/inputs\"},\"output\":{\"type\":\"Null\",\"value\":null}}},\"loc_id\":\"0\",\"name\":\"emit\",\"mutable\":false,\"captured\":false}},\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"customer\",\"mutable\":false,\"captured\":false}},{\"type\":\"Value\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"value\":{\"type\":\"Integer\",\"value\":\"1\"}}}]}}}}}},{\"type\":\"Function\",\"value\":{\"type\":{\"type\":\"Function\",\"value\":{\"inputs\":[{\"type\":\"Integer\",\"value\":null},{\"type\":\"Integer\",\"value\":null},{\"type\":\"String\",\"value\":null}],\"output\":{\"type\":\"Integer\",\"value\":null}}},\"loc_id\":\"0\",\"captures\":[],\"parameters\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"held\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"more\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"String\",\"value\":null},\"loc_id\":\"0\",\"name\":\"_6\",\"mutable\":false,\"captured\":false}}],\"body\":{\"type\":\"Builtin\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"builtin\":\"IntegerAdd\",\"type_parameters\":[],\"arguments\":[{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"held\",\"mutable\":false,\"captured\":false}},{\"type\":\"Variable\",\"value\":{\"type\":{\"type\":\"Integer\",\"value\":null},\"loc_id\":\"0\",\"name\":\"more\",\"mutable\":false,\"captured\":false}}]}}}}]}}}}",
+      "ts": "// Generated by east-node transpile — East IR printed as the East.function\n// builder surface. Rebuilding this module yields the same IR (normalized).\nimport { East, IntegerType, StringType, ArrayType, DictType } from \"@elaraai/east\";\n\nexport const dictCollect = East.function(\n  [ArrayType(StringType)],\n  DictType(StringType, IntegerType),\n  ($, customers) =>\n    East.Dict.collect(\n      StringType,\n      IntegerType,\n      ($, emit) =>\n        $.for(customers, ($, customer, _3, label) => {\n          $(emit(customer, 1n));\n        }),\n      ($, held, more, _6) => held.add(more),\n    ),\n);\n",
+      "python": "# Generated by east-py transpile — East IR printed as the East.function\n# builder surface. Rebuilding this module yields the same IR (normalized).\nfrom east import East, IntegerType, StringType, ArrayType, DictType\n\n@East.function([ArrayType(StringType)], DictType(StringType, IntegerType))\ndef dictCollect(b, customers):\n    def _b1(b, emit):\n        b.for_(customers, lambda b, customer, _3, label: emit(customer, 1))\n    return East.Dict.collect(StringType, IntegerType, _b1, lambda b, held, more, _6: (held + more))\n",
+      "signature": {
+        "inputs": [
+          "ArrayType(StringType)"
+        ],
+        "output": "DictType(StringType, IntegerType)",
+        "async": false
+      },
+      "inputs": "[[\"b\",\"a\",\"b\"]]",
+      "returns": "[{\"key\":\"a\",\"value\":\"1\"},{\"key\":\"b\",\"value\":\"2\"}]",
+      "builtins": [
+        "DictCollect",
+        "IntegerAdd"
       ]
     },
     {

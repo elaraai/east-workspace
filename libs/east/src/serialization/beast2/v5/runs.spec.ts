@@ -6,8 +6,9 @@
 /**
  * Sorted runs: each run is the canonical blob of its sorted, folded value, or
  * that value's manifest directory; a key's values fold pairwise in the order
- * they were added; a run closes at the element cap or the byte cap; and the
- * runs a pinned sequence of elements closes are the runs east-c closes for it.
+ * they were added; a run closes at the element cap or the byte cap, and goes on
+ * with the run before it where its keys all come after that one's; and the runs
+ * a pinned sequence of elements closes are the runs east-c closes for it.
  */
 
 import { describe, test } from "node:test";
@@ -131,14 +132,78 @@ describe("beast2 v5 sorted runs", () => {
 
   test("closes a run at the byte cap", () => {
     // Elements of 2 MiB: the run that reaches the cap is written with the
-    // element that reached it.
+    // element that reached it. Their keys descend, so no run goes on with the
+    // one before it.
     const type = DictType(StringType, BlobType);
     const payload = new Uint8Array(2 * 1024 * 1024).fill(7);
-    const elements = Array.from({ length: 40 }, (_, i) => [key(i), payload] as [string, Uint8Array]);
+    const elements = Array.from({ length: 40 }, (_, i) => [key(39 - i), payload] as [string, Uint8Array]);
     const perElement = key(0).length + 1 + 4 + payload.length;
     const first = Math.ceil(RUN_MAX_BYTES / perElement);
     const runs = sortInto(type, elements, { codec: "none" });
     assert.deepEqual(runs.map((run) => openBeast2PagesFor(type)(run).elementCount), [first, 40 - first]);
+  });
+
+  describe("goes on with the run before it", () => {
+    const type = SetType(IntegerType);
+    const compare = compareFor(IntegerType);
+    /** The integers from `from`, `count` of them, ascending. */
+    const range = (from: number, count: number): bigint[] => Array.from({ length: count }, (_, i) => BigInt(from + i));
+    /** The same, permuted: 7919 is prime to every power of two. */
+    const permuted = (from: number, count: number): bigint[] => Array.from({ length: count }, (_, i) => BigInt(from + ((i * 7919) % count)));
+    const counts = (runs: readonly Uint8Array[]): number[] => runs.map((run) => openBeast2PagesFor(type)(run).elementCount);
+
+    test("where elements are added in order, however many: one run, the canonical blob of them all", () => {
+      const elements = range(0, 2 * RUN_MAX_COUNT + 10);
+      const runs = sortInto(type, elements);
+      assert.deepEqual(runs, [encodeBeast2PagedFor(type)(new SortedSet(elements, compare))]);
+      // Nothing is left open as the cap is reached: finish ends the run
+      const whole = range(0, 2 * RUN_MAX_COUNT);
+      assert.deepEqual(sortInto(type, whole), [encodeBeast2PagedFor(type)(new SortedSet(whole, compare))]);
+    });
+
+    test("where its keys come after that one's, whatever their order within each", () => {
+      const elements = [...permuted(0, RUN_MAX_COUNT), ...permuted(RUN_MAX_COUNT, RUN_MAX_COUNT)];
+      assert.deepEqual(sortInto(type, elements), [encodeBeast2PagedFor(type)(new SortedSet(elements, compare))]);
+    });
+
+    test("and not where a key of it does not: the run after that one compares with its own last", () => {
+      // The second goes on, the third holds a key before the second's last, and
+      // the fourth goes on with the third.
+      const runs = sortInto(type, [
+        ...range(0, 2 * RUN_MAX_COUNT),
+        -1n, ...range(2 * RUN_MAX_COUNT, RUN_MAX_COUNT - 1),
+        ...range(3 * RUN_MAX_COUNT, 5),
+      ]);
+      assert.deepEqual(counts(runs), [2 * RUN_MAX_COUNT, RUN_MAX_COUNT + 5]);
+    });
+
+    test("and not where its first key is that one's last, whose values the merge folds", () => {
+      const dict = DictType(IntegerType, StringType);
+      const merge = { merge: (_key: bigint, older: string, newer: string) => `(${older}${newer})` };
+      const elements = [...range(0, RUN_MAX_COUNT), ...range(RUN_MAX_COUNT - 1, 3)].map((k, i) => [k, i < RUN_MAX_COUNT ? "a" : "b"] as [bigint, string]);
+      const runs = sortInto(dict, elements, merge);
+      assert.deepEqual(runs.map((run) => openBeast2PagesFor(dict)(run).elementCount), [RUN_MAX_COUNT, 3]);
+      const chunks: Uint8Array[] = [];
+      mergeBeast2For(dict, merge)(runs, (bytes) => chunks.push(bytes));
+      assert.equal(decodeBeast2For(dict)(Buffer.concat(chunks)).get(BigInt(RUN_MAX_COUNT - 1)), "(ab)");
+    });
+
+    test("as a manifest directory, whose manifest is written once it ends", () => {
+      const elements = range(0, RUN_MAX_COUNT + 10);
+      const manifests: Uint8Array[] = [];
+      const asked: [number, boolean][] = [];
+      const sorter = new Beast2RunSorter(type, (run, last) => {
+        asked.push([run, last]);
+        return { object: () => {}, manifest: (bytes) => { manifests.push(bytes); } };
+      });
+      for (const element of elements) sorter.add(element);
+      assert.equal(sorter.runs, 1, "a run is counted as it begins");
+      assert.equal(manifests.length, 0, "and may go on");
+      sorter.finish();
+      assert.deepEqual(asked, [[0, false]], "asked for once, and not said to be the last");
+      assert.equal(manifests.length, 1);
+      assert.equal(decodeCollectionManifest(manifests[0]!).entries.reduce((sum, entry) => sum + Number(entry.count), 0), elements.length);
+    });
   });
 
   test("is left as it was by an element that fails to encode", () => {

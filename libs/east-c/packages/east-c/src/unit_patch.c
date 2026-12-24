@@ -7,9 +7,10 @@
  *
  * The patch itself is the library's primitive (v5/segment_patch.c over
  * v5/recut.c). What is here is a job's files: its base's manifest held to what
- * the Writer writes, its fold, its ops opened and read in key order, each
- * segment it reads held to its name and its manifest entry, and its sparse
- * output — the segments the base does not hold, and the manifest.
+ * the Writer writes, its fold, its ops opened and read in key order — a file's,
+ * or an arm's of a delta (unit_delta.c) — each segment it reads held to its name
+ * and its manifest entry, and its sparse output: the segments the base does not
+ * hold, and the manifest.
  */
 
 #include <east/compat.h>
@@ -24,6 +25,7 @@
 #include <east/type_of_type.h>
 
 #include "serialization/beast2/v5/recut.h"
+#include "unit_delta.h"
 #include "unit_files.h"
 #include "unit_fold.h"
 
@@ -85,7 +87,7 @@ typedef struct {
     EastValue *entry; /* borrowed from the manifest */
 } BaseSegment;
 
-/* A job's ops, read in key order a segment at a time: a Dict opened lazily
+/* A file's ops, read in key order a segment at a time: a Dict opened lazily
  * over its file or its manifest directory, or decoded whole where it cannot be. */
 typedef struct {
     EastValue *value;   /* the ops, frozen */
@@ -100,7 +102,10 @@ typedef struct {
 typedef struct {
     size_t index;
     const EastUnitPatchJob *job;
-    EastUnitPatchOutcome *outcome;
+    EastUnitPatchOutcome *outcome; /* where what stops the job is said */
+    EastUnitPatchOutcome *times;   /* where its time is counted */
+    bool ready;                    /* made ready (ready_job), whatever that came to */
+    bool changes;                  /* once ready: whether there is anything to apply */
 
     /* The base. */
     EastValue *manifest;
@@ -115,11 +120,14 @@ typedef struct {
     const char **held; /* the base's hashes, sorted */
 
     EastUnitFold *fold;
-    Ops ops;
+    EastUnitDeltaArm *arm; /* the ops, where they are a delta's (borrowed); else NULL */
+    Ops ops;               /* where they are a file's */
 
     /* What a callback refused, which the patch then ends with: a sentence of
-     * the job's own, or what its fold raised. */
+     * the job's own, changes that add up to more than an Integer holds, or what
+     * its fold raised. */
     char *refusal;
+    char *overflow;
     bool raised;
     EvalResult raise;
 
@@ -129,17 +137,24 @@ typedef struct {
     bool made_directory;
 } Job;
 
-/* Ends the unit failed at this job, in the runners' words. Always false. */
-static bool refuse(Job *j, const char *sentence)
+/* Ends the patch failed at the job at `index`, in the runners' words. Always
+ * false. */
+static bool fail_job(EastUnitPatchOutcome *outcome, size_t index, const char *sentence)
 {
     free(east_builtin_get_error());
-    free(j->outcome->message);
-    j->outcome->status = EAST_UNIT_PATCH_FAILED;
-    j->outcome->message = message_of("patch: job %zu: %s", j->index, sentence);
+    free(outcome->message);
+    outcome->outcome = EAST_UNIT_FAILED;
+    outcome->message = message_of("patch: job %zu: %s", index, sentence);
     return false;
 }
 
-/* Ends the unit failed at this job with what was posted as its work failed:
+/* Ends the patch failed at this job. Always false. */
+static bool refuse(Job *j, const char *sentence)
+{
+    return fail_job(j->outcome, j->index, sentence);
+}
+
+/* Ends the patch failed at this job with what was posted as its work failed:
  * a file's own words, or the library's. Always false. */
 static bool refuse_posted(Job *j, const char *fallback)
 {
@@ -295,6 +310,33 @@ static EastType *ops_type(const Job *j)
     return op ? east_dict_type(j->key, op) : NULL;
 }
 
+/* Why ops of the type `actual` are not what the job takes, or NULL when they
+ * are. Allocated. */
+static char *ops_mismatch(const Job *j, EastType *actual, EastType *expected)
+{
+    if (east_type_equal(actual, expected)) return NULL;
+    char *holds = east_unit_print_type(actual);
+    char *takes = east_unit_print_type(expected);
+    char *mismatch =
+        message_of("the ops hold %s, and %s %s", holds ? holds : "?",
+                   j->fold ? "its fold takes" : "a patch of the base holds", takes ? takes : "?");
+    free(holds);
+    free(takes);
+    return mismatch;
+}
+
+/* Holds the changes a job takes of its delta to the type it takes. */
+static bool check_arm(Job *j)
+{
+    EastType *expected = ops_type(j);
+    if (!expected) return refuse(j, "out of memory reading its ops");
+    char *mismatch = ops_mismatch(j, east_unit_delta_arm_type(j->arm), expected);
+    if (!mismatch) return true;
+    refuse(j, mismatch);
+    free(mismatch);
+    return false;
+}
+
 /* Opens a job's ops: a beast2 Dict over the base's keys, a blob or a manifest
  * directory, its type read from its header and held to the one the job takes
  * before any of its values is read. It opens lazily where it can, frozen, a
@@ -321,16 +363,10 @@ static bool open_ops(Job *j)
         found == 1   ? east_type_from_value(east_struct_get_field_idx(manifest, MANIFEST_TYPE))
         : found == 0 ? east_beast2_extract_type(data, len)
                      : NULL;
-    char *mismatch = NULL;
+    char *mismatch = actual ? ops_mismatch(j, actual, expected) : NULL;
     EastValue *value = NULL;
-    if (actual && !east_type_equal(actual, expected)) {
-        char *holds = east_unit_print_type(actual);
-        char *takes = east_unit_print_type(expected);
-        mismatch = message_of("the ops hold %s, and %s %s", holds ? holds : "?",
-                              j->fold ? "its fold takes" : "a patch of the base holds",
-                              takes ? takes : "?");
-        free(holds);
-        free(takes);
+    if (mismatch) {
+        /* Refused below, once the file is let go. */
     } else if (actual && found == 1) {
         value = east_beast2_open_manifest_dir(path, manifest, expected, true);
         if (!value) {
@@ -369,9 +405,11 @@ static bool open_ops(Job *j)
     return true;
 }
 
-/* Starts the ops over at their first key. */
-static void ops_rewind(Ops *ops)
+/* Starts a job's ops over at their first key. */
+static void ops_rewind(Job *j)
 {
+    if (j->arm) east_unit_delta_arm_rewind(j->arm);
+    Ops *ops = &j->ops;
     if (ops->current) east_value_release(ops->current);
     ops->current = NULL;
     ops->segment = 0;
@@ -379,10 +417,31 @@ static void ops_rewind(Ops *ops)
     ops->len = 0;
 }
 
+/* The next change of the arm a job reads. */
+static bool arm_next(Job *j, EastValue **key, EastValue **op, bool *done)
+{
+    switch (east_unit_delta_arm_next(j->arm, key, op)) {
+    case EAST_UNIT_DELTA_CHANGE:
+        return true;
+    case EAST_UNIT_DELTA_END:
+        *done = true;
+        return true;
+    case EAST_UNIT_DELTA_OVERFLOW:
+        /* The job's conflict, whatever the patch makes of ops that stop. */
+        free(j->overflow);
+        j->overflow = east_builtin_get_error();
+        east_builtin_error(OPS_UNREADABLE);
+        return false;
+    default:
+        return callback_refuses(j, OPS_UNREADABLE);
+    }
+}
+
 /* The next key and what to do at it, both borrowed until the call after. */
 static bool ops_next(void *ctx, EastValue **key, EastValue **op, bool *done)
 {
     Job *j = ctx;
+    if (j->arm) return arm_next(j, key, op, done);
     Ops *ops = &j->ops;
     while (!ops->current || ops->at >= ops->len) {
         if (ops->current) east_value_release(ops->current);
@@ -538,14 +597,20 @@ static B2V5RecutStatus fold_key(void *ctx, EastValue *key, EastValue *held, East
 /*  One job's work                                                     */
 /* ================================================================== */
 
-/* Ends the unit in conflict at this job: its message in ApplyPatch's words, or
- * its fold's, with where the fold raised it. Always false. */
+/* Ends the patch in conflict at this job: its message in ApplyPatch's words, or
+ * that its changes add up to more than an Integer holds, or its fold's, with
+ * where the fold raised it. Always false. */
 static bool conflict(Job *j)
 {
     EastUnitPatchOutcome *outcome = j->outcome;
     char *posted = east_builtin_get_error();
+    if (j->overflow) {
+        free(posted);
+        posted = j->overflow;
+        j->overflow = NULL;
+    }
     free(outcome->message);
-    outcome->status = EAST_UNIT_PATCH_CONFLICT;
+    outcome->outcome = EAST_UNIT_CONFLICT;
     outcome->job = (int64_t)j->index;
     outcome->message = posted ? posted : strdup("its ops do not apply to its base");
     if (j->raised && j->raise.num_locations > 0) {
@@ -624,14 +689,38 @@ static bool registries_ready(Registries *r)
     return r->builtins && r->platform;
 }
 
-/* Applies one job, writing the segments it makes, and answers its manifest in
- * *manifest_out: written by the caller, once every job of the unit has done
- * its work. False with the unit's outcome set. */
-static bool patch_job(Job *j, Registries *registries, uint64_t *mark, ByteBuffer **manifest_out)
+/* Whether the arm a job reads holds a change, in *any. False with the patch's
+ * outcome set. */
+static bool any_change(Job *j, bool *any)
 {
-    EastUnitPatchOutcome *outcome = j->outcome;
+    EastValue *key = NULL, *change = NULL;
+    bool done = false;
+    ops_rewind(j);
+    bool ok = arm_next(j, &key, &change, &done);
+    if (j->overflow) return conflict(j);
+    if (!ok) return refuse(j, OPS_UNREADABLE);
+    *any = !done;
+    return true;
+}
+
+/* Makes one job ready: opens its base, its fold and its ops, and finds the
+ * segments its ops land in, which it asks for of a host that places them. One
+ * whose delta holds no change of its own is left with no `changes`: nothing of
+ * it is read, or written. False with the job's outcome set. */
+static bool ready_job(Job *j, Registries *registries, uint64_t *mark)
+{
+    j->ready = true;
+    if (j->arm) {
+        bool any = false;
+        if (!any_change(j, &any)) return false;
+        if (!any) {
+            lap(mark, &j->times->load_ms);
+            return true;
+        }
+    }
+    j->changes = true;
     if (!open_base(j)) return false;
-    lap(mark, &outcome->load_ms);
+    lap(mark, &j->times->load_ms);
 
     if (j->job->fold) {
         if (!registries_ready(registries)) return refuse(j, "out of memory loading its fold");
@@ -644,9 +733,9 @@ static bool patch_job(Job *j, Registries *registries, uint64_t *mark, ByteBuffer
             return false;
         }
     }
-    lap(mark, &outcome->compile_ms);
+    lap(mark, &j->times->compile_ms);
 
-    if (!open_ops(j)) return false;
+    if (!(j->arm ? check_arm(j) : open_ops(j))) return false;
 
     /* The ops' keys, whole and in order, before any segment of the base is
      * read: ops that do not read are refused first, and the segments they
@@ -655,9 +744,11 @@ static bool patch_job(Job *j, Registries *registries, uint64_t *mark, ByteBuffer
     B2V5PatchOps ops = {j, ops_next};
     size_t *landed = NULL;
     size_t num_landed = 0;
+    ops_rewind(j);
     B2V5RecutStatus status =
         b2v5_patch_landing(j->type, j->refs, j->num_base, &ops, &landed, &num_landed);
-    ops_rewind(&j->ops);
+    ops_rewind(j);
+    if (j->overflow) return conflict(j);
     if (status != B2V5_RECUT_OK) return refuse(j, OPS_UNREADABLE);
     bool asked = true;
     for (size_t i = 0; asked && i < num_landed; i++) {
@@ -668,19 +759,29 @@ static bool patch_job(Job *j, Registries *registries, uint64_t *mark, ByteBuffer
     }
     free(landed);
     if (!asked) return refuse_posted(j, "a segment of the base could not be asked for");
-    lap(mark, &outcome->load_ms);
+    lap(mark, &j->times->load_ms);
+    return true;
+}
 
+/* Applies one job made ready, writing the segments it makes, and answers its
+ * manifest in *manifest_out: written by the caller, once every job of the step
+ * has done its work. NULL there is a job with nothing to apply. False with the
+ * job's outcome set. */
+static bool patch_job(Job *j, uint64_t *mark, ByteBuffer **manifest_out)
+{
+    if (!j->changes) return true;
     j->entry_type =
         east_beast2_manifest_type()->data.struct_.fields[MANIFEST_ENTRIES].type->data.element;
     j->entries = east_array_new(j->entry_type);
     if (!j->entries) return refuse(j, "out of memory writing its output");
     B2V5PatchFold fold = {j, fold_key};
     B2V5RecutSink sink = {j, segment_read, segment_release, segment_written, segment_carried};
-    status =
+    B2V5PatchOps ops = {j, ops_next};
+    B2V5RecutStatus status =
         b2v5_patch(j->type, j->refs, j->num_base, &ops, j->fold ? &fold : NULL, &sink, true, NULL);
-    lap(mark, &outcome->execute_ms);
+    lap(mark, &j->times->execute_ms);
     if (j->refusal) return refuse(j, j->refusal);
-    if (status == B2V5_RECUT_CONFLICT) return conflict(j);
+    if (j->overflow || status == B2V5_RECUT_CONFLICT) return conflict(j);
     if (status == B2V5_RECUT_SEGMENT) return refuse(j, SEGMENT_MISDESCRIBED);
     if (status != B2V5_RECUT_OK) return refuse_posted(j, "its ops could not be applied");
 
@@ -691,11 +792,12 @@ static bool patch_job(Job *j, Registries *registries, uint64_t *mark, ByteBuffer
 
 static void job_dispose(Job *j)
 {
-    ops_rewind(&j->ops);
+    ops_rewind(j);
     if (j->ops.value) east_value_release(j->ops.value);
     east_unit_fold_free(j->fold);
     if (j->raised) eval_result_free(&j->raise);
     free(j->refusal);
+    free(j->overflow);
     if (j->entries) east_value_release(j->entries);
     free(j->held);
     free(j->refs);
@@ -706,62 +808,250 @@ static void job_dispose(Job *j)
 }
 
 /* ================================================================== */
-/*  The unit                                                           */
+/*  The deltas its jobs read                                           */
 /* ================================================================== */
 
-void east_unit_patch(const EastUnit *unit, EastUnitPatchOutcome *outcome)
+/* A delta some of a patch's jobs read. */
+typedef struct {
+    EastUnitDelta *delta;
+    const char *path;
+    size_t first; /* the first job that reads it: a delta that cannot be read is that job's */
+} JobsDelta;
+
+typedef struct {
+    JobsDelta *deltas; /* each once, in the order of the first job that reads it */
+    size_t num_deltas;
+    EastUnitDeltaArm **arms;   /* for each job, what it takes; NULL where its ops are a file's */
+    size_t *reads;             /* for each job that has one, its delta's place */
+    EastUnitDeltaArm **taking; /* room for the arms of one delta */
+} Deltas;
+
+static void deltas_dispose(Deltas *d, size_t num_jobs)
+{
+    for (size_t i = 0; d->arms && i < num_jobs; i++)
+        east_unit_delta_arm_free(d->arms[i]);
+    for (size_t i = 0; i < d->num_deltas; i++)
+        east_unit_delta_free(d->deltas[i].delta);
+    free(d->deltas);
+    free(d->arms);
+    free(d->reads);
+    free(d->taking);
+}
+
+/* Ends the patch failed at the job at `index` with an allocated sentence, which
+ * it takes; NULL is memory that could not be had. Always false. */
+static bool fail_job_taken(EastUnitPatchOutcome *outcome, size_t index, char *sentence)
+{
+    fail_job(outcome, index, sentence ? sentence : "out of memory reading its delta");
+    free(sentence);
+    return false;
+}
+
+/* Opens the delta job `index` reads, unless a job before it has, and what it
+ * takes of it, holding no two jobs that do not sum to take one change. */
+static bool open_delta(const EastUnitStep *step, size_t index, Deltas *d,
+                       EastUnitPatchOutcome *outcome)
+{
+    const EastUnitPatchJob *job = &step->jobs[index];
+    char *refusal = NULL;
+    size_t at = 0;
+    while (at < d->num_deltas && strcmp(d->deltas[at].path, job->delta) != 0)
+        at++;
+    if (at == d->num_deltas) {
+        EastUnitDelta *delta = east_unit_delta_open(job->delta, &refusal);
+        if (!delta) return fail_job_taken(outcome, index, refusal);
+        d->deltas[d->num_deltas++] = (JobsDelta){delta, job->delta, index};
+    }
+    d->reads[index] = at;
+    d->arms[index] = east_unit_delta_arm(d->deltas[at].delta, job, &refusal);
+    if (!d->arms[index]) return fail_job_taken(outcome, index, refusal);
+    for (size_t i = 0; !job->sum && i < index; i++) {
+        if (!d->arms[i] || d->reads[i] != at || step->jobs[i].sum ||
+            !east_unit_delta_arms_overlap(d->arms[index], d->arms[i]))
+            continue;
+        return fail_job_taken(
+            outcome, index,
+            message_of("it takes changes of arm '%s' that job %zu takes", job->arm, i));
+    }
+    return true;
+}
+
+/* Opens the deltas the jobs read, in the jobs' order, and ends the patch where
+ * one refuses its write. False with the patch's outcome set. */
+static bool open_deltas(const EastUnitStep *step, Deltas *d, EastUnitPatchOutcome *outcome)
+{
+    size_t n = step->num_jobs;
+    bool any = false;
+    for (size_t i = 0; i < n; i++)
+        any = any || step->jobs[i].delta;
+    if (!any) return true;
+    d->deltas = calloc(n, sizeof(*d->deltas));
+    d->arms = calloc(n, sizeof(*d->arms));
+    d->reads = calloc(n, sizeof(*d->reads));
+    d->taking = calloc(n, sizeof(*d->taking));
+    if (!d->deltas || !d->arms || !d->reads || !d->taking) {
+        outcome->outcome = EAST_UNIT_FAILED;
+        return false;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (step->jobs[i].delta && !open_delta(step, i, d, outcome)) return false;
+    for (size_t i = 0; i < d->num_deltas; i++) {
+        const char *refusing = NULL;
+        char *message = NULL;
+        if (!east_unit_delta_check(d->deltas[i].delta, &refusing, &message))
+            return fail_job(outcome, d->deltas[i].first, OPS_UNREADABLE);
+        if (!refusing) continue;
+        outcome->outcome = EAST_UNIT_REFUSED;
+        outcome->refusal = strdup(refusing);
+        outcome->message = message;
+        return false;
+    }
+    return true;
+}
+
+/* Holds each delta's jobs that do not sum to have taken every change of it
+ * between them: they are named before it is written, so a change of an arm or a
+ * source none of them names must not pass unseen. A delta whose jobs all sum has
+ * its totals applied alone, and is not held to it. False with the patch's
+ * outcome set. */
+static bool check_taken(const EastUnitStep *step, Deltas *d, EastUnitPatchOutcome *outcome)
+{
+    for (size_t at = 0; at < d->num_deltas; at++) {
+        size_t taking = 0;
+        for (size_t i = 0; i < step->num_jobs; i++)
+            if (d->arms[i] && d->reads[i] == at && !step->jobs[i].sum)
+                d->taking[taking++] = d->arms[i];
+        if (taking == 0) continue;
+        char *key = NULL;
+        if (!east_unit_delta_untaken(d->deltas[at].delta, d->taking, taking, &key))
+            return fail_job(outcome, d->deltas[at].first, OPS_UNREADABLE);
+        if (!key) continue;
+        outcome->outcome = EAST_UNIT_FAILED;
+        outcome->message = message_of("patch: no job takes the delta's change under %s", key);
+        free(key);
+        return false;
+    }
+    return true;
+}
+
+/* ================================================================== */
+/*  The step                                                           */
+/* ================================================================== */
+
+/* Writes every job's manifest, once all have done their work, and says which
+ * had nothing to apply. False with the patch's outcome set. */
+static bool write_manifests(const EastUnitStep *step, ByteBuffer *const *manifests,
+                            EastUnitPatchOutcome *outcome)
+{
+    outcome->unchanged = calloc(step->num_jobs ? step->num_jobs : 1, sizeof(size_t));
+    bool ok = outcome->unchanged != NULL;
+    for (size_t i = 0; ok && i < step->num_jobs; i++) {
+        if (manifests[i])
+            ok = east_unit_write_file(step->jobs[i].output, manifests[i]->data, manifests[i]->len);
+        else
+            outcome->unchanged[outcome->num_unchanged++] = i;
+    }
+    if (ok) return true;
+    outcome->outcome = EAST_UNIT_FAILED;
+    outcome->message = east_builtin_get_error();
+    outcome->num_unchanged = 0;
+    return false;
+}
+
+/* Applies the step's jobs, in their order, each one's manifest left in its
+ * place of `manifests`. False with the patch's outcome set.
+ *
+ * A host that places segments as they are read is asked for those of every job
+ * of a delta before any of them is waited for: they are made ready first, and
+ * the step waits once, not once a job. What stops one of them is still raised in
+ * its turn: the jobs before it are applied first, and theirs stops the step if
+ * anything of theirs does. A job with a file of ops of its own is made ready in
+ * its turn, since each would keep a pager of its ops open until then. */
+static bool patch_jobs(const EastUnitStep *step, const Deltas *deltas, uint64_t *mark,
+                       ByteBuffer **manifests, EastUnitPatchOutcome *outcome)
+{
+    size_t n = step->num_jobs;
+    if (n == 0) return true;
+    Job *jobs = calloc(n, sizeof(*jobs));
+    if (!jobs) {
+        outcome->outcome = EAST_UNIT_FAILED;
+        return false;
+    }
+    Registries registries = {NULL, NULL};
+    EastUnitPatchOutcome stopped; /* what stopped the job at `stop` as it was made ready */
+    memset(&stopped, 0, sizeof(stopped));
+    size_t stop = n;
+    bool together = b2v5_host_places_segments();
+    for (size_t i = 0; i < n; i++) {
+        jobs[i].index = i;
+        jobs[i].job = &step->jobs[i];
+        jobs[i].arm = deltas->arms ? deltas->arms[i] : NULL;
+        jobs[i].outcome = &stopped;
+        jobs[i].times = outcome;
+        if (together && jobs[i].arm && stop == n && !ready_job(&jobs[i], &registries, mark))
+            stop = i;
+    }
+    bool ok = true;
+    for (size_t i = 0; ok && i < n; i++) {
+        if (i == stop) {
+            /* Its outcome, whose times the step has already */
+            outcome->outcome = stopped.outcome;
+            outcome->job = stopped.job;
+            outcome->message = stopped.message;
+            outcome->locations = stopped.locations;
+            outcome->num_locations = stopped.num_locations;
+            memset(&stopped, 0, sizeof(stopped));
+            ok = false;
+            break;
+        }
+        jobs[i].outcome = outcome;
+        ok = (jobs[i].ready || ready_job(&jobs[i], &registries, mark)) &&
+             patch_job(&jobs[i], mark, &manifests[i]);
+        job_dispose(&jobs[i]);
+        memset(&jobs[i], 0, sizeof(jobs[i]));
+    }
+    for (size_t i = 0; i < n; i++)
+        job_dispose(&jobs[i]);
+    free(jobs);
+    east_unit_patch_outcome_free(&stopped);
+    if (registries.platform) platform_registry_free(registries.platform);
+    if (registries.builtins) builtin_registry_free(registries.builtins);
+    return ok;
+}
+
+void east_unit_patch(const EastUnitStep *step, EastUnitPatchOutcome *outcome)
 {
     memset(outcome, 0, sizeof(*outcome));
-    outcome->status = EAST_UNIT_PATCH_OK;
-    if (unit->num_platforms > 0) {
-        outcome->status = EAST_UNIT_PATCH_FAILED;
-        outcome->message =
-            strdup("exec: patch: a patch calls no platform function, and its unit names platforms");
-        return;
-    }
     if (!east_type_type) east_type_of_type_init();
     uint64_t mark = east_profile_now_ns();
 
-    ByteBuffer **manifests = unit->num_jobs ? calloc(unit->num_jobs, sizeof(*manifests)) : NULL;
-    if (unit->num_jobs && !manifests) {
-        outcome->status = EAST_UNIT_PATCH_FAILED;
-        outcome->message = strdup("patch: out of memory");
-        return;
-    }
-    Registries registries = {NULL, NULL};
-    bool ok = true;
-    for (size_t i = 0; ok && i < unit->num_jobs; i++) {
-        Job job;
-        memset(&job, 0, sizeof(job));
-        job.index = i;
-        job.job = &unit->jobs[i];
-        job.outcome = outcome;
-        ok = patch_job(&job, &registries, &mark, &manifests[i]);
-        job_dispose(&job);
-    }
-    /* Every job's manifest once all have done their work, so jobs that do not
-     * all succeed leave none. */
-    for (size_t i = 0; ok && i < unit->num_jobs; i++) {
-        ok = east_unit_write_file(unit->jobs[i].output, manifests[i]->data, manifests[i]->len);
-        if (!ok) {
-            outcome->status = EAST_UNIT_PATCH_FAILED;
-            outcome->message = east_builtin_get_error();
-        }
-    }
+    size_t n = step->num_jobs;
+    ByteBuffer **manifests = calloc(n ? n : 1, sizeof(*manifests));
+    if (!manifests) outcome->outcome = EAST_UNIT_FAILED;
+    Deltas deltas;
+    memset(&deltas, 0, sizeof(deltas));
+    bool ok = manifests && open_deltas(step, &deltas, outcome);
+    lap(&mark, &outcome->load_ms);
+    ok = ok && patch_jobs(step, &deltas, &mark, manifests, outcome);
+    ok = ok && check_taken(step, &deltas, outcome) && write_manifests(step, manifests, outcome);
     if (ok) lap(&mark, &outcome->output_ms);
-    if (outcome->status != EAST_UNIT_PATCH_OK && !outcome->message)
+    if (outcome->outcome != EAST_UNIT_OK && !outcome->message)
         outcome->message = strdup("patch: out of memory");
 
-    for (size_t i = 0; i < unit->num_jobs; i++)
+    for (size_t i = 0; manifests && i < n; i++)
         if (manifests[i]) byte_buffer_free(manifests[i]);
     free(manifests);
-    if (registries.platform) platform_registry_free(registries.platform);
-    if (registries.builtins) builtin_registry_free(registries.builtins);
+    deltas_dispose(&deltas, n);
 }
 
 void east_unit_patch_outcome_free(EastUnitPatchOutcome *outcome)
 {
     if (!outcome) return;
+    free(outcome->refusal);
+    outcome->refusal = NULL;
+    free(outcome->unchanged);
+    outcome->unchanged = NULL;
+    outcome->num_unchanged = 0;
     free(outcome->message);
     outcome->message = NULL;
     for (size_t i = 0; i < outcome->num_locations; i++)

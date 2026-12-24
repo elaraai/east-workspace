@@ -34,11 +34,14 @@ east-py   run prog.beast2 -p east-py-std -i a.beast2 -o out.beast2 [--profile]  
   `.json`.
 - `exec <unit>` is the runner protocol e3 speaks: it runs one unit file — a
   program over its inputs, a merge of an output's parts, the intake of a
-  delivered collection, or a patch of stored collections — writes the output
-  by its kind and records a result; exit 0 when it succeeded, 1 when it failed
-  or a patch's operations conflict with its base. Its stderr then says why:
-  `Error: <message>`, or `Conflict: job <n>: <message>` naming the patch job,
-  and a line `  at <file>:<line>:<column>` per source location.
+  delivered collection, a patch of stored collections, or several of these as
+  steps, one after another — writes the output by its kind and records a
+  result; exit 0 when it succeeded, 1 when it failed, a patch's operations
+  conflict with its base, or its delta refuses the write. Its stderr then says
+  why: `Error: <message>`, `Conflict: job <n>: <message>` naming the patch job,
+  or `Refused: <case>: <message>` naming the delta's case, and a line
+  `  at <file>:<line>:<column>` per source location. `-v` says where each
+  step's time went.
 - `version [-p <package>…]` prints the runner's version and each package's.
 - east-c also has `convert <file> [-o <file>] [--type <east-type>]`, a value
   from one format to another, and the IR toolbox: `ir normalize` (the canonical
@@ -56,14 +59,14 @@ Web Workers. east-c has the same shape (`east/unit.h`).
 
 | Signature | Description |
 |-----------|-------------|
-| `executeUnit(unit: Unit, io: UnitIO, options: ExecuteUnitOptions): Promise<UnitResult>` | Does the unit's work — a run, a merge, an intake or a patch — over `io`, writing its output there by its kind, and returns the result, which the host writes where `unit.result` says if it keeps it. A failure is the result's `outcome`, `failed` with its message and source locations, never a throw; a patch whose operations its base refuses ends `conflict`, naming the job |
+| `executeUnit(unit: Unit, io: UnitIO, options: ExecuteUnitOptions): Promise<UnitResult>` | Does the unit's work — a run, a merge, an intake, a patch, or `steps` of these in order — over `io`, writing its output there by its kind, and returns the result, which the host writes where `unit.result` says if it keeps it. A failure is the result's `outcome`, `failed` with its message and source locations, never a throw; a patch whose operations its base refuses ends `conflict`, naming the job, and one whose delta says why its write is not to be made ends `refused`. The first step that does not end `ok` ends the unit; `result.steps` holds the `timings` of each step it began, and the `unchanged` jobs of a patch |
 | `options.platforms(name: string): readonly PlatformFunction[] \| Promise<…>` | Each package the unit lists, asked once, in the unit's order, before the work begins; a throw fails the unit with its message |
 | `options.resident?: () => number` · `options.peakBytes?: () => bigint` | The host's memory gauges. Without `resident`, what reading a lazy input whole weighs and what decoding an input whole added both come to 0; without `peakBytes`, the result's `peakBytes` is 0, as a browser's is |
 | `options.report?: UnitRunReport` | Hears how a run unit's inputs open and what reading them came to: the account `exec -v` prints |
 | `UnitIO` | The unit's files, by the paths it names: `read`, `size`, `readRange`, `segment(path, fetch)`, `wantSegment(path)`, `list`, `makeDirectory`, `write` — every one synchronous, since compiled East reads a lazy input without awaiting |
 | `new InMemoryUnitIO(files?: Iterable<[path: string, bytes: Uint8Array]>)` | A `UnitIO` in memory, for a host with no file system: given every file the unit names, segments included; `.files` then holds them and every file the unit wrote |
 | `UnitType` · `UnitResultType` | The unit and its result as East types, for a host that keeps them as beast2 |
-| `unitOutcomeReport(outcome: UnitOutcome): string \| null` | What a host writes to a unit's stderr for how it ended, as every runner's `exec` writes it: `null` for `ok`, else `Error: <message>` or `Conflict: job <n>: <message>`, then a line per source location |
+| `unitOutcomeReport(outcome: UnitOutcome): string \| null` | What a host writes to a unit's stderr for how it ended, as every runner's `exec` writes it: `null` for `ok`, else `Error: <message>`, `Conflict: job <n>: <message>` or `Refused: <case>: <message>`, then a line per source location |
 
 - The unit's thread grant (`threads`) caps the frame pool for the rest of the
   process: a grant of one frames every output inline.
@@ -71,14 +74,25 @@ Web Workers. east-c has the same shape (`east/unit.h`).
   `io.segment` asked for each segment of a staged manifest before it is read.
   `InMemoryUnitIO` holds every segment already, so its unit says `fetch: false`,
   and a segment it does not hold fails at once, as any absent file does.
-- A `patch` unit changes stored Sets and Dicts, a job each: a job's `base` is
-  a collection's manifest, its `ops` a Dict of operations by key (what a patch
-  of the base holds), and its `output` where the result's manifest goes. It
+- An `array`, a `set` and a `dict` output are each one manifest directory,
+  `<dir>/0.beast2`, the empty collection when nothing was emitted. An array
+  keeps the order its elements were emitted in. A set's or a dict's may be
+  emitted in any order: those past what is sorted in memory are kept in
+  `<dir>.runs/` and merged before the step ends, at most 32 runs open at once.
+- `steps` run in one process: a later one reads by path what an earlier one
+  wrote, and an input several of them read is opened once.
+- A `patch` changes stored Sets and Dicts, a job each: a job's `base` is a
+  collection's manifest and its `output` where the result's manifest goes. Its
+  `ops` are a `file`, a Dict of operations by key (what a patch of the base
+  holds), or a `delta`: an arm of a Dict that holds the changes to many
+  collections, taken whole, for one `source`, or as the `sum` over every
+  source. Every change of a delta must be some job's, or the unit fails. It
   reads only the segments its operations land in — a host may leave every
   other segment out — and writes the result's manifest and, in
   `<output>.segments/`, only the segments it made; every other entry names a
-  segment of the base. With `fetch: true` it asks for every segment its
-  operations land in before it waits for any (`io.wantSegment`). It names no
+  segment of the base, and a job with nothing to apply writes nothing. With
+  `fetch: true` it asks for every segment its operations land in before it
+  waits for any (`io.wantSegment`). A unit of patches alone names no
   platforms. A job with a `fold`, an IR file of a
   `(K, Option<V>, A) -> Option<V>` function, takes a Dict of changes in place
   of operations. A unit that does not end `ok` leaves no job's manifest.

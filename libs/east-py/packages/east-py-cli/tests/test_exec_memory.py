@@ -110,7 +110,8 @@ def _patch_peak(root: Path, base: str, rows: int, count: int, width: int) -> int
     deleted, inserted = _stage_ops(root / f"{name}-ops.beast2", rows, count, width)
     # The unit's type as the runners' TypeScript-written fixtures carry it.
     unit_type = read_beast2_type((FIXTURES / "platform_call_unit.beast2").read_bytes())
-    job = {"base": f"{base}.beast2", "ops": f"{name}-ops.beast2", "fold": none, "output": f"{name}-out.beast2"}
+    job = {"base": f"{base}.beast2", "ops": variant("file", f"{name}-ops.beast2"), "fold": none,
+           "output": f"{name}-out.beast2"}
     unit = root / f"{name}-unit.beast2"
     unit.write_bytes(encode_beast2_v5_for(unit_type)(coerce_to({
         "work": variant("patch", {"jobs": [job]}),

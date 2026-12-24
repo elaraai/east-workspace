@@ -5,21 +5,23 @@
  * (east/test/runner_corpus.spec.ts): each case a directory — unit.beast2
  * beside the files it names, under relative paths — and a case.beast2 naming
  * what executing it must come to: the outcome, every file the unit writes
- * besides its result with its bytes, and paths it must not write. This gate
- * copies each case into a scratch directory, runs `east-c exec` on it — its
- * inputs read as the unit's `decode` says — and holds the exit status, the
- * result's outcome and every output byte to the corpus, so east-c writes what
- * east-node and east-py write for every unit. A unit that does not end ok must
- * also say why on its stderr in the words every runner writes: `Error: ` and
- * its message, or `Conflict: job <n>: ` and its message, then a line per
- * source location.
+ * besides its result with its bytes, paths it must not write, and for each step
+ * it begins the patch jobs that had nothing to apply. This gate copies each case
+ * into a scratch directory, runs `east-c exec` on it — its inputs read as the
+ * unit's `decode` says — and holds the exit status, the result's outcome, its
+ * steps and every output byte to the corpus, so east-c writes what east-node and
+ * east-py write for every unit. A unit that does not end ok must also say why on
+ * its stderr in the words every runner writes: `Error: ` and its message,
+ * `Conflict: job <n>: ` and its message, then a line per source location, or
+ * `Refused: <case>: ` and its message.
  *
  * Then a patch unit's host, which the corpus cannot play: a unit whose host
  * places segments as they are asked for asks for every segment its ops land in
  * before it waits for any, takes each as the host places it, and fails in the
  * host's words when the host says it cannot place one, the others placed or
- * not (not on Windows, where this gate does not start a process it does not
- * wait for).
+ * not. One of several jobs of a delta asks for all of theirs so, and not a job
+ * at a time (not on Windows, where this gate does not start a process it does
+ * not wait for).
  *
  * First, whatever the corpus, a unit given no platform: its program calls one,
  * and fails naming it (#1031). The program and its unit are TypeScript-written
@@ -192,11 +194,12 @@ static EastType *case_type(void)
 {
     const char *output_names[2] = {"path", "bytes"};
     EastType *output_types[2] = {&east_string_type, &east_blob_type};
-    const char *names[4] = {"name", "outcome", "outputs", "absent"};
-    EastType *types[4] = {&east_string_type, east_unit_result_type()->data.struct_.fields[0].type,
+    const char *names[5] = {"name", "outcome", "outputs", "absent", "unchanged"};
+    EastType *types[5] = {&east_string_type, east_unit_result_type()->data.struct_.fields[0].type,
                           east_array_type(east_struct_type(output_names, output_types, 2)),
-                          east_array_type(&east_string_type)};
-    return east_struct_type(names, types, 4);
+                          east_array_type(&east_string_type),
+                          east_array_type(east_array_type(&east_integer_type))};
+    return east_struct_type(names, types, 5);
 }
 
 /* Decodes the beast2 file at `path` as `type`. */
@@ -212,13 +215,24 @@ static EastValue *load(const char *path, EastType *type)
 
 /* What a runner writes to its stderr for an outcome that is not ok, as
  * TypeScript's unitOutcomeReport gives it: `Error: ` and the message, or
- * `Conflict: job <n>: ` and the message, then a line per source location, each
- * line ended. Allocated; NULL when out of memory. */
+ * `Conflict: job <n>: ` and the message, then a line per source location, or
+ * `Refused: <case>: ` and the message, each line ended. Allocated; NULL when out
+ * of memory. */
 static char *report_of(EastValue *outcome)
 {
     bool conflict = strcmp(east_variant_case_name(outcome), "conflict") == 0;
     EastValue *said = outcome->data.variant.value;
     EastValue *message = east_struct_get_field(said, "message");
+    if (strcmp(east_variant_case_name(outcome), "refused") == 0) {
+        EastValue *refusal = east_struct_get_field(said, "case");
+        size_t room = refusal->data.string.len + message->data.string.len + 16;
+        char *refused = malloc(room);
+        size_t end = 0;
+        if (refused)
+            east_buf_appendf(refused, room, &end, "Refused: %s: %s\n", refusal->data.string.data,
+                             message->data.string.data);
+        return refused;
+    }
     EastValue *locations = east_struct_get_field(said, "locations");
     size_t cap = message->data.string.len + 64;
     for (size_t i = 0; i < locations->data.array.len; i++)
@@ -243,9 +257,23 @@ static char *report_of(EastValue *outcome)
     return report;
 }
 
+/* Holds the steps a unit's result says it began to its case: as many, and of
+ * each the same jobs that had nothing to apply. */
+static void hold_steps(const char *name, EastValue *result, EastValue *expected)
+{
+    EastValue *steps = east_struct_get_field_idx(result, 2);
+    EastValue *unchanged = east_struct_get_field_idx(expected, 4);
+    CHECK(steps->data.array.len == unchanged->data.array.len, "%s: %zu steps begun, expected %zu",
+          name, steps->data.array.len, unchanged->data.array.len);
+    for (size_t i = 0; i < steps->data.array.len && i < unchanged->data.array.len; i++)
+        CHECK(east_value_equal(east_struct_get_field_idx(steps->data.array.items[i], 1),
+                               unchanged->data.array.items[i]),
+              "%s: step %zu's jobs that had nothing to apply differ", name, i);
+}
+
 /* Holds a unit that has run in `dir` to its case: the exit status, the result's
- * outcome, what its stderr says of an outcome that is not ok, every output
- * byte, and — unless a host played the case, whose asks are then files of
+ * outcome and steps, what its stderr says of an outcome that is not ok, every
+ * output byte, and — unless a host played the case, whose asks are then files of
  * their own — the paths it must not write. */
 static void hold_case(const char *name, const char *dir, EastValue *expected, int rc, bool hosted)
 {
@@ -297,6 +325,7 @@ static void hold_case(const char *name, const char *dir, EastValue *expected, in
             free(want);
         }
         CHECK(east_struct_get_field_idx(result, 1)->data.integer > 0, "%s: no peak measured", name);
+        hold_steps(name, result, expected);
         east_value_release(result);
     }
     free(east_builtin_get_error());
@@ -576,6 +605,92 @@ static size_t test_patch_host(const char *bin, const char *corpus, const char *s
                : 0;
 }
 
+/* The corpus's patch unit of several jobs of one delta whose host places
+ * segments: the collections its delta changes, and how many segments of them
+ * the changes land in. */
+#define HOSTED_JOBS_CASE "patch-delta-fetch"
+#define HOSTED_JOBS_LAND 7
+static const char *const HOSTED_JOBS_BASES[] = {"base-1", "base-4", "base-7", "base-9"};
+#define NUM_HOSTED_JOBS_BASES (sizeof(HOSTED_JOBS_BASES) / sizeof(*HOSTED_JOBS_BASES))
+
+/* A unit of several jobs of one delta, under a host that answers nothing until
+ * the unit has asked for every segment the changes of all its jobs land in: one
+ * that asked a job at a time would wait for its first job's, and never ask for
+ * its second's. */
+static void test_patch_host_jobs(const char *bin, const char *corpus, const char *scratch)
+{
+    static const char what[] = HOSTED_JOBS_CASE " (hosted)";
+    char case_dir[4096], dir[4096], path[8192], unit[8192], err[8192];
+    char segments[NUM_HOSTED_JOBS_BASES][8192];
+    if (!fmt_path(case_dir, sizeof(case_dir), "%s/%s", corpus, HOSTED_JOBS_CASE) ||
+        !fmt_path(dir, sizeof(dir), "%s/%s-hosted", scratch, HOSTED_JOBS_CASE) ||
+        !fmt_path(path, sizeof(path), "%s/case.beast2", case_dir) ||
+        !fmt_path(unit, sizeof(unit), "%s/unit.beast2", dir) ||
+        !fmt_path(err, sizeof(err), "%s.stderr.txt", dir))
+        return;
+    EastValue *expected = load(path, case_type());
+    CHECK(expected != NULL, "%s: case.beast2 does not decode", what);
+    if (!expected) {
+        free(east_builtin_get_error());
+        return;
+    }
+    CHECK(copy_tree(case_dir, dir), "%s: cannot copy the case to %s", what, dir);
+    for (size_t i = 0; i < NUM_HOSTED_JOBS_BASES; i++) {
+        if (!fmt_path(segments[i], sizeof(segments[i]), "%s/%s.beast2.segments", dir,
+                      HOSTED_JOBS_BASES[i])) {
+            east_value_release(expected);
+            return;
+        }
+        rename_files(segments[i], ".beast2", ".beast2.held");
+        CHECK(count_files(segments[i], ".held") > 0, "%s: the case stages no segment of %s", what,
+              HOSTED_JOBS_BASES[i]);
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (!freopen(err, "w", stderr)) _exit(126);
+        execl(bin, bin, "exec", unit, (char *)NULL);
+        _exit(127);
+    }
+    CHECK(pid > 0, "%s: the runner did not start", what);
+
+    /* Ten seconds for the unit: it does its work in well under one, and one that
+     * waits a job at a time never ends. */
+    size_t together = 0;
+    int status = 0;
+    bool ended = pid <= 0;
+    for (int tick = 0; !ended && tick < 1000; tick++) {
+        size_t asks = 0;
+        for (size_t i = 0; i < NUM_HOSTED_JOBS_BASES; i++)
+            asks += count_files(segments[i], ".want");
+        if (together == 0 && asks >= HOSTED_JOBS_LAND) together = asks;
+        for (size_t i = 0; together > 0 && i < NUM_HOSTED_JOBS_BASES; i++)
+            answer_asks(segments[i], NULL, NULL);
+        ended = waitpid(pid, &status, WNOHANG) == pid;
+        if (!ended) {
+            struct timespec pause = {0, 10 * 1000 * 1000};
+            nanosleep(&pause, NULL);
+        }
+    }
+    size_t asked = 0;
+    for (size_t i = 0; i < NUM_HOSTED_JOBS_BASES; i++)
+        asked += count_files(segments[i], ".want");
+    if (!ended) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    CHECK(ended,
+          "%s: the unit did not end: it asked for %zu segments and waited, where its jobs' "
+          "changes land in %d",
+          what, asked, HOSTED_JOBS_LAND);
+    CHECK(together == HOSTED_JOBS_LAND,
+          "%s: the unit asked for %zu segments before any was placed, where its jobs' changes land "
+          "in %d",
+          what, together, HOSTED_JOBS_LAND);
+    hold_case(what, dir, expected, ended && WIFEXITED(status) ? WEXITSTATUS(status) : -1, true);
+    east_value_release(expected);
+}
+
 #endif /* !_WIN32 */
 
 /* A unit whose platforms are empty loads none, so a program calling one fails,
@@ -672,6 +787,7 @@ int main(int argc, char **argv)
     for (int only = 0; only < HOSTED_OPS; only++)
         begun += test_patch_host(argv[1], corpus, scratch, "the store is closed", only);
     CHECK(begun > 0, "no job had written a segment before it came to the one refused");
+    test_patch_host_jobs(argv[1], corpus, scratch);
 #endif
     size_t count = names->data.array.len;
     east_value_release(names);

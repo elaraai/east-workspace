@@ -339,7 +339,9 @@ const uint8_t *east_beast2_element_writer_header(const Beast2ElementWriter *w, s
 // merge(key, acc, value)` (Dict roots, with merge_fn), is kept once (Set
 // roots, with union_mode), or is refused; and the run is written through the
 // element writer as the canonical blob of its value. A key that repeats across
-// runs is the merge's to fold (east/merge.h).
+// runs is the merge's to fold (east/merge.h). A run whose keys all come after
+// the last of the run before it goes on from where that one ended, the two one
+// run: elements added in key order are one, however many, and merge with none.
 //
 // The caps are platform constants, not settings: where a run closes decides
 // how a repeated key's values group before they fold, which for a fold over
@@ -362,11 +364,18 @@ const uint8_t *east_beast2_element_writer_header(const Beast2ElementWriter *w, s
 #define EAST_BEAST2_FOLD_TABLE_MAX_KEYS 65536u
 #define EAST_BEAST2_FOLD_TABLE_MAX_KEY_BYTES (16u * 1024u * 1024u)
 
+// The most sorted collections a merge reads at once (v5/SPEC.md, "Sorted runs
+// and merges"): it holds a decoded segment of each. More are merged in rounds,
+// each round's consecutive inputs in groups of this many, in order, a group of
+// one passed on as it is — so which values of a repeated key fold together, and
+// a fold over floats with them, is the same on every runtime.
+#define EAST_BEAST2_RUN_MERGE_FAN_IN 32
+
 // Where the runs go: open() starts run `run` — runs are numbered from 0 in the
-// order they close — write() takes its next bytes, and close() follows its
-// last, the blob complete. Each returns false with the message posted, which
-// fails the add or finish writing the run; a run that fails is left without
-// its close.
+// order they begin — write() takes its next bytes, and close() follows its
+// last, the blob complete: once the run after it begins, or finish(). Each
+// returns false with the message posted, which fails the add or finish writing
+// the run; a run that fails is left without its close.
 typedef struct {
     void *ctx;
     bool (*open)(void *ctx, size_t run);
@@ -381,11 +390,27 @@ typedef struct Beast2RunSorter Beast2RunSorter;
 Beast2RunSorter *east_beast2_run_sorter_new(EastType *type, int32_t codec_id,
                                             const Beast2RunSink *sink, EastCompiledFn *merge_fn,
                                             bool union_mode);
-// A sorter whose runs are manifest directories: run n is the manifest
-// `<dir>/<n>.beast2`, its objects in `<dir>/<n>.beast2.segments/` — the layout
-// a runner writes a set or dict output in (east/unit.h). `dir` must exist.
-Beast2RunSorter *east_beast2_run_sorter_new_dir(EastType *type, int32_t codec_id, const char *dir,
-                                                EastCompiledFn *merge_fn, bool union_mode);
+// Where each run goes as a manifest directory: path() answers the file run
+// `run`'s manifest is written to, allocated (the sorter frees it), its objects
+// beside it in `<file>.segments/`. `last` says finish() is beginning it, and so no
+// run follows: one that is the first and the last holds everything added, and a
+// runner writes it where its output goes (east/unit.h). A run that is not said to
+// be the last may be the only one all the same, whose keys were added in order.
+// The directory the file is in must exist. NULL with the message posted fails the
+// add or finish writing the run.
+typedef struct {
+    void *ctx;
+    char *(*path)(void *ctx, size_t run, bool last);
+} Beast2RunPlaces;
+// A sorter whose runs are manifest directories, each where `places` says.
+Beast2RunSorter *east_beast2_run_sorter_new_dirs(EastType *type, int32_t codec_id,
+                                                 const Beast2RunPlaces *places,
+                                                 EastCompiledFn *merge_fn, bool union_mode);
+// Gives a sorter of manifest directories a sink for a run that is the first and
+// the last: it goes there as a blob, and nothing is asked of `places`. What was
+// added is then held in memory while it is small, and on disk once it is not.
+// Before finish().
+void east_beast2_run_sorter_set_only(Beast2RunSorter *s, const Beast2RunSink *only);
 // Frames of every run deflate on a pool, as east_beast2_writer_set_parallel.
 void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel);
 // The map every run's header holds (the sorter takes a reference; NULL for
@@ -402,8 +427,8 @@ bool east_beast2_run_sorter_add_pair(Beast2RunSorter *s, EastValue *key, EastVal
 // Spills the fold table, and writes the open run, if it holds anything.
 // Idempotent.
 bool east_beast2_run_sorter_finish(Beast2RunSorter *s);
-// Runs written so far; the open one is not counted until a cap or finish()
-// closes it.
+// Runs begun so far; what is held for the open one begins none until a cap or
+// finish() writes it.
 size_t east_beast2_run_sorter_runs(const Beast2RunSorter *s);
 // Whether the fold table takes the elements added, and the keys and canonical
 // key bytes it holds (either out pointer may be NULL): a table that stepped
@@ -677,6 +702,11 @@ Beast2Pages *east_beast2_pages_new_manifest_dir(const char *path, EastValue *man
                                                 EastType *type);
 EastValue *east_beast2_open_manifest_dir(const char *path, EastValue *manifest, EastType *type,
                                          bool frozen);
+// The lazy value over a manifest directory of its own: `owned`, the directory
+// the manifest is in, is taken, and removed with all it holds when the value
+// goes — or at once when this fails.
+EastValue *east_beast2_open_manifest_dir_owned(const char *path, EastValue *manifest,
+                                               EastType *type, bool frozen, const char *owned);
 EastValue *east_beast2_decode_manifest_dir(const char *path, EastValue *manifest, EastType *type,
                                            bool frozen);
 // Segments on demand, the runner protocol's (east/unit.h): while this

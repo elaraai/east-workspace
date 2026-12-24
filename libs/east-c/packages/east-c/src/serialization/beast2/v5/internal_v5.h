@@ -135,10 +135,13 @@ struct B2V5After {
  * could not be written, or when the callback refuses. */
 bool b2v5_element_writer_after(Beast2ElementWriter *w, B2V5After *after);
 
+/* Whether the host places segments as they are read: the switch
+ * EAST_BEAST2_FETCH_SEGMENTS_ENV, which a unit turns on (v5/manifest.c). */
+bool b2v5_host_places_segments(void);
 /* A staged manifest's segment file, asked of a host that places segments as
- * they are read (EAST_BEAST2_FETCH_SEGMENTS_ENV; v5/manifest.c). Without the
- * switch, or with the file there already, neither does anything, and an absent
- * file is left for its read to fail.
+ * they are read (v5/manifest.c). Without the switch, or with the file there
+ * already, neither does anything, and an absent file is left for its read to
+ * fail.
  *
  * Makes the file at `path` present: creates `<path>.want` beside where it
  * would be, and waits for the host to place the file or to write

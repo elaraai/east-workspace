@@ -342,7 +342,8 @@ function keyBytesOf(type: EastType, key: unknown): number {
  *  them — and stepping aside at its first spill when it absorbed fewer than
  *  two elements a key. The elements the open run receives close it every
  *  RUN_MAX_COUNT, and each run folds its repeated keys in the order they
- *  arrived. No case reaches RUN_MAX_BYTES. */
+ *  arrived; one whose least key is above the greatest of the run before it goes
+ *  on with that one. No case reaches RUN_MAX_BYTES. */
 function sortedRunsOf(
     type: EastType,
     elements: readonly unknown[],
@@ -401,22 +402,21 @@ function sortedRunsOf(
         for (const pair of pairs) received.push(pair);
     }
 
-    const runs: (SortedMap<unknown, unknown> | SortedSet<unknown>)[] = [];
+    // Each run's elements in key order, a Set's with no value.
+    const runs: [unknown, unknown][][] = [];
     for (let start = 0; start < received.length; start += RUN_MAX_COUNT) {
-        const share = received.slice(start, start + RUN_MAX_COUNT);
-        if (dict) {
-            const added = new SortedMap<unknown, unknown[]>(undefined, cmp);
-            for (const { key, value } of share) {
-                const values = added.get(key);
-                if (values === undefined) added.set(key, [value]);
-                else values.push(value);
-            }
-            runs.push(new SortedMap([...added].map(([key, values]) => [key, fold(key, values)] as [unknown, unknown]), cmp));
-        } else {
-            runs.push(new SortedSet(share.map(({ key }) => key), cmp));
+        const added = new SortedMap<unknown, unknown[]>(undefined, cmp);
+        for (const { key, value } of received.slice(start, start + RUN_MAX_COUNT)) {
+            const values = added.get(key);
+            if (values === undefined) added.set(key, [value]);
+            else values.push(value);
         }
+        const run = [...added].map(([key, values]) => [key, dict ? fold(key, values) : undefined] as [unknown, unknown]);
+        const before = runs.at(-1);
+        if (before !== undefined && cmp(before.at(-1)![0], run[0]![0]) < 0) for (const element of run) before.push(element);
+        else runs.push(run);
     }
-    return runs;
+    return runs.map((run) => dict ? new SortedMap(run, cmp) : new SortedSet(run.map(([key]) => key), cmp));
 }
 
 /** The segments the Writer cuts a collection's elements into, as a re-cut
@@ -454,6 +454,33 @@ const runs: { name: string; type: EastType; sequence: EastType; elements: unknow
         type: DictType(StringType, IntegerType),
         sequence: ArrayType(StructType({ key: StringType, value: IntegerType })),
         elements: Array.from({ length: RUN_MAX_COUNT + 4_927 }, (_, i) => ({ key: `k${String((i * 7919) % (RUN_MAX_COUNT + 4_927)).padStart(7, "0")}`, value: BigInt(i) })),
+    },
+    {
+        // Each run goes on with the one before it: one, of them all.
+        name: "a Dict in key order past the element cap twice, one run",
+        type: DictType(IntegerType, IntegerType),
+        sequence: ArrayType(StructType({ key: IntegerType, value: IntegerType })),
+        elements: Array.from({ length: 2 * RUN_MAX_COUNT + 5 }, (_, i) => ({ key: BigInt(i), value: BigInt(i % 97) })),
+    },
+    {
+        // The second run goes on with the first, both permuted (7919 is prime to
+        // the cap); the third holds an element before them, and does not.
+        name: "a Set whose second run goes on with its first, and whose third does not",
+        type: SetType(IntegerType),
+        sequence: ArrayType(IntegerType),
+        elements: [
+            ...Array.from({ length: 2 * RUN_MAX_COUNT }, (_, i) => BigInt(((i * 7919) % RUN_MAX_COUNT) + (i < RUN_MAX_COUNT ? 0 : RUN_MAX_COUNT))),
+            BigInt(2 * RUN_MAX_COUNT), -1n, BigInt(2 * RUN_MAX_COUNT + 1),
+        ],
+    },
+    {
+        // The key at the first run's end again at the start of the second, which
+        // is a run of its own: the merge folds the two.
+        name: "a Dict in key order whose key at the element cap repeats, concatenated",
+        type: DictType(StringType, StringType),
+        sequence: ArrayType(StructType({ key: StringType, value: StringType })),
+        elements: Array.from({ length: RUN_MAX_COUNT + 100 }, (_, i) => ({ key: `r${String(i < RUN_MAX_COUNT ? i : i - 1).padStart(7, "0")}`, value: `${i % 10}` })),
+        merge: concatStrings,
     },
     {
         name: "a Dict whose keys repeat within and across runs, summed",

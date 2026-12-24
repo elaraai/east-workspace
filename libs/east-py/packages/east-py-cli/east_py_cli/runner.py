@@ -182,15 +182,16 @@ def _compile_ir_file(ir_file: Path, platform_fns: list[PlatformFunction]) -> tup
     raise ValueError(f"Unknown IR format: {fmt}")
 
 
-def print_result(timings: dict[str, float], peak_bytes: int) -> None:
-    """Print a unit's result as ``-v`` shows it: where the time went, in
-    milliseconds, and the process's peak memory."""
-    print("\nTiming:", file=sys.stderr)
-    print(f"  Load:     {timings['load']:8.1f} ms", file=sys.stderr)
-    print(f"  Compile:  {timings['compile']:8.1f} ms", file=sys.stderr)
-    print(f"  Execute:  {timings['execute']:8.1f} ms", file=sys.stderr)
-    print(f"  Output:   {timings['output']:8.1f} ms", file=sys.stderr)
-    print(f"  Total:    {sum(timings.values()):8.1f} ms", file=sys.stderr)
+def print_result(steps: Sequence[dict[str, float]], peak_bytes: int) -> None:
+    """Print a unit's result as ``-v`` shows it: where the time of each step it
+    began went, in milliseconds, and the process's peak memory."""
+    for i, timings in enumerate(steps):
+        print("\nTiming:" if len(steps) == 1 else f"\nTiming, step {i + 1}:", file=sys.stderr)
+        print(f"  Load:     {timings['load']:8.1f} ms", file=sys.stderr)
+        print(f"  Compile:  {timings['compile']:8.1f} ms", file=sys.stderr)
+        print(f"  Execute:  {timings['execute']:8.1f} ms", file=sys.stderr)
+        print(f"  Output:   {timings['output']:8.1f} ms", file=sys.stderr)
+        print(f"  Total:    {sum(timings.values()):8.1f} ms", file=sys.stderr)
     print("\nMemory:", file=sys.stderr)
     if peak_bytes >= 1024 * 1024:
         print(f"  Peak RSS: {peak_bytes / (1024 * 1024):8.1f} MB", file=sys.stderr)
@@ -198,8 +199,43 @@ def print_result(timings: dict[str, float], peak_bytes: int) -> None:
         print(f"  Peak RSS: {peak_bytes / 1024:8.0f} KB", file=sys.stderr)
 
 
-def _open_inputs(handle: Any, input_files: Sequence[Path], whole: bool,
-                 verbose: bool) -> tuple[list[object], list[int]]:
+class _HeldInputs:
+    """The inputs a unit's steps share: one that several run steps name, at one
+    type and read one way, is opened once, and let go after the last of them."""
+
+    def __init__(self, steps: Sequence[dict[str, Any]]) -> None:
+        # The last step to name each input.
+        self._last = {(path, step["whole"]): i for i, step in enumerate(steps)
+                      if step["kind"] == "run" for path in step["inputs"]}
+        self._step = 0
+        self._held: dict[tuple[str, bool], list[tuple[Any, object, bool]]] = {}
+
+    def find(self, path: Path, whole: bool, param_type: Any) -> tuple[object, bool] | None:
+        """The input an earlier step opened so, and whether it opened lazily."""
+        for held_type, value, lazy in self._held.get((str(path), whole), []):
+            if held_type == param_type:
+                return value, lazy
+        return None
+
+    def keep(self, path: Path, whole: bool, param_type: Any, value: object, lazy: bool) -> None:
+        """Holds an input the step in hand opened, if a later one names it."""
+        if self._last.get((str(path), whole), self._step) > self._step:
+            self._held.setdefault((str(path), whole), []).append((param_type, value, lazy))
+
+    def let_go(self) -> None:
+        """The step in hand reads its inputs no more: lets go of those no later
+        step names."""
+        for key in [key for key in self._held if self._last[key] <= self._step]:
+            del self._held[key]
+
+    def ended(self) -> None:
+        """The step in hand has ended, and the next is in hand."""
+        self.let_go()
+        self._step += 1
+
+
+def _open_inputs(handle: Any, input_files: Sequence[Path], whole: bool, verbose: bool,
+                 held: _HeldInputs | None = None) -> tuple[list[object], list[int]]:
     """A program's inputs, always FROZEN — task inputs are immutable; mutating
     one raises the uniform copy-first error — and which of them opened lazily.
 
@@ -214,7 +250,8 @@ def _open_inputs(handle: Any, input_files: Sequence[Path], whole: bool,
     exactly like east-node's runner. A file holding a manifest is the
     collection it names, its segments in the directory beside it. With
     ``verbose``, says how each input opened — lazily, or decoded whole and
-    the resident memory it added.
+    the resident memory it added. With ``held``, an input an earlier step of the
+    unit opened is that one, of whose opening nothing more is said.
     """
     from east.runtime._compiler_eastc import (
         manifest_segment_bytes,
@@ -227,6 +264,13 @@ def _open_inputs(handle: Any, input_files: Sequence[Path], whole: bool,
     inputs: list[object] = []
     lazy_inputs: list[int] = []
     for i, (file_path, param_type) in enumerate(zip(input_files, input_types, strict=False)):
+        shared = held.find(file_path, whole, param_type) if held is not None else None
+        if shared is not None:
+            value, lazy = shared
+            inputs.append(value)
+            if lazy:
+                lazy_inputs.append(i)
+            continue
         beast2 = Path(file_path).suffix.lower() in (".beast2", ".beast")
         collection = getattr(param_type, "type", None) in ("Array", "Set", "Dict")
         weight = manifest_segment_bytes(file_path) if beast2 and collection else None
@@ -248,24 +292,63 @@ def _open_inputs(handle: Any, input_files: Sequence[Path], whole: bool,
             if verbose:
                 print(f"  input {i}: opened lazily — mapped from the file", file=sys.stderr)
             inputs.append(opened)
-            continue
-        before = _resident_bytes() if verbose else 0
-        inputs.append(_load_frozen_whole(handle._input_types[i], file_path, param_type))
-        if verbose:
-            _report_input_whole(i, _resident_bytes() - before)
+        else:
+            before = _resident_bytes() if verbose else 0
+            inputs.append(_load_frozen_whole(handle._input_types[i], file_path, param_type))
+            if verbose:
+                _report_input_whole(i, _resident_bytes() - before)
+        if held is not None:
+            held.keep(file_path, whole, param_type, inputs[-1], opened is not None)
     return inputs, lazy_inputs
 
 
+class _Clock:
+    """Where the time of the step in hand goes. Time before the first step, its
+    platforms' loading, is the first step's."""
+
+    def __init__(self) -> None:
+        self._mark = perf_counter()
+        self.timings: dict[str, float] = {}
+
+    def begin(self) -> dict[str, float]:
+        """A step begins: its timings, in milliseconds, which laps add to."""
+        self.timings = {"load": 0.0, "compile": 0.0, "execute": 0.0, "output": 0.0}
+        return self.timings
+
+    def lap(self, phase: str) -> None:
+        """Adds the time since the last lap to one phase of the step."""
+        now = perf_counter()
+        self.timings[phase] += (now - self._mark) * 1000
+        self._mark = now
+
+    def add(self, took: dict[str, float]) -> None:
+        """Adds what the step's work timed itself since the last lap."""
+        for phase, milliseconds in took.items():
+            self.timings[phase] += milliseconds
+        self._mark = perf_counter()
+
+
+_OK: dict[str, Any] = {"status": "ok", "message": None, "locations": [], "job": None, "refusal": None}
+"""How a unit ended that did all its work."""
+
+
+def _failed(message: str, locations: Sequence[tuple[str, int, int]] = ()) -> dict[str, Any]:
+    """How a unit ended that could not do its work."""
+    return {**_OK, "status": "failed", "message": message, "locations": list(locations)}
+
+
 def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) -> dict[str, Any]:
-    """Execute a unit — ``east-py exec``: do its work, write its output, and
-    record its result where the unit says.
+    """Execute a unit — ``east-py exec``: do its work, one step after another
+    until one does not end ok, write each one's output, and record its result
+    where the unit says.
 
     The unit, the result and the output writers are east-c's (east/unit.h),
     the very code the east-c CLI runs, so the two runners read the same units
     and write the same bytes; east-node implements the same protocol, and the
-    conformance corpus holds the three to it. A run unit's inputs are read as
-    its ``decode`` says: each collection lazily, or every input decoded whole.
-    With ``verbose``, a run unit prints the account of each input ``run -v``
+    conformance corpus holds the three to it. A run's inputs are read as
+    its ``decode`` says: each collection lazily, or every input decoded whole;
+    one that several steps read is opened once.
+    With ``verbose``, a run prints the account of each input ``run -v``
     prints — its file and what it weighs, whether it opened lazily or was
     decoded whole, and what reading it came to — on stderr, which is what
     reaches a task's log. With ``profile``, or ``EAST_PROFILE`` set, the work
@@ -273,12 +356,14 @@ def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) 
     ``east.runtime._compiler_eastc.profile_finish`` prints: ``exec`` prints it
     after the outcome, as east-c's does.
 
-    Returns the result: ``ok``, a failure's ``message`` and ``locations``
-    (``(filename, line, column)``, innermost first), ``conflict`` (the place
-    of the job, in a patch unit's jobs, whose ops do not apply to its base —
-    an outcome of its own, with the message and locations — or None),
-    ``peak_bytes`` and ``timings``. A failure or a conflict is the result's,
-    never a raise.
+    Returns the result: how the unit ended — ``status`` (``ok``, ``failed``,
+    ``conflict`` or ``refused``), the ``message`` and ``locations``
+    (``(filename, line, column)``, innermost first) of one that is not ok, a
+    conflict's ``job`` (the place, in its step's jobs, of the one whose ops do
+    not apply to its base) and a refusal's ``refusal`` (the delta's case that
+    says why the write is not to be made) — with ``peak_bytes``, and ``steps``,
+    the ``timings`` and the ``unchanged`` jobs of each step it began. However a
+    unit ends is the result's, never a raise.
 
     Raises:
         ValueError: If the file does not hold a unit.
@@ -303,46 +388,40 @@ def execute_unit(unit_path: Path, verbose: bool = False, profile: bool = False) 
         os.environ[_FETCH_SEGMENTS_ENV] = "1"
     else:
         os.environ.pop(_FETCH_SEGMENTS_ENV, None)
-    timings = {"load": 0.0, "compile": 0.0, "execute": 0.0, "output": 0.0}
-    mark = perf_counter()
-
-    def lap(phase: str) -> None:
-        nonlocal mark
-        now = perf_counter()
-        timings[phase] += (now - mark) * 1000
-        mark = now
-
-    result: dict[str, Any]
+    clock = _Clock()
+    steps: list[dict[str, Any]] = []
+    outcome = _OK
     profile_start(profile)
     try:
-        if unit["patch"]:
-            # A patch loads no platform: east-c refuses a unit that names one.
-            result = _patch_work(unit, timings)
-        else:
-            platform_fns: list[PlatformFunction] = []
-            for package in unit["platforms"]:
-                platform_fns.extend(load_platform(package))
-            if unit["intake"]:
-                _intake_work(unit, lap)
-            elif unit["merge"]:
-                _merge_work(unit, platform_fns, lap)
+        if unit["refusal"] is not None:
+            raise ValueError(unit["refusal"])
+        platform_fns: list[PlatformFunction] = []
+        for package in unit["platforms"]:
+            platform_fns.extend(load_platform(package))
+        held = _HeldInputs(unit["steps"])
+        for step in unit["steps"]:
+            begun: dict[str, Any] = {"timings": clock.begin(), "unchanged": []}
+            steps.append(begun)
+            if step["kind"] == "patch":
+                outcome = _patch_work(step, clock)
+                begun["unchanged"] = outcome["unchanged"]
+                if outcome["status"] != "ok":
+                    break
+            elif step["kind"] == "intake":
+                _intake_work(step, clock.lap)
+            elif step["kind"] == "merge":
+                _merge_work(step, platform_fns, clock.lap)
             else:
-                _run_work(unit, platform_fns, lap, verbose)
-            result = {"ok": True, "message": None, "locations": [], "conflict": None}
+                _run_work(step, platform_fns, held, clock.lap, verbose)
+            held.ended()
     except EastError as e:
-        result = {
-            "ok": False,
-            "message": e.message,
-            "locations": [(frame["filename"], frame["line"], frame["column"]) for frame in e.location],
-            "conflict": None,
-        }
+        outcome = _failed(e.message, [(frame["filename"], frame["line"], frame["column"])
+                                      for frame in e.location])
     except Exception as e:  # noqa: BLE001 - every failure is the result's
-        result = {"ok": False, "message": str(e), "locations": [], "conflict": None}
-    result["peak_bytes"] = _peak_bytes()
-    result["timings"] = timings
-    _write_unit_result(unit["result"], result["ok"], result["message"], result["locations"],
-                       result["peak_bytes"], timings, conflict=result["conflict"])
-    return result
+        outcome = _failed(str(e))
+    peak_bytes = _peak_bytes()
+    _write_unit_result(unit["result"], outcome, steps, peak_bytes)
+    return {**{key: outcome[key] for key in _OK}, "steps": steps, "peak_bytes": peak_bytes}
 
 
 def _emit_parameter(kind: str, emit_type: Any) -> list[Any]:
@@ -357,17 +436,17 @@ def _emit_parameter(kind: str, emit_type: Any) -> list[Any]:
     return list(emit_type.value["inputs"])
 
 
-def _run_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
+def _run_work(step: dict[str, Any], platform_fns: list[PlatformFunction], held: _HeldInputs,
               lap: Callable[[str], None], verbose: bool) -> None:
-    """A run unit: the program evaluated on its inputs, its output written by
+    """A run step: the program evaluated on its inputs, its output written by
     kind; ``verbose`` gives the account of each input ``run -v`` gives."""
     from east.runtime._compiler_eastc import _eastc_call
     from east.serialization._beast2_eastc import _UnitSinkCore, _write_unit_value
 
-    compiled, _ = _compile_ir_file(Path(unit["program"]), platform_fns)
+    compiled, _ = _compile_ir_file(Path(step["program"]), platform_fns)
     handle = compiled._eastc_handle  # type: ignore[attr-defined]
     input_types = handle.get_input_types()
-    output = unit["output"]
+    output = step["output"]
     # Every kind but a value is emitted, through the trailing parameter.
     emitted = output["kind"] != "value"
     if emitted and not input_types:
@@ -375,10 +454,10 @@ def _run_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
             f"exec: a {output['kind']} output is emitted: the program's trailing parameter "
             "must be emit, a function")
     params = input_types[:-1] if emitted else input_types
-    if len(unit["inputs"]) != len(params):
+    if len(step["inputs"]) != len(params):
         sig_params = ", ".join(print_type(t) for t in input_types)
         raise ValueError(
-            f"Function expects {len(params)} inputs, got {len(unit['inputs'])}\n"
+            f"Function expects {len(params)} inputs, got {len(step['inputs'])}\n"
             f"Signature: ({sig_params}) -> {print_type(handle.get_output_type())}")
 
     sink = None
@@ -396,14 +475,14 @@ def _run_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
                              combine=combine, zero=zero, program=compiled)
     lap("compile")
 
-    paths = [Path(p) for p in unit["inputs"]]
+    paths = [Path(p) for p in step["inputs"]]
     if verbose:
-        print(f"Running: {unit['program']}  ({_format_file_size(unit['program'])})", file=sys.stderr)
+        print(f"Running: {step['program']}  ({_format_file_size(step['program'])})", file=sys.stderr)
         for i, (path, param_type) in enumerate(zip(paths, params, strict=True)):
             _report_input(i, path, param_type)
     # Each collection opened lazily, or every input decoded whole, as the
-    # unit's `decode` says.
-    inputs, lazy_inputs = _open_inputs(handle, paths, unit["whole"], verbose)
+    # step's `decode` says.
+    inputs, lazy_inputs = _open_inputs(handle, paths, step["whole"], verbose, held)
     if sink is not None:
         inputs.append(sink.function_value())
     lap("load")
@@ -413,28 +492,39 @@ def _run_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
         returned = _eastc_call(handle._compiled, handle._input_types, handle._output_type,
                                tuple(inputs))
         lap("execute")
-        if sink is not None:
-            sink.finish()
-        else:
+        # A value and a fold may hand back a lazy input, which writing them
+        # reads: they are written with their inputs still open.
+        if sink is None:
             _write_unit_value(handle.get_output_type(), output["path"], returned, program=compiled)
-        lap("output")
+            lap("output")
+        elif output["kind"] == "fold":
+            sink.finish()
+            lap("output")
     finally:
-        # What reading each lazy input came to, the output's writing included
-        # — or up to the failure — and what the loops that paged them decoded.
+        # What reading each lazy input came to, up to a failure, and what the
+        # loops that paged them decoded.
         if verbose:
             for i in lazy_inputs:
                 _report_input_reads(i, inputs[i])
             if lazy_inputs:
                 _report_paged_loops(loops)
+        inputs.clear()
+        held.let_go()
+    if sink is not None and output["kind"] != "fold":
+        # What the others emitted is encoded already, and merging a set's or a
+        # dict's runs takes memory of its own: the inputs have gone, but those
+        # a later step reads.
+        sink.finish()
+        lap("output")
 
 
-def _merge_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
+def _merge_work(step: dict[str, Any], platform_fns: list[PlatformFunction],
                 lap: Callable[[str], None]) -> None:
-    """A merge unit: set or dict parts merged into one run, or fold partials
+    """A merge step: set or dict parts merged into one, or fold partials
     folded in order, starting at zero."""
-    from east.serialization._beast2_eastc import _unit_merge_runs, _write_unit_value
+    from east.serialization._beast2_eastc import _unit_merge_parts, _write_unit_value
 
-    output = unit["output"]
+    output = step["output"]
     kind = output["kind"]
     if kind == "array":
         raise ValueError(
@@ -447,7 +537,7 @@ def _merge_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
         if kind == "dict" and output["merge"] is not None:
             merge = _compile_ir_file(Path(output["merge"]), platform_fns)[0]
         lap("load")
-        _unit_merge_runs(unit["inputs"], output["path"], kind, unit["range"], merge)
+        _unit_merge_parts(step["inputs"], output["path"], kind, step["range"], merge)
         lap("execute")
         return
     # A merge of fold partials has no program to say what was emitted: the
@@ -461,45 +551,37 @@ def _merge_work(unit: dict[str, Any], platform_fns: list[PlatformFunction],
             f"got ({', '.join(print_type(t) for t in ins)}) -> {print_type(value_type)}")
     acc = _load_frozen_whole(value_type, Path(output["zero"]), value_type)
     lap("compile")
-    for part in unit["inputs"]:
+    for part in step["inputs"]:
         acc = combine(acc, _load_frozen_whole(value_type, Path(part), value_type))
     lap("execute")
     # An accumulator holding functions is written under the partials' map, as
     # the units that wrote them wrote them.
     _write_unit_value(value_type, output["path"], acc,
-                      part=unit["inputs"][0] if unit["inputs"] else None)
+                      part=step["inputs"][0] if step["inputs"] else None)
     lap("output")
 
 
-def _intake_work(unit: dict[str, Any], lap: Callable[[str], None]) -> None:
-    """An intake unit: the delivered collection taken in as the Writer writes
+def _intake_work(step: dict[str, Any], lap: Callable[[str], None]) -> None:
+    """An intake step: the delivered collection taken in as the Writer writes
     it, a segment at a time — east-c's intake, the code the east-c CLI runs."""
     from east.serialization._beast2_eastc import _unit_intake
 
     lap("load")
-    _unit_intake(unit["inputs"][0], unit["type"], unit["segments"], unit["output"]["path"])
+    _unit_intake(step["inputs"][0], step["type"], step["segments"], step["output"]["path"])
     lap("execute")
 
 
-def _patch_work(unit: dict[str, Any], timings: dict[str, float]) -> dict[str, Any]:
-    """A patch unit: each job's ops applied to the Set or Dict its base
+def _patch_work(step: dict[str, Any], clock: _Clock) -> dict[str, Any]:
+    """A patch step: each job's ops applied to the Set or Dict its base
     manifest names, and the patched collection's manifest written beside the
     segments the base does not hold — east-c's patch, the code the east-c CLI
-    runs, a job's fold compiled there. Answers the unit's outcome, a conflict
-    one of its own, and adds the time each phase took to ``timings``."""
+    runs, a job's fold compiled there. Answers how it ended, with the jobs that
+    had nothing to apply: a conflict and a refusal are outcomes of their own."""
     from east.serialization._beast2_eastc import _unit_patch
 
-    outcome = _unit_patch(unit["jobs"], unit["platforms"])
-    for phase, took in outcome["timings"].items():
-        timings[phase] += took
-    if outcome["status"] == "ok":
-        return {"ok": True, "message": None, "locations": [], "conflict": None}
-    return {
-        "ok": False,
-        "message": outcome["message"],
-        "locations": outcome["locations"],
-        "conflict": outcome["job"] if outcome["status"] == "conflict" else None,
-    }
+    outcome = _unit_patch(step["jobs"])
+    clock.add(outcome["timings"])
+    return outcome
 
 
 def run_program(
@@ -591,12 +673,12 @@ def run_program(
     if verbose:
         from east.serialization._beast2_eastc import _peak_bytes
 
-        print_result({
+        print_result([{
             "load": (t1 - t0) * 1000,
             "compile": (t2 - t1) * 1000,
             "execute": (t3 - t2) * 1000,
             "output": (t4 - t3) * 1000,
-        }, _peak_bytes())
+        }], _peak_bytes())
 
         for i in lazy_inputs:
             _report_input_reads(i, inputs[i])

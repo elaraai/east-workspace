@@ -9,11 +9,13 @@
  *
  * A unit (`UnitType`) runs a program on its inputs, merges the parts of one
  * output that earlier units wrote, takes a delivered collection in, or patches
- * stored collections, and names where its output and its result go. A
- * program's output is written by its kind:
+ * stored collections, or does several of these in order, and names where each
+ * one's output and its own result go. A program's output is written by its
+ * kind:
  * - a value as one blob, or as a manifest directory when it is a collection;
  * - an array through the Writer;
- * - a set or a dict through the RunSorter, as sorted runs;
+ * - a set or a dict through the RunSorter, its runs merged into one part
+ *   (`openUnitPart`);
  * - a fold by folding every emitted value into an accumulator.
  *
  * A delivery taken in is read a segment at a time from its file, and written
@@ -28,11 +30,11 @@
  * program's source map — a merge unit's, under its first part's, which a unit
  * wrote so — so the closures in it keep their lines; any other's bytes never
  * depend on where the program was written. The result (`UnitResultType`)
- * records the outcome — `ok`, the failure's message and source locations, or
- * the conflict a patch job refused its operations with — with where the time
- * went and the host's peak memory. east-c and east-py implement the same
- * protocol, and the conformance corpus holds the three to the same output
- * bytes and outcomes.
+ * records the outcome — `ok`, the failure's message and source locations, the
+ * conflict a patch job refused its operations with, or the refusal a delta
+ * holds — with where each step's time went and the host's peak memory. east-c
+ * and east-py implement the same protocol, and the conformance corpus holds
+ * the three to the same output bytes and outcomes.
  *
  * The work reaches its files only through the UnitIO it is given, its
  * platform functions only through the host's resolver, and the host's memory
@@ -54,7 +56,6 @@ import type { EastIR } from "./eastir.js";
 import { printTypeValue } from "./compile/runtime.js";
 import {
   Beast2ManifestWriter,
-  Beast2RunSorter,
   beast2LazyStats,
   beast2PagedLoopStats,
   configureFramePool,
@@ -62,35 +63,36 @@ import {
   encodeBeast2For,
   intakeBeast2For,
   type Beast2LazyStats,
-  type Beast2ManifestSink,
   type Beast2SyncRangeReader,
 } from "./serialization/beast2/index.js";
-import type { Unit, UnitOutcome, UnitOutput, UnitResult, UnitTimings } from "./runner_protocol.js";
+import { unitSteps, type Unit, type UnitOutcome, type UnitOutput, type UnitResult, type UnitStep, type UnitStepResult, type UnitTimings } from "./runner_protocol.js";
 import {
+  UnitHeldInputs,
   type UnitIO,
   type UnitInputReport,
   lazyInputBytesRead,
   loadUnitInput,
   loadUnitProgram,
+  manifestDirectory,
   openUnitInputs,
-  segmentPath,
+  outputDirectory,
 } from "./runner_io.js";
-import { loadUnitMergeFunction, loadUnitPartSourceMap, mergeUnitParts } from "./runner_merge.js";
-import { UnitPatchConflictError, patchUnitJobs } from "./runner_patch.js";
+import { loadUnitMergeFunction, loadUnitPartSourceMap, mergeUnitParts, openUnitPart } from "./runner_merge.js";
+import { UnitDeltaRefusedError, UnitPatchConflictError, patchUnitJobs } from "./runner_patch.js";
 
-/** A unit's `run` work. */
-type RunWork = Extract<Unit["work"], { type: "run" }>["value"];
+/** A step's `run` work. */
+type RunWork = Extract<UnitStep, { type: "run" }>["value"];
 
-/** A unit's `merge` work. */
-type MergeWork = Extract<Unit["work"], { type: "merge" }>["value"];
+/** A step's `merge` work. */
+type MergeWork = Extract<UnitStep, { type: "merge" }>["value"];
 
-/** A unit's `intake` work. */
-type IntakeWork = Extract<Unit["work"], { type: "intake" }>["value"];
+/** A step's `intake` work. */
+type IntakeWork = Extract<UnitStep, { type: "intake" }>["value"];
 
-/** A unit's `patch` work. */
-type PatchWork = Extract<Unit["work"], { type: "patch" }>["value"];
+/** A step's `patch` work. */
+type PatchWork = Extract<UnitStep, { type: "patch" }>["value"];
 
-/** Adds the time since the last lap to one phase of the result's timings. */
+/** Adds the time since the last lap to one phase of the step's timings. */
 type Lap = (phase: keyof UnitTimings) => void;
 
 /** One input of a run unit, as a report names it. */
@@ -107,8 +109,11 @@ export interface UnitRunInput {
  *
  * @remarks
  * The report says what happened and the host says it in its own words:
- * east-node's prints the lines east-c and east-py print. A merge, intake or
- * patch unit reads no program inputs, and reports nothing.
+ * east-node's prints the lines east-c and east-py print. A merge, an intake or
+ * a patch reads no program inputs, and reports nothing. Each `run` step of a
+ * unit is told of in turn: an input an earlier one opened is not opened again,
+ * so nothing is said of its opening, and what reading it came to is counted
+ * from when it was.
  */
 export interface UnitRunReport extends UnitInputReport {
   /**
@@ -173,7 +178,7 @@ export interface ExecuteUnitOptions {
   report?: UnitRunReport;
 }
 
-/** How the work reaches its host. */
+/** How a step's work reaches its host. */
 interface Host {
   io: UnitIO;
   platforms: PlatformFunction[];
@@ -181,21 +186,23 @@ interface Host {
   resident: (() => number) | undefined;
   cacheBytes: number | undefined;
   report: UnitRunReport | undefined;
+  /** The inputs the unit's steps share. */
+  held: UnitHeldInputs;
   lap: Lap;
 }
 
 /**
- * Executes a unit: does its work over `io`, writes its output there, and says
- * how it went.
+ * Executes a unit: does its work over `io`, one step after another, writes
+ * each one's output there, and says how it went.
  *
  * @param unit - the unit; the files it names are read and written through `io`
  * @param io - the unit's files
  * @param options - the host's platform resolver, its memory gauges, the
  *   decoded weight a lazy input's pager keeps, and who hears how the inputs
  *   are read
- * @returns the result — a failure is its outcome, and so is a patch job's
- *   conflict, never a throw. The host writes it where the unit's `result`
- *   says, if it keeps it
+ * @returns the result — a failure is its outcome, and so are a patch job's
+ *   conflict and a delta's refusal, never a throw. The host writes it where the
+ *   unit's `result` says, if it keeps it
  *
  * @remarks
  * The unit's thread grant caps the frame pool for the rest of the process: a
@@ -213,37 +220,51 @@ interface Host {
  */
 export async function executeUnit(unit: Unit, io: UnitIO, options: ExecuteUnitOptions): Promise<UnitResult> {
   configureFramePool({ workers: Number(unit.threads) });
-  const timings = { load: 0, compile: 0, execute: 0, output: 0 };
+  const steps: UnitStepResult[] = [];
+  // Resolving the platforms is the first step's to have loaded.
   let mark = performance.now();
-  const lap: Lap = (phase) => {
-    const now = performance.now();
-    timings[phase] += now - mark;
-    mark = now;
-  };
   let outcome: UnitOutcome;
   try {
+    const work = unitSteps(unit.work);
+    if (work.length === 0) throw new Error("exec: a unit does at least one step, and its steps are none");
     // A patch calls no platform function, so none is resolved for it.
-    if (unit.work.type === "patch" && unit.platforms.length > 0) {
+    if (unit.platforms.length > 0 && work.every((step) => step.type === "patch")) {
       throw new Error("exec: patch: a patch calls no platform function, and its unit names platforms");
     }
     const platforms: PlatformFunction[] = [];
     for (const name of unit.platforms) platforms.push(...await options.platforms(name));
-    const host: Host = { io, platforms, fetch: unit.fetch, resident: options.resident, cacheBytes: options.cacheBytes, report: options.report, lap };
-    switch (unit.work.type) {
-      case "run": await runWork(unit.work.value, host); break;
-      case "merge": mergeWork(unit.work.value, host); break;
-      case "intake": intakeWork(unit.work.value, host); break;
-      case "patch": await patchWork(unit.work.value, host); break;
+    const held = new UnitHeldInputs(work);
+    for (const step of work) {
+      const timings = { load: 0, compile: 0, execute: 0, output: 0 };
+      const lap: Lap = (phase) => {
+        const now = performance.now();
+        timings[phase] += now - mark;
+        mark = now;
+      };
+      const begun = { timings, unchanged: [] as bigint[] };
+      steps.push(begun);
+      const host: Host = { io, platforms, fetch: unit.fetch, resident: options.resident, cacheBytes: options.cacheBytes, report: options.report, held, lap };
+      switch (step.type) {
+        case "run": await runWork(step.value, host); break;
+        case "merge": mergeWork(step.value, host); break;
+        case "intake": intakeWork(step.value, host); break;
+        case "patch": begun.unchanged = await patchWork(step.value, host); break;
+      }
+      held.ended();
     }
     outcome = variant("ok", null);
   } catch (err) {
-    outcome = err instanceof UnitPatchConflictError
-      ? variant("conflict", { job: BigInt(err.job), message: err.message, locations: err.locations })
-      : err instanceof EastError
-        ? variant("failed", { message: err.eastMessage, locations: err.location })
-        : variant("failed", { message: (err as Error)?.message ?? String(err), locations: [] });
+    outcome = outcomeOf(err);
   }
-  return { outcome, peakBytes: options.peakBytes?.() ?? 0n, timings };
+  return { outcome, peakBytes: options.peakBytes?.() ?? 0n, steps };
+}
+
+/** How a unit ended that a step's error ended. */
+function outcomeOf(err: unknown): UnitOutcome {
+  if (err instanceof UnitPatchConflictError) return variant("conflict", { job: BigInt(err.job), message: err.message, locations: err.locations });
+  if (err instanceof UnitDeltaRefusedError) return variant("refused", { case: err.refusal, message: err.message });
+  if (err instanceof EastError) return variant("failed", { message: err.eastMessage, locations: err.location });
+  return variant("failed", { message: (err as Error)?.message ?? String(err), locations: [] });
 }
 
 /** Runs a program on its inputs and writes what it produces. */
@@ -269,6 +290,7 @@ async function runWork(work: RunWork, host: Host): Promise<void> {
     ...(host.resident !== undefined && { resident: host.resident }),
     ...(host.cacheBytes !== undefined && { cacheBytes: host.cacheBytes }),
     ...(report !== undefined && { report }),
+    held: host.held,
   });
   lap("load");
   const compiled = (program as EastIR<unknown[], unknown>).compile(platforms);
@@ -347,11 +369,10 @@ function openOutput(output: UnitOutput, type: EastTypeValue, host: Host, sourceM
       };
     }
     case "set": {
-      const dir = outputDirectory(io, output.value);
-      const sorter = new Beast2RunSorter(variant("Set", element) as EastTypeValue, (run) => manifestDirectory(io, `${dir}/${run}.beast2`), { union: true, parallel: true });
+      const part = openUnitPart(io, output.value, variant("Set", element) as EastTypeValue, { union: true, sourceMap });
       return {
-        emit: (value) => { sorter.add(value); return null; },
-        finish: () => sorter.finish(),
+        emit: (value) => { part.add(value); return null; },
+        finish: () => part.finish(),
       };
     }
     case "dict": {
@@ -359,12 +380,10 @@ function openOutput(output: UnitOutput, type: EastTypeValue, host: Host, sourceM
       const merge = output.value.merge.type === "some"
         ? loadUnitMergeFunction(io, output.value.merge.value, element, value, platforms, "the emit parameter")
         : undefined;
-      const dir = outputDirectory(io, output.value.dir);
-      const dict = variant("Dict", { key: element, value }) as EastTypeValue;
-      const sorter = new Beast2RunSorter(dict, (run) => manifestDirectory(io, `${dir}/${run}.beast2`), { ...(merge !== undefined && { merge }), parallel: true, sourceMap: isDataTypeValue(dict) ? null : sourceMap });
+      const part = openUnitPart(io, output.value.dir, variant("Dict", { key: element, value }) as EastTypeValue, { ...(merge !== undefined && { merge }), sourceMap });
       return {
-        emit: (key, entry) => { sorter.add([key, entry]); return null; },
-        finish: () => sorter.finish(),
+        emit: (key, entry) => { part.add([key, entry]); return null; },
+        finish: () => part.finish(),
       };
     }
     case "fold": {
@@ -394,6 +413,7 @@ function mergeWork(work: MergeWork, host: Host): void {
         ...(work.range.type === "some" && { range: work.range.value }),
         platforms,
         fetch: host.fetch,
+        runs: `${dir}.runs`,
       });
       lap("execute");
       return;
@@ -451,17 +471,21 @@ function intakeWork(work: IntakeWork, host: Host): void {
  * Applies each job's operations to its stored collection, and writes each
  * result's manifest with the segments the job made.
  *
+ * @returns the jobs that had nothing to apply, by their places
  * @throws {UnitPatchConflictError} When a job refuses its ops: the unit's
  *   `conflict`.
+ * @throws {UnitDeltaRefusedError} When a delta holds why the write is refused:
+ *   the unit's `refused`.
  * @throws {Error} When a job cannot do its work — in the words each runner
  *   uses.
  */
-async function patchWork(work: PatchWork, host: Host): Promise<void> {
-  await patchUnitJobs(host.io, work.jobs, {
+async function patchWork(work: PatchWork, host: Host): Promise<bigint[]> {
+  const unchanged = await patchUnitJobs(host.io, work.jobs, {
     fetch: host.fetch,
     ...(host.cacheBytes !== undefined && { cacheBytes: host.cacheBytes }),
     lap: host.lap,
   });
+  return unchanged.map((job) => BigInt(job));
 }
 
 /**
@@ -518,43 +542,4 @@ function writeValue(io: UnitIO, path: string, type: EastTypeValue, value: unknow
   const writer = new Beast2ManifestWriter(type, manifestDirectory(io, path), { parallel: true, sourceMap: isDataTypeValue(type) ? null : sourceMap });
   for (const element of elements) writer.add(element);
   writer.finish();
-}
-
-/**
- * The sink a manifest directory is written through: the manifest at `path`,
- * written last, and every object it names in `<path>.segments/` under its
- * SHA-256 — the layout a store takes in by linking, and every runner's opener
- * reads.
- *
- * @param io - the unit's files
- * @param path - the manifest's file
- * @returns the sink
- */
-function manifestDirectory(io: UnitIO, path: string): Beast2ManifestSink {
-  let made = false;
-  return {
-    object: (hash, bytes) => {
-      if (!made) {
-        io.makeDirectory(`${path}.segments`);
-        made = true;
-      }
-      io.write(segmentPath(path, hash), bytes);
-    },
-    manifest: (bytes) => io.write(path, bytes),
-  };
-}
-
-/**
- * Makes an output directory of runs, which must hold nothing yet: every
- * manifest in it is one of the unit's runs.
- *
- * @param io - the unit's files
- * @param dir - the directory
- * @returns the directory
- * @throws {Error} When it holds anything already.
- */
-function outputDirectory(io: UnitIO, dir: string): string {
-  io.makeDirectory(dir);
-  if (io.list(dir).length > 0) throw new Error(`exec: the output directory ${dir} is not empty`);
-  return dir;
 }

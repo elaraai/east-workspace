@@ -14,6 +14,7 @@
 #include <east/serialization.h>
 
 #include "emit_writer.h"
+#include "unit_files.h"
 /* The strict-ascent state a ranged cursor threads across the segments it
  * decodes through the pager — the sequential reader's own check, in its own
  * words. */
@@ -126,6 +127,7 @@ static EastType *input_type(const char *who, const uint8_t *data, size_t len,
  * state threaded across the segments it decodes. */
 typedef struct {
     const char *path;
+    size_t index;  /* its place among the merge's inputs, by which a message names it */
     uint8_t *data; /* the mapping */
     size_t len;
     void *map_ctx;
@@ -185,7 +187,7 @@ static EastValue *segment_key_at(Merge *m, EastValue *seg, size_t i)
  * the sought one, its first key accepted into the ascent state the previous
  * segment's last key left — the reader's check, extended across segments in
  * its own words. */
-static bool cursor_load_segment(Merge *m, MergeCursor *c, size_t index)
+static bool cursor_load_segment(Merge *m, MergeCursor *c)
 {
     if (c->done) return true;
     for (;;) {
@@ -197,7 +199,7 @@ static bool cursor_load_segment(Merge *m, MergeCursor *c, size_t index)
             }
             seg = east_beast2_pages_segment(c->pages, c->next_seg++);
             if (!seg) {
-                merge_input_error(index, c->path);
+                merge_input_error(c->index, c->path);
                 return false;
             }
         } else {
@@ -207,7 +209,7 @@ static bool cursor_load_segment(Merge *m, MergeCursor *c, size_t index)
                     c->done = true;
                     return true;
                 }
-                merge_input_error(index, c->path);
+                merge_input_error(c->index, c->path);
                 return false;
             }
         }
@@ -220,7 +222,7 @@ static bool cursor_load_segment(Merge *m, MergeCursor *c, size_t index)
             if (!b2v5_order_accept(&c->order, segment_key_at(m, seg, 0),
                                    m->kind == EAST_TYPE_DICT)) {
                 east_value_release(seg);
-                merge_input_error(index, c->path);
+                merge_input_error(c->index, c->path);
                 return false;
             }
             /* The segment's own ascent was checked as it decoded; its last
@@ -244,7 +246,7 @@ static bool cursor_load_segment(Merge *m, MergeCursor *c, size_t index)
  * with the message posted. The reader holds each input to the canonical
  * order: a key that does not ascend is its error, prefixed with the input,
  * in the same words on every runtime. */
-static bool cursor_advance(Merge *m, MergeCursor *c, size_t index)
+static bool cursor_advance(Merge *m, MergeCursor *c)
 {
     cursor_drop_entry(c);
     for (;;) {
@@ -255,7 +257,7 @@ static bool cursor_advance(Merge *m, MergeCursor *c, size_t index)
                 east_value_release(c->segment);
                 c->segment = NULL;
             }
-            if (!cursor_load_segment(m, c, index)) return false;
+            if (!cursor_load_segment(m, c)) return false;
             if (!c->segment) return true; /* exhausted */
         }
         EastValue *key = segment_key_at(m, c->segment, c->idx);
@@ -288,7 +290,7 @@ static bool cursor_advance(Merge *m, MergeCursor *c, size_t index)
  * reader's own error — and the greatest fence at or below the bound picks
  * the segment; a bound below every fence starts at the first. Returns false
  * with the message posted. */
-static bool cursor_seek(Merge *m, MergeCursor *c, size_t index)
+static bool cursor_seek(Merge *m, MergeCursor *c)
 {
     size_t n = east_beast2_pages_segment_count(c->pages);
     bool is_dict = m->kind == EAST_TYPE_DICT;
@@ -299,7 +301,7 @@ static bool cursor_seek(Merge *m, MergeCursor *c, size_t index)
         if (f) east_value_release(f);
         if (!ok) {
             b2v5_order_check_dispose(&fences);
-            merge_input_error(index, c->path);
+            merge_input_error(c->index, c->path);
             return false;
         }
     }
@@ -311,7 +313,7 @@ static bool cursor_seek(Merge *m, MergeCursor *c, size_t index)
         size_t mid = lo + (hi - lo) / 2;
         EastValue *f = east_beast2_pages_fence(c->pages, mid);
         if (!f) {
-            merge_input_error(index, c->path);
+            merge_input_error(c->index, c->path);
             return false;
         }
         int order = east_value_compare(f, m->from);
@@ -325,14 +327,14 @@ static bool cursor_seek(Merge *m, MergeCursor *c, size_t index)
     return true;
 }
 
-/* Maps input `index`, checks its type against the merge's, and positions the
- * cursor on its first entry — within the merge's key range, when it has
- * one. Returns false with the message posted; the cursor still needs
- * cursor_close. */
+/* Maps input `index`, checks its type against the merge's, and opens what it is
+ * read through; none of its entries is read. Returns false with the message
+ * posted; the cursor still needs cursor_close. */
 static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path)
 {
     memset(c, 0, sizeof(*c));
     c->path = path;
+    c->index = index;
     char who[4200];
     input_who(who, sizeof(who), index, path);
     c->data = map_input_file(path, &c->len, &c->map_ctx);
@@ -365,8 +367,7 @@ static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path
             merge_input_error(index, path);
             return false;
         }
-        if (m->from && !cursor_seek(m, c, index)) return false;
-        return cursor_advance(m, c, index);
+        return true;
     }
     /* Every input carries the paging index — what the runners write, and
      * what a seek needs — so a blob without one is refused in the reader's
@@ -399,7 +400,6 @@ static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path
             merge_input_error(index, path);
             return false;
         }
-        if (m->from && !cursor_seek(m, c, index)) return false;
     } else {
         c->reader = east_beast2_reader_new(c->data, c->len, m->type);
         if (!c->reader) {
@@ -407,7 +407,15 @@ static bool cursor_open(Merge *m, MergeCursor *c, size_t index, const char *path
             return false;
         }
     }
-    return cursor_advance(m, c, index);
+    return true;
+}
+
+/* Positions an open cursor on its first entry — within the merge's key range,
+ * when it has one. Returns false with the message posted. */
+static bool cursor_start(Merge *m, MergeCursor *c)
+{
+    if (m->from && !cursor_seek(m, c)) return false;
+    return cursor_advance(m, c);
 }
 
 /* Reads the merge's key range: `Struct{from: Option<K>, to: Option<K>}`
@@ -575,8 +583,7 @@ static bool merge_sources(Merge *m, MergeCursor *cur, size_t n)
 
     bool ok = true;
     while (ok && live > 0) {
-        size_t index = heap[0];
-        MergeCursor *c = &cur[index];
+        MergeCursor *c = &cur[heap[0]];
         EastValue *key = c->key;
         if (m->out.key && east_value_compare(m->out.key, key) == 0) {
             if (!m->merge_fn && !m->union_mode) {
@@ -605,7 +612,7 @@ static bool merge_sources(Merge *m, MergeCursor *cur, size_t n)
             ok = emit_writer_push(&m->out, key, c->value);
             if (ok) m->stats.entries++;
         }
-        if (ok) ok = cursor_advance(m, c, index);
+        if (ok) ok = cursor_advance(m, c);
         if (ok && !c->key) heap[0] = heap[--live];
         if (ok && live > 0) heap_sift_down(heap, live, 0, cur);
     }
@@ -624,6 +631,135 @@ static bool merge_fn_matches(EastCompiledFn *fn, EastType *key_type, EastType *v
            east_type_equal(t->data.function.output, value_type);
 }
 
+/* One of what a merge reads: an input it was given, or what a round wrote. */
+typedef struct {
+    const char *path;
+    char *made; /* the same, where a round made it: owned (east_free) */
+    bool own;   /* the merge removes it once it is read */
+} MergeInput;
+
+/* Where a group of inputs is merged into, and the source map it is written
+ * under (borrowed; NULL for none). */
+typedef struct {
+    const char *path;
+    bool manifest;
+    EastSourceMap *sm;
+} MergeOutput;
+
+/* Merges a group of inputs, of which the first is `first` among those the round
+ * reads, into one output, and removes the merge's own once they are read. Every
+ * input is opened before any is read. Returns false with the message posted. */
+static bool merge_group(Merge *m, MergeInput *inputs, size_t n, size_t first,
+                        const MergeOutput *output)
+{
+    MergeCursor *cur = calloc(n, sizeof(MergeCursor));
+    if (!cur) {
+        east_builtin_error("merge: out of memory");
+        return false;
+    }
+    bool ok = true;
+    size_t opened = 0;
+    while (ok && opened < n) {
+        ok = cursor_open(m, &cur[opened], first + opened, inputs[opened].path);
+        opened++;
+    }
+    for (size_t i = 0; ok && i < n; i++)
+        ok = cursor_start(m, &cur[i]);
+    m->stats.entries = 0;
+    memset(&m->out, 0, sizeof(m->out));
+    if (ok &&
+        (output->manifest ? emit_writer_open_manifest(&m->out, m->type, output->path, output->sm)
+                          : emit_writer_open(&m->out, m->type, output->path, output->sm))) {
+        ok = merge_sources(m, cur, n) && emit_writer_finish(&m->out);
+        emit_writer_close(&m->out);
+    } else {
+        ok = false;
+    }
+    for (size_t i = 0; i < opened; i++)
+        cursor_close(&cur[i]);
+    free(cur);
+    for (size_t i = 0; ok && i < n; i++) {
+        if (!inputs[i].own) continue;
+        char *segments = east_strfmt("%s.segments", inputs[i].path);
+        east_unit_remove(inputs[i].path);
+        if (segments) east_unit_remove(segments);
+        east_free(segments);
+    }
+    return ok;
+}
+
+/* Merges the inputs into the output, in rounds while there are more left than
+ * are read at once. Returns false with the message posted. */
+static bool merge_in_rounds(Merge *m, const EastMergeConfig *cfg, EastSourceMap *sm)
+{
+    size_t left = cfg->num_inputs;
+    MergeInput *inputs = calloc(left, sizeof(MergeInput));
+    if (!inputs) {
+        east_builtin_error("merge: out of memory");
+        return false;
+    }
+    for (size_t i = 0; i < left; i++)
+        inputs[i] = (MergeInput){cfg->input_paths[i], NULL, cfg->own_inputs};
+    bool ok = true;
+    for (size_t round = 1; ok && left > EAST_BEAST2_RUN_MERGE_FAN_IN; round++) {
+        size_t merged = 0;
+        for (size_t at = 0; ok && at < left; at += EAST_BEAST2_RUN_MERGE_FAN_IN) {
+            size_t n =
+                left - at < EAST_BEAST2_RUN_MERGE_FAN_IN ? left - at : EAST_BEAST2_RUN_MERGE_FAN_IN;
+            MergeInput next = inputs[at];
+            if (n > 1) {
+                char *path = east_strfmt("%s/%zu-%zu.beast2", cfg->runs_dir, round, merged);
+                if (!path) east_builtin_error("merge: out of memory");
+                MergeOutput output = {path, true, sm};
+                ok = path && merge_group(m, &inputs[at], n, at, &output);
+                for (size_t i = at; i < at + n; i++)
+                    east_free(inputs[i].made);
+                next = (MergeInput){path, path, true};
+            }
+            /* What the group was is now `next`, in the place it takes among
+             * those the next round reads. */
+            memset(&inputs[at], 0, n * sizeof(MergeInput));
+            inputs[merged++] = next;
+        }
+        /* A round that failed part way leaves some of its inputs where they
+         * were: every place is freed below. */
+        if (ok) left = merged;
+    }
+    MergeOutput output = {cfg->output_path, cfg->output_manifest, sm};
+    ok = ok && merge_group(m, inputs, left, 0, &output);
+    for (size_t i = 0; i < cfg->num_inputs; i++)
+        east_free(inputs[i].made);
+    free(inputs);
+    return ok;
+}
+
+/* Opens every input and lets it go, so a merge in rounds refuses one it could
+ * not read before it writes anything. Returns false with the message posted. */
+static bool check_inputs(Merge *m, const EastMergeConfig *cfg)
+{
+    bool ok = true;
+    for (size_t i = 0; ok && i < cfg->num_inputs; i++) {
+        MergeCursor cursor;
+        ok = cursor_open(m, &cursor, i, cfg->input_paths[i]);
+        cursor_close(&cursor);
+    }
+    return ok;
+}
+
+/* Makes ready for a merge of more inputs than are read at once: each held to
+ * what a merge reads, and the directory its rounds are kept in made. Returns
+ * false with the message posted. */
+static bool prepare_rounds(Merge *m, const EastMergeConfig *cfg)
+{
+    if (cfg->own_inputs) return true;
+    if (!check_inputs(m, cfg)) return false;
+    if (cfg->runs_dir) return east_unit_output_directory(cfg->runs_dir);
+    merge_error("merge: %zu inputs merge in rounds of %d, and there is no directory to keep them "
+                "in",
+                cfg->num_inputs, EAST_BEAST2_RUN_MERGE_FAN_IN);
+    return false;
+}
+
 bool east_merge_blobs(const EastMergeConfig *cfg, EastMergeStats *stats_out)
 {
     if (stats_out) memset(stats_out, 0, sizeof(*stats_out));
@@ -634,6 +770,14 @@ bool east_merge_blobs(const EastMergeConfig *cfg, EastMergeStats *stats_out)
     if (cfg->merge_fn && cfg->union_mode) {
         east_builtin_error("merge: a merge function and union are two folds — give one");
         return false;
+    }
+    /* One run of the caller's own is what it merges into: nothing reads it, so
+     * nothing of it can be counted. */
+    if (cfg->own_inputs && cfg->num_inputs == 1 && cfg->output_manifest && !cfg->range_path &&
+        !stats_out) {
+        bool moved = east_unit_move_manifest(cfg->input_paths[0], cfg->output_path);
+        if (moved && cfg->runs_dir) east_unit_remove(cfg->runs_dir);
+        return moved;
     }
 
     /* The type is input 0's, read from its header. */
@@ -690,33 +834,17 @@ bool east_merge_blobs(const EastMergeConfig *cfg, EastMergeStats *stats_out)
         return false;
     }
 
-    MergeCursor *cur = calloc(cfg->num_inputs, sizeof(MergeCursor));
-    bool ok = cur != NULL;
-    if (!ok) east_builtin_error("merge: out of memory");
-    if (ok && cfg->range_path) ok = merge_read_range(&m, cfg->range_path);
-    size_t opened = 0;
-    for (size_t i = 0; ok && i < cfg->num_inputs; i++) {
-        opened++;
-        ok = cursor_open(&m, &cur[i], i, cfg->input_paths[i]);
-    }
+    bool rounds = cfg->num_inputs > EAST_BEAST2_RUN_MERGE_FAN_IN;
+    bool ok = !cfg->range_path || merge_read_range(&m, cfg->range_path);
+    if (ok && rounds) ok = prepare_rounds(&m, cfg);
     /* An output holding functions is written under input 0's map: the parts
      * are one task's, under its program's, so the closures keep their lines. */
     EastSourceMap *sm = ok && east_type_holds_function(type)
                             ? east_merge_part_source_map(cfg->input_paths[0])
                             : NULL;
-    bool writer_open = false;
-    if (ok) {
-        ok = cfg->output_manifest ? emit_writer_open_manifest(&m.out, m.type, cfg->output_path, sm)
-                                  : emit_writer_open(&m.out, m.type, cfg->output_path, sm);
-        writer_open = ok;
-    }
-    if (ok) ok = merge_sources(&m, cur, cfg->num_inputs);
-    if (ok) ok = emit_writer_finish(&m.out);
-    if (writer_open) emit_writer_close(&m.out);
+    if (ok) ok = merge_in_rounds(&m, cfg, sm);
+    if (ok && cfg->runs_dir && (rounds || cfg->own_inputs)) east_unit_remove(cfg->runs_dir);
     east_source_map_release(sm);
-    for (size_t i = 0; i < opened; i++)
-        cursor_close(&cur[i]);
-    free(cur);
     if (m.from) east_value_release(m.from);
     if (m.to) east_value_release(m.to);
     east_type_release(type);

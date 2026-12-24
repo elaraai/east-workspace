@@ -64,7 +64,10 @@ function writeAll(fd: number, bytes: Uint8Array): void {
  *
  * @remarks
  * A manifest input's segment the process's host places as it is read
- * ({@link fetchingSegments}) is asked for when the merge first reads it.
+ * ({@link fetchingSegments}) is asked for when the merge first reads it. More
+ * inputs than are read at once merge in rounds, kept beside an output file in
+ * `<output>.runs/` until it is written; a sink has no beside, and takes no more
+ * inputs than one round does.
  *
  * @param inputPaths - the inputs, in the order equal keys fold; at least one
  * @param output - the output blob's path, or the sink a manifest directory is
@@ -93,6 +96,7 @@ export function mergeBlobs(inputPaths: readonly string[], output: string | Beast
             ...(options.rangePath !== undefined && { range: options.rangePath }),
             ...(options.platformFns !== undefined && { platforms: options.platformFns }),
             fetch: fetchingSegments(),
+            ...(typeof output === 'string' && { runs: `${output}.runs` }),
         });
     } finally {
         if (fd >= 0) closeSync(fd);

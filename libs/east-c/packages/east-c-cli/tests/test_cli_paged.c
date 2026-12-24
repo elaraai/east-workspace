@@ -32,7 +32,9 @@
  *      input weighed by its segments rather than the manifest's own file;
  *   5. exec — a run unit over that input, the protocol e3 runs a task
  *      through and the only form whose stderr reaches its log, reads it as the
- *      unit's `decode` says and gives the account `run -v` gives.
+ *      unit's `decode` says and gives the account `run -v` gives; and a unit of
+ *      several steps says where each one's time went, and opens once an input
+ *      two of them read.
  *
  * The errors a lazily opened input raises — a write to it, a write through a
  * read-out element, a keyed read of a corrupt blob — are runner protocol
@@ -471,9 +473,9 @@ static void remove_manifest_dir(const char *path)
 
 /* Writes a run unit — `program` on `input`, its value output and its result at
  * the paths given, the input read as `whole` says, as e3 stages one — to
- * `path`. */
+ * `path`. With `steps`, its work is that many steps, each that run. */
 static bool write_run_unit(const char *path, const char *program, const char *input,
-                           const char *output, const char *result, bool whole)
+                           const char *output, const char *result, bool whole, size_t steps)
 {
     EastType *unit_t = east_unit_type();
     EastType *work_t = unit_t->data.struct_.fields[0].type;
@@ -491,8 +493,21 @@ static bool write_run_unit(const char *path, const char *program, const char *in
     east_value_release(out);
     EastValue *run = east_struct_new_owned(
         (const char *[]){"program", "inputs", "output", "decode"}, run_fields, 4, run_t);
-    EastValue *unit_fields[5] = {east_variant_new("run", run, work_t),
-                                 east_array_new(&east_string_type), east_integer(1),
+    EastValue *work;
+    if (steps > 0) {
+        EastType *step_t =
+            work_t->data.variant.cases[east_variant_type_case_idx(work_t, "steps")].type;
+        EastValue *list = east_array_new(step_t->data.element);
+        EastValue *step = east_variant_new("run", run, step_t->data.element);
+        for (size_t i = 0; i < steps; i++)
+            east_array_push(list, step);
+        east_value_release(step);
+        work = east_variant_new("steps", list, work_t);
+        east_value_release(list);
+    } else {
+        work = east_variant_new("run", run, work_t);
+    }
+    EastValue *unit_fields[5] = {work, east_array_new(&east_string_type), east_integer(1),
                                  east_boolean(false), east_string(result)};
     east_value_release(run);
     EastValue *unit =
@@ -517,6 +532,50 @@ static bool input_weighed_in_mb(const char *err, const char *path)
     if (!at) return false;
     const char *close = strchr(at + strlen(line), ')');
     return close && close - 2 >= at && strncmp(close - 2, "MB", 2) == 0;
+}
+
+/* How many times `needle` is in `text`. */
+static size_t count_of(const char *text, const char *needle)
+{
+    size_t count = 0;
+    for (const char *at = strstr(text, needle); at; at = strstr(at + 1, needle))
+        count++;
+    return count;
+}
+
+/* A unit of several steps says where each one's time went, and an input two of
+ * them read is opened once: said to have opened once, and its reads accounted
+ * for in each. A unit of one step names none. */
+static void test_exec_steps(const char *bin, const char *program, const char *table)
+{
+    const char *unit = "steps_unit.beast2";
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "\"%s\" exec \"%s\" -v", bin, unit);
+    for (size_t steps = 1; steps <= 2; steps++) {
+        CHECK(write_run_unit(unit, program, table, "steps_exec_out.beast2",
+                             "steps_exec_result.beast2", false, steps),
+              "the unit of %zu steps was not written", steps);
+        int rc = run_cli(cmd, "steps_out.txt", "steps_err.txt");
+        CHECK(rc == 0, "exec of %zu steps: expected exit 0, got %d", steps, rc);
+        char *err = read_text("steps_err.txt");
+        if (err) {
+            CHECK(count_of(err, "Running: ") == steps && count_of(err, "Timing") == steps,
+                  "exec -v does not account for each of %zu steps:\n%s", steps, err);
+            CHECK((strstr(err, "Timing, step 1:") != NULL) == (steps > 1) &&
+                      (strstr(err, "Timing, step 2:") != NULL) == (steps > 1),
+                  "exec -v does not say which of %zu steps a time is of:\n%s", steps, err);
+            CHECK(count_of(err, "input 0: opened lazily") == 1,
+                  "an input %zu steps read is not opened once:\n%s", steps, err);
+            CHECK(count_of(err, "segments decoded, ") == steps,
+                  "exec -v does not say what each of %zu steps read:\n%s", steps, err);
+            free(err);
+        }
+    }
+    remove(unit);
+    remove("steps_exec_out.beast2");
+    remove("steps_exec_result.beast2");
+    remove("steps_out.txt");
+    remove("steps_err.txt");
 }
 
 /* A manifest-rooted input — how e3 stages a collection input for a runner
@@ -560,7 +619,7 @@ static void test_paged_manifest(const char *bin, const char *fixtures)
     char program[1024];
     snprintf(program, sizeof(program), "%s/paged_has.beast2", fixtures);
     CHECK(write_run_unit(unit, program, table, "manifest_exec_out.beast2",
-                         "manifest_exec_result.beast2", false),
+                         "manifest_exec_result.beast2", false, 0),
           "the unit was not written");
     snprintf(cmd, sizeof(cmd), "\"%s\" exec \"%s\" -v", bin, unit);
     rc = run_cli(cmd, "manifest_out.txt", "manifest_err.txt");
@@ -590,7 +649,7 @@ static void test_paged_manifest(const char *bin, const char *fixtures)
     /* A unit whose `decode` is whole decodes its input before the program
      * runs, and says what it holds in memory. */
     CHECK(write_run_unit(unit, program, table, "manifest_exec_out.beast2",
-                         "manifest_exec_result.beast2", true),
+                         "manifest_exec_result.beast2", true, 0),
           "the whole unit was not written");
     snprintf(cmd, sizeof(cmd), "\"%s\" exec \"%s\" -v", bin, unit);
     rc = run_cli(cmd, "manifest_out.txt", "manifest_err.txt");
@@ -607,6 +666,7 @@ static void test_paged_manifest(const char *bin, const char *fixtures)
     remove(unit);
     remove("manifest_exec_out.beast2");
     remove("manifest_exec_result.beast2");
+    test_exec_steps(bin, program, table);
 
     snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/paged_has.beast2\" -i \"%s\" --decode whole -v",
              bin, fixtures, table);

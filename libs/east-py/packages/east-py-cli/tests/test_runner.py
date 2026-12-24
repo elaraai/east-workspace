@@ -31,8 +31,12 @@ from east.runtime.errors import EastError
 from east.serialization.beast2 import (
     Beast2ManifestWriter,
     decode_beast2_with_header_for,
+    encode_beast2_v5_for,
+    read_beast2_type,
     write_beast2_file,
 )
+from east.types.coercion import coerce_to
+from east.types.construct import variant
 
 from east_py_cli.runner import run_program
 
@@ -273,6 +277,38 @@ def test_exec_verbose_gives_the_account_of_each_input(tmp_path):
     assert segments >= 8
     assert decoded == 1, f"a keyed read decoded {decoded} of {segments} segments"
     assert "input 0:" not in exec_unit(), "without -v the inputs are not reported"
+
+
+def test_exec_verbose_times_each_step_and_opens_once_an_input_two_steps_read(tmp_path):
+    # A unit of several steps says where each one's time went, and an input two
+    # of them read is opened once, in this one process: said to have opened
+    # once, and its reads accounted for in each. The same unit as one step
+    # names none. east-c's cli_paged gate and east-node's hold their runners to
+    # the same words.
+    shutil.copy(FIXTURES / "paged_has.beast2", tmp_path / "paged_has.beast2")
+    with Beast2ManifestWriter(INT_STR_DICT, tmp_path / "paged_has_table.beast2") as writer:
+        writer.add_all(EastDict(IntegerType, StringType, {i: f"row-{i}" for i in range(1_000)}))
+    data = (FIXTURES / "paged_has_unit.beast2").read_bytes()
+    unit_type = read_beast2_type(data)
+    one = decode_beast2_with_header_for(unit_type)(data)
+
+    def exec_steps(count: int) -> str:
+        path = tmp_path / f"steps-{count}.beast2"
+        path.write_bytes(encode_beast2_v5_for(unit_type)(coerce_to({
+            "work": variant("steps", [one["work"]] * count),
+            "platforms": [], "threads": 1, "fetch": False, "result": "steps_result.beast2",
+        }, unit_type)))
+        proc = subprocess.run(
+            [sys.executable, "-m", "east_py_cli", "exec", str(path), "-v"], capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        return proc.stderr
+
+    two = exec_steps(2)
+    assert re.findall(r"^Timing.*$", two, re.M) == ["Timing, step 1:", "Timing, step 2:"], two
+    assert len(re.findall(r"^Running: ", two, re.M)) == 2, two
+    assert two.count("input 0: opened lazily") == 1, two
+    assert two.count("segments decoded, ") == 2, two
+    assert re.findall(r"^Timing.*$", exec_steps(1), re.M) == ["Timing:"]
 
 
 def test_a_runner_given_the_stdin_lifeline_exits_once_stdin_closes(tmp_path):

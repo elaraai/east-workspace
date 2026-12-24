@@ -18,10 +18,16 @@ from east import (
     ArrayType,
     BooleanType,
     DateTimeType,
+    DictType,
     East,
     FloatType,
+    FunctionType,
     IntegerType,
+    NullType,
+    OptionType,
+    RefType,
     StringType,
+    StructType,
 )
 from east.expression.libs import LazyFunction
 
@@ -440,3 +446,53 @@ def test_generate_takes_the_typescript_order():
             return East.Array.generate(3, IntegerType, lambda b, i: i + 1)
 
         assert gen() == [1, 2, 3]
+
+
+def test_collect_makes_a_dict_of_what_a_body_emits():
+    """`East.Dict.collect` on values and in a trace: the entries in key order,
+    a key emitted again refused or folded, and a Dict that cannot be changed."""
+
+    def once(b, emit):
+        b.do(emit("b", 1))
+        b.do(emit("a", 2))
+
+    def twice(b, emit):
+        b.do(emit("a", 1))
+        b.do(emit("b", 10))
+        b.do(emit("a", 2))
+
+    made = East.Dict.collect(StringType, IntegerType, once)
+    assert list(made.items()) == [("a", 2), ("b", 1)]
+    with pytest.raises(Exception, match="frozen"):
+        made.insert("c", 3)
+    with pytest.raises(Exception, match="Duplicate key a in dict"):
+        East.Dict.collect(StringType, IntegerType, twice)
+    assert dict(East.Dict.collect(
+        StringType, IntegerType, twice, lambda b, held, more: held + more)) == {"a": 3, "b": 10}
+
+    @East.function([ArrayType(StringType)], DictType(StringType, IntegerType))
+    def per_customer(b, customers):
+        def body(b, emit):
+            b.for_(customers, lambda b, customer: b.do(emit(customer, 1)))
+
+        return East.Dict.collect(StringType, IntegerType, body, lambda b, held, more: held + more)
+
+    assert dict(per_customer(["b", "a", "b"])) == {"a": 1, "b": 2}
+
+    @East.function([], DictType(StringType, IntegerType))
+    def repeated(b):
+        return East.Dict.collect(StringType, IntegerType, twice)
+
+    with pytest.raises(Exception, match="Duplicate key a in dict"):
+        repeated()
+
+
+@pytest.mark.parametrize("value_type", [
+    RefType(IntegerType),
+    FunctionType([], NullType),
+    ArrayType(StructType([("held", OptionType(RefType(IntegerType)))])),
+    DictType(StringType, FunctionType([IntegerType], IntegerType)),
+])
+def test_collect_refuses_values_its_bytes_cannot_hold(value_type):
+    with pytest.raises(TypeError, match="so their values hold no function and no Ref: got "):
+        East.Dict.collect(StringType, value_type, lambda b, emit: None)

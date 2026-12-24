@@ -52,6 +52,7 @@ import {
     printFor,
     variant,
     type UnitOutcome,
+    type UnitStep,
 } from '@elaraai/east';
 import { execUnit, readUnit } from './exec.js';
 import { inputBytes, loadPlatform } from './loader.js';
@@ -100,6 +101,9 @@ interface RunnerCase {
     outcome: UnitOutcome;
     outputs: { path: string; bytes: Uint8Array }[];
     absent: string[];
+    /** For each step the unit begins, the patch jobs that had nothing to
+     *  apply. */
+    unchanged: bigint[][];
 }
 
 describe('exec: the runner protocol corpus', () => {
@@ -145,6 +149,7 @@ describe('exec: the runner protocol corpus', () => {
             assert.equal(run.status, ok ? 0 : 1, `${name}: exit ${run.status}\n${run.stderr.slice(-2_000)}`);
             const result = decodeBeast2For(UnitResultType)(readFileSync(join(dir, 'result.beast2')));
             assert.ok(equalOutcome(result.outcome, expected.outcome), `${name}: the outcome ${printOutcome(result.outcome)}`);
+            assert.deepEqual(result.steps.map((step) => [...step.unchanged]), expected.unchanged.map((jobs) => [...jobs]), `${name}: the steps begun, and the jobs of each that had nothing to apply`);
             assert.ok(result.peakBytes > 0n, `${name}: the peak is measured`);
             for (const output of expected.outputs) {
                 const path = join(dir, output.path);
@@ -257,6 +262,32 @@ describe('exec -v: the account of each input', () => {
         const whole = exec('-v');
         assert.ok(!whole.includes('opened lazily'), `a whole unit opened its input lazily:\n${whole}`);
         assert.match(whole, /input 0: decoded whole — \+[\d.]+ (B|KB|MB) resident/);
+    });
+
+    it('says where each step\'s time went, and that an input two steps read opened once', () => {
+        const DT = DictType(IntegerType, StringType);
+        writeFileSync(join(dir, 'shared.beast2'), encodeBeast2SegmentsFor(DT)([new Map([[1n, 'one'], [2n, 'two']])]));
+        writeFileSync(join(dir, 'shared-program.beast2'), encodeEastIR(East.function([DT], BooleanType, ($, table) => table.has(2n)).toIR()));
+        const writeUnit = (outputs: string[]): void => writeFileSync(join(dir, 'shared-unit.beast2'), encodeBeast2For(UnitType)({
+            work: variant('steps', outputs.map((out): UnitStep =>
+                variant('run', { program: 'shared-program.beast2', inputs: ['shared.beast2'], output: variant('value', out), decode: variant('lazy', null) }))),
+            platforms: [],
+            threads: 1n,
+            fetch: false,
+            result: 'shared-result.beast2',
+        }));
+        const exec = (): string => {
+            const run = spawnSync(process.execPath, [bin, 'exec', join(dir, 'shared-unit.beast2'), '-v'], { encoding: 'utf8' });
+            assert.equal(run.status, 0, run.stderr);
+            return run.stderr;
+        };
+        writeUnit(['first.beast2', 'second.beast2']);
+        const two = exec();
+        assert.deepEqual(two.match(/^Timing.*$/gm), ['Timing, step 1:', 'Timing, step 2:'], two);
+        assert.equal(two.match(/^Running: /gm)?.length, 2, `each step's program is named:\n${two}`);
+        assert.equal(two.match(/input 0: opened lazily/g)?.length, 1, `the input is opened once:\n${two}`);
+        writeUnit(['only.beast2']);
+        assert.deepEqual(exec().match(/^Timing.*$/gm), ['Timing:'], 'a unit of one step names none');
     });
 
     it('keeps what its keyed reads decode within EAST_PAGED_CACHE_BYTES of decoded weight, as east-c\'s and east-py\'s runners do', () => {
@@ -476,7 +507,7 @@ describe('exec: a unit whose host places segments as they are read', () => {
             writeFileSync(join(dir, 'ops.beast2'), encodeBeast2For(OpsType)(ops as never));
             const unitPath = join(dir, 'unit.beast2');
             writeFileSync(unitPath, encodeBeast2For(UnitType)({
-                work: variant('patch', { jobs: [{ base: 'table.beast2', ops: 'ops.beast2', fold: none, output: 'patched.beast2' }] }),
+                work: variant('patch', { jobs: [{ base: 'table.beast2', ops: variant('file', 'ops.beast2'), fold: none, output: 'patched.beast2' }] }),
                 platforms: [],
                 threads: 1n,
                 fetch,

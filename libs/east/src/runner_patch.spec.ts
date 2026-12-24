@@ -15,7 +15,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  ArrayType, DictType, IntegerType, NullType, OptionType, RecursiveType, SetType, StringType, StructType,
+  ArrayType, DictType, IntegerType, NullType, OptionType, RecursiveType, SetType, StringType, StructType, VariantType,
   ConflictError, East, EastError, EastTypeValueType, InMemoryUnitIO, SortedMap, SortedSet, UnitOutcomeType,
   Beast2ManifestWriter, applyFor, compareFor, decodeBeast2FenceFor, decodeCollectionManifest, dictPatchOpsType, diffFor,
   decodeBeast2For, encodeBeast2FenceFor, encodeBeast2For, encodeBeast2PagedFor, encodeBeast2SegmentsFor, encodeCollectionManifest, encodeEastIR, equalFor, executeUnit,
@@ -24,7 +24,7 @@ import {
 } from "./index.js";
 import { resolveUnitPaths } from "./runner_io.js";
 import { canonicalTypeValue } from "./type_of_type.js";
-import { UnitPatchConflictError, patchUnitJobs } from "./runner_patch.js";
+import { UnitPatchConflictError, patchUnitJobs, patchUnitLandings, type UnitPatchLanding } from "./runner_patch.js";
 
 // =============================================================================
 // The harness
@@ -141,7 +141,7 @@ type Job = { base: string; ops: string; fold?: string; output: string };
 /** A patch unit of `jobs`. */
 function patchUnit(jobs: Job[], options: { fetch?: boolean; platforms?: string[]; threads?: bigint } = {}): Unit {
   return {
-    work: variant("patch", { jobs: jobs.map((job) => ({ base: job.base, ops: job.ops, fold: job.fold === undefined ? none : some(job.fold), output: job.output })) }),
+    work: variant("patch", { jobs: jobs.map((job) => ({ base: job.base, ops: variant("file", job.ops), fold: job.fold === undefined ? none : some(job.fold), output: job.output })) }),
     platforms: options.platforms ?? [],
     threads: options.threads ?? 1n,
     fetch: options.fetch ?? false,
@@ -389,7 +389,8 @@ describe("a patch unit", () => {
     jobs.forEach((job, j) => assertSparseOutput(io, job, TableType, afters[j], bases[j]!));
     assert.deepEqual(writes.slice(-2), ["out-0.beast2", "out-1.beast2"], "the manifests are written last, in the jobs' order");
     assert.ok(writes.slice(0, -2).every((path) => path.includes(".segments/")), "after every job's segments");
-    for (const phase of ["load", "compile", "execute", "output"] as const) assert.ok(result.timings[phase] >= 0, phase);
+    assert.equal(result.steps.length, 1, "a unit of one kind of work is one step");
+    for (const phase of ["load", "compile", "execute", "output"] as const) assert.ok(result.steps[0]!.timings[phase] >= 0, phase);
   });
 
   it("resolves a patch job's paths against the unit's directory", () => {
@@ -397,11 +398,160 @@ describe("a patch unit", () => {
     const resolved = resolveUnitPaths(unit, (path) => `/work/${path}`);
     assert.equal(resolved.work.type, "patch");
     if (resolved.work.type !== "patch") return;
-    assert.deepEqual(resolved.work.value.jobs.map((job) => [job.base, job.ops, job.fold.type === "some" ? job.fold.value : null, job.output]), [
+    assert.deepEqual(resolved.work.value.jobs.map((job) => [job.base, job.ops.type === "file" ? job.ops.value : job.ops.value.delta, job.fold.type === "some" ? job.fold.value : null, job.output]), [
       ["/work/base.beast2", "/work/ops.beast2", "/work/fold.beast2", "/work/out.beast2"],
       ["/work/base.beast2", "/work/ops.beast2", null, "/work/out.beast2"],
     ]);
     assert.equal(resolved.result, "/work/result.beast2");
+  });
+});
+
+// =============================================================================
+// Several jobs of one delta
+// =============================================================================
+
+describe("a patch unit's jobs of one delta", () => {
+  const ARMS = ["first", "second"] as const;
+  type Ops = SortedMap<string, unknown>;
+  const opType = dictPatchOpsType(RowType);
+  const DeltaKeyType = VariantType({ first: StringType, second: StringType });
+  const DeltaType = DictType(DeltaKeyType, VariantType({ first: opType, second: opType }));
+  const opsOf = (entries: [string, unknown][]): Ops => new SortedMap(entries, compareFor(StringType));
+
+  /** A table for each arm, a delta that holds each arm's ops, and the unit that
+   *  applies them, whose host places segments as they are read or does not. */
+  function stagedDelta(ops: readonly [Ops, Ops]): { files: Map<string, Uint8Array>; before: SortedMap<string, Row>; bases: CollectionManifest[]; unit(fetch: boolean): Unit } {
+    const files = new Map<string, Uint8Array>();
+    const before = tableOf(9_000);
+    const bases = ARMS.map((arm) => stage(files, `base-${arm}.beast2`, TableType, before));
+    const changes = ARMS.flatMap((arm, i) => [...ops[i]!].map(([k, op]) => [variant(arm, k), variant(arm, op)] as [unknown, unknown]));
+    stage(files, "delta.beast2", DeltaType, new SortedMap(changes, compareFor(DeltaKeyType) as (a: unknown, b: unknown) => -1 | 0 | 1));
+    const unit = (fetch: boolean): Unit => ({
+      work: variant("patch", {
+        jobs: ARMS.map((arm) => ({
+          base: `base-${arm}.beast2`,
+          ops: variant("delta", { delta: "delta.beast2", arm, source: none, sum: false }),
+          fold: none,
+          output: `out-${arm}.beast2`,
+        })),
+      }),
+      platforms: [],
+      threads: 1n,
+      fetch,
+      result: "result.beast2",
+    });
+    return { files, before, bases, unit };
+  }
+
+  it("ask their host for every segment their changes land in, all of them, before any waits for one", async () => {
+    const ops = [
+      opsOf([[key(301), variant("insert", row(301))], [key(12_001), variant("insert", row(12_001))]]),
+      opsOf([[key(4_001), variant("insert", row(4_001))], [key(17_001), variant("insert", row(17_001))]]),
+    ] as const;
+    const { files, before, bases, unit } = stagedDelta(ops);
+    const { io, outcome } = await run(files, unit(true));
+    assertOutcome(outcome, ok);
+    const asked = io.asked.filter(([, path]) => path.startsWith("base-")).map(([how, path]) => [how, path]);
+    const landed = ARMS.flatMap((arm, i) => landing(bases[i]!, StringType, ops[i]!.keys()).map((at) => `base-${arm}.beast2.segments/${bases[i]!.entries[at]!.hash}.beast2`));
+    assert.equal(landed.length, 4, "two changes a job, two segments apart");
+    assert.deepEqual(asked.slice(0, asked.findIndex(([how]) => how === "read")), landed.map((path) => ["want", path]),
+      "both jobs' segments, each asked for before a segment of either is read");
+    ARMS.forEach((arm, i) => {
+      const after = applied(TableType, before, ops[i]);
+      assertSparseOutput(io, { base: `base-${arm}.beast2`, ops: "delta.beast2", output: `out-${arm}.beast2` }, TableType, after, bases[i]!);
+    });
+  });
+
+  it("end with the first job's that does not do its work, whether or not their host places segments", async () => {
+    const good = opsOf([[key(5), variant("insert", row(5))]]);
+    const bad = opsOf([[key(4_000), variant("insert", row(1))]]);
+    const noManifest = new TextEncoder().encode("id,name\n");
+    const cases: [name: string, ops: readonly [Ops, Ops], unread: (typeof ARMS)[number] | null, expected: (before: SortedMap<string, Row>) => UnitOutcome][] = [
+      ["a conflict, ahead of a job that cannot be begun", [bad, good], "second",
+        (before) => variant("conflict", { job: 0n, message: conflictOf(TableType, before, bad).message, locations: [] })],
+      ["a job that cannot be begun, ahead of a conflict", [good, bad], "first",
+        () => failed("patch: job 0: the base is not a Set's or a Dict's manifest")],
+      ["a job that cannot be begun, after one that applies", [good, good], "second",
+        () => failed("patch: job 1: the base is not a Set's or a Dict's manifest")],
+      ["a conflict, after a job that applies", [good, bad], null,
+        (before) => variant("conflict", { job: 1n, message: conflictOf(TableType, before, bad).message, locations: [] })],
+    ];
+    for (const [name, ops, unread, expected] of cases) {
+      const { files, before, unit } = stagedDelta(ops);
+      if (unread !== null) files.set(`base-${unread}.beast2`, noManifest);
+      for (const fetch of [false, true]) {
+        const { io, outcome } = await run(files, unit(fetch));
+        assertOutcome(outcome, expected(before), `${name}, fetch ${fetch}`);
+        for (const arm of ARMS) assert.ok(!io.files.has(`out-${arm}.beast2`), `${name}: no manifest for '${arm}'`);
+      }
+    }
+  });
+
+  it("land where a host that stages them ahead is told, given the manifest of each base changed and no other", async () => {
+    const ops = [opsOf([[key(301), variant("insert", row(301))], [key(12_001), variant("insert", row(12_001))]]), opsOf([])] as const;
+    const { files, before, bases, unit } = stagedDelta(ops);
+    const { io, staged, landings } = await landingsOf(files, unit(false));
+    assert.deepEqual(staged, [0], "the job whose arm is empty reads nothing of its base");
+    assert.deepEqual(io.asked.filter(([, path]) => path.startsWith("base-")), [], "and no segment of a base is read");
+    assert.deepEqual(landings[0], { manifest: bases[0], landed: landing(bases[0]!, StringType, ops[0].keys()) });
+    assert.equal(landings[1], null);
+
+    // With those segments staged, and any beside them the cut looks inside,
+    // the unit does its work
+    const { entries } = landings[0]!.manifest;
+    for (const at of landings[0]!.landed) {
+      for (const { hash } of entries.slice(Math.max(0, at - 1), at + 3)) {
+        const path = `base-first.beast2.segments/${hash}.beast2`;
+        io.makeDirectory("base-first.beast2.segments");
+        io.write(path, files.get(path)!);
+      }
+    }
+    assertOutcome((await executeUnit(unit(false), io, { platforms: noPackages })).outcome, ok);
+    assertSparseOutput(io, { base: "base-first.beast2", ops: "delta.beast2", output: "out-first.beast2" }, TableType, applied(TableType, before, ops[0]), bases[0]!);
+    assert.ok(!io.files.has("out-second.beast2"));
+  });
+});
+
+/** What a host that stages a unit's segments ahead of it is told, given its
+ *  files but the bases', whose manifests it places as it is asked for them. */
+async function landingsOf(files: Map<string, Uint8Array>, unit: Unit): Promise<{ io: AskedIO; staged: number[]; landings: (UnitPatchLanding | null)[] }> {
+  if (unit.work.type !== "patch") throw new Error("a patch unit");
+  const { jobs } = unit.work.value;
+  const io = new AskedIO([...files].filter(([path]) => !path.startsWith("base")));
+  const staged: number[] = [];
+  const landings = await patchUnitLandings(io, jobs, (at) => {
+    staged.push(at);
+    io.write(jobs[at]!.base, files.get(jobs[at]!.base)!);
+    return Promise.resolve();
+  });
+  return { io, staged, landings };
+}
+
+describe("where a patch unit's file of ops lands", () => {
+  it("is told of a file of none, whose base the unit reads all the same", async () => {
+    const { files, base } = stagedTable();
+    files.set("ops.beast2", opsBlob(TableType, new SortedMap(undefined, compareFor(StringType))));
+    const { io, staged, landings } = await landingsOf(files, patchUnit([JOB]));
+    assert.deepEqual([staged, landings], [[0], [{ manifest: base, landed: [] }]]);
+    assertOutcome((await executeUnit(patchUnit([JOB]), io, { platforms: noPackages })).outcome, ok);
+  });
+
+  it("is untold of a job that cannot be made ready, of which the unit itself says why", async () => {
+    const { files, before } = stagedTable();
+    files.set("ops.beast2", opsBlob(TableType, opsBetween(TableType, before, editOf(before))));
+    const text = new TextEncoder().encode("id,name\n");
+    const delta: Unit = { ...patchUnit([]), work: variant("patch", { jobs: [{
+      base: JOB.base, ops: variant("delta", { delta: "delta.beast2", arm: "first", source: none, sum: false }), fold: none, output: JOB.output,
+    }] }) };
+    for (const [name, unit, changed, said] of [
+      ["a base that is no manifest", patchUnit([JOB]), "base.beast2", "patch: job 0: the base is not a Set's or a Dict's manifest"],
+      ["ops that do not read", patchUnit([JOB]), "ops.beast2", "patch: job 0: the ops cannot be read as a Dict in key order"],
+      ["a delta that is none", delta, "delta.beast2", "patch: job 0: the delta is not a Dict's manifest"],
+    ] as const) {
+      const { io, landings } = await landingsOf(new Map(files).set(changed, text), unit);
+      assert.deepEqual(landings, [null], name);
+      assertOutcome((await executeUnit(unit, io, { platforms: noPackages })).outcome, failed(said), name);
+    }
   });
 });
 

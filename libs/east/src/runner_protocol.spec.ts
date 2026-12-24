@@ -6,17 +6,29 @@
 /**
  * `unitOutcomeReport`: the lines a host writes to a unit's stderr for how the
  * unit ended. east-c and east-py write the same lines themselves, which the
- * runner corpus holds each to (`test/runner_corpus.spec.ts`).
+ * runner corpus holds each to (`test/runner_corpus.spec.ts`). And `unitSteps`:
+ * a unit's work as the steps a runner does.
  */
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { unitOutcomeReport, variant, type UnitOutcome } from "./index.js";
+import { none, unitOutcomeReport, unitSteps, variant, type UnitOutcome, type UnitStep } from "./index.js";
 
 const LOCATIONS = [
   { filename: "src/fold.ts", line: 12n, column: 7n },
   { filename: "src/totals.ts", line: 340n, column: 1n },
 ];
+
+describe("unitSteps", () => {
+  const merge: UnitStep = variant("merge", { parts: ["a.beast2"], range: none, output: variant("set", "out") });
+  const patch: UnitStep = variant("patch", { jobs: [] });
+
+  it("is the one step a unit of one kind of work is, and each of a unit's steps in order", () => {
+    assert.deepEqual(unitSteps(merge), [merge]);
+    assert.deepEqual(unitSteps(variant("steps", [merge, patch])), [merge, patch]);
+    assert.deepEqual(unitSteps(variant("steps", [])), []);
+  });
+});
 
 describe("unitOutcomeReport", () => {
   it("writes nothing for a unit that ended ok", () => {
@@ -51,6 +63,11 @@ describe("unitOutcomeReport", () => {
       "  at src/fold.ts:12:7",
       "  at src/totals.ts:340:1",
     ].join("\n"));
+  });
+
+  it("writes a refusal's message after `Refused: <case>: `, naming the delta's case", () => {
+    const outcome: UnitOutcome = variant("refused", { case: "$conflict", message: "row 7 is not as it was" });
+    assert.equal(unitOutcomeReport(outcome), "Refused: $conflict: row 7 is not as it was");
   });
 
   it("keeps a message of several lines as it is, its locations after its last", () => {

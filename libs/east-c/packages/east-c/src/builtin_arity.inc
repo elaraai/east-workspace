@@ -83,6 +83,7 @@
 {"DateTimePrintFormat", 2},
 {"DateTimeToEpochMilliseconds", 1},
 {"DictClear", 1},
+{"DictCollect", 2},
 {"DictCopy", 1},
 {"DictDelete", 2},
 {"DictFilter", 2},

@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Elara AI Pty Ltd
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
-import { ArrayType, BooleanType, compareFor, DateTimeType, DictType, East, Expr, FloatType, IntegerType, none, NullType, OptionType, RecursiveType, SetType, some, SortedMap, StringType, StructType } from "../src/index.js";
+import { ArrayType, BooleanType, compareFor, DateTimeType, DictType, East, Expr, FloatType, FunctionType, IntegerType, none, NullType, OptionType, RecursiveType, SetType, some, SortedMap, StringType, StructType } from "../src/index.js";
 import type { option } from "../src/index.js";
 import { describeEast as describe, assertEast as assert } from "./platforms.spec.js";
 import * as ex from "./dict.examples.js";
@@ -41,6 +41,133 @@ await describe("Dict", (test) => {
             new Map([[0n, "0,2,4"], [1n, "1,3,5"]])
         ));
 
+    });
+
+    assert.examples(test, {
+        dictCollect: ex.dictCollect,
+    });
+
+    test("collect - the entries emitted, in key order, and the empty dict of none", $ => {
+        $(assert.equal(East.Dict.collect(IntegerType, StringType, ($, emit) => {
+            $(emit(3n, "c"));
+            $(emit(1n, "a"));
+            $(emit(2n, "b"));
+        }), new Map([[1n, "a"], [2n, "b"], [3n, "c"]])));
+        $(assert.equal(East.Dict.collect(IntegerType, StringType, () => {}), new Map()));
+    });
+
+    test("collect - a key emitted again is refused, or folded in the order emitted", $ => {
+        $(assert.throws(East.Dict.collect(IntegerType, StringType, ($, emit) => {
+            $(emit(1n, "a"));
+            $(emit(1n, "b"));
+        }), /^Duplicate key 1 in dict$/));
+        // A value that grows is folded as the entries are sorted, and one that does not as it is emitted
+        $(assert.equal(East.Dict.collect(IntegerType, StringType, ($, emit) => {
+            $.for(East.Array.range(0n, 10n), ($, i) => { $(emit(i.remainder(2n), East.print(i))); });
+        }, (_$, held, more, key) => str`${held}${more}`.concat(East.equal(key, 0n).ifElse(() => "", () => ""))), new Map([[0n, "02468"], [1n, "13579"]])));
+        $(assert.equal(East.Dict.collect(IntegerType, IntegerType, ($, emit) => {
+            $.for(East.Array.range(0n, 10n), ($, i) => { $(emit(i.remainder(2n), i)); });
+        }, (_$, held, more) => held.add(more)), new Map([[0n, 20n], [1n, 25n]])));
+    });
+
+    test("collect - an entry is as it was when emitted, and the dict cannot be changed", $ => {
+        const row = $.let([1n], ArrayType(IntegerType));
+        const rows = $.let(East.Dict.collect(StringType, ArrayType(IntegerType), ($, emit) => {
+            $(emit("before", row));
+            $(row.pushLast(2n));
+            $(emit("after", row));
+        }));
+        $(row.pushLast(3n));
+        $(assert.equal(rows, new Map([["before", [1n]], ["after", [1n, 2n]]])));
+        $(assert.throws(rows.insert("more", [4n]), /cannot mutate a frozen value/));
+        $(assert.throws(rows.get("after").pushLast(4n), /cannot mutate a frozen value/));
+        const copy = $.let(rows.copy());
+        $(copy.insert("more", [4n]));
+        $(assert.equal(copy.size(), 3n));
+        $(assert.equal(rows.size(), 2n));
+        // The empty one too
+        $(assert.throws(East.Dict.collect(StringType, IntegerType, () => {}).insert("a", 1n), /cannot mutate a frozen value/));
+    });
+
+    test("collect - an emit that fails fails the dict, though the body catches it", $ => {
+        const caught = $.let(0n);
+        const refused = East.Dict.collect(IntegerType, IntegerType, ($, emit) => {
+            $(emit(1n, 1n));
+            $.for(East.Array.range(0n, 2n), $ => {
+                $.try($ => { $(emit(1n, 2n)); }).catch($ => { $.assign(caught, caught.add(1n)); });
+            });
+        }, ($, held, more, key) => { $.error(str`${key}: ${held} and ${more}`); });
+        $(assert.throws(refused, /^1: 1 and 2$/));
+        $(assert.equal(caught, 2n));
+    });
+
+    test("collect - an emit kept past its dict is refused, and the body's own error is the dict's", $ => {
+        const kept = $.let(East.function([StringType, IntegerType], NullType, () => null));
+        $(assert.equal(East.Dict.collect(StringType, IntegerType, ($, emit) => {
+            $(emit("a", 1n));
+            $.assign(kept, emit);
+        }), new Map([["a", 1n]])));
+        $(assert.throws(kept("b", 2n), /^emit called after its Dict was made$/));
+        $(assert.throws(East.Dict.collect(StringType, IntegerType, ($, emit) => {
+            $(emit("a", 1n));
+            $.error("no more");
+        }), /^no more$/));
+    });
+
+    test("collect - an emit made by the function that folds its keys is refused", $ => {
+        const kept = $.let([], ArrayType(FunctionType([StringType, IntegerType], NullType)));
+        $(assert.throws(East.Dict.collect(StringType, IntegerType, ($, emit) => {
+            $(kept.pushLast(emit));
+            $(emit("a", 1n));
+            $(emit("a", 2n));
+        }, ($, held, more) => {
+            $(kept.get(0n)("b", more));
+            return held;
+        }), /^emit called while its Dict folds a key$/));
+        // Strings may grow, so theirs fold once the body has ended and the entries are sorted
+        const keptText = $.let([], ArrayType(FunctionType([StringType, StringType], NullType)));
+        $(assert.throws(East.Dict.collect(StringType, StringType, ($, emit) => {
+            $(keptText.pushLast(emit));
+            $(emit("a", "1"));
+            $(emit("a", "2"));
+        }, ($, held, more) => {
+            $(keptText.get(0n)("b", more));
+            return held;
+        }), /^emit called after its Dict was made$/));
+    });
+
+    test("collect - one inside another", $ => {
+        const sizes = $.let(new Map(), DictType(StringType, IntegerType));
+        const outer = $.let(East.Dict.collect(StringType, IntegerType, ($, emit) => {
+            const inner = $.let(East.Dict.collect(IntegerType, StringType, ($, more) => {
+                $.for(East.Array.range(0n, 5n), ($, i) => {
+                    $(more(i.remainder(3n), East.print(i)));
+                    $(emit("seen", i));
+                });
+            }, (_$, held, next) => held.concat(next)));
+            $(sizes.insert("inner", inner.size()));
+            $.for(inner, ($, printed, key) => { $(emit(printed, key)); });
+        }, (_$, held, more) => held.add(more)));
+        $(assert.equal(outer, new Map([["03", 0n], ["14", 1n], ["2", 2n], ["seen", 10n]])));
+        $(assert.equal(sizes, new Map([["inner", 3n]])));
+    });
+
+    test("collect - more entries than one run holds, their keys folded across runs", $ => {
+        // 131,072 entries close a run: the last 8,928 are in another, and each of their keys is in both
+        const entries = $.let(East.Dict.collect(IntegerType, StringType, ($, emit) => {
+            $.for(East.Array.range(0n, 140_000n), ($, i) => { $(emit(i.multiply(37n).remainder(70_000n), East.print(i))); });
+        }, (_$, held, more) => str`${held},${more}`));
+        $(assert.equal(entries.size(), 70_000n));
+        $(assert.equal(entries.get(0n), "0,70000"));
+        $(assert.equal(entries.get(37n), "1,70001"));
+        $(assert.equal(entries.get(69_963n), "69999,139999"));
+        $(assert.equal(entries.minKey().unwrap(), 0n));
+        $(assert.equal(entries.maxKey().unwrap(), 69_999n));
+        const walked = $.let(0n);
+        $.for(entries, ($, _printed, key) => {
+            $.if(East.equal(key, walked), $ => { $.assign(walked, walked.add(1n)); });
+        });
+        $(assert.equal(walked, 70_000n));
     });
 
     assert.examples(test, {

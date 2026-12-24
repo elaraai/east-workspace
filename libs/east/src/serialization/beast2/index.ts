@@ -103,6 +103,7 @@ export {
   type Beast2RunSorterOptions,
 } from "./v5/runs.js";
 export {
+  RUN_MERGE_FAN_IN,
   mergeBeast2For,
   type Beast2MergeSource,
   type Beast2MergeOptions,

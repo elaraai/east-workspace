@@ -3,7 +3,7 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  */
 import { compareFor } from "../../comparison.js";
-import { type BuiltinEvaluators, call_function, FROZEN_MESSAGE, iterationLocks, lockForIteration, unlockForIteration } from "../runtime.js";
+import { type BuiltinEvaluators, call_function, EMIT_AFTER_MESSAGE, EMIT_WITHIN_MESSAGE, FROZEN_MESSAGE, iterationLocks, lockForIteration, unlockForIteration } from "../runtime.js";
 import { SortedMap } from "../../containers/sortedmap.js";
 import { SortedSet } from "../../containers/sortedset.js";
 import { type option, variant } from "../../containers/variant.js";
@@ -11,6 +11,7 @@ import { EastError } from "../../error.js";
 import { isFrozenValue } from "../../frozen.js";
 import type { Location, SourceMap } from "../../location.js";
 import type { PlatformFunction } from "../../platform.js";
+import { collectBeast2Dict } from "../../serialization/beast2/v5/collect.js";
 import { printFor } from "../../serialization/east.js";
 import type { EastTypeValue } from "../../type_of_type.js";
 import { keyPrefix, keyRange, maxKey, minKey } from "./key_range.js";
@@ -34,6 +35,40 @@ export const dict_builtins = {
         }
       }
       return result;
+    }
+  },
+  DictCollect: (loc_id: bigint, source_map: SourceMap | null, _platformDef: PlatformFunction[], K: EastTypeValue, V: EastTypeValue) => {
+    const type: EastTypeValue = variant("Dict", { key: K, value: V });
+    return (body: (emit: (key: unknown, value: unknown) => null) => null, onConflict: (older: unknown, newer: unknown, key: unknown) => unknown) => {
+      const entries = collectBeast2Dict(type, (key, older, newer) => call_function(loc_id, source_map, onConflict, older, newer, key));
+      // The first emit to fail is what the collection comes to, though the body catches it: an entry is missing
+      let failure: { readonly error: unknown } | null = null;
+      let refusal: string | null = null; // why an emit cannot be taken now
+      const failing = <T>(work: () => T): T => {
+        if (failure !== null) throw failure.error;
+        try {
+          return work();
+        } catch (error) {
+          failure = { error };
+          throw error;
+        }
+      };
+      const emit = (key: unknown, value: unknown): null => {
+        if (refusal !== null) throw new EastError(refusal, { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+        refusal = EMIT_WITHIN_MESSAGE;
+        try {
+          failing(() => { entries.add(key, value); });
+        } finally {
+          refusal = null;
+        }
+        return null;
+      };
+      try {
+        call_function(loc_id, source_map, body, emit);
+      } finally {
+        refusal = EMIT_AFTER_MESSAGE;
+      }
+      return failing(() => entries.finish());
     }
   },
   DictSize: (_loc_id: bigint, _source_map: SourceMap | null, _platformDef: PlatformFunction[], _K: EastTypeValue, _V: EastTypeValue) => (d: Map<any, any>) => BigInt(d.size),

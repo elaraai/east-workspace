@@ -11,6 +11,7 @@
 
 #include <east/compat.h>
 
+#include "../../../unit_files.h"
 #include "internal_v5.h"
 
 #include <east/file_map.h>
@@ -134,6 +135,7 @@ int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manif
 typedef struct {
     char *segment_dir;   /* `<manifest path>.segments` */
     EastValue *manifest; /* retained */
+    char *owned;         /* a directory removed with the reader, or NULL */
 } ManifestDir;
 
 /* A name is a SHA-256 in lowercase hex, and nothing else reaches a path. */
@@ -156,7 +158,10 @@ static char *object_path(const char *dir, const char *hash)
     return path;
 }
 
-/* The longest the runner waits between looks for a segment it asked for. */
+/* How long the runner waits before it looks again for a segment it asked for:
+ * at first about what a host on this machine takes to link one, and twice as
+ * long each time, up to the longest, for one that is downloaded. */
+#define FETCH_WAIT_FIRST_US 100UL
 #define FETCH_WAIT_MAX_US 50000UL
 
 static bool file_exists(const char *path)
@@ -165,8 +170,7 @@ static bool file_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
-/* Whether the host places segments as they are read. */
-static bool host_places_segments(void)
+bool b2v5_host_places_segments(void)
 {
     const char *fetch = getenv(EAST_BEAST2_FETCH_SEGMENTS_ENV);
     return fetch && strcmp(fetch, "1") == 0;
@@ -199,13 +203,13 @@ static bool ask_for_segment(const char *path)
 
 bool b2v5_want_segment(const char *path)
 {
-    if (file_exists(path) || !host_places_segments()) return true;
+    if (file_exists(path) || !b2v5_host_places_segments()) return true;
     return ask_for_segment(path);
 }
 
 bool b2v5_fetch_segment(const char *path)
 {
-    if (file_exists(path) || !host_places_segments()) return true;
+    if (file_exists(path) || !b2v5_host_places_segments()) return true;
     size_t need = strlen(path) + sizeof(".error");
     char *error = malloc(need);
     if (!error) {
@@ -216,7 +220,7 @@ bool b2v5_fetch_segment(const char *path)
     bool ok = ask_for_segment(path);
     /* The runner has nothing else to do while it waits: it sleeps between
      * looks, a little longer each time. */
-    unsigned long wait = 1000;
+    unsigned long wait = FETCH_WAIT_FIRST_US;
     while (ok && !file_exists(path)) {
         FILE *refused = fopen(error, "rb");
         if (refused) {
@@ -282,6 +286,8 @@ static void manifest_dir_free(void *ctx)
     ManifestDir *dir = ctx;
     east_value_release(dir->manifest);
     free(dir->segment_dir);
+    if (dir->owned) east_unit_remove(dir->owned);
+    free(dir->owned);
     free(dir);
 }
 
@@ -321,6 +327,22 @@ EastValue *east_beast2_open_manifest_dir(const char *path, EastValue *manifest, 
 {
     Beast2SegmentSource source;
     if (!path || !manifest || !manifest_dir_source(path, manifest, &source)) return NULL;
+    return east_beast2_open_paged_manifest(manifest, type, frozen, &source);
+}
+
+EastValue *east_beast2_open_manifest_dir_owned(const char *path, EastValue *manifest,
+                                               EastType *type, bool frozen, const char *owned)
+{
+    Beast2SegmentSource source;
+    if (!path || !manifest || !owned) return NULL;
+    char *kept = strdup(owned);
+    if (!kept) east_builtin_error("beast2 v5: out of memory opening a manifest directory");
+    if (!kept || !manifest_dir_source(path, manifest, &source)) {
+        free(kept);
+        east_unit_remove(owned);
+        return NULL;
+    }
+    ((ManifestDir *)source.ctx)->owned = kept;
     return east_beast2_open_paged_manifest(manifest, type, frozen, &source);
 }
 

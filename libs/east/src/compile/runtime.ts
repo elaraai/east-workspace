@@ -57,6 +57,15 @@ export function getContextValue(ctx: RuntimeContext, name: string): ContextValue
  * task input fails the same way everywhere. */
 export const FROZEN_MESSAGE = "cannot mutate a frozen value (task inputs are immutable) — copy first";
 
+/** @internal The error an `emit` of `East.Dict.collect` raises once its Dict
+ * is made — identical across the TS, C and Python runtimes. */
+export const EMIT_AFTER_MESSAGE = "emit called after its Dict was made";
+
+/** @internal The error an `emit` of `East.Dict.collect` raises when the
+ * function that folds its Dict's equal keys calls it — identical across the
+ * TS, C and Python runtimes: the entries are being sorted there. */
+export const EMIT_WITHIN_MESSAGE = "emit called while its Dict folds a key";
+
 /** @internal The error an East call nested too deeply raises — identical
  * across the TS, C and Python runtimes (compliance-tested), so runaway
  * recursion is one catchable East error everywhere rather than a crash. */

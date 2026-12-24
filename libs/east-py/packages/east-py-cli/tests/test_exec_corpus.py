@@ -8,12 +8,14 @@
 Each case is a directory — ``unit.beast2`` beside the files it names, under
 relative paths — and a ``case.beast2`` naming what executing it must come to:
 the outcome, every file the unit writes besides its result, byte for byte,
-and paths it must not write. Every case is copied and executed with ``exec``,
+paths it must not write, and for each step it begins the patch jobs that had
+nothing to apply. Every case is copied and executed with ``exec``,
 its inputs read as the unit's ``decode`` says, and held to TypeScript's
-outputs and outcome — as east-node's and east-c's runners are. A unit that
+outputs, steps and outcome — as east-node's and east-c's runners are. A unit that
 does not end ``ok`` is also held to the report ``exec`` prints of it: a
-failure's after ``Error: ``, a patch unit's conflict's after
-``Conflict: job <n>: ``, and a line for each source location.
+failure's after ``Error: ``, a patch's conflict's after
+``Conflict: job <n>: ``, a delta's refusal's after ``Refused: <case>: ``, and a
+line for each source location.
 
 Then a patch unit's host, which the corpus cannot play: a unit whose host
 places segments as they are asked for asks for every segment its ops land in
@@ -64,9 +66,11 @@ CASES = (list(_decode(CORPUS_DIR / "index.beast2")[1])
 
 def _report(outcome) -> str:
     """What ``exec`` writes to stderr for an outcome that is not ``ok``, in
-    east-c's and east-node's words: the failure or the conflict, naming its
-    job, and a line for each source location."""
+    east-c's and east-node's words: the failure, the conflict, naming its
+    job, or the refusal, naming its case, and a line for each source location."""
     said = outcome.value
+    if outcome.type == "refused":
+        return f"Refused: {said['case']}: {said['message']}\n"
     head = (f"Conflict: job {said['job']}: {said['message']}" if outcome.type == "conflict"
             else f"Error: {said['message']}")
     lines = [head, *(f"  at {at['filename']}:{at['line']}:{at['column']}" for at in said["locations"])]
@@ -93,15 +97,18 @@ def test_a_unit_comes_to_typescripts_outputs_and_outcome(name, tmp_path):
     assert equal_for(outcome_type)(result["outcome"], case["outcome"]), \
         f"the outcome {result['outcome']!r}, expected {case['outcome']!r}"
     assert result["peakBytes"] > 0, "the peak is measured"
+    assert [list(step["unchanged"]) for step in result["steps"]] == [list(jobs) for jobs in case["unchanged"]], \
+        "the steps begun, and the jobs of each that had nothing to apply"
     for output in case["outputs"]:
         path = unit_dir / output["path"]
         assert path.exists(), f"{output['path']} is written"
         assert path.read_bytes() == bytes(output["bytes"]), output["path"]
     for path in case["absent"]:
         assert not (unit_dir / path).exists(), f"{path} is not written"
-    if case["outcome"].type == "conflict":
+    if case["outcome"].type in ("conflict", "refused"):
         # A conflict is reported apart from a failure: its job, its message,
-        # and where a fold raised it — and nothing else.
+        # and where a fold raised it — and nothing else. So is a refusal: its
+        # case, and what that says.
         assert proc.stderr == _report(case["outcome"])
     elif not ok:
         # A failure's report ends the unit's stderr: a program's own lines may

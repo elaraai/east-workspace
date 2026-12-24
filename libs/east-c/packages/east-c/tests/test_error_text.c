@@ -74,12 +74,14 @@ static EastValue *read_result(const char *path)
     return east_beast2_decode_full(bytes, len, east_unit_result_type());
 }
 
-/* What a unit's result file says of a failure with that message. */
-static void check_result_file(const Text *t, size_t i, bool conflict)
+/* What a unit's result file says of an outcome with that message, which is the
+ * field `at` of what the outcome holds. */
+static void check_result_file(const Text *t, size_t i, EastUnitOutcome outcome, size_t at)
 {
     static const char path[] = "test_error_text.beast2";
     char *message = east_error_message(t->text, t->len);
-    EastUnitResult result = {.ok = false, .conflict = conflict, .job = 3, .message = message};
+    EastUnitResult result = {
+        .outcome = outcome, .job = 3, .refusal = "$external", .message = message};
     bool written = message && east_unit_write_result(path, &result);
     CHECK(written, "text %zu: the result is not written", i);
     free(message);
@@ -88,9 +90,9 @@ static void check_result_file(const Text *t, size_t i, bool conflict)
     remove(path);
     CHECK(back, "text %zu: the result does not decode", i);
     if (!back) return;
-    EastValue *failure = east_struct_get_field_idx(back, 0)->data.variant.value;
-    CHECK(says(east_struct_get_field_idx(failure, conflict ? 1 : 0), t),
-          "text %zu is another in a unit's result", i);
+    EastValue *held = east_struct_get_field_idx(back, 0)->data.variant.value;
+    CHECK(says(east_struct_get_field_idx(held, at), t), "text %zu is another in a unit's result",
+          i);
     east_value_release(back);
 }
 
@@ -114,8 +116,9 @@ int main(void)
     east_type_of_type_init();
     for (size_t i = 0; i < TEXT_COUNT; i++) {
         check_carried(&TEXTS[i], i);
-        check_result_file(&TEXTS[i], i, false);
-        check_result_file(&TEXTS[i], i, true);
+        check_result_file(&TEXTS[i], i, EAST_UNIT_FAILED, 0);
+        check_result_file(&TEXTS[i], i, EAST_UNIT_CONFLICT, 1);
+        check_result_file(&TEXTS[i], i, EAST_UNIT_REFUSED, 1);
         check_printed(&TEXTS[i], i);
     }
     if (failures > 0) {

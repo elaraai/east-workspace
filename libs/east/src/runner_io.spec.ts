@@ -73,11 +73,53 @@ describe("InMemoryUnitIO", () => {
     assert.throws(() => io.makeDirectory("in.beast2/sub"), { message: "not a directory: in.beast2" });
   });
 
-  it("never asks a host for a segment: every file it reads is held, and one not held is absent", () => {
+  it("removes a file, or a directory with everything in it, and leaves a path with nothing at it so", () => {
+    const io = new InMemoryUnitIO([["out/0.beast2", bytes(1)], ["out.runs/0-0.beast2", bytes(2)], ["out.runs/0-0.beast2.segments/x.beast2", bytes(3)], ["out.runs/0-1.beast2", bytes(4)]]);
+    io.remove("out.runs/0-0.beast2");
+    io.remove("out.runs/0-0.beast2.segments");
+    assert.deepEqual(io.list("out.runs"), ["0-1.beast2"], "the file and the directory given, and nothing beside them");
+    io.remove("./out.runs");
+    assert.deepEqual([...io.files.keys()], ["out/0.beast2"]);
+    assert.deepEqual(io.list(""), ["out"], "the directory goes, and one its name begins does not");
+    io.remove("out.runs");
+    io.remove("never/there");
+    assert.deepEqual([...io.files.keys()], ["out/0.beast2"]);
+    io.makeDirectory("out.runs");
+    assert.deepEqual(io.list("out.runs"), [], "made again, it is empty");
+  });
+
+  it("moves a file, or a directory with everything in it, into a directory that is there", () => {
+    const io = new InMemoryUnitIO([["out.runs/0-0.beast2", bytes(1)], ["out.runs/0-0.beast2.segments/x.beast2", bytes(2)], ["out.runs/0-0.beast2.segments/deep/y.beast2", bytes(3)], ["out.runs/0-0.beast2.segments2/z.beast2", bytes(4)]]);
+    assert.throws(() => io.move("out.runs/0-0.beast2", "out/0.beast2"), { message: "no such directory: out" });
+    io.makeDirectory("out");
+    io.move("out.runs/0-0.beast2.segments", "./out/0.beast2.segments");
+    io.move("out.runs/0-0.beast2", "out/0.beast2");
+    assert.deepEqual(io.read("out/0.beast2"), bytes(1));
+    assert.deepEqual(io.read("out/0.beast2.segments/x.beast2"), bytes(2));
+    assert.deepEqual(io.read("out/0.beast2.segments/deep/y.beast2"), bytes(3));
+    assert.deepEqual(io.list("out/0.beast2.segments"), ["deep", "x.beast2"]);
+    assert.deepEqual(io.list("out.runs"), ["0-0.beast2.segments2"], "one its name begins stays, and nothing is left where it was");
+    assert.throws(() => io.move("out.runs/0-0.beast2", "out/1.beast2"), { message: "no such file: out.runs/0-0.beast2" });
+  });
+
+  it("keeps a copy of a Node Buffer's bytes too, whose own slice shares them", () => {
+    const io = new InMemoryUnitIO();
+    const out = Buffer.from([1, 2]);
+    io.write("out.beast2", out);
+    out.fill(0);
+    assert.deepEqual(io.read("out.beast2"), bytes(1, 2));
+  });
+
+  it("asks a host that places segments for one it does not hold, which stays absent", () => {
     const io = new InMemoryUnitIO([["in.beast2.segments/x.beast2", bytes(1)]]);
     io.segment("in.beast2.segments/x.beast2", true);
+    io.segment("in.beast2.segments/y.beast2", false);
+    assert.deepEqual([...io.files.keys()], ["in.beast2.segments/x.beast2"], "one held is asked for by nothing, nor is any where the host places none");
     io.segment("in.beast2.segments/y.beast2", true);
-    assert.deepEqual([...io.files.keys()], ["in.beast2.segments/x.beast2"], "asking wrote nothing");
+    io.wantSegment("./other.beast2.segments/z.beast2");
+    io.wantSegment("other.beast2.segments/z.beast2");
+    assert.deepEqual([...io.files.keys()], ["in.beast2.segments/x.beast2", "in.beast2.segments/y.beast2.want", "other.beast2.segments/z.beast2.want"], "one ask each, in a directory made for it");
+    assert.equal(io.size("in.beast2.segments/y.beast2.want"), 0);
     assert.throws(() => io.read("in.beast2.segments/y.beast2"), { message: "no such file: in.beast2.segments/y.beast2" });
   });
 });
@@ -107,6 +149,32 @@ describe("resolveUnitPaths", () => {
     }, {
       ...resolved,
       work: variant("intake", { input: "/staged/d.beast2", type: "/staged/type.beast2", segments: some({ from: 1n, to: 3n }), output: "/staged/o.beast2" }),
+    }],
+    ["a patch unit's jobs: a base, operations in a file or a delta, a fold and an output", {
+      ...given,
+      work: variant("patch", { jobs: [
+        { base: "b0.beast2", ops: variant("file", "ops.beast2"), fold: none, output: "o0.beast2" },
+        { base: "b1.beast2", ops: variant("delta", { delta: "delta/0.beast2", arm: "totals", source: some("erp"), sum: false }), fold: some("fold.beast2"), output: "o1.beast2" },
+      ] }),
+    }, {
+      ...resolved,
+      work: variant("patch", { jobs: [
+        { base: "/staged/b0.beast2", ops: variant("file", "/staged/ops.beast2"), fold: none, output: "/staged/o0.beast2" },
+        { base: "/staged/b1.beast2", ops: variant("delta", { delta: "/staged/delta/0.beast2", arm: "totals", source: some("erp"), sum: false }), fold: some("/staged/fold.beast2"), output: "/staged/o1.beast2" },
+      ] }),
+    }],
+    ["every step of a unit of several", {
+      ...given,
+      work: variant("steps", [
+        variant("run", { program: "p.beast2", inputs: ["a.beast2"], output: variant("dict", { dir: "delta", merge: none }), decode: variant("lazy", null) }),
+        variant("patch", { jobs: [{ base: "b.beast2", ops: variant("delta", { delta: "delta/0.beast2", arm: "rows", source: none, sum: false }), fold: none, output: "o.beast2" }] }),
+      ]),
+    }, {
+      ...resolved,
+      work: variant("steps", [
+        variant("run", { program: "/staged/p.beast2", inputs: ["/staged/a.beast2"], output: variant("dict", { dir: "/staged/delta", merge: none }), decode: variant("lazy", null) }),
+        variant("patch", { jobs: [{ base: "/staged/b.beast2", ops: variant("delta", { delta: "/staged/delta/0.beast2", arm: "rows", source: none, sum: false }), fold: none, output: "/staged/o.beast2" }] }),
+      ]),
     }],
     ["a dict output with no merge, and no range", {
       ...given,

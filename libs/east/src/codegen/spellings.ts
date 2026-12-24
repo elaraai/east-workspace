@@ -136,6 +136,7 @@ export const SPELLINGS: Record<string, Spelling> = {
   DateTimeGetYear: { template: "{0}.getYear()" },
   DateTimeToEpochMilliseconds: { template: "{0}.toEpochMilliseconds()" },
   DictClear: { template: "{0}.clear()" },
+  DictCollect: { template: "East.Dict.collect({T0}, {T1}, {0}, {1})", callbacks: [0, 1] },
   DictCopy: { template: "{0}.copy()" },
   DictDelete: { template: "{0}.delete({1})" },
   DictFilter: { template: "{0}.filter({1})", callbacks: [1] },
