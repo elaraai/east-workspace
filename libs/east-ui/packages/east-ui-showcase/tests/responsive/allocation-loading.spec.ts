@@ -14,14 +14,14 @@
  *   to edge between its rules, the bands' rules drawn over it, the ink at 6%;
  *   each lane head's figures an 8px bar on its line's middle; each today's load
  *   a 20px rect where the load starts, the plan day's column, 8px down its
- *   36px row; no bin. The Table: each band's count the Count's 24 × 16 rect,
+ *   36px row; no booking. The Table: each band's count the Count's 24 × 16 rect,
  *   and one 36px placeholder row in it, its shapes on the row's middle.
  * - A day whose read failed says so once (CL11): across the lane cells of the
  *   first row in view — from the hour column's rule to the lanes' end, the
  *   row's height but its rule — one line, its Retry whole inside it; in the
- *   Table across its first placeholder row; and on a phone inside the first
- *   card.
- * - A started day with no bins — every bin of the day taken off — says so
+ *   Table across its first placeholder row; and so in the one panel a phone
+ *   shows.
+ * - A started day with no bookings — every booking of the day taken off — says so
  *   once its read has landed (CL13), in the failed line's slot: one line, its
  *   words whole, its hint after them whole or dropped whole, never cut.
  */
@@ -137,7 +137,7 @@ function lineIn(line: Locator, slot: string) {
 }
 
 for (const theme of LAYOUT_THEMES) {
-    test(`a day not read yet draws at once with its placeholders, the toolbar's slots held; a day whose read failed says so once, in the first row in view; a started day with no bins says so once its read lands (#1398, CL1, CL2, CL5, CL11, CL13) (${theme}) @desktop`, async ({ page }) => {
+    test(`a day not read yet draws at once with its placeholders, the toolbar's slots held; a day whose read failed says so once, in the first row in view; a started day with no bookings says so once its read lands (#1398, CL1, CL2, CL5, CL11, CL13) (${theme}) @desktop`, async ({ page }) => {
         await installE3Faults(page);
         await page.setViewportSize({ width: 2160, height: 1200 });
         const entry = await open(page, "allocationKilnYard", theme);
@@ -193,13 +193,19 @@ for (const theme of LAYOUT_THEMES) {
             await expect(line).toHaveAttribute("data-allocation-read-line", "failed");
             await settled(page, { holding: true });
             // Across the lane cells of the first row in view: from the hour column's rule to the lanes' end, its row's height but the rule.
-            const at = await line.evaluate((el) => {
+            const placed = () => line.evaluate((el) => {
                 const box = el.getBoundingClientRect(), grid = el.closest("[data-allocation-grid]")!.getBoundingClientRect();
                 const pane = el.closest("[data-allocation-lanes]")!, head = pane.querySelector("[data-allocation-lane]")!.parentElement!.getBoundingClientRect();
                 const lanes = [...pane.querySelectorAll("[data-allocation-lane]")].map((lane) => lane.getBoundingClientRect());
                 return { left: Math.round(box.left - grid.left), right: Math.round(lanes[lanes.length - 1]!.right - box.right), top: Math.round(box.top - head.bottom), height: Math.round(box.height) };
             });
-            expect(at).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            expect(await placed()).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            // Scrolled down the day, it is still over the first row in view.
+            const lanes = frame.locator("[data-allocation-lanes]");
+            expect(await lanes.evaluate((el) => { el.scrollTop = 72; return el.scrollTop; })).toBe(72);
+            await settled(page, { holding: true });
+            expect(await placed()).toEqual({ left: 48, right: 0, top: 0, height: 35 });
+            await lanes.evaluate((el) => { el.scrollTop = 0; });
             expect(await lineIn(line, "[data-allocation-grid]")).toMatchObject({ lines: 1, height: 35, inside: true, retry: true });
             expect((await lineIn(line, "[data-allocation-grid]")).inner).toBeLessThanOrEqual(35);
             // The Table says it once, across its first placeholder row.
@@ -207,16 +213,15 @@ for (const theme of LAYOUT_THEMES) {
             await settled(page, { holding: true });
             await expect(line).toHaveCount(1);
             expect(await lineIn(line, "[data-allocation-unread-row]")).toMatchObject({ lines: 1, inside: true, retry: true });
-            // On a phone, inside its first card.
+            // On a phone, in the one panel shown, its words and its Retry inside the frame.
             await size(page, entry, 390);
             await settled(page, { holding: true });
-            await expect(frame.locator("[data-allocation-cards] [data-loading-failed]")).toHaveCount(1);
-            const card = await frame.locator("[data-allocation-cards] [data-loading-failed]").evaluate((el) => {
-                const box = el.getBoundingClientRect(), card = el.closest("[data-allocation-row-card]")!.getBoundingClientRect();
-                const retry = el.querySelector("[data-loading-retry]")!.getBoundingClientRect();
-                return { inside: box.left >= card.left && box.right <= card.right + 0.5, retry: retry.right <= box.right + 0.5, oneLine: box.height <= retry.height + 1 };
+            await expect(line).toHaveCount(1);
+            const phone = await line.locator("[data-loading-failed]").evaluate((el) => {
+                const box = el.closest("[data-allocation-frame]")!.getBoundingClientRect(), retry = el.querySelector("[data-loading-retry]")!.getBoundingClientRect(), says = el.querySelector("[data-loading-failed-message]")!.getBoundingClientRect();
+                return { inside: says.left >= box.left && retry.right <= box.right + 0.5, oneLine: Math.abs((says.top + says.height / 2) - (retry.top + retry.height / 2)) <= 1 };
             });
-            expect(card).toEqual({ inside: true, retry: true, oneLine: true });
+            expect(phone).toEqual({ inside: true, oneLine: true });
             await size(page, entry, 1440);
             await radio("Timeline").click();
             // The fault gone, Retry lands the day.
@@ -226,8 +231,8 @@ for (const theme of LAYOUT_THEMES) {
             await settled(page);
         });
 
-        await test.step("a started day with no bins", async () => {
-            // Back to Wed 12, its row a draft, and each of its three bins taken off.
+        await test.step("a started day with no bookings", async () => {
+            // Back to Wed 12, its row a draft, and each of its three bookings taken off.
             const previous = toolbar.getByRole("button", { name: "Previous day", exact: true });
             for (let i = 0; i < 3; i++) await previous.click();
             await settled(page);
@@ -243,7 +248,7 @@ for (const theme of LAYOUT_THEMES) {
             const said = await lineIn(line, "[data-allocation-grid]");
             expect(said).toMatchObject({ lines: 1, height: 35, inside: true, whole: true, inner: 20 });
             expect(["whole", "dropped"], `its hint ${said.hint}`).toContain(said.hint);
-            await expect(line.locator("[data-loading-empty-message]")).toHaveText(/^No bins on \S/);
+            await expect(line.locator("[data-loading-empty-message]")).toHaveText(/^No bookings on \S/);
             // Its glyph the rule's strong ink, its words the ink.
             const inks = await line.locator("[data-loading-empty]").evaluate((el) => ({
                 glyph: getComputedStyle(el.querySelector("svg")!).color, words: getComputedStyle(el.querySelector("[data-loading-empty-message]")!).color }));

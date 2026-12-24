@@ -200,6 +200,7 @@ import { centredLine, oneLineBox } from "../one-line-box.js";
 import { refusedEdit, refusedRow } from "../refused-mark.js";
 import { TOOLBAR_WORDS_LINE, toolbarControlBox } from "../toolbar-row.js";
 import { ACTION_LINE, ACTION_LINE_EVEN } from "./sheetAction.js";
+import { SUB_ROW_LAST, SUB_ROW_WELL, SUB_ROW_WELL_HOVER, subRowBranch, subRowStem } from "./subRows.js";
 import { schedulePaneBase } from "./schedule-pane.js";
 
 /**
@@ -2142,29 +2143,19 @@ export const sheetSlotRecipe = defineSlotRecipe({
             fontFeatureSettings: '"tnum" 1',
             color: "fg.subtle",
             whiteSpace: "nowrap",
-            "&::before": { content: '""', position: "absolute", left: "8px", top: "0", bottom: "-1px", borderLeftWidth: "1px", borderLeftStyle: "solid", borderLeftColor: "border.strong", pointerEvents: "none" },
-            "&::after": { content: '""', position: "absolute", left: "8px", width: "10px", top: "50%", borderTopWidth: "1px", borderTopStyle: "solid", borderTopColor: "border.strong", pointerEvents: "none" },
-            "[data-sub-row][data-last] &": { "&::before": { bottom: "50%" } },
+            ...subRowBranch("8px", "10px"),
+            "[data-sub-row][data-last] &": SUB_ROW_LAST,
         },
         // The stem's start on an open line: just under its chevron, down to the line's foot.
-        subRowStem: {
-            position: "absolute",
-            left: "8px",
-            top: "calc(50% + 7px)",
-            bottom: "-1px",
-            borderLeftWidth: "1px",
-            borderLeftStyle: "solid",
-            borderLeftColor: "border.strong",
-            pointerEvents: "none",
-        },
+        subRowStem: subRowStem("8px"),
         // The well: one content cell from the gutter edge to the sheet's right edge. `bg.panel`, and a step up from the surface in the dark (where the panel IS the surface); a step darker on hover, no lift.
         subRowWell: {
             flex: "1",
             minWidth: "0",
             display: "flex",
             alignItems: "stretch",
-            background: { base: "bg.panel", _dark: "bg.muted" },
-            "[data-sub-row]:hover > &": { background: { base: "bg.muted", _dark: "bg.emphasized" } },
+            background: SUB_ROW_WELL,
+            "[data-sub-row]:hover > &": { background: SUB_ROW_WELL_HOVER },
         },
         // Its content — lead · detail · id — beside the gutter while the columns scroll sideways.
         subRowContent: {

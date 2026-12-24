@@ -3,9 +3,9 @@
  * Dual-licensed under AGPL-3.0 and commercial license. See LICENSE for details.
  * @vitest-environment jsdom
  *
- * The record the board's check reads beside its bins (#1551), on e3: the
+ * The record the board's check reads beside its bookings (#1551), on e3: the
  * mills' delivery schedule, the slice's `reference` source. The board writes
- * its day into it as into the bins' source, and the check is given that day's
+ * its day into it as into the bookings' source, and the check is given that day's
  * deliveries — read through the schedule's interval index, never the record
  * whole — which nothing draws: the rail offers none of the schedule. Another
  * session's change of the schedule reaches the check, and a read of it that
@@ -28,8 +28,8 @@ const decodeState = decodeBeast2For(RecordSliceStateType);
 const sameChoice = equalFor(RecordSliceStateType.fields.where.value);
 /** A source's narrowing, as the page's store holds it under the example's slice. */
 const source = (name: string) => decodeState(getStore().read(`ex.allocationDeliveries.${name}`)!);
-/** The day each source holds: the bins' under their `at`, the schedule's under its `from`. */
-const windows = () => ({ bins: source("bin").where.get("at"), schedule: source("reference").where.get("from") });
+/** The day each source holds: the bookings' under their `at`, the schedule's under its `from`. */
+const windows = () => ({ bookings: source("booking").where.get("at"), schedule: source("reference").where.get("from") });
 /** The check's issues the Issues tab lists, by the name the yard gives each kind: each one's title and detail. */
 const checked = (c: HTMLElement) => Object.fromEntries([...issuesTab(c).querySelectorAll<HTMLElement>('[data-allocation-issue-group^="custom:"]')].map(group => [
     group.getAttribute("data-allocation-issue-group")!.slice("custom:".length),
@@ -37,37 +37,37 @@ const checked = (c: HTMLElement) => Object.fromEntries([...issuesTab(c).querySel
 ]));
 /** What the check finds on Tue 11 May, the plan day. */
 const TUESDAY = {
-    "Delivery moved": [["LD-2210 · bin 3113", "Delivered to B-3 at 12:00 now · booked B-2 10:35"]],
-    "No delivery on the day": [["LD-2214 · bin 3117", "The mills' schedule delivers LD-2214 on another day"]],
+    "Delivery moved": [["LD-2210 · booking 3113", "Delivered to B-3 at 12:00 now · booked B-2 10:35"]],
+    "No delivery on the day": [["LD-2214 · booking 3117", "The mills' schedule delivers LD-2214 on another day"]],
     "Delivery not booked": [["LD-2233", "Delivered to B-1 at 19:00"]],
 };
 
-describe("the schedule the check reads beside the bins (#1551)", () => {
-    test("the board writes its day into the schedule's source as into the bins', and a step of the day moves both", async () => {
+describe("the schedule the check reads beside the bookings (#1551)", () => {
+    test("the board writes its day into the schedule's source as into the bookings', and a step of the day moves both", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
         const tuesday = windows();
-        expect(tuesday.bins).toBeDefined();
-        expect(sameChoice(tuesday.schedule!, tuesday.bins!)).toBe(true);
+        expect(tuesday.bookings).toBeDefined();
+        expect(sameChoice(tuesday.schedule!, tuesday.bookings!)).toBe(true);
         await key(c, "]");
         const wednesday = windows();
-        expect(sameChoice(wednesday.schedule!, wednesday.bins!)).toBe(true);
+        expect(sameChoice(wednesday.schedule!, wednesday.bookings!)).toBe(true);
         expect(sameChoice(wednesday.schedule!, tuesday.schedule!)).toBe(false);
         await key(c, "[");
         expect(sameChoice(windows().schedule!, tuesday.schedule!)).toBe(true);
     });
 
-    test("the check is given the day's deliveries alone: a bin booked off its load's bay and hour, one whose load the day delivers none of, and a delivery the day books no bin of; the next day's are the next day's", async () => {
+    test("the check is given the day's deliveries alone: a booking booked off its load's bay and hour, one whose load the day delivers none of, and a delivery the day books no booking of; the next day's are the next day's", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
         await tab(c, "Issues");
         expect(checked(c)).toEqual(TUESDAY);
-        // Wed 12 May books no bin, and LD-2214, moved there, is the delivery to book.
+        // Wed 12 May books no booking, and LD-2214, moved there, is the delivery to book.
         await key(c, "]");
         expect(checked(c)).toEqual({ "Delivery not booked": [["LD-2214", "Delivered to B-2 at 09:00"]] });
         await key(c, "[");
         expect(checked(c)).toEqual(TUESDAY);
     });
 
-    test("while the day's bins and the schedule are read the Issues tab shows it is loading, its count unsaid, and never says there are no issues; read, it says what the check finds (#1595)", async () => {
+    test("while the day's bookings and the schedule are read the Issues tab shows it is loading, its count unsaid, and never says there are no issues; read, it says what the check finds (#1595)", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
         await tab(c, "Issues");
         expect(checked(c)).toEqual(TUESDAY);
@@ -93,7 +93,7 @@ describe("the schedule the check reads beside the bins (#1551)", () => {
         expect(reads.filter(request => request.kind === "find" && request.query.get("index") !== "yard_deliveries_by_time")).toEqual([]);
     });
 
-    test("another session's change of the schedule reaches the check: LD-2210 delivered to B-2 in its bin's hour is booked as delivered", async () => {
+    test("another session's change of the schedule reaches the check: LD-2210 delivered to B-2 in its booking's hour is booked as delivered", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
         await tab(c, "Issues");
         expect(checked(c)).toEqual(TUESDAY);
@@ -106,7 +106,7 @@ describe("the schedule the check reads beside the bins (#1551)", () => {
 
     test("a read of the schedule that fails is the day's: said once, with Retry, on the board and on the footer's line; Retry, the fault gone, lands the day", async () => {
         const { container: c } = await h.mount(ex.allocationDeliveries);
-        const said = () => [...slot(c, "main").querySelectorAll<HTMLElement>("[data-allocation-read-line]")];
+        const said = () => [...slot(c, "main").querySelectorAll<HTMLElement>("[data-allocation-read-line=failed]")];
         const stop = h.unavailable(ex.yardDeliveries);
         // Thu 13 May, two days on: a day the board has not read ahead.
         await key(c, "]"); await key(c, "]");

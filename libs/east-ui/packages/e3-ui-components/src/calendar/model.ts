@@ -52,7 +52,7 @@ export const NOTHING_UNCOUNTED: CalendarUncounted = { names: [], all: false, res
 /** A slot recipe's styles. */
 export type CalendarStyles = Record<string, Record<string, unknown>>;
 
-import { DAY, dayStart, meetsInstantWindow, weekStart } from "../shared/schedule/window.js";
+import { DAY, dayStart, meetsInstantWindow, periodRange, weekStart } from "../shared/schedule/window.js";
 export { DAY, NARROW_WIDTH, dayStart, weekStart } from "../shared/schedule/window.js";
 
 /** A Calendar event's scheduled start as a Date; `undefined` for an unscheduled event. */
@@ -95,21 +95,12 @@ export function viewPeriod(view: Pick<CalendarView, "layout" | "period">): Calen
 }
 /** Calendar days including the surrounding weeks of a month. */
 export function calendarRange(view: CalendarView, settings: CalendarValue["settings"]): CalendarRange {
-    const current = dayStart(view.date);
     const period = viewPeriod(view);
-    let from = current;
-    let to = new Date(from.getTime() + DAY);
-    if (period === "week") {
-        from = weekStart(current, settings.weekStart.type === "sunday");
-        to = new Date(from.getTime() + 7 * DAY);
-    } else if (period === "month") {
-        from = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1));
-        to = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1));
-        if (view.layout === "calendar") {
-            from = weekStart(from, settings.weekStart.type === "sunday");
-            const final = weekStart(new Date(to.getTime() - 1), settings.weekStart.type === "sunday");
-            to = new Date(final.getTime() + 7 * DAY);
-        }
+    const sunday = settings.weekStart.type === "sunday";
+    let { from, to } = periodRange(view.date, period, sunday);
+    if (period === "month" && view.layout === "calendar") {
+        from = weekStart(from, sunday);
+        to = new Date(weekStart(new Date(to.getTime() - 1), sunday).getTime() + 7 * DAY);
     }
     const days: Date[] = [];
     for (let day = from; compareDate(day, to) < 0; day = new Date(day.getTime() + DAY)) {

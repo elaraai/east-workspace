@@ -8,7 +8,7 @@
  * records it draws, by primary key — and, where no key of a source sought
  * through e3 matches, by the names its rail searches — never what the builder
  * draws. One engine seeks, lists and picks for every
- * builder — the Plan's rows, the Calendar's event kinds, the Allocation's bins,
+ * builder — the Plan's rows, the Calendar's event kinds, the Allocation's bookings,
  * the Roster's people, the Flowchart's states, the Schematic's kinds and the
  * Sheet's rows; a builder names its sources, how a found row reads as its item,
  * its line's words and what a pick does, and renders.
@@ -51,7 +51,7 @@
  * shows its narrowing holds — over the rows the list read, where they carry
  * them, else by their keys — and which choices hide those it does not; beside
  * it, the builder names the sources it reads as hiding a row (the resource a
- * layout lays an event on, a bin's lane, the people the rail shows), which are
+ * layout lays an event on, a booking's lane, the people the rail shows), which are
  * asked the same. A pick reads its row again and hands it to the builder, the
  * latest pick alone: a newer pick, a new query or a clear leaves one on its way
  * behind, and a query asked again leaves it standing. A builder that takes
@@ -446,7 +446,7 @@ export interface SearchRecordsOptions<T> {
     readonly noMatchesText?: string | undefined;
     /**
      * The sources the builder reads as hiding each of some found rows, beside a source's own — the resource a layout lays
-     * an event on, a bin's lane, the people the rail shows — each with the row of it the found row stands on.
+     * an event on, a booking's lane, the people the rail shows — each with the row of it the found row stands on.
      */
     readonly hidings?: ((items: readonly T[]) => readonly (readonly RowHiding[])[] | Promise<readonly (readonly RowHiding[])[]>) | undefined;
     /** Whether the builder knows that each source it names hides the row it stands on, so a line says so at once; by default it does. */

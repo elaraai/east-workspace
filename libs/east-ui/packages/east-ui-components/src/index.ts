@@ -744,6 +744,7 @@ export {
     type CascadeBox,
     type Landing,
     type LandingAttributes,
+    type LandingStage,
     type LandingStyles,
     type ElaraEyeProps,
     type ElaraEyeSize,

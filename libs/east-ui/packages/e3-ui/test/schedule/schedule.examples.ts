@@ -19,7 +19,7 @@
  *   steps, one record of every kind of step, a kind per case of its `kind`
  *   field (`Schedule.events.kinds`, #1769).
  * - Builder Interfaces Spec §4's: a warehouse's duties and weeks, the
- *   Roster's, and a kiln yard's bins and days, the Allocation's.
+ *   Roster's, and a kiln yard's bookings and days, the Allocation's.
  *
  * Each is bound as an app binds it, through its patch door.
  */
@@ -202,7 +202,7 @@ export const schedulePrintSteps = e3.record("schedule_print_steps", DictType(Str
     }),
 });
 
-// ── Builder Interfaces Spec §4: a warehouse's duties, a kiln yard's bins ────
+// ── Builder Interfaces Spec §4: a warehouse's duties, a kiln yard's bookings ────
 
 /** A duty: the Roster's roles beside fields of the app's own. */
 export const ScheduleDuty = StructType({
@@ -213,8 +213,8 @@ export const ScheduleDuty = StructType({
 });
 /** A duty with only the Roster's required roles, its person a plain key. */
 export const SchedulePlainDuty = StructType({ person: StringType, start: DateTimeType, end: DateTimeType, shift: StringType, team: StringType });
-/** A bin: the Allocation's roles beside the yard's own fields. */
-export const ScheduleBin = StructType({
+/** A booking: the Allocation's roles beside the yard's own fields. */
+export const ScheduleBooking = StructType({
     bay: StringType, at: DateTimeType, load: OptionType(StringType), m3: FloatType, kilns: DictType(StringType, FloatType),
     dryFor: TimeStepType, spec: OptionType(StringType), specMeasured: StringType, instruction: OptionType(StringType),
 });
@@ -256,8 +256,8 @@ export const schedulePlainDuties = e3.record("schedule_plain_duties", DictType(S
         patch: mutation.patch(),
     }),
 });
-/** The bins: one on Tuesday 11 May 2027, on its kiln. */
-export const scheduleBins = e3.record("schedule_bins", DictType(StringType, ScheduleBin), {
+/** The bookings: one on Tuesday 11 May 2027, on its kiln. */
+export const scheduleBookings = e3.record("schedule_bookings", DictType(StringType, ScheduleBooking), {
     initial: new Map([
         ["3103", { bay: "B-1", at: new Date("2027-05-11T02:15:00Z"), load: some("LD-2203"), m3: 24, kilns: new Map([["K-109", 24]]),
             dryFor: variant("days", 9), spec: some("MC14"), specMeasured: "MC14", instruction: some("Hold at 40 °C on arrival") }],

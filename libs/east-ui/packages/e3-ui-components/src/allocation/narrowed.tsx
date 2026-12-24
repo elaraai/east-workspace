@@ -6,8 +6,8 @@
 /**
  * What the narrowing shows (#1336, #1339, #1372): the board reads each source
  * of its `Slice.bindRecords` itself — the lanes, the resources and the
- * arrivals, each under the slot the app names it by (the bin kind's
- * `resource.of`, its `parts.of`, and `arrivals`) — through the shared source
+ * requests, each under the slot the app names it by (the booking kind's
+ * `resource.of`, its `allocations.of` and its `request.of`) — through the shared source
  * visibility, and a source with nothing chosen and no page scope (#1621)
  * reads no page and hides nothing. Fits, checks and totals never see it.
  *
@@ -18,30 +18,27 @@ import { Box, Button } from "@chakra-ui/react";
 import { SortedMap, StringType, StructType, compareFor, printFor, type ValueTypeOf } from "@elaraai/east";
 import { RecordSliceWhereType, type RecordSliceBindType } from "@elaraai/east-ui/internal";
 import { EmptyStateView } from "@elaraai/east-ui-components";
-import { sourcePart, useSourceVisibility, type KeyVisibility } from "../shared/schedule/visibility.js";
+import { sourcePart } from "../shared/schedule/visibility.js";
 import type { AllocationStyles, AllocationValue } from "./model.js";
-import { one } from "./nouns.js";
 
 /** No choice of a source's: what a source the slice does not have narrows by. */
 const NO_CHOICES: ValueTypeOf<typeof RecordSliceWhereType> = new SortedMap([], compareFor(StringType));
-const printNarrowing = printFor(StructType({ bins: StringType, lanes: RecordSliceWhereType, resources: RecordSliceWhereType, arrivals: RecordSliceWhereType }));
+const printNarrowing = printFor(StructType({ bookings: StringType, lanes: RecordSliceWhereType, resources: RecordSliceWhereType, requests: RecordSliceWhereType }));
 
 /** A narrowed source's role: what its rows are on the board. */
-export type NarrowedSource = "lanes" | "resources" | "arrivals";
-
-/** The noun a source's rows are. */
-const NOUN = { lanes: "lane", resources: "resource", arrivals: "arrival" } as const;
+export type NarrowedSource = "lanes" | "resources" | "requests";
 
 /**
- * The slot the slice names a source by: the lanes' and the resources' the bin
- * kind's own (`resource.of`, `parts.of`), the arrivals' `arrivals`.
+ * The slot the slice names a source by, each the booking kind's own: the lanes'
+ * `resource.of`, the resources' `allocations.of` and the requests' `request.of` —
+ * `requests` where the app declares them bare.
  *
  * @param value - The payload
  * @param source - The source's role
  * @returns Its name in the slice
  */
 export function narrowingSlot(value: AllocationValue, source: NarrowedSource): string {
-    return source === "lanes" ? value.bin.lanes : source === "resources" ? value.bin.parts : "arrivals";
+    return source === "lanes" ? value.booking.lanes : source === "resources" ? value.booking.allocations : value.source;
 }
 
 /**
@@ -56,32 +53,17 @@ export function narrowingPart(value: AllocationValue, source: NarrowedSource): V
 }
 
 /**
- * The board's narrowing, as text (#1398): the bins' own choices, apart from
+ * The board's narrowing, as text (#1398): the bookings' own choices, apart from
  * the day the board writes into their range, and the lanes', the resources'
- * and the arrivals' — what a view keeps its place across.
+ * and the requests' — what a view keeps its place across.
  *
  * @param value - The payload
- * @param binChoices - The bins' own source's choices, printed (`binChoicesOf`)
+ * @param bookingChoices - The bookings' own source's choices, printed (`bookingChoicesOf`)
  * @returns The narrowing, printed
  */
-export function narrowingText(value: AllocationValue, binChoices: string): string {
+export function narrowingText(value: AllocationValue, bookingChoices: string): string {
     const where = (source: NarrowedSource) => narrowingPart(value, source)?.read().where ?? NO_CHOICES;
-    return printNarrowing({ bins: binChoices, lanes: where("lanes"), resources: where("resources"), arrivals: where("arrivals") });
-}
-
-/**
- * Which of a source's rows show: its narrowed keys while a choice or its
- * page's scope narrows it, every row — and no read — while neither does.
- *
- * @param value - The payload
- * @param source - The source's role
- * @param rows - Every row of it, in order
- * @returns The keys to show, and the narrowing's state
- */
-export function useNarrowed(value: AllocationValue, source: NarrowedSource, rows: readonly { key: string }[]): KeyVisibility {
-    const noun = value.labels[NOUN[source]];
-    return useSourceVisibility(value.slice.type === "some" ? value.slice.value : undefined, narrowingSlot(value, source), value.narrowed[source], rows,
-        { changed: `${noun.one} results changed; retry the narrowing.`, failed: `Could not load ${one(noun)} results` });
+    return printNarrowing({ bookings: bookingChoices, lanes: where("lanes"), resources: where("resources"), requests: where("requests") });
 }
 
 /**
@@ -91,10 +73,10 @@ export function useNarrowed(value: AllocationValue, source: NarrowedSource, rows
  * a choice narrows a source.
  */
 export interface AllocationNarrowed {
-    /** Whether a choice of the viewer's narrows the lanes, the resources, the arrivals. */
+    /** Whether a choice of the viewer's narrows the lanes, the resources, the requests. */
     readonly lanes: boolean;
     readonly resources: boolean;
-    readonly arrivals: boolean;
+    readonly requests: boolean;
     /** Clears every choice of the narrowing's, the page's scope kept. */
     readonly clear: () => void;
 }
@@ -107,9 +89,9 @@ export interface AllocationNarrowed {
  * @returns The narrowing; `undefined` while no choice narrows a source
  */
 export function allocationNarrowed(value: AllocationValue, chosen: Readonly<Record<NarrowedSource, boolean>>): AllocationNarrowed | undefined {
-    const { lanes, resources, arrivals } = chosen;
-    if (value.slice.type !== "some" || !(lanes || resources || arrivals)) return undefined;
-    return { lanes, resources, arrivals, clear: value.slice.value.slice.clearAll };
+    const { lanes, resources, requests } = chosen;
+    if (value.slice.type !== "some" || !(lanes || resources || requests)) return undefined;
+    return { lanes, resources, requests, clear: value.slice.value.slice.clearAll };
 }
 
 /**

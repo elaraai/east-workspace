@@ -7,7 +7,7 @@
  * phone's main as a list of explicit-action cards, each its head — its title
  * over its lines, one button — and its actions. Each builder names these parts
  * in its own recipe, as the footer's rail is named (the Allocation's `card` is
- * its Timeline's bin).
+ * its Timeline's booking).
  */
 import { planElementConflict, planElementDrafted, planElementFocus, planElementSelected } from "./plan/focus.js";
 import { timeHeaderText } from "./time/axis.js";

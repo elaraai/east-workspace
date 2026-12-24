@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from "playwright/test";
 import { addedCount, addedSince, recordAddedRules } from "./added-rules";
-import { open as openAllocation, size as sizeAllocation } from "./allocation-page";
+import { libraryCard, open as openAllocation, size as sizeAllocation } from "./allocation-page";
 import { sizeBuilder, visitBuilder } from "./builder-page";
 import { PRESS_A1, boxOf, dayOf, libraryOf, openCards, openPrintWorks } from "./plan-builder-page";
 import { settled } from "./settle";
@@ -99,7 +99,7 @@ test("a Roster's first drag adds no rule to the page's styles as it is picked up
     await letGo(page);
 });
 
-test("an Allocation's first drag on its Timeline adds no rule to the page's styles as it is picked up or carried, of a card, of an arrival or of a card's connector @desktop", async ({ page }) => {
+test("an Allocation's first drag on its Timeline adds no rule to the page's styles as it is picked up or carried, of a card, of a request or of a card's connector @desktop", async ({ page }) => {
     await recordAddedRules(page);
     await page.setViewportSize({ width: 2160, height: 1200 });
     const entry = await openAllocation(page, "allocationKilnYard", "light");
@@ -118,14 +118,14 @@ test("an Allocation's first drag on its Timeline adds no rule to the page's styl
     await carried(page, body, "a card");
     await letGo(page);
 
-    // An arrival from the Library, carried over the same hour.
-    const item = frame.locator('[data-allocation-library="arrivals"] [data-library-item="arrival:LD-2236"]');
+    // A request from the Library, carried over the same hour.
+    const item = libraryCard(frame, "request", "booking", "LD-2236");
     await item.scrollIntoViewIfNeeded();
     await item.hover();
-    const arrival = await pickUp(page, item, () => expect(timeline).toHaveAttribute("data-allocation-drag", "arrival"), "an arrival");
+    const request = await pickUp(page, item, () => expect(timeline).toHaveAttribute("data-allocation-drag", "request"), "a request");
     await free.hover();
     await settled(page);
-    await carried(page, arrival, "an arrival");
+    await carried(page, request, "a request");
     await letGo(page);
 
     // A selected card's connector, carried over a kiln that takes it or refuses it.
@@ -157,9 +157,9 @@ test("an Allocation's first drag on its Table adds no rule to the page's styles 
     await table.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await settled(page);
 
-    const chip = await pickUp(page, table.locator('[data-allocation-row="bin:3103"] [data-allocation-chip=arrival]'), () => expect(table).toHaveAttribute("data-allocation-drag", "body"), "a chip", 30);
+    const chip = await pickUp(page, table.locator('[data-allocation-row="booking:3103"] [data-allocation-chip=request]'), () => expect(table).toHaveAttribute("data-allocation-drag", "body"), "a chip", 30);
     await expect(moveGhost(page)).toBeVisible();
-    await table.locator("[data-allocation-placeholder=arrival]").first().hover();
+    await table.locator("[data-allocation-placeholder=request]").first().hover();
     await settled(page);
     await carried(page, chip, "a chip");
     await letGo(page);

@@ -23,7 +23,9 @@
  * ellipsis. Collapsed, the rail: a bar holding the expand control, then the
  * icon tile, the count, any mark, the label and the detail, read down the rail — the
  * tile and the count in the brand while the pane is active, as the
- * inspector's are while a tile is selected. While its host's placeholder
+ * inspector's are while a tile is selected — and under them what the pane's
+ * host lists there (`railBody`, #2092): the rest of the rail, scrolling with
+ * no scrollbar, which would take a third of it. While its host's placeholder
  * stands in for its bodies (`data-dock-settling`, a hand test, 8 Dec 2026)
  * the open body has no height and is laid out not at all
  * (`content-visibility: hidden`): what it holds keeps its layout, and hears
@@ -66,7 +68,7 @@ const CAPS = {
 
 export const dockSlotRecipe = defineSlotRecipe({
     className: "elara-dock",
-    slots: ["root", "header", "tabs", "tabList", "tab", "tabLabel", "tabCount", "tabMore", "toggle", "body", "railBar", "rail", "iconTile", "badge", "railMark", "railLabel", "railDetail"],
+    slots: ["root", "header", "tabs", "tabList", "tab", "tabLabel", "tabCount", "tabMore", "toggle", "body", "railBar", "rail", "iconTile", "badge", "railMark", "railLabel", "railDetail", "railBody"],
     base: {
         root: {
             display: "flex",
@@ -356,6 +358,19 @@ export const dockSlotRecipe = defineSlotRecipe({
             color: "fg.subtle",
             "[data-active] > &": { color: "fg" },
             "[data-orientation=vertical] &": { writingMode: "horizontal-tb", maxHeight: "none", maxWidth: "340px" },
+        },
+        /* What a pane lists on its rail: the room under the label, from edge to edge, to the rail's foot. */
+        railBody: {
+            flex: "1 1 0",
+            minHeight: 0,
+            minWidth: 0,
+            width: "100%",
+            marginBottom: "-14px",
+            overflowY: "auto",
+            overflowX: "hidden",
+            scrollbarWidth: "none",
+            "&::-webkit-scrollbar": { display: "none" },
+            "[data-orientation=vertical] &": { width: "auto", height: "100%", marginBottom: "0", marginRight: "-14px", overflowX: "auto", overflowY: "hidden" },
         },
     },
 });

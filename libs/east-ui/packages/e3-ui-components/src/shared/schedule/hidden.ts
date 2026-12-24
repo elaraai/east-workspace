@@ -13,7 +13,7 @@
  * of its sources hide a row in the layout it shows — the Sheet's `rows`
  * source, the Roster's people's, each of the Calendar's event kinds' and,
  * where a view lays resources out, its resource kinds', the Allocation's lanes',
- * arrivals' and resources', the Schematic's kinds' — what its line names, and
+ * requests' and resources', the Schematic's kinds' — what its line names, and
  * how it selects and reveals a row once drawn (`hidden-pick.tsx`' pick).
  *
  * - **A choice alone.** For each choice the index rules let stand alone
@@ -534,7 +534,7 @@ export function useHidden(input: SourceHiddenInput): SourceHidden {
  * Schematic's, whose records may be keyed by any type, each id read back at it.
  * Its narrowing followed as a choice moves it, the same object while its
  * choices hold, its answers kept by its record's revision: the Allocation's
- * lanes, resources and arrivals, the Roster's people, each of the Calendar's
+ * lanes, resources and requests, the Roster's people, each of the Calendar's
  * event and resource kinds, and the Flowchart's and the Schematic's kinds
  * (`hidden-pick.tsx`' `HideSources`).
  *
@@ -588,7 +588,7 @@ export function clearHiding(part: Bind, answer: HiddenAnswer | undefined, window
 
 /**
  * A source a builder reads as hiding a row — as the layout it shows draws the row: the source's hidden pick, and the
- * source's row the row stands on, by its id — the row itself, or the lane a bin stands in, the resource an event is drawn
+ * source's row the row stands on, by its id — the row itself, or the lane a booking stands in, the resource an event is drawn
  * on.
  */
 export interface RowHiding {

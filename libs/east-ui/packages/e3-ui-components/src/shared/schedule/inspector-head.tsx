@@ -13,7 +13,7 @@ import { statusAttributes, type DrawnStatus } from "../status.js";
 
 /**
  * The shared Plan/Calendar inspector heading, using the inspector's existing recipe slots; `children` sit under its row, in
- * its section (the Allocation's bin actions). Given `home`, it is its view's home: where the keyboard lands as the control it
+ * its section (the Allocation's booking actions). Given `home`, it is its view's home: where the keyboard lands as the control it
  * was on goes with the view (`focus-home.ts`, #1398), as every builder's Details takes it. Given `writes` — its view takes
  * edits — its marks' row stands while it holds neither a status nor a chip, kept a chip tall by the recipe
  * (`data-writes`), so a draft's chip arriving with the view's first edit moves nothing under it (#1584). After it, in the

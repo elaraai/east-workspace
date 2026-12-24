@@ -5,7 +5,7 @@
 
 /**
  * The event a pick in Search Records gives the keyboard to (#1398), as the
- * Allocation's bin is given it (`allocation/bin-focus.ts`). The Calendar
+ * Allocation's booking is given it (`allocation/bin-focus.ts`). The Calendar
  * selects the event and brings it into view, and the element that stands for
  * it where its ring is drawn — a time grid's or a timeline's block, a month's
  * chip, an agenda card's head — takes the focus as it is drawn, so the
