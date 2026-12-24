@@ -164,7 +164,10 @@ Task → What do you need?
     │   ├─ DateTime → East.DateTime.fromComponents(), .roundDownDay(), .parseFormatted()
     │   │   (fromComponents normalises an out-of-range component into the next — (2024, 2, 31) is 2024-03-02 —
     │   │    so validate by round-tripping getMonth(), not by range-checking)
-    │   ├─ Array → East.Array.range(), .linspace(), .generate() · Set → East.Set.generate() · Dict → East.Dict.generate()
+    │   ├─ Array → East.Array.range(), .linspace(), .generate() · Set → East.Set.generate() · Dict → East.Dict.generate(),
+    │   │   .collect(K, V, ($, emit) => …, onConflict?) — entries emitted in any order, for a Dict that may be larger than
+    │   │   memory (east-c keeps it on disk) ❗ read-only (.copy() to change it), its values hold no function and no Ref,
+    │   │   onConflict is associative
     │   ├─ Blob → East.Blob.encodeBeast() · String → East.String.printJson(), East.String.printError()
     │   ├─ Vector → East.Vector.zeros(), .ones(), .fill(), .fromArray(), .sparseAxpy(), .sparseFromPairs(),
     │   │   .sparseFilterGt() (sparse pairs are {ix: Vector<Integer>, v: Vector<T>}, ix strictly ascending)
