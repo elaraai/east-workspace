@@ -537,42 +537,6 @@ describe("runner protocol corpus", () => {
             }
         });
 
-        test("a Dict a program collects from more entries than a run holds, read back in key order", () => {
-            // 7919 is prime to 100,000: the keys come permuted, 40,000 of them
-            // twice, and the values join in the order they were emitted.
-            const program = East.function([FunctionType([StringType, StringType], NullType)], NullType, ($, emit) => {
-                const collected = $.const(East.Dict.collect(StringType, StringType, ($, put) => {
-                    $.for(East.Array.range(0n, 140_000n), ($, i) => {
-                        $(put(East.str`k${i.multiply(7919n).remainder(100_000n)}`, East.str`${i.remainder(9n)}`));
-                    });
-                }, (_$, held, more) => held.concat(more)));
-                $.for(collected, ($, value, key) => {
-                    $(emit(key, value));
-                });
-            }).toIR();
-            const joined = new SortedMap<string, string>(undefined, compareFor(StringType));
-            for (let i = 0; i < 140_000; i++) {
-                const key = `k${(i * 7919) % 100_000}`;
-                joined.set(key, `${joined.get(key) ?? ""}${i % 9}`);
-            }
-            const out = new Map<string, Uint8Array>();
-            addManifest(out, "out/0.beast2", DictType(StringType, StringType), joined.entries());
-            cases.push({
-                dir: "dict-collected",
-                files: new Map([
-                    ["program.beast2", encodeEastIR(program)],
-                    ["unit.beast2", encodeBeast2For(UnitType)({
-                        work: variant("run", { program: "program.beast2", inputs: [], output: variant("dict", { dir: "out", merge: none }), decode: variant("lazy", null) }),
-                        platforms: [],
-                        threads: 1n,
-                        fetch: false,
-                        result: "result.beast2",
-                    })],
-                ]),
-                expected: { name: "a Dict a program collects from more entries than a run holds, read back in key order", outcome: variant("ok", null), outputs: [...out].map(([path, bytes]) => ({ path, bytes })), absent: ["out/1.beast2"] },
-            });
-        });
-
         test("a Dict key two runs hold without a merge fails, naming it", () => {
             // The first key emitted again once its run has closed: the merge of
             // the runs meets it, and says what the RunSorter says within one.
@@ -1484,7 +1448,8 @@ describe("runner protocol corpus", () => {
 
     describe("steps", () => {
         const RowsType = DictType(StringType, IntegerType);
-        const rows = new SortedMap(Array.from({ length: 20_000 }, (_, i) => [`k${String(i).padStart(7, "0")}`, BigInt(i)] as [string, bigint]), compareFor(StringType));
+        const stringOrder = compareFor(StringType);
+        const rows = new SortedMap(Array.from({ length: 20_000 }, (_, i) => [`k${String(i).padStart(7, "0")}`, BigInt(i)] as [string, bigint]), stringOrder);
         /** Every third row, its value doubled. */
         const writesOf = East.function([RowsType, EmitStringInteger], NullType, ($, rows, emit) => {
             $.for(rows, ($, value, key) => {
@@ -1545,6 +1510,38 @@ describe("runner protocol corpus", () => {
             stepped("steps-fetch", "two steps of a host that places segments as they are read", [emitWrites(), sumWrites()], [wrote, summed], { fetch: true });
             stepped("steps-one", "a unit whose steps are one is that step", [emitWrites()], [wrote]);
             stepped("steps-threads-4", "two steps on four threads", [emitWrites(), sumWrites()], [wrote, summed], { threads: 4n });
+        });
+
+        test("a step reads in key order what the one before it emitted in none, past what one run holds", () => {
+            // 7919 is prime to 100,000: the keys come permuted, 40,000 of them
+            // twice, and a key's texts join in the order they were emitted.
+            const TextsType = DictType(StringType, StringType);
+            const EmitText = FunctionType([StringType, StringType], NullType);
+            const emitTexts = East.function([EmitText], NullType, ($, emit) => {
+                $.for(East.Array.range(0n, 140_000n), ($, i) => {
+                    $(emit(East.str`k${i.multiply(7919n).remainder(100_000n)}`, East.str`${i.remainder(9n)}`));
+                });
+            }).toIR();
+            const join = East.function([StringType, StringType, StringType], StringType, (_$, _key, held, more) => held.concat(more)).toIR();
+            /** The keys emitted twice. */
+            const joinedOf = East.function([TextsType, EmitText], NullType, ($, texts, emit) => {
+                $.for(texts, ($, text, key) => {
+                    $.if(text.length().greaterThan(1n), ($) => {
+                        $(emit(key, text));
+                    });
+                });
+            }).toIR();
+
+            const texts = new Map<string, Uint8Array>();
+            assert.equal(addPart(texts, "texts", TextsType, emissionsOf(emitTexts, [], true), { merge: join.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown }), 2, "the element cap closes a run");
+            const joined = new SortedMap<string, string>(undefined, stringOrder);
+            for (let i = 0; i < 40_000; i++) joined.set(`k${(i * 7919) % 100_000}`, `${i % 9}${(i + 100_000) % 9}`);
+            const twice = new Map<string, Uint8Array>();
+            addManifest(twice, "joined/0.beast2", TextsType, joined.entries());
+            stepped("steps-two-runs", "a Dict emitted in no key order past what one run holds, its repeated keys joined, read by the next step's program", [
+                variant("run", { program: "emit-texts.beast2", inputs: [], output: variant("dict", { dir: "texts", merge: some("join.beast2") }), decode: lazily }),
+                variant("run", { program: "joined-of.beast2", inputs: ["texts/0.beast2"], output: variant("dict", { dir: "joined", merge: none }), decode: lazily }),
+            ], [texts, twice], { files: [["emit-texts.beast2", encodeEastIR(emitTexts)], ["join.beast2", encodeEastIR(join)], ["joined-of.beast2", encodeEastIR(joinedOf)]] });
         });
 
         test("steps of other kinds: a delivery taken in, and parts merged, then read", () => {
@@ -3153,6 +3150,60 @@ describe("runner protocol corpus", () => {
                         files: unitOf(staged, program, options),
                         expected: { name, outcome: variant("ok", null), outputs: [...[...emitted].map(([path, bytes]) => ({ path, bytes })), ...staged.outputs], absent: staged.absent },
                         unchanged: [[], staged.unchanged],
+                        reads: staged.reads,
+                    });
+                }
+
+                // What a program writes, the changes that come of it, and those
+                // applied: three steps, over rows two of them read. The writes
+                // come greatest key first and each in two parts, and the
+                // changes are those of the one step above only where the parts
+                // joined in the order they were emitted.
+                const WritesType = DictType(RowKey, StringType);
+                const writesOf = East.function([RowsType, FunctionType([RowKey, StringType], NullType)], NullType, ($, rows, emit) => {
+                    $.for(rows, ($, _row, key) => {
+                        const at = $.const(key.unwrap("own").negate().add(5_998n));
+                        $(emit(variant("own", at), "wri"));
+                        $(emit(variant("own", at), "te"));
+                    });
+                }).toIR();
+                const join = East.function([RowKey, StringType, StringType], StringType, (_$, _key, held, more) => held.concat(more)).toIR();
+                const changesOf = East.function([WritesType, RowsType, FunctionType([DeltaKey, DeltaOp], NullType)], NullType, ($, writes, rows, emit) => {
+                    $.for(writes, ($, text, key) => {
+                        const row = $.const(rows.get(key));
+                        $.if(text.equals("write").and(() => row.ms.remainder(2n).equals(0n)), ($) => {
+                            $(emit(variant("primary", key), variant("primary", variant("delete", row))));
+                            $(emit(variant("by_site", { ik: row.site, k: key }), variant("by_site", variant("delete", null))));
+                            $(emit(variant("time", { ik: row.site, k: "own" }), variant("time", variant("add", { count: -1n, ms: row.ms.negate() }))));
+                        });
+                    });
+                }).toIR();
+                const wrote = new Map<string, Uint8Array>();
+                addPart(wrote, "writes", WritesType, emissionsOf(writesOf, [own], true), { merge: join.compile([]) as (key: unknown, acc: unknown, value: unknown) => unknown });
+                for (const [dir, name, options] of [
+                    ["steps-writes-patch", "a program's writes, the changes they come to, and those applied", {}],
+                    ["steps-writes-patch-fetch", "a program's writes, the changes they come to, and those applied, of a host that places segments as they are read", { fetch: true }],
+                ] as const) {
+                    const staged = stage(write.jobs, "fetch" in options);
+                    const files = unitOf(staged, changesOf);
+                    files.set("writes-of.beast2", encodeEastIR(writesOf));
+                    files.set("join.beast2", encodeEastIR(join));
+                    files.set("unit.beast2", encodeBeast2For(UnitType)({
+                        work: variant("steps", [
+                            variant("run", { program: "writes-of.beast2", inputs: ["rows.beast2"], output: variant("dict", { dir: "writes", merge: some("join.beast2") }), decode: variant("lazy", null) }),
+                            variant("run", { program: "program.beast2", inputs: ["writes/0.beast2", "rows.beast2"], output: variant("dict", { dir: "delta", merge: some("merge.beast2") }), decode: variant("lazy", null) }),
+                            patchStep(staged.jobs),
+                        ]),
+                        platforms: [],
+                        threads: 1n,
+                        fetch: "fetch" in options,
+                        result: "result.beast2",
+                    }));
+                    cases.push({
+                        dir,
+                        files,
+                        expected: { name, outcome: variant("ok", null), outputs: [...[...wrote, ...emitted].map(([path, bytes]) => ({ path, bytes })), ...staged.outputs], absent: staged.absent },
+                        unchanged: [[], [], staged.unchanged],
                         reads: staged.reads,
                     });
                 }

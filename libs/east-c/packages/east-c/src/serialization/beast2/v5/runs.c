@@ -14,7 +14,6 @@
  *
  * A run is written as a blob, through the element writer to the sink, or as a
  * manifest directory, through the manifest writer — the segments are the same.
- * A sorter of directories may have a sink too, for a run that is its only one.
  *
  * What is written when the open run closes continues the run before it where its
  * keys all come after that run's (SPEC.md, "Going on with a run"): elements
@@ -82,8 +81,7 @@ struct Beast2RunSorter {
     EastSourceMap *sm; /* one reference: the runs' header map, or NULL */
     int32_t codec;
     bool parallel;
-    Beast2RunSink sink;       /* where a blob sorter's runs go; for a sorter of manifest
-                                 directories, its only run's, or its open() NULL */
+    Beast2RunSink sink;       /* where a blob sorter's runs go */
     Beast2RunPlaces places;   /* where a sorter of manifest directories writes each run; its path()
                                  NULL for a blob sorter */
     EastCompiledFn *merge_fn; /* borrowed: folds a Dict key added again, or NULL */
@@ -245,11 +243,6 @@ Beast2RunSorter *east_beast2_run_sorter_new_dirs(EastType *type, int32_t codec_i
         return NULL;
     }
     return run_sorter_new(type, codec_id, NULL, places, merge_fn, union_mode);
-}
-
-void east_beast2_run_sorter_set_only(Beast2RunSorter *s, const Beast2RunSink *only)
-{
-    if (s && only && s->places.path) s->sink = *only;
 }
 
 void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel)
@@ -476,12 +469,11 @@ static void run_sorter_duplicate_error(Beast2RunSorter *s, EastValue *key)
 
 /* Begins run `s->runs`, `last` the one finish() writes whole: a manifest
  * directory where the sorter's places say, else a blob through the element writer
- * to the sink — a blob sorter's every run, and the only run of a sorter of
- * directories that has a sink for it. */
+ * to the sink. */
 static bool run_sorter_open_run(Beast2RunSorter *s, bool last)
 {
     size_t run = s->runs++;
-    if (s->places.path && !(last && run == 0 && s->sink.open)) {
+    if (s->places.path) {
         char *path = s->places.path(s->places.ctx, run, last);
         if (!path) return false;
         s->out.dir =

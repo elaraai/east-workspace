@@ -28,7 +28,7 @@ import { record } from './record.js';
 import type { IndexBuilder, IndexDraft } from './record-builders.js';
 import { builtIndex, buildMutationProgram, indexBuildProgram, indexEntryKeyType, indexMaintenance } from './record-programs.js';
 import { package_ } from './package.js';
-import { assertEast, parsed } from './test-helpers.js';
+import { assertEast, compiledProgram, parsed } from './test-helpers.js';
 import type { RecordDef, RecordIndexDef } from './types.js';
 
 /** One service's parcels at a station: how many came through, and how many still wait. */
@@ -136,7 +136,7 @@ function collectionOf(rec: RecordDef, index: RecordIndexDef, rows: Stations) {
 
 /** The delta a write's program emits for `state` and its arguments, by target: each index's ops by entry. */
 function deltaOf(rec: RecordDef, mutation: string, state: Stations, args: readonly unknown[]): Map<string, [unknown, unknown][]> {
-  const write = buildMutationProgram(rec, rec.mutations[mutation]!).compile([]);
+  const write = compiledProgram(buildMutationProgram(rec, rec.mutations[mutation]!));
   const byTarget = new Map<string, [unknown, unknown][]>();
   write(state, ...args, (key: { type: string; value: unknown }, op: { type: string; value: unknown }) => {
     assert.notEqual(key.type, DELTA_CONFLICT, 'the write does not conflict');

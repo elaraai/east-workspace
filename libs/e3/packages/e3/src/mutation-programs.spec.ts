@@ -7,20 +7,21 @@
  * The three write forms and the one program each generates.
  *
  * What is asserted here is the DELTA — the program is only interesting for
- * what it emits — so every test runs the compiled program, reads the
- * `(key, op)` pairs off its emit, and sorts them by the delta's key as the
- * runner's RunSorter does. Three properties are load-bearing and none is
- * visible from the type: no key is emitted twice, since the delta is a dict
- * with no merge; in the delta's canonical order every target's ops are one
- * contiguous ascending run, since variant cases compare by NAME; and an index
- * entry whose key MOVED is a delete plus an insert rather than an update,
- * because `{ik, k}` is the entry's identity.
+ * what it emits — so every test runs the program as its unit does, an `edit`'s
+ * two functions in turn, reads the `(key, op)` pairs off its emit, and sorts
+ * them by the delta's key as the runner's RunSorter does. Three properties are
+ * load-bearing and none is visible from the type: no key is emitted twice, but
+ * for a total of a write that moves more of them than a program sums at once;
+ * in the delta's canonical order every target's ops are one contiguous
+ * ascending run, since variant cases compare by NAME; and an index entry whose
+ * key MOVED is a delete plus an insert rather than an update, because
+ * `{ik, k}` is the entry's identity.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ArrayType, DateTimeType, DictType, East, IntegerType, NullType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
+  ArrayType, DateTimeType, DictType, East, IntegerType, NullType, PatchType, SetType, SortedMap, SortedSet, StringType, StructType, VariantType,
   compareFor, equalFor, isVariant, parseFor, printFor, toEastTypeValue, variant, type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import { DELTA_CONFLICT, RecordSummaryOpType, editTypeOf, mutationDeltaType } from '@elaraai/e3-types';
@@ -28,6 +29,7 @@ import e3 from './index.js';
 import { record } from './record.js';
 import type { MutationBuilder, MutationDraft } from './record-builders.js';
 import { buildMutationProgram, deltaTargets } from './record-programs.js';
+import { compiledProgram } from './test-helpers.js';
 import type { MutationDef, RecordDef } from './types.js';
 
 const RowType = StructType({ status: StringType, due: IntegerType, title: StringType });
@@ -81,7 +83,7 @@ interface Emitted {
  *  key as the runner sorts them, none emitted twice. */
 function emitted(rec: RecordDef, mut: MutationDef, state: ValueTypeOf<EastType>, args: ValueTypeOf<EastType>[]): Emitted[] {
   const out: [unknown, unknown][] = [];
-  const run = buildMutationProgram(rec, mut).compile([]);
+  const run = compiledProgram(buildMutationProgram(rec, mut));
   run(state, ...args, (key: unknown, op: unknown) => {
     out.push([key, op]);
     return null;
@@ -90,7 +92,7 @@ function emitted(rec: RecordDef, mut: MutationDef, state: ValueTypeOf<EastType>,
   const compare = compareFor(toEastTypeValue(mutationDeltaType(targets).key));
   out.sort(([a], [b]) => compare(a, b));
   for (let i = 1; i < out.length; i++) {
-    assert.notEqual(compare(out[i - 1]![0], out[i]![0]), 0, 'the delta is a dict with no merge: no key is emitted twice');
+    assert.notEqual(compare(out[i - 1]![0], out[i]![0]), 0, 'no key is emitted twice');
   }
   const printers = new Map(targets.map((target) => [target.name, printFor(toEastTypeValue(target.keyType))]));
   printers.set(DELTA_CONFLICT, printFor(toEastTypeValue(StringType)));
@@ -309,22 +311,68 @@ describe('the edit form', () => {
     assert.deepEqual(of(deleted('a'), set('a', 1n)), [], 'back to the row held');
     assert.deepEqual(of(deleted('zz'), set('zz', 5n)), ['primary:"zz"=insert']);
     assert.deepEqual(of(deleted('a'), deleted('a')), ['primary:"a"=delete']);
-    assert.deepEqual(of(set('zz', 5n), deleted('zz'), deleted('zz')), []);
-    assert.deepEqual(of(deleted('a'), updated('a', 1n, 2n), set('a', 5n)), ['primary:"a"=update']);
   });
 
-  it('fails a body that updates a row it deleted and leaves it so, whether or not the record holds one', () => {
+  it('leaves nothing of a row the record does not hold, set and deleted again: what the body does with it next stands as if it were the first', () => {
     const { rec, write } = stepping();
-    assert.throws(() => emitted(rec, write, counts, [[deleted('a'), updated('a', 1n, 2n)]]),
-      /update of "a", which this mutation already deleted/);
-    assert.throws(() => emitted(rec, write, counts, [[set('zz', 5n), deleted('zz'), updated('zz', 5n, 6n)]]),
-      /update of "zz", which this mutation already deleted/);
+    const of = (...steps: unknown[]) => emitted(rec, write, counts, [[set('zz', 5n), deleted('zz'), ...steps]]);
+    assert.deepEqual(shape(of(set('zz', 7n))), ['primary:"zz"=insert']);
+    assert.equal(conflictOf(of(deleted('zz'))), 'delete of "zz", which the record does not hold');
+    assert.equal(conflictOf(of(updated('zz', 5n, 6n))), 'update of "zz", which the record does not hold');
+  });
+
+  it('fails a body that updates a row it deleted, whatever it does with the row after', () => {
+    const { rec, write } = stepping();
+    for (const after of [[], [set('a', 5n)], [deleted('a')]]) {
+      assert.throws(() => emitted(rec, write, counts, [[deleted('a'), updated('a', 1n, 2n), ...after]]),
+        /update of "a", which this mutation already deleted/);
+    }
+  });
+
+  it('fails a body whose patch does not fit what it had made of the row, naming the row, whatever comes after', () => {
+    const unfit = (key: string) => new RegExp(`update of "${key}", whose patch does not fit what this mutation had made of the row: `);
+    // After a set
+    const { rec, write } = stepping();
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 6n, 7n)]]), unfit('b'));
+    // After a set and an update of it: the two updates made one first would have lost what the second was made against
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 5n, 7n), updated('b', 8n, 9n)]]), unfit('b'));
+    // And a set after it does not undo it
+    assert.throws(() => emitted(rec, write, counts, [[set('b', 5n), updated('b', 6n, 7n), set('b', 9n)]]), unfit('b'));
+    // After an update: the same element inserted twice
+    const TagsType = DictType(StringType, SetType(StringType));
+    const tags = record('tags', TagsType, {
+      initial: new Map(),
+      mutations: (mutation) => ({
+        tag: mutation.edit(East.function([TagsType, editTypeOf(TagsType)], NullType, ($, _state, edit) => {
+          const late = $.const(variant('patch', new Map([['late', variant('insert', null)]])), PatchType(SetType(StringType)));
+          $(edit.update('p1', late));
+          $(edit.update('p1', late));
+        })),
+      }),
+    });
+    assert.throws(() => emitted(tags, tags.mutations.tag, new SortedMap([['p1', new Set<string>()]], compareFor(StringType)), []), unfit('p1'));
+  });
+
+  it('writes the first stale row as the conflict, and no other; and fails a body that must fail, whichever row is stale', () => {
+    const { rec, write } = stepping();
+    const of = (...steps: unknown[]) => emitted(rec, write, counts, [steps]);
+    // Two stale rows, the later in key order written first, and a row that is not, after them
+    const two = of(deleted('y'), deleted('A'), set('z', 1n));
+    assert.deepEqual(two.map(({ conflict }) => conflict), ['delete of "A", which the record does not hold'], 'one conflict, and nothing after it');
+    // A row before the stale one is written by then, and the conflict sorts first
+    const [refusal, ...written] = of(set('a', 9n), deleted('y'));
+    assert.equal(refusal!.conflict, 'delete of "y", which the record does not hold');
+    assert.deepEqual(shape(written), ['primary:"a"=update']);
+    const failing = [deleted('b'), updated('b', 2n, 3n)];
+    for (const stale of ['A', 'y']) {
+      assert.throws(() => of(deleted(stale), ...failing), /update of "b", which this mutation already deleted/, `a stale row at "${stale}"`);
+    }
   });
 
   it('comes to what the writes come to one after another, however many there are of a row', () => {
     const { rec, write } = stepping();
-    /** What is pending of a row: what the last write left of it, and whether the body has set it. */
-    interface Pending { readonly kind: 'set' | 'delete' | 'update' | 'refused'; readonly made: boolean; readonly value?: bigint; readonly before?: bigint }
+    /** What the writes so far come to for a row: none, where the body made it and deleted it again. */
+    type Pending = { kind: 'set'; value: bigint } | { kind: 'delete' } | { kind: 'update'; before: bigint; after: bigint };
     let state = 0x3b9aca07;
     const below = (n: number): number => {
       state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
@@ -332,56 +380,57 @@ describe('the edit form', () => {
     };
     const seen = { ops: 0, conflicts: 0, refused: 0 };
     for (let round = 0; round < 600; round++) {
-      const pending = new Map<string, Pending>();
+      const pending = new SortedMap<string, Pending>(undefined, compareFor(StringType));
+      const refused = new SortedSet<string>(undefined, compareFor(StringType));
       const steps = Array.from({ length: 1 + below(24) }, () => {
         const key = ['a', 'b', 'y', 'z'][below(4)]!;
         const was = pending.get(key);
-        const made = was?.made === true;
         const what = below(6);
         if (what === 0) {
-          pending.set(key, { kind: 'delete', made });
+          if (was?.kind === 'set' && !counts.has(key)) pending.delete(key);
+          else pending.set(key, { kind: 'delete' });
           return deleted(key);
         }
         if (what <= 2) {
           const value = BigInt(below(5));
-          pending.set(key, { kind: 'set', made: true, value });
+          pending.set(key, { kind: 'set', value });
           return set(key, value);
         }
         // An update of the row as the body has left it, or as the record holds it
-        const before = was?.value ?? counts.get(key) ?? 0n;
+        const before = was?.kind === 'set' ? was.value : was?.kind === 'update' ? was.after : counts.get(key) ?? 0n;
         const after = before + 1n;
-        if (was?.kind === 'delete' || was?.kind === 'refused') pending.set(key, { kind: 'refused', made });
-        else if (was?.kind === 'set') pending.set(key, { kind: 'set', made: true, value: after });
-        else pending.set(key, { kind: 'update', made: false, value: after, before: was?.before ?? before });
+        if (was?.kind === 'delete') refused.add(key);
+        else if (was?.kind === 'set') pending.set(key, { kind: 'set', value: after });
+        else pending.set(key, { kind: 'update', before: was?.kind === 'update' ? was.before : before, after });
         return updated(key, before, after);
       });
 
-      const expected: string[] = [];
-      let ended: string | undefined;
-      for (const [key, { kind, made, value, before }] of [...pending].sort(([a], [b]) => (a < b ? -1 : 1))) {
-        const held = counts.get(key);
-        if (kind === 'refused') ended = `update of "${key}", which this mutation already deleted`;
-        else if (held === undefined && kind === 'update') ended = `update of "${key}", which the record does not hold`;
-        else if (held === undefined && kind === 'delete' && !made) ended = `delete of "${key}", which the record does not hold`;
-        else if (kind === 'delete') { if (held !== undefined) expected.push(`${key} delete ${held}`); }
-        else if (kind === 'update') expected.push(`${key} update ${before} ${value}`);
-        else if (held === undefined) expected.push(`${key} insert ${value}`);
-        else if (held !== value) expected.push(`${key} update ${held} ${value}`);
-        if (ended !== undefined) break;
-      }
       const run = (): string[] => emitted(rec, write, counts, [steps]).map(({ keyValue, op, conflict }) => {
         if (conflict !== undefined) return conflict;
         const { type, value } = partOf(op);
         const patch = type === 'update' ? partOf(value).value as { before: bigint; after: bigint } : undefined;
         return `${keyValue as string} ${type} ${patch === undefined ? value : `${patch.before} ${patch.after}`}`;
       });
-      if (ended?.endsWith('already deleted') === true) {
-        assert.throws(run, (err) => String(err).includes(ended!));
+      const [failing] = refused;
+      if (failing !== undefined) {
+        assert.throws(run, (err) => String(err).includes(`update of "${failing}", which this mutation already deleted`));
         seen.refused++;
-      } else {
-        assert.deepEqual(run(), ended === undefined ? expected : [ended, ...expected]);
-        if (ended === undefined) seen.ops++; else seen.conflicts++;
+        continue;
       }
+
+      const expected: string[] = [];
+      let conflict: string | undefined;
+      for (const [key, left] of pending) {
+        const held = counts.get(key);
+        if (held === undefined && left.kind !== 'set') conflict = `${left.kind} of "${key}", which the record does not hold`;
+        else if (left.kind === 'delete') expected.push(`${key} delete ${held}`);
+        else if (left.kind === 'update') expected.push(`${key} update ${left.before} ${left.after}`);
+        else if (held === undefined) expected.push(`${key} insert ${left.value}`);
+        else if (held !== left.value) expected.push(`${key} update ${held} ${left.value}`);
+        if (conflict !== undefined) break;
+      }
+      assert.deepEqual(run(), conflict === undefined ? expected : [conflict, ...expected]);
+      if (conflict === undefined) seen.ops++; else seen.conflicts++;
     }
     assert.ok(seen.ops > 50 && seen.conflicts > 50 && seen.refused > 50, `each happens: ${JSON.stringify(seen)}`);
   });
@@ -401,10 +450,10 @@ describe('the edit form', () => {
       }),
     });
     const order: unknown[] = [];
-    buildMutationProgram(rec, rec.mutations.write).compile([])(new SortedMap([], compareFor(StringType)), ((key: unknown, op: unknown) => {
+    compiledProgram(buildMutationProgram(rec, rec.mutations.write))(new SortedMap([], compareFor(StringType)), (key: unknown, op: unknown) => {
       order.push([partOf(key).value, [...partOf(partOf(op).value).value as bigint[]]]);
       return null;
-    }) as never);
+    });
     assert.deepEqual(order, [['a', [1n, 2n]], ['z', [1n]]]);
   });
 

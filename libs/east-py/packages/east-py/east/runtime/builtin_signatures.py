@@ -274,7 +274,6 @@ _SIGNATURES: dict[str, Any] = {
     "SetToTree": lambda K, N: [SetType(K), FN, FN],
     # ── dict ──
     "DictGenerate": lambda K, V: [IntegerType, FN, FN, FN],
-    "DictCollect": lambda K, V: [FN, FN],
     "DictSize": lambda K, V: [DictType(K, V)],
     "DictHas": lambda K, V: [DictType(K, V), K],
     "DictGet": lambda K, V: [DictType(K, V), K],

@@ -536,7 +536,9 @@ too — runs on east-c, naming no platform, since it calls none; a local e3 whos
 east-c cannot run (none found, or no native binary) runs it on east-node. In an `edit`, repeated edits of one key fold, a `set` of the
 value a row already holds changes nothing, and a `delete` or `update` of a key
 the record does not hold is a conflict naming the key: the caller's view of the
-record is stale. `e3.mutation.editType(recordType)` is the type of `edit`. A
+record is stale. A row is taken as it is when it is handed to `edit.set`:
+changing the value afterwards changes nothing.
+`e3.mutation.editType(recordType)` is the type of `edit`. A
 mutation is named by its key, an identifier; a part's functions are typed by the
 record's type, so name the type (`PlansType`) to write them, in the declaration
 or beside it.

@@ -168,9 +168,6 @@ Task → What do you need?
     │   │   → "Work in East values", "Eager callbacks", then "EastArray — complete method surface" and its siblings
     │   ├─ Generate → EastArray.range / linspace / generate · EastSet / EastDict.generate · EastVector / EastMatrix.zeros / ones /
     │   │   fill / from_array / from_numpy / from_torch                                    → "Container generators"
-    │   ├─ Build a Dict that may be larger than memory → East.Dict.collect(K, V, lambda b, emit: …, on_conflict=None), entries
-    │   │   emitted in any order; dual-mode ❗ read-only (.copy() to change it), its values hold no function and no Ref,
-    │   │   on_conflict is associative
     │   ├─ Scalars (float / int / str / bool / datetime take no methods) → East.Float / Integer / String / DateTime / Boolean.* ·
     │   │   East.less / compare / equal(T, a, b) — never python's str / re / datetime / // / < for these
     │   │                                                        → "East.<Type> namespaces", "Scalars: use the `East.<Type>` utilities"

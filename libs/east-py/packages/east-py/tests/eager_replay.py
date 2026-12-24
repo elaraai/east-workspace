@@ -850,12 +850,12 @@ class EagerEvaluator:
                 result = row(self, node, args)
             except _Unsupported as e:
                 self.report.unsupported[str(e)[:80]] += 1
+                self._flush_writebacks(wb_mark)
                 row = None  # fall through to the funnel, counted
             else:
+                self._flush_writebacks(wb_mark)
                 self.report.routes[(name, "surface")] += 1
                 return result
-            finally:
-                self._flush_writebacks(wb_mark)
         if row is not None and traced_ctx:
             # inside a traced callback replay: the row itself runs against
             # proxies (Expression methods / namespace funnel) and emits IR
@@ -1142,9 +1142,6 @@ _ROWS: dict[str, Any] = {
     "DictGenerate": lambda ev, n, a: East.Dict.generate(
         a[0], ev.canon(n.value["type_parameters"][0]), ev.canon(n.value["type_parameters"][1]),
         _cb(ev, a[1]), _cb(ev, a[2]), _cb(ev, a[3])),
-    "DictCollect": lambda ev, n, a: East.Dict.collect(
-        ev.canon(n.value["type_parameters"][0]), ev.canon(n.value["type_parameters"][1]),
-        _cb(ev, a[0]), _cb(ev, a[1])),
     # Ref — the TS names: get / update(value) / merge(value, fn)
     "RefGet": lambda ev, n, a: a[0].get(),
     "RefUpdate": lambda ev, n, a: (a[0].update(a[1]), east_null)[1],

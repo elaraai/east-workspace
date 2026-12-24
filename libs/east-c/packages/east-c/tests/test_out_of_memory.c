@@ -20,7 +20,6 @@
  * ASan/LSan it also holds every failure path to what it allocated.
  */
 #include <east/builtins.h>
-#include <east/compat.h>
 #include <east/compiler.h>
 #include <east/ir.h>
 #include <east/platform.h>
@@ -34,7 +33,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static int failures = 0;
 
@@ -325,45 +323,6 @@ static IRNode *written(void)
     return builtin(INT, "IntegerAdd", 0, 2, sizes, integer(N - 3 * WRITTEN));
 }
 
-/* `entries` entries emitted into a Dict, the greatest key first. */
-static IRNode *collected_of(int64_t entries)
-{
-    EastType *null = &east_null_type;
-    EastType *emit = east_function_type((EastType *[]){INT, INT}, 2, null);
-    EastType *body_type = east_function_type(&emit, 1, null);
-    IRNode *function = var(emit, "emit");
-    IRNode *entry[2] = {builtin(INT, "IntegerSubtract", 0, 2, integer(entries), var(INT, "x")),
-                        var(INT, "x")};
-    IRNode *emitted = ir_call(null, function, entry, 2);
-    IRNode *counting = range(entries);
-    IRNode *loop = ir_for_array(null, "x", "i", counting, emitted, NULL);
-    IRVariable params[1] = {{0}};
-    params[0].name = "emit";
-    IRNode *body = ir_function(body_type, NULL, 0, params, 1, loop);
-    ir_node_release(function);
-    ir_node_release(entry[0]);
-    ir_node_release(entry[1]);
-    ir_node_release(emitted);
-    ir_node_release(counting);
-    ir_node_release(loop);
-    east_type_release(body_type);
-    east_type_release(emit);
-    return builtin(INT, "DictSize", 2, 1,
-                   builtin(int_dict, "DictCollect", 2, 2, body, first_of(3)));
-}
-
-static IRNode *collected(void)
-{
-    return collected_of(N);
-}
-
-/* More than a run holds: the runs are kept on disk, and merged. */
-static IRNode *collected_in_runs(void)
-{
-    const int64_t entries = EAST_BEAST2_RUN_MAX_COUNT + N;
-    return builtin(INT, "IntegerSubtract", 0, 2, collected_of(entries), integer(entries - N));
-}
-
 /* A platform function that answers the size of what it is handed. */
 static size_t shortest_seen;
 
@@ -401,22 +360,10 @@ static IRNode *caught(void)
 
 /* ----- harness ------------------------------------------------------------ */
 
-/* What a program is. */
-typedef struct {
-    const char *what;
-    IRNode *(*body)(void);
-    /* It encodes what it holds, and what refuses it says what it was doing
-     * beside "out of memory". */
-    bool encodes;
-    /* Its allocations are too many to refuse one by one. */
-    bool large;
-} Program;
-
 /* Runs the program once: true when it answered N, false when it failed for
  * want of memory. Anything else it did is a failed check. */
-static bool answered(EastCompiledFn *fn, const Program *program, long k)
+static bool answered(EastCompiledFn *fn, const char *what, long k)
 {
-    const char *what = program->what;
     shortest_seen = SIZE_MAX;
     EvalResult r = east_call(fn, NULL, 0);
     countdown = -1;
@@ -428,9 +375,7 @@ static bool answered(EastCompiledFn *fn, const Program *program, long k)
               r.value && r.value->kind == EAST_VAL_INTEGER ? (long long)r.value->data.integer : -1,
               N);
     } else {
-        CHECK(r.error_message &&
-                  (program->encodes ? strstr(r.error_message, "out of memory") != NULL
-                                    : strcmp(r.error_message, "out of memory") == 0),
+        CHECK(r.error_message && strcmp(r.error_message, "out of memory") == 0,
               "%s, allocation %ld of %zu bytes or more refused: failed with \"%s\"", what, k + 1,
               at_least, r.error_message ? r.error_message : "(no message)");
     }
@@ -441,25 +386,21 @@ static bool answered(EastCompiledFn *fn, const Program *program, long k)
     return ok;
 }
 
-static void sweep(EastCompiledFn *fn, const Program *program)
+static void sweep(EastCompiledFn *fn, const char *what)
 {
-    const char *what = program->what;
     /* Every allocation big enough to be a collection's, one by one; then of
      * all of them, a frame for each callback among them, a spread. */
     static const size_t sizes[2] = {256, 1};
     for (size_t s = 0; s < 2; s++) {
         at_least = sizes[s];
         bool done = false;
-        for (long k = 0; !done && k < 100000000; k += program->large ? 1 + k / 2
-                                                      : s == 0       ? 1
-                                                                     : 1 + k / 8) {
+        for (long k = 0; !done && k < 1000000; k += s == 0 ? 1 : 1 + k / 8) {
             refused = false;
             countdown = k;
-            bool ok = answered(fn, program, k);
+            bool ok = answered(fn, what, k);
             done = !refused;
             if (done) CHECK(ok, "%s failed with nothing refused", what);
-            if (!ok)
-                CHECK(answered(fn, program, -1), "%s failed after a run that was refused", what);
+            if (!ok) CHECK(answered(fn, what, -1), "%s failed after a run that was refused", what);
         }
         CHECK(done, "%s always had one more allocation to refuse", what);
     }
@@ -577,34 +518,27 @@ int main(void)
     PlatformRegistry *platform = platform_registry_new();
     platform_registry_add(platform, "see", see, false);
 
-    static const Program programs[] = {
-        {.what = "a list generated", .body = generated},
-        {.what = "a range", .body = counted},
-        {.what = "a list mapped", .body = mapped},
-        {.what = "two lists joined", .body = joined},
-        {.what = "a list reversed", .body = reversed},
-        {.what = "a list made a Set", .body = as_set},
-        {.what = "a list made a Dict", .body = as_dict},
-        {.what = "a list made a tree", .body = as_tree},
-        {.what = "a Set made a tree", .body = set_as_tree},
-        {.what = "a Dict made a tree", .body = dict_as_tree},
-        {.what = "a text split", .body = split},
-        {.what = "a list pushed to in a loop", .body = pushed},
-        {.what = "a Dict inserted into in a loop", .body = inserted},
-        {.what = "collections written out", .body = written},
-        {.what = "a list handed to a platform function", .body = handed_over},
-        {.what = "a failure caught", .body = caught},
-        {.what = "a Dict collected", .body = collected, .encodes = true},
-        {.what = "a Dict collected in runs",
-         .body = collected_in_runs,
-         .encodes = true,
-         .large = true},
+    static const struct {
+        const char *what;
+        IRNode *(*body)(void);
+    } programs[] = {
+        {"a list generated", generated},
+        {"a range", counted},
+        {"a list mapped", mapped},
+        {"two lists joined", joined},
+        {"a list reversed", reversed},
+        {"a list made a Set", as_set},
+        {"a list made a Dict", as_dict},
+        {"a list made a tree", as_tree},
+        {"a Set made a tree", set_as_tree},
+        {"a Dict made a tree", dict_as_tree},
+        {"a text split", split},
+        {"a list pushed to in a loop", pushed},
+        {"a Dict inserted into in a loop", inserted},
+        {"collections written out", written},
+        {"a list handed to a platform function", handed_over},
+        {"a failure caught", caught},
     };
-    /* Where a Dict past a run is kept, in the working directory, which ctest
-     * makes the build's. */
-    char kept[] = "out_of_memory_XXXXXX";
-    CHECK(mkdtemp(kept) != NULL, "no directory to keep a Dict in");
-    east_spill_directory_set(kept);
     for (size_t i = 0; i < sizeof programs / sizeof programs[0]; i++) {
         IRNode *body = programs[i].body();
         IRNode *ir = ir_function(program, NULL, 0, NULL, 0, body);
@@ -615,13 +549,11 @@ int main(void)
         CHECK(fn != NULL, "%s does not compile: %s", programs[i].what, err ? err : "(no message)");
         free(err);
         if (fn) {
-            sweep(fn, &programs[i]);
+            sweep(fn, programs[i].what);
             east_compiled_fn_free(fn);
         }
         ir_node_release(ir);
     }
-    east_spill_directory_set(NULL);
-    CHECK(rmdir(kept) == 0, "files are left in %s", kept);
 
     sweep_encoders();
 

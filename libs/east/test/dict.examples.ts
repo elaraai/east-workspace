@@ -42,20 +42,6 @@ export const dictGenerate = example({
     returns: new Map([[1n, "0"], [2n, "1"], [3n, "2"]]),
 });
 
-export const dictCollect = example({
-    keywords: ["dict", "DictType", "collect", "emit", "build", "sort", "spill", "larger than memory", "group", "count", "stream"],
-    description: "Collect a dict from entries emitted in any order, equal keys folded: how many orders each customer has. On east-c a large one is sorted on disk, so it is never held in memory",
-    fn: East.function([ArrayType(StringType)], DictType(StringType, IntegerType), (_$, customers) => {
-        return East.Dict.collect(StringType, IntegerType, ($, emit) => {
-            $.for(customers, ($, customer) => {
-                $(emit(customer, 1n));
-            });
-        }, (_$, held, more) => held.add(more));
-    }),
-    inputs: [["b", "a", "b"]],
-    returns: new Map([["a", 1n], ["b", 2n]]),
-});
-
 // ---------------------------------------------------------------------------
 // Printing and Parsing
 // ---------------------------------------------------------------------------

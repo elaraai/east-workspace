@@ -11,7 +11,6 @@
 
 #include <east/compat.h>
 
-#include "../../../unit_files.h"
 #include "internal_v5.h"
 
 #include <east/file_map.h>
@@ -135,7 +134,6 @@ int east_beast2_read_manifest(const uint8_t *data, size_t len, EastValue **manif
 typedef struct {
     char *segment_dir;   /* `<manifest path>.segments` */
     EastValue *manifest; /* retained */
-    char *owned;         /* a directory removed with the reader, or NULL */
 } ManifestDir;
 
 /* A name is a SHA-256 in lowercase hex, and nothing else reaches a path. */
@@ -286,8 +284,6 @@ static void manifest_dir_free(void *ctx)
     ManifestDir *dir = ctx;
     east_value_release(dir->manifest);
     free(dir->segment_dir);
-    if (dir->owned) east_unit_remove(dir->owned);
-    free(dir->owned);
     free(dir);
 }
 
@@ -327,22 +323,6 @@ EastValue *east_beast2_open_manifest_dir(const char *path, EastValue *manifest, 
 {
     Beast2SegmentSource source;
     if (!path || !manifest || !manifest_dir_source(path, manifest, &source)) return NULL;
-    return east_beast2_open_paged_manifest(manifest, type, frozen, &source);
-}
-
-EastValue *east_beast2_open_manifest_dir_owned(const char *path, EastValue *manifest,
-                                               EastType *type, bool frozen, const char *owned)
-{
-    Beast2SegmentSource source;
-    if (!path || !manifest || !owned) return NULL;
-    char *kept = strdup(owned);
-    if (!kept) east_builtin_error("beast2 v5: out of memory opening a manifest directory");
-    if (!kept || !manifest_dir_source(path, manifest, &source)) {
-        free(kept);
-        east_unit_remove(owned);
-        return NULL;
-    }
-    ((ManifestDir *)source.ctx)->owned = kept;
     return east_beast2_open_paged_manifest(manifest, type, frozen, &source);
 }
 

@@ -116,13 +116,6 @@ EastType *east_dict_patch_ops_type(EastType *value_type);
 // `Variant{delete: Null, insert: Null}` (TypeScript's `setPatchOpsType`).
 EastType *east_set_patch_ops_type(EastType *element_type);
 
-// The directory this thread's `DictCollect` keeps a collection in once it is
-// too large to hold (a directory of its own inside it, removed when the Dict
-// goes), or NULL for the system's temporary one. Copied. A system's temporary
-// directory may be memory, which is what such a collection is kept out of, so
-// reading a unit names the unit's own (east_unit_read), and freeing it NULL.
-void east_spill_directory_set(const char *directory);
-
 // Individual module registration
 void east_register_integer_builtins(BuiltinRegistry *reg);
 void east_register_float_builtins(BuiltinRegistry *reg);

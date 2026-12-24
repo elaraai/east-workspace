@@ -142,9 +142,7 @@ typedef struct {
 
 /* Reads the unit file at `path`. Every path the unit names is resolved: a
  * relative one against the unit file's directory, so a unit and the files it
- * names move together. Until the unit is freed, a collection its programs make
- * that is too large to hold is kept beside its result (east_spill_directory_set).
- * NULL with the message posted. */
+ * names move together. NULL with the message posted. */
 EastUnit *east_unit_read(const char *path);
 void east_unit_free(EastUnit *unit);
 

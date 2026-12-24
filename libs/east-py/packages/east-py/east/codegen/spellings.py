@@ -219,7 +219,6 @@ _HAND: dict[str, Spelling] = {
     "DictMergeAll": _s("{0}.merge_all({1}, {2}, {3})", {2: CB, 3: CB}),
     "DictForEach": _s("{0}.for_each({1})", {1: CB}),
     "DictGenerate": _s("East.Dict.generate({0}, {T0}, {T1}, {1}, {2}, {3})", {1: CB, 2: CB, 3: CB}),
-    "DictCollect": _s("East.Dict.collect({T0}, {T1}, {0}, {1})", {0: CB, 1: CB}),
     # ── Ref ──────────────────────────────────────────────────────────────
     "RefGet": _s("{0}.get()"),
     "RefUpdate": _s("{0}.update({1})"),

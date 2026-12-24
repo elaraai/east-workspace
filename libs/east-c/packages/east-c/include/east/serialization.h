@@ -406,11 +406,6 @@ typedef struct {
 Beast2RunSorter *east_beast2_run_sorter_new_dirs(EastType *type, int32_t codec_id,
                                                  const Beast2RunPlaces *places,
                                                  EastCompiledFn *merge_fn, bool union_mode);
-// Gives a sorter of manifest directories a sink for a run that is the first and
-// the last: it goes there as a blob, and nothing is asked of `places`. What was
-// added is then held in memory while it is small, and on disk once it is not.
-// Before finish().
-void east_beast2_run_sorter_set_only(Beast2RunSorter *s, const Beast2RunSink *only);
 // Frames of every run deflate on a pool, as east_beast2_writer_set_parallel.
 void east_beast2_run_sorter_set_parallel(Beast2RunSorter *s, bool parallel);
 // The map every run's header holds (the sorter takes a reference; NULL for
@@ -702,11 +697,6 @@ Beast2Pages *east_beast2_pages_new_manifest_dir(const char *path, EastValue *man
                                                 EastType *type);
 EastValue *east_beast2_open_manifest_dir(const char *path, EastValue *manifest, EastType *type,
                                          bool frozen);
-// The lazy value over a manifest directory of its own: `owned`, the directory
-// the manifest is in, is taken, and removed with all it holds when the value
-// goes — or at once when this fails.
-EastValue *east_beast2_open_manifest_dir_owned(const char *path, EastValue *manifest,
-                                               EastType *type, bool frozen, const char *owned);
 EastValue *east_beast2_decode_manifest_dir(const char *path, EastValue *manifest, EastType *type,
                                            bool frozen);
 // Segments on demand, the runner protocol's (east/unit.h): while this

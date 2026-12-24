@@ -103,7 +103,6 @@ from east.types.types import (
     DictType,
     EastType,
     FloatType,
-    FunctionType,
     IntegerType,
     MatrixType,
     NullType,
@@ -1719,103 +1718,6 @@ class _DictNamespace:
             cf, _c = _trace_inner_fn(on_conflict, [value_type, value_type, key_type], out_hint=value_type)
         out = DictType(key_type, value_type)
         return Expression(_b("DictGenerate", out, [key_type, value_type], [n.ir, kf, vf, cf]), out)
-
-    @staticmethod
-    def collect(key_type: Any, value_type: Any, body: Any, on_conflict: Any = None) -> Any:
-        """``DictCollect``: the entries ``body`` emits, in any order and
-        however many there are (TS ``collect(keyType, valueType, body,
-        onConflict?)``).
-
-        For a Dict that may be larger than memory. The entries are held
-        encoded, and once they come to 131,072, or to 64 MiB, they are sorted
-        and written to disk, so what is held does not grow with what is
-        emitted; the Dict is then read from there a part at a time.
-        :meth:`generate` and ``insert`` hold every entry.
-
-        The Dict cannot be changed, as a task's input cannot: ``copy()`` it
-        first. An entry is taken as it is when it is emitted, so a change made
-        to a value after is not seen. An emit that fails fails the Dict,
-        though the body catches its error.
-
-        Example::
-
-            # How many orders each customer has
-            @East.function([ArrayType(StringType)], DictType(StringType, IntegerType))
-            def per_customer(b, customers):
-                def body(b, emit):
-                    b.for_(customers, lambda b, customer: b.do(emit(customer, 1)))
-                return East.Dict.collect(StringType, IntegerType, body,
-                                         lambda b, held, more: held + more)
-
-            per_customer(["b", "a", "b"])  # {"a": 1, "b": 2}
-
-        Args:
-            key_type: The East type of the keys.
-            value_type: The East type of the values, which hold no function
-                and no Ref.
-            body: Called once as ``body(b, emit)``; it calls ``emit(key,
-                value)`` for each entry.
-            on_conflict: Called as ``on_conflict(b, held, more, key)`` for a
-                key emitted again. It folds a key's values in the order they
-                were emitted, but in groups, so it must be associative.
-                Without it a key emitted again is an East runtime error
-                ``Duplicate key <key> in dict``.
-
-        Returns:
-            The Dict of the entries, in key order.
-
-        Raises:
-            TypeError: If the values hold a function or a Ref.
-        """
-        from east.expression import _error_combine_function, _trace_inner_fn, _tracing
-        from east.expression.expr import Expression
-        from east.expression.nodes import _builtin as _b
-        from east.serialization.east_printer import print_type
-        from east.types.values.collections import _check_function_out, _combine_cb, _mark_function
-        from east.types.values.structural import EastFunction
-
-        if not _held_encoded(value_type):
-            raise TypeError(
-                "East.Dict.collect holds its entries encoded, so their values hold no "
-                f"function and no Ref: got {print_type(value_type)}")
-        out = DictType(key_type, value_type)
-        emit_type = FunctionType([key_type, value_type], NullType)
-        folded = [value_type, value_type, key_type]
-        refused = None if on_conflict is not None else _error_combine_function(
-            value_type, key_type, "Duplicate key ", " in dict")
-        if not _tracing():
-            _check_function_out(on_conflict, value_type, param="value_type")
-            fold = refused if refused is not None else _combine_cb(on_conflict, key_type, value_type)
-            return _call_builtin(
-                "DictCollect", [key_type, value_type],
-                [EastFunction(_mark_function(body, body), [emit_type], NullType),
-                 EastFunction(_mark_function(fold, fold), folded, value_type)],
-                out)
-        bf, _a = _trace_inner_fn(body, [emit_type], out_hint=NullType)
-        if refused is not None:
-            cf = refused._east_ir
-        else:
-            cf, _c = _trace_inner_fn(on_conflict, folded, out_hint=value_type)
-        return Expression(_b("DictCollect", out, [key_type, value_type], [bf, cf]), out)
-
-
-def _held_encoded(typ: EastType) -> bool:
-    """Whether a value of ``typ`` is the same after its bytes are decoded
-    frozen, so that a collection of them can be held encoded (TS
-    ``isBeast2LazySafe(type, {frozen: true})``): it holds no function and no
-    Ref, whose identity the bytes do not keep."""
-    kind = typ.type
-    if kind in ("Function", "AsyncFunction", "Ref"):
-        return False
-    if kind in ("Array", "Set"):
-        return _held_encoded(typ.value)
-    if kind == "Dict":
-        return _held_encoded(typ.value["key"]) and _held_encoded(typ.value["value"])
-    if kind in ("Struct", "Variant"):
-        return all(_held_encoded(part["type"]) for part in typ.value)
-    if kind == "Recursive" and typ.value.type == "wrapper":
-        return _held_encoded(typ.value.value["inner"])
-    return True
 
 
 class _East:

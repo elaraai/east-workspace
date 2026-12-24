@@ -33,6 +33,7 @@ import { package_ } from './package.js';
 import { record } from './record.js';
 import { NESTED_FNS } from './record-nested-programs.js';
 import { PROGRAM_FNS, buildMutationProgram, builtIndex, indexBuildProgram, indexMaintenance, summaryMergeProgram } from './record-programs.js';
+import { compiledProgram } from './test-helpers.js';
 
 const INTEGER_MAX = (1n << 63n) - 1n;
 const INTEGER_MIN = -(1n << 63n);
@@ -537,12 +538,10 @@ describe('record index engine P0s', () => {
       const diffRow = East.compile(East.patchesFor(Row).diff, []) as (a: unknown, b: unknown) => unknown;
 
       // 1. All 5 stale-patch conflict cases must emit ONLY DELTA_CONFLICT (zero primary or dead index ops).
-      const patchProg = buildMutationProgram(rec, rec.mutations.patch).compile([]) as (
-        s: unknown, p: unknown, emit: (k: unknown, v: unknown) => null,
-      ) => unknown;
+      const patchProg = compiledProgram(buildMutationProgram(rec, rec.mutations.patch));
       const runPatch = (patchVal: unknown, held = state): string[] => {
         const out: string[] = [];
-        patchProg(held, patchVal, (k) => { out.push((k as { type: string }).type); return null; });
+        patchProg(held, patchVal, (k: { type: string }) => { out.push(k.type); return null; });
         return out;
       };
       // (a) stale row update
@@ -596,12 +595,10 @@ describe('record index engine P0s', () => {
 
       // 3. An edit's delete of a missing key must emit only DELTA_CONFLICT and skip index maintenance on `bomb`, which
       // the body wrote first and the write reaches second
-      const editProg = buildMutationProgram(rec, rec.mutations.delMissing).compile([]) as (
-        s: unknown, k: string, emit: (k: unknown, v: unknown) => null,
-      ) => unknown;
-      const editOut: Array<{ target: string }> = [];
-      editProg(state, 'absent', (k) => { editOut.push({ target: (k as { type: string }).type }); return null; });
-      assert.deepEqual(editOut.map((e) => e.target), [DELTA_CONFLICT]);
+      const editProg = compiledProgram(buildMutationProgram(rec, rec.mutations.delMissing));
+      const editOut: string[] = [];
+      editProg(state, 'absent', (k: { type: string }) => { editOut.push(k.type); return null; });
+      assert.deepEqual(editOut, [DELTA_CONFLICT]);
 
       // 4. The rows before it are written by then: the conflict, which the delta sorts first, refuses them with it
       const live = { status: 'live', explode: false };

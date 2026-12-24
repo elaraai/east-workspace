@@ -356,7 +356,6 @@ void east_unit_free(EastUnit *unit)
     free(unit->platforms);
     free(unit->result);
     free(unit);
-    east_spill_directory_set(NULL);
 }
 
 /* Reads an intake's work: the delivery as its one input, the type file, the
@@ -551,10 +550,6 @@ EastUnit *east_unit_read(const char *path)
         east_builtin_error("out of memory reading a unit");
         return NULL;
     }
-    /* Beside its result, which is on the disk its outputs are on. */
-    char *beside = directory_of(unit->result);
-    east_spill_directory_set(beside && !*beside ? "." : beside);
-    free(beside);
     return unit;
 }
 

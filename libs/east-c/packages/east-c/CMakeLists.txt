@@ -41,7 +41,6 @@ set(EAST_C_SOURCES
     src/builtins/array.c
     src/builtins/set_ops.c
     src/builtins/dict_ops.c
-    src/builtins/dict_collect.c
     src/builtins/ref_ops.c
     src/builtins/vector.c
     src/builtins/matrix.c
@@ -888,20 +887,6 @@ add_executable(test_builtin_callbacks tests/test_builtin_callbacks.c)
 target_link_libraries(test_builtin_callbacks east-c)
 add_test(NAME builtin_callbacks COMMAND test_builtin_callbacks)
 set_tests_properties(builtin_callbacks PROPERTIES TIMEOUT 60)
-
-# East.Dict.collect on disk: a collection of more entries than one run holds is
-# kept in a directory of its own, which only this user reads, inside the one
-# named — a unit's result's, while the unit is held — and nothing of it is left
-# once the Dict goes, nor once its body or the disk fails; a small one makes no
-# file; and five times the entries take no more than an allowance over the
-# peak. Run under ASan/LSan for the mapping's and the failure paths' lifetimes.
-add_executable(test_dict_collect tests/test_dict_collect.c)
-target_link_libraries(test_dict_collect east-c)
-target_compile_definitions(test_dict_collect PRIVATE
-    EAST_TEST_UNIT="${CMAKE_CURRENT_SOURCE_DIR}/../east-c-cli/tests/fixtures/lifeline_unit.beast2")
-add_test(NAME dict_collect COMMAND test_dict_collect)
-set_tests_properties(dict_collect PROPERTIES TIMEOUT 300
-                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # Builtin data gate: strings that are not valid UTF-8, regular expressions
 # that fail to match, matrices and vectors of every shape and size, ragged

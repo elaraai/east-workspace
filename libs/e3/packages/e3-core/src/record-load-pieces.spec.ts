@@ -22,7 +22,7 @@ import {
   type EastType, type ValueTypeOf,
 } from '@elaraai/east';
 import e3, { type RecordDef } from '@elaraai/e3';
-import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
+import { LocalTaskRunner, taskExecute, taskExecuteUnit } from './execution/LocalTaskRunner.js';
 import { packageImport } from './package-files.js';
 import { recordLoad, type RecordLoadOutcome } from './record-load.js';
 import { recordHistory } from './records.js';
@@ -59,14 +59,19 @@ function recordOf({ runner }: StockRunner) {
           $(emit.set(id, { status: 'open', hours: held.add(item.hours) }));
         });
       };
-      // A job delivered with no hours goes, and every other job held is marked by whether it was delivered.
+      // A job delivered with no hours goes, and every other job held is marked by whether it was delivered. Each is written twice: set and then
+      // deleted, set and then set again, or deleted and then set.
       const marks: typeof adds = ($, delivery, current, emit) => {
         $.for(delivery, ($, item, id) => {
+          $(emit.set(id, { status: 'seen', hours: 0n }));
           $.if(item.hours.equal(0n), ($) => { $(emit.delete(id)); })
             .else(($) => { $(emit.set(id, { status: 'delivered', hours: item.hours })); });
         });
         current.each($, ($, row, id) => {
-          $.if(delivery.has(id).not(), ($) => { $(emit.set(id, { status: 'kept', hours: row.hours })); });
+          $.if(delivery.has(id).not(), ($) => {
+            $(emit.delete(id));
+            $(emit.set(id, { status: 'kept', hours: row.hours }));
+          });
         });
       };
       // Takes the place of the job it names, and its hours: that job's key is not the delivery's.
@@ -231,9 +236,9 @@ describe('a partitioned source.load, whole and in pieces', () => {
   }
 
   /** Loads one delivery, run anew: how it ended, and how many pieces of it were run. */
-  async function load(ws: string, source: string, type: EastType, delivery: unknown, into = 'jobs'): Promise<{ outcome: RecordLoadOutcome; pieces: number }> {
+  async function load(ws: string, source: string, type: EastType, delivery: unknown, into = 'jobs', on = runner): Promise<{ outcome: RecordLoadOutcome; pieces: number }> {
     let pieces = 1;
-    const outcome = await recordLoad(storage, runner, repo, ws, into, source, await datasetWrite(storage, repo, delivery, type), {
+    const outcome = await recordLoad(storage, on, repo, ws, into, source, await datasetWrite(storage, repo, delivery, type), {
       actor: 'test:pieces', force: true,
       onPartitionProgress: (progress) => { if (progress.phase === 'partition') pieces = Math.max(pieces, progress.total); },
     });
@@ -288,6 +293,25 @@ describe('a partitioned source.load, whole and in pieces', () => {
     }
   }
 
+  it('its changes are applied here though its program ran elsewhere, where a body, as a rack\'s does, runs what the runner is given', async () => {
+    const ws = `${runtimes[0]!.ws}_listed`;
+    let sent = 0;
+    const rack = new LocalTaskRunner(repo, undefined, {
+      body: ({ taskHash, inputHashes, unit }) => {
+        sent++;
+        return unit === undefined ? taskExecute(storage, repo, taskHash, inputHashes) : taskExecuteUnit(storage, repo, taskHash, unit);
+      },
+    });
+    const delivery = jobsOf('r', (i) => i % 5, (i) => `s${i % 3}`);
+    const { outcome, pieces } = await withEnv(IN_PIECES, () => load(ws, 'erp', DeliveryType, delivery, 'shifts', rack));
+    assert.equal(outcome.kind, 'committed', outcome.kind === 'failed' ? outcome.stderr : outcome.kind);
+    assert.ok(sent > pieces, `${sent} units ran elsewhere: its ${pieces} pieces, and what made their changes one`);
+    const [last] = await recordHistory(storage, repo, ws, 'shifts');
+    assert.equal(last?.commit.delta.type, 'some', 'it was made by its changes');
+    const report = await verifyRecord(storage, repo, ws, 'shifts', { tier: 'equivalence' });
+    assert.deepEqual(report.issues.map((issue) => issue.message), []);
+  });
+
   for (const { ws: runtime } of runtimes) {
     it(`indexes on ${runtime}: what a build of the rows gives, whether written anew or by what changed`, async () => {
       const ws = `${runtime}_indexed`;
@@ -318,13 +342,12 @@ describe('a partitioned source.load, whole and in pieces', () => {
       /** Shifts, the last of them under its own id or the first's. */
       const list = (count: number, twice: boolean): ValueTypeOf<typeof ListType> =>
         Array.from({ length: count }, (_, i) => ({ id: idOf('a', twice && i === count - 1 ? 0 : i), hours: BigInt(i) }));
-      // By what changed, the rows are collected and compared with those held: the refusal is the collection's
       const ways = [
-        { way: 'by what changed', source: 'snap_plain', count: 1_500, env: {}, refusal: /Duplicate key a10000 in dict/ },
-        { way: 'anew', source: 'snap_plain', count: 6_000, env: {}, refusal: /duplicate Dict key emitted: .*"a10000"/ },
-        { way: 'in pieces', source: 'snap', count: 6_000, env: IN_PIECES, refusal: /duplicate Dict key emitted: .*"a10000"/ },
+        { way: 'by what changed', source: 'snap_plain', count: 1_500, env: {} },
+        { way: 'anew', source: 'snap_plain', count: 6_000, env: {} },
+        { way: 'in pieces', source: 'snap', count: 6_000, env: IN_PIECES },
       ];
-      for (const { way, source, count, env, refusal } of ways) {
+      for (const { way, source, count, env } of ways) {
         const loadOf = (twice: boolean) => withEnv(env, () => load(ws, source, ListType, list(count, twice), 'shifts'));
         const { outcome, pieces } = await loadOf(false);
         assert.equal(outcome.kind, 'committed', `${way}: ${outcome.kind === 'failed' ? outcome.stderr : outcome.kind}`);
@@ -333,7 +356,7 @@ describe('a partitioned source.load, whole and in pieces', () => {
         assert.equal(held?.commit.delta.type, way === 'by what changed' ? 'some' : 'none', `${way}: a load made by its changes names them on its commit`);
         const again = await loadOf(true);
         assert.ok(again.outcome.kind === 'failed', `${way}: ${again.outcome.kind}`);
-        assert.match(again.outcome.stderr, refusal, way);
+        assert.match(again.outcome.stderr, /duplicate Dict key emitted: .*"a10000"/, way);
         assert.equal((await recordHistory(storage, repo, ws, 'shifts'))[0]?.hash, held?.hash, `${way}: a refused load leaves the record as it was`);
       }
     });

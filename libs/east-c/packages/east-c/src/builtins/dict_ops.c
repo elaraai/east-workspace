@@ -7,7 +7,6 @@
 #include "east/compiler.h"
 #include "east/serialization.h"
 #include "east/values.h"
-#include "dict_collect.h"
 #include "errors.h"
 #include "key_range.h"
 #include "tree.h"
@@ -1296,7 +1295,6 @@ static BuiltinImpl dict_max_key_factory(EastType **tp, size_t ntp)
 void east_register_dict_builtins(BuiltinRegistry *reg)
 {
     builtin_registry_register(reg, "DictGenerate", dict_generate_factory);
-    builtin_registry_register(reg, "DictCollect", east_dict_collect_factory);
     builtin_registry_register(reg, "DictSize", dict_size_factory);
     builtin_registry_register(reg, "DictHas", dict_has_factory);
     builtin_registry_register(reg, "DictGet", dict_get_factory);
