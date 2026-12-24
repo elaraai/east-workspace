@@ -61,6 +61,7 @@ import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
   OBJECT_CONCURRENCY,
+  ObjectCorruptError,
   applyInMemory,
   callUnitOf,
   deliveryPiece,
@@ -109,6 +110,7 @@ import {
   type TaskRunner,
   type UnitExecutor,
   type UnitForm,
+  type UnitStage,
 } from '@elaraai/e3-core/portable';
 import type { LocksAdapter } from '../storage/adapters.js';
 import type { UnitPool, UnitRun } from './pool.js';
@@ -568,12 +570,20 @@ export class WebTaskRunner implements TaskRunner {
     // What the unit names, read from the store: the objects it names by
     // their hashes, and its inputs.
     const files = new Map<string, Uint8Array>();
-    const stage = async (name: string, hash: string): Promise<void> => {
-      files.set(name, await storage.objects.read(this.repo, hash));
+    const stage: UnitStage = async (name, hash) => {
+      const bytes = await storage.objects.read(this.repo, hash);
+      files.set(name, bytes);
+      return (most) => Promise.resolve(most === undefined ? bytes : bytes.subarray(0, most));
     };
     let form: UnitForm;
     if (merge === null) {
-      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), UNIT_THREADS, false, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files);
+      try {
+        form = await runUnitOf(storage, this.repo, task, inputs, UNIT_THREADS, false, stage);
+      } catch (err) {
+        if (err instanceof ObjectCorruptError) return attempt.recordError(`Failed to read the task's program: ${err.message}`);
+        throw err;
+      }
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       form = merge.range === null

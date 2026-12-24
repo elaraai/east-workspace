@@ -18,6 +18,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { unitSteps, variant, type UnitResult } from '@elaraai/east';
 import type { TaskObject } from '@elaraai/e3-types';
+import { ObjectCorruptError } from '../errors.js';
 import { inputsHash, evaluateCommandIr } from '../executions.js';
 import { uuidv7 } from '../uuid.js';
 import type { StorageBackend } from '../storage/interfaces.js';
@@ -43,6 +44,7 @@ import {
   type StagedUnit, type StockRunner, type TaskUnit,
 } from './units.js';
 import { stepsSaid } from './unit-forms.js';
+import { twoPassOf } from './programs.js';
 import { MutationPatch } from './mutation-launch.js';
 import { executeSplitTask as runSplitTask, isSplitTask, type SplitTaskDriver as SharedSplitTaskDriver, type UnitExecutor } from './engine.js';
 import { executeCollectTask, executeLoopTask, isCollectTask, isLoopTask, type StepTaskExecutor } from './loop.js';
@@ -94,6 +96,11 @@ export interface TaskBodyRequest {
  * defaults to `request.ids`. After a remote attempt, the fallback must use a
  * fresh identity so the successful retry sorts after the failed remote attempt
  * in execution history. The hook is runtime-only and never hashed.
+ *
+ * A mutation's launch ({@link LocalTaskRunner.executeMutation}) never comes to
+ * it: its delta is applied in the process that ran its program, to collections
+ * this runner stores, and one run elsewhere would be left unapplied, as would
+ * the launch that relayed it.
  *
  * A body says of itself whether it stops units (`stopsUnits`): the runner it
  * is given to reads it there, so no host has to say it for the body.
@@ -560,7 +567,8 @@ export async function taskExecute(
  *
  * @remarks
  * The delta is left as it is stored where the execution is served from the
- * cache, and where the options' body ran the program elsewhere.
+ * cache. The options' body never runs the launch elsewhere
+ * ({@link TaskBodyExecutor}).
  *
  * The execution's log says where the launch's time went, a step at a time;
  * and, of one that failed once its program had run, what it ran over, by
@@ -618,7 +626,8 @@ export async function taskExecuteUnit(
 }
 
 /** Calls the replacement only after a cache miss, before any local resource
- *  is acquired. Its fallback preserves every parameter of the local body. */
+ *  is acquired. Its fallback preserves every parameter of the local body. A
+ *  mutation's launch is never handed to it ({@link TaskBodyExecutor}). */
 function runBody(request: TaskBodyRequest): Promise<ExecutionResult> {
   const { storage, repo, taskHash, task, inputHashes, ids, options, unit } = request;
   const local = (attempt = ids) => {
@@ -626,7 +635,8 @@ function runBody(request: TaskBodyRequest): Promise<ExecutionResult> {
     return taskExecuteBody(storage, repo, taskHash, task, inputHashes, attempt, options,
       unit?.merge ?? null, request.role, unit === undefined ? false : !unit.own);
   };
-  return options.body === undefined ? local() : options.body(request, local);
+  const launch = request.role === 'task' && options.mutation !== undefined;
+  return options.body === undefined || launch ? local() : options.body(request, local);
 }
 
 /**
@@ -910,15 +920,19 @@ export async function taskExecuteBody(
     // a hard link would rewrite the object itself — so it gets copies, and a
     // collection spliced into one file.
     const staged = merge === null ? inputHashes : [...(merge.range === null ? [] : [merge.range]), ...merge.parts];
-    // The collections a mutation may change are staged beside them. Neither
-    // runs on past the other's failure, into a directory being removed.
+    // The collections a mutation may change are staged beside them, and what its
+    // program is looked at meanwhile: a process that has not run it would else
+    // wait for the store once more, to learn whether it is two functions. None
+    // runs on past another's failure, into a directory being removed.
     const marshalling = marshalInputsToDir(storage, repo, scratchDir, staged, {
       link: stock,
       manifests: stock,
       ...(fetcher !== null && { fetcher, owner: options }),
     });
     const patchStaging = mutation === undefined ? Promise.resolve(null) : MutationPatch.stage(storage, repo, scratchDir, mutation.targets, options);
-    await Promise.allSettled([marshalling, patchStaging]);
+    // Staging the unit asks again, and says what is wrong with one that does not read
+    const looking = mutation === undefined || task.body.type !== 'east' ? undefined : twoPassOf(storage, repo, task.body.value.program);
+    await Promise.allSettled([marshalling, patchStaging, looking]);
     const patch = patching = await patchStaging;
     const inputPaths = await marshalling;
     const fetching = fetcher !== null && fetcher.size > 0;
@@ -964,7 +978,13 @@ export async function taskExecuteBody(
       await storage.objects.materialize(repo, task.body.value.program, program, { link: false });
       args = [...task.runner.value.command, ...inputPaths.flatMap((input) => ['-i', input]), '-o', outputPath, program];
     } else {
-      const unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching, patch?.jobs);
+      let unit: TaskUnit;
+      try {
+        unit = await stageRunUnit(storage, repo, scratchDir, task, inputPaths, unitThreads(options.budget), fetching, patch?.jobs);
+      } catch (err) {
+        if (err instanceof ObjectCorruptError) return await errorResult(`Failed to read the task's program: ${err.message}`);
+        throw err;
+      }
       toRun = { unit, runner: unitRunnerHere(unit.runner, task, repo, options) };
     }
 

@@ -8,9 +8,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ArrayType, East, IntegerType, encodeCollectionManifest, none, some } from '@elaraai/east';
+import { ArrayType, DictType, East, IntegerType, StringType, encodeBeast2For, encodeCollectionManifest, none, some, toEastTypeValue, variant } from '@elaraai/east';
 import e3 from '@elaraai/e3';
-import { decodeTaskObject } from '@elaraai/e3-types';
+import { TASK_OBJECT_KIND, TWO_PASS_PROGRAM_KIND, TaskObjectType, decodeTaskObject, encodeTwoPassProgram, type TaskObject } from '@elaraai/e3-types';
 import { LocalStorage, datasetWrite, openDatasetObject, packageImport, packageRead, repoInit } from '@elaraai/e3-core';
 import { callClosure, closureHashes, mutationClosure, recordClosure, taskClosure } from './closure.js';
 
@@ -32,6 +32,22 @@ it('includes every descendant of a nested collection manifest and records large 
   const large = Array.from({ length: 513 }, (_, n) => n.toString(16).padStart(64, '0'));
   const closure = await recordClosure(storage, repo, large); assert('object' in closure);
   assert.deepEqual(await closureHashes(closure, (hash) => storage.objects.read(repo, hash)), [closure.object, ...large]);
+});
+
+it('admits every function of a program that is two, with the object that names them', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'e3-closure-')); homes.push(repo);
+  assert(repoInit(repo).success);
+  const storage = new LocalStorage();
+  const [first, merge, second, folds] = ['1', '2', '3', '4'].map((digit) => digit.repeat(64)) as [string, string, string, string];
+  const program = await storage.objects.write(repo, encodeTwoPassProgram({
+    kind: TWO_PASS_PROGRAM_KIND, first: { program: first, merge: some(merge) }, second: { program: second, inputs: [] }, type: toEastTypeValue(DictType(StringType, IntegerType)),
+  }));
+  const task: TaskObject = {
+    kind: TASK_OBJECT_KIND, body: variant('east', { program }), runner: variant('east_c', { platforms: [], decode: variant('lazy', null) }),
+    inputs: [], output: { path: [], kind: variant('dict', { merge: some(folds) }) }, role: variant('data', null), environment: none,
+  };
+  const taskHash = await storage.objects.write(repo, encodeBeast2For(TaskObjectType)(task));
+  assert.deepEqual(await taskClosure(storage, repo, taskHash, task, []), [taskHash, program, first, merge, second, folds].sort());
 });
 
 it('admits of a mutation\'s launch its program\'s objects and, whole, the collections its delta may change, and no other source\'s', async () => {

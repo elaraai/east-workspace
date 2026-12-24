@@ -22,6 +22,7 @@ import {
   RecordSummaryTotalsType, TASK_OBJECT_KIND, TaskObjectType, mutationDeltaType, patchOpsType, type DeltaTarget,
 } from '@elaraai/e3-types';
 import { LocalTaskRunner } from './execution/LocalTaskRunner.js';
+import { computeHash } from './objects.js';
 import { deltaMerge, deltaRoute, storedRelay, summaryNet, totalsMoved, type DeltaArm } from './record-delta-programs.js';
 import { LocalStorage } from './storage/local/index.js';
 import { createTestRepo, removeTestRepo } from './test-helpers.js';
@@ -227,6 +228,10 @@ describe('the programs of a stored change, as e3 runs them', () => {
     it('is none for a record of no summary, and one program for a type', () => {
       assert.equal(deltaMerge(toEastTypeValue(mutationDeltaType([BY_PRESS, ROWS], { externalRefusal: true }))), null);
       assert.deepEqual(deltaMerge(DELTA), deltaMerge(toEastTypeValue(DeltaType)));
+    });
+
+    it('is the bytes release 1.0.147 made, which every load it recorded is named by', () => {
+      assert.equal(computeHash(deltaMerge(DELTA)!), 'eccd5edb069ee1ebd8be23d250b85d618bcdce335b140be775610fc3ff2cbb56');
     });
   });
 

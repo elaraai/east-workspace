@@ -80,7 +80,7 @@ import type {
   TaskStatus,
 } from '../dataflow/types.js';
 import { deliveryPiece } from '../delivery-intake.js';
-import { DeliveryRefusedError, WorkspaceNotDeployedError } from '../errors.js';
+import { DeliveryRefusedError, ObjectCorruptError, WorkspaceNotDeployedError } from '../errors.js';
 import { ExecutionAttempt, readTaskObject, toTaskResult } from '../execution/attempt.js';
 import { probeExecutionCache, type ExecutionIds, type ExecutionResult } from '../execution/cache.js';
 import { executeSplitTask, isSplitTask } from '../execution/engine.js';
@@ -102,6 +102,7 @@ import type {
   TaskRunner,
 } from '../execution/interfaces.js';
 import { applyInMemory } from '../execution/mutation-memory.js';
+import { programObjects } from '../execution/programs.js';
 import {
   INTAKE_OUTPUT_FILE,
   INTAKE_TYPE_FILE,
@@ -111,6 +112,7 @@ import {
   runUnitOf,
   unitOutputOf,
   type UnitForm,
+  type UnitStage,
 } from '../execution/unit-forms.js';
 import { inputsHash } from '../executions.js';
 import { collectAllRoots, gcObjectReaders, markReachable } from '../gc.js';
@@ -1348,13 +1350,21 @@ export class InProcessUnitRunner implements TaskRunner {
     }
 
     const files = new Map<string, Uint8Array>();
-    const stage = async (name: string, hash: string): Promise<void> => {
-      files.set(name, await storage.objects.read(this.repo, hash));
+    const stage: UnitStage = async (name, hash) => {
+      const bytes = await storage.objects.read(this.repo, hash);
+      files.set(name, bytes);
+      return (most) => Promise.resolve(most === undefined ? bytes : bytes.subarray(0, most));
     };
 
     let form: UnitForm;
     if (merge === null) {
-      form = await runUnitOf(task, await this.stageDatasets(storage, inputHashes, files), 1, false, stage);
+      const inputs = await this.stageDatasets(storage, inputHashes, files);
+      try {
+        form = await runUnitOf(storage, this.repo, task, inputs, 1, false, stage);
+      } catch (err) {
+        if (err instanceof ObjectCorruptError) return attempt.recordError(`Failed to read the task's program: ${err.message}`);
+        throw err;
+      }
     } else {
       const parts = await this.stageDatasets(storage, [...(merge.range === null ? [] : [merge.range]), ...merge.parts], files);
       form = merge.range === null
@@ -1477,6 +1487,12 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
     return true;
   };
 
+  /** Checks a program, and the functions one that is two names. */
+  const checkProgramExists = async (hash: string, context: string): Promise<void> => {
+    if (!(await checkHashExists(hash, context))) return;
+    for (const named of (await programObjects(raw, repo, hash)).slice(1)) await checkHashExists(named, `${context} function`);
+  };
+
   // 1. Walk full GC reachability graph, recording EVERY missing 'node', 'value', or 'leaf' edge!
   const roots = await collectAllRoots(raw.repos, repo);
   for (const root of roots) {
@@ -1572,8 +1588,8 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
         for (const [srcName, srcSpec] of recObj.sources) {
           if (srcSpec.kind.type === 'load') {
             await checkHashExists(srcSpec.kind.value.bodyIr, `record '${recName}' source '${srcName}' bodyIr`);
-            await checkHashExists(srcSpec.kind.value.primaryIr, `record '${recName}' source '${srcName}' primaryIr`);
-            await checkHashExists(srcSpec.kind.value.deltaIr, `record '${recName}' source '${srcName}' deltaIr`);
+            await checkProgramExists(srcSpec.kind.value.primaryIr, `record '${recName}' source '${srcName}' primaryIr`);
+            await checkProgramExists(srcSpec.kind.value.deltaIr, `record '${recName}' source '${srcName}' deltaIr`);
           }
         }
         for (const mig of recObj.migrations) {
@@ -1649,8 +1665,8 @@ export async function assertReferentialIntegrity(storage: StorageBackend, repo: 
           for (const [srcName, srcSpec] of recObj.sources) {
             if (srcSpec.kind.type === 'load') {
               await checkHashExists(srcSpec.kind.value.bodyIr, `workspace '${ws}' record '${recName}' source '${srcName}' bodyIr`);
-              await checkHashExists(srcSpec.kind.value.primaryIr, `workspace '${ws}' record '${recName}' source '${srcName}' primaryIr`);
-              await checkHashExists(srcSpec.kind.value.deltaIr, `workspace '${ws}' record '${recName}' source '${srcName}' deltaIr`);
+              await checkProgramExists(srcSpec.kind.value.primaryIr, `workspace '${ws}' record '${recName}' source '${srcName}' primaryIr`);
+              await checkProgramExists(srcSpec.kind.value.deltaIr, `workspace '${ws}' record '${recName}' source '${srcName}' deltaIr`);
             }
           }
         }

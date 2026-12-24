@@ -19,7 +19,7 @@
 import {
   Beast2LimitError, variant, some, none, ArrayType, BlobType, DateTimeType, NullType, StringType, compareFor,
   decodeBeast2, encodeBeast2For, decodeBeast2For, fromEastTypeValue, isTypeValueStructurallyEqual, parseFor, printFor,
-  printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastTypeValue,
+  printTypeValueSummary, readBeast2LogicalBytes, readBeast2Type, toEastTypeValue, type EastTypeValue, type option,
 } from '@elaraai/east';
 import { readBeast2RootCase } from '@elaraai/east/internal';
 import {
@@ -51,7 +51,7 @@ import {
   type Structure,
 } from '@elaraai/e3-types';
 import { DeltaConflictError, ExternalSourceWriteError, SummaryIntegrityError, type CompositeDeltaResult } from './record-apply.js';
-import { summaryNet } from './record-delta-programs.js';
+import { deltaMerge, summaryNet } from './record-delta-programs.js';
 import { appliedDelta, executeLaunch, launchOver, type WrittenOf } from './record-launch.js';
 import { applyDeployedLoads, loadSlotOf, type DeployedLoads } from './record-load-slots.js';
 import { mergeSummaryManifests, splicePrimaryManifest, type SummaryMergeOptions, type SummaryMergeOutcome } from './record-composite.js';
@@ -73,6 +73,7 @@ import { DatasetRefConflictError, RecordHistoryDepthError, WorkspaceLockError, c
 import { touchReachable } from './gc-graph.js';
 import { acquireRunningWork, wakeWorkspace } from './running-work.js';
 import type { StorageBackend, LockHandle } from './storage/interfaces.js';
+import { twoPassOf } from './execution/programs.js';
 import type { CollectionTarget, MutationTargets, MutationWritten, TaskExecuteOptions, TaskResult, TaskRunner } from './execution/interfaces.js';
 
 /** Maximum UTF-8 byte length accepted for a commit's `actor` string so a
@@ -847,16 +848,18 @@ async function resolveMutation(
  *
  * @param mutObj - The mutation
  * @param argCount - How many arguments the mutation takes
+ * @param merge - The hash of what folds two changes of one key, where the
+ *   program may emit two
  * @returns The task object's bytes
  */
-function programTask(mutObj: MutationObject, argCount: number): Uint8Array {
+function programTask(mutObj: MutationObject, argCount: number, merge: option<string>): Uint8Array {
   const whole = mutObj.programIr === '';
   return encodeTaskObject({
     kind: TASK_OBJECT_KIND,
     body: variant('east', { program: whole ? mutObj.bodyIr : mutObj.programIr }),
     runner: mutObj.runner,
     inputs: Array.from({ length: 1 + argCount }, () => ({ path: [], index: none, source: none, partition: none })),
-    output: { path: [], kind: whole ? variant('value', null) : variant('dict', { merge: none }) },
+    output: { path: [], kind: whole ? variant('value', null) : variant('dict', { merge }) },
     role: variant('data', null),
     environment: none,
   });
@@ -866,10 +869,22 @@ function programTask(mutObj: MutationObject, argCount: number): Uint8Array {
  * Stores the task object a mutation's program runs as and its arguments, in
  * one batch.
  *
+ * @remarks
+ * A program of two functions holds no more than some of a summary's totals at
+ * a time, and gives what it has added to them as it goes, so it may change one
+ * total more than once: its task folds them ({@link deltaMerge}), as a load's
+ * does. One of one function changes each key once, and its task is the one
+ * every release has named it by.
+ *
  * @returns The task object's hash, then each argument's
  */
-function storeProgram(storage: StorageBackend, repo: string, mutObj: MutationObject, args: Uint8Array[]): Promise<string[]> {
-  return storage.objects.writeMany(repo, [programTask(mutObj, args.length), ...args]);
+async function storeProgram(storage: StorageBackend, repo: string, mutObj: MutationObject, args: Uint8Array[]): Promise<string[]> {
+  const passes = mutObj.programIr === '' ? null : await twoPassOf(storage, repo, mutObj.programIr);
+  const merge = passes === null ? null : deltaMerge(passes.type);
+  if (merge === null) return storage.objects.writeMany(repo, [programTask(mutObj, args.length, none), ...args]);
+  const { bytes, hash } = named(merge);
+  const stored = await storage.objects.writeMany(repo, [programTask(mutObj, args.length, some(hash)), ...args, bytes]);
+  return stored.slice(0, 1 + args.length);
 }
 
 /**

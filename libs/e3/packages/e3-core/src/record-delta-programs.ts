@@ -46,7 +46,9 @@ import {
   encodeEastIR,
   fromEastTypeValue,
   isTypeEqual,
+  none,
   printType,
+  some,
   variant,
   withLocationCapture,
   with_source_map,
@@ -300,6 +302,10 @@ function changeGiven(keyType: EastType) {
  * another write has changed them since, a launch of this over the delta changes
  * them as they are now.
  *
+ * A delta is in the order of its keys, and a change of a total is under the
+ * total and then its source. So a total's changes are together, and the program
+ * holds one total, however many the write moved.
+ *
  * @param deltaType - The delta's type, as its manifest names it
  * @param name - The summary
  * @returns The program's IR, whose output is a `patch` job's operations with the
@@ -323,26 +329,42 @@ export function summaryNet(deltaType: EastTypeValue, name: string): Uint8Array {
     const changeKey = StructType({ ik, k: StringType });
     const keyType = StructType({ ik, k: NullType });
     const emitType = FunctionType([keyType, RecordSummaryTotalsType], NullType);
+    // The total being added up, and what its changes so far come to
+    const runningType = OptionType(StructType({ ik, change: RecordSummaryTotalsType }));
     return irOf(() => {
       const added = totalsSum();
       const given = changeGiven(keyType);
-      // `(key, change, add) → Null`: one source's change, given to the total it is of
-      const ofSource = East.function([changeKey, RecordSummaryOpType, emitType], NullType, ($, at, change, add) => {
-        $(add({ ik: at.ik, k: null }, change.unwrap('add')));
-      });
-      return East.function([DictType(key, op), emitType], NullType, ($, delta, emit) => {
+      // `(running, key, change, emit) → running`: one source's change, added to the total being added up where it is
+      // of that total; else that total is given, and the change begins its own
+      const taken = East.function([runningType, changeKey, RecordSummaryOpType, emitType], runningType, ($, running, at, change, emit) => {
         const sum = $.const(added);
         const give = $.const(given);
-        const moves = $.const(ofSource);
-        const net = $.let(East.Dict.collect(keyType, RecordSummaryTotalsType, ($, add) => {
-          $.for(delta, ($, change, at) => {
-            $.if(at.hasTag(name), ($) => {
-              $(moves(at.unwrap(name) as never, change.unwrap(name) as never, add));
+        const more = $.const(change.unwrap('add'));
+        $.match(running, {
+          some: ($, held) => {
+            $.if(East.equal<EastType>(held.ik, at.ik), ($) => {
+              $.return(some({ ik: held.ik, change: sum(held.change, more) }));
             });
+            $(give({ ik: held.ik, k: null }, held.change, emit));
+          },
+          none: () => {},
+        });
+        return some({ ik: at.ik, change: more });
+      });
+      return East.function([DictType(key, op), emitType], NullType, ($, delta, emit) => {
+        const take = $.const(taken);
+        const give = $.const(given);
+        const running = $.let(none, runningType);
+        $.for(delta, ($, change, at) => {
+          $.if(at.hasTag(name), ($) => {
+            $.assign(running, take(running, at.unwrap(name) as never, change.unwrap(name) as never, emit));
           });
-        }, (_$, was, more) => sum(was, more)));
-        $.for(net, ($, change, at) => {
-          $(give(at, change, emit));
+        });
+        $.match(running, {
+          some: ($, last) => {
+            $(give({ ik: last.ik, k: null }, last.change, emit));
+          },
+          none: () => {},
         });
       });
     });
@@ -478,6 +500,11 @@ export function deltaRoute(deltaType: EastTypeValue, arm: DeltaArm): DeltaRoute 
  * largest Integer is refused rather than wrap. A sum may come to nothing, which
  * a {@link deltaRoute} leaves out.
  *
+ * Its bytes are part of what names a load: a load's execution is recorded under
+ * its task's hash, and its task names its merge. So a change of them has every
+ * load recorded before it read as one that never ran, and a test holds them to
+ * those release 1.0.147 made.
+ *
  * Built the first time a delta's type is asked for, and kept.
  *
  * @param deltaType - The delta's type, as its program emits it
@@ -498,10 +525,12 @@ export function deltaMerge(deltaType: EastTypeValue): Uint8Array | null {
 /** `(key, change, change) → change` ({@link deltaMerge}): each summary's own
  *  sum, tried in turn, and any other two changes refused. */
 function mergeOf(key: Arms, op: Arms, summaries: readonly string[]): FunctionExpr<[Arms, Arms, Arms], Arms> {
-  const added = totalsSum();
+  const sumOf = integerSum();
   const bothOf = East.function([RecordSummaryOpType, RecordSummaryOpType], RecordSummaryOpType, ($, a, b) => {
-    const sum = $.const(added);
-    return variant('add', sum(a.unwrap('add'), b.unwrap('add')));
+    const sum = $.const(sumOf);
+    const was = $.const(a.unwrap('add'));
+    const more = $.const(b.unwrap('add'));
+    return variant('add', { count: sum(was.count, more.count), ms: sum(was.ms, more.ms) });
   });
   const refused = East.function([key, op, op], op, ($, at, held, _more) => {
     $.error(East.str`the load changes ${East.print(at)} twice`);

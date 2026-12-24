@@ -197,8 +197,8 @@ answers a poll that names no loop. The driver's own behaviour is e3-core's
 **A record's delta is applied by a runner, in its program's launch.** No host
 applies one: e3-core plans the launch and stores what it left, and decodes no
 row of either. So every `TaskRunner` implements `executeMutation`. It runs one
-unit of two steps, the program and then a `patch` over what the program
-emitted, and shares everything but the running: the portable entry's
+unit, the program and then a `patch` over what the program emitted, and shares
+everything but the running: the portable entry's
 `launchMutation` is what its launch is given and tells, and its `applyInMemory`,
 given how the runner runs a unit, plans the patch and reads the answer back for
 a runner whose units hold their files in memory, as e3-web's `WebTaskRunner`

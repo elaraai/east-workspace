@@ -63,11 +63,20 @@ export {
   intakeUnitOf,
   unitOutputOf,
   unitWritesOf,
-  emittedCollectionType,
   type StockRunner,
   type UnitForm,
   type UnitStage,
 } from './unit-forms.js';
+
+// A program by the hash that names it: a function's IR, or two functions one
+// unit runs in turn
+export {
+  decodeProgramIR,
+  emittedCollectionType,
+  programObjects,
+  twoPassOf,
+  type ProgramRead,
+} from './programs.js';
 
 // A mutation's delta applied in its program's launch, for a runner whose units'
 // files are in memory

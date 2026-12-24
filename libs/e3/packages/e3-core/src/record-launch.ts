@@ -7,15 +7,15 @@
  * A mutation's delta applied in the launch that ran its program: which
  * collections of the record the launch is given, and what it answers (#1990).
  *
- * A launch is one unit of two steps (#2100). The program runs and leaves its
- * delta in the launch's directory; then a `patch` applies it, in the same
- * process, a job for each collection of the record the write may change. The
- * jobs are named before the program runs ({@link planLaunch}), since which of
- * them it changes is known only from the delta: each reads its own changes off
- * it, by the delta's arm and the source a key names, and one that finds none is
- * reported unchanged and read nothing of its collection. So nothing of the
- * delta, and nothing of the record but its state, is read by e3's own process,
- * whatever a write changes.
+ * A launch is one unit (#2100). The program runs, a step for each of its
+ * functions (`execution/programs.ts`), and leaves its delta in the launch's
+ * directory; then a `patch` applies it, in the same process, a job for each
+ * collection of the record the write may change. The jobs are named before the
+ * program runs ({@link planLaunch}), since which of them it changes is known
+ * only from the delta: each reads its own changes off it, by the delta's arm
+ * and the source a key names, and one that finds none is reported unchanged and
+ * read nothing of its collection. So nothing of the delta, and nothing of the
+ * record but its state, is read by e3's own process, whatever a write changes.
  *
  * What the unit comes to is the record's answer ({@link LaunchPlan}): the
  * manifests of the jobs that changed; a refusal the delta holds, or a job

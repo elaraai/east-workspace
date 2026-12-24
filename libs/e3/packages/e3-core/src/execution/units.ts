@@ -59,6 +59,7 @@ import {
   unitWritesOf,
   type PatchJob,
   type StockRunner,
+  type UnitStage,
 } from './unit-forms.js';
 
 export type { StockRunner } from './unit-forms.js';
@@ -107,9 +108,22 @@ const unitPath = (dir: string, file: string): string => path.relative(dir, file)
 
 /** Links each object a unit names into its directory: a stock runner only
  *  reads what it is given, so every file is a link. */
-const linkInto = (storage: StorageBackend, repo: string, dir: string) => async (name: string, hash: string): Promise<void> => {
-  await storage.objects.materialize(repo, hash, path.join(dir, name), { link: true });
+const linkInto = (storage: StorageBackend, repo: string, dir: string): UnitStage => async (name, hash) => {
+  const file = path.join(dir, name);
+  await storage.objects.materialize(repo, hash, file, { link: true });
+  return (most) => most === undefined ? fs.readFile(file) : readHead(file, most);
 };
+
+/** The first bytes of a file, `most` of them or as many as it has. */
+async function readHead(file: string, most: number): Promise<Uint8Array> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(new Uint8Array(most), 0, most, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
 
 /** Writes a unit's own file into its directory, and names where the runner
  *  records its result. */
@@ -120,10 +134,10 @@ async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Prom
 }
 
 /**
- * Stages a task's `run` unit in `dir` ({@link runUnitOf}): the program and the
- * files its output kind folds with, and the unit naming them and the staged
- * inputs, read as the task's runner says (its `decode`) — a piece of a split
- * task's as its whole task's are.
+ * Stages a task's `run` unit in `dir` ({@link runUnitOf}): the program — or,
+ * of a two-pass one, its functions — and the files its output kind folds with,
+ * and the unit naming them and the staged inputs, read as the task's runner
+ * says (its `decode`) — a piece of a split task's as its whole task's are.
  *
  * @param storage - Storage backend
  * @param repo - Repository identifier
@@ -139,6 +153,8 @@ async function writeTaskUnit(dir: string, unit: Unit, runner: StockRunner): Prom
  * @returns The staged unit
  * @throws {Error} When the task's body is a command, or its runner is the
  *   `custom` runtime, which executes no unit.
+ * @throws {ObjectCorruptError} When the program is tagged as a two-pass one and
+ *   does not read as one.
  */
 export async function stageRunUnit(
   storage: StorageBackend,
@@ -150,7 +166,7 @@ export async function stageRunUnit(
   fetch = false,
   patches?: readonly PatchJob[],
 ): Promise<TaskUnit> {
-  const program = await runUnitOf(task, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
+  const program = await runUnitOf(storage, repo, task, inputs.map((input) => unitPath(dir, input)), threads, fetch, linkInto(storage, repo, dir));
   const { unit, runner } = patches === undefined ? program : patchedUnitOf(program, patches);
   return writeTaskUnit(dir, unit, runner);
 }

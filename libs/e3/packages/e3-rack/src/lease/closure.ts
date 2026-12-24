@@ -11,8 +11,9 @@
  * repository.
  *
  * What e3-core's execution reads over a staged store:
- * - a task or a unit: its task object; its program, or its command IR (a
- *   merge of what a loop's steps added has neither); what
+ * - a task or a unit: its task object; its program, with the functions of a
+ *   two-pass one, or its command IR (a merge of what a loop's steps added has
+ *   neither); what
  *   its output kind folds with (a dict's merge, a fold's zero and combine);
  *   its environment's spec and the files that names; and each object it
  *   stages (a task's inputs, a piece's inputs, a merge's range and parts);
@@ -33,6 +34,7 @@ import {
   OBJECT_CONCURRENCY,
   eachAtMost,
   openDatasetObject,
+  programObjects,
   type DetachedArg,
   type LaunchTargets,
   type MutationSpec,
@@ -105,11 +107,14 @@ export async function taskClosure(
   parts?: Set<string>,
 ): Promise<string[]> {
   const into = new Set<string>([taskHash]);
-  // A loop, and what collects its steps, run no program of their own: a lease
-  // of one is a merge of the parts it stages
-  if (task.body.type === 'east') into.add(task.body.value.program);
-  else if (task.body.type === 'command') into.add(task.body.value.commandIr);
   const kind = task.output.kind;
+  // A loop, and what collects its steps, run no program of their own: a lease
+  // of one is a merge of the parts it stages. A program that emits a Dict may be
+  // two functions, which the guest runs in place of the object that names them
+  if (task.body.type === 'east') {
+    const { program } = task.body.value;
+    for (const hash of kind.type === 'dict' ? await programObjects(storage, repo, program) : [program]) into.add(hash);
+  } else if (task.body.type === 'command') into.add(task.body.value.commandIr);
   if (kind.type === 'dict' && kind.value.merge.type === 'some') into.add(kind.value.merge.value);
   if (kind.type === 'fold') {
     into.add(kind.value.zero);
