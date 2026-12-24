@@ -393,7 +393,9 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
         const patch = encodeBeast2For(PatchType(orders.type))(
           variant('patch', new SortedMap([[variant('own', `own-${i}`), variant('insert', { qty: BigInt(i + 1), group: 'g0', start: some(DAY_START), end: some(DAY_END) })]], compareFor(orders.type.key))),
         );
-        return recordMutate(storage, runner, repo, 'ws', 'orders', 'patch', [patch], { actor: `chaos:own-${i}`, maxRetryMs: 30_000 });
+        // Each of the six runs its program again whenever another writer commits first, and the last waits for them all:
+        // on a slow host that is longer than a mutation's own 30 seconds.
+        return recordMutate(storage, runner, repo, 'ws', 'orders', 'patch', [patch], { actor: `chaos:own-${i}`, maxRetryMs: 120_000 });
       });
       const compactPromise = recordCompact(storage, repo, 'ws', 'orders', { actor: 'chaos:compact' }).catch((err) => {
         if (isExpectedContention(err)) return null;
@@ -419,7 +421,7 @@ describe('composite manual load kill-9 crash recovery & concurrency chaos', { co
 
       for (const j of erpDone) assert.equal(j.state.type, 'committed', `erp load ${j.id} ended ${j.state.type}`);
       for (const j of wmsDone) assert.equal(j.state.type, 'committed', `wms load ${j.id} ended ${j.state.type}`);
-      for (const m of ownDone) assert.equal(m.kind, 'committed', `own mutation ended ${m.kind}`);
+      for (const m of ownDone) assert.equal(m.kind, 'committed', `own mutation ended ${JSON.stringify(m)}`);
       assert.equal(flowDone.success, true, `fed dataflow failed (failed=${flowDone.failed})`);
     } finally {
       await dispatch.close();
