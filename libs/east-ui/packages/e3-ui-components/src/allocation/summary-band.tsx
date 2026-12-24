@@ -7,8 +7,9 @@
  * A panel's summary as it is drawn (#2113): one band under the panel's head,
  * which its rows scroll under — its title at the head of the row labels, or of
  * the times, on the lines a row's own words are on; and a stacked bar on each
- * column, as tall as the column's capacity. Folded by its title it is one thin
- * row: the same bars, and the app's few words.
+ * column, as tall as the column's capacity. A press on its title folds it, and
+ * every other panel's with it, to one thin row: the same bars, and the app's
+ * few words.
  *
  * The bars are the Plan's (`shared/bars`), and their legend is at the
  * builder's foot, one for every panel. One a run of the app's optimiser

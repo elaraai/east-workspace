@@ -22,7 +22,7 @@ type AnswerBar = Answer["columns"][number];
 const rows = (bookings: Readonly<Record<string, Booking>>) => new SortedMap<string, Booking>(Object.entries(bookings), compareString);
 /** The board's payload, and a panel of it with a summary, which nothing here runs. */
 const payload = payloadOf();
-const SUMMARY = { title: "Load", of: () => { throw new Error("not run here"); }, stages: [], legend: none, open: true } as unknown as SummaryValue;
+const SUMMARY = { title: "Load", of: () => { throw new Error("not run here"); }, stages: [], legend: none } as unknown as SummaryValue;
 const panelOf = (slot: string) => ({ ...payload.panels.find(panel => panel.slot === slot)!, summary: some(SUMMARY) }) as unknown as Panel;
 
 /** The deliveries as drafted: two on the plan day, one put down in part, and one the day after. */

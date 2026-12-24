@@ -893,7 +893,7 @@ export function AllocationSummaryContextTypeFor<const E extends AllocationSummar
     const slots = Object.keys(events).sort();
     const bare = slots.find((slot) => typeof (events[slot] as { readonly type?: unknown } | undefined)?.type !== "string");
     if (slots.length === 0 || bare !== undefined) {
-        throw new Error("Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { deliveries: Delivery }" +
+        throw new Error("Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { <slot>: R }" +
             (bare === undefined ? "" : ` — and "${bare}" is given no East type`));
     }
     return StructType({

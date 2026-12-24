@@ -7,7 +7,9 @@
  * A panel's summary (#2113): a stacked bar for each of its columns, a bin or a
  * lane, against the column's capacity, over the panel's rows. What is counted,
  * how it is split and what it is held to are the app's, in one East function
- * over the drafted board; its stages are the Plan's stacked bars'.
+ * over the drafted board; its stages are the Plan's stacked bars'. Whether the
+ * bars stand open or fold to one thin row is the board's, every panel's at
+ * once, and the viewer's choice.
  *
  * Here: a summary as an app declares it and as the payload carries it, and
  * what the tag refuses of one.
@@ -15,7 +17,7 @@
  * @packageDocumentation
  */
 
-import { ArrayType, BlobType, BooleanType, East, FunctionType, OptionType, StringType, StructType, none, printType, some, type EastType, type ExprType } from "@elaraai/east";
+import { ArrayType, BlobType, East, FunctionType, OptionType, StringType, StructType, none, printType, some, type EastType, type ExprType } from "@elaraai/east";
 import { resolveBarStages, type PlanBarCellsOptions } from "../plan/builders.js";
 import { PlanBarStageType } from "../plan/types.js";
 import { overBytes } from "./over-bytes.js";
@@ -41,8 +43,6 @@ export interface AllocationPanelSummaryConfig {
     stages?: PlanBarCellsOptions["stages"];
     /** The legend's caption, at the foot of the board: `By aisle`. The board has one legend, every panel's stages in it once, and the first caption given. */
     legend?: string;
-    /** Whether it opens with its bars at their full height, true by default; else folded to one thin row. The viewer's choice, once made, is kept. */
-    open?: boolean;
 }
 
 /**
@@ -52,10 +52,9 @@ export interface AllocationPanelSummaryConfig {
  * @property of - The app's function, over its `SummaryContext` as bytes
  * @property stages - What a bar is split by, bottom to top; empty, every key its bars name
  * @property legend - The legend's caption
- * @property open - Whether it first opens at its full height
  */
 export const AllocationPanelSummaryType = StructType({
-    title: StringType, of: FunctionType([BlobType], T.AllocationSummaryType), stages: ArrayType(PlanBarStageType), legend: OptionType(StringType), open: BooleanType,
+    title: StringType, of: FunctionType([BlobType], T.AllocationSummaryType), stages: ArrayType(PlanBarStageType), legend: OptionType(StringType),
 });
 
 /** Type representing {@link AllocationPanelSummaryType}. */
@@ -86,6 +85,5 @@ export function allocationSummaryOf(
             `${slots.map((name) => `${name}: ${printType(events[name]!)}`).join(", ")} }) to Allocation.Types.Summary — each booking kind on the panel, by its \`events\` slot`),
         stages: resolveBarStages(summary.stages),
         legend: summary.legend === undefined ? none : some(summary.legend),
-        open: summary.open ?? true,
     }) as never, OptionType(AllocationPanelSummaryType));
 }

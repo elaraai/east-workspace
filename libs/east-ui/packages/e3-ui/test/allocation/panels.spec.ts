@@ -534,7 +534,7 @@ describe("a board of panels, refused as it is built, in its words", () => {
 
 describe("a panel's summary: a bar for each of its columns, worked out by the app", () => {
     const [bays, shelves, lines] = [{ of: "bays" }, { of: "shelves" }, { of: "lines" }];
-    const load = { title: "Load", of: wh.warehouseBayLoad, stages: wh.warehouseAisles, legend: "By aisle" }, stock = { title: "Stock by aisle", of: wh.warehouseStockByAisle, open: false };
+    const load = { title: "Load", of: wh.warehouseBayLoad, stages: wh.warehouseAisles, legend: "By aisle" }, stock = { title: "Stock by aisle", of: wh.warehouseStockByAisle };
     /** A summary the board carries, by its panel's place. */
     const summaryOf = (payload: Payload, i: number) => {
         const { summary } = payload.panels[i]!;
@@ -548,12 +548,12 @@ describe("a panel's summary: a bar for each of its columns, worked out by the ap
     const hour = (h: number) => new Date(wh.warehouseDay.getTime() + h * 3_600_000);
     const none2 = new SortedMap<string, never>([], byString);
 
-    test("it is carried with its title, its stages, its legend's caption and whether it opens; a panel with none carries none", () => {
+    test("it is carried with its title, its stages and its legend's caption; a panel with none carries none", () => {
         const payload = evaluated(() => ({ panels: [{ ...bays, summary: load }, { ...shelves, summary: stock }, lines] }));
         const [first, second] = [summaryOf(payload, 0), summaryOf(payload, 1)];
-        assert.deepEqual([first.title, first.legend, first.open, first.stages.map(({ key, label, color }) => [key, label, color])],
-            ["Load", some("By aisle"), true, wh.warehouseAisles.map(({ key, label, color }) => [key, some(label), some(color)])]);
-        assert.deepEqual([second.title, second.legend, second.open, second.stages], ["Stock by aisle", none, false, []]);
+        assert.deepEqual([first.title, first.legend, first.stages.map(({ key, label, color }) => [key, label, color])],
+            ["Load", some("By aisle"), wh.warehouseAisles.map(({ key, label, color }) => [key, some(label), some(color)])]);
+        assert.deepEqual([second.title, second.legend, second.stages], ["Stock by aisle", none, []]);
         assert.equal(payload.panels[2]!.summary.type, "none");
     });
 
@@ -609,7 +609,7 @@ describe("a panel's summary: a bar for each of its columns, worked out by the ap
     });
 
     test("its context is over the kinds it is given, each a row type, at least one", () => {
-        assert.throws(() => Allocation.Types.SummaryContext({}), { message: "Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { deliveries: Delivery }" });
+        assert.throws(() => Allocation.Types.SummaryContext({}), { message: "Allocation.Types.SummaryContext takes each booking kind on the panel, its row type by its `events` slot — { <slot>: R }" });
         assert.throws(() => Allocation.Types.SummaryContext({ runs: "Run" as never }), /— and "runs" is given no East type$/);
     });
 });

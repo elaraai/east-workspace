@@ -62,8 +62,8 @@ export interface AllocationPanel {
     hours?: { from: number; to: number };
     /**
      * A summary over its rows (#2113): a stacked bar for each of its columns, a bin or a lane, as tall as the column's
-     * capacity, which the app works out in one East function. It stays under the panel's head as its rows scroll, and folds to
-     * one thin row. It follows every draft, and the bars a run of `optimise` changed light with the bookings it changed. Left
+     * capacity, which the app works out in one East function. It stays under the panel's head as its rows scroll. Every panel's
+     * folds to one thin row together, by any one's title. It follows every draft, and the bars a run of `optimise` changed light with the bookings it changed. Left
      * out, none.
      */
     summary?: AllocationPanelSummaryConfig;

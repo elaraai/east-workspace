@@ -23,7 +23,8 @@
  *    all, its lanes filling it.
  *  - N7 a panel's summary (#2113): a bar on each of its columns, over a day, a
  *    week and a month; its title on the lines a row's own name is on; the band
- *    under the head as its rows scroll; folded, one 28px row that cuts nothing.
+ *    under the head as its rows scroll; every panel's folded and opened by any
+ *    one's title, folded one 28px row that cuts nothing.
  *
  * Every measurement is taken from the laid-out page.
  */
@@ -308,16 +309,17 @@ test.describe("the Allocation's linked panels @desktop", () => {
     test("N7: a summary's bars stand on its panel's columns, over a day, a week and a month, open and folded, its band under the head as its rows scroll, and no word of it is cut", async ({ page }) => {
         const entry = await board(page, 1920), all = ["bays", "shelves", "lines"];
         await openAll(page, entry, ["shelves", "lines"]);
-        const toolbar = entry.locator("[data-frame-slot=toolbar]"), fold = async () => { for (const slot of all) await entry.locator(`[data-allocation-summary="${slot}"] button`).click(); await settled(page); };
-        for (const period of ["Day", "Week", "Month"]) {
+        const toolbar = entry.locator("[data-frame-slot=toolbar]"), press = async (slot: string) => { await entry.locator(`[data-allocation-summary="${slot}"] button`).click(); await settled(page); };
+        for (const [i, period] of ["Day", "Week", "Month"].entries()) {
             await toolbar.getByText(period, { exact: true }).first().click();
             await settled(page);
             expect(await summaries(entry, 96), period).toEqual({ bands: all, off: [] });
             expect(await broken(entry), period).toEqual([]);
-            await fold();
+            // One panel's title folds them all, and another's opens them.
+            await press(all[i]!);
             expect(await summaries(entry, 28), `${period}, folded`).toEqual({ bands: all, off: [] });
             expect(await broken(entry), `${period}, folded`).toEqual([]);
-            await fold();
+            await press(all[(i + 1) % all.length]!);
         }
         // One legend for them all, at the builder's foot.
         await expect(entry.locator("[data-plan-bar-legend]")).toHaveCount(1);

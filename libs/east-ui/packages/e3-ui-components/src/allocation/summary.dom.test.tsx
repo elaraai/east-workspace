@@ -5,8 +5,8 @@
  * @vitest-environment jsdom
  *
  * The panels' summaries (#2113) over the warehouse's own records on e3 (`allocationPanels`): a bar a column on each open
- * panel, its figures the ones the panel's own heads and rows show; an unsaved edit moving them; the fold, kept for the
- * viewer; one legend at the builder's foot; the words a folded panel's rail and the Table say; and a function that fails,
+ * panel, its figures the ones the panel's own heads and rows show; an unsaved edit moving them; the one fold for them all,
+ * kept for the viewer; one legend at the builder's foot; the words a folded panel's rail and the Table say; and a function that fails,
  * which leaves its own panel's bars empty and says so once. What a summary is asked and drawn as is `summary.test.ts`'s,
  * and where its bars stand the showcase's.
  */
@@ -65,22 +65,23 @@ describe("the panels' summaries over the board's own records", () => {
         expect(says(c, "bays").slice(1).map(text => text.slice(0, 10))).toEqual(["Bay 2: 80%", "Bay 3: 78%"]);
     });
 
-    test("its title folds it to one thin row that still has its bars and its words, and it stays so for the viewer; the other panels' stay open", async () => {
+    test("a press on any one's title folds them all, each to one thin row that still has its bars and its words, and they stay so for the viewer; a press on another's opens them all", async () => {
         const first = await h.mount(ex.allocationPanels);
         await waitFor(() => expect(says(first.container, "bays")).toHaveLength(3));
         await panel(first.container, "shelves");
-        const open = says(first.container, "shelves"), box = first.container.querySelector<HTMLElement>('[data-allocation-panel-box="shelves"]')!;
+        const open = says(first.container, "shelves"), bays = says(first.container, "bays"), box = first.container.querySelector<HTMLElement>('[data-allocation-panel-box="shelves"]')!;
         const tall = () => first.container.querySelector<HTMLElement>("[style*='--allocation-summary: 28px']") !== null;
         const title = within(box).getByRole("button", { name: "Stock by aisle · Peak 177 of 720 pal" });
         expect([title.getAttribute("aria-expanded"), tall()]).toEqual(["true", false]);
         await press(title);
         const folded = (c: HTMLElement) => {
-            expect(band(c, "shelves")!.hasAttribute("data-open")).toBe(false);
-            expect(within(band(c, "shelves")!).getByRole("button").getAttribute("aria-expanded")).toBe("false");
+            for (const of of ["bays", "shelves"]) {
+                expect(band(c, of)!.hasAttribute("data-open")).toBe(false);
+                expect(within(band(c, of)!).getByRole("button").getAttribute("aria-expanded")).toBe("false");
+                expect([...band(c, of)!.querySelectorAll("[data-plan-label]")]).toEqual([]);
+            }
             // The same bars, saying the same, with nothing printed on them.
-            expect(says(c, "shelves")).toEqual(open);
-            expect([...band(c, "shelves")!.querySelectorAll("[data-plan-label]")]).toEqual([]);
-            expect(band(c, "bays")!.hasAttribute("data-open")).toBe(true);
+            expect([says(c, "bays"), says(c, "shelves")]).toEqual([bays, open]);
         };
         folded(first.container);
         expect(tall()).toBe(true);
@@ -88,8 +89,11 @@ describe("the panels' summaries over the board's own records", () => {
         const { container: c } = await h.mount(ex.allocationPanels);
         await waitFor(() => expect(says(c, "shelves")).toEqual(open));
         folded(c);
-        await press(within(band(c, "shelves")!).getByRole("button"));
-        expect(band(c, "shelves")!.hasAttribute("data-open")).toBe(true);
+        // A panel folded to its rail as they open has its own open with the rest.
+        await panel(c, "shelves");
+        await press(within(band(c, "bays")!).getByRole("button"));
+        await panel(c, "shelves");
+        expect(["bays", "shelves"].map(of => band(c, of)!.hasAttribute("data-open"))).toEqual([true, true]);
     });
 
     test("a function that fails leaves its own panel's columns empty and says so once, naming it; the others, and the plan, are as they were", async () => {

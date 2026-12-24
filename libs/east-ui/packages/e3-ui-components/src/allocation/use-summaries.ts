@@ -7,7 +7,8 @@
  * Every panel's summary (#2113), worked out once a change of the board: the
  * app's functions run as its checks do, over the drafted board, and again
  * where something they read moves. One that fails leaves its own panel's bars
- * empty, and the rest as they are. Which are folded is the viewer's, kept.
+ * empty, and the rest as they are. They fold and open together, by any one's
+ * title: one choice for the board, the viewer's, kept.
  *
  * What a run of the app's optimiser changed is told by the bars themselves:
  * they are held as it lands, and each is compared with what it was, so
@@ -25,8 +26,7 @@ import type { AllocationPayload } from "./model.js";
 import { quantityText, type HolderBoard, type KindBoard } from "./panels-board.js";
 import { SUMMARY_FOLDED, SUMMARY_OPEN, drawnSummary, encodeSummaryAsk, sameAsk, summaryAsk, summaryRun, type MadeSummary, type PanelSummary, type SummaryAsk, type SummaryRun } from "./summary.js";
 
-const sameKey = equalFor(StringType), readFolds = keptRead.dict(keptRead.boolean);
-const NO_CHOICE: Record<string, boolean> = {};
+const sameKey = equalFor(StringType), readOpen = keptRead.boolean;
 const NO_ASKS: readonly SummaryAsk[] = [];
 
 /** One panel's summary: what it is called, what it draws, and whether it is folded. */
@@ -38,9 +38,11 @@ export interface SummaryState {
     readonly made: PanelSummary | undefined;
     /** What the latest run of the app's optimiser changed of it, until its marks go; `undefined` for nothing. */
     readonly run: SummaryRun | undefined;
+    /** Whether its bars stand at their full height: every panel's do, or none. */
     readonly open: boolean;
     /** How tall it is over its panel's rows (px). */
     readonly height: number;
+    /** Folds every panel's, or opens them. */
     readonly toggle: () => void;
 }
 
@@ -68,7 +70,8 @@ export interface SummariesArgs {
 
 /** The panels' summaries (see the module docs). */
 export function usePanelSummaries({ payload: { panels }, storageKey, day, kinds, holders, current, marked, words }: SummariesArgs): PanelSummaries {
-    const { state: chosen, setState: choose } = usePersistedState<Record<string, boolean>>(`${storageKey}.summaries`, NO_CHOICE, readFolds);
+    const { state: open, setState: setOpen } = usePersistedState<boolean>(`${storageKey}.summaries`, true, readOpen);
+    const toggle = useCallback(() => setOpen(was => !was), [setOpen]);
     const asked = useMemo(() => !current ? NO_ASKS : panels.flatMap((panel): SummaryAsk[] => {
         const kind = kinds.find(({ lanes }) => sameKey(lanes, panel.slot)), holder = holders.find(({ slot }) => sameKey(slot, kind?.holder ?? panel.slot));
         const ask = holder === undefined ? undefined : summaryAsk(panel, day, kind, holder);
@@ -92,11 +95,10 @@ export function usePanelSummaries({ payload: { panels }, storageKey, day, kinds,
     return useMemo(() => {
         const states = new Map(panels.flatMap(({ slot, summary }): [string, SummaryState][] => {
             if (summary.type !== "some") return [];
-            const { title, legend, open: first } = summary.value, open = chosen[slot] ?? first;
+            const { title, legend } = summary.value;
             return [[slot, { title, legend: legend.type === "some" ? legend.value : undefined, made: current ? made?.get(slot)?.drawn : undefined,
-                run: current && marked ? summaryRun(before?.get(slot), made?.get(slot)) : undefined, open, height: open ? SUMMARY_OPEN : SUMMARY_FOLDED,
-                toggle: () => choose(was => ({ ...was, [slot]: !(was[slot] ?? first) })) }]];
+                run: current && marked ? summaryRun(before?.get(slot), made?.get(slot)) : undefined, open, height: open ? SUMMARY_OPEN : SUMMARY_FOLDED, toggle }]];
         }));
         return { of: slot => states.get(slot), hold, failed: !current ? [] : [...new Set(asks.flatMap(({ slot, summary }) => made?.get(slot)?.drawn === undefined ? [summary.title] : []))] };
-    }, [panels, asks, made, before, chosen, choose, current, marked, hold]);
+    }, [panels, asks, made, before, open, toggle, current, marked, hold]);
 }
