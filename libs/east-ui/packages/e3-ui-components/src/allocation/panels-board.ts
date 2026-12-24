@@ -46,6 +46,7 @@ import type { AllocationBookingOp, AllocationGhost, PanelsOptimised } from "./op
 import type { PanelCardGrip, PanelGrip, PanelTarget, PanelsDrag } from "./panels-drag.js";
 import type { PanelLinkRef } from "./panel-links.js";
 import { onFocus, type BookingsByKind, type Focus, type Linked, type PanelSelection } from "./panels-model.js";
+import type { RunPlaces } from "./run-landing.js";
 import { landsOn, type StockMove, type StockView } from "./stock.js";
 import type { PanelSummaries } from "./use-summaries.js";
 import type { PanelsWindow } from "./window.js";
@@ -192,6 +193,8 @@ export interface PanelsBoard {
     /** What the runs of the app's optimiser left on the bookings, by kind and then by key, until Save (#1409); and whether a run's highlight is on. */
     readonly optimised: PanelsOptimised | undefined;
     readonly lit: boolean;
+    /** Where each open panel's changes are, which a run about to land brings into view (`run-landing.ts`). */
+    readonly runPlaces: RunPlaces;
     /** The rows open to their moves, on the panel that holds and in its ledger. */
     readonly isOpen: (slot: string, key: string) => boolean;
     readonly toggleRow: (slot: string, key: string) => void;

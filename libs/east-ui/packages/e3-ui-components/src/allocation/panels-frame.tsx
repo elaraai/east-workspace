@@ -86,6 +86,7 @@ import { focusesOf, inView, linkedOf, selectionPanel, type BookingsByKind, type 
 import { usePanelsToolbar } from "./panels-toolbar.js";
 import { openPanel, panelsAcross, shownPanels, togglePanel, type PanelsRoom, type PanelsView as PanelsViewState } from "./panels.js";
 import { PanelsView, panelLeast, useScrollGutter } from "./panels-view.js";
+import { RunPlaces, bringRunIntoView, stageRun, type LandedLink } from "./run-landing.js";
 import { movesByResource, movesOf, stockViews, type StockMove, type StockViews } from "./stock.js";
 import { ROW_H } from "./timeline-layout.js";
 import { pickerDays } from "./toolbar.js";
@@ -405,6 +406,8 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const keyTypes = useDataStable(read.map(kind => kind.keyType), sameEach), domains = useDataStable(read.map(kind => kind.domain), sameEach);
     const optimiseTypes = useMemo(() => panelsOptimiseTypes(domains.map(({ rowType }, i) => ({ slot: payload.kinds[i]!.booking.kind.key, keyType: keyTypes[i]!, rowType }))), [payload.kinds, keyTypes, domains]);
     const { marks: optimised, keep: keepOptimised, clear: clearOptimised } = useOptimiseMarks<PanelsOptimised, SchedulePoint>(editing?.schedule, editing?.schedule.version ?? 0, panelsMarksUnder);
+    // How a run lands here (`run-landing.ts`): each open panel at its changes, then the bookings, their links and what they come to.
+    const [runPlaces] = useState(() => new RunPlaces());
     const landAfter = useRef<(run: number) => void>(() => undefined), holdSummaries = useRef<() => void>(() => undefined);
     const latestRun = useRef({ read, editing, optimised, current, periods: reads.periods, editableAt });
     latestRun.current = { read, editing, optimised, current, periods: reads.periods, editableAt };
@@ -432,6 +435,11 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const optimiseParts = useOptimiseParts<AllocationOptimiseRequest>({
         run, landing, period: dayWords, readOnly: settings.readOnly || editing === undefined || (current && !planDayOpen), busy: publishing,
         request: n => allocationOptimiseRequest(day, optimiseSlice(payload.slice.type === "some" ? payload.slice.value : undefined), n), landKey: drawnPlans,
+        staged: useMemo(() => ({
+            before: ready => bringRunIntoView(runPlaces, root.current, ready),
+            stage: () => stageRun(main.current, latestRun.current.read.flatMap((kind): LandedLink[] => [...latestRun.current.optimised?.get(kind.slot)?.links ?? []]
+                .flatMap(([booking, resources]) => [...resources].map(resource => ({ kind: kind.slot, booking, slot: kind.holder, resource, lands: kind.flow === "in" }))))),
+        }), [runPlaces]),
     });
     landAfter.current = optimiseParts.landAfter;
     // What the runs left goes with the drafts (R17), but for the step an Undo left to redo.
@@ -555,7 +563,7 @@ function PanelsBody({ payload, storageKey: key, window, reads, windowed, referen
     const base: Omit<PanelsBoard, "drag" | "drop"> = {
         payload, storageKey: key, styles, format: words, words, window, day, period: view.period, range, kinds, holders, bookings, editing, selection, select, inspect, follow, focus,
         kindOf: slot => kinds.find(kind => keyEqual(kind.slot, slot)), holderOf: slot => holders.find(holder => keyEqual(holder.slot, slot)),
-        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, summaries, refusals: refused, optimised, lit: landing.lit,
+        linked: (kind, id) => linkedOf(kind, id, selection, bookings), editable, narrow, retained, read: state, current, notStarted, issues, summaries, refusals: refused, optimised, lit: landing.lit || landing.coming, runPlaces,
         isOpen: (slot, resource) => openRows.has(rowId(slot, resource)), toggleRow, cut, setCut, refuse: setError, toDay, reveal,
         refusal, dismissRefusal: () => setRefusal(undefined), pick, setPick: pickCard, chooser, choose, slots: shown, link, selectLink, focusBooking,
     };

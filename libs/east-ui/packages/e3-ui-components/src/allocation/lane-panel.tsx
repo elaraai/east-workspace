@@ -38,6 +38,7 @@ import { heldScroll, type DayBands, type PanelCard, type PanelGhost, type PanelL
 import { binNoun, bookingFocusId, loadLine, opOf, quantityText, runMark, runTitle, timeText, type KindBoard, type PanelRun, type PanelsBoard } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelTarget } from "./panels-drag.js";
 import { ReadLine } from "./read-line.js";
+import { useRunPlace } from "./run-landing.js";
 import { SummaryBand } from "./summary-band.js";
 import { ROW_H } from "./timeline-layout.js";
 
@@ -105,6 +106,9 @@ export function LanePanel({ board, kind, shown, lane, mirrored, says, root, plac
         el.scrollTop = Math.max(0, Math.round((top - view / 3) / ROW_H) * ROW_H);
         // The follow request, and what it follows coming to be drawn, are the triggers.
     }, [follow.nonce, found]);
+    // What a run changed here: the bookings it added or changed, and where those it took off the plan stood.
+    useRunPlace(board.runPlaces, kind.lanes, { pane, pinned: PANEL_HEAD + under, changed: () => [...lanes.cards.filter(({ id }) => opOf(board, kind, id) !== undefined),
+        ...(lanes.ghosts ?? []).filter(({ ghost }) => run.ghosts[ghost]!.op === "del")].map(({ row, bins }) => ({ top: row * ROW_H, height: bins * ROW_H })) });
     const chosen = board.slots.get(kind.lanes)?.source, names = useMemo(() => keys.map(({ label }) => label), [keys]);
     if (keys.length === 0 && chosen?.chosen === true && chosen.clear !== undefined) return <NarrowedEmpty styles={styles} clear={chosen.clear} />;
     const vars = { "--allocation-lanes": keys.length, "--allocation-rows": lanes.rows, "--allocation-lane": `${lane}px` } as CSSProperties;

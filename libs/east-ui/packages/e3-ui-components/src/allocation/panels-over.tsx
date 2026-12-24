@@ -86,7 +86,7 @@ export function PanelsOver({ board, panels, slots, open, places, root }: PanelsO
                     unlinkLabel={ribbon => `Unlink ${nameOf(linkOf(ribbon)).code} · Delete`} grip={drag.enabled ? LinkGrip : undefined}
                     hit={ribbon => {
                         const link = linkOf(ribbon), { says } = nameOf(link);
-                        return { "data-allocation-link": `${link.booking}|${link.resource}`, "aria-label": `${link.id === selected ? "Selected link" : "Link"} of ${says}`, children: <title>{`Link of ${says} · click to select`}</title>, onClick: () => board.selectLink(link) };
+                        return { "data-allocation-link": `${link.booking}|${link.resource}`, "data-allocation-link-kind": link.kind, "aria-label": `${link.id === selected ? "Selected link" : "Link"} of ${says}`, children: <title>{`Link of ${says} · click to select`}</title>, onClick: () => board.selectLink(link) };
                     }}
                     caption={ribbon => {
                         const link = linkOf(ribbon), { says } = nameOf(link);

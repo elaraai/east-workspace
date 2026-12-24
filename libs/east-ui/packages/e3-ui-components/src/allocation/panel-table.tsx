@@ -55,6 +55,7 @@ import {
     binNoun, bookingFocusId, dayText, lengthText, opOf, quantityText, resourceRun, runMark, runTitle, startText, timeText, troubleText, whenText, type HolderBoard, type KindBoard, type PanelsBoard,
 } from "./panels-board.js";
 import { holdsFor, panelDropTarget, panelGripCoord, panelTargetCoord, type PanelGrip, type PanelTarget } from "./panels-drag.js";
+import { useRunPlace } from "./run-landing.js";
 import type { StockView } from "./stock.js";
 import { SummaryLine } from "./summary-band.js";
 import { ChooserPopover, Placeholder, UnreadRow, firstUnreadInView, rowOf, sayOf, type Say } from "./table.js";
@@ -116,13 +117,15 @@ interface PaneProps {
     readonly place: number;
     /** Whether that row may still come: its time is being read, or its band is opening. */
     readonly awaited: boolean;
+    /** Whether a run of the app's optimiser changed what a row says, by its index. */
+    readonly changed: (index: number) => boolean;
     /** Clears the narrowing that leaves nothing to show; `undefined` where none does. */
     readonly clear: (() => void) | undefined;
     readonly renderRow: (index: number) => ReactNode;
 }
 
 /** A panel's table: its heads over its rows, virtualised, resting where it was left, and following what the board brings into view. */
-function Pane({ board, slot, look, kind, shown, head, rows, sizes, place, awaited, clear, renderRow }: PaneProps) {
+function Pane({ board, slot, look, kind, shown, head, rows, sizes, place, awaited, changed, clear, renderRow }: PaneProps) {
     const { styles, follow, read, drag, storageKey } = board;
     const { state: anchor, setState: setAnchor } = usePersistedState<{ rows?: RowAnchor | undefined }>(`${storageKey}.${slot}.anchor`, NO_ANCHOR, readAnchor);
     const onAnchor = useCallback((rested: RowAnchor) => setAnchor(was => ({ ...was, rows: rested })), [setAnchor]);
@@ -143,6 +146,10 @@ function Pane({ board, slot, look, kind, shown, head, rows, sizes, place, awaite
         const y = sizes.slice(0, place).reduce((sum, size) => sum + size, 0), view = el.clientHeight - LINE_H;
         if (y < el.scrollTop || y + sizes[place]! > el.scrollTop + view) el.scrollTop = Math.max(0, Math.round((y - view / 3) / LINE_H) * LINE_H);
     }, [follow.nonce, place, awaited, sizes]);
+    useRunPlace(board.runPlaces, slot, { pane, pinned: LINE_H, changed: () => {
+        let top = 0;
+        return sizes.flatMap((height, i) => { const at = top; top += height; return changed(i) ? [{ top: at, height }] : []; });
+    } });
     const vars = { "--allocation-columns": shown, "--allocation-request-span": 2 + shown } as CSSProperties;
     return <Box css={styles.table} style={vars} data-allocation-table="" data-panel-table={look} data-columns={shown === 0 ? "none" : undefined}
         data-allocation-drag={drag.grip?.type} data-allocation-unread={read.state === "held" ? undefined : read.state}>
@@ -246,6 +253,7 @@ function Bookings({ board, kind, holder }: { board: PanelsBoard; kind: KindBoard
     const unreadKinds: PlaceholderKind[] = ["date", "label", "chip", "number", ...shown.map((): PlaceholderKind => "text"), "chip", "text", "aggregate", "enum"];
     const narrowed = allocationNarrowed(value, { lanes: kind.lanesShown.chosen, resources: holder.shown.chosen, requests: kind.requestsShown.chosen });
     return <Pane board={board} slot={kind.lanes} look={lookOf(kind)} kind={kind} shown={shown.length} head={head} rows={lines} sizes={sizes} place={place} awaited={unread || folded !== undefined} clear={narrowed?.clear}
+        changed={index => { const line = lines[index]!; return line.kind === "row" && line.row.booking !== undefined && opOf(board, kind, line.row.booking) !== undefined; }}
         renderRow={index => {
             const line = lines[index]!, { band } = line;
             if (line.kind === "band") {
@@ -548,7 +556,8 @@ function Ledger({ board, holder }: { board: PanelsBoard; holder: HolderBoard }) 
     const head = <Heads styles={styles} columns={[{ text: holder.noun.one }, { text: "When" }, { text: "Booked" }, { text: "In", end: true }, { text: "Out", end: true }, { text: stocked ? payload.stock.name : "Load", end: true },
         { text: `Of ${most === undefined ? "max" : quantityText(most, unit)}` }]} />;
     const part: LedgerPart = { board, holder, meters: { brand, danger } };
-    return <Pane board={board} slot={slot} look="holds" kind={kind} shown={0} head={head} rows={lines} sizes={sizes} place={ledgerPlace(rows, at, booking)} awaited={unread} clear={narrowed?.clear} renderRow={index => {
+    return <Pane board={board} slot={slot} look="holds" kind={kind} shown={0} head={head} rows={lines} sizes={sizes} place={ledgerPlace(rows, at, booking)} awaited={unread} clear={narrowed?.clear}
+        changed={index => { const { row } = lines[index]!; return row.kind === "resource" && resourceRun(board, holder, row.key); }} renderRow={index => {
         const { row } = lines[index]!;
         if (row.kind === "resource") {
             const resource = holder.byKey.get(row.key)!;

@@ -208,6 +208,11 @@ them, an end dragged, what a lane has in each and the bins over its most. An
 amount is typed in its bar, there and in a move's under an open resource, in one
 field (`amount-field.tsx` over `shared/cell-field.tsx`); a bar and its ends are
 dragged, a whole bin at a time, over one drop cell a lane.
+A run of the optimiser lands one thing after another (`run-landing.ts`, the
+board's own stage of the shared landing): each open panel says where its changes
+are from its own rows (`useRunPlace`), drawn or not, and scrolls to them, what the
+run added unseen meanwhile; then the bookings come in, their links draw, and what
+a resource holds fills as a link reaches it.
 A command asks the period of the booking's own day, not the plan day's. Nothing
 here knows what an app's slots hold: `test/allocation-general.spec.ts` fails on
 a word of an example's.

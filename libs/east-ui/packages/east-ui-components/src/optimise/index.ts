@@ -27,5 +27,5 @@ export { optimiseMessages, type OptimiseMessages } from "./messages.js";
 export {
     useLanding, useLandingStyles, cascadeDelays, cascadeOrder, cascadeStep,
     OPTIMISE_CASCADE_MS, OPTIMISE_CASCADE_STEP_MS, OPTIMISE_COLUMN_PX, OPTIMISE_FLARE_MS, OPTIMISE_GLOW_FADE_MS, OPTIMISE_HIGHLIGHT_MS, OPTIMISE_TOTALS_DELAY_MS,
-    type CascadeBox, type Landing, type LandingAttributes, type LandingStyles,
+    type CascadeBox, type Landing, type LandingAttributes, type LandingStage, type LandingStyles,
 } from "./landing.js";

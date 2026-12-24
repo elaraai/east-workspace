@@ -26,6 +26,7 @@ import { isoWeekUTC, timeWords, type Scale } from "../shared/time/scale.js";
 import { PANEL_HEAD, usePanelPlace, type PanelPlaces } from "./panel-places.js";
 import { binsInView, type BinWindow } from "./panel-rows.js";
 import { severalDays, type PanelsBoard } from "./panels-board.js";
+import { useRunPlace, type RunStretch } from "./run-landing.js";
 import { binAt } from "./stock.js";
 import { LABEL_W, ROW_H } from "./timeline-layout.js";
 
@@ -48,6 +49,8 @@ export interface AcrossArgs {
     /** What is followed into view: how far down its row stands and how tall it is (px), and when it is; `undefined` for nothing here. */
     readonly to: { readonly top: number; readonly height: number } | undefined;
     readonly when: Date | undefined;
+    /** The rows a run of the app's optimiser changed, worked out as it lands. */
+    readonly changed: () => readonly RunStretch[];
 }
 
 /** A panel that runs across, as it is laid out and scrolled. */
@@ -68,9 +71,10 @@ export interface AcrossPane {
 }
 
 /** A panel that runs across (see the module docs). */
-export function useAcross({ board, slot, bins, scale, least, root, places, to: wanted, when }: AcrossArgs): AcrossPane {
+export function useAcross({ board, slot, bins, scale, least, root, places, to: wanted, when, changed }: AcrossArgs): AcrossPane {
     const { day, period, range, follow } = board, pane = useRef<HTMLDivElement | null>(null), under = board.summaries.of(slot)?.height ?? 0;
     usePanelPlace(places, slot, root, pane, under);
+    useRunPlace(board.runPlaces, slot, { pane, pinned: PANEL_HEAD + under, changed });
     const across = useScrollLeft(pane, true), [room, setRoom] = useState(0);
     useLayoutEffect(() => {
         const el = pane.current;

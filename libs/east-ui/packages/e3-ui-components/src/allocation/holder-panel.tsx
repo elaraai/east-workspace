@@ -104,7 +104,8 @@ export function HolderPanel({ board, holder, rows, says, root, places }: HolderP
     const row = first === undefined ? undefined : (own === undefined ? undefined : rows.move(first, own.kind, own.id)) ?? rows.row(first);
     const landing = booking === undefined || first === undefined ? undefined : landsOn(booking, first);
     const to = useMemo(() => row === undefined ? undefined : { top: row * ROW_H, height: ROW_H }, [row]);
-    const least = holderBinLeast(holder), { pane, across, room, plot, drawn, now, today, start } = useAcross({ board, slot: holder.slot, bins, scale, least, root, places, to, when: landing });
+    const least = holderBinLeast(holder), { pane, across, room, plot, drawn, now, today, start } = useAcross({ board, slot: holder.slot, bins, scale, least, root, places, to, when: landing,
+        changed: () => rows.rows.flatMap((at, i) => at.type === "resource" && resourceRun(board, holder, at.key) ? [{ top: i * ROW_H, height: ROW_H }] : []) });
     // What is selected is held for some days from the plan day on: they are its band, over every row, and in ink on the ruler (A13).
     const kept = board.focus !== undefined && sameKey(board.focus.slot, holder.slot) ? holder.loads?.get([...board.focus.keys][0] ?? "")?.hold : undefined, hold = kept?.type === "some" ? kept.value : undefined;
     const days = useMemo(() => {

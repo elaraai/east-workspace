@@ -81,6 +81,9 @@
  *   its title at the head of the row labels or of the times (`data-beside`), `summaryHead`, the button that folds it, `summaryTitle`,
  *   its caret, `summaryCaret`, and its words, `summaryText`, `summaryName`, `summaryNote`; and `summaryPlot`, whose bars are the
  *   shared stacked bars (`stackedBars`). In the Table, one line, `summaryLine`.
+ * - A run of the optimiser landing on the panels (#2098), under `panel` and `links`: what it added is unseen while each panel
+ *   scrolls to its changes (`data-optimise-coming` on the root); then a booking drops into its place, one changed flares where it
+ *   stands, and what a resource holds fills from its start — in the board's own order, by each one's `--optimise-delay`.
  */
 
 import { defineSlotRecipe } from "@chakra-ui/react";
@@ -227,6 +230,23 @@ const cardFace = {
     ...refusedEdit,
     // Retained while a narrowing is read (#1398, CL5): its words in the third ink, its own edge kept.
     "[data-allocation-stale] &": { color: "fg.muted", "& *": { color: "inherit" } },
+} as const;
+
+/**
+ * How a run of the optimiser lands on a panel (#2098), over the `optimise` recipe's own flares, which give each its time: a
+ * booking is a card, or a Table's chip; what a resource holds is what its plot draws that is no booking and no ghost.
+ */
+const BOOKING = ":is([data-allocation-card], [data-allocation-chip])";
+const HELD = "[data-allocation-plot] [data-op]:not([data-allocation-card], [data-allocation-ghost])";
+const RUN_LANDS = {
+    // About to: what it added, and what its resources come to hold, unseen until each comes in. A bar that was there fades out; what
+    // is new was never seen, so it has no fade.
+    [`[data-optimise-coming] & :is(${BOOKING}[data-op=add], ${HELD})`]: { opacity: 0 },
+    [`[data-optimise-coming] & ${HELD}[data-op=chg]`]: { transitionProperty: "opacity", transitionDuration: "{durations.normal}" },
+    [`[data-optimise-landing] & ${BOOKING}[data-op=add][data-fill=own]`]: { animationName: "allocation-land-add" },
+    [`[data-optimise-landing] & ${BOOKING}[data-op=chg][data-fill=own]`]: { animationName: "allocation-land-change" },
+    [`[data-optimise-landing] & ${HELD}[data-fill=own]`]: { animationName: "allocation-land-held" },
+    "[data-optimise-landing] & [data-allocation-summary] [data-op][data-fill=own]": { animationName: "allocation-land-change" },
 } as const;
 
 export const allocationBuilderSlotRecipe = defineSlotRecipe({
@@ -583,6 +603,8 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
                     animation: "optimise-fade-in 600ms {easings.out} both",
                 },
             },
+            // A run about to land has its links drawn with its bookings, never before them (#2098).
+            "[data-optimise-coming] &": { "& [data-tone=elara]": { opacity: 0 } },
             _motionReduce: { "& [data-tone=elara]": { animation: "none" } },
             // While a run's links show, the layer runs behind the cards (#1409, ruled 26 Oct 2026): a result's many links pass under the
             // cards they cross — surfacing in the gaps between the lanes and in the channel — never over their words; a drag brings it back up.
@@ -824,7 +846,7 @@ export const allocationBuilderSlotRecipe = defineSlotRecipe({
         panels: { position: "relative", flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden", isolation: "isolate", background: "bg.surface",
             "&[data-narrow]": { flexDirection: "column" } },
         // Its row's range is words where a tab's count is a number: they keep their own case.
-        panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" } },
+        panel: { flex: "none", minWidth: 0, minHeight: 0, height: "100%", display: "flex", "&[data-fill]": { flex: "1 1 0" }, "& [data-tab-count]": { textTransform: "none" }, ...RUN_LANDS },
         // Under 480px one panel shows at a time (#2097), the strip that switches them over it: under a finger its names are 44px
         // tall by their boxes, the one way from a panel to the next.
         panelSwitch: { flex: "none", padding: "8px", borderBottomWidth: "1px", borderColor: "border.subtle", background: "bg.surface", _coarse: { "& [role=radio]": { minHeight: "44px" } } },

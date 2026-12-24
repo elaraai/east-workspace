@@ -98,7 +98,8 @@ export function RowPanel({ board, kind, holder, shown, says, root, places }: Row
         : selection?.type === "booking" && sameKey(selection.kind, kind.slot) ? selection.id : selection?.type === "resource" ? selection.key : undefined;
     const at = wanted === undefined ? -1 : rows.findIndex(({ key, cards }) => sameKey(key, wanted) || cards.some(({ id }) => sameKey(id, wanted))), card = rows[at]?.cards.find(({ id }) => sameKey(id, wanted!));
     const to = at < 0 ? undefined : { top: tops[at]! + (card?.stack ?? 0) * ROW_H, height: ROW_H };
-    const { pane, room, plot, now, today, start } = useAcross({ board, slot: kind.lanes, bins, scale, least: ROW_BIN_LEAST, root, places, to, when: card === undefined ? undefined : bins[card.from]?.from });
+    const { pane, room, plot, now, today, start } = useAcross({ board, slot: kind.lanes, bins, scale, least: ROW_BIN_LEAST, root, places, to, when: card === undefined ? undefined : bins[card.from]?.from,
+        changed: () => rows.flatMap(({ cards }, i) => cards.flatMap(({ id, stack }) => opOf(board, kind, id) === undefined ? [] : [{ top: tops[i]! + stack * ROW_H, height: ROW_H }])) });
 
     const [typing, type] = useState<Typing>();
     // A field whose booking has gone, or takes no edit any more, closes.
