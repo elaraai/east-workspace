@@ -20,6 +20,7 @@ import secrets
 import struct
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from east.runtime.platform import platform_function, platform_functions
 from east.types.types import FloatType, IntegerType, NullType
@@ -282,6 +283,15 @@ def random_range(min_val: int, max_val: int) -> int:
     return int(_get_rng().next() * range_size) + min_val
 
 
+def _or_infinity(f: Callable[..., float], *args: float) -> float:
+    """``f`` of ``args``, and Infinity where that is past what a Float holds: what
+    it is on every other runtime, where python's ``math`` raises."""
+    try:
+        return f(*args)
+    except OverflowError:
+        return math.inf
+
+
 @platform_function(name="random_exponential", inputs=[FloatType], output=FloatType)
 def random_exponential(lambda_rate: float) -> float:
     """Sample a random float from an exponential distribution with rate lambda.
@@ -320,7 +330,7 @@ def random_weibull(shape_k: float) -> float:
     if shape_k <= 0:
         raise ValueError(f"Shape parameter must be positive, got {shape_k}")
     u = _get_rng().next()
-    return math.pow(-_fdlibm_log(1.0 - u), 1.0 / shape_k)
+    return _or_infinity(math.pow, -_fdlibm_log(1.0 - u), 1.0 / shape_k)
 
 
 @platform_function(name="random_bernoulli", inputs=[FloatType], output=IntegerType)
@@ -519,20 +529,21 @@ def random_pareto(alpha: float) -> float:
     """Sample a random float from a Pareto distribution with scale 1.
 
     Args:
-        alpha: ``Float`` (``float``) - shape parameter alpha; must be
-            positive.
+        alpha: ``Float`` (``float``) - shape parameter alpha; must not be
+            negative.
 
     Returns:
         ``Float`` (``float``) - variate drawn from Pareto(alpha, scale=1);
         always >= 1.0.
 
     Raises:
-        ValueError: If ``alpha <= 0``.
+        ValueError: If ``alpha < 0``.
     """
-    if alpha <= 0:
-        raise ValueError(f"Alpha must be positive, got {alpha}")
+    if alpha < 0:
+        raise ValueError(f"Alpha must be non-negative, got {alpha}")
     u = _get_rng().next()
-    return 1.0 / math.pow(1.0 - u, 1.0 / alpha)
+    p = math.pow(1.0 - u, 1.0 / alpha if alpha else math.inf)
+    return 1.0 / p if p else math.inf
 
 
 @platform_function(
@@ -552,7 +563,7 @@ def random_log_normal(mu: float, sigma: float) -> float:
         LogNormal(mu, sigma).
     """
     z = random_normal()
-    return math.exp(mu + sigma * z)
+    return _or_infinity(math.exp, mu + sigma * z)
 
 
 @platform_function(name="random_irwin_hall", inputs=[IntegerType], output=FloatType)

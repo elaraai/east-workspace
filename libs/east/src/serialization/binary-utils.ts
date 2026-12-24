@@ -492,6 +492,24 @@ export function readInt64Twiddled(view: DataView, offset: number): [bigint, numb
 }
 
 // ===========================================================================
+// DateTime (every version: milliseconds since 1970)
+// ===========================================================================
+
+/**
+ * The DateTime a blob stores.
+ *
+ * @param ms - the milliseconds since 1970 it is stored as
+ * @returns the DateTime
+ * @throws {Error} When it is past the last a DateTime can be: the `Invalid Date`
+ *   it would be prints as `NaN`s, or throws where a program's `try` misses it
+ */
+export function storedDateTime(ms: bigint): Date {
+  const date = new Date(Number(ms));
+  if (Number.isNaN(date.getTime())) throw new Error(`DateTime out of range: ${ms} ms since 1970`);
+  return date;
+}
+
+// ===========================================================================
 // Float - beast2 (little-endian with NaN validation)
 // ===========================================================================
 
@@ -565,51 +583,11 @@ export function readStringUtf8Varint(buffer: Uint8Array, offset: number): [strin
 // ===========================================================================
 
 export function readStringUtf8Null(buffer: Uint8Array, offset: number): [string, number] {
-  // Single-pass: decode UTF-8 and find null terminator simultaneously (like ELARACore)
-  const codePoints: number[] = [];
-  let i = offset;
-
-  while (i < buffer.length) {
-    const byte1 = buffer[i++]!;
-
-    if (byte1 === 0) {
-      // Null terminator found
-      return [codePointsToString(codePoints), i];
-    }
-
-    if ((byte1 & 0x80) === 0) {
-      // 1-byte (ASCII)
-      codePoints.push(byte1);
-    } else if ((byte1 & 0xE0) === 0xC0) {
-      // 2-byte
-      const byte2 = buffer[i++]! & 0x3F;
-      codePoints.push(((byte1 & 0x1F) << 6) | byte2);
-    } else if ((byte1 & 0xF0) === 0xE0) {
-      // 3-byte
-      const byte2 = buffer[i++]! & 0x3F;
-      const byte3 = buffer[i++]! & 0x3F;
-      codePoints.push(((byte1 & 0x0F) << 12) | (byte2 << 6) | byte3);
-    } else if ((byte1 & 0xF8) === 0xF0) {
-      // 4-byte
-      const byte2 = buffer[i++]! & 0x3F;
-      const byte3 = buffer[i++]! & 0x3F;
-      const byte4 = buffer[i++]! & 0x3F;
-      let codePoint = ((byte1 & 0x07) << 18) | (byte2 << 12) | (byte3 << 6) | byte4;
-
-      // Encode as surrogate pair if needed
-      if (codePoint > 0xFFFF) {
-        codePoint -= 0x10000;
-        codePoints.push(((codePoint >>> 10) & 0x3FF) | 0xD800);
-        codePoint = 0xDC00 | (codePoint & 0x3FF);
-      }
-      codePoints.push(codePoint);
-    } else {
-      // Invalid UTF-8, skip byte
-      codePoints.push(byte1);
-    }
+  const end = buffer.indexOf(0, offset);
+  if (end === -1) {
+    throw new Error(`No null terminator found for string at offset ${offset}`);
   }
-
-  throw new Error(`No null terminator found for string at offset ${offset}`);
+  return [utf8Decode(buffer, offset, end - offset), end + 1];
 }
 
 // =============================================================================
@@ -635,9 +613,9 @@ export function utf8EncodeInto(str: string, buffer: Uint8Array, offset: number):
           value = ((value & 0x3FF) << 10) + (extra & 0x3FF) + 0x10000;
         }
       }
-      if (value >= 0xD800 && value <= 0xDBFF) {
-        continue; // drop lone surrogate
-      }
+    }
+    if (value >= 0xD800 && value <= 0xDFFF) {
+      value = 0xFFFD; // half a character, which UTF-8 has no bytes for: as TextEncoder writes it
     }
 
     if ((value & 0xFFFFFF80) === 0) {
@@ -668,23 +646,10 @@ export function utf8EncodeInto(str: string, buffer: Uint8Array, offset: number):
 
 // Reused decoder — TextDecoder construction has measurable overhead and these
 // hot paths call utf8Decode for every string in the buffer.
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
-
-// Chunked String.fromCharCode for the null-terminated read paths, which
-// accumulate a codePoints array one byte at a time and can't pre-size a
-// buffer the way utf8Decode can. Spread/apply with more than ~64K args
-// overflows V8's call stack.
-const FROM_CHAR_CODE_CHUNK = 8192;
-function codePointsToString(codePoints: number[]): string {
-  if (codePoints.length <= FROM_CHAR_CODE_CHUNK) {
-    return String.fromCharCode.apply(null, codePoints);
-  }
-  let out = '';
-  for (let j = 0; j < codePoints.length; j += FROM_CHAR_CODE_CHUNK) {
-    out += String.fromCharCode.apply(null, codePoints.slice(j, j + FROM_CHAR_CODE_CHUNK));
-  }
-  return out;
-}
+//
+// A U+FEFF at a String's start is a character of it: without `ignoreBOM` the
+// decoder takes it for a byte-order mark and drops it, and gives another String.
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
 export function utf8Decode(buffer: Uint8Array, offset: number, length: number): string {
   // Native TextDecoder produces JS strings (UTF-16, surrogate pairs for
@@ -974,66 +939,11 @@ export class StreamBufferReader {
 
   /**
    * Read a null-terminated UTF-8 string (Beast v1 format).
-   * Decodes UTF-8 while searching for null terminator in single pass.
    * Optimized to avoid promises unless necessary.
    */
   readStringUtf8Null(): string | Promise<string> {
-    // Fast path: if we have enough buffered data, read synchronously
-    for (let i = this.bufferOffset; i < this.buffer.length; i++) {
-      if (this.buffer[i] === 0) {
-        // Found null terminator in buffer
-        const str = utf8Decode(this.buffer, this.bufferOffset, i - this.bufferOffset);
-        this.bufferOffset = i + 1; // consume null terminator
-        return str;
-      }
-    }
-
-    // Slow path: need to fetch from stream
-    return this.readStringUtf8NullAsync();
-  }
-
-  private async readStringUtf8NullAsync(): Promise<string> {
-    const codePoints: number[] = [];
-
-    while (true) {
-      const byte1 = await this.readByte();
-
-      if (byte1 === 0) {
-        // Null terminator found
-        return codePointsToString(codePoints);
-      }
-
-      if ((byte1 & 0x80) === 0) {
-        // 1-byte (ASCII)
-        codePoints.push(byte1);
-      } else if ((byte1 & 0xE0) === 0xC0) {
-        // 2-byte
-        const byte2 = (await this.readByte()) & 0x3F;
-        codePoints.push(((byte1 & 0x1F) << 6) | byte2);
-      } else if ((byte1 & 0xF0) === 0xE0) {
-        // 3-byte
-        const byte2 = (await this.readByte()) & 0x3F;
-        const byte3 = (await this.readByte()) & 0x3F;
-        codePoints.push(((byte1 & 0x0F) << 12) | (byte2 << 6) | byte3);
-      } else if ((byte1 & 0xF8) === 0xF0) {
-        // 4-byte
-        const byte2 = (await this.readByte()) & 0x3F;
-        const byte3 = (await this.readByte()) & 0x3F;
-        const byte4 = (await this.readByte()) & 0x3F;
-        let codePoint = ((byte1 & 0x07) << 18) | (byte2 << 12) | (byte3 << 6) | byte4;
-
-        // Encode as surrogate pair if needed
-        if (codePoint > 0xFFFF) {
-          codePoint -= 0x10000;
-          codePoints.push(((codePoint >>> 10) & 0x3FF) | 0xD800);
-          codePoint = 0xDC00 | (codePoint & 0x3FF);
-        }
-        codePoints.push(codePoint);
-      } else {
-        // Invalid UTF-8, skip byte
-        codePoints.push(byte1);
-      }
-    }
+    const bytes = this.readUntilByte(0);
+    return bytes instanceof Promise ? bytes.then(b => utf8Decode(b, 0, b.length)) : utf8Decode(bytes, 0, bytes.length);
   }
 
   // =============================================================================
@@ -1220,7 +1130,7 @@ export class StreamBufferReader {
     await this.readBytes(bytes);
 
     // Decode UTF-8
-    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     return decoder.decode(bytes);
   }
 
@@ -1234,7 +1144,7 @@ export class StreamBufferReader {
     await this.readBytes(bytes);
 
     // Decode UTF-8
-    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     return decoder.decode(bytes);
   }
 }

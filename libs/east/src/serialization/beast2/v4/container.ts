@@ -21,7 +21,7 @@ import { toEastTypeValue, type EastTypeValue } from "../../../type_of_type.js";
 import type { EastType, ValueTypeOf } from "../../../types.js";
 import { markFrozen } from "../../../frozen.js";
 import { isVariant, variant } from "../../../containers/variant.js";
-import { BufferWriter, BufferReader } from "../../binary-utils.js";
+import { BufferWriter, BufferReader, storedDateTime } from "../../binary-utils.js";
 import { ref } from "../../../containers/ref.js";
 import { SortedSet } from "../../../containers/sortedset.js";
 import { SortedMap } from "../../../containers/sortedmap.js";
@@ -394,7 +394,7 @@ export function buildDecoder(type: EastTypeValue, typeCtx: Map<bigint, ValueDeco
 
     case "DateTime":
       return (reader, ctx) => {
-        const date = new Date(Number(reader.readZigzag()));
+        const date = storedDateTime(reader.readZigzag());
         if (ctx.frozen) Object.freeze(date);
         return date;
       };

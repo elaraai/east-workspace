@@ -375,32 +375,28 @@ static void test_matrices(void)
         east_value_release(rows);
     }
 
-    /* MatrixMapRows writes each row as TypeScript's TypedArray.set does,
-     * at r * (the first row's width): a shorter row at its own length, the
-     * rest of its place zero; a longer one into the next row's place; one
-     * past the end of the matrix refused. */
+    /* MatrixMapRows refuses rows of different widths too, whichever is the
+     * longer: they make no matrix. */
     {
         EastValue *m = east_matrix_new(&east_float_type, 3, 1);
         EastValue *fn = east_foreign_function(rows_of_widths, NULL, NULL, NULL);
+        static const size_t even[] = {2, 2, 2};
+        g_widths = even;
+        r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
+        static const double even_want[] = {1, 2, 11, 12, 21, 22};
+        CHECK(floats_are(r, even_want, 6), "mapRows: each row in its place");
+        east_value_release(r);
+        free(err);
         static const size_t shorter[] = {3, 1, 2};
         g_widths = shorter;
         r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
-        static const double shorter_want[] = {1, 2, 3, 11, 0, 0, 21, 22, 0};
-        CHECK(floats_are(r, shorter_want, 9), "mapRows: a shorter row is copied at its length");
-        east_value_release(r);
-        free(err);
-        static const size_t longer[] = {1, 2, 1};
+        CHECK(fails_with(r, err, "Jagged rows: row 0 has 3 columns but row 1 has 1"),
+              "mapRows: a shorter row is refused");
+        static const size_t longer[] = {1, 1, 2};
         g_widths = longer;
         r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
-        static const double longer_want[] = {1, 11, 21};
-        CHECK(floats_are(r, longer_want, 3), "mapRows: a longer row runs into the next's place");
-        east_value_release(r);
-        free(err);
-        static const size_t past_end[] = {1, 1, 2};
-        g_widths = past_end;
-        r = run_tp("MatrixMapRows", float_tp, 1, (EastValue *[]){m, fn}, 2, &err);
-        CHECK(fails_with(r, err, "offset is out of bounds"),
-              "mapRows: a row past the end of the matrix is refused");
+        CHECK(fails_with(r, err, "Jagged rows: row 0 has 1 columns but row 2 has 2"),
+              "mapRows: a longer row is refused");
         east_value_release(fn);
         east_value_release(m);
     }

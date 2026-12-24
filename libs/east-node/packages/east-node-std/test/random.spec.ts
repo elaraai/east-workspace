@@ -4,7 +4,7 @@
  */
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { East, ArrayType, FloatType, IntegerType } from "@elaraai/east";
+import { East, ArrayType, DictType, FloatType, IntegerType } from "@elaraai/east";
 import { describeEast, Assert, Random, resetToCryptoRNG, NodePlatform, XorShift128RNG } from "@elaraai/east-node-std";
 import * as ex from "./random.examples.js";
 import * as ref from "./random.reference.generated.js";
@@ -256,13 +256,33 @@ describeEast("Random platform functions", (test) => {
         $(Assert.equal(xs, ref.uniform42));
     });
 
-    test("a seeded stream of ranges is the same on every runtime", $ => {
-        $(Random.seed(12345n));
-        const xs = $.let(East.value([], ArrayType(IntegerType)));
-        $.for(East.Array.range(0n, 1000n), ($) => {
-            $(xs.pushLast(Random.range(1n, 1000000n)));
+    for (const { name, seed, min, max, want } of [
+        { name: "a million", seed: 12345n, min: 1n, max: 1000000n, want: ref.range12345 },
+        { name: "all of Integer", seed: 37n, min: -(2n ** 63n), max: 2n ** 63n - 1n, want: ref.range37 },
+        { name: "2^55 from 2^60", seed: 41n, min: 2n ** 60n, max: 2n ** 60n + 2n ** 55n, want: ref.range41 },
+    ]) {
+        test(`a seeded stream of ranges over ${name} is the same on every runtime`, $ => {
+            $(Random.seed(seed));
+            const xs = $.let(East.value([], ArrayType(IntegerType)));
+            $.for(East.Array.range(0n, 1000n), ($) => {
+                $(xs.pushLast(Random.range(min, max)));
+            });
+            $(Assert.equal(xs, want));
         });
-        $(Assert.equal(xs, ref.range12345));
+    }
+
+    test("a range is drawn from whole, however large its ends", $ => {
+        // Past 2^53 a Number has only every second whole number, and past 2^60 every 256th
+        for (const min of [2n ** 52n, 2n ** 53n, 2n ** 60n, 2n ** 63n - 2n, -(2n ** 63n)]) {
+            $(Random.seed(3n));
+            const counts = $.let(new Map([[min, 0n], [min + 1n, 0n]]), DictType(IntegerType, IntegerType));
+            $.for(East.Array.range(0n, 200n), ($) => {
+                $(counts.merge(Random.range(min, min + 1n), 1n, ($, a, b) => a.add(b)));
+            });
+            $(Assert.equal(counts.size(), 2n));
+            $(Assert.greater(counts.get(min), 50n));
+            $(Assert.greater(counts.get(min + 1n), 50n));
+        }
     });
 
     test("a seeded stream of normals is the same on every runtime", $ => {
@@ -289,17 +309,13 @@ describeEast("Random platform functions", (test) => {
         $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
     });
 
-    test("a seeded stream of exponentials is the same on every runtime, to the host's logarithm", $ => {
-        // Node takes this logarithm from Math.log, which V8's arm64 build rounds the other way
-        // by one unit in the last place for a draw in a hundred
+    test("a seeded stream of exponentials is the same on every runtime", $ => {
         $(Random.seed(13n));
         const xs = $.let(East.value([], ArrayType(FloatType)));
         $.for(East.Array.range(0n, 1000n), ($) => {
             $(xs.pushLast(Random.exponential(1.5)));
         });
-        const want = $.let(East.Vector.fromArray(ref.exponential13));
-        const got = $.let(East.Vector.fromArray(xs));
-        $(Assert.lessEqual(got.map(($, x, i) => x.subtract(want.get(i)).abs().divide(want.get(i))).max(), 4.5e-16));
+        $(Assert.equal(xs, ref.exponential13));
     });
 
     test("a seeded stream of Bernoulli trials is the same on every runtime", $ => {
@@ -358,9 +374,35 @@ describeEast("Random platform functions", (test) => {
         });
     }
 
+    test("a trial sure to succeed does, and none of no trials does", $ => {
+        $(Random.seed(1n));
+        $.for(East.Array.range(0n, 200n), ($) => {
+            $(Assert.equal(Random.bernoulli(1.0), 1n));
+            $(Assert.equal(Random.bernoulli(0.0), 0n));
+            $(Assert.equal(Random.binomial(5n, 1.0), 5n));
+            $(Assert.equal(Random.binomial(5n, 0.0), 0n));
+            $(Assert.equal(Random.binomial(0n, 0.3), 0n));
+        });
+    });
+
+    test("a draw past what a Float holds is infinite", $ => {
+        $(Random.seed(1n));
+        const infinite = $.let([0n, 0n], ArrayType(IntegerType));
+        $.for(East.Array.range(0n, 200n), ($) => {
+            $(Assert.equal(Random.logNormal(1000.0, 1.0), Infinity));
+            $(Assert.equal(Random.pareto(0.0), Infinity));
+            $.if(Random.weibull(0.001).equal(Infinity), $ => { $(infinite.update(0n, infinite.get(0n).add(1n))); });
+            $.if(Random.pareto(0.001).equal(Infinity), $ => { $(infinite.update(1n, infinite.get(1n).add(1n))); });
+        });
+        $(Assert.greater(infinite.get(0n), 0n));
+        $(Assert.greater(infinite.get(1n), 0n));
+    });
+
     test("an argument no distribution has is refused", $ => {
         $(Assert.throws(Random.exponential(0.0)));
         $(Assert.throws(Random.exponential(-1.0)));
+        $(Assert.throws(Random.weibull(0.0)));
+        $(Assert.throws(Random.weibull(-1.0)));
         $(Assert.throws(Random.bernoulli(-0.1)));
         $(Assert.throws(Random.bernoulli(1.1)));
         $(Assert.throws(Random.binomial(-1n, 0.3)));

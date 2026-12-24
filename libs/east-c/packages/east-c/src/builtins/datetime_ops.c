@@ -11,6 +11,8 @@
 #include "east/values.h"
 #include "east/compat.h"
 #include "int_wrap.h"
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,14 +138,18 @@ static bool millis_from_components(int64_t year, int64_t month, int64_t day, int
     return east_i64_mul_checked(secs, 1000, &t) && east_i64_add_checked(t, millis, out);
 }
 
-/* What an instant no int64 of milliseconds holds fails with. JavaScript's
- * Date holds less (8.64e15 ms either side of 1970) and gives an Invalid Date
- * past that; East's DateTime is the int64, so only past it is there nothing
- * to give. */
+/* What an instant no DateTime holds fails with */
 static EastValue *datetime_out_of_range(void)
 {
     east_builtin_error("DateTime out of range");
     return NULL;
+}
+
+/* The DateTime of an instant, one that every runtime can hold */
+static EastValue *datetime_at(int64_t ms)
+{
+    if (ms < -EAST_DATETIME_MAX_MS || ms > EAST_DATETIME_MAX_MS) return datetime_out_of_range();
+    return east_datetime(ms);
 }
 
 /* --- static implementations --- */
@@ -155,7 +161,7 @@ static EastValue *datetime_add_milliseconds(EastValue **args, size_t n)
     int64_t ms = args[1]->data.integer;
     int64_t sum;
     if (!east_i64_add_checked(dt, ms, &sum)) return datetime_out_of_range();
-    return east_datetime(sum);
+    return datetime_at(sum);
 }
 
 static EastValue *datetime_duration_milliseconds(EastValue **args, size_t n)
@@ -237,7 +243,7 @@ static EastValue *datetime_to_epoch_milliseconds(EastValue **args, size_t n)
 static EastValue *datetime_from_epoch_milliseconds(EastValue **args, size_t n)
 {
     (void)n;
-    return east_datetime(args[0]->data.integer);
+    return datetime_at(args[0]->data.integer);
 }
 
 static EastValue *datetime_from_components(EastValue **args, size_t n)
@@ -248,7 +254,7 @@ static EastValue *datetime_from_components(EastValue **args, size_t n)
                                 args[3]->data.integer, args[4]->data.integer, args[5]->data.integer,
                                 args[6]->data.integer, &stamp))
         return datetime_out_of_range();
-    return east_datetime(stamp);
+    return datetime_at(stamp);
 }
 
 /* ---- Month/weekday name tables ---- */
@@ -449,15 +455,67 @@ static int parse_1or2_digits(const char *s, size_t slen, size_t pos, int *out, i
     return 1;
 }
 
+/* The UTF-16 units of a character whose first byte is `b`, none for a later
+ * byte of one: what JavaScript counts a text's length and places in. */
+static size_t units_of(unsigned char b)
+{
+    if (b < 0x80) return 1;
+    return b < 0xC0 ? 0 : b < 0xF0 ? 1 : 2;
+}
+
+static size_t count_units(const char *s, size_t len)
+{
+    size_t units = 0;
+    for (size_t i = 0; i < len; i++)
+        units += units_of((unsigned char)s[i]);
+    return units;
+}
+
+/* The bytes at the start of `s` that hold as many units as are asked for, or
+ * all of it. */
+static size_t bytes_of_units(const char *s, size_t len, size_t units)
+{
+    size_t i = 0;
+    while (i < len) {
+        size_t next = units_of((unsigned char)s[i]);
+        if (next > units) break;
+        units -= next;
+        i++;
+    }
+    return i;
+}
+
+static void parse_error(const char *input, size_t pos, const char *fmt, ...) EAST_PRINTF_FMT(3, 4);
+
+/* Posts why a text is no DateTime of its format, and where in it. */
+static void parse_error(const char *input, size_t pos, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char *why = east_vstrfmt(fmt, ap);
+    va_end(ap);
+    char *msg = why ? east_strfmt("Failed to parse datetime at position %zu: %s",
+                                  count_units(input, pos), why)
+                    : NULL;
+    east_builtin_error(msg ? msg : "out of memory");
+    east_free(msg);
+    east_free(why);
+}
+
 /* Helper: set parse error and return NULL */
 #define PARSE_ERR(pos, ...)                                                                        \
     do {                                                                                           \
-        char _buf[512];                                                                            \
-        int _off = snprintf(_buf, sizeof(_buf),                                                    \
-                            "Failed to parse datetime at position %zu: ", (size_t)(pos));          \
-        snprintf(_buf + _off, sizeof(_buf) - _off, __VA_ARGS__);                                   \
-        east_builtin_error(_buf);                                                                  \
+        parse_error(input, pos, __VA_ARGS__);                                                      \
         return NULL;                                                                               \
+    } while (0)
+
+/* Takes a component's value. One a format gives twice says the same twice. */
+#define TAKE_PART(part, v, pos, what)                                                              \
+    do {                                                                                           \
+        if ((part) != -1 && (part) != (v))                                                         \
+            PARSE_ERR(pos, what " specified multiple times with different values: %d and %d",      \
+                      part, v);                                                                    \
+        (part) = (v);                                                                              \
     } while (0)
 
 static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
@@ -480,34 +538,34 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
         if (strcmp(ttype, "year4") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 4, &v)) PARSE_ERR(pos, "Expected 4-digit year");
-            year = v;
+            TAKE_PART(year, v, pos, "Year");
             pos += 4;
         } else if (strcmp(ttype, "year2") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 2, &v)) PARSE_ERR(pos, "Expected 2-digit year");
-            year = 2000 + v;
+            TAKE_PART(year, 2000 + v, pos, "Year");
             pos += 2;
         } else if (strcmp(ttype, "month2") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit month (01-12)");
             if (v < 1 || v > 12) PARSE_ERR(pos, "Month out of range (got %d, expected 01-12)", v);
-            month = v;
+            TAKE_PART(month, v, pos, "Month");
             pos += 2;
         } else if (strcmp(ttype, "month1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit month");
             if (v < 1 || v > 12) PARSE_ERR(pos, "Month out of range (got %d, expected 1-12)", v);
-            month = v;
+            TAKE_PART(month, v, pos, "Month");
             pos += c;
         } else if (strcmp(ttype, "monthNameFull") == 0) {
             int found = 0;
             for (int m = 0; m < 12; m++) {
                 size_t ml = ci_prefix(input + pos, ilen - pos, MONTH_FULL[m]);
                 if (ml > 0) {
-                    month = m + 1;
                     pos += ml;
+                    TAKE_PART(month, m + 1, pos, "Month");
                     found = 1;
                     break;
                 }
@@ -518,8 +576,8 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
             for (int m = 0; m < 12; m++) {
                 size_t ml = ci_prefix(input + pos, ilen - pos, MONTH_SHORT[m]);
                 if (ml > 0) {
-                    month = m + 1;
                     pos += ml;
+                    TAKE_PART(month, m + 1, pos, "Month");
                     found = 1;
                     break;
                 }
@@ -530,20 +588,22 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit day (01-31)");
             if (v < 1 || v > 31) PARSE_ERR(pos, "Day out of range (got %d, expected 01-31)", v);
-            day = v;
+            TAKE_PART(day, v, pos, "Day");
             pos += 2;
         } else if (strcmp(ttype, "day1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit day");
             if (v < 1 || v > 31) PARSE_ERR(pos, "Day out of range (got %d, expected 1-31)", v);
-            day = v;
+            TAKE_PART(day, v, pos, "Day");
             pos += c;
         } else if (strcmp(ttype, "weekdayNameFull") == 0) {
             int found = 0;
             for (int w = 0; w < 7; w++) {
                 size_t wl = ci_prefix(input + pos, ilen - pos, WDAY_FULL[w]);
                 if (wl > 0) {
+                    if (parsed_weekday != -1 && parsed_weekday != w)
+                        PARSE_ERR(pos, "Weekday specified multiple times with different values");
                     parsed_weekday = w;
                     pos += wl;
                     found = 1;
@@ -556,6 +616,8 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
             for (int w = 0; w < 7; w++) {
                 size_t wl = ci_prefix(input + pos, ilen - pos, WDAY_SHORT[w]);
                 if (wl > 0) {
+                    if (parsed_weekday != -1 && parsed_weekday != w)
+                        PARSE_ERR(pos, "Weekday specified multiple times with different values");
                     parsed_weekday = w;
                     pos += wl;
                     found = 1;
@@ -568,6 +630,8 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
             for (int w = 0; w < 7; w++) {
                 size_t wl = ci_prefix(input + pos, ilen - pos, WDAY_MIN[w]);
                 if (wl > 0) {
+                    if (parsed_weekday != -1 && parsed_weekday != w)
+                        PARSE_ERR(pos, "Weekday specified multiple times with different values");
                     parsed_weekday = w;
                     pos += wl;
                     found = 1;
@@ -580,65 +644,66 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit hour (00-23)");
             if (v > 23) PARSE_ERR(pos, "Hour out of range (got %d, expected 00-23)", v);
-            hour = v;
+            TAKE_PART(hour, v, pos, "Hour (24-hour)");
             pos += 2;
         } else if (strcmp(ttype, "hour24_1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit hour");
             if (v > 23) PARSE_ERR(pos, "Hour out of range (got %d, expected 0-23)", v);
-            hour = v;
+            TAKE_PART(hour, v, pos, "Hour (24-hour)");
             pos += c;
         } else if (strcmp(ttype, "hour12_2") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit hour (01-12)");
             if (v < 1 || v > 12) PARSE_ERR(pos, "Hour out of range (got %d, expected 01-12)", v);
-            hour12 = v;
+            TAKE_PART(hour12, v, pos, "Hour (12-hour)");
             pos += 2;
         } else if (strcmp(ttype, "hour12_1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit hour");
             if (v < 1 || v > 12) PARSE_ERR(pos, "Hour out of range (got %d, expected 1-12)", v);
-            hour12 = v;
+            TAKE_PART(hour12, v, pos, "Hour (12-hour)");
             pos += c;
         } else if (strcmp(ttype, "minute2") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit minute (00-59)");
             if (v > 59) PARSE_ERR(pos, "Minute out of range (got %d, expected 00-59)", v);
-            minute = v;
+            TAKE_PART(minute, v, pos, "Minute");
             pos += 2;
         } else if (strcmp(ttype, "minute1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit minute");
             if (v > 59) PARSE_ERR(pos, "Minute out of range (got %d, expected 0-59)", v);
-            minute = v;
+            TAKE_PART(minute, v, pos, "Minute");
             pos += c;
         } else if (strcmp(ttype, "second2") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 2, &v))
                 PARSE_ERR(pos, "Expected 2-digit second (00-59)");
             if (v > 59) PARSE_ERR(pos, "Second out of range (got %d, expected 00-59)", v);
-            second = v;
+            TAKE_PART(second, v, pos, "Second");
             pos += 2;
         } else if (strcmp(ttype, "second1") == 0) {
             int v, c;
             if (!parse_1or2_digits(input, ilen, pos, &v, &c))
                 PARSE_ERR(pos, "Expected 1 or 2-digit second");
             if (v > 59) PARSE_ERR(pos, "Second out of range (got %d, expected 0-59)", v);
-            second = v;
+            TAKE_PART(second, v, pos, "Second");
             pos += c;
         } else if (strcmp(ttype, "millisecond3") == 0) {
             int v;
             if (!parse_digits(input, ilen, pos, 3, &v))
                 PARSE_ERR(pos, "Expected 3-digit millisecond (000-999)");
-            millisecond = v;
+            TAKE_PART(millisecond, v, pos, "Millisecond");
             pos += 3;
         } else if (strcmp(ttype, "ampmUpper") == 0 || strcmp(ttype, "ampmLower") == 0) {
-            if (pos + 2 > ilen) PARSE_ERR(pos, "Expected \"AM\" or \"PM\"");
+            const char *names = ttype[4] == 'U' ? "\"AM\" or \"PM\"" : "\"am\" or \"pm\"";
+            if (pos + 2 > ilen) PARSE_ERR(pos, "Expected %s", names);
             char a = input[pos], b = input[pos + 1];
             if (a >= 'A' && a <= 'Z') a += 32;
             if (b >= 'A' && b <= 'Z') b += 32;
@@ -649,13 +714,18 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
                 is_pm = 1;
                 pos += 2;
             } else
-                PARSE_ERR(pos, "Expected \"AM\" or \"PM\"");
+                PARSE_ERR(pos, "Expected %s", names);
         } else if (strcmp(ttype, "literal") == 0) {
             EastValue *val = tok->data.variant.value;
             if (val && val->kind == EAST_VAL_STRING) {
+                const char *literal = val->data.string.data;
                 size_t llen = val->data.string.len;
-                if (pos + llen > ilen || memcmp(input + pos, val->data.string.data, llen) != 0)
-                    PARSE_ERR(pos, "Expected literal \"%.*s\"", (int)llen, val->data.string.data);
+                if (llen > ilen - pos || memcmp(input + pos, literal, llen) != 0) {
+                    size_t got =
+                        bytes_of_units(input + pos, ilen - pos, count_units(literal, llen));
+                    PARSE_ERR(pos, "Expected literal \"%.*s\", got \"%.*s\"", (int)llen, literal,
+                              (int)got, input + pos);
+                }
                 pos += llen;
             }
         }
@@ -664,16 +734,39 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
     /* Check for trailing input */
     if (pos < ilen)
         PARSE_ERR(pos, "Unexpected trailing characters: \"%.*s\"",
-                  (int)(ilen - pos > 256 ? 256 : ilen - pos), input + pos);
+                  (int)(ilen - pos > INT_MAX ? INT_MAX : ilen - pos), input + pos);
 
-    /* Convert hour12 + am/pm to hour24 */
-    if (hour == -1 && hour12 != -1) {
+    /* A component needs every larger one, but for the date of a time alone */
+    bool dated = year != -1 || month != -1 || day != -1;
+    if (dated && year == -1 && month != -1)
+        PARSE_ERR(0, "Invalid format: cannot have month without year");
+    if (day != -1 && (year == -1 || month == -1))
+        PARSE_ERR(0, "Invalid format: cannot have day without year and month");
+    bool gap = dated && day == -1;
+
+    /* An hour of twelve needs its half of the day, and is the hour of
+     * twenty-four where that is given too */
+    if (hour12 != -1) {
         if (is_pm == -1) PARSE_ERR(0, "12-hour format specified without AM/PM indicator");
-        if (is_pm)
-            hour = (hour12 == 12) ? 12 : hour12 + 12;
-        else
-            hour = (hour12 == 12) ? 0 : hour12;
+        int implied = hour12 % 12 + (is_pm ? 12 : 0);
+        if (hour != -1 && hour != implied)
+            PARSE_ERR(0,
+                      "Hour mismatch: 24-hour format specifies %d, but 12-hour format with %s "
+                      "implies %d",
+                      hour, is_pm ? "PM" : "AM", implied);
+        hour = implied;
     }
+
+    if (hour != -1 && gap)
+        PARSE_ERR(0, "Invalid format: cannot have hour without year, month, and day (or use "
+                     "time-only format)");
+    gap = gap || hour == -1;
+    if (minute != -1 && gap) PARSE_ERR(0, "Invalid format: cannot have minute without hour");
+    gap = gap || minute == -1;
+    if (second != -1 && gap) PARSE_ERR(0, "Invalid format: cannot have second without minute");
+    gap = gap || second == -1;
+    if (millisecond != -1 && gap)
+        PARSE_ERR(0, "Invalid format: cannot have millisecond without second");
 
     /* Defaults */
     if (year == -1) year = 1970;
@@ -691,7 +784,7 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
     /* Validate date (e.g., Feb 31 would roll over) */
     struct tm check = millis_to_tm(stamp);
     if (check.tm_year + 1900 != year || check.tm_mon + 1 != month || check.tm_mday != day)
-        PARSE_ERR(0, "Invalid date: %04d-%02d-%02d", year, month, day);
+        PARSE_ERR(0, "Invalid date: %d-%02d-%02d", year, month, day);
 
     /* Validate weekday if parsed */
     if (parsed_weekday >= 0 && check.tm_wday != parsed_weekday)
@@ -701,6 +794,7 @@ static EastValue *datetime_parse_format_impl(EastValue **args, size_t n)
     return east_datetime(stamp + millisecond);
 }
 
+#undef TAKE_PART
 #undef PARSE_ERR
 
 /* --- factory functions --- */

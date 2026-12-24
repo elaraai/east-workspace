@@ -9,6 +9,16 @@ import type { DateTimeFormatToken } from "../../datetime_format/types.js";
 import { EastError } from "../../error.js";
 import type { Location, SourceMap } from "../../location.js";
 
+/** The DateTime at an instant, in epoch milliseconds: an error the program can
+ *  catch where it is one no DateTime holds, past 8.64e15 either side of 1970. */
+function dateTimeAt(milliseconds: number, loc_id: bigint, source_map: SourceMap | null): Date {
+  const date = new Date(milliseconds);
+  if (Number.isNaN(date.getTime())) {
+    throw new EastError("DateTime out of range", { location: (source_map?.resolve(loc_id) ?? []) as Location[] });
+  }
+  return date;
+}
+
 /** The builtins for DateTimes. @internal */
 export const datetime_builtins = {
   DateTimeGetYear: (_loc_id: bigint, _source_map: SourceMap | null) => (date: Date) => BigInt(date.getUTCFullYear()),
@@ -22,20 +32,19 @@ export const datetime_builtins = {
     return BigInt(jsDay === 0 ? 7 : jsDay); // ISO 8601: 1=Monday, 2=Tuesday, ..., 7=Sunday
   },
   DateTimeGetMillisecond: (_loc_id: bigint, _source_map: SourceMap | null) => (date: Date) => BigInt(date.getUTCMilliseconds()),
-  DateTimeAddMilliseconds: (_loc_id: bigint, _source_map: SourceMap | null) => (date: Date, milliseconds: bigint) => new Date(date.getTime() + Number(milliseconds)),
+  DateTimeAddMilliseconds: (loc_id: bigint, source_map: SourceMap | null) => (date: Date, milliseconds: bigint) => dateTimeAt(Number(BigInt(date.getTime()) + milliseconds), loc_id, source_map), // added whole: a Number is short of digits past 2^53
   DateTimeDurationMilliseconds: (_loc_id: bigint, _source_map: SourceMap | null) => (date1: Date, date2: Date) => BigInt(date1.getTime() - date2.getTime()),
   DateTimeToEpochMilliseconds: (_loc_id: bigint, _source_map: SourceMap | null) => (date: Date) => BigInt(date.getTime()),
-  DateTimeFromEpochMilliseconds: (_loc_id: bigint, _source_map: SourceMap | null) => (milliseconds: bigint) => new Date(Number(milliseconds)),
-  DateTimeFromComponents: (_loc_id: bigint, _source_map: SourceMap | null) => (year: bigint, month: bigint, day: bigint, hour: bigint, minute: bigint, second: bigint, millisecond: bigint) => {
-    const y = Number(year);
-    const date = new Date(Date.UTC(y, Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second), Number(millisecond)));
+  DateTimeFromEpochMilliseconds: (loc_id: bigint, source_map: SourceMap | null) => (milliseconds: bigint) => dateTimeAt(Number(milliseconds), loc_id, source_map),
+  DateTimeFromComponents: (loc_id: bigint, source_map: SourceMap | null) => (year: bigint, month: bigint, day: bigint, hour: bigint, minute: bigint, second: bigint, millisecond: bigint) => {
     // `Date.UTC` applies JavaScript's legacy two-digit-year rule, remapping a
-    // year of 0-99 to 1900-1999. East years mean what they say (east-c sets
-    // `tm_year = year - 1900` and does no remapping), so undo it — on the
-    // ROLLED year, since an out-of-range month or day may have carried into
-    // it and the normalisation is part of the contract.
-    if (y >= 0 && y <= 99) date.setUTCFullYear(date.getUTCFullYear() - 1900);
-    return date;
+    // year of 0-99 to 1900-1999. East years mean what they say, so those are
+    // asked for 400 years on, when the calendar is the same to the day, and the
+    // 400 years taken off.
+    const y = Number(year);
+    const later = y >= 0 && y <= 99 ? 400 : 0;
+    const ms = Date.UTC(y + later, Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second), Number(millisecond));
+    return dateTimeAt(ms - (later / 400) * 146_097 * 86_400_000, loc_id, source_map);
   },
   DateTimePrintFormat: (_loc_id: bigint, _source_map: SourceMap | null) => (date: Date, tokens: DateTimeFormatToken[]) => {
     return formatDateTime(date, tokens);
