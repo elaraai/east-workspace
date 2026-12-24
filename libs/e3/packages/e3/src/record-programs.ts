@@ -1146,12 +1146,11 @@ function wholeRowsMoves(index: RecordIndexDef, keyType: EastType, valueType: Eas
   const contributions = functionAt(index.keyFn, [keyType, valueType], movesType);
   return East.function([keyType, OptionType(valueType), OptionType(valueType), OptionType(rowPatchType)], movesType, ($, key, held, next, _patch) => {
     const contribute = $.const(contributions);
-    const signed = $.const(PROGRAM_FNS.signedTotals);
     const add = $.const(PROGRAM_FNS.addedTotals);
     const sums = $.let(new Map(), movesType);
     $.match(held, {
       some: ($, row) => {
-        $.assign(sums, contribute(key, row).map((_$, part) => signed(part, -1n)));
+        $.assign(sums, contribute(key, row).map((_$, part) => ({ count: part.count.negate(), ms: part.ms.negate() })));
       },
       none: () => {},
     });
@@ -2188,11 +2187,6 @@ const INTEGER_MIN = -(1n << 63n);
  * builds none of them.
  */
 export const PROGRAM_FNS = lazyBuilds({
-  /** `(totals, sign) → sign × totals`: a row's contribution given, `1`, or taken away, `−1`. */
-  get signedTotals() {
-    return East.function([RecordSummaryTotalsType, IntegerType], RecordSummaryTotalsType, (_$, totals, sign) =>
-      ({ count: totals.count.multiply(sign), ms: totals.ms.multiply(sign) }));
-  },
   /** `(a, b) → a + b`: two signed changes to one key's totals, guarded against 64-bit Integer wraparound. */
   get addedTotals() {
     return East.function([RecordSummaryTotalsType, RecordSummaryTotalsType], RecordSummaryTotalsType, ($, a, b) => {
